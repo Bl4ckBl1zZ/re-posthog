@@ -448,21 +448,23 @@ function BehaviourRow({ teamId, criterion, onChange }: RowProps<BehaviourCriteri
         </div>
       )}
       {!isCompared && kind !== 'performed_event_regularly' && (
-        <DateRangePicker
-          label="Period"
-          value={{
-            date_from: criterion.explicit_datetime ?? rolling(criterion) ?? '-30d',
-            date_to: criterion.explicit_datetime_to ?? null,
-          }}
-          onChange={({ date_from, date_to }) => {
-            const { time_value: _v, time_interval: _i, explicit_datetime_to: _t, ...rest } = criterion
-            onChange({
-              ...rest,
-              explicit_datetime: date_from ?? 'all',
-              ...(date_to !== null && { explicit_datetime_to: date_to }),
-            })
-          }}
-        />
+        <div>
+          <DateRangePicker
+            label="Period"
+            value={{
+              date_from: criterion.explicit_datetime ?? rolling(criterion) ?? '-30d',
+              date_to: criterion.explicit_datetime_to ?? null,
+            }}
+            onChange={({ date_from, date_to }) => {
+              const { time_value: _v, time_interval: _i, explicit_datetime_to: _t, ...rest } = criterion
+              onChange({
+                ...rest,
+                explicit_datetime: date_from ?? 'all',
+                ...(date_to !== null && { explicit_datetime_to: date_to }),
+              })
+            }}
+          />
+        </div>
       )}
       {kind === 'performed_event_sequence' && (
         <>
