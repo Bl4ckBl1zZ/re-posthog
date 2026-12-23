@@ -28,6 +28,7 @@ pub mod persons;
 pub mod query;
 pub mod schema;
 pub mod secrets;
+pub mod sharing;
 pub mod teams;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

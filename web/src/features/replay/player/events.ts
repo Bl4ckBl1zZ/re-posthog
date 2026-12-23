@@ -14,6 +14,8 @@ export const SOURCE = {
   TouchMove: 6,
   Media: 7,
   StyleSheetRule: 8,
+  Canvas: 9,
+  Font: 10,
   Drag: 12,
 } as const
 

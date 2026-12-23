@@ -113,17 +113,30 @@ async fn links_end() {
     assert_eq!(left, 0);
 }
 
-/// Nobody can give the password here, so the link must not open without it.
 #[tokio::test]
 async fn a_password_keeps_the_link_shut() {
     let (s, _, token) = shared().await;
-    sqlx::query("INSERT INTO shared_link_passwords (token, password_hash) VALUES ($1, 'x')")
-        .bind(&token)
-        .execute(&s.context.postgres)
-        .await
-        .unwrap();
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO shared_link_passwords (token, password_hash) VALUES ($1, 'x') RETURNING id",
+    )
+    .bind(&token)
+    .fetch_one(&s.context.postgres)
+    .await
+    .unwrap();
     assert_eq!(status(&s, &token).await, 403);
     assert_eq!(s.get("/s/sharing").await["password_required"], true);
+    let secrets = &s.context.secrets;
+    for (link, password, expected) in [(&*token, id, 200), (&token, id + 1, 403), ("x", id, 403)] {
+        let pass = app_core::sharing::pass(secrets, link, password);
+        for rest in ["", "/blocks", "/snapshots"] {
+            let request = Request::builder()
+                .uri(format!("/api/shared_recordings/{token}{rest}"))
+                .header("authorization", format!("Bearer {pass}"));
+            let request = request.body(Body::empty()).unwrap();
+            let answer = super::request(&s.context, request).await;
+            assert_eq!(answer.status, expected, "{link} {password} {rest}");
+        }
+    }
 }
 
 #[tokio::test]

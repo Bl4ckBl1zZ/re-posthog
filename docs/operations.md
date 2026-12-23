@@ -332,6 +332,33 @@ After an update from a version without the table, and after a migration from Pos
 fills it in the background, day by day. Until that is done, queries read the events and are
 slower. To make all of it again: `docker compose exec app /analytics sessions rebuild`.
 
+## Disk for recordings
+
+Recordings are the largest part of the data for most projects. They are files in `DATA_DIR/blobs`, or in S3, and are
+deleted after 30 days if nobody changes that, except those in playlists. Measured on 2026-12-23 with
+`cargo run --release -p app-api --example recordings_load`, everything synthetic:
+
+| | In files | In ClickHouse | For each |
+|---|---|---|---|
+| 10,000 recordings of a minute, one page each | 211 MB in 42 files | 10 MB | 22 KB |
+| One hour of use, as posthog-js compresses it by default | 1.9 MB | | 1.9 MB |
+
+Real pages are often larger than these: each page that is opened is recorded as a whole, with its styles. Pictures are
+not in it, only their addresses, except canvases if they are recorded. So plan with your own numbers, or with these
+guesses for 30 days, where the size is that of one recording:
+
+| Recordings a day | 0.2 MB (small pages, about 5 minutes) | 1 MB (large pages) | 5 MB (long use of an app) |
+|---|---|---|---|
+| 100 | 0.6 GB | 3 GB | 15 GB |
+| 1,000 | 6 GB | 30 GB | 150 GB |
+| 10,000 | 60 GB | 300 GB | 1.5 TB |
+
+A backup folder needs the same once more, since all backups together have each recording once. After a week, the size of
+`DATA_DIR/blobs` times four is about what 30 days need, and
+`SELECT count(), avg(size) FROM session_replay_events` in the SQL editor gives your number and size. To need less, use
+the settings of session replay: record only a part of the sessions, or only those longer than some seconds, or keep
+them for a shorter time.
+
 ## State and numbers
 Someone who manages the installation finds "Instance" at the bottom of the menu: versions, how far ingestion is
 behind, the size of the log, disks and jobs. The same as JSON: `GET /api/instance/status`.

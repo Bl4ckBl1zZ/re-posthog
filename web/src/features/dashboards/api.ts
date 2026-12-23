@@ -361,6 +361,8 @@ export type SharedObject =
       week_starts_monday: boolean
       dashboard?: { id: number; name: string; description: string; customization?: Customization; tiles: Tile[] }
       insight?: TileInsight
+      /** The link is to a recording, which has its own endpoints. */
+      recording?: true
     }
 
 /** The pass from `unlock` opens a link that has a password. */

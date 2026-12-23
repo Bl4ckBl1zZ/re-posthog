@@ -2,9 +2,11 @@ import { gzipSync } from 'node:zlib'
 import { describe, expect, test } from 'vitest'
 
 import { resolveDate } from '../filters'
+import { canvasPicture } from './canvas'
 import { PlayerController, type Screen } from './controller'
 import { fieldsOf, type Item, type RawEvent, readSnapshots } from './events'
 import { consoleLines, networkRequests } from './logs'
+import { toDom } from './mobile'
 import { toSegments } from './segments'
 import { planChunks } from './store'
 
@@ -47,6 +49,38 @@ describe('reading', () => {
     expect(removes).toEqual([{ parentId: 101, id: 102 }])
     expect(adds).toMatchObject([{ parentId: 101, node: { id: 102 } }, { parentId: 102, node: { textContent: 'Bye' } }])
   })
+})
+
+test('mobile keyboards, touches and screenshots', () => {
+  const event = (type: number, data: unknown) => toDom({ type, timestamp: 1, data }).data
+  const open = fieldsOf(event(5, { tag: 'keyboard', payload: { open: true, height: 300 } }))
+  expect(open).toMatchObject({ source: 0, adds: [{ parentId: 9, node: { id: 10 } }, { parentId: 10, node: { textContent: 'Keyboard' } }] })
+  expect(JSON.stringify(open)).toContain('left:0;bottom:0;width:100vw;height:300px')
+  expect(event(5, { tag: 'keyboard', payload: { open: false } })).toMatchObject({ adds: [], removes: [{ parentId: 9, id: 10 }] })
+  // The places that they go to are in every page.
+  expect(JSON.stringify(event(2, { wireframes: [] }))).toMatch(/"id":7,.*"id":9,/)
+  expect(event(3, { source: 2, type: 7, id: 0, x: 1, y: 2 })).toMatchObject({ id: 5, x: 1 })
+  const shot = { id: 40, type: 'screenshot', width: 9, height: 9, base64: 'data:image/webp;base64,AA\nBB' }
+  const update = event(3, { source: 0, updates: [{ parentId: 0, wireframe: shot }] })
+  expect(update).toMatchObject({ removes: [{ parentId: 5, id: 40 }], adds: [{ parentId: 5 }, { node: { attributes: { src: 'data:image/webp;base64,AABB' } } }] })
+  // A box that changed inside of a box that changed is there once.
+  const child = { id: 51, type: 'div', width: 1, height: 1 }
+  const both = fieldsOf(event(3, { source: 0, updates: [{ parentId: 5, wireframe: { ...child, id: 50, childWireframes: [child] } }, { parentId: 50, wireframe: child }] }))
+  expect(both.adds).toMatchObject([{ node: { id: 50 } }, { parentId: 50, node: { id: 51 } }])
+})
+
+test('the picture of a canvas is taken only as posthog-js records it', () => {
+  const picture = (type: string) => ({
+    source: 9, id: 4, type: 0,
+    commands: [
+      { property: 'clearRect', args: [0, 0, 5, 5] },
+      { property: 'drawImage', args: [{ rr_type: 'ImageBitmap', args: [{ rr_type: 'Blob', type, data: [{ rr_type: 'ArrayBuffer', base64: 'AAAA' }] }] }, 0, 0, 5, 5] },
+    ],
+  })
+  expect(canvasPicture(picture('image/webp'))).toBe('data:image/webp;base64,AAAA')
+  expect(canvasPicture(picture('image/svg+xml'))).toBeNull()
+  expect(canvasPicture({ property: 'drawImage', args: [{ rr_type: 'HTMLImageElement', src: 'https://example.com/a.png' }] })).toBeNull()
+  expect(canvasPicture({ property: 'fillRect', args: [0, 0, 1, 1] })).toBeNull()
 })
 
 test('segments follow the window that is used', () => {
@@ -148,6 +182,11 @@ describe('playing', () => {
     player.play()
     await settle()
     player.tick(600)
+    // What the last action has done stays for a moment.
+    expect(player.getState().time).toBe(600)
+    player.tick(1000)
+    expect(player.getState().time).toBe(1600)
+    player.tick(500)
     expect(player.getState().time).toBe(79_500)
     expect(log.at(-1)).toBe('play 79500')
     for (let n = 0; n < 40; n++) player.tick(1000)

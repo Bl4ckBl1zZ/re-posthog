@@ -8309,7 +8309,7 @@ export interface components {
             /** Format: date-time */
             created_at?: string | null;
             enabled: boolean;
-            /** @description The link has a password from PostHog, and does not open. Renew it. */
+            /** @description The link has a password from PostHog. A new link has none. */
             password_required: boolean;
         };
         RecordingStatus: {

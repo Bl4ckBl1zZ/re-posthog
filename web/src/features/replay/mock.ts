@@ -3,7 +3,7 @@ import { cursorPage, fail, type MockFeature } from '@/testing/mock'
 import { answerQueries } from '@/testing/query'
 import { mockState } from '@/testing/state'
 
-import type { Block, Playlist, Recording } from './api'
+import type { Block, Playlist, Recording, Sharing } from './api'
 
 const SECOND = 1000
 const LENGTH = 60
@@ -53,6 +53,10 @@ export const replay = mockState(() => ({
     },
   ] as Playlist[],
   items: new Map<string, string[]>([['pl-errors', ['session-0', 'session-4']]]),
+  /** By the id of the recording. */
+  sharing: new Map<string, Sharing>(),
+  /** Links that need a pass, as `Bearer pass`. */
+  locked: new Set<string>(),
 }))
 
 type Line = [windowId: string, event: { type: number; timestamp: number; data: unknown }]
@@ -139,8 +143,30 @@ function blocksOf(recording: Recording): Block[] {
 
 const ORDER = { duration: 'recording_duration', person: 'distinct_id' } as Record<string, string>
 
+const line = (item: Line) => `${JSON.stringify(item)}\n`
+function snapshots(recording: Recording, query: URLSearchParams) {
+  const start = Number(query.get('start') ?? 0)
+  const end = Number(query.get('end') ?? Infinity)
+  const lines = events(recording).filter(([, { timestamp }]) => timestamp >= start && timestamp < end)
+  return new Response(lines.map(line).join(''), { headers: { 'Content-Type': 'application/x-ndjson' } })
+}
+
 export const mock: MockFeature = (world) => {
   const state = replay(world)
+  const sharing = (id: string | undefined): Sharing =>
+    state.sharing.get(find(id).id) ?? { enabled: false, access_token: null, created_at: null, password_required: false }
+  const share = (id: string | undefined, change: Partial<Sharing>) => {
+    const next = { ...sharing(id), created_at: new Date().toISOString(), ...change }
+    state.sharing.set(find(id).id, next)
+    return next
+  }
+  const opened = (token: string | undefined, headers: Headers) => {
+    const [id] = [...state.sharing].find(([, link]) => link.enabled && link.access_token === token) ?? []
+    if (state.locked.has(token ?? '') && headers.get('Authorization') !== 'Bearer pass') {
+      throw fail(403, 'permission_denied', 'You do not have permission to do this.')
+    }
+    return find(id)
+  }
   const find = (id: string | undefined) => {
     const found = state.recordings.find((item) => item.id === id)
     if (!found) throw fail(404, 'not_found', 'Not found.')
@@ -160,18 +186,8 @@ export const mock: MockFeature = (world) => {
 
   const answer = (query: QueryNode) => {
     const { session, uuid } = (query.values ?? {}) as { session?: string; uuid?: string }
-    if (session === undefined) return undefined
-    const start = Date.parse(find(session).start_time)
-    const url = 'https://shop.example.com/checkout?step=2'
-    if (uuid !== undefined) return { results: [[JSON.stringify({ $current_url: url, $browser: 'Firefox' })]] }
-    return {
-      results: [
-        ['e1', '$pageview', start + 200, url, ''],
-        ['e2', '$autocapture', start + 6 * SECOND, url, 'Email'],
-        ['e3', 'order placed', start + 47 * SECOND, url, ''],
-        ['e4', '$exception', start + 49 * SECOND, url, 'Order failed'],
-      ],
-    }
+    if (session === undefined || uuid === undefined) return undefined
+    return { results: [[JSON.stringify({ $current_url: 'https://shop.example.com/checkout?step=2', $browser: 'Firefox', uuid })]] }
   }
   answerQueries(world, 'replay', { HogQLQuery: answer })
 
@@ -238,13 +254,42 @@ export const mock: MockFeature = (world) => {
     },
     'GET /api/projects/:team/session_recordings/:id': ({ params }) => find(params.id),
     'GET /api/projects/:team/session_recordings/:id/blocks': ({ params }) => ({ results: blocksOf(find(params.id)), next: null }),
-    'GET /api/projects/:team/session_recordings/:id/snapshots': ({ params, query }) => {
-      const start = Number(query.get('start') ?? 0)
-      const end = Number(query.get('end') ?? Infinity)
-      const lines = events(find(params.id)).filter(([, { timestamp }]) => timestamp >= start && timestamp < end)
-      return new Response(lines.map((line) => `${JSON.stringify(line)}\n`).join(''), {
-        headers: { 'Content-Type': 'application/x-ndjson' },
+    'GET /api/projects/:team/session_recordings/:id/snapshots': ({ params, query }) => snapshots(find(params.id), query),
+    'GET /api/projects/:team/session_recordings/:id/events': ({ params }) => {
+      const { start_time, distinct_id } = find(params.id)
+      const url = 'https://shop.example.com/checkout?step=2'
+      const rows = [
+        ['e1', '$pageview', 0.2, ''],
+        ['e2', '$autocapture', 6, 'Email'],
+        ['e3', 'order placed', 47, ''],
+        ['e4', '$exception', 49, 'Order failed'],
+      ] as const
+      const results = rows.map(([uuid, event, seconds, text]) => {
+        const timestamp = new Date(Date.parse(start_time) + seconds * SECOND).toISOString()
+        return { uuid, event, timestamp, distinct_id, url, text }
       })
+      return { results, next: null }
     },
+    'GET /api/projects/:team/session_recordings/:id/console': ({ params, query }) => {
+      const { start_time } = find(params.id)
+      const at = (seconds: number) => new Date(Date.parse(start_time) + seconds * SECOND).toISOString()
+      const all = [
+        { timestamp: at(9), level: 'info', message: 'Basket opened' },
+        { timestamp: at(48.5), level: 'error', message: 'Order failed: no answer from the bank' },
+      ]
+      const search = (query.get('search') ?? '').toLowerCase()
+      return { results: all.filter(({ message }) => message.toLowerCase().includes(search)), next: null }
+    },
+    'GET /api/projects/:team/session_recordings/:id/sharing': ({ params }) => sharing(params.id),
+    'PATCH /api/projects/:team/session_recordings/:id/sharing': ({ params, body }) =>
+      share(params.id, { enabled: body.enabled as boolean, access_token: sharing(params.id).access_token ?? `link-${params.id}` }),
+    'POST /api/projects/:team/session_recordings/:id/sharing/refresh': ({ params }) =>
+      share(params.id, { enabled: true, password_required: false, access_token: `${sharing(params.id).access_token}-new` }),
+    'GET /api/shared_recordings/:token': ({ params, headers }) => {
+      const { start_time, end_time, recording_duration, active_seconds, snapshot_source } = opened(params.token, headers)
+      return { start_time, end_time, recording_duration, active_seconds, snapshot_source }
+    },
+    'GET /api/shared_recordings/:token/blocks': ({ params, headers }) => ({ results: blocksOf(opened(params.token, headers)), next: null }),
+    'GET /api/shared_recordings/:token/snapshots': ({ params, query, headers }) => snapshots(opened(params.token, headers), query),
   }
 }
