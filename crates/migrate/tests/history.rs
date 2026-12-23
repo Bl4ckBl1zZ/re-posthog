@@ -1289,3 +1289,58 @@ async fn the_copy_and_the_jobs_of_the_server_do_not_disturb_each_other() {
     assert_eq!(after, before);
     history.end().await;
 }
+
+/// Somebody deletes a person here while the copy is at work, and the job that deletes the
+/// events is done, and has forgotten the ids, before they are copied.
+#[tokio::test]
+async fn events_of_a_person_that_was_deleted_here_do_not_come_back() {
+    #[derive(Deserialize)]
+    struct Id {
+        id: String,
+        events: u64,
+    }
+    let history = History::new("history_erased").await;
+    let (code, _) = history.report(&["copy", "--events"]).await;
+    assert_eq!(code, 3);
+    let ids = format!(
+        "SELECT distinct_id AS id, count() AS events FROM events FINAL \
+         WHERE team_id = {ONE} AND version = 0 GROUP BY id ORDER BY events DESC, id"
+    );
+    let before: Vec<Id> = history.rows(&ids).await;
+    let [erased, kept] = [&before[0], &before[1]];
+    // Not the persons that these events are stored with.
+    for (person, id, with_events) in [
+        ("00000000-0000-4000-8000-0000000009a1", erased, true),
+        ("00000000-0000-4000-8000-0000000009a2", kept, false),
+    ] {
+        sqlx::query(
+            "INSERT INTO person_deletions \
+             (team_id, person_uuid, delete_events, requested_at, events_deleted_at) \
+             VALUES ($1, $2::uuid, $3, now(), now())",
+        )
+        .bind(ONE)
+        .bind(person)
+        .bind(with_events)
+        .execute(&history.fixture.target)
+        .await
+        .unwrap();
+        let (version, id) = (chrono::Utc::now().timestamp_micros(), &id.id);
+        history
+            .sql(&format!(
+                "INSERT INTO person_overrides (team_id, distinct_id, person_id, version, \
+                 is_deleted) VALUES ({ONE}, '{id}', '{person}', {version}, 1)"
+            ))
+            .await;
+    }
+    let (code, report) = history.report(&["copy", "--events"]).await;
+    assert_eq!(code, 3, "{:#?}", findings(&report));
+    let after: Vec<Id> = history.rows(&ids).await;
+    assert!(after.iter().all(|row| row.id != erased.id));
+    assert_eq!(after.len(), before.len() - 1);
+    let same = after.iter().find(|row| row.id == kept.id).unwrap();
+    assert_eq!(same.events, kept.events);
+    // Not as missing events either.
+    let (code, report) = history.report(&["verify", "--events"]).await;
+    assert_eq!(code, 0, "{:#?}", findings(&report));
+    history.end().await;
+}

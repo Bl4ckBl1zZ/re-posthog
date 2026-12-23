@@ -211,6 +211,9 @@ impl Deletes {
                     later(&mut self.distinct_ids, (*team, id), at);
                 }
             }
+            for (id, at) in erased_ids(history, *here).await? {
+                later(&mut self.distinct_ids, (*team, id), at);
+            }
             let events: Vec<Uuid> =
                 sqlx::query_scalar("SELECT event_uuid FROM event_deletions WHERE team_id = $1")
                     .bind(here)
@@ -249,6 +252,62 @@ impl Deletes {
         }
         Ok(())
     }
+}
+
+/// Distinct ids of persons that were deleted here with their events, and the time of that.
+///
+/// `person_deletions` forgets the ids as soon as the events are deleted. But events that
+/// are copied after that can have a person that was merged into the deleted one at the
+/// source, and only the id says so. A deletion also writes each id to `person_overrides`,
+/// where it stays while a migration is open.
+async fn erased_ids(
+    history: &History<'_>,
+    team: app_core::ids::TeamId,
+) -> Result<Vec<(String, i64)>> {
+    #[derive(Deserialize)]
+    struct Row {
+        id: String,
+        person: Uuid,
+        at: i64,
+    }
+    /// Versions of the source are small numbers, ours are microseconds.
+    const OURS: i64 = 1_000_000_000_000_000;
+    let deletions: Vec<(Uuid, DateTime<Utc>, bool)> = sqlx::query_as(
+        "SELECT person_uuid, requested_at, delete_events FROM person_deletions WHERE team_id = $1",
+    )
+    .bind(team)
+    .fetch_all(&history.postgres)
+    .await?;
+    let mut persons: HashMap<Uuid, Vec<(i64, bool)>> = HashMap::new();
+    for (person, at, with_events) in deletions {
+        let of_person = persons.entry(person).or_default();
+        of_person.push((at.timestamp_micros(), with_events));
+    }
+    // Of the others all events stay.
+    persons.retain(|_, deletions| deletions.iter().any(|(_, with_events)| *with_events));
+    let keys: Vec<Uuid> = persons.keys().copied().collect();
+    let mut found = Vec::new();
+    for part in keys.chunks(PER_QUERY) {
+        let rows = history.clickhouse.statement(
+            "SELECT distinct_id AS id, person_id AS person, toInt64(version) AS at \
+             FROM person_overrides WHERE team_id = {team:Int64} AND is_deleted = 1 \
+             AND version >= {ours:Int64} AND person_id IN {keys:Array(UUID)}",
+        );
+        let rows = rows
+            .param("team", team)
+            .param("ours", OURS)
+            .param_array("keys", part.iter().map(Uuid::to_string));
+        for row in rows.rows::<Row>().await? {
+            // The person can have come back and been deleted again. The version is the time
+            // of its deletion, but not to the microsecond.
+            let of_person = persons.get(&row.person).into_iter().flatten();
+            let deletion = of_person.min_by_key(|(at, _)| at.abs_diff(row.at));
+            if let Some((at, true)) = deletion {
+                found.push((row.id, *at));
+            }
+        }
+    }
+    Ok(found)
 }
 
 async fn remove(
