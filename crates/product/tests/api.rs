@@ -27,7 +27,11 @@ impl Api {
         let context = testing::context();
         testing::seed(&context).await;
         let team = testing::new_team(&context).await;
-        let foreign = testing::new_team(&context).await;
+        Self::with(&context, team).await
+    }
+
+    async fn with(context: &Context, team: Team) -> Self {
+        let foreign = testing::new_team(context).await;
         let mut context = testing::context_with(vec![team.clone(), foreign.clone()]);
         let queries = FakeQueries {
             results: json!([{"count": 7}]),
@@ -1273,13 +1277,17 @@ async fn single_tiles() {
 
 #[tokio::test]
 async fn an_organisation_can_turn_links_off() {
-    let api = Api::start().await;
+    let context = testing::context();
+    testing::seed(&context).await;
+    let mut team = testing::new_team(&context).await;
+    let organization = testing::own_organization(&context, &team).await;
+    team.organization_id = organization;
+    let api = Api::with(&context, team).await;
     let insight = api.insight("Shared").await;
     let path = format!("insights/{}/sharing/", insight["id"]);
     let on = json!({"enabled": true});
     let link = api.ok("PATCH", &path, on.clone()).await;
     let link = format!("/api/shared/{}/", link["access_token"].as_str().unwrap());
-    let organization = testing::own_organization(&api.context, &api.team).await;
     let set = async |allowed: bool| {
         sqlx::query("UPDATE organizations SET allow_publicly_shared_resources = $2 WHERE id = $1")
             .bind(organization)
