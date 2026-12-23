@@ -79,7 +79,6 @@ when it is solved. No row for what works as in PostHog.
 | Text from JSON has its escapes resolved | A user wants the text | `a"b` where PostHog shows `a\"b` | - |
 | `raw_events`, `raw_sessions` and the like are the tables without `raw_`; a recording is one row | No wrong double counting | `Merge` functions fail, except `argMinMerge` of `first_url` and `snapshot_source` | The column alone |
 | `person_distinct_ids` in SQL has only ids with an event, and `person` of a recording is found through events | Which id belongs to whom is stored in Postgres, SQL reads ClickHouse | An id that was only added by `alias` is missing; a recording without events has no person | The API `persons/` has all ids |
-| `persons.last_seen_at` does not exist in SQL | Not stored | An error that says what to write | `max(timestamp)` of the events |
 | `modifiers` and `samplingFactor` are ignored | Not needed for speed | Exact numbers where PostHog estimates | - |
 | With smoothing, the values of a breakdown that get a line of their own are chosen before the averages are rounded down | Exact rounding would need one more step over all values | Only if averages are small: a value with 1.9 on each of three days (shown as 1, 1, 1) comes before one with 1, 2, 2 | A higher limit of values |
 | A wrong date in a filter is an error | PostHog takes the current time, and nobody sees it | An error | Correct the date |

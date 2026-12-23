@@ -207,6 +207,7 @@ const PERSONS: &[ColumnInfo] = &[
         Base::Bool,
         "Whether the person was identified",
     ),
+    hidden("last_seen_at", Base::UtcTime, "Time of the last event"),
 ];
 
 const GROUPS: &[ColumnInfo] = &[
@@ -467,6 +468,8 @@ pub(crate) struct Shared<'a> {
     pub labels: Vec<(Name, String)>,
     /// See [`super::Compiled::reads_whole_json`].
     pub whole_json: bool,
+    /// See [`super::Compiled::finds_null`].
+    pub finds_null: bool,
 }
 
 impl Shared<'_> {
@@ -662,6 +665,8 @@ pub(crate) struct TableUse {
     overrides: bool,
     /// Recordings: who used the distinct id, which only events know.
     owner: bool,
+    /// Persons: when their last event was.
+    last_seen: bool,
     person: Option<Box<TableUse>>,
     groups: [Option<Box<TableUse>>; 5],
     session: Option<Box<TableUse>>,
@@ -710,6 +715,7 @@ impl TableUse {
             more: BTreeSet::new(),
             overrides: false,
             owner: false,
+            last_seen: false,
             person: None,
             groups: Default::default(),
             session: None,
@@ -1075,6 +1081,11 @@ impl TableUse {
                 _ => self.unknown(first, span, env),
             });
         };
+        if self.view == View::Persons && first == "last_seen_at" && rest.is_empty() {
+            self.last_seen = true;
+            let seen = Sql::Column(OWNER, Name::Fixed("seen"));
+            return Ok((seen, Type::nullable(Base::UtcTime)));
+        }
         if info.base == Base::Json {
             let owner = match self.view {
                 View::Persons => Some(PropertyOwner::Person),
@@ -1474,6 +1485,24 @@ impl TableUse {
             }
             View::Persons => {
                 select.from = Some(scan(Table::Persons));
+                if self.last_seen {
+                    let seen = func("max", [func("toNullable", [row("timestamp")])]);
+                    let events = Select {
+                        columns: vec![
+                            (merged_person(), Name::Fixed("key")),
+                            (seen, Name::Fixed("seen")),
+                        ],
+                        from: Some(scan(Table::Events)),
+                        joins: vec![overrides(scan(Table::PersonOverrides))],
+                        group_by: vec![merged_person()],
+                        ..Select::default()
+                    };
+                    select.joins.push(Join {
+                        kind: "LEFT",
+                        source: Source::Query(Box::new(query(events)), OWNER),
+                        on: Some(equals(Sql::Column(OWNER, Name::Fixed("key")), row("id"))),
+                    });
+                }
                 filters.push(live());
                 self.columns.push(key("id"));
             }
@@ -1678,9 +1707,6 @@ pub(crate) fn in_its_place(view: View, name: &str) -> Option<String> {
         (View::Events, "country") => "Write `properties.$geoip_country_code`.".into(),
         (View::Events, _) if PROPERTY_COLUMNS.iter().any(|(known, _)| *known == dollar) => {
             format!("Write `properties.{dollar}`.")
-        }
-        (View::Persons, "last_seen_at") => {
-            "It is `max(timestamp)` of the events with this `person_id`.".into()
         }
         (View::Persons, "distinct_id") => "`person_distinct_ids` has them.".into(),
         (View::Groups(_), "group_type_index") => "It is called `index`.".into(),

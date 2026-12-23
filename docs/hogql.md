@@ -192,9 +192,8 @@ adapted to the events of a test, so that the numbers can be compared with PostHo
 | Only gaps, escapes, or several queries in one text | 27 | Run when they are filled in, one at a time |
 | Made-up columns or tables in a test of PostHog's web app | 18 | An error that says what to write |
 | SQL for ClickHouse itself, or half a query | 9 | An error with the place |
-| Needed something that is there now: `issue_id`, `$virt_...` as columns, `posthog.ai_events`, `argMinMerge` and `person` of a recording, `raw_cohort_people` | 10 | |
+| Needed something that is there now: `issue_id`, `$virt_...` as columns, `posthog.ai_events`, `argMinMerge` and `person` of a recording, `raw_cohort_people`, `last_seen_at` of persons | 11 | |
 | `system.*`: tables of PostHog's own database, such as flags, issues and accounts | 7 | An error: the API has them |
-| `last_seen_at` of persons | 1 | An error that says what to write |
 
 What people save is in `crates/query/tests/saved_insights.txt`, which a test runs.
 

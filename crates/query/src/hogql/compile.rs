@@ -59,6 +59,8 @@ pub struct Compiled {
     /// Generated names and what they stand for, to translate messages.
     pub(crate) labels: Vec<(Name, String)>,
     whole_json: bool,
+    /// A missing value is found in a subquery that has one, as in PostHog.
+    pub(crate) finds_null: bool,
 }
 
 impl Compiled {
@@ -90,6 +92,7 @@ fn compile_here(query: &ast::Query, env: &Environment, options: &Options) -> Res
             made: 0,
             labels: vec![],
             whole_json: false,
+            finds_null: false,
         },
         scopes: vec![],
         withs: vec![],
@@ -105,6 +108,7 @@ fn compile_here(query: &ast::Query, env: &Environment, options: &Options) -> Res
         params,
         labels,
         whole_json,
+        finds_null,
         ..
     } = compiler.shared;
     let (sql, params) = Writer::write(&statement, &params).ok_or_else(|| too_large(query.span))?;
@@ -115,6 +119,7 @@ fn compile_here(query: &ast::Query, env: &Environment, options: &Options) -> Res
         limit,
         labels,
         whole_json,
+        finds_null,
     })
 }
 
@@ -919,6 +924,7 @@ impl Compiler<'_> {
                 made: 0,
                 labels: vec![],
                 whole_json: false,
+                finds_null: false,
             };
             let mut table = TableUse::new(table.view, table.name);
             let path = [Key::Name(name.to_owned())];
@@ -1749,8 +1755,11 @@ impl Compiler<'_> {
                 self.expr(right)?.sql
             }
         };
-        // Rows without a value are not in the list.
+        // Rows without a value are not in a list, and are in a subquery that has such rows.
         let kind = left.kind;
+        if kind.nullable && items.is_none() {
+            self.shared.finds_null = true;
+        }
         let operator = if op == CompareOp::In { "IN" } else { "NOT IN" };
         let sql = infix(operator, left.sql, list);
         let sql = match kind.nullable && !self.scope().in_join {

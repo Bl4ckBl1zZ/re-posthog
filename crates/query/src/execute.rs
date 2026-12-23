@@ -336,6 +336,9 @@ fn statement<'a>(
     for (name, value) in limits.settings() {
         statement = statement.setting(name, value);
     }
+    if query.finds_null {
+        statement = statement.setting("transform_null_in", 1);
+    }
     statement
         .setting("result_overflow_mode", "throw")
         .setting("read_overflow_mode", "throw")

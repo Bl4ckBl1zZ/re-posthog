@@ -44,7 +44,7 @@ export function SqlCell({ value }: { value: unknown }): ReactNode {
   const children = attributes.get('children')
   const inner =
     Array.isArray(children) && !toTag(children)
-      ? children.map((child: unknown, index) => <SqlCell key={index} value={index > 0 && typeof child === 'string' ? ` ${child}` : child} />)
+      ? children.map((child: unknown, index) => <SqlCell key={index} value={child} />)
       : children !== undefined && <SqlCell value={children} />
   const session = attributes.get('sessionId')
   if (name === 'RecordingButton' && typeof session === 'string') return <RecordingLink sessionId={session} />

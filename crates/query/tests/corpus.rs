@@ -533,8 +533,12 @@ async fn distinct_ids_members_and_moved_times() {
         ("SELECT distinct_id, argMax(person_id, version) FROM raw_person_distinct_ids GROUP BY distinct_id HAVING argMax(is_deleted, version) = 0 ORDER BY 1", &ids),
         ("SELECT p.properties.plan, count() FROM person_distinct_ids d JOIN persons p ON p.id = d.person_id GROUP BY 1 ORDER BY 1",
             r#"[["free",1],["pro",2]]"#),
-        ("SELECT count() FROM events e JOIN persons p ON 'x' = toString(p.id)",
-            "error: The `ON` of a join must compare a column of each table, not a fixed value."),
+        ("SELECT properties.plan, last_seen_at FROM persons ORDER BY 1",
+            r#"[["free","2024-03-02T10:00:00Z"],["pro","2024-03-01T23:30:00Z"]]"#),
+        // A missing value is found if the subquery has one too.
+        ("SELECT count() FROM events WHERE properties.$browser IN (SELECT properties.$browser FROM events WHERE event = 'purchase')", "[[2]]"),
+        ("SELECT count() FROM events WHERE properties.$browser NOT IN (SELECT properties.$browser FROM events WHERE event = 'purchase')", "[[4]]"),
+        ("SELECT count() FROM events WHERE properties.$browser NOT IN (SELECT 'Chrome')", "[[4]]"),
         ("SELECT person_id, sum(sign) FROM raw_cohort_people WHERE cohort_id = 5 AND version = 2 GROUP BY person_id", &member),
         ("SELECT count() FROM events WHERE timestamp >= '2024-03-08' - INTERVAL 7 DAY AND timestamp < INTERVAL 1 DAY + '2024-03-01 00:00:00'", "[[3]]"),
     ]).await;
@@ -597,10 +601,6 @@ fn errors_say_what_to_write() {
             "A query only sees its own project.",
         ),
         ("SELECT group_key FROM groups", "It is called `key`."),
-        (
-            "SELECT p.last_seen_at FROM persons p JOIN events e ON e.person_id = p.id",
-            "`max(timestamp)`",
-        ),
         ("SELECT 1 FROM teams", "There are `events`, `persons`"),
         ("SELECT 1 FROM event", "Did you mean `events`?"),
         (
@@ -909,7 +909,7 @@ async fn habits_of_posthog() {
             (
                 "SELECT <a href={f'https://example.com{properties.$pathname}'} target='_blank'>Open it {event}</a> AS link \
                  FROM events WHERE properties.$pathname = '/docs'",
-                r#"[[["__hx_tag","a","href","https://example.com/docs","target","_blank","children",["Open it","$pageview"]]]]"#,
+                r#"[[["__hx_tag","a","href","https://example.com/docs","target","_blank","children",["Open it ","$pageview"]]]]"#,
             ),
             ("SELECT <Sparkline data={[1, 2]} />, sparkline([3])",
                 r#"[[["__hx_tag","Sparkline","data",[1,2]],["__hx_tag","Sparkline","data",[3]]]]"#),

@@ -158,6 +158,7 @@ fn numbers(mut args: Vec<Expr>, span: Span) -> Result<TableSource> {
 }
 
 struct Parser {
+    text: String,
     tokens: Vec<Spanned>,
     at: usize,
     /// Calls that are open now.
@@ -189,6 +190,7 @@ impl Parser {
             return Err(Error::new(message, Span::new(0, text.len())));
         }
         Ok(Self {
+            text: text.to_owned(),
             tokens: tokenize(text)?,
             at: 0,
             depth: 0,
@@ -1375,6 +1377,7 @@ impl Parser {
         }
         let mut children = vec![];
         loop {
+            children.extend(self.tag_text().map(Expr::from));
             if self.is_symbol("<") && self.is_symbol_at(1, "/") {
                 self.at += 2;
                 if self.name("the name of the tag")? != name {
@@ -1392,18 +1395,16 @@ impl Parser {
                     Expr { kind, span }
                 }
                 Token::Symbol("{") => self.braces()?,
-                Token::End => {
+                _ => {
                     let message = format!("The tag `<{name}>` is not closed.");
                     return Err(Error::new(message, opened).suggest(GAP));
                 }
-                _ => self.tag_text().into(),
             });
         }
-        parts.push("children".into());
-        parts.push(match children.len() {
-            1 => children.remove(0),
-            _ => ExprKind::Tuple(children).into(),
-        });
+        if !children.is_empty() {
+            parts.push("children".into());
+            parts.push(ExprKind::Tuple(children).into());
+        }
         Ok(ExprKind::Tuple(parts))
     }
 
@@ -1414,25 +1415,15 @@ impl Parser {
         Ok(expr)
     }
 
-    /// The words between two tags, with single spaces.
-    fn tag_text(&mut self) -> String {
-        let mut out = String::new();
-        let mut end = None;
+    /// The text between two tags as it was written. `None` if it only breaks the line.
+    fn tag_text(&mut self) -> Option<String> {
+        let start = self.tokens[self.at.saturating_sub(1)].span.end;
         while !matches!(self.peek(), Token::Symbol("<" | "{") | Token::End) {
-            let span = self.span();
-            if end.is_some_and(|end| end < span.start) {
-                out.push(' ');
-            }
-            end = Some(span.end);
-            match self.advance() {
-                Token::Word(text) | Token::Number(text) => out.push_str(&text),
-                Token::String(text) => out.push_str(&format!("'{text}'")),
-                Token::Quoted(text) => out.push_str(&format!("\"{text}\"")),
-                Token::Symbol(text) => out.push_str(text),
-                Token::End => {}
-            }
+            self.advance();
         }
-        out
+        let text = self.text.get(start..self.span().start).unwrap_or_default();
+        let is_break = text.contains('\n') && text.trim().is_empty();
+        (!text.is_empty() && !is_break).then(|| text.to_owned())
     }
 
     /// `f'https://example.com/{properties.id}'`
