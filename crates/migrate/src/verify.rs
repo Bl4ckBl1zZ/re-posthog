@@ -943,5 +943,5 @@ async fn insights(
     // New ones of this instance have nothing to be compared with.
     let there: HashSet<i64> = there.into_iter().map(|(id,)| id).collect();
     let saved = here.into_iter().filter(|row| there.contains(&row.id));
-    api::insights(ctx, options, saved.collect(), section, say).await
+    api::insights(ctx, target, options, saved.collect(), section, say).await
 }

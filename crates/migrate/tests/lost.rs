@@ -526,10 +526,10 @@ async fn clickhouse_tables_with_similar_names() {
             "person_notes"
         ]
     );
-    expect(
-        &report,
-        &["warning tables [ClickHouse]", "nothing reads", "(4)"],
-    );
+    for name in left {
+        let item = format!("warning tables [{name}]");
+        expect(&report, &[&item, "nothing here reads"]);
+    }
     expect(&report, &["blocker tables [events]", "holds rows itself"]);
 }
 

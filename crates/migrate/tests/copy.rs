@@ -1082,6 +1082,15 @@ async fn verify_asks_both_servers() {
         assert!(body.get("$anon_distinct_id").is_none(), "{body}");
     }
 
+    // The public name can lead to the new instance by now. What was compared stays.
+    fixture.set("MIGRATE_SOURCE_API_URL", &new.uri());
+    let found = verify(&fixture).await;
+    has(&found, "is not a PostHog");
+    has(&found, "blocker insight numbers [] give other numbers");
+    has(&found, "were not compared again");
+
+    fixture.set("MIGRATE_SOURCE_API_URL", &old.uri());
+
     // One that lost a part is never equal, and a difference is no surprise.
     let lose = "UPDATE insights SET imported_filters = \
          '{\"outcome\": \"kept_only\", \"lost\": [{\"path\": \"properties[0]\", \"message\": \"missing\"}]}' \
@@ -1096,9 +1105,17 @@ async fn verify_asks_both_servers() {
     let blocked = "blocker insight numbers [] give other numbers";
     assert!(!found.iter().any(|f| f.contains(blocked)), "{found:#?}");
 
-    // The public name can lead to the new instance by now.
+    // With another query the old result says nothing.
+    let edit = "UPDATE insights SET query = query || '{\"changed\": true}'";
+    change(&fixture, edit).await;
     fixture.set("MIGRATE_SOURCE_API_URL", &new.uri());
-    has(&verify(&fixture).await, "is not a PostHog");
+    let found = verify(&fixture).await;
+    let old = ["give other numbers", "were not compared again"];
+    assert!(
+        !found.iter().any(|f| old.iter().any(|old| f.contains(old))),
+        "{found:#?}"
+    );
+    has(&found, "were not compared: that needs both servers");
 }
 
 /// What a cohort says is where the evaluator looks for it. The server that is asked knows
