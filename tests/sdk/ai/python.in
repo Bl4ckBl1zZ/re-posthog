@@ -8,3 +8,4 @@ opentelemetry-sdk
 opentelemetry-exporter-otlp-proto-http
 opentelemetry-instrumentation-openai-v2>=2.0b0
 opentelemetry-instrumentation-anthropic
+opentelemetry-util-genai==0.4b0
