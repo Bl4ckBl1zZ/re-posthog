@@ -15,6 +15,9 @@ const ROOTS: [&str; 6] = ["event", "person", "groups", "project", "source", "inp
 const MAX_DEPTH: usize = 40;
 /// Of one rendered text.
 const MAX_OUTPUT: usize = 1 << 20;
+/// Of a list or an object, and of all inputs together. A short input can name a whole event
+/// thousands of times.
+const MAX_VALUE: usize = 8 << 20;
 
 /// With the arguments it takes.
 const FUNCTIONS: &[(&str, usize, usize)] = &[
@@ -192,14 +195,15 @@ pub fn render(
         Value::String(text) => Template::parse(text)?.render(globals, escape)?,
         Value::Array(items) => {
             let items = items.iter().map(|item| render(item, globals, escape));
-            Value::Array(items.collect::<Result<_, _>>()?)
+            Value::Array(within(items, size)?)
         }
         Value::Object(items) => {
-            let mut out = Map::new();
-            for (key, item) in items {
+            let items = items.iter().map(|(key, item)| {
                 let key = text(&Template::parse(key)?.render(globals, None)?);
-                out.insert(key, render(item, globals, escape)?);
-            }
+                Ok((key, render(item, globals, escape)?))
+            });
+            let mut out = Map::new();
+            out.extend(within(items, |(key, item)| key.len() + size(item))?);
             Value::Object(out)
         }
         other => other.clone(),
@@ -220,6 +224,33 @@ fn check_size(size: usize) -> Result<(), TemplateError> {
         true => wrong("The result is longer than 1 MB."),
         false => Ok(()),
     }
+}
+
+/// About the memory of a value.
+fn size(value: &Value) -> usize {
+    let inner = match value {
+        Value::String(text) => text.len(),
+        Value::Array(items) => items.iter().map(size).sum(),
+        Value::Object(items) => items.iter().map(|(key, item)| key.len() + size(item)).sum(),
+        _ => 0,
+    };
+    inner + 32
+}
+
+fn within<T>(
+    items: impl Iterator<Item = Result<T, TemplateError>>,
+    size: impl Fn(&T) -> usize,
+) -> Result<Vec<T>, TemplateError> {
+    let mut sum = 0;
+    let items = items.map(|item| {
+        let item = item?;
+        sum += size(&item);
+        match sum > MAX_VALUE {
+            true => wrong("The result is longer than 8 MB."),
+            false => Ok(item),
+        }
+    });
+    items.collect()
 }
 
 struct Parser {
@@ -801,13 +832,14 @@ impl Expr {
             Self::Field(..) => self.find(globals)?.into_owned(),
             Self::Array(items) => {
                 let items = items.iter().map(|item| item.eval(globals));
-                Value::Array(items.collect::<Result<_, _>>()?)
+                Value::Array(within(items, size)?)
             }
             Self::Object(items) => {
+                let items = items
+                    .iter()
+                    .map(|(key, value)| Ok((text(&key.eval(globals)?), value.eval(globals)?)));
                 let mut out = Map::new();
-                for (key, value) in items {
-                    out.insert(text(&key.eval(globals)?), value.eval(globals)?);
-                }
+                out.extend(within(items, |(key, value)| key.len() + size(value))?);
                 Value::Object(out)
             }
             Self::Not(inner) => (!is_true(&inner.eval(globals)?)).into(),
@@ -1206,6 +1238,26 @@ mod tests {
         assert!(Template::parse(&deep).is_err());
         let deep = format!("{{{}1}}", "- ".repeat(5000));
         assert!(Template::parse(&deep).is_err());
+    }
+
+    /// 20,000 times the event, in 120 KB of input.
+    #[test]
+    fn an_event_cannot_be_multiplied() {
+        let globals = json!({"event": {"text": "x".repeat(100_000)}});
+        let list = format!("{{jsonStringify([{}])}}", "event,".repeat(1000));
+        let object = format!("{{ {{{}}} }}", "now(): event,".repeat(1000));
+        let fields = (0..1000).map(|n| (n.to_string(), json!("{event}")));
+        for input in [
+            json!(list),
+            json!(object.replace("now()", "event.text")),
+            json!(vec!["{event}"; 1000]),
+            Value::Object(fields.collect()),
+        ] {
+            // Keys that are the same count as well.
+            let error = render(&input, &globals, None).unwrap_err();
+            assert!(error.0.contains("longer than"), "{error}");
+        }
+        assert!(render(&json!(vec!["{event}"; 10]), &globals, None).is_ok());
     }
 
     #[test]
