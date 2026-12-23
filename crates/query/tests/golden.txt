@@ -21,8 +21,8 @@ SELECT person.properties.email, toStartOfWeek(timestamp) FROM events
 => Text("Europe/Berlin"), Text("email")
 
 SELECT person.properties.email, company.properties.size FROM events WHERE properties.price > 5 AND properties.plan != 'free'
-=> SELECT t0.c2 AS c3, t0.c5 AS c6 FROM (SELECT p.c1 AS c2, g0.c4 AS c5, accurateCastOrNull(JSONExtract(r.p_custom, {p0:String}, 'Nullable(String)'), 'Float64') AS c7, JSONExtract(r.p_custom, {p1:String}, 'Nullable(String)') AS c8 FROM (SELECT *, p_custom FROM events FINAL WHERE team_id = 7) AS r LEFT JOIN (SELECT r.distinct_id AS distinct_id, r.person_id AS person_id FROM (SELECT * FROM person_overrides FINAL WHERE team_id = 7) AS r WHERE (r.is_deleted = 0)) AS o ON (o.distinct_id = r.distinct_id) LEFT JOIN (SELECT JSONExtract(r.properties, {p2:String}, 'Nullable(String)') AS c1, r.id AS key FROM (SELECT * FROM persons FINAL WHERE team_id = 7) AS r WHERE (r.is_deleted = 0)) AS p ON (p.key = if(notEmpty(o.distinct_id), o.person_id, r.person_id)) LEFT JOIN (SELECT JSONExtract(r.properties, {p3:String}, 'Nullable(String)') AS c4, r.group_key AS key FROM (SELECT * FROM groups FINAL WHERE team_id = 7) AS r WHERE ((r.is_deleted = 0) AND (r.type_index = 0))) AS g0 ON (g0.key = r.group_0)) AS t0 WHERE (ifNull((t0.c7 > 5), false) AND ifNull((t0.c8 != {p4:String}), true)) LIMIT 101
-=> Text("price"), Text("plan"), Text("email"), Text("size"), Text("free")
+=> SELECT t0.c2 AS c3, t0.c5 AS c6 FROM (SELECT p.c1 AS c2, g0.c4 AS c5, accurateCastOrNull(JSONExtract(r.p_custom, {p0:String}, 'Nullable(String)'), 'Float64') AS c7, JSONExtract(r.p_custom, {p1:String}, 'Nullable(String)') AS c8 FROM (SELECT *, p_custom FROM events FINAL WHERE team_id = 7) AS r LEFT JOIN (SELECT r.distinct_id AS distinct_id, r.person_id AS person_id FROM (SELECT * FROM person_overrides FINAL WHERE team_id = 7) AS r WHERE (r.is_deleted = 0)) AS o ON (o.distinct_id = r.distinct_id) LEFT JOIN (SELECT r.p_email AS c1, r.id AS key FROM (SELECT *, p_email FROM persons FINAL WHERE team_id = 7) AS r WHERE (r.is_deleted = 0)) AS p ON (p.key = if(notEmpty(o.distinct_id), o.person_id, r.person_id)) LEFT JOIN (SELECT JSONExtract(r.properties, {p2:String}, 'Nullable(String)') AS c4, r.group_key AS key FROM (SELECT * FROM groups FINAL WHERE team_id = 7) AS r WHERE ((r.is_deleted = 0) AND (r.type_index = 0))) AS g0 ON (g0.key = r.group_0)) AS t0 WHERE (ifNull((t0.c7 > 5), false) AND ifNull((t0.c8 != {p3:String}), true)) LIMIT 101
+=> Text("price"), Text("plan"), Text("size"), Text("free")
 
 SELECT id FROM persons WHERE properties.age > 30 AND id IN COHORT 'fans'
 => SELECT t0.c1 AS c2 FROM (SELECT r.id AS c1, JSONExtract(r.properties, {p0:String}, 'Nullable(String)') AS c3, r.id AS key FROM (SELECT * FROM persons FINAL WHERE team_id = 7) AS r WHERE (r.is_deleted = 0)) AS t0 WHERE (ifNull((accurateCastOrNull(t0.c3, 'Float64') > 30), false) AND (t0.c1 IN (SELECT r.person_id AS person_id FROM (SELECT * FROM cohort_members FINAL WHERE team_id = 7) AS r WHERE ((r.cohort_id = 3) AND (r.version = 12))))) LIMIT 101
@@ -67,10 +67,12 @@ SELECT toDate('2024-13-01x') = timestamp, timestamp > 'tomorrow' FROM events
 => `tomorrow` is not a date or time. (line 1, column 55) Write it as `2024-12-31` or `2024-12-31 23:59:59`.
 
 SELECT count() FROM events WHERE $group_0 = 'acme' AND event != 'x'
-=> ?
+=> SELECT count() AS c1 FROM (SELECT r.group_0 AS c2, r.event AS c3 FROM (SELECT * FROM events FINAL PREWHERE distinct_id IN (SELECT distinct_id FROM events WHERE team_id = 7 AND group_0 = {p0:String}) WHERE team_id = 7) AS r) AS t0 WHERE ((t0.c2 = {p0:String}) AND (t0.c3 != {p1:String})) LIMIT 101
+=> Text("acme"), Text("x")
 
 SELECT properties.email, properties.name.first, properties.plan FROM persons WHERE id IN ['0197c5a0-0000-7000-8000-000000000001']
-=> ?
+=> SELECT t0.c1 AS c2, t0.c3 AS c4, t0.c5 AS c6 FROM (SELECT r.p_email AS c1, JSONExtract(r.properties, {p0:String}, {p1:String}, 'Nullable(String)') AS c3, JSONExtract(r.properties, {p2:String}, 'Nullable(String)') AS c5, r.id AS c7, r.id AS key FROM (SELECT *, p_email FROM persons FINAL WHERE team_id = 7) AS r WHERE (r.is_deleted = 0)) AS t0 WHERE (t0.c7 IN tuple({p3:UUID})) LIMIT 101
+=> Text("name"), Text("first"), Text("plan"), Text("0197c5a0-0000-7000-8000-000000000001")
 
 SELECT event FROM events WHERE person_id = '0197c5a0-0000-7000-8000-000000000001' AND event != 'x'
 => SELECT t0.c1 AS c2 FROM (SELECT r.event AS c1, if(notEmpty(o.distinct_id), o.person_id, r.person_id) AS c3 FROM (SELECT * FROM events FINAL PREWHERE distinct_id IN (SELECT distinct_id FROM events WHERE team_id = 7 AND person_id = {p0:UUID} UNION DISTINCT SELECT distinct_id FROM person_overrides FINAL WHERE team_id = 7 AND is_deleted = 0 AND person_id = {p0:UUID}) WHERE team_id = 7) AS r LEFT JOIN (SELECT r.distinct_id AS distinct_id, r.person_id AS person_id FROM (SELECT * FROM person_overrides FINAL WHERE team_id = 7) AS r WHERE (r.is_deleted = 0)) AS o ON (o.distinct_id = r.distinct_id)) AS t0 WHERE ((t0.c3 = {p0:UUID}) AND (t0.c1 != {p1:String})) LIMIT 101
