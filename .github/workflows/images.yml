@@ -3,7 +3,7 @@
 # `images` builds and tests both and keeps them for three days. The others build nothing
 # and take the arm64 image of such a run (`-f run=<id>`): `dokploy` tests the stack in a
 # real Dokploy, `update` an update from the image of an older run (`-f old=<id>`) under
-# load, `disks` full and broken disks (`-f parts="load broken"` for some of it).
+# load and data that does not fit together, `disks` full and broken disks (`-f parts="load broken"` for some of it).
 # `scripts` runs only the tests of the scripts.
 # A version tag also publishes: `push` puts both tested images on ghcr.io as
 # <tag>-amd64 and <tag>-arm64, and <tag> as the list of both, from which Docker takes
@@ -83,6 +83,8 @@ jobs:
             docker tag analytics:test "analytics:$name"
           done
       - run: bash deploy/test/update-real.sh analytics:old analytics:new
+      - if: '!cancelled()'
+        run: bash deploy/test/log-real.sh analytics:old analytics:new
   dokploy:
     if: inputs.test == 'dokploy'
     runs-on: ubuntu-24.04-arm
