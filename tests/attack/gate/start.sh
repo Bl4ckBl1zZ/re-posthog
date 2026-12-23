@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Starts all attacks of a round, once, when the orchestrator says so. In Git Bash on the PC:
+#   bash tests/attack/gate/start.sh <final commit> <folder for the logs>
+# First it waits here for the files of `tools/round build`, since a VM that waits costs hours. Then one.sh and two.sh run
+# at the same time, each on a default VM of its own. Everything is of that commit, also the attacks.
+set -euo pipefail
+commit=$(git rev-parse --verify "$1^{commit}")
+mkdir -p "$2"
+logs=$(cd "$2" && pwd)
+# This one leaves a server stuck, which the final build then has to rescue.
+old=7b5c74cae4aab481c16e993bea90db801845c391
+files=(loadgen loadcheck analytics-amd64.tar.gz)
+say() { echo "$(date +%T) $*"; }
+for file in one two net; do
+  git cat-file -e "$commit:tests/attack/gate/$file.sh" 2> /dev/null || { say "$commit has no tests/attack/gate/$file.sh, so it lacks the attacks. Nothing was started"; exit 1; }
+done
+
+are_there() { # commit file...
+  MSYS_NO_PATHCONV=1 wsl -d rewrite -e bash -c 'cd "/home/dev/round/$0" 2> /dev/null || exit 1
+    for file in "$@"; do grep -qE " [ *]?$file\$" SHA256SUMS && [[ -s $file ]] || exit 1; done' "$@" < /dev/null
+}
+are_there "$old" analytics-amd64.tar.gz || { say "the old image is not in /home/dev/round/$old. Nothing was started"; exit 1; }
+say "waiting for the files of $commit"
+until are_there "$commit" "${files[@]}"; do
+  if ((SECONDS > 4 * 3600)); then say "no files after 4 hours. Nothing was started"; exit 1; fi
+  sleep 20
+done
+
+source=$(mktemp -d)/source
+git worktree add -q --detach "$source" "$commit"
+trap 'git worktree remove --force "$source"' EXIT
+(
+  cd "$source"
+  bash tools/round take "$old" analytics-amd64.tar.gz
+  mv round.tmp/analytics-amd64.tar.gz round.tmp/old-analytics-amd64.tar.gz
+  bash tools/round take "$commit" "${files[@]}"
+) < /dev/null
+say "the files are there and checked, asking for two VMs"
+
+job() { # name lane:port
+  local code=0
+  MSYS_NO_PATHCONV=1 wsl -d rewrite -e dev boat-run --size default "$2" "$(cygpath -m "$source")" -- timeout 58m bash "tests/attack/gate/$1.sh" < /dev/null > "$logs/$1.txt" 2>&1 || code=$?
+  say "$1 has ended with $code, see $logs/$1.txt"
+  return "$code"
+}
+job one aix:29300 & first=$!
+job two aiy:29400 & second=$!
+code=0
+wait "$first" || code=1
+wait "$second" || code=1
+exit "$code"

@@ -57,6 +57,39 @@ export class ComposeStack implements Running {
     await this.ready("app", 120);
   }
 
+  /** Another version of the app on the same data. The old one is stopped before, as somebody does it by hand. */
+  async updateApp(image: string) {
+    await compose("stop", "app");
+    const file = join(dir, "override.json");
+    const override = JSON.parse(readFileSync(file, "utf8"));
+    override.services.app.image = image;
+    writeFileSync(file, JSON.stringify(override));
+    await compose("up", "-d");
+    await this.look("app");
+  }
+
+  /** The app with nothing on its disk, also nothing that it cannot get past. The databases stay. */
+  async emptyApp() {
+    await compose("rm", "--stop", "--force", "app");
+    await run("docker", ["volume", "rm", "-f", `${project}_app-data`]);
+    await compose("up", "-d");
+    // Without this it takes no events, as somebody could have lost the volume.
+    await until("the app gives up the old log", 60, () => run("docker", ["exec", name("app"), "/analytics", "log", "accept"]).then(() => true, () => false));
+    await this.restart("app");
+    await this.ready("app", 120);
+  }
+
+  /** Commands of a page of the docs, as somebody types them in the folder of the compose file: with a terminal. */
+  async typed(commands: string): Promise<string> {
+    const file = join(dir, "typed.sh");
+    writeFileSync(file, `cd '${dir}'\nexport COMPOSE_PROJECT_NAME='${project}' COMPOSE_FILE=compose.yml:override.json\nset -e\n${commands}\n`);
+    // Errors are in the text too, as a terminal has only one stream.
+    const text = (await run("script", ["-qc", `bash '${file}'; echo "ended with $?"`, "/dev/null"])).replaceAll("\r", "").trimEnd();
+    await this.look("app");
+    if (!text.endsWith("ended with 0")) throw new Error(text.slice(-1000));
+    return text.slice(0, -"ended with 0".length);
+  }
+
   /** In the network of the app, where this machine can reach it without the port that is published. */
   async address(service: Service): Promise<string> {
     const text = await run("docker", ["inspect", "-f", `{{with index .NetworkSettings.Networks "${project}_web"}}{{.IPAddress}}{{end}}`, name(service)]);
