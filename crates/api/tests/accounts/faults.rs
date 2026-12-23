@@ -170,10 +170,12 @@ async fn wrong_codes_from_everywhere_do_not_stop_the_right_one() {
         assert_eq!(send(&format!("203.0.113.{number}"), "x").await, 400);
     }
     assert_eq!(send(HOME, &code(&secret, 0)).await, 200);
-    // An address that is known has the same limit as others.
-    for _ in 0..10 {
+    // An address that is known has the same limit as others: ten. One of the 80 has the same
+    // place in the limiter in about 1 of 200 runs, and then it has used one of them.
+    for _ in 0..9 {
         assert_eq!(send(HOME, "x").await, 400);
     }
+    assert!([400, 429].contains(&send(HOME, "x").await));
     assert_eq!(send(HOME, "x").await, 429);
 }
 
