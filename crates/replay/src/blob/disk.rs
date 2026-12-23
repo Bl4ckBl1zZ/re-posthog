@@ -90,6 +90,15 @@ fn renew_directories(directory: &Path) -> io::Result<()> {
     sync_directory(directory)
 }
 
+fn give_up(failed: &mut Option<String>, what: &str, error: &io::Error) -> io::Error {
+    let why = format!(
+        "no more files are stored until a restart, since the disk failed to {what}: {error}"
+    );
+    tracing::error!("{why}");
+    *failed = Some(why.clone());
+    io::Error::other(why)
+}
+
 impl Names {
     fn fail(&self, why: String) {
         *lock(&self.failed) = Some(why);
@@ -97,6 +106,11 @@ impl Names {
 
     fn work(&self) {
         *lock(&self.failed) = None;
+    }
+
+    /// The server ends when it sees this, and checks everything as it starts again.
+    fn give_up(&self, what: &str, error: &io::Error) -> io::Error {
+        give_up(&mut lock(&self.failed), what, error)
     }
 
     /// Makes sure that the names of all directories are on the disk. Renames them only if
@@ -149,13 +163,7 @@ impl Names {
         }
         for directory in directories {
             if let Err(error) = sync(directory) {
-                let why = format!(
-                    "no more files are stored until a restart, since the disk failed to \
-                     sync a directory: {error}"
-                );
-                tracing::error!("{why}");
-                *failed = Some(why.clone());
-                return Err(io::Error::other(why));
+                return Err(give_up(&mut failed, "sync a directory", &error));
             }
         }
         Ok(())
@@ -249,6 +257,10 @@ fn put(root: &Path, names: &Names, key: &str, data: &[u8]) -> io::Result<()> {
         let levels = parent.ancestors();
         let levels = levels.take_while(|directory| directory.starts_with(root));
         names.sync(levels, sync_directory)?;
+        // If the disk goes away during a sync, the kernel can say that the sync worked,
+        // although nothing was stored. Every later change fails then.
+        file.set_modified(SystemTime::now())
+            .map_err(|error| names.give_up("change a file", &error))?;
         if let Some(note) = note {
             // If it stays, the next start does more than it has to.
             let _ = fs::remove_file(note);

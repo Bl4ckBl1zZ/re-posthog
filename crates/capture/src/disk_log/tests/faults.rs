@@ -79,6 +79,34 @@ async fn a_failed_sync_stops_writes_until_a_restart() {
     }
 }
 
+/// A disk that goes away during a sync: the kernel can say that the sync worked, although
+/// nothing was stored, and only the next write fails.
+#[tokio::test]
+async fn a_sync_counts_only_if_the_next_write_works() {
+    let fs = SimFs::new();
+    let log = open(&fs, &small()).unwrap();
+    append(&log, "before").await.unwrap();
+    fs.lie(true, true);
+    // The records are written, the end file is not.
+    fs.fail(1, Some(Op::Write), Fault::Eio);
+    let result = append(&log, "gone").await;
+    assert!(matches!(result, Err(LogError::Unavailable(_))));
+    // The server sees this, ends, and starts again.
+    assert!(log.failure().is_some());
+    // Nobody can read what may be gone, and nothing more is acknowledged.
+    assert_eq!(log.bounds(Events).await.unwrap(), 0..1);
+    for stream in [Events, Replay] {
+        let later = log.append(stream, vec![Bytes::from("later")]).await;
+        assert!(matches!(later, Err(LogError::Unavailable(_))));
+    }
+    drop(log);
+    fs.lie(false, false);
+    fs.crash(None);
+    let log = open(&fs, &small()).unwrap();
+    assert_eq!(log.bounds(Events).await.unwrap(), 0..1);
+    assert_eq!(append(&log, "sent again").await.unwrap(), 1);
+}
+
 #[tokio::test]
 async fn a_failed_write_leaves_nothing_behind() {
     for fault in [Fault::Eio, Fault::ShortThenFull, Fault::Partial] {

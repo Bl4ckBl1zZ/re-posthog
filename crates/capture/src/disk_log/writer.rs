@@ -261,9 +261,24 @@ impl Writer {
             self.shared.failure.set(what, &error);
             return Err(Failed::ForGood);
         }
+        let end = first + u64::from(count);
+        // If the disk goes away during a sync, the kernel can say that the sync worked,
+        // although nothing was stored. Every later write fails then. So nothing is
+        // acknowledged before a write after the sync has worked too.
+        let written = self.end_file.write(End {
+            offset: end,
+            running,
+        });
+        if let Err(error) = written {
+            let what = "write of the end file failed";
+            self.shared.failure.set(what, &error);
+        }
+        // Another stream, on the same disk, may have been the first to notice.
+        if self.shared.failure.get().is_some() {
+            return Err(Failed::ForGood);
+        }
         active.len += bytes;
 
-        let end = first + u64::from(count);
         {
             let mut state = self.shared.state();
             state.end = end;
@@ -281,15 +296,6 @@ impl Writer {
         counters.write_problem.clear();
         self.shared.set_refused(false);
         self.shared.end.send_replace(end);
-        // These records are durable, so they are acknowledged in any case.
-        if let Err(error) = self.end_file.write(End {
-            offset: end,
-            running,
-        }) {
-            self.shared
-                .failure
-                .set("write of the end file failed", &error);
-        }
         Ok(first)
     }
 
