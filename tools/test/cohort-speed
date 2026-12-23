@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Cohorts at full size: 1,000,000 persons, and cohorts of 500,000 members over the 90
+# million events of `insight-speed fill`, which must have run in this lane. Postgres has the
+# limits of the real one too. Shows how fast cohorts are calculated, and what insights,
+# flags and new events notice of it. About 7 minutes; removes its own rows again.
+#   cohort-speed
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+name=cohort-speed-$LANE
+port=$((LANE_PORT_FIRST + 61))
+export CLICKHOUSE_URL=http://127.0.0.1:$((LANE_PORT_FIRST + 60)) CLICKHOUSE_USER=analytics CLICKHOUSE_PASSWORD=speed CLICKHOUSE_DATABASE=analytics
+export DATABASE_URL=postgres://analytics:speed@127.0.0.1:$port/analytics
+# Without the slow linking of a real release.
+export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+image=$(grep -o 'postgres:[^ ]*@sha256:[^ ]*' deploy/compose.yml | head -1)
+run() { cargo test -q --release -p app-cohorts --test speed -- --ignored --exact --nocapture "$1"; }
+
+cargo test -q --release -p app-cohorts --test speed --no-run
+docker rm -fv "$name" >/dev/null 2>&1 || true
+finish() {
+  run clean_up || true
+  docker rm -fv "$name" >/dev/null
+}
+trap finish EXIT
+mapfile -t options < <(sed -n 's/^      - \(-c[a-z_]*=[^ ]*\)$/\1/p' deploy/compose.yml)
+docker run -d --name "$name" --label job=rewrite --memory 512m --memory-swap 512m --shm-size 128m \
+  -e POSTGRES_USER=analytics -e POSTGRES_PASSWORD=speed -e POSTGRES_DB=analytics -p "127.0.0.1:$port:5432" \
+  "$image" postgres "${options[@]}" >/dev/null
+for _ in $(seq 60); do docker exec "$name" pg_isready -q -h 127.0.0.1 -U analytics && break; sleep 1; done
+run fill
+run measure

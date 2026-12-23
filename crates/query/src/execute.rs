@@ -28,6 +28,8 @@ pub struct Limits {
     /// Rows times columns, and everything inside lists.
     pub result_values: usize,
     pub threads: u32,
+    /// Queries with a higher number give way to those with a lower one.
+    pub priority: u32,
 }
 
 impl Default for Limits {
@@ -40,16 +42,18 @@ impl Default for Limits {
             result_bytes: 10_000_000,
             result_values: 400_000,
             threads: 2,
+            priority: 1,
         }
     }
 }
 
 impl Limits {
-    fn settings(&self) -> [(&'static str, u64); 23] {
+    fn settings(&self) -> [(&'static str, u64); 24] {
         [
             ("max_execution_time", self.timeout.as_secs().max(1)),
             ("max_memory_usage", self.memory_bytes),
             ("max_threads", self.threads.into()),
+            ("priority", self.priority.into()),
             ("max_rows_to_read", self.read_rows),
             ("max_result_bytes", self.result_bytes),
             ("max_bytes_before_external_group_by", self.spill_bytes),
@@ -232,6 +236,17 @@ pub(crate) async fn fetch<H: Send + 'static>(
         true => Err(RunError::Limit(TOO_LARGE)),
         false => Ok(body),
     }
+}
+
+/// For background work with many rows, outside of the queue that people wait in: use a
+/// lower priority in `limits`.
+pub async fn each_row(
+    database: &Database,
+    query: &Compiled,
+    limits: Limits,
+    each: impl FnMut(&[u8]) -> Result<(), RunError>,
+) -> Result<(), RunError> {
+    walk(database, query, limits, (), each).await
 }
 
 /// Runs the query and gives each row to `each` as a JSON list, while ClickHouse makes

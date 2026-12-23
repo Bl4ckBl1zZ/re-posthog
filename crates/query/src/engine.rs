@@ -9,7 +9,9 @@ use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::{TeamId, UserId};
 use app_core::persons::PersonStore;
-use app_core::query::{Freshness, QueryEngine, QueryRequest, QueryResponse};
+use app_core::query::{
+    Freshness, PERSON_COLUMNS, People, QueryEngine, QueryRequest, QueryResponse,
+};
 use app_core::teams::{Team, TeamDirectory};
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -27,6 +29,7 @@ use crate::events_query::EventsQuery;
 use crate::execute::{Database, Limits, Rows, RunError, count_values, fetch, walk};
 use crate::filters::{Filters, Rules, Scope, constant, properties};
 use crate::hogql::ast::{self, ExprKind};
+use crate::hogql::build::{call, field, select};
 use crate::hogql::schema::View;
 use crate::hogql::{
     self, Action, Cohort, Compiled, Environment, Input, Inputs, Options, ParamValue, PropertyOwner,
@@ -962,6 +965,94 @@ impl QueryEngine for Engine {
             _ => Err(ApiError::invalid(
                 "query",
                 format!("Queries of kind `{kind}` are not supported."),
+            )),
+        }
+    }
+
+    async fn people(&self, team: TeamId, query: &Value) -> Result<People, ApiError> {
+        let node = unwrap(query);
+        let target = self.target(team).await?;
+        match node["kind"].as_str() {
+            Some("HogQLQuery") => self.hogql_people(&target, node).await,
+            Some("ActorsQuery") => {
+                let insight = Insight::new(self, &target, Some(Duration::ZERO));
+                insight.people(node).await
+            }
+            _ => {
+                let detail =
+                    "Persons can come from an SQL query, or from the persons of an insight.";
+                Err(ApiError::invalid("query", detail))
+            }
+        }
+    }
+}
+
+/// More persons in one list need too much memory.
+pub(crate) const MAX_PEOPLE: usize = 1_000_000;
+
+impl Engine {
+    async fn hogql_people(&self, target: &Target, node: &Value) -> Result<People, ApiError> {
+        let node: HogQlQuery = read("query", node)?;
+        let author = |error: QueryError| error.for_author(&node.query);
+        let made = || {
+            let mut query = parse_query(&node.query)?;
+            let filters = node.prepare(&mut query, target)?;
+            let options = Options {
+                filters: Some(filters),
+                now: target.clock.now,
+                ..Options::default()
+            };
+            let columns = compile(&query, &target.environment, &options)?.columns;
+            Ok::<_, QueryError>((query, options, columns))
+        };
+        let (query, options, columns) = made().map_err(author)?;
+        let mut names = PERSON_COLUMNS.into_iter();
+        let column = names.find(|name| columns.iter().any(|column| column == name));
+        let column = column.ok_or_else(|| {
+            let detail = "The query must have a column person_id or distinct_id.";
+            ApiError::invalid("query", detail)
+        })?;
+        let ids = select([call("toString", [field(["found", column])]).named("id")]);
+        let ids = ids.distinct().from_query(query, "found").build();
+        Ok(People {
+            ids: self.all_ids(target, &ids, options).await?,
+            are_distinct_ids: column == "distinct_id",
+        })
+    }
+
+    /// The first column of all rows.
+    pub(crate) async fn all_ids(
+        &self,
+        target: &Target,
+        query: &ast::Query,
+        options: Options,
+    ) -> Result<Vec<String>, ApiError> {
+        let run = Run {
+            options: Options {
+                default_limit: MAX_PEOPLE as u64,
+                max_limit: MAX_PEOPLE as u64,
+                ..options
+            },
+            limits: Limits {
+                // The rows are read one after the other.
+                result_bytes: 1_000_000_000,
+                ..Limits::default()
+            },
+            max_age: Duration::ZERO,
+        };
+        let add = |ids: &mut Vec<String>, line: &[u8]| {
+            let (id,): (Option<String>,) =
+                serde_json::from_slice(line).map_err(|error| RunError::Other(error.into()))?;
+            ids.extend(id.filter(|id| !id.is_empty()));
+            Ok(())
+        };
+        let folded = self.fold(target, query, &run, "ids".into(), add).await;
+        let ids = folded.map_err(QueryError::for_reader)?.0;
+        match ids.len() < MAX_PEOPLE {
+            true => Ok(ids),
+            false => Err(ApiError::invalid(
+                "query",
+                "The query has 1,000,000 persons or more.",
             )),
         }
     }

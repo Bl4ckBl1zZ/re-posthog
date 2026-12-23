@@ -10,7 +10,6 @@ use app_query::hogql::ast::{CompareOp, Expr, Query};
 use app_query::hogql::build::*;
 use app_query::hogql::error::{Error, Span as Place};
 use serde_json::Value;
-use uuid::Uuid;
 
 use crate::criteria::{self, Behaviour, Compare, Count, Criterion, Kind, Node, Subject, Window};
 
@@ -122,16 +121,10 @@ struct Planner<'a> {
     path: Vec<i64>,
 }
 
-/// The ids of `limit` members of the dynamic cohort `id` that come after `after`, in order. A cohort inside a cohort
+/// The ids of all members of the dynamic cohort `id`. A cohort inside a cohort
 /// is put in with its criteria, so that the result does not depend on when the other one
 /// was calculated.
-pub fn members(
-    target: &Target,
-    known: &Known,
-    id: i64,
-    after: Option<Uuid>,
-    limit: u32,
-) -> Result<Query> {
+pub fn members(target: &Target, known: &Known, id: i64) -> Result<Query> {
     let mut planner = Planner {
         target,
         known,
@@ -139,12 +132,7 @@ pub fn members(
     };
     let condition = planner.cohort(id)?;
     let query = select([field(["persons", "id"])]).from("persons");
-    let mut query = query.filter(condition);
-    if let Some(after) = after {
-        query = query.filter(compare(CompareOp::Gt, field(["persons", "id"]), after));
-    }
-    let query = query.order_by(field(["persons", "id"]), Order::Asc);
-    Ok(query.limit(limit).build())
+    Ok(query.filter(condition).build())
 }
 
 fn op(compare: Compare) -> CompareOp {
