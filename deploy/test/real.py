@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
 """A user of the real server. Usage: real.py <url> <session file> signup | load <file> <seconds> | check"""
-import json, sys, time, urllib.request, uuid
+import json, os, ssl, sys, time, urllib.error, urllib.request, uuid
 
 url, session, command = sys.argv[1:4]
+# The certificate of a test proxy.
+if os.environ.get("INSECURE"):
+    ssl._create_default_https_context = ssl._create_unverified_context
+
+
+class Again(Exception):
+    pass
 
 
 def call(method, path, body=None, headers={}):
@@ -13,7 +20,14 @@ def call(method, path, body=None, headers={}):
         with urllib.request.urlopen(request, timeout=30) as answer:
             return json.loads(answer.read() or b"null"), answer.headers
     except urllib.error.HTTPError as error:
+        # As an SDK does it: events that were not accepted are sent again.
+        if command == "load" and error.code >= 500 or error.code in (404, 429) and command == "load":
+            raise Again from error
         sys.exit(f"{method} {path}: {error.code} {error.read()[:300]}")
+    except (OSError, urllib.error.URLError) as error:
+        if command == "load":
+            raise Again from error
+        raise
 
 
 if command == "signup":
@@ -31,8 +45,13 @@ if command == "signup":
 cookie, project, token = json.load(open(session))
 
 
-def send(events):
-    call("POST", "/batch/", {"api_key": token, "batch": events})
+def send(path, body):
+    """Until it is accepted."""
+    while True:
+        try:
+            return call("POST", path, body)
+        except Again:
+            time.sleep(0.5)
 
 
 def event(name, person, properties):
@@ -46,9 +65,9 @@ if command == "load":
             anonymous, person, recording = str(uuid.uuid4()), f"user-{uuid.uuid4()}", str(uuid.uuid4())
             events = [event("opened", anonymous, {"$session_id": recording}) for _ in range(5)]
             events.append(event("$identify", person, {"$anon_distinct_id": anonymous, "$set": {"plan": "pro"}}))
-            send(events)
+            send("/batch/", {"api_key": token, "batch": events})
             now = int(time.time() * 1000)
-            call("POST", "/s/", {"api_key": token, "event": "$snapshot", "distinct_id": person, "properties": {
+            send("/s/", {"api_key": token, "event": "$snapshot", "distinct_id": person, "properties": {
                 "distinct_id": person, "token": token, "$session_id": recording, "$window_id": recording,
                 "$snapshot_bytes": 200, "$snapshot_data": [
                     {"type": 4, "timestamp": now, "data": {"href": "https://example.com", "width": 100, "height": 100}},

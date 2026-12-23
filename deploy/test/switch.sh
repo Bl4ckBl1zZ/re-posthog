@@ -111,6 +111,8 @@ leftovers_and_damaged_recordings() {
   file=$(inside "head -1 /b/$FIRST/recordings.tsv | cut -f1")
   inside "printf damaged | dd of='/b/recordings/${file:0:2}/$file' conv=notrunc status=none"
   refuses "$file" "$DIR/analytics" verify "$FIRST"
+  # A month later.
+  inside 'touch -d "24 days ago" /b/.checked/*'
   quietly analytics backup
   grep -q 'is repaired' "$WORK/out" || fail 'no message'
   quietly analytics verify "$FIRST"

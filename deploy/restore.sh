@@ -12,7 +12,7 @@
 #   finish    The replaced data stays, as analytics_before_<time> and
 #             <name>.before-<time>, until `restore --finish`.
 
-STATE=$HERE/.restore
+STATE=$KEEP/.restore
 
 restore_pending() { [[ -s $STATE ]]; }
 pending() { sed -n "s/^$1=//p" "$STATE"; }
@@ -256,7 +256,10 @@ if [[ -z $2 ]]; then [[ -d log && ! -e .new-log && ! -e .new-ingest ]]; fi
 END
   if database_exists analytics_new || ! database_exists analytics; then die "Postgres was not switched"; fi
   if clickhouse_exists analytics_new || ! clickhouse_exists analytics; then die "ClickHouse was not switched"; fi
-  if [[ -n $with_version ]]; then set_setting ANALYTICS_IMAGE "$image"; fi
+  if [[ -n $with_version ]]; then
+    set_setting ANALYTICS_IMAGE "$image"
+    if [[ -n $DOKPLOY ]]; then warn "set ANALYTICS_IMAGE=$image and the tag of the files in Dokploy too, before the next deployment."; fi
+  fi
   # From here on all parts fit together, and the app may change them: a repeated
   # restore must not move the log back again.
   echo "switched=1" >> "$STATE"

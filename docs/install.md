@@ -65,22 +65,67 @@ Every night at 3:15, as root:
 Set a copy to S3 in `.env` too: a backup on the same disk does not survive the
 server. See [operations.md](operations.md#backups).
 
-## Dokploy and similar panels
-The panel starts the stack, so do not run `install`.
+## Dokploy
+Dokploy starts the stack, so do not run `install` or `update`. Tested with v0.31.
 
-1. Create a Compose service from this repository with the path
-   `deploy/compose.yml`, at a version tag.
-2. Fill in the environment from `deploy/.env.example`. Set `BACKUP_DIR` to an
-   absolute path such as `/var/backups/myproject`: panels replace their checkout on
-   every deployment, and a relative folder would go with it. Every installation needs
-   its own folder.
-3. Point the domain at service `app`, port 8000. The panel's proxy then reaches it
-   over a Docker network, and other containers in that network can too, with any
-   `X-Forwarded-For` they like. Share it only with containers you trust.
-4. If two stacks need port 8000 on this server, set `HTTP_BIND=127.0.0.1:8001`.
+1. Create a **Compose** service of the type *Docker Compose*. Under *Provider*, choose
+   this repository, a version tag such as `v0.1.0` as the branch, and
+   `deploy/compose.yml` as the compose path.
+2. If the image is private, add `ghcr.io` under *Registry* first, with a token that may
+   read packages.
+3. Under *Environment*, set these. Make the secrets once, and keep a copy of all of it
+   somewhere else, since a backup has none of them:
 
-Do not run `update` here; change the image and the tag in the panel, after a backup.
-The other commands work from a checkout on the server, with the project name that
-`docker compose ls` shows:
+        ANALYTICS_IMAGE=ghcr.io/bl4ckbl1zz/re-posthog:v0.1.0
+        PUBLIC_URL=https://analytics.example.com
+        SECRET_KEY=            # openssl rand -base64 32
+        POSTGRES_PASSWORD=     # openssl rand -hex 32, for each of these
+        CLICKHOUSE_PASSWORD=
+        CLICKHOUSE_READ_PASSWORD=
+        BACKUP_DIR=/var/backups/analytics
+
+   `BACKUP_DIR` must be an absolute path, another one for each installation: Dokploy
+   deletes its checkout on every deployment. More settings are in
+   [.env.example](../deploy/.env.example).
+4. Under *Domains*, add your domain for the service `app`, port 8000, with HTTPS and
+   Let's Encrypt.
+5. Press *Deploy*. The app is ready when `https://<domain>/_ready` says so.
+
+Port 8000 of the server is taken on 127.0.0.1. If something else has it, set
+`HTTP_BIND=127.0.0.1:8001`. The app is in the network that all stacks of Dokploy share.
+A container there can reach it without the proxy and invent any client address, so run
+only software there that you trust, or turn on *Isolated Deployment*.
+
+### Backups
+Under *Schedules*, add a job for the Dokploy server with the cron expression
+`15 3 * * *` and this script. The name of the folder is the *App Name* of the service:
+
+    #!/bin/bash
+    cd /etc/dokploy/compose/<app name>/code/deploy
+    ./analytics backup
+
+*Run manually* tests it, and its log shows the result. All other commands work in the same
+folder, in a terminal of the server (over SSH, or *Web Server*, *Terminal*). The
+terminal of the app container has no shell. See [operations.md](operations.md).
+
+    ./analytics status
+    ./analytics backups
+    ./analytics restore <backup> --keep-log
+
+### Update, and back
+1. Make a backup: run the job, or `./analytics backup`. Note its name.
+2. Change the tag of the repository and `ANALYTICS_IMAGE` to the new version. Press
+   *Deploy*.
+3. To go back, run `./analytics restore <backup> --with-version --keep-log`. Then set the
+   old tag and image in Dokploy too, and deploy.
+
+Do not deploy while a restore is not finished. **Never let Dokploy delete unused volumes
+while the stack is stopped**, or during a restore: that deletes all data, except for the
+backups.
+
+## Other panels
+The same applies: an absolute `BACKUP_DIR`, all settings in the panel, updates in the
+panel after a backup. If it does not write `.env` next to `compose.yml`, name the
+project, as `docker compose ls` shows it:
 
     COMPOSE_PROJECT_NAME=myproject-abc123 ./analytics backup
