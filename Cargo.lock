@@ -712,6 +712,7 @@ dependencies = [
  "pbkdf2",
  "proptest",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "sha1",

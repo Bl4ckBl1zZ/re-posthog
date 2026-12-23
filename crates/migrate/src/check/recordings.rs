@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use super::events::partitions;
 use super::{CheckError, Ctx, answer};
+use crate::history::LARGEST_READ;
 use crate::report::{Found, Section, bytes};
 use crate::schema::ChTable;
 use crate::source::objects::Object;
@@ -363,6 +364,8 @@ fn find_files(section: &mut Section, listings: &[StoreListing], files: &Files) {
     let pinned: Vec<String> = pinned
         .map(|(_, one)| format!("{}/{}", one.team, one.session))
         .collect();
+    let there = files.pinned.len() - pinned.len();
+    section.fact("sessions with files in the format LTS", there);
     let media = files.media.iter().filter(|(key, _)| !is_there(key));
     let media: Vec<&String> = media.map(|(_, id)| id).collect();
     section.fact(
@@ -520,6 +523,8 @@ struct StoreListing {
     files: HashSet<String>,
     /// Sessions with files in the format v1.
     v1: HashSet<Bare>,
+    /// Files in the older formats that the copy does not read.
+    large: Vec<String>,
     /// Number and size of blocks that nothing refers to.
     unused: (i64, u64),
     /// Some prefix has more objects than were listed.
@@ -543,6 +548,7 @@ async fn list_stores(
             objects: HashMap::new(),
             files: HashSet::new(),
             v1: HashSet::new(),
+            large: Vec::new(),
             unused: (0, 0),
             cut: false,
         };
@@ -567,6 +573,9 @@ async fn list_stores(
                         }
                     }
                     let name = format!("{bucket}/{}", object.key);
+                    if matches!(kind, "v1" | "LTS") && object.size > LARGEST_READ {
+                        all.large.push(name.clone());
+                    }
                     if let Some(session) = session_of(&name) {
                         all.v1.insert(session);
                     }
@@ -616,6 +625,10 @@ async fn list_stores(
         "last day",
     ];
     section.table("Objects of recordings and files", &columns, rows);
+    let large = out.iter().flat_map(|store| store.large.iter().cloned());
+    let reason = "files in the formats v1 and LTS that have more than 128 MB. The copy leaves them \
+                  out, so their recordings will be incomplete here or missing";
+    section.warn("files", "old recordings", reason, Found::of(large));
     Ok(out)
 }
 

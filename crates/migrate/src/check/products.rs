@@ -474,6 +474,17 @@ pub async fn transformations(ctx: &Ctx<'_>, section: &mut Section) -> Result<(),
     Ok(())
 }
 
+#[cfg(unix)]
+fn free_space(path: &std::path::Path) -> Option<u64> {
+    let found = rustix::fs::statvfs(path).ok()?;
+    Some(found.f_bavail * found.f_frsize)
+}
+
+#[cfg(not(unix))]
+fn free_space(_path: &std::path::Path) -> Option<u64> {
+    None
+}
+
 pub async fn volumes(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     let rate = ctx.config.limits.bytes_per_second.max(1);
     let time = |size: u64| {
@@ -564,6 +575,20 @@ pub async fn volumes(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
         );
         return Ok(());
     };
+    let recordings = recordings.unwrap_or(0);
+    match free_space(&target.data_dir) {
+        Some(free) => {
+            section.fact("free disk space in DATA_DIR", bytes(free));
+            // The copy keeps the parts of large recordings there for a moment.
+            if free < recordings + recordings / 5 + (1 << 30) {
+                let reason = "DATA_DIR has too little free disk space for the recordings and 1 GB \
+                              more, which the copy of them needs while it runs. Make room or use a \
+                              larger disk";
+                section.block("volumes", "DATA_DIR", reason, 1);
+            }
+        }
+        None => section.fact("free disk space in DATA_DIR", "not known, it is not here"),
+    }
     let free = app_core::clickhouse::ClickHouse::new(target.clickhouse.clone());
     let free = match free {
         Ok(client) => {

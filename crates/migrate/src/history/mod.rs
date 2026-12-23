@@ -28,6 +28,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
+pub(crate) use recordings::LARGEST_READ;
+
 use crate::cli::Say;
 use crate::config::Config;
 use crate::progress::{

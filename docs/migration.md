@@ -25,6 +25,17 @@ the tool needs. What is read from where: [compat/migration](compat/migration).
 
 Every step goes on where it was interrupted.
 
+**What the copy of recordings needs.** The command needs up to 512 MB of memory beside the server:
+that much only for a file of nearly 256 MB in one of the formats from before 2023 (v1 and LTS), which
+is unpacked as a whole. It also needs 1 GB free in `DATA_DIR` beyond the recordings themselves, for
+the parts of large recordings while it reads them. The server's own log is on the same disk.
+`migrate check` counts the recordings in the older formats, and says if there is too little space.
+
+If a store does not answer, the copy says so, stores nothing of that recording, and repeats it in
+the next run. A recording that `migrate verify --recordings` finds damaged here, or with other
+events than at the source, is replaced by the next `migrate copy --recordings`. What was recorded
+here itself is never replaced.
+
 ## A later copy
 
 It brings what has changed at the source since the last one. What somebody has changed here
