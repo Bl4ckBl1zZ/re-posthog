@@ -1,0 +1,174 @@
+// The product as people run it: the real image and deploy/compose.yml with its limits,
+// networks and settings. Has what the generator, the checker and the sampler need.
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { LANE, LANE_DIR, port, run, SERVICES, until, type Running, type Service, type Usage } from "./stack.ts";
+
+const project = `${LANE}-soak`;
+const dir = join(LANE_DIR, "soak");
+const name = (service: Service) => `${project}-${service}-1`;
+const quiet = (command: string, args: string[]) => run(command, args).catch(() => "");
+const net = `10.212.${Math.floor(port(0) / 100) % 256}`;
+/** This machine, as the app sees it. Private, so the app has to be told that it may call it. */
+export const HERE = `${net}.1`;
+
+export class ComposeStack implements Running {
+  readonly directUrl = `http://127.0.0.1:${port(0)}`;
+  private paths: Partial<Record<Service, string>> = {};
+  private pids: Partial<Record<Service, number>> = {};
+  private kills = new Map<Service, { last: number; before: number }>();
+
+  static async start(image: string, env: Record<string, string> = {}): Promise<ComposeStack> {
+    await ComposeStack.clean();
+    const stack = new ComposeStack();
+    try {
+      await stack.create(image, env);
+    } catch (error) {
+      console.error(await stack.logs("app", 30));
+      await ComposeStack.clean();
+      throw error;
+    }
+    return stack;
+  }
+
+  static async clean(): Promise<void> {
+    if (!existsSync(dir)) return;
+    await compose("down", "-v", "--timeout", "10").catch((error) => console.error(String(error)));
+    // The backup folder belongs to root.
+    await run("sudo", ["rm", "-rf", "--one-file-system", dir]);
+  }
+
+  private async create(image: string, env: Record<string, string>) {
+    mkdirSync(join(dir, "backups"), { recursive: true });
+    writeFileSync(join(dir, "compose.yml"), readFileSync("deploy/compose.yml"));
+    const secret = () => randomBytes(24).toString("hex");
+    const settings = {
+      ANALYTICS_IMAGE: image,
+      PUBLIC_URL: this.directUrl,
+      HTTP_BIND: `127.0.0.1:${port(0)}`,
+      TRUSTED_PROXIES: "0",
+      SECRET_KEY: randomBytes(32).toString("base64"),
+      POSTGRES_PASSWORD: secret(),
+      CLICKHOUSE_PASSWORD: secret(),
+      CLICKHOUSE_READ_PASSWORD: secret(),
+      ALLOWED_PRIVATE_HOSTS: HERE,
+      BACKUP_DIR: join(dir, "backups"),
+      ...env,
+    };
+    const lines = Object.entries(settings).map(([key, value]) => `${key}=${value}`);
+    writeFileSync(join(dir, ".env"), lines.join("\n"), { mode: 0o600 });
+    // Two CPUs, as the smallest server that is supported.
+    const labels = { job: "rewrite", lane: LANE };
+    const each = (more: object) => ({ labels, ...more });
+    const override = {
+      services: Object.fromEntries(SERVICES.map((service) => [service, each({ cpus: 2 })])),
+      networks: { web: each({ ipam: { config: [{ subnet: `${net}.0/24`, gateway: HERE }] } }), data: each({}) },
+      volumes: Object.fromEntries(["app-data", "postgres-data", "clickhouse-data"].map((volume) => [volume, each({})])),
+    };
+    writeFileSync(join(dir, "override.json"), JSON.stringify(override));
+    await compose("up", "-d");
+    for (const service of SERVICES) await this.look(service);
+    for (const service of SERVICES) await this.ready(service, 180);
+    // For seed.ts. Far above the ids that the product gives, so they never meet.
+    await this.sql("CREATE SEQUENCE test_ids START 1000000;");
+  }
+
+  /** The process and its control group, which change with a restart. */
+  private async look(service: Service) {
+    const [id, pid] = (await run("docker", ["inspect", "-f", "{{.Id}} {{.State.Pid}}", name(service)])).trim().split(" ");
+    this.paths[service] = `/sys/fs/cgroup/system.slice/docker-${id}.scope`;
+    this.pids[service] = Number(pid);
+  }
+
+  async healthy(service: Service): Promise<boolean> {
+    if (service === "app") return (await fetch(`${this.directUrl}/_ready`, { signal: AbortSignal.timeout(2000) })).ok;
+    const test = service === "postgres"
+      ? ["pg_isready", "-q", "-h", "127.0.0.1", "-U", "analytics"]
+      : ["sh", "-c", "grep -q clickhouse /proc/1/comm && wget -q -O /dev/null http://127.0.0.1:8123/ping"];
+    await run("docker", ["exec", name(service), ...test]);
+    return true;
+  }
+
+  ready(service: Service, seconds: number) {
+    return until(`${service} is ready`, seconds, () => this.healthy(service));
+  }
+
+  /** As an update or a restart of the machine does it. */
+  async restart(service: Service) {
+    await run("docker", ["restart", name(service)]);
+    await this.look(service);
+  }
+
+  /** As when the kernel kills it for lack of memory. */
+  async kill(service: Service) {
+    await run("docker", ["kill", "-s", "KILL", name(service)]);
+    await run("docker", ["start", name(service)]);
+    await this.look(service);
+  }
+
+  async running(service: Service): Promise<boolean> {
+    return (await run("docker", ["inspect", "-f", "{{.State.Running}}", name(service)])).trim() === "true";
+  }
+
+  /** How often Docker had to start it again because it ended by itself. */
+  async crashes(service: Service): Promise<number> {
+    return Number(await run("docker", ["inspect", "-f", "{{.RestartCount}}", name(service)]));
+  }
+
+  sql = (text: string) =>
+    run("docker", ["exec", "-i", name("postgres"), "psql", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "analytics", "-d", "analytics"], text);
+
+  logs = async (service: Service, lines = 200): Promise<string> => {
+    // Both streams.
+    const text = await quiet("sh", ["-c", `docker logs --tail ${lines} ${name(service)} 2>&1`]);
+    return text;
+  };
+
+  private read(service: Service, file: string): string {
+    try {
+      return readFileSync(join(this.paths[service] ?? "", file), "utf8");
+    } catch {
+      return "";
+    }
+  }
+
+  usage(service: Service): Usage {
+    const field = (text: string, key: string) => Number(text.match(new RegExp(`^${key} (\\d+)`, "m"))?.[1] ?? 0);
+    const written = [...this.read(service, "io.stat").matchAll(/wbytes=(\d+)/g)].map((match) => Number(match[1]));
+    // The counter begins again with each start.
+    const kills = this.kills.get(service) ?? { last: 0, before: 0 };
+    const now = field(this.read(service, "memory.events"), "oom_kill");
+    this.kills.set(service, now < kills.last ? { last: now, before: kills.before + kills.last } : { ...kills, last: now });
+    return {
+      cpuSeconds: field(this.read(service, "cpu.stat"), "usage_usec") / 1e6,
+      memoryMb: Number(this.read(service, "memory.current")) / 2 ** 20,
+      anonymousMb: field(this.read(service, "memory.stat"), "anon") / 2 ** 20,
+      writtenMb: Math.max(0, ...written) / 2 ** 20,
+    };
+  }
+
+  /** Of the service that waits longest. */
+  pressure(kind: "cpu" | "memory" | "io"): number {
+    const values = SERVICES.map((service) => Number(this.read(service, `${kind}.pressure`).match(/some avg10=([\d.]+)/)?.[1] ?? 0));
+    return Math.max(...values);
+  }
+
+  outOfMemoryKills = () => [...this.kills.values()].reduce((sum, { last, before }) => sum + last + before, 0);
+
+  /** Undefined while the service is down. */
+  async openFiles(service: Service): Promise<number | undefined> {
+    const list = await quiet("sudo", ["ls", `/proc/${this.pids[service]}/fd`]);
+    return list.split("\n").filter(Boolean).length || undefined;
+  }
+
+  async diskMb(service: Service, folder = ""): Promise<number> {
+    const volume = (await quiet("docker", ["volume", "inspect", "-f", "{{.Mountpoint}}", `${project}_${service}-data`])).trim();
+    const text = await quiet("sudo", ["du", "-sm", join(volume, folder)]);
+    return Number(text.split("\t")[0] || 0);
+  }
+}
+
+const compose = (...args: string[]) =>
+  run("docker", ["compose", "--progress", "quiet", "-p", project, "--project-directory", dir,
+    "-f", join(dir, "compose.yml"), "-f", join(dir, "override.json"), ...args]);

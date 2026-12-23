@@ -62,7 +62,6 @@ const PROFILES: Record<string, Profile> = {
     settle: 300,
     mustShed: true,
   },
-  soak: { minutes: 360, schedule: (s) => [flat(s, 40)], settle: 60 },
 };
 
 const profile = wanted ?? "quick";

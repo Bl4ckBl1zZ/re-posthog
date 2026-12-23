@@ -1,0 +1,299 @@
+// The real image with deploy/compose.yml, everything at once, for hours. See docs/testing.md.
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { Api } from "../../tools/test/lib/api.ts";
+import { ComposeStack, HERE } from "../../tools/test/lib/compose.ts";
+import { check, generate, judge, type CheckReport, type LoadReport } from "../../tools/test/lib/load.ts";
+import { finish, image, minutes, seed } from "../../tools/test/lib/options.ts";
+import { growth, leaks, Sampler } from "../../tools/test/lib/sampler.ts";
+import { LOAD_FLAGS, seedAccounts, seedFlags } from "../../tools/test/lib/seed.ts";
+import { port, results, SERVICES, type Service } from "../../tools/test/lib/stack.ts";
+import { Receiver } from "./standin.ts";
+
+const seconds = (minutes ?? 360) * 60;
+const RATE = 40;
+/** After it the app is left alone, to see whether it grows. */
+const APP_RESTARTS_UNTIL = seconds * 0.45;
+const RESTARTS_EVERY = Math.max(20, Math.min(600, seconds / 8));
+/** Until everything that is late has been done. */
+const SETTLE = 180;
+/** Disk in MB: what may be there without events, and for a million of them. */
+const BUDGETS: Record<Service, { base: number; perMillion: number }> = {
+  // The log keeps what is not stored yet, and recordings stay: 1 % of the events, 3 KB each.
+  app: { base: 300, perMillion: 100 },
+  // Its write-ahead log may have 1 GB.
+  postgres: { base: 1300, perMillion: 300 },
+  // System tables, and parts that were merged and not yet deleted.
+  clickhouse: { base: 400, perMillion: 400 },
+};
+
+const directory = results("soak");
+const problems: string[] = [];
+const notes: { from: number; to: number; what: string }[] = [];
+console.log(`soak: ${(seconds / 60).toFixed(0)} min of ${image}, seed ${seed}, results in ${directory}`);
+
+const last = { dateRange: { date_from: "-7d" } };
+const node = (event: string, more = {}) => ({ kind: "EventsNode", event, ...more });
+/** Somebody opens one after the other, always without the cache. */
+const QUERIES: Record<string, object> = {
+  "trend by hour": { kind: "TrendsQuery", ...last, interval: "hour", series: [node("$pageview"), node("order completed")] },
+  "trend with a breakdown": { kind: "TrendsQuery", ...last, series: [node("$pageview", { math: "dau" })], breakdownFilter: { breakdown: "$pathname", breakdown_type: "event" } },
+  funnel: { kind: "FunnelsQuery", ...last, series: [node("$pageview"), node("$autocapture"), node("item added")] },
+  retention: { kind: "RetentionQuery", ...last, retentionFilter: { period: "Day", totalIntervals: 7 } },
+  "SQL over all events": { kind: "HogQLQuery", query: "SELECT event, count(), uniq(person_id) FROM events GROUP BY event ORDER BY count() DESC" },
+  "newest events": { kind: "HogQLQuery", query: "SELECT event, distinct_id, properties FROM events ORDER BY timestamp DESC LIMIT 100" },
+};
+
+const receiver = new Receiver();
+const stack = await ComposeStack.start(image ?? "");
+const begin = Date.now();
+const now = () => (Date.now() - begin) / 1000;
+/** Something was away shortly before, so a query may fail. */
+const isDisturbed = (from: number) => notes.some((note) => from < note.to + 15 && now() > note.from);
+
+interface Watched {
+  at: number;
+  appFiles?: number;
+  clickhouseFiles?: number;
+  /** Jobs and deliveries that should have run a minute ago. */
+  lateJobs?: number;
+  lateDeliveries?: number;
+}
+const watched: Watched[] = [];
+const times = new Map<string, number[]>();
+let load: LoadReport | undefined;
+let checked: CheckReport | undefined;
+let usage: Awaited<ReturnType<Sampler["end"]>> | undefined;
+const disk = {} as Record<Service, { start: number; end: number }>;
+const facts: [string, string | number][] = [];
+
+const LATE = `SELECT
+  (SELECT count(*) FROM jobs WHERE state = 'ready' AND run_at < now() - interval '1 minute'),
+  (SELECT count(*) FROM destination_deliveries WHERE status = 'pending' AND next_at < now() - interval '1 minute');`;
+async function watch(): Promise<Watched> {
+  const late = await stack.sql(LATE).catch(() => "");
+  const [lateJobs, lateDeliveries] = late.trim() ? late.trim().split("|").map(Number) : [];
+  const [appFiles, clickhouseFiles] = [await stack.openFiles("app"), await stack.openFiles("clickhouse")];
+  return { at: now(), appFiles, clickhouseFiles, lateJobs, lateDeliveries };
+}
+
+try {
+  const url = await receiver.listen(HERE, port(1));
+  const accounts = await seedAccounts(stack, ["soak"]);
+  const [team] = accounts.teams;
+  await seedFlags(stack, team, LOAD_FLAGS);
+  const api = new Api(stack.directUrl, accounts);
+  const make = async (path: string, body: object): Promise<any> => {
+    const response = await fetch(`${stack.directUrl}/api/projects/${team.id}/${path}`, {
+      method: "POST", body: JSON.stringify(body),
+      headers: { authorization: `Bearer ${accounts.apiKey}`, "content-type": "application/json" },
+    });
+    const text = await response.text();
+    if (!response.ok) throw new Error(`${path} answered ${response.status}: ${text.slice(0, 300)}`);
+    return JSON.parse(text);
+  };
+  const only = (...events: string[]) => ({ events: events.map((id) => ({ id, type: "events" })) });
+  await make("destinations", {
+    name: "Webhook", template_id: "webhook", filters: only("subscription changed"),
+    inputs: { url: `${url}/hook`, body: { uuid: "{event.uuid}", event: "{event}", person: "{person}" } },
+  });
+  await make("destinations", {
+    name: "Chat", template_id: "slack", inputs: { url: `${url}/chat`, text: "{event.uuid}" },
+    filters: { ...only("subscription changed"), properties: [{ key: "new_plan", type: "event", operator: "exact", value: ["plan-1"] }] },
+  });
+  await make("destinations", {
+    name: "New errors", template_id: "webhook", filters: only("$error_tracking_issue_created"),
+    inputs: { url: `${url}/errors`, body: { uuid: "{event.uuid}" } },
+  });
+  const insight = await make("insights/", {
+    name: "Views", query: { kind: "InsightVizNode", source: { kind: "TrendsQuery", interval: "hour", series: [node("$pageview")], dateRange: { date_from: "-1d" } } },
+  });
+  const alert = await make("alerts/", {
+    insight: insight.id, name: "Many views", subscribed_users: [], calculation_interval: "real_time",
+    condition: { type: "absolute_value" }, config: { type: "TrendsAlertConfig", series_index: 0, check_ongoing_interval: true },
+    threshold: { configuration: { type: "absolute", bounds: { upper: 0 } } },
+  });
+  await make(`alerts/${alert.id}/destinations/`, { type: "webhook", webhook_url: `${url}/alert` });
+  for (const service of SERVICES) disk[service] = { start: await stack.diskMb(service), end: 0 };
+
+  const sampler = new Sampler(stack, directory, seconds > 3600 ? 5 : 1);
+  await sampler.begin();
+  let isRunning = true;
+  const reader = (async () => {
+    while (isRunning) {
+      for (const [what, query] of Object.entries(QUERIES)) {
+        const from = now();
+        try {
+          await api.run(team, query);
+          times.set(what, [...(times.get(what) ?? []), (now() - from) * 1000]);
+        } catch (error) {
+          if (!isDisturbed(from)) problems.push(`at ${from.toFixed(0)} s: ${what}: ${String(error).slice(0, 200)}`);
+        }
+        await sleep(2000);
+        if (!isRunning) return;
+      }
+    }
+  })();
+  const watcher = (async () => {
+    while (isRunning) {
+      watched.push(await watch());
+      await sleep(Math.max(5, Math.min(60, seconds / 60)) * 1000);
+    }
+  })();
+  const disturber = (async () => {
+    const [restart, kill] = [stack.restart.bind(stack), stack.kill.bind(stack)];
+    type Step = [string, Service, (service: Service) => Promise<void>];
+    const apps: Step[] = [["restart", "app", restart], ["kill", "app", kill]];
+    const databases: Step[] = [
+      ["kill", "clickhouse", kill], ["restart", "postgres", restart], ["restart", "clickhouse", restart], ["kill", "postgres", kill],
+    ];
+    let appSince = 0;
+    for (let step = 0; ; step++) {
+      await sleep(RESTARTS_EVERY * 1000);
+      const from = now();
+      if (from > seconds * 0.9) return appSince;
+      const isEarly = from < APP_RESTARTS_UNTIL;
+      const [how, service, act] = isEarly && step % 2 === 0 ? apps[(step / 2) % 2] : databases[Math.floor(isEarly ? step / 2 : step) % 4];
+      const note = { from, to: Infinity, what: `${how} ${service}` };
+      notes.push(note);
+      await act(service);
+      for (const each of SERVICES) await stack.ready(each, 120);
+      note.to = now();
+      console.log(`${from.toFixed(0).padStart(6)} s  ${note.what}, ready after ${(note.to - from).toFixed(1)} s`);
+      if (service === "app") appSince = sampler.now();
+    }
+  })();
+  // The rest goes on and is awaited later, so a problem of it must not end the process.
+  for (const part of [reader, watcher, disturber]) part.catch(() => {});
+  const options = { attempts: 100_000, "max-delay-ms": 2000, grace: 120, resend: 0.02, "errors-per-event": 0.005 };
+  load = await generate(stack, team, directory, seed, [{ seconds, from: RATE, to: RATE }], options);
+  isRunning = false;
+  const appSince = await disturber;
+  await Promise.all([reader, watcher]);
+  checked = await check(stack, accounts, team, directory, seed, SETTLE);
+  usage = await sampler.end(appSince);
+
+  // What is late has its time, but not for ever.
+  const OPEN = `SELECT (SELECT count(*) FROM jobs WHERE state = 'running' OR (state = 'ready' AND run_at <= now())),
+    (SELECT count(*) FROM destination_deliveries WHERE status = 'pending');`;
+  const deadline = Date.now() + SETTLE * 1000;
+  let open = "";
+  while (Date.now() < deadline) {
+    open = (await stack.sql(OPEN)).trim();
+    // Schedules make a job now and then, also when there is nothing to do.
+    const [jobs, deliveries] = open.split("|").map(Number);
+    if (jobs <= 3 && deliveries === 0) break;
+    await sleep(1000);
+  }
+  const [jobs, deliveries] = open.split("|").map(Number);
+  if (jobs > 3 || deliveries > 0) problems.push(`${jobs} jobs and ${deliveries} deliveries still wait at the end`);
+  const failed = (await stack.sql("SELECT kind || ': ' || left(coalesce(last_error, ''), 200) FROM jobs WHERE state = 'failed' LIMIT 10;")).trim();
+  if (failed) problems.push(...failed.split("\n").map((line) => `a job failed for good: ${line}`));
+
+  // Destinations.
+  const list = async (where: string) =>
+    (await api.query(team, `SELECT toString(uuid) FROM events WHERE ${where} LIMIT 50000`)).map(([uuid]) => String(uuid));
+  const wanted = await list("event = 'subscription changed'");
+  const missing = wanted.filter((uuid) => !receiver.hook.has(uuid));
+  if (wanted.length === 0) problems.push("there was no event for the webhook");
+  if (missing.length) problems.push(`the webhook did not get ${missing.length} of ${wanted.length} events, such as ${missing[0]}`);
+  const strange = [...receiver.hook].filter(([uuid, ids]) => ids.size !== 1 || !wanted.includes(uuid));
+  if (strange.length) problems.push(`${strange.length} events came to the webhook with several ids, or are not stored`);
+  const chats = await list("event = 'subscription changed' AND properties.new_plan = 'plan-1'");
+  const doubled = [...receiver.chat.values()].filter((count) => count > 1).length;
+  if (doubled) problems.push(`${doubled} messages came to the chat twice`);
+  const lost = chats.filter((uuid) => !receiver.chat.has(uuid)).length;
+  // The server stopped while it was sent, and it says so: nobody knows whether it had arrived.
+  const states = await stack.sql("SELECT d.name, status, count(*) FROM destination_deliveries JOIN destinations d ON d.id = destination_id GROUP BY 1, 2 ORDER BY 1, 2;");
+  const given = Number(states.match(/^Chat\|failed\|(\d+)$/m)?.[1] ?? 0);
+  if (lost > given) problems.push(`${lost} messages did not come to the chat, but only ${given} are listed as failed`);
+  if (/^(Webhook|New errors)\|(failed|skipped)/m.test(states)) problems.push(`deliveries failed: ${states.trim().replaceAll("\n", ", ")}`);
+  if (receiver.alerts === 0) problems.push("the alert sent nothing");
+  if (receiver.unexpected.length) problems.push(`unexpected requests: ${receiver.unexpected.slice(0, 3).join(", ")}`);
+  const [[rows, uuids]] = (await api.query(team, `SELECT count(), uniqExact(uuid) FROM events WHERE properties.lt_errors = 'run-${seed}'`)) as number[][];
+  if (rows !== uuids || uuids < load.acknowledged_errors || uuids > load.offered_errors) {
+    problems.push(`of ${load.acknowledged_errors} acknowledged exceptions, ${uuids} are stored, in ${rows} rows`);
+  }
+  const issues = Number(await stack.sql(`SELECT count(*) FROM error_issues WHERE team_id = ${team.id};`).catch(() => "NaN"));
+  facts.push(
+    ["events for the webhook / requests that came again with the same id", `${wanted.length} / ${receiver.repeated}`],
+    ["events for the chat / not sent because the server stopped", `${chats.length} / ${lost}`],
+    ["exceptions acknowledged / stored", `${load.acknowledged_errors} / ${uuids}`],
+    ["issues / messages about new ones", `${issues} / ${receiver.errors.size}`],
+    ["messages of the alert", receiver.alerts],
+  );
+
+  for (const service of SERVICES) {
+    writeFileSync(join(directory, `${service}.log`), await stack.logs(service, 5000));
+    if (!(await stack.running(service))) problems.push(`${service} is not running any more`);
+    const crashes = await stack.crashes(service);
+    if (crashes) problems.push(`${service} ended by itself ${crashes} times`);
+    disk[service].end = await stack.diskMb(service);
+    const { base, perMillion } = BUDGETS[service];
+    const budget = base + (perMillion * load.acknowledged_events) / 1e6;
+    if (disk[service].end > budget) problems.push(`${service} has ${disk[service].end} MB on disk, the budget is ${budget.toFixed(0)}`);
+  }
+  const log = await stack.diskMb("app", "log");
+  if (log > 200) problems.push(`the log on disk still has ${log} MB, although all is stored`);
+  facts.push(["log on disk at the end", `${log} MB`]);
+
+  problems.push(...judge(load, checked));
+  if (usage.outOfMemoryKills > 0) problems.push(`${usage.outOfMemoryKills} processes were killed for lack of memory`);
+  if (leaks(usage.growth)) {
+    problems.push(`the app's memory grows steadily: ${usage.growth.mb.toFixed(0)} MB in half the time since its last start, ${usage.growth.mbPerHour.toFixed(0)} MB per hour`);
+  }
+  const files = growth(watched.filter((it) => it.at > appSince + 10 && it.appFiles).map((it) => [it.at, it.appFiles ?? 0]));
+  if (files.steady && files.mb > 20) problems.push(`the app keeps more and more files open: ${files.mb.toFixed(0)} more`);
+} catch (error) {
+  problems.push(error instanceof Error ? (error.stack ?? error.message) : String(error));
+  for (const service of SERVICES) writeFileSync(join(directory, `${service}.log`), await stack.logs(service, 5000));
+} finally {
+  receiver.close();
+  await ComposeStack.clean();
+}
+
+const round = (value: number | undefined, digits = 0) => (value === undefined ? "" : value.toFixed(digits));
+const most = (pick: (it: Watched) => number | undefined) => Math.max(0, ...watched.map((it) => pick(it) ?? 0));
+const middle = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+const lines = [
+  "# Soak",
+  "",
+  `${new Date().toISOString()}, ${image}, seed ${seed}, ${round(seconds / 60)} min at ${RATE} events a second, limits of deploy/compose.yml.`,
+  "",
+  problems.length ? "**Failed**" : "**Passed**",
+  ...problems.slice(0, 40).map((problem) => `- ${problem}`),
+  "",
+  "| | CPU avg % | CPU p95 % | RAM start MB | RAM end MB | RAM peak MB | with cache MB | disk before MB | disk after MB |",
+  "|---|---|---|---|---|---|---|---|---|",
+  ...SERVICES.map((service) => {
+    const s = usage?.services[service];
+    const cells = [s?.cpuAverage, s?.cpuP95, s?.anonymousStart, s?.anonymousEnd, s?.anonymousPeak, s?.memoryPeak, disk[service]?.start, disk[service]?.end];
+    return `| ${service} | ${cells.map((cell) => round(cell)).join(" | ")} |`;
+  }),
+  "",
+  `Memory growth of the app since its last start: ${round(usage?.growth.mb, 1)} MB, ${usage?.growth.steady ? "steady" : "not steady"}.`,
+  "",
+  "| | |",
+  "|---|---|",
+  `| events acknowledged / visible | ${load?.acknowledged_events} / ${checked?.events.visible ?? "not checked"} |`,
+  `| missing / doubled / unknown | ${checked ? `${checked.events.missing_count} / ${checked.events.doubled_count} / ${checked.events.foreign_count}` : "not checked"} |`,
+  `| recording uploads acknowledged / visible | ${load?.acknowledged_replays} / ${checked?.replays.visible ?? "not checked"} |`,
+  `| seconds until all were visible | ${round(checked?.seconds_until_visible, 1)} |`,
+  ...facts.map(([what, value]) => `| ${what} | ${value} |`),
+  `| open files, most: app / ClickHouse | ${most((it) => it.appFiles)} / ${most((it) => it.clickhouseFiles)} |`,
+  `| more than a minute late, most: jobs / deliveries | ${most((it) => it.lateJobs)} / ${most((it) => it.lateDeliveries)} |`,
+  "",
+  "| Query | times | p50 ms | max ms |",
+  "|---|---|---|---|",
+  ...[...times].map(([what, all]) => `| ${what} | ${all.length} | ${round(middle(all))} | ${round(Math.max(...all))} |`),
+  "",
+  "| From s | Ready after s | What |",
+  "|---|---|---|",
+  ...notes.map((note) => `| ${round(note.from)} | ${round(note.to - note.from, 1)} | ${note.what} |`),
+  "",
+];
+writeFileSync(join(directory, "report.md"), lines.join("\n"));
+writeFileSync(join(directory, "report.json"), JSON.stringify({ image, seed, seconds, problems, notes, usage, disk, watched, facts, queries: Object.fromEntries(times), load, checked }, null, 1));
+console.log(lines.join("\n"));
+finish("soak", problems, directory);
