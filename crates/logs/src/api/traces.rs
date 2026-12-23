@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use app_core::json::Room;
 use serde::Serialize;
 
 use super::*;
@@ -37,9 +38,15 @@ fn columns(query: &Value, more: &str) -> String {
 
 /// These are JSON in the table.
 fn open_json(rows: &mut [Value]) {
+    let mut room = Room::default();
     for row in rows {
         for name in ["events", "links"] {
             let text = row[name].as_str();
+            if text.is_some_and(|text| !room.takes(text)) {
+                row[name] = json!([]);
+                row[format!("{name}_too_large_to_show")] = true.into();
+                continue;
+            }
             if let Some(value) = text.map(|text| serde_json::from_str(text).unwrap_or_default()) {
                 row[name] = value;
             }
@@ -520,5 +527,21 @@ mod tests {
         let start = 1_767_225_600_000_000_000;
         assert_eq!(spans[0]["self_time_nano"], i64::MAX - start - 1000);
         assert_eq!(spans[1]["self_time_nano"], 1000);
+    }
+
+    #[test]
+    fn events_of_spans_without_room_are_named() {
+        let small = r#"[{"name":"a"}]"#;
+        let large = format!("[{}]", vec![r#"{"":1}"#; 200_000].join(","));
+        let mut rows = [
+            json!({"events": large, "links": "[]"}),
+            json!({"events": small, "links": small}),
+        ];
+        open_json(&mut rows);
+        let expected = json!([
+            {"events": [], "events_too_large_to_show": true, "links": []},
+            {"events": [{"name": "a"}], "links": [{"name": "a"}]},
+        ]);
+        assert_eq!(json!(rows), expected);
     }
 }

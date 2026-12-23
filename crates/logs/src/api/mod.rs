@@ -8,6 +8,7 @@ use app_core::clickhouse;
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::ids::TeamId;
+use app_core::json::weight;
 use app_core::teams::Team;
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
@@ -180,6 +181,19 @@ static ROOM: Semaphore = Semaphore::const_new(6);
 const TIME: Duration = Duration::from_secs(30);
 const MEMORY: u64 = 1024 * 1024 * 1024;
 const ANSWER: u64 = 64 * 1024 * 1024;
+/// Of an answer as values. Usual ones have three times their text, but attributes can be small
+/// and many.
+const WEIGHT: usize = 192 << 20;
+
+const TOO_MUCH: &str = "This searches too much. Choose a shorter time or more filters.";
+
+fn invalid_input(detail: &str) -> ApiError {
+    ApiError::Invalid {
+        code: "invalid_input",
+        detail: detail.into(),
+        attr: None,
+    }
+}
 
 /// Runs a query of a user, with limits.
 async fn rows<T: serde::de::DeserializeOwned>(
@@ -192,7 +206,7 @@ async fn rows<T: serde::de::DeserializeOwned>(
         .map_err(|_| ApiError::Unavailable("Too many searches are running. Try again.".into()))?;
     let statement = context
         .clickhouse_read
-        .statement(sql)
+        .statement(sql + "\nFORMAT JSONEachRow")
         .setting("date_time_output_format", "iso")
         .setting("output_format_json_quote_64bit_integers", 0)
         // Or `attributes` in a condition would be the one that is shown, which can be empty.
@@ -203,26 +217,27 @@ async fn rows<T: serde::de::DeserializeOwned>(
         .setting("max_threads", 2)
         .timeout(TIME)
         .max_answer(ANSWER);
-    params.apply(statement).rows().await.map_err(explain)
+    let body = params.apply(statement).execute().await.map_err(explain)?;
+    let text = std::str::from_utf8(&body).map_err(ApiError::internal)?;
+    if weight(text) > WEIGHT {
+        return Err(invalid_input(TOO_MUCH));
+    }
+    let lines = text.lines().filter(|line| !line.is_empty());
+    let rows = lines.map(|line| serde_json::from_str(line).map_err(ApiError::internal));
+    rows.collect()
 }
 
 fn explain(error: clickhouse::Error) -> ApiError {
-    let narrow = "This searches too much. Choose a shorter time or more filters.";
-    let invalid = |detail: &str| ApiError::Invalid {
-        code: "invalid_input",
-        detail: detail.into(),
-        attr: None,
-    };
     match &error {
         // Time, memory, rows, bytes, size of the answer.
         clickhouse::Error::Rejected {
             code: 158 | 159 | 160 | 241 | 307 | 396,
             ..
-        } => invalid(narrow),
+        } => invalid_input(TOO_MUCH),
         clickhouse::Error::Rejected { code: 427, .. } => {
-            invalid("The regular expression is not valid.")
+            invalid_input("The regular expression is not valid.")
         }
-        clickhouse::Error::TooLarge => invalid("The filters are too long."),
+        clickhouse::Error::TooLarge => invalid_input("The filters are too long."),
         error if error.is_temporary() => {
             ApiError::Unavailable("The database is busy. Try again.".into())
         }

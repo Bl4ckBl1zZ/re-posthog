@@ -1,5 +1,6 @@
 //! `/logs/...`
 
+use app_core::json::{Room, too_large};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -88,10 +89,11 @@ pub(crate) async fn query(
     results.truncate(limit as usize);
     let last = results.last().filter(|_| has_more);
     let next_cursor = last.map(|row| write_cursor(&row["timestamp"], "uuid", &row["uuid"]));
+    let mut room = Room::default();
     for row in &mut results {
         row["live_logs_checkpoint"] = checkpoint.clone();
         for column in &custom {
-            row[&column.name] = column.of(row);
+            row[&column.name] = column.of(row, &mut room);
         }
     }
     Ok(Json(LogsPage {
@@ -330,15 +332,18 @@ struct Custom {
 }
 
 impl Custom {
-    fn of(&self, row: &Value) -> Value {
+    fn of(&self, row: &Value, room: &mut Room) -> Value {
         if self.source != "body" {
             return row[&self.source][&self.path].clone();
         }
         let body = row["body"].as_str().unwrap_or_default();
         let mut parts = self.path.split('.');
         let found = parts.try_fold(body, |json, part| Some(fields(json, [part])?[0]?.get()));
-        let found = found.and_then(|json| serde_json::from_str(json).ok());
-        found.unwrap_or_default()
+        match found {
+            Some(json) if room.takes(json) => serde_json::from_str(json).unwrap_or_default(),
+            Some(_) => too_large(),
+            None => Value::Null,
+        }
     }
 }
 
