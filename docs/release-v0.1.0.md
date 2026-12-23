@@ -58,7 +58,7 @@ Found by reading code and tests at `7fc77b15`; [completeness.md](completeness.md
 | A move of surveys, shown by the real posthog-js before and after | Passed |
 | Changes of persons under load, with 1 million persons and 15 million events | **Failed twice.** First, the events of about 2,000 deleted persons were not erased within 10 minutes. The second run waited longer and they were gone after 10 minutes, but the people of a group once took 2.07 s, where 2 s is the limit. All 354,100 events sent after the last deletion were stored. A smaller run with 20,000 persons passed. See [Limits](#known-limits) |
 | The test tools find planted faults, with a stand-in for the server | As wanted in all 18 cases, over several runs and in part with earlier versions of the tools |
-| 6 hours without a break | **OPEN:** still running, on the older `96e1db1b` |
+| 6 hours without a break | Cut short from outside after 5 h 53 min, on the older `96e1db1b`. Nothing missing or doubled until then, see [below](#the-6-hour-run) |
 | The images for x86 and ARM start, answer and pass their self-test | Passed, ARM under emulation. Countries and cities: passed on x86, not run on ARM |
 | Install, backup, restore, update, full disks and Dokploy | Passed on x86, not run on ARM, [see below](#install-backup-and-update) |
 | The whole [move runbook](move-runbook.md) beside a real PostHog, with made-up data | Passed, also the way back, a second copy and the closing. 16 of 16 kinds of exceptions stayed in their moved issue, one of them with a source map. 104 of 104 answers of web analytics were the same before and after. A first try was repeated for a fault in the test's own script |
@@ -217,11 +217,26 @@ Only on earlier versions:
 
 ### The 6-hour run
 
-**OPEN: the result.** At 21:50, after 4 of 6 hours: all planned restarts and kills had recovered, after 0.5 to 27.8 s, and no job was
-more than a minute late. The longest was a restart of ClickHouse, which waited for open connections before it stopped. Whether
-events are missing or doubled is only checked at the end.
+**It was cut short.** Planned were 6 hours. After 5 h 53 min a restart from outside ended it, and it was not started again. So
+the test gave no verdict of its own. What it had sent was checked afterwards, by hand, with the same check program.
 
-It will not say everything about the release. 86 commits lie between `96e1db1b` and `1107cf16`, also in how events are
+It ran on a PC with the limits of `deploy/compose.yml`, at 40 events a second.
+
+| | |
+|---|---|
+| Events acknowledged / found | 847,420 / 847,420, none missing, doubled or unknown |
+| Events compared field by field | 19,708, none wrong |
+| Recordings found | 8,474, none missing or doubled |
+| Planned restarts and kills | 32, all recovered, after 0.5 to 27.8 s. The longest was a restart of ClickHouse |
+| Jobs and deliveries more than a minute late | None |
+| Memory of the app | The highest value of each half hour was between 118 and 277 MB, file cache included, without steady growth. This was read from the numbers; the test's own check for growth did not run |
+| Crashes of the app of its own | None in its log |
+
+Not checked: whether the receivers of webhooks, chat messages and alerts got everything (the app's own records add up), whether
+every exception that was acknowledged is there, and the limits for disk space. The PC was very busy at times, which may explain
+single slow queries of up to 8.6 s.
+
+It does not say everything about the release. 86 commits lie between `96e1db1b` and `1107cf16`, also in how events are
 stored and tried again. It also does not show the log on disk being trimmed, which happens after 48 hours or at 8 GiB.
 
 ## The candidate 7b5c74ca
@@ -393,7 +408,6 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 - [ ] **OPEN** The commit of v0.1.0, its files, and all tests on it
 - [ ] **OPEN** The attacks on it, with all high findings that were fixed last
 - [ ] **OPEN** A complete run of the test of persons under load that passes
-- [ ] **OPEN** The end of the 6-hour run
 - [ ] **OPEN, a condition:** a first run on a real ARM server. The [early check](move-early-check.md) can give it, if that server is
       ARM. It shows that the program runs there, not yet the whole stack with its databases and proxy
 - [ ] **OPEN** Clean-up: the rented machines and the saved one, containers, volumes and folders of the tests on the development
