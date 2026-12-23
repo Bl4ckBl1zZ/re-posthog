@@ -124,7 +124,7 @@ that is noted only every 10 seconds, so after a crash the last ones may be missi
 
 ## Skipped tests
 
-`cargo nextest run` skips 37 tests, marked `#[ignore]`. This table names all of them, and
+`cargo nextest run` skips 38 tests, marked `#[ignore]`. This table names all of them, and
 `tools/test/run skipped list` fails if one is missing. State of 23 December 2026, on `7da046d1` if nothing else is said.
 
 `tools/test/run skipped <part>` runs those that no other tool runs, without the limit of a few minutes per test in
@@ -138,18 +138,18 @@ that is noted only every 10 seconds, so after a crash the last ones may be missi
 | `app-ingest::own_clickhouse clickhouse_is_killed_again_and_again` | A ClickHouse of its own | `skipped ingest` | Passed: killed 8 times, 6,000 of 6,000 events, none twice |
 | `app-ingest::teams parked_events_survive_a_restore` | A ClickHouse of its own | `skipped ingest` | Passed, 10 s |
 | `app-ingest::pipeline a_crash_at_every_point_changes_nothing` | Takes minutes. The normal run takes every second point | `skipped ingest` | Passed: 121 points, a crash at each |
-| `app-ingest::own_clickhouse measure_throughput`, `app-ingest::own_clickhouse measure_parts`, `app-ingest::own_clickhouse measure_fsync`, `app-ingest::own_clickhouse measure_idle` | Measurements | `skipped ingest` | Ran. With 2 CPUs and 2 GB for ClickHouse: 2,800 to 4,800 events/s from a backlog in four runs, depending on the machine; about 100 µs of CPU per event here and 200 to 460 µs in ClickHouse, at most 198 MiB here. The version before the sessions table was as fast on the same machine: 4,952 to 4,812. At 500 events/s 5 % and 29 % of a CPU. Idle: 17 MiB, 0.05 % of a CPU. `measure_throughput` first ended at a limit of 60 s, now 10 min |
+| `app-ingest::own_clickhouse measure_throughput`, `app-ingest::own_clickhouse measure_parts`, `app-ingest::own_clickhouse measure_fsync`, `app-ingest::own_clickhouse measure_idle` | Measurements | `skipped ingest` | Ran. With 2 CPUs and 2 GB for ClickHouse: 2,800 to 4,800 events/s from a backlog in four runs, also on the same machine; about 100 µs of CPU per event here and 200 to 460 µs in ClickHouse, at most 198 MiB here. The version before the sessions table was as fast on the same machine: 4,952 to 4,812. At 500 events/s 5 % and 29 % of a CPU. Idle: 17 MiB, 0.05 % of a CPU. `measure_throughput` first ended at a limit of 60 s, now 10 min |
 | `app-query::memory forty_large_results_at_once` | Measures the memory of its process | `skipped query` | Passed: at most 144 MB, the limit is 150. It first failed with 242 MB, because it ran on another allocator than the server |
 | `app-query::performance five_million_events` | 5 million events | `skipped query` | Passed: 14 queries of 34 ms to 1.7 s, the limit is 10 s |
 | `app-persons tests::measure::measure_batches`, `app-persons tests::measure::measure_reads` | Measurements | `skipped persons` | Ran. 5,000 events of 5,000 persons: 304 ms in the middle if all are new, at most 2.3 s for one batch. With 300,000 persons, a filter for an e-mail takes 0.8 s, a search 5 ms |
 | `app-replay tests::sizes::a_million_blocks`, `app-replay tests::sizes::largest_upload`, `app-replay tests::sizes::levels`, `app-replay tests::sizes::storing_hours`, `app-replay tests::sizes::storing_memory` | Measurements | `skipped replay` | Ran. Lists of 10,000 recordings in at most 82 ms; an hour of recording is stored in 155 ms and 1.9 to 2.6 MB; at most 69 MB of memory for full batches |
 | `app-deletion tests::neighbours_with_similar_ids_keep_everything_in_s3` | Needs an S3 store, and empties it | `skipped s3` | Passed |
 | `app-api::whole_move surveys::nobody_is_asked_twice` | Needs a browser | `tools/test/run survey-move` | Passed, 54 s |
-| `app-query::insight_speed fill`, `app-query::insight_speed measure`, `app-query::insight_speed load` | 90 million events | `tools/test/insight-speed` | Run by E1, N1 and N5, result to come |
-| `app-query::web_speed measure`, `app-query::web_speed web_page` | The same events | `tools/test/insight-speed web` and `web-page` | Run by E1, N1 and N5, result to come |
-| `app-cohorts::speed fill`, `app-cohorts::speed measure`, `app-cohorts::speed clean_up` | The same events and a million persons | `tools/test/cohort-speed` | Run by E1, N1 and N5, result to come |
+| `app-query::insight_speed fill`, `app-query::insight_speed measure`, `app-query::insight_speed long`, `app-query::insight_speed load` | 90 million events | `tools/test/insight-speed` | Run by E1, N1 and N5, result to come |
+| `app-query::web_speed measure`, `app-query::web_speed web_page` | The same events | `tools/test/insight-speed web` | Run by E1, N1 and N5, result to come |
+| `app-cohorts::speed fill`, `app-cohorts::speed measure`, `app-cohorts::speed clean_up` | The same events and a million persons | `tools/test/insight-speed cohorts` | Run by E1, N1 and N5, result to come |
 | `app-migrate::history_speed measure` | Takes an hour | `tools/test/history-speed` | Run by A3 with 60 million events, result to come |
-| `app-tests::differential answers_like_posthog` | Compares with stored answers of PostHog, takes minutes | By hand: `tests/differential/README.md` | Run by H1 on master, result to come. The section `experiments` of the fourth snapshot: 0 differences on 23 December |
+| `app-tests::differential answers_like_posthog` | Compares with stored answers of PostHog, takes minutes | By hand: `tests/differential/README.md` | Run by H1 on 23 December, 12:55, on master with the fourth snapshot, as `PLAN.md` says: 0 differences, 1,539 accepted by a rule. Not covered: recordings, bots, AI events, issues |
 | `app-api::whole_move real` | Needs a real PostHog. The normal run has it with a stand-in: `dry_run` | `tests/reference/session` | Passed on 23 December at 09:39 and, with the way back, at 12:27, with made-up data: `PLAN.md`, and the marks that `session` leaves for each step |
 | `app-api::rehearsal a_real_posthog_is_mirrored_copied_and_compared` | Needs a real PostHog | `tools/test/reference/rehearsal`, `tests/reference/session` | Passed on 23 December at 12:20, by the marks of `session` |
 
