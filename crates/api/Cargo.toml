@@ -48,6 +48,7 @@ chrono-tz.workspace = true
 clap.workspace = true
 futures.workspace = true
 hmac.workspace = true
+http-body.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true

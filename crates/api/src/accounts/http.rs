@@ -1,18 +1,23 @@
 //! Parts that the handlers share: input, cookies, origin check, lists.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Poll;
 use std::time::Duration;
 
 use app_core::client::ClientAddress;
 use app_core::error::{ApiError, ErrorBody};
 use axum::Json;
+use axum::body::HttpBody;
 use axum::extract::{
     ConnectInfo, FromRequest, FromRequestParts, Path, Query, Request, rejection::BytesRejection,
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use http_body::{Frame, SizeHint};
 use http_body_util::Limited;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -75,9 +80,13 @@ const PAUSE: Duration = Duration::from_secs(60);
 pub async fn check_large(mut request: Request, next: Next) -> Response {
     let path = request.uri().path();
     let is_ours = path.starts_with("/api/") || path.trim_end_matches('/') == "/mcp";
+    // Postgres refuses NUL in text, and not every handler looks for it.
+    if is_ours && path.contains("%00") {
+        return ApiError::NotFound.into_response();
+    }
     // Its address is the permission, and it is not kept in memory.
     let is_file = path == "/api/error_tracking/symbol_set_file";
-    let size = axum::body::HttpBody::size_hint(request.body()).upper();
+    let size = HttpBody::size_hint(request.body()).upper();
     let is_large = size.is_none_or(|size| size > STRANGER as u64);
     if is_ours && !is_file && is_large {
         let accounts = request.extensions().get::<Arc<Accounts>>().cloned();
@@ -85,7 +94,7 @@ pub async fn check_large(mut request: Request, next: Next) -> Response {
             && let Err(error) = accounts.check_known(request.headers()).await
         {
             if size.is_some() {
-                return error.into_response();
+                return hang_up(error.into_response());
             }
             // It may still be a small one: some proxies do not say.
             let limited = |body| axum::body::Body::new(Limited::new(body, STRANGER));
@@ -95,10 +104,59 @@ pub async fn check_large(mut request: Request, next: Next) -> Response {
     let path = request.uri().path();
     let is_read_whole = is_ours || path.starts_with("/flags") || path.starts_with("/decide");
     // Some handlers ask whether there is a body, which this wrapper does not tell.
-    if is_read_whole && !axum::body::HttpBody::is_end_stream(request.body()) {
+    if is_read_whole && !HttpBody::is_end_stream(request.body()) {
         request = request.map(|body| axum::body::Body::new(TimeoutBody::new(PAUSE, body)));
     }
-    next.run(request).await
+    if HttpBody::is_end_stream(request.body()) {
+        return next.run(request).await;
+    }
+    let is_read = Arc::new(AtomicBool::new(false));
+    let watched = is_read.clone();
+    request = request.map(|inner| axum::body::Body::new(Watched { inner, watched }));
+    let response = next.run(request).await;
+    if is_read.load(Ordering::Relaxed) {
+        response
+    } else {
+        hang_up(response)
+    }
+}
+
+/// The connection ends after an answer to a body that was not read. Without this header, a
+/// proxy sends the next request on it, maybe of somebody else, and that one fails.
+fn hang_up(mut response: Response) -> Response {
+    let close = HeaderValue::from_static("close");
+    response.headers_mut().insert(header::CONNECTION, close);
+    response
+}
+
+/// Remembers that a body was read to its end.
+struct Watched {
+    inner: axum::body::Body,
+    watched: Arc<AtomicBool>,
+}
+
+impl HttpBody for Watched {
+    type Data = axum::body::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        let frame = Pin::new(&mut self.inner).poll_frame(context);
+        if matches!(frame, Poll::Ready(None)) || self.inner.is_end_stream() {
+            self.watched.store(true, Ordering::Relaxed);
+        }
+        frame
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
 }
 
 /// Each trusted proxy adds one address at the end. What is in front of those
@@ -159,7 +217,7 @@ impl<T: DeserializeOwned + Default, S: Send + Sync> FromRequest<S> for OptionalB
     type Rejection = ApiError;
 
     async fn from_request(request: Request, state: &S) -> Result<Self, ApiError> {
-        if axum::body::HttpBody::is_end_stream(request.body()) {
+        if HttpBody::is_end_stream(request.body()) {
             return Ok(Self(T::default()));
         }
         Body::from_request(request, state)
