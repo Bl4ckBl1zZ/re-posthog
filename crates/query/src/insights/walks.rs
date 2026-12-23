@@ -16,6 +16,7 @@ use super::paths::{Edge, Paths};
 use super::range::Range;
 use super::{Insight, Made, bad, hogql, read};
 use crate::execute::RunError;
+use crate::hogql::ast::Column;
 use crate::hogql::build::*;
 
 /// More different edges than this need too much memory.
@@ -176,7 +177,9 @@ impl Paths {
         let make = || {
             let actor = insight.funnel_actor(&query)?;
             let events = self.events(insight, range, false)?;
-            let events = events.filter(and(known_actor(&actor)));
+            let known = known_actor(&actor);
+            let is_person = known.is_empty();
+            let events = events.filter(and(known));
             let actor = call("toString", [actor]);
             let events = events.column(actor.named("actor")).build();
             let person = || field(["person"]);
@@ -187,14 +190,23 @@ impl Paths {
                 field(["item"]).named("item"),
             ]);
             let steps = call("groupArray", [tuple([field(["at"]), field(["item"])])]);
-            Ok(select([
-                field(["actor"]).named("actor"),
-                person().named("person"),
-                steps.named("steps"),
-            ])
-            .from_query(own.from_query(events, "events_of_paths").build(), "named")
-            .group_by([field(["actor"]), person()])
-            .build())
+            let own = own.from_query(events, "events_of_paths").build();
+            let grouped = |columns: [Column; 2]| {
+                select(columns)
+                    .from_query(own, "named")
+                    .group_by([field(["actor"]), person()])
+            };
+            if is_person {
+                let one = array([tuple([field(["actor"]), steps])]);
+                return Ok(grouped([person().named("person"), one.named("all")]).build());
+            }
+            let each = tuple([field(["actor"]), steps]).named("one");
+            let actors = grouped([person().named("person"), each]).build();
+            let all = call("groupArray", [field(["one"])]).named("all");
+            Ok(select([person().named("person"), all])
+                .from_query(actors, "by_actor")
+                .group_by([person()])
+                .build())
         };
         // The answer depends on who was in the funnel.
         let mut sorted: Vec<_> = windows.iter().collect();
@@ -203,13 +215,20 @@ impl Paths {
         sorted.hash(&mut hash);
         let rules = format!("{rules} {cut:?} {} {:x}", windows.len(), hash.finish());
         let add = move |all: &mut S, line: &[u8]| {
-            let row: (String, String, Vec<Step>) = serde_json::from_slice(line)
+            let row: (String, Vec<(String, Vec<Step>)>) = serde_json::from_slice(line)
                 .map_err(|error| RunError::Other(app_core::clickhouse::Error::Result(error)))?;
-            let (actor, person, mut events) = row;
-            let Some((from, to)) = windows.get(&actor) else {
+            let (person, all_events) = row;
+            // Paths are of persons, as in PostHog: those of several sessions in the funnel
+            // go on from one to the next, each with its own time.
+            let mut events = Vec::new();
+            for (actor, own) in all_events {
+                if let Some((from, to)) = windows.get(&actor) {
+                    events.extend(own.into_iter().filter(|(at, _)| from <= at && at <= to));
+                }
+            }
+            if events.is_empty() {
                 return Ok(());
-            };
-            events.retain(|(at, _)| from <= at && at <= to);
+            }
             cut.paths(events, |path| each(all, &person, path));
             if size(all) > MAX_EDGES {
                 return Err(RunError::Limit(

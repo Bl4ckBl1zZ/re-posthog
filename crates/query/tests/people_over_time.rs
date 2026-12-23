@@ -1101,6 +1101,12 @@ async fn paths_of_a_funnel_of_something_else() {
         (2, "cart", "2024-05-01 10:00:10", json!({})),
         (2, "help", "2024-05-01 10:00:20", visit("")),
         (2, "help", "2024-05-01 10:00:25", json!({"visit": null})),
+        // The path of a person goes on in the next visit, from its own step on.
+        (3, "view", "2024-05-01 11:00:00", visit("c")),
+        (3, "early", "2024-05-01 11:00:05", visit("d")),
+        (3, "cart", "2024-05-01 11:00:10", visit("c")),
+        (3, "view", "2024-05-01 11:00:20", visit("d")),
+        (3, "help", "2024-05-01 11:00:30", visit("d")),
     ];
     let server = server(|_| {}, &seen).await;
     let steps = ["view", "cart"].map(|event| json!({"kind": "EventsNode", "event": event}));
@@ -1111,7 +1117,13 @@ async fn paths_of_a_funnel_of_something_else() {
     let query = put(paths(json!({})), "funnelPathsFilter", of);
     let mut found = edges(&server.results(query).await);
     found.sort();
-    assert_eq!(found, ["1_view 2_cart 1 20000", "2_cart 3_buy 1 10000"]);
+    let expected = [
+        "1_view 2_cart 2 15000",
+        "2_cart 3_buy 1 10000",
+        "2_cart 3_view 1 10000",
+        "3_view 4_help 1 10000",
+    ];
+    assert_eq!(found, expected);
 }
 
 #[tokio::test]
