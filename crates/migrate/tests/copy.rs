@@ -1429,6 +1429,7 @@ async fn personal_settings_and_a_passkey_as_second_factor() {
              INSERT INTO posthog_eventfilterconfig SELECT gen_random_uuid(), n, CASE n WHEN 1 THEN 'live' ELSE 'dry_run' END, \
                '{\"type\": \"condition\", \"field\": \"event_name\", \"operator\": \"exact\", \"value\": \"noise\"}' \
                FROM generate_series(1, 2) n; \
+             UPDATE posthog_team SET modifiers = '{\"bounceRateDurationSeconds\": 30}' WHERE id = 1; \
              ALTER TABLE posthog_eventdefinition ADD enforcement_mode varchar(10) DEFAULT 'reject'; \
              ALTER TABLE posthog_annotation ADD hidden_in_user_interface boolean; \
              UPDATE posthog_annotation SET hidden_in_user_interface = true WHERE id = 1; \
@@ -1443,6 +1444,9 @@ async fn personal_settings_and_a_passkey_as_second_factor() {
     assert_eq!(found.iter().filter(named).count(), 1, "{found:#?}");
     let refused = |line: &String| line.contains("refused by PostHog if a required property");
     assert!(found.iter().any(refused), "{found:#?}");
+    let bounces =
+        |line: &String| line.contains("own rules for web analytics") && line.contains("(1)");
+    assert!(found.iter().any(bounces), "{found:#?}");
     checked(&fixture).await;
     let found = common::findings(&copied(&fixture).await.report());
     let named = |line: &&String| line.contains("only second factor") && line.contains("(1)");

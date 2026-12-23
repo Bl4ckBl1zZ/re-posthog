@@ -272,6 +272,22 @@ pub async fn left_behind(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Che
         let teams = Found::of(teams.into_iter().map(|(id,)| id));
         section.warn("teams", "heatmaps", reason, teams);
     }
+    // Until crates/query uses them. The copy brings the values already.
+    let web = [Look {
+        table: "posthog_team",
+        column: "modifiers",
+        condition: "EXISTS (SELECT 1 FROM jsonb_each(CASE WHEN jsonb_typeof(modifiers) = 'object' \
+                    THEN modifiers ELSE '{}' END) v WHERE v.key IN ('bounceRateDurationSeconds', \
+                    'bounceRatePageViewMode', 'customBotDefinitions', 'cookielessTrafficIsRegular') \
+                    AND v.value NOT IN ('null', 'false', '[]', '10', '\"count_pageviews\"'))",
+        severity: Severity::Warning,
+        entity: "teams",
+        reason: "have their own rules for web analytics: when a visit counts as a bounce \
+                 (bounceRateDurationSeconds, bounceRatePageViewMode) or what counts as a bot \
+                 (customBotDefinitions, cookielessTrafficIsRegular). They are copied but not used \
+                 yet, so bounce rates and visitors can differ",
+    }];
+    look(ctx, section, &web).await?;
     if let Some(table) = ctx.schema.clickhouse.data("heatmaps") {
         let rows = ctx.rows(section, table);
         section.warn(
