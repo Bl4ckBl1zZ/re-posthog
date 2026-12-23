@@ -22,6 +22,7 @@ Before `--push`, test the image that will be published:
 
 | Test | Time |
 |---|---|
+| `deploy/test/page.sh <image>`: every command and file of [install.md](install.md) on an empty machine, taken from the page | 75 s |
 | `deploy/test/real.sh <image>`: install, backup, restore, a new server | 2 min |
 | `deploy/test/update-real.sh <old image> <image>`: update under load, back, a migration that fails | 3 min |
 | `deploy/test/log-real.sh <old image> <image>`: parts of the data that do not fit together | 3 min |
@@ -29,5 +30,6 @@ Before `--push`, test the image that will be published:
 | `deploy/test/full-disk.sh <image>`: full and broken disks. Needs `sudo` | 6 min |
 | `deploy/test/dokploy-here.sh <image>`: a real Dokploy in a container. Not together with `full-disk.sh` | 6 min |
 
-`--push` needs `docker login ghcr.io` with a token that may write packages. The workflow
-`images.yml` does the same on GitHub for a version tag, if there are minutes for it.
+`--push` needs the tag in this repository, both images built from its commit and tested, and
+`docker login ghcr.io` with a token that may write packages (`write:packages`). It needs nothing of GitHub Actions. The workflow
+`images.yml` does the same for a version tag, if GitHub runs it.

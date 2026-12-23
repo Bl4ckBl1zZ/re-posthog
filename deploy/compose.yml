@@ -94,6 +94,40 @@ services:
       - -cmax_wal_size=1GB
       # Error details can hold e-mail addresses.
       - -clog_error_verbosity=terse
+    # The way to the app for Traefik, as in Dokploy, if TRAEFIK_HOST is set. It holds requests
+    # until the app is back. With only the domain in Dokploy, Traefik sends them to the
+    # address of the old container for up to 2 s, where nobody answers (504 after 30 s), and
+    # then forgets the domain (404, after which some SDKs drop events). This way asks for the
+    # container by name, so it fails at once and is tried again. It is at this container
+    # because this one stays when the app is replaced. The address is fixed: nothing here
+    # leads to Postgres, which joins no network of Traefik.
+    labels:
+      - traefik.enable=${TRAEFIK_HOST:+true}
+      # Also while Postgres itself starts again.
+      - traefik.docker.allownonrunning=true
+      - traefik.http.services.${COMPOSE_PROJECT_NAME}-hold.loadbalancer.server.url=http://${COMPOSE_PROJECT_NAME}-app-1:8000
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-hold.rule=Host(`${TRAEFIK_HOST:-}`)
+      # Before every domain in Dokploy, also one of another stack for the same address.
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-hold.priority=1000
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-hold.entrypoints=websecure
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-hold.tls=true
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-hold.service=${COMPOSE_PROJECT_NAME}-hold
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-hold.middlewares=${COMPOSE_PROJECT_NAME}-hold-503,${COMPOSE_PROJECT_NAME}-hold-each,${COMPOSE_PROJECT_NAME}-hold-limit,${COMPOSE_PROJECT_NAME}-hold
+      # Traefik also serves other sites, so what it holds has a limit: 4000 requests for 10 s,
+      # and 500 of one address, so that a few cannot use them up.
+      # Never add `status` here: Traefik then takes maxRequestBodyBytes of memory for each.
+      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold.retry.attempts=40
+      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold.retry.initialinterval=250ms
+      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold.retry.timeout=10s
+      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-limit.inflightreq.amount=4000
+      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-limit.inflightreq.sourcecriterion.requesthost=true
+      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-each.inflightreq.amount=500
+      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-each.inflightreq.sourcecriterion.ipstrategy.depth=${TRAEFIK_DEPTH:-0}
+      # The rest gets 503, which SDKs try again. posthog-js drops events after a 429.
+      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-503.errors.status=429
+      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-503.errors.statusrewrites.429=503
+      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-503.errors.service=${COMPOSE_PROJECT_NAME}-hold
+      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-503.errors.query=/_health
     networks: { data: { aliases: [analytics-postgres] } }
     volumes: ["postgres-data:/var/lib/postgresql"]
     stop_grace_period: 60s

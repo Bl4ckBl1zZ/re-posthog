@@ -84,6 +84,10 @@ else:
     result = call("POST", f"/api/environments/{project}/query/",
                   {"query": {"kind": "HogQLQuery", "query": query}, "refresh": "force_blocking"}, headers)[0]["results"][0]
     assert result[0] > 0 and result[0] == result[1] == result[2], f"events, persons, persons with properties: {result}"
-    persons = call("GET", f"/api/projects/{project}/persons/", headers=headers)[0]["results"]
-    # Both ids belong to one person after the merge.
+    # Of `load`: the SDKs of other tests make persons too. Both ids belong to one after the merge.
+    persons, path = [], f"/api/projects/{project}/persons/?limit=1000"
+    while path:
+        page = call("GET", path[path.index("/api/"):], headers=headers)[0]
+        persons += [person for person in page["results"] if any(it.startswith("user-") for it in person["distinct_ids"])]
+        path = page["next"]
     assert persons and all(len(person["distinct_ids"]) == 2 for person in persons), persons[:2]

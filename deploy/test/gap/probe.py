@@ -1,18 +1,21 @@
 """What a client sees that never tries again: a new connection every 50 ms through each
-address. Certificates are not checked. Usage: probe.py <token> <file> <name>=<url>..."""
-import http.client, json, signal, ssl, sys, threading, time, urllib.parse, uuid
+address. Certificates are only checked with CA=<file>. Usage: probe.py <token> <file> <name>=<url>..."""
+import http.client, json, os, signal, ssl, sys, threading, time, urllib.parse, uuid
 
 token, path, *ways = sys.argv[1:]
+context = ssl.create_default_context(cafile=os.environ["CA"]) if os.environ.get("CA") else ssl._create_unverified_context()
 stop, out, lock = threading.Event(), open(path, "a", buffering=1), threading.Lock()
 signal.signal(signal.SIGTERM, lambda *_: stop.set())
 def one(name, url, n):
     parts, begin = urllib.parse.urlsplit(url), time.time()
     body = json.dumps({"api_key": token, "batch": [{"event": "gap", "distinct_id": "probe", "uuid": str(uuid.uuid4()), "properties": {"way": f"{name}-probe", "n": n}}]})
     try:
-        connection = (http.client.HTTPSConnection(parts.hostname, parts.port, timeout=40, context=ssl._create_unverified_context())
+        connection = (http.client.HTTPSConnection(parts.hostname, parts.port, timeout=40, context=context)
                       if parts.scheme == "https" else http.client.HTTPConnection(parts.hostname, parts.port, timeout=40))
         connection.request("POST", "/batch/", body, {"content-type": "application/json"})
-        answer = connection.getresponse().status
+        response = connection.getresponse()
+        answer = response.status
+        if who := response.getheader("x-who"): answer = f"{answer}-{who}"
         connection.close()
     except OSError as error: answer = type(error).__name__
     except http.client.HTTPException as error: answer = type(error).__name__

@@ -8,6 +8,15 @@ analytics install --image standin:1 --bind "127.0.0.1:$PORT" > "$WORK/out" 2>&1 
 # --- under load
 load "$WORK/acked" 8 > "$WORK/load" & loader=$!
 sleep 6
+# In place of `./analytics migrate`: it writes the same number to one file after the other.
+# With one of another installation, which must go on.
+trap 'code=$?; docker rm -f "$COMPOSE_PROJECT_NAME-migrate-"{"$COMPOSE_PROJECT_NAME",another} > /dev/null 2>&1 || true; (exit $code); end' EXIT
+# shellcheck disable=SC2016
+for project in "$COMPOSE_PROJECT_NAME" another; do
+  docker run -d --name "$COMPOSE_PROJECT_NAME-migrate-$project" --label job=rewrite --label lane=pack --memory 100m --label "analytics.migrate=$project" \
+    -v "${COMPOSE_PROJECT_NAME}_app-data:/data" --entrypoint bash "$POSTGRES_IMAGE" -c 'mkdir -p /data/ingest
+      for ((n = 1; ; n++)); do echo "$n" 1<> "/data/ingest/$1-a"; echo "$n" 1<> "/data/ingest/$1-b"; done' _ "$project" > /dev/null
+done
 # Slow, so that ingestion goes on between the steps: a copy that is taken in the
 # wrong order, or not at the moment of the log, then differs.
 # shellcheck disable=SC2016
@@ -17,9 +26,16 @@ quietly with_wrapped backup
 ended=$(date +%s.%N)
 # Traefik does not send requests to a container that is not healthy.
 [[ $(docker inspect -f '{{.State.Health.Status}} {{.State.Health.FailingStreak}}' "$(service app)") == 'healthy 0' ]] || fail 'the backup makes the app unhealthy'
+# shellcheck disable=SC2016
+moves() { docker exec "$COMPOSE_PROJECT_NAME-migrate-$COMPOSE_PROJECT_NAME" bash -c 'before=$(< "$1"); sleep 0.5; [[ $(< "$1") != "$before" ]]' _ "/data/ingest/$COMPOSE_PROJECT_NAME-a"; }
+moves || fail 'the migration does not go on after the backup'
+docker rm -f "$COMPOSE_PROJECT_NAME-migrate-"{"$COMPOSE_PROJECT_NAME",another} > /dev/null
 sleep 2
 kill "$loader"; wait "$loader"
 id=$(analytics backups | cut -d' ' -f1)
+read -r first second < <(inside "zstd -dc /b/$id/log.tar.zst | tar -xOf - ingest/$COMPOSE_PROJECT_NAME-a ingest/$COMPOSE_PROJECT_NAME-b | paste -sd ' '")
+((first > 100 && (first == second || first == second + 1))) || fail "the migration was not paused: $first and $second"
+check 'a migration is paused with the app, and goes on'
 [[ $id == 2*Z ]] || fail 'no backup'
 analytics verify "$id" > /dev/null
 check "backup ${id}: $(sed -n 's/.* done in //p' "$WORK/out"), $(cat "$WORK/load")"

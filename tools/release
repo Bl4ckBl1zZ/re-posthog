@@ -19,9 +19,20 @@ flock 9
 native=$(docker version -f '{{.Server.Arch}}')
 
 if [[ ${1:-} == --push ]]; then
-  image=$2
+  image=$2 tag=${2##*:}
+  about() { docker image inspect -f "$2" "$1" 2> /dev/null; }
+  # The images must be those of the version, so that its files and its program belong together.
+  commit=$(git rev-parse -q --verify "refs/tags/$tag^{commit}") || { echo "there is no tag $tag here" >&2; exit 1; }
   for arch in arm64 amd64; do
-    [[ $(docker image inspect -f '{{index .Config.Labels "tested"}}' "analytics:$arch-tested") == yes ]] || { echo "analytics:$arch was not tested here" >&2; exit 1; }
+    name=analytics:$arch
+    # The tested one is another image with the same content. A later build can have failed its test.
+    [[ $(about "$name-tested" '{{index .Config.Labels "tested"}}') == yes && $(about "$name-tested" '{{.RootFS.Layers}}') == "$(about "$name" '{{.RootFS.Layers}}')" ]] ||
+      { echo "$name was not tested here" >&2; exit 1; }
+    built=$(about "$name" '{{index .Config.Labels "org.opencontainers.image.revision"}}')
+    [[ $built == "$commit" ]] || { echo "$name was built from $built, and $tag is $commit" >&2; exit 1; }
+    [[ $(about "$name" '{{.Architecture}}') == "$arch" ]] || { echo "$name is for another platform" >&2; exit 1; }
+  done
+  for arch in arm64 amd64; do
     docker tag "analytics:$arch" "$image-$arch"
     docker push "$image-$arch"
   done

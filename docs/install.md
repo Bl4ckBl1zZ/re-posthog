@@ -33,17 +33,11 @@ The app only listens on 127.0.0.1. A proxy on the same server adds TLS. With
     analytics.example.com {
         reverse_proxy 127.0.0.1:8000 {
             # Holds requests while the app restarts, for an update for example.
-            lb_try_duration 30s
+            lb_try_duration 10s
             lb_try_interval 100ms
-            # Sends events again if their connection broke. They are stored once.
-            request_buffers 1MiB
-            lb_retry_match {
-                method GET HEAD OPTIONS
-            }
-            lb_retry_match {
-                method POST
-                path /batch /batch/ /capture /capture/ /e /e/ /track /track/ /engage /engage/ /s /s/ /i/v0/* /i/v1/* /flags /flags/ /decide /decide/
-            }
+            # Docker opens the port before the app listens, so wait until it answers.
+            health_uri /_health
+            health_interval 250ms
         }
     }
 
@@ -107,35 +101,74 @@ server. See [operations.md](operations.md#backups).
 ## Dokploy
 Dokploy starts the stack, so do not run `install` or `update`. Tested with v0.31.
 
-1. Create a **Compose** service of the type *Docker Compose*. Under *Provider*, choose
-   this repository, a version tag such as `v0.1.0` as the branch, and
-   `deploy/compose.yml` as the compose path.
-2. If the image is private, add `ghcr.io` under *Registry* first, with a token that may
-   read packages.
-3. Under *Environment*, set these. Make the secrets once, and keep a copy of all of it
-   somewhere else, since a backup has none of them:
+**1. The image.** Two ways, if it is not public:
+- *Without a registry.* On the machine with the image (for an ARM server the one for `arm64`), send it to the server:
 
-        ANALYTICS_IMAGE=ghcr.io/bl4ckbl1zz/re-posthog:v0.1.0
-        PUBLIC_URL=https://analytics.example.com
-        SECRET_KEY=            # openssl rand -base64 32
-        POSTGRES_PASSWORD=     # openssl rand -hex 32, for each of these
-        CLICKHOUSE_PASSWORD=
-        CLICKHOUSE_READ_PASSWORD=
-        BACKUP_DIR=/var/backups/analytics
+      docker tag analytics:arm64 re-posthog:v0.1.0
+      docker save re-posthog:v0.1.0 | gzip | ssh root@<server> 'gunzip | docker load'
 
-   `BACKUP_DIR` must be an absolute path, another one for each installation: Dokploy
-   deletes its checkout on every deployment. More settings are in
-   [.env.example](../deploy/.env.example).
-4. Under *Domains*, add your domain for the service `app`, port 8000, with HTTPS and
-   Let's Encrypt.
-5. Press *Deploy*. The app is ready when `https://<domain>/_ready` says so.
-6. For countries, do [step 3](#3-countries-and-cities) in a terminal of the server, with the *App Name* of the service
-   in place of `re-posthog`. Then add `GEOIP_DATABASE=/data/geoip.mmdb` under *Environment* and deploy again.
+  Then `ANALYTICS_IMAGE=re-posthog:v0.1.0`. Do this again for each version, shortly before you deploy it: the daily
+  clean-up of Dokploy, if it is on, deletes images that no container uses.
+- *With a registry.* Push the image from any machine: `docker login ghcr.io` with a token that may write packages, then
+  `docker push`. In Dokploy, add `ghcr.io` under *Registry* with a token that may only read packages.
+
+**2. The repository.** If it is private, make a key under *SSH Keys* in Dokploy and add its public half to the repository on
+GitHub, under *Settings*, *Deploy keys*, without write access.
+
+**3. The service.** Create a *Compose* service of the type *Docker Compose*. Under *Provider*, choose *Git* with
+`git@github.com:<owner>/re-posthog.git` and that key, a version tag such as `v0.1.0` as the branch, and
+`deploy/compose.yml` as the compose path.
+
+**4. The settings,** under *Environment*. Make the secrets once, and keep a copy of all of it
+somewhere else, since a backup has none of them:
+
+    ANALYTICS_IMAGE=re-posthog:v0.1.0
+    PUBLIC_URL=https://analytics.example.com
+    TRAEFIK_HOST=analytics.example.com
+    SECRET_KEY=            # openssl rand -base64 32
+    POSTGRES_PASSWORD=     # openssl rand -hex 32, for each of these
+    CLICKHOUSE_PASSWORD=
+    CLICKHOUSE_READ_PASSWORD=
+    BACKUP_DIR=/var/backups/analytics
+
+**If a PostHog runs on this server, use a new name here, never its address:** `TRAEFIK_HOST` takes an address away from
+whatever has it, as soon as you deploy. To do that on purpose, see [below](#an-address-that-another-product-has).
+
+`BACKUP_DIR` must be an absolute path, another one for each installation: Dokploy
+deletes its checkout on every deployment. More settings are in [.env.example](../deploy/.env.example).
+
+**5. The domain,** under *Domains*: the same as in `TRAEFIK_HOST`, for the service `app`, port 8000, with HTTPS and
+Let's Encrypt. Both are needed. The domain gets the certificate, and brings the app into the network of Traefik. The
+requests go the way of `TRAEFIK_HOST`, which holds them while the app is replaced. With only the domain, each update
+and restart loses events.
+
+**6.** Press *Deploy*. The app is ready when `https://<domain>/_ready` says so. Then create the first account at once: it
+manages the server.
+
+**7.** For countries, do [step 3](#3-countries-and-cities) in a terminal of the server, with the *App Name* of the service
+in place of `re-posthog`. Then add `GEOIP_DATABASE=/data/geoip.mmdb` under *Environment* and deploy again.
 
 Port 8000 of the server is taken on 127.0.0.1. If something else has it, set
 `HTTP_BIND=127.0.0.1:8001`. The app is in the network that all stacks of Dokploy share.
 A container there can reach it without the proxy and invent any client address, so run
 only software there that you trust, or turn on *Isolated Deployment*.
+
+### An address that another product has
+So that the address of a PostHog in the same Dokploy goes to this app without a pause. Both run, and this app has a domain
+of its own, as above.
+
+1. In the environment of this service, set `TRAEFIK_HOST` and `PUBLIC_URL` to the address of the other product. Leave
+   everything there as it is, also its domain. Press *Deploy*. From then on, this app gets all requests for the address, with
+   the certificate that Traefik already has.
+2. To go back, set both to the old values and deploy again. The other product answers again. Nothing was changed there.
+3. Before the certificate ends (Let's Encrypt gives 90 days), and when you do not want to go back: delete the domain at the
+   other product, deploy it, then add the domain to the service `app` here, and deploy.
+
+Tried in a real Dokploy, there and back twice, with 20 requests per second: none of 1,481 failed. With a
+Traefik and a certificate authority for tests, it kept the certificate of the other product and asked for no new one.
+
+`TRAEFIK_HOST` goes before every domain in Dokploy, whichever service has it. The address must point to
+this server, and be a name, without a path.
 
 ### Backups
 Under *Schedules*, add a job for the Dokploy server with the cron expression
@@ -159,6 +192,11 @@ terminal of the app container has no shell. See [operations.md](operations.md).
    *Deploy*.
 3. To go back, run `./analytics restore <backup> --with-version --keep-log`. Then set the
    old tag and image in Dokploy too, and deploy.
+
+In an installation without `TRAEFIK_HOST`, add it under *Environment* and deploy once. That replaces the
+Postgres container too; events are kept on disk meanwhile. How long the app may be away, and what
+this means for the memory of Traefik, is in
+[operations.md](operations.md#events-during-an-update-or-a-restart).
 
 Do not deploy while a restore is not finished. **Never let Dokploy delete unused volumes
 while the stack is stopped**, or during a restore: that deletes all data, except for the

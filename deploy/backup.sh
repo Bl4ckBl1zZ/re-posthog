@@ -261,12 +261,13 @@ fi
 # Less to write while the app is paused.
 sync -f /data
 END
-  if [[ $state == running || $state == restarting ]] && ! freeze; then
+  if [[ $state == running || $state == restarting ]] && ! freeze app; then
     # An app that keeps crashing cannot be paused, and must not prevent an update.
     warn "the app does not keep running. It stays stopped while the log is copied."
     docker stop "$APP" > /dev/null
     START_AGAIN=1
   fi
+  if [[ -z $WATCHER ]]; then freeze; fi
   helper copy-log "$BACKUP_ID" <<'END'
 to=/data/.backup-$1
 mkdir "$to"
@@ -294,7 +295,7 @@ END
   fi
   if [[ -n $WATCHER ]]; then
     stopped || die "copying the log took too long. Raise PAUSE_LIMIT (seconds)."
-    thaw || die "the app does not go on"
+    thaw || die "the app or the migration does not go on"
   fi
   if [[ -n $START_AGAIN ]]; then
     docker start "$APP" > /dev/null
@@ -313,42 +314,54 @@ rm -rf "/data/.backup-$1"
 END
 }
 
-# Stops all threads of the app. Not `docker pause`: that marks the app as
-# unhealthy, and Traefik then stops sending requests to it. Not `docker kill
-# --signal` either: after that, Docker takes the app for stopped by hand, and does
-# not start it again when it ends. So a container sends the signals. It also lets
-# the app go on if this script is killed.
-freeze() {
-  local pid
-  pid=$(inspect "$APP" '{{.State.Pid}}')
-  ((pid)) || return 1
+# Stops all threads of the app, and of `./analytics migrate`, which writes to the same
+# places. Not `docker pause`: that marks the app as unhealthy, and Traefik then stops
+# sending requests to it. Not `docker kill --signal` either: after that, Docker takes the
+# app for stopped by hand, and does not start it again when it ends. So a container sends
+# the signals. It also lets them go on if this script is killed.
+freeze() { # [app], without it only a migration
+  local pid='' others
+  if [[ -n ${1:-} ]]; then
+    pid=$(inspect "$APP" '{{.State.Pid}}')
+    ((pid)) || return 1
+  fi
+  others=$(docker ps -q --filter "label=analytics.migrate=$PROJECT" | xargs -r docker inspect -f '{{.State.Pid}}' 2> /dev/null | grep -vx 0 | tr '\n' ' ') || true
+  if [[ -z $pid$others ]]; then return 0; fi
   WATCHER=$(docker run -d --rm --network none --memory 64m "${HELPER_OPTIONS[@]}" --pid host --cap-drop ALL --cap-add KILL \
     --entrypoint bash "$(inspect "$POSTGRES" '{{.Config.Image}}')" -c '
-      trap "kill -CONT $1 2> /dev/null; exit" EXIT TERM INT
+      trap "kill -CONT $1 $2 2> /dev/null; exit" EXIT TERM INT
+      echo "$2" > /tmp/others
       echo "$1" > /tmp/pid
-      sleep "$2" & wait' _ "$pid" "$(setting PAUSE_LIMIT 30)") || return 1
+      sleep "$3" & wait' _ "$pid" "$others" "$(setting PAUSE_LIMIT 30)") || return 1
   # shellcheck disable=SC2016
-  if [[ $(inspect "$APP" '{{.State.Pid}}') == "$pid" ]] &&
-    docker exec "$WATCHER" bash -c 'until [[ -s /tmp/pid ]]; do sleep 0.02; done; kill -STOP "$(< /tmp/pid)"' 2> /dev/null && stopped 5; then return 0; fi
+  if [[ -z $pid || $(inspect "$APP" '{{.State.Pid}}') == "$pid" ]] &&
+    docker exec "$WATCHER" bash -c 'until [[ -e /tmp/pid && -n $(< /tmp/others)$(< /tmp/pid) ]]; do sleep 0.02; done
+      kill -STOP $(< /tmp/others) || true
+      if [[ -n $(< /tmp/pid) ]]; then kill -STOP "$(< /tmp/pid)"; fi' 2> /dev/null && stopped 5; then return 0; fi
   thaw || true
-  if [[ $(inspect "$APP" '{{.State.Pid}} {{.State.Status}}') == "$pid running" ]]; then die "the app could not be paused"; fi
+  if [[ -z $pid || $(inspect "$APP" '{{.State.Pid}} {{.State.Status}}') == "$pid running" ]]; then die "the app or the migration could not be paused"; fi
   return 1
 }
 
-# Every thread of the app stands still, also one that was writing.
+# Every thread stands still, also one that was writing. A migration may have ended.
 stopped() { # [seconds to wait]
   # shellcheck disable=SC2016
-  docker exec "$WATCHER" timeout $((${1:-0} + 1)) bash -c 'until
-      states=$(sed -n "s/^State:[[:space:]]*//p" "/proc/$(< /tmp/pid)"/task/*/status) && [[ -n $states ]] && ! grep -qv "^T" <<< "$states"
-    do if (($1)); then sleep 0.02; else exit 1; fi; done' _ "${1:-0}" 2> /dev/null
+  docker exec "$WATCHER" timeout $((${1:-0} + 1)) bash -c '
+    still() { states=$(sed -n "s/^State:[[:space:]]*//p" "/proc/$1"/task/*/status) && [[ -n $states ]] && ! grep -qv "^T" <<< "$states"; }
+    all() {
+      for pid in $(< /tmp/others); do still "$pid" || [[ ! -e /proc/$pid ]] || return 1; done
+      [[ -z $(< /tmp/pid) ]] || still "$(< /tmp/pid)"
+    }
+    until all; do if (($1)); then sleep 0.02; else exit 1; fi; done' _ "${1:-0}" 2> /dev/null
 }
 
-# Lets the app go on. The container does it too when it ends.
+# Lets them go on. The container does it too when it ends.
 thaw() {
   local watcher=$WATCHER
   WATCHER=''
   # shellcheck disable=SC2016
-  docker exec "$watcher" bash -c 'kill -CONT "$(< /tmp/pid)"' > /dev/null 2>&1 || {
+  docker exec "$watcher" bash -c 'kill -CONT $(< /tmp/others) || true
+    if [[ -n $(< /tmp/pid) ]]; then kill -CONT "$(< /tmp/pid)"; fi' > /dev/null 2>&1 || {
     docker stop "$watcher" > /dev/null 2>&1 || true
     return 1
   }
