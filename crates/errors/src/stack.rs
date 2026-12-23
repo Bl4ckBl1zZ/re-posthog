@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha512};
 
+use crate::symbols::JavaPlace;
+
 const MAX_TYPE: usize = 255;
 const MAX_VALUE: usize = 10_000;
 /// Of a line of code, in characters.
@@ -255,7 +257,8 @@ fn lenient_version(text: &str) -> Option<Version> {
     parts.next().is_none().then_some(version)
 }
 
-/// Where a script came from, to find its source map.
+/// Where a script came from, to find its source map. For Java only the name of the mapping,
+/// for Hermes the position as the column.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ScriptRef {
     pub chunk_id: Option<String>,
@@ -263,6 +266,13 @@ pub struct ScriptRef {
     /// From 1.
     pub line: u32,
     pub column: u32,
+}
+
+/// Frames that need more than a source map.
+pub enum Kind {
+    Java,
+    Hermes,
+    Other,
 }
 
 /// A frame as the SDK sent it.
@@ -279,6 +289,28 @@ impl<'a> RawFrame<'a> {
 
     pub fn platform(&self) -> &'a str {
         self.text("platform").unwrap_or_default()
+    }
+
+    pub fn kind(&self) -> Kind {
+        match self.platform() {
+            "java" => Kind::Java,
+            "hermes" => Kind::Hermes,
+            _ => Kind::Other,
+        }
+    }
+
+    /// The names that `Map::find_in_java` wants.
+    pub fn java(&self) -> (&'a str, &'a str, u32, Option<&'a str>) {
+        (
+            self.text("module").unwrap_or_default(),
+            self.function(),
+            self.number("lineno").unwrap_or(0),
+            self.text("filename"),
+        )
+    }
+
+    pub fn map_id(&self) -> Option<&'a str> {
+        self.text("map_id").filter(|_| self.platform() == "java")
     }
 
     fn chunk_id(&self) -> Option<&'a str> {
@@ -315,6 +347,19 @@ impl<'a> RawFrame<'a> {
 
     /// `None`: it is stored as it is.
     pub fn script(&self) -> Option<ScriptRef> {
+        let mobile = match self.kind() {
+            Kind::Java => Some(self.map_id()),
+            Kind::Hermes => Some(self.chunk_id()),
+            Kind::Other => None,
+        };
+        if let Some(name) = mobile {
+            return Some(ScriptRef {
+                chunk_id: Some(name?.to_owned()),
+                url: None,
+                line: 1,
+                column: self.number("colno").unwrap_or(0),
+            });
+        }
         let (line, column) = (self.number("lineno")?, self.number("colno")?);
         let chunk_id = self.chunk_id().map(str::to_owned);
         let url = match self.is_browser() {
@@ -377,11 +422,10 @@ impl<'a> RawFrame<'a> {
                 frame.column = self.number("colno");
             }
             // Their names are only known with symbols that are not supported yet.
-            "hermes" | "apple" | "native" | "rust" => {
+            "apple" | "native" | "rust" => {
                 frame.column = self.number("colno");
                 let has_name = self.text("function").is_some_and(|name| !name.is_empty());
-                let minified = self.platform() == "hermes" && self.chunk_id().is_some();
-                if minified || !has_name {
+                if !has_name {
                     frame.resolved = false;
                     frame.resolved_name = None;
                     frame.resolve_failure = Some("Symbols of this kind are not supported".into());
@@ -392,14 +436,17 @@ impl<'a> RawFrame<'a> {
                 frame.source = frame.source.or_else(|| self.text("package").map(clean));
                 frame.junk_drawer = self.junk();
             }
-            // PostHog's fingerprints are made without it.
-            "java" if self.text("map_id").is_none() => frame.resolved_name = None,
-            "java" => {
-                frame.resolved = false;
-                frame.resolved_name = None;
-                frame.resolve_failure = Some("ProGuard mappings are not supported".into());
+            "hermes" if self.chunk_id().is_none() => {
+                return self.unnamed("The frame does not say of which bundle it is");
+            }
+            // Functions of the engine have no position.
+            "hermes" => {
+                frame.line = None;
+                frame.in_app &= self.text("filename") != Some("<anonymous>");
                 frame.junk_drawer = self.junk();
             }
+            // PostHog's fingerprints are made without it.
+            "java" => frame.resolved_name = None,
             _ => {}
         }
         frame
@@ -424,6 +471,70 @@ impl<'a> RawFrame<'a> {
         frame.resolve_failure = Some(failure.to_owned());
         frame.junk_drawer = self.junk();
         frame
+    }
+
+    /// A frame of an app for phones whose symbols did not help.
+    pub fn unnamed(&self, failure: &str) -> Frame {
+        let is_hermes = self.platform() == "hermes";
+        Frame {
+            raw_id: self.id(),
+            mangled_name: clean(self.function()),
+            // Hermes has all code on one line.
+            line: if is_hermes { Some(1) } else { self.number("lineno") },
+            column: self.number("colno"),
+            source: self.text("filename").map(clean),
+            module: self.map_id().and(self.text("module")).map(clean),
+            in_app: self.flag("in_app", true),
+            lang: self.language(),
+            synthetic: self.flag("synthetic", false),
+            resolve_failure: Some(failure.to_owned()),
+            junk_drawer: self.junk(),
+            ..Frame::default()
+        }
+    }
+
+    pub fn hermes_frame(&self, place: Place) -> Frame {
+        let source = place.source.as_deref();
+        Frame {
+            line: Some(place.line),
+            column: Some(place.column),
+            in_app: match source {
+                Some(source) => !source.contains("node_modules"),
+                None => self.flag("in_app", true),
+            },
+            source: place.source,
+            resolved_name: place.function,
+            resolved: true,
+            resolve_failure: None,
+            context: place.context,
+            ..self.unnamed("")
+        }
+    }
+
+    pub fn java_frames(&self, places: Vec<JavaPlace>) -> Vec<Frame> {
+        // The SDK does not know its own classes under their short names. The name of the
+        // mapping is `<application id>@<version>`.
+        let app = self.map_id().and_then(|id| id.split_once('@'));
+        let app = app.map(|(app, _)| app).filter(|app| !app.is_empty());
+        let is_own = |class: &str| {
+            let rest = app.and_then(|app| class.strip_prefix(app));
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        };
+        let id = self.id();
+        let id = id.trim_end_matches('0');
+        let frames = places.into_iter().enumerate().map(|(n, place)| Frame {
+            raw_id: format!("{id}{n}"),
+            line: Some(place.line),
+            column: None,
+            in_app: self.flag("in_app", true) || is_own(&place.class),
+            module: Some(place.class),
+            source: place.file,
+            resolved_name: Some(place.method),
+            resolved: true,
+            resolve_failure: None,
+            ..self.unnamed("")
+        });
+        frames.collect()
     }
 
     /// The place in the source that a map gave.
@@ -676,6 +787,38 @@ mod tests {
         let empty = frame(json!({"platform": "php", "in_app": false}));
         assert_eq!(empty.mangled_name, "<unknown>");
         assert_eq!((empty.resolved_name, empty.source), (None, None));
+    }
+
+    #[test]
+    fn frames_of_phones_without_symbols() {
+        let hermes = |more: Value| {
+            let mut raw = json!({"platform": "hermes", "filename": "main.jsbundle",
+                "function": "c", "colno": 82, "in_app": true});
+            raw.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            frame(raw)
+        };
+        let nameless = hermes(json!({}));
+        assert_eq!((nameless.resolved, nameless.resolved_name), (false, None));
+        assert_eq!((nameless.line, nameless.column), (Some(1), Some(82)));
+        let native = hermes(json!({"chunk_id": "x", "filename": "<anonymous>", "colno": null}));
+        assert!(native.resolved && !native.in_app);
+        assert_eq!(native.resolved_name.as_deref(), Some("c"));
+        let raw = json!({"platform": "java", "module": "a1.d", "function": "onClick",
+            "map_id": "com.shop@1+2", "in_app": false});
+        let java = |class: &str| {
+            let place = JavaPlace {
+                class: class.to_owned(),
+                method: "pay".to_owned(),
+                file: None,
+                line: 3,
+            };
+            super::RawFrame(&raw).java_frames(vec![place.clone(), place])
+        };
+        let frames = java("com.shop.Cart");
+        assert!(frames[0].in_app && frames[0].resolved);
+        assert_eq!(frames[0].raw_id, super::RawFrame(&raw).id());
+        assert!(frames[1].raw_id.ends_with("/1"));
+        assert!(!java("com.shopping.Cart")[0].in_app);
     }
 
     #[test]

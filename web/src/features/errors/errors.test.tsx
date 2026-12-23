@@ -63,6 +63,16 @@ test('changes the status of an issue', async () => {
   expect(await screen.findByRole('button', { name: 'Status: Resolved' })).toBeTruthy()
 })
 
+test('says how bad an issue is, and finds it by that', async () => {
+  const { user } = renderApp(`${LIST}/${FIRST}`)
+  await user.click(await screen.findByRole('button', { name: 'Severity: High' }))
+  await user.click(await screen.findByRole('menuitemradio', { name: 'Critical' }))
+  expect(await screen.findByRole('button', { name: 'Severity: Critical' })).toBeTruthy()
+  renderApp(`${LIST}?severity=high`)
+  expect(await screen.findByRole('link', { name: 'TypeError' })).toBeTruthy()
+  expect(screen.queryByRole('link', { name: 'TimeoutError' })).toBeNull()
+})
+
 test('says when an issue does not exist', async () => {
   renderApp(`${LIST}/0195eeee-0000-7000-8000-000000000099`)
   expect(await screen.findByText('There is no such issue')).toBeTruthy()

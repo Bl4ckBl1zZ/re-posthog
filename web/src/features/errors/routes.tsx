@@ -4,7 +4,7 @@ import { projectRoute } from '@/app/routes'
 import type { PropertyFilter } from '@/components/property-filter'
 import { searchFlag, searchJson, searchOneOf, searchText } from '@/lib/search'
 
-import { ORDERS, RULE_KINDS, STATUSES, type Order, type RuleKind, type Status } from './api'
+import { ORDERS, RULE_KINDS, SEVERITIES, STATUSES, type Order, type RuleKind, type Severity, type Status } from './api'
 
 /** What both the list and an issue look at. */
 interface RangeSearch {
@@ -18,6 +18,7 @@ interface RangeSearch {
 export interface ListSearch extends RangeSearch {
   /** `all` for every status. */
   status?: Status | 'all' | undefined
+  severity?: Severity | undefined
   assignee?: string | undefined
   search?: string | undefined
   order?: Order | undefined
@@ -42,6 +43,7 @@ const list = createRoute({
   validateSearch: (search: Record<string, unknown>): ListSearch => ({
     ...rangeSearch(search),
     status: searchOneOf(search.status, [...STATUSES, 'all']),
+    severity: searchOneOf(search.severity, SEVERITIES),
     assignee: searchText(search.assignee),
     search: searchText(search.search),
     order: searchOneOf(search.order, ORDERS),

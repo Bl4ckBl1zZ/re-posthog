@@ -13,11 +13,12 @@ use serde_json::{Map, Value, json};
 use sqlx::types::Json;
 use uuid::Uuid;
 
+use crate::api::issues::Severity;
 use crate::fingerprint::{self, Fingerprint};
 use crate::messages::{self, Change};
 use crate::releases::{self, Release, Wanted};
 use crate::rules::{self, Rule};
-use crate::stack::{self, Exception, Frame, RawFrame, Stack, clean, shortened};
+use crate::stack::{self, Exception, Frame, Kind, RawFrame, Stack, clean, shortened};
 use crate::symbols::{Maps, Symbols, choose};
 
 pub const EVENT: &str = "$exception";
@@ -277,12 +278,15 @@ impl Processor {
         let given = |key: &str| read_text(&work.properties, key);
         let name = given("$issue_name").unwrap_or_else(|| first.kind.clone());
         let description = given("$issue_description").unwrap_or_else(|| first.value.clone());
+        let severity = given("$issue_severity")
+            .and_then(|name| Severity::read(&name.to_ascii_lowercase()))
+            .or_else(|| severity(&given("$exception_level")?, first));
         let first_seen = work.timestamp.min(Utc::now());
         let id = Uuid::now_v7();
         let mut transaction = self.context.postgres.begin().await?;
         sqlx::query(
-            "INSERT INTO error_issues (id, team_id, name, description, assignee_id, first_seen) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
+            "INSERT INTO error_issues (id, team_id, name, description, assignee_id, first_seen, severity) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(id)
         .bind(team)
@@ -290,6 +294,7 @@ impl Processor {
         .bind(shortened(&clean(&description), MAX_DESCRIPTION))
         .bind(assignee.or(work.assignee))
         .bind(first_seen)
+        .bind(severity.map(Severity::name))
         .execute(&mut *transaction)
         .await?;
         let made = sqlx::query(
@@ -442,8 +447,9 @@ impl Work {
         for (n, exception) in self.list.iter_mut().enumerate() {
             let id = Uuid::new_v5(&self.uuid, &n.to_le_bytes());
             exception.id = Some(id.to_string());
+            exception.name_class(maps);
             if let Some(Stack::Raw { frames }) = &exception.stack {
-                let frames = frames.iter().map(|raw| resolve(&RawFrame(raw), maps));
+                let frames = frames.iter().flat_map(|raw| resolve(&RawFrame(raw), maps));
                 let frames = frames.collect();
                 exception.stack = Some(Stack::Resolved { frames });
             }
@@ -495,16 +501,67 @@ impl Work {
     }
 }
 
-fn resolve(raw: &RawFrame<'_>, maps: &Maps) -> Frame {
-    let Some(script) = raw.script() else {
-        return raw.plain();
-    };
-    let map = match choose(maps, &script) {
-        Ok(map) => map,
-        Err(missing) => return raw.unresolved(&missing.reason, missing.may_be_plain),
-    };
-    match map.find(script.line, script.column) {
-        Some(place) => raw.resolved(place),
-        None => raw.unresolved("The source map does not have this place", false),
+/// What the level of the event says, as in PostHog.
+fn severity(level: &str, first: &Exception) -> Option<Severity> {
+    match level.to_ascii_lowercase().as_str() {
+        "fatal" | "critical" => Some(Severity::Critical),
+        "warning" | "warn" => Some(Severity::Medium),
+        "info" | "log" | "debug" | "trace" => Some(Severity::Low),
+        "error" => match first.mechanism.as_ref()?.get("handled")?.as_bool()? {
+            true => Some(Severity::Medium),
+            false => Some(Severity::High),
+        },
+        _ => None,
     }
+}
+
+impl Exception {
+    /// ProGuard gives the classes of exceptions short names too.
+    fn name_class(&mut self, maps: &Maps) {
+        let Some(Stack::Raw { frames }) = &self.stack else {
+            return;
+        };
+        let id = frames.iter().find_map(|raw| RawFrame(raw).map_id());
+        let Some(Ok(map)) = id.and_then(|id| maps.get(id)) else {
+            return;
+        };
+        let Some(module) = self.module.as_ref().and_then(Value::as_str) else {
+            return;
+        };
+        let class = map.java_class(&format!("{module}.{}", self.kind));
+        if let Some((module, kind)) = class.as_deref().and_then(|class| class.rsplit_once('.')) {
+            self.module = Some(module.into());
+            self.kind = shortened(kind, MAX_NAME);
+        }
+    }
+}
+
+/// More than one if the compiler put functions into each other.
+fn resolve(raw: &RawFrame<'_>, maps: &Maps) -> Vec<Frame> {
+    let Some(script) = raw.script() else {
+        return vec![raw.plain()];
+    };
+    let map = choose(maps, &script);
+    let frame = match (raw.kind(), map) {
+        (Kind::Java, Ok(map)) => {
+            let (class, method, line, file) = raw.java();
+            let places = map.find_in_java(class, method, line, file);
+            if !places.is_empty() {
+                return raw.java_frames(places);
+            }
+            raw.unnamed("The ProGuard mapping does not have this function")
+        }
+        (Kind::Hermes, Ok(_)) if raw.0.get("colno").is_none_or(Value::is_null) => raw.plain(),
+        (Kind::Hermes, Ok(map)) => match map.find_in_hermes(script.column) {
+            Some(place) => raw.hermes_frame(place),
+            None => raw.unnamed("The source map does not have this place"),
+        },
+        (Kind::Java | Kind::Hermes, Err(missing)) => raw.unnamed(&missing.reason),
+        (Kind::Other, Ok(map)) => match map.find(script.line, script.column) {
+            Some(place) => raw.resolved(place),
+            None => raw.unresolved("The source map does not have this place", false),
+        },
+        (Kind::Other, Err(missing)) => raw.unresolved(&missing.reason, missing.may_be_plain),
+    };
+    vec![frame]
 }

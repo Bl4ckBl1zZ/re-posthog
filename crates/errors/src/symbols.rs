@@ -1,4 +1,5 @@
-//! Source maps: uploaded by `posthog-cli`, or loaded from where the script is.
+//! Source maps: uploaded by `posthog-cli`, or loaded from where the script is. And what
+//! apps for phones have in their place.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
@@ -33,6 +34,9 @@ const FETCHES: usize = 8;
 /// Of `posthog-cli`: name, version, kind, compression.
 const MAGIC: &[u8] = b"posthog_error_tracking";
 const SOURCE_AND_MAP: u32 = 2;
+pub(crate) const HERMES_MAP: u32 = 3;
+pub(crate) const PROGUARD: u32 = 4;
+const DAMAGED: &str = "The uploaded file is damaged";
 
 pub fn new_key() -> String {
     format!("symbolsets/{}", Uuid::now_v7())
@@ -45,16 +49,20 @@ pub fn pack(script: &str, map: &str) -> std::io::Result<Vec<u8>> {
         plain.extend((part.len() as u64).to_le_bytes());
         plain.extend(part.as_bytes());
     }
+    pack_as(SOURCE_AND_MAP, &plain)
+}
+
+pub(crate) fn pack_as(kind: u32, plain: &[u8]) -> std::io::Result<Vec<u8>> {
     let mut packed = MAGIC.to_vec();
     packed.extend(2u32.to_le_bytes());
-    packed.extend(SOURCE_AND_MAP.to_le_bytes());
+    packed.extend(kind.to_le_bytes());
     packed.push(1);
-    packed.extend(zstd::encode_all(&plain[..], 3)?);
+    packed.extend(zstd::encode_all(plain, 3)?);
     Ok(packed)
 }
 
-fn unpack(data: &[u8]) -> Result<(String, String), &'static str> {
-    const DAMAGED: &str = "The uploaded file is damaged";
+/// The kind and what is in it.
+fn unpack(data: &[u8]) -> Result<(u32, Vec<u8>), &'static str> {
     let data = data
         .strip_prefix(MAGIC)
         .ok_or("The uploaded file is not from posthog-cli")?;
@@ -63,7 +71,7 @@ fn unpack(data: &[u8]) -> Result<(String, String), &'static str> {
         Some(u32::from_le_bytes(bytes.try_into().ok()?))
     };
     let (version, kind) = (number(0).ok_or(DAMAGED)?, number(4).ok_or(DAMAGED)?);
-    if kind != SOURCE_AND_MAP {
+    if ![SOURCE_AND_MAP, HERMES_MAP, PROGUARD].contains(&kind) {
         return Err("Symbols of this kind are not supported");
     }
     let (is_packed, data) = match version {
@@ -82,7 +90,11 @@ fn unpack(data: &[u8]) -> Result<(String, String), &'static str> {
     if plain.len() > MAX_UNPACKED {
         return Err("The source map is too large");
     }
-    let mut rest = &plain[..];
+    Ok((kind, plain))
+}
+
+fn script_and_map(plain: &[u8]) -> Result<(String, String), &'static str> {
+    let mut rest = plain;
     let mut part = || {
         let (length, after) = rest.split_first_chunk::<8>()?;
         let length = usize::try_from(u64::from_le_bytes(*length)).ok()?;
@@ -94,11 +106,32 @@ fn unpack(data: &[u8]) -> Result<(String, String), &'static str> {
     Ok((script, map))
 }
 
-/// A source map in a form that is quick to look into.
-pub struct Map {
-    data: Vec<u8>,
-    /// Sources that the bundler says are not of the app.
-    ignored: HashSet<String>,
+/// Symbols in a form that is quick to look into.
+pub enum Map {
+    Script {
+        data: Vec<u8>,
+        /// Sources that the bundler says are not of the app.
+        ignored: HashSet<String>,
+    },
+    /// Of React Native.
+    Hermes { map: HermesMap, size: usize },
+    /// Of Android.
+    Proguard { data: Vec<u8> },
+}
+
+pub enum HermesMap {
+    WithNames(Box<sourcemap::SourceMapHermes>),
+    /// Made without Metro. It has places only.
+    Places(Box<sourcemap::SourceMap>),
+}
+
+/// What a frame of Java was before ProGuard.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JavaPlace {
+    pub class: String,
+    pub method: String,
+    pub file: Option<String>,
+    pub line: u32,
 }
 
 #[derive(Deserialize)]
@@ -113,11 +146,59 @@ struct Ignored {
 
 impl Map {
     pub fn read(data: &[u8]) -> Result<Self, &'static str> {
-        let (script, map) = unpack(data)?;
-        Self::new(&script, &map)
+        let (kind, plain) = unpack(data)?;
+        match kind {
+            HERMES_MAP => Self::hermes(&plain),
+            PROGUARD => Self::proguard(&plain),
+            _ => {
+                let (script, map) = script_and_map(&plain)?;
+                Self::script(&script, &map)
+            }
+        }
     }
 
-    fn new(script: &str, map: &str) -> Result<Self, &'static str> {
+    /// The memory that it takes, more or less.
+    fn size(&self) -> usize {
+        match self {
+            Self::Script { data, .. } | Self::Proguard { data } => data.len(),
+            Self::Hermes { size, .. } => *size,
+        }
+    }
+
+    fn hermes(text: &[u8]) -> Result<Self, &'static str> {
+        #[derive(Deserialize)]
+        struct Marks {
+            x_hermes_function_offsets: Option<serde::de::IgnoredAny>,
+        }
+        const WRONG: &str = "The Hermes source map cannot be read";
+        let map = match sourcemap::decode_slice(text).map_err(|_| WRONG)? {
+            sourcemap::DecodedMap::Hermes(map) => HermesMap::WithNames(Box::new(map)),
+            sourcemap::DecodedMap::Regular(map)
+                if serde_json::from_slice::<Marks>(text)
+                    .is_ok_and(|marks| marks.x_hermes_function_offsets.is_some()) =>
+            {
+                HermesMap::Places(Box::new(map))
+            }
+            _ => return Err("The source map is not from Hermes"),
+        };
+        let size = text.len();
+        Ok(Self::Hermes { map, size })
+    }
+
+    fn proguard(text: &[u8]) -> Result<Self, &'static str> {
+        const WRONG: &str = "The ProGuard mapping cannot be read";
+        let mapping = proguard::ProguardMapping::new(text);
+        if !mapping.is_valid() {
+            return Err(WRONG);
+        }
+        let mut data = vec![];
+        proguard::ProguardCache::write(&mapping, &mut data).map_err(|_| WRONG)?;
+        proguard::ProguardCache::parse(&data).map_err(|_| WRONG)?;
+        data.shrink_to_fit();
+        Ok(Self::Proguard { data })
+    }
+
+    fn script(script: &str, map: &str) -> Result<Self, &'static str> {
         const WRONG: &str = "The source map cannot be read";
         let writer = SourceMapCacheWriter::new(script, map).map_err(|_| WRONG)?;
         let mut data = vec![];
@@ -131,12 +212,75 @@ impl Map {
             let names = all.filter_map(|index| list.sources.get(*index)?.clone());
             ignored.extend(names);
         }
-        Ok(Self { data, ignored })
+        Ok(Self::Script { data, ignored })
+    }
+
+    /// Of a position in the code that Hermes made. It counts from 0.
+    pub fn find_in_hermes(&self, position: u32) -> Option<Place> {
+        let Self::Hermes { map, .. } = self else {
+            return None;
+        };
+        let (token, function) = match map {
+            HermesMap::WithNames(map) => (
+                map.lookup_token(0, position)?,
+                map.get_original_function_name(position),
+            ),
+            HermesMap::Places(map) => (map.lookup_token(0, position)?, None),
+        };
+        let line = token.get_src_line();
+        let source = token.get_source_view().map(sourcemap::SourceView::source);
+        Some(Place {
+            line: line.saturating_add(1),
+            column: token.get_src_col().saturating_add(1),
+            source: token.get_source().map(clean),
+            function: function.map(clean),
+            context: source.and_then(|source| around(source, line as usize)),
+            is_ignored: false,
+        })
+    }
+
+    /// Several if functions were put into one. Empty if the mapping does not know it.
+    pub fn find_in_java(
+        &self,
+        class: &str,
+        method: &str,
+        line: u32,
+        file: Option<&str>,
+    ) -> Vec<JavaPlace> {
+        let Self::Proguard { data } = self else {
+            return vec![];
+        };
+        let Ok(cache) = proguard::ProguardCache::parse(data) else {
+            return vec![];
+        };
+        let line = line as usize;
+        let frame = match file {
+            Some(file) => proguard::StackFrame::with_file(class, method, line, file),
+            None => proguard::StackFrame::new(class, method, line),
+        };
+        let places = cache.remap_frame(&frame).map(|place| JavaPlace {
+            class: clean(place.class()),
+            method: clean(place.method()),
+            file: place.file().map(clean),
+            line: u32::try_from(place.line()).unwrap_or(0),
+        });
+        places.collect()
+    }
+
+    pub fn java_class(&self, class: &str) -> Option<String> {
+        let Self::Proguard { data } = self else {
+            return None;
+        };
+        let cache = proguard::ProguardCache::parse(data).ok()?;
+        cache.remap_class(class).map(clean)
     }
 
     /// Of a place in the script. Numbers from 1.
     pub fn find(&self, line: u32, column: u32) -> Option<Place> {
-        let cache = SourceMapCache::parse(&self.data).ok()?;
+        let Self::Script { data, ignored } = self else {
+            return None;
+        };
+        let cache = SourceMapCache::parse(data).ok()?;
         let position = SourcePosition::new(line.saturating_sub(1), column.saturating_sub(1));
         let found = cache.lookup(position)?;
         let function = match found.scope() {
@@ -151,7 +295,7 @@ impl Map {
         Some(Place {
             line: found.line() + 1,
             column: found.column() + 1,
-            is_ignored: name.is_some_and(|name| self.ignored.contains(name)),
+            is_ignored: name.is_some_and(|name| ignored.contains(name)),
             source: name.map(clean),
             function,
             context,
@@ -215,7 +359,7 @@ impl Symbols {
         let maps = moka::future::Cache::builder()
             .max_capacity(context.config.cache_bytes / 8)
             .weigher(|key: &String, map: &Loaded| {
-                let size = map.as_ref().map_or(0, |map| map.data.len()) + key.len() + 200;
+                let size = map.as_ref().map_or(0, |map| map.size()) + key.len() + 200;
                 u32::try_from(size).unwrap_or(u32::MAX)
             })
             .time_to_idle(Duration::from_secs(30 * 60))
@@ -351,7 +495,7 @@ impl Symbols {
         let _turn = self.reading.acquire().await;
         // A panic in the parser is one bad file, not the end of ingestion.
         let map = tokio::task::spawn_blocking(move || Map::read(&data)).await;
-        let map = map.unwrap_or(Err("The source map cannot be read"));
+        let map = map.unwrap_or(Err("The uploaded file cannot be read"));
         map.map(Arc::new).map_err(missing)
     }
 
@@ -434,7 +578,7 @@ pub fn choose<'a>(maps: &'a Maps, script: &ScriptRef) -> Result<&'a Map, Missing
     }
     match &script.chunk_id {
         Some(id) => Err(missing(&format!(
-            "No source map was uploaded for chunk {id}"
+            "No symbols were uploaded for {id}"
         ))),
         None => Err(missing("The script did not answer in time")),
     }
@@ -467,7 +611,7 @@ mod tests {
     fn damaged_files() {
         let good = pack(SCRIPT, MAP).unwrap();
         for end in 0..good.len() {
-            assert!(unpack(&good[..end]).is_err());
+            assert!(Map::read(&good[..end]).is_err());
         }
         assert!(Map::read(&pack(SCRIPT, "<html>").unwrap()).is_err());
         // Nothing is in it, so nothing is found.

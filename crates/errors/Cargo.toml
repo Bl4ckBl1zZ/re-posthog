@@ -22,12 +22,14 @@ chrono.workspace = true
 chrono-tz.workspace = true
 futures.workspace = true
 moka = { workspace = true, features = ["sync"] }
+proguard.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+sourcemap.workspace = true
 sqlx.workspace = true
 symbolic.workspace = true
 tokio-util.workspace = true
