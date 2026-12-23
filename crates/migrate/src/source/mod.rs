@@ -38,6 +38,9 @@ pub enum SourceError {
     /// The query ran into its limit for memory or result size.
     #[error("{server} needed more than the limit for memory or result size")]
     TooLarge { server: String },
+    /// The query itself was small. Others use all the memory that the server may have.
+    #[error("{server} has had no memory left for a minute. Try again when it has less to do")]
+    Full { server: String },
     #[error("unexpected answer of {server}: {detail}")]
     Answer { server: String, detail: String },
     #[error("the source was too busy for {} minutes", .0.as_secs() / 60)]
@@ -52,7 +55,10 @@ pub enum SourceError {
 impl SourceError {
     /// Too much for one query. Asking for a smaller part can work.
     pub fn is_limit(&self) -> bool {
-        matches!(self, Self::TimedOut { .. } | Self::TooLarge { .. })
+        matches!(
+            self,
+            Self::TimedOut { .. } | Self::TooLarge { .. } | Self::Full { .. }
+        )
     }
 
     /// The store has answered that it does not have it.

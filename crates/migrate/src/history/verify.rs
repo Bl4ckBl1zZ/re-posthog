@@ -233,6 +233,7 @@ pub async fn events(history: &History<'_>) -> Result<Section> {
             let source = to_sums(source.all().await?);
             let target = history.clickhouse.statement(here_sql.clone());
             let target = target.param("team", here).param("day", day);
+            let target = target.setting("max_block_size", history.rows_at_once(*here, day).await?);
             let target = to_sums(target.timeout(TIMEOUT).rows().await?);
             names += source.len();
             there += source.values().map(|sum| sum.keys).sum::<u64>();
@@ -415,6 +416,7 @@ async fn look_at(
         hashes.properties, hashes.elements, hashes.person, hashes.nobody, pages.columns
     );
     let began = pass.started().map_or(0, |time| time.timestamp_micros());
+    let at_once = history.rows_at_once(team.1, day).await?;
     let mut found: BTreeMap<String, Look> = BTreeMap::new();
     let mut after = EventCursor::default();
     // AI events that may only be written in another way.
@@ -422,7 +424,8 @@ async fn look_at(
     loop {
         let source = &history.source.clickhouse;
         let page = pages.page::<Keyed>(source, team.0, day, &after).await?;
-        let mut here = target_keys(history, team.1, day, &after, page.next.as_ref()).await?;
+        let mut here =
+            target_keys(history, team.1, day, at_once, &after, page.next.as_ref()).await?;
         for event in &page.unreadable {
             let key = &event.key;
             here.remove(&(key.event.clone(), key.distinct_id_hash, key.uuid_hash));
@@ -524,6 +527,7 @@ async fn target_keys(
     history: &History<'_>,
     team: TeamId,
     day: &str,
+    at_once: u64,
     after: &EventCursor,
     until: Option<&EventCursor>,
 ) -> Result<HashMap<Key, Ours>> {
@@ -548,6 +552,7 @@ async fn target_keys(
         .param("e1", &after.event)
         .param("a1", after.distinct_id_hash)
         .param("b1", after.uuid_hash)
+        .setting("max_block_size", at_once)
         .timeout(TIMEOUT);
     if let Some(until) = until {
         rows = rows

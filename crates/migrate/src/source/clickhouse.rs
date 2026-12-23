@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
 
 use app_core::clickhouse::{self, ClickHouse};
@@ -16,6 +17,9 @@ use crate::secret::Redactor;
 
 const SERVER: &str = "ClickHouse";
 const ATTEMPTS: u32 = 3;
+/// When it has no memory left, which merges and the queries of others need too. The waits
+/// between them are a minute together.
+const ATTEMPTS_WHEN_FULL: u32 = 6;
 
 /// Every query runs with `readonly = 2`, a low priority and limits for threads,
 /// memory, time and result size. The client stays private, so nothing else can be
@@ -32,6 +36,8 @@ struct Inner {
     /// Settings that this version knows.
     known: BTreeSet<String>,
     one_at_a_time: tokio::sync::Mutex<()>,
+    /// It had no memory left for a minute, and has not answered since.
+    is_full: AtomicBool,
 }
 
 /// One `SELECT` without `FORMAT`. Values go in as `{name:Type}`.
@@ -84,6 +90,7 @@ impl ReadOnlyClickHouse {
             limits: limits.clone(),
             known: BTreeSet::new(),
             one_at_a_time: tokio::sync::Mutex::new(()),
+            is_full: AtomicBool::new(false),
         };
         #[derive(Deserialize)]
         struct Name {
@@ -218,6 +225,8 @@ fn convert(redactor: &Redactor, error: &clickhouse::Error) -> SourceError {
     match error {
         clickhouse::Error::Rejected { code, message } => match code {
             159 | 160 | 209 => SourceError::TimedOut { server },
+            // Of the whole server. The words around it differ by version.
+            241 if message.contains("(total)") => SourceError::Full { server },
             // Limits for rows, bytes and memory.
             158 | 191 | 241 | 307 | 396 => SourceError::TooLarge { server },
             164 => SourceError::Refused {
@@ -308,7 +317,7 @@ impl ChQuery<'_> {
         let mut attempt = 1;
         loop {
             inner.gate.wait().await?;
-            let _turn = inner
+            let turn = inner
                 .gate
                 .run(async { Ok(inner.one_at_a_time.lock().await) })
                 .await?;
@@ -321,7 +330,12 @@ impl ChQuery<'_> {
             match inner.gate.run(request).await {
                 // Reading again is harmless.
                 Err(SourceError::Unreachable { .. }) if attempt < ATTEMPTS => {}
+                // After a minute without success the next ones do not wait again.
+                Err(SourceError::Full { .. })
+                    if attempt < ATTEMPTS_WHEN_FULL && !inner.is_full.load(Relaxed) => {}
                 result => {
+                    let is_full = matches!(result, Err(SourceError::Full { .. }));
+                    inner.is_full.store(is_full, Relaxed);
                     let body = result?;
                     inner.gate.pay(body.len() as u64).await?;
                     let lines = body.split(|&byte| byte == b'\n');
@@ -332,6 +346,7 @@ impl ChQuery<'_> {
                     return rows.collect();
                 }
             }
+            drop(turn);
             let nap = async {
                 tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
                 Ok(())
@@ -400,5 +415,75 @@ impl ChQuery<'_> {
             .setting("result_overflow_mode", "throw")
             // A little longer than the server's own limit.
             .timeout(self.time + Duration::from_secs(15))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_util::sync::CancellationToken;
+    use wiremock::matchers::body_string_contains;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// Others can fill a server for a moment, which must not end a command of an hour.
+    #[tokio::test]
+    async fn waits_for_a_server_without_memory_but_not_after_its_own_limit() {
+        let server = MockServer::start().await;
+        let answer = |sql: &str, status, text: &str| {
+            Mock::given(body_string_contains(sql)).respond_with(
+                ResponseTemplate::new(status)
+                    .insert_header("X-ClickHouse-Exception-Code", "241")
+                    .set_body_string(text),
+            )
+        };
+        let full = "Code: 241. DB::Exception: (total) memory limit exceeded: would use 1.4 GiB";
+        answer("'busy'", 500, full)
+            .up_to_n_times(2)
+            .expect(2)
+            .mount(&server)
+            .await;
+        answer("'large'", 500, "Query memory limit exceeded: 1 GiB")
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(body_string_contains("'busy'"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{\"n\":1}\n"))
+            .mount(&server)
+            .await;
+        Mock::given(body_string_contains("system.settings"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let config = ClickHouseConfig {
+            url: server.uri(),
+            user: "reader".into(),
+            password: crate::secret::Secret::new("password"),
+            database: "posthog".into(),
+        };
+        let limits = Limits::default();
+        let gate = Gate::new(limits.clone(), CancellationToken::new(), |_| {});
+        let source = ReadOnlyClickHouse::connect(&config, &limits, gate, Redactor::new([]));
+        let source = source.await.unwrap();
+        #[derive(Deserialize)]
+        struct Row {
+            n: u8,
+        }
+        let row = source.query("SELECT 'busy'").one::<Row>().await.unwrap();
+        assert_eq!(row.n, 1);
+        let large = source.query("SELECT 'large'").one::<Row>().await;
+        assert!(matches!(large, Err(SourceError::TooLarge { .. })));
+
+        // It was full for a minute already.
+        answer("'still'", 500, full).expect(1).mount(&server).await;
+        source.0.is_full.store(true, Relaxed);
+        let still = source.query("SELECT 'still'").one::<Row>().await;
+        let Err(still) = still else {
+            panic!("not full")
+        };
+        assert!(matches!(still, SourceError::Full { .. }));
+        // So `check` says that the question is open.
+        assert!(still.is_limit() && !still.is_fatal());
+        source.query("SELECT 'busy'").one::<Row>().await.unwrap();
+        assert!(!source.0.is_full.load(Relaxed));
     }
 }

@@ -1503,6 +1503,16 @@ async fn large_texts_that_expired_at_the_source_stay_here() {
          'alice', '{{}}', 'large', '\"' || repeat(repeat(toString(number), 1000), 25000) || '\"', now() \
          FROM ({ids}) SETTINGS max_block_size = 1;"
     ));
+    // Small ones around them: only then does ClickHouse have to merge rows for `FINAL`, and
+    // the large ones come into one block.
+    history.source(
+        "INSERT INTO sharded_events (uuid, event, properties, timestamp, team_id, distinct_id, \
+         created_at, person_id, person_mode, _timestamp, inserted_at) SELECT \
+         toUUID('00000000-0000-7000-9000-' || leftPad(toString(number), 12, '0')), \
+         '$ai_generation', '{\"$ai_model\":\"m\"}', '2026-03-02 19:30:00', 1, \
+         'user-' || toString(number), now(), '00000000-0000-4000-8000-000000000401', 'full', \
+         now(), now() FROM numbers(30000);",
+    );
     #[derive(Deserialize, Debug, PartialEq)]
     struct Row {
         id: String,

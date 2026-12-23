@@ -300,9 +300,32 @@ async fn teams(source: &Source, schema: &SourceSchema, target: &PgPool) -> Resul
     Ok(teams)
 }
 
+const LONGEST_LOOK: std::time::Duration = std::time::Duration::from_secs(600);
+
 impl History<'_> {
     fn say(&self, text: &str) {
         (self.say)(text);
+    }
+
+    /// How many rows of a day here ClickHouse may put into one block. `FINAL` fills its blocks
+    /// by number only, and an event can have 25 MB: some hundred of them would be more than
+    /// the whole server may use.
+    async fn rows_at_once(&self, team: TeamId, day: &str) -> Result<u64> {
+        const BLOCK_BYTES: u64 = 32 << 20;
+        const MOST_ROWS: u64 = 8192;
+        #[derive(Deserialize)]
+        struct Row {
+            largest: u64,
+        }
+        let rows = self.clickhouse.statement(
+            "SELECT toUInt64(max(length(properties) + length(person_properties) + \
+             length(elements_chain))) AS largest FROM events \
+             WHERE team_id = {team:Int64} AND toDate(timestamp) = {day:Date}",
+        );
+        let rows = rows.param("team", team).param("day", day);
+        let rows: Vec<Row> = rows.timeout(LONGEST_LOOK).rows().await?;
+        let largest = rows.first().map_or(0, |row| row.largest);
+        Ok((BLOCK_BYTES / largest.max(1)).clamp(1, MOST_ROWS))
     }
 
     fn events(&self) -> Result<&ChTable> {

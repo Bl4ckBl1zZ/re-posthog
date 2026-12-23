@@ -357,7 +357,11 @@ impl Post<'_> {
         let rows = rows
             .param("team", team)
             .param("day", day)
-            .param_array("uuids", keys.iter().map(|key| key.uuid.to_string()));
+            .param_array("uuids", keys.iter().map(|key| key.uuid.to_string()))
+            .setting(
+                "max_block_size",
+                self.history.rows_at_once(team, day).await?,
+            );
         let rows: Vec<Row> = rows.timeout(TIMEOUT).rows().await?;
         let events = rows.into_iter().filter_map(|row| {
             let event = StoredEvent {

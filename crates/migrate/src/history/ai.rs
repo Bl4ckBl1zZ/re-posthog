@@ -713,6 +713,7 @@ async fn our_sizes(
         size: u64,
     }
     let mut sizes = Vec::new();
+    let at_once = history.rows_at_once(team, day).await?;
     for part in ids.chunks(AT_ONCE) {
         let rows = history.clickhouse.statement(
             "SELECT uuid AS id, toUInt64(length(properties)) AS size FROM events FINAL \
@@ -723,6 +724,7 @@ async fn our_sizes(
             .param("team", team)
             .param("day", day)
             .param_array("uuids", part.iter().map(Uuid::to_string))
+            .setting("max_block_size", at_once)
             .timeout(TIMEOUT);
         let rows: Vec<Row> = rows.rows().await?;
         sizes.extend(rows.into_iter().map(|row| (row.id, row.size)));
@@ -778,6 +780,7 @@ async fn ours(
         .param("team", team)
         .param("day", day)
         .param_array("uuids", ids.iter().map(Uuid::to_string))
+        .setting("max_block_size", history.rows_at_once(team, day).await?)
         .timeout(TIMEOUT);
     let rows: Vec<Row> = rows.rows().await?;
     Ok(rows
@@ -898,7 +901,10 @@ impl Source<'_> {
             let here_rows = self.history.clickhouse.statement(ours.clone());
             let here_rows = here_rows.param("team", here).param("day", &day);
             let here_rows: Vec<Here> = here_rows
-                .setting("max_block_size", 256)
+                .setting(
+                    "max_block_size",
+                    self.history.rows_at_once(here, &day).await?.min(256),
+                )
                 .timeout(TIMEOUT)
                 .rows()
                 .await?;
