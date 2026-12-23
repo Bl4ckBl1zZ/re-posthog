@@ -2508,6 +2508,8 @@ export interface components {
                 string,
                 string
             ][] | null;
+        } & {
+            [key: string]: unknown;
         };
         Reason: {
             condition_index?: number | null;

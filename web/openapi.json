@@ -9460,6 +9460,9 @@
             },
             "description": "Name and ClickHouse type of each column."
           }
+        },
+        "additionalProperties": {
+          "description": "What only some kinds have, such as `resolved_date_range`."
         }
       },
       "Reason": {
