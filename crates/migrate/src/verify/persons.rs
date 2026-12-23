@@ -92,6 +92,8 @@ impl Side {
 #[derive(Default)]
 struct Person {
     properties: Map<String, Value>,
+    /// These are no JSON object, so there are none.
+    is_other: bool,
     is_identified: bool,
     ids: BTreeSet<String>,
     /// How many there have this uuid.
@@ -104,7 +106,9 @@ fn persons_of(rows: Vec<Data>) -> HashMap<Uuid, Person> {
     let mut out: HashMap<Uuid, Person> = HashMap::new();
     for (uuid, text, is_identified, ids) in rows {
         let person = out.entry(uuid).or_default();
-        person.properties = Sent::read(&text).unwrap_or_default().properties;
+        let sent = Sent::read(&text);
+        person.is_other |= sent.is_none() && text != "null";
+        person.properties = sent.unwrap_or_default().properties;
         person.is_identified |= is_identified;
         person.ids.extend(ids);
         person.count += 1;
@@ -127,6 +131,8 @@ struct Differences {
     altered: Vec<Uuid>,
     /// More ids or properties here.
     ours: Vec<Uuid>,
+    /// Have properties there that are no JSON object.
+    other: Vec<Uuid>,
     /// Were copied, and are gone at the source.
     gone: Vec<Uuid>,
     /// Only ever here.
@@ -216,6 +222,9 @@ fn report(section: &mut Section, team: i64, found: &Differences) {
     let reason = "have another value here than was copied, and the source still has the old one. \
                   Did a newer event or somebody change it here? Then it is right";
     section.warn("persons", &item, reason, Found::of(&found.altered));
+    let reason = "have properties at the source that are no JSON object, such as a list or a text. \
+                  They are here without them";
+    section.warn("persons", &item, reason, Found::of(&found.other));
     let reason = "have more ids or properties than at the source, \
                   or stand for several persons with one uuid there";
     section.info("persons", &item, reason, Found::of(&found.ours));
@@ -380,7 +389,9 @@ async fn differences(
         if old.is_identified && !new.is_identified {
             found.not_identified.push(uuid);
         }
-        if is_ours {
+        if old.is_other {
+            found.other.push(uuid);
+        } else if is_ours {
             found.altered.push(uuid);
         } else if !lacks && !is_older {
             found.ours.push(uuid);

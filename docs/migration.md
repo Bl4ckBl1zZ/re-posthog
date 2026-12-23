@@ -256,9 +256,10 @@ open, before you finish. What is done already is not in it.
   changes are listed. Sealed secrets must open with the current `SECRET_KEY`.
 - Every group. Those that differ are listed. Groups that are gone at the source stay here.
 - Every person: properties, distinct ids, and whether the person is identified.
-- Flags: results for 300 persons of each environment, with the rows of both sides. Those of them
-  with properties of over 2 MB in memory are left out, and a note says how many. With
-  `--old-flags` also those of the old server, for 50 persons. It gets no events from that.
+- Flags: results for 300 persons of each environment, with the rows of both sides. With
+  `--old-flags` also those of the old server, for 50 persons. It gets no events from that. Left
+  out are persons with properties of over 2 MB in memory or that are no JSON object, and those
+  without a distinct id: notes say how many of each.
 - Code around old errors: a sample of 500 frames.
 - Metrics of experiments that were converted are listed as not comparable.
 - Cohorts: which ones cannot be calculated here. Those that flags use stop the cutover.

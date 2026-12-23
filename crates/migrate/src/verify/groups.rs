@@ -28,6 +28,7 @@ const LACKS: &str = "lacks a property";
 const OLDER: &str = "older value";
 const ALTERED: &str = "changed here";
 const NEW: &str = "only here";
+const OTHER: &str = "properties are no object";
 
 /// All groups of the source with the md5 of their properties, in small pages.
 async fn there(ctx: &Ctx<'_>, team: i64) -> Result<HashMap<Key, Uuid>, CopyError> {
@@ -169,10 +170,14 @@ pub async fn compare(
             let was = copied(target, team, part).await?;
             let (kinds, keys) = split(part);
             type Row = (i16, String, String);
-            let read = |rows: Vec<Row>| -> HashMap<Key, Map<String, Value>> {
+            // None: they are no object.
+            let read = |rows: Vec<Row>| -> HashMap<Key, Option<Map<String, Value>>> {
                 let rows = rows.into_iter().map(|(kind, key, text)| {
-                    let sent = Sent::read(&text).unwrap_or_default();
-                    ((kind, key), sent.properties)
+                    let sent = match text.as_str() {
+                        "null" => Some(Sent::default()),
+                        text => Sent::read(text),
+                    };
+                    ((kind, key), sent.map(|sent| sent.properties))
                 });
                 rows.collect()
             };
@@ -196,7 +201,11 @@ pub async fn compare(
             for key in part {
                 if let (Some(before), Some(after)) = (before.get(key), after.get(key)) {
                     let was = was.get(key).map_or(&[][..], Vec::as_slice);
-                    add(key.clone(), difference(before, after, was));
+                    let what = match (before, after) {
+                        (Some(before), Some(after)) => difference(before, after, was),
+                        _ => OTHER,
+                    };
+                    add(key.clone(), what);
                 }
             }
         }
@@ -242,6 +251,11 @@ pub async fn compare(
                 OLDER => {
                     let reason = "have a property with another value at the source. Changed since \
                                   the copy? `migrate copy` brings it";
+                    section.warn("groups", &item, reason, ids);
+                }
+                OTHER => {
+                    let reason = "have properties at the source that are no JSON object, such as \
+                                  a list or a text. They are here without them";
                     section.warn("groups", &item, reason, ids);
                 }
                 ALTERED => {

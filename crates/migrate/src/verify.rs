@@ -318,9 +318,17 @@ async fn teams(target: &TargetProgress) -> Result<Vec<(i64, i64, String)>, CopyE
     Ok(sqlx::query_as(sql).fetch_all(target.pool()).await?)
 }
 
-/// Persons from all over the table: the next ones after numbers that are evenly apart. Also those
-/// of them that are left out, because their properties are too large.
-async fn sample(ctx: &Ctx<'_>, team: i64) -> Result<(Vec<Sampled>, Vec<Uuid>), SourceError> {
+/// Persons of the sample for whom flags are not evaluated.
+#[derive(Default)]
+struct LeftOut {
+    /// Their properties are too large.
+    heavy: Vec<Uuid>,
+    /// Their properties are no JSON object.
+    unreadable: Vec<Uuid>,
+}
+
+/// Persons from all over the table: the next ones after numbers that are evenly apart.
+async fn sample(ctx: &Ctx<'_>, team: i64) -> Result<(Vec<Sampled>, LeftOut), SourceError> {
     let table = ident(&ctx.schema.person_table);
     let live = if ctx.schema.has(&ctx.schema.person_table, "is_deleted") {
         "AND NOT p.is_deleted"
@@ -345,11 +353,11 @@ async fn sample(ctx: &Ctx<'_>, team: i64) -> Result<(Vec<Sampled>, Vec<Uuid>), S
     );
     type Row = (i64, Uuid, DateTime<Utc>, String, Option<String>);
     let rows: Vec<Row> = ctx.source.persons.query(sql).bind(team).all().await?;
-    let (mut persons, mut heavy) = (Vec::new(), Vec::new());
+    let (mut persons, mut left_out) = (Vec::new(), LeftOut::default());
     for (id, uuid, created_at, text, distinct_id) in rows {
         // All of the sample are in memory together.
         if app_core::json::weight(&text) > HEAVIEST {
-            heavy.push(uuid);
+            left_out.heavy.push(uuid);
         } else if let Some(sent) = copy::Sent::read(&text) {
             persons.push(Sampled {
                 id,
@@ -358,9 +366,11 @@ async fn sample(ctx: &Ctx<'_>, team: i64) -> Result<(Vec<Sampled>, Vec<Uuid>), S
                 properties: sent.properties,
                 distinct_id,
             });
+        } else {
+            left_out.unreadable.push(uuid);
         }
     }
-    Ok((persons, heavy))
+    Ok((persons, left_out))
 }
 
 type Rows = (Vec<FlagRow>, Vec<CohortRow>);
@@ -682,10 +692,24 @@ async fn flags(
         .await?;
         let old = Definitions::new(old_flags, old_cohorts, types.clone());
         let new = Definitions::new(new_flags, new_cohorts, types.clone());
-        let (sample, heavy) = sample(ctx, team).await?;
+        let (sample, left_out) = sample(ctx, team).await?;
+        let is_any =
+            !(sample.is_empty() && left_out.heavy.is_empty() && left_out.unreadable.is_empty());
         let reason = "persons were left out of the sample for flags, since their properties would \
                       take more than 2 MB of memory each. The comparison of all persons includes them";
-        section.info("flags", &item, reason, Found::of(heavy));
+        section.info("flags", &item, reason, Found::of(left_out.heavy));
+        let reason = "persons were left out of the sample for flags, since their properties are no \
+                      JSON object";
+        section.info("flags", &item, reason, Found::of(left_out.unreadable));
+        let nameless = sample.iter().filter(|person| person.distinct_id.is_none());
+        let reason = "persons were left out of the sample for flags, since they have no distinct \
+                      id, so no app can ask for them";
+        section.info(
+            "flags",
+            &item,
+            reason,
+            Found::of(nameless.map(|person| person.uuid)),
+        );
         let known = known(ctx, team, &sample).await?;
         let mut groups = Map::new();
         for (name, index) in &types {
@@ -800,10 +824,16 @@ async fn flags(
                 }
             }
         }
+        let active = new.flags.iter().filter(|flag| flag.active).count();
+        if compared == 0 && is_any {
+            let reason = "active flags were not compared, since all persons of the sample were left \
+                          out. The notes say why";
+            section.warn("flags", &item, reason, active as i64);
+        }
         table.push(vec![
             json!(team),
             json!(there.len()),
-            json!(new.flags.iter().filter(|flag| flag.active).count()),
+            json!(active),
             json!(compared),
             json!(different.len()),
             json!(asked as i64 - silent),

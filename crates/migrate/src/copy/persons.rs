@@ -24,6 +24,8 @@ pub const GROUPS: &str = "groups";
 pub const MEMBERS: &str = "static_cohort_members";
 pub const OVERRIDES: &str = "flag_hash_key_overrides";
 
+const OTHER: &str = "have properties that are no JSON object, such as a list or a text. They were copied \
+                     without them";
 const DEEP: &str = "have a property with more than 128 levels, which is its JSON as text at the \
                     new instance";
 const HUGE: &str = "hold a number above 1e308, which is text at the new instance";
@@ -128,6 +130,9 @@ pub async fn persons(copy: &Copy<'_>) -> Result<(), CopyError> {
             if sent.is_deep {
                 notes.add(Warning, "", DEEP, &key);
             }
+            if sent.is_other {
+                notes.add(Warning, "", OTHER, &key);
+            }
             let person = ImportedPerson {
                 uuid,
                 created_at: moment(&row, "created_at"),
@@ -222,6 +227,9 @@ pub async fn groups(copy: &Copy<'_>) -> Result<(), CopyError> {
             }
             if sent.is_deep {
                 notes.add(Warning, "", DEEP, &id);
+            }
+            if sent.is_other {
+                notes.add(Warning, "", OTHER, &id);
             }
             let key = GroupKey {
                 type_index,

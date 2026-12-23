@@ -810,13 +810,17 @@ async fn properties_of_any_depth_are_copied() {
              INSERT INTO posthog_persondistinctid (id, distinct_id, person_id, team_id, version) \
              VALUES (1000, 'deep-1', 1000, 2, 0); \
              INSERT INTO posthog_person (id, uuid, team_id, created_at, properties, is_identified, version, is_deleted) \
-             SELECT 1001, '00000000-0000-4000-9000-000000000002', 2, '2025-02-01Z', \
+             SELECT 2000, '00000000-0000-4000-9000-000000000002'::uuid, 2, '2025-02-01Z'::timestamptz, \
                  jsonb_build_object('heavy', jsonb_agg('{{\"\": 1}}'::jsonb)), false, 0, false \
                  FROM generate_series(1, 5000); \
+             INSERT INTO posthog_person (id, uuid, team_id, created_at, properties, is_identified, version, is_deleted) \
+             VALUES (3000, '00000000-0000-4000-9000-000000000003', 2, '2025-02-01Z', '[1]', false, 0, false), \
+                 (4000, '00000000-0000-4000-9000-000000000004', 2, '2025-02-01Z', '{{}}', false, 0, false); \
              INSERT INTO posthog_persondistinctid (id, distinct_id, person_id, team_id, version) \
-             VALUES (1001, 'heavy-1', 1001, 2, 0); \
+             VALUES (2000, 'heavy-1', 2000, 2, 0), (3000, 'list-1', 3000, 2, 0); \
              INSERT INTO posthog_group (id, team_id, group_type_index, group_key, group_properties, created_at, version) \
-             VALUES (1000, 1, 0, 'deep-group', '{{\"deep\": {deep}, \"name\": \"x\"}}', '2025-02-01Z', 0)"
+             VALUES (1000, 1, 0, 'deep-group', '{{\"deep\": {deep}, \"name\": \"x\"}}', '2025-02-01Z', 0), \
+                 (2000, 1, 0, 'list-group', '[1]', '2025-02-01Z', 0)"
         ))
         .await;
     checked(&fixture).await;
@@ -836,6 +840,11 @@ async fn properties_of_any_depth_are_copied() {
         found.any(|one| one.starts_with(&start) && one.contains("more than 128 levels"))
     };
     assert!(is_one("persons") && is_one("groups"), "{found:#?}");
+    for entity in ["persons", "groups"] {
+        let start = format!("\"warning\" \"{entity}\"");
+        let mut found = found.iter().filter(|one| one.starts_with(&start));
+        assert!(found.any(|one| one.contains("no JSON object")), "{entity}");
+    }
     let person = rows(
         &fixture,
         "SELECT p.properties, d.distinct_id FROM persons p \
@@ -849,20 +858,43 @@ async fn properties_of_any_depth_are_copied() {
     let group = "SELECT properties FROM groups WHERE group_key = 'deep-group'";
     let wanted = json!({"deep": deep, "name": "x"});
     assert_eq!(rows(&fixture, group).await, json!([{"properties": wanted}]));
-    // The same is said to be the same. Who is too large for a check is counted, and blocks nothing.
+    // The same is said to be the same. Who is left out of a check is counted, and blocks nothing.
     let run = fixture.run(&["verify", "--format", "json"]).await;
     let all = common::findings(&run.report());
     let left_out = "info flags [environment 2] persons were left out of the sample for flags";
-    let mut notes = all.iter().filter(|one| one.starts_with(left_out));
-    assert!(
-        notes.next().is_some_and(|one| one.ends_with("(1)")),
-        "{all:#?}"
-    );
+    for reason in ["more than 2 MB", "no JSON object", "no distinct id"] {
+        let mut notes = all.iter().filter(|one| one.starts_with(left_out));
+        let is_one = |one: &String| one.contains(reason) && one.ends_with("(1)");
+        assert!(notes.any(is_one), "{reason}: {all:#?}");
+    }
+    for start in [
+        "warning persons [environment 2]",
+        "warning groups [environment 1, ",
+    ] {
+        let mut warnings = all.iter().filter(|one| one.starts_with(start));
+        assert!(
+            warnings.any(|one| one.contains("no JSON object")),
+            "{start}: {all:#?}"
+        );
+    }
+    let not_compared = "warning flags [environment 2] active flags were not compared";
+    let is_told = |all: &[String]| all.iter().any(|one| one.starts_with(not_compared));
+    assert!(!is_told(&all), "{all:#?}");
     let found = of(&run);
     assert!(
         !found.iter().any(|one| one.starts_with("\"blocker\"")),
         "{found:#?}"
     );
+
+    // If nobody of the sample is left, no flag was compared.
+    let heavy = "UPDATE posthog_person SET properties = jsonb_build_object('heavy', \
+        (SELECT jsonb_agg('{\"\": 1}'::jsonb) FROM generate_series(1, 5000))) WHERE team_id = 2";
+    fixture.sql(heavy).await;
+    let flag = "INSERT INTO feature_flags (team_id, key) VALUES (2, 'only-here')";
+    change(&fixture, flag).await;
+    let run = fixture.run(&["verify", "--format", "json"]).await;
+    let all = common::findings(&run.report());
+    assert!(is_told(&all), "{all:#?}");
 }
 
 #[tokio::test]

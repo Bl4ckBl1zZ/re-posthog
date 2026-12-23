@@ -19,6 +19,8 @@ pub struct Sent {
     pub is_huge: bool,
     /// A property that has more levels than we can read is its JSON as text.
     pub is_deep: bool,
+    /// It is JSON, but no object, so there are no properties.
+    pub is_other: bool,
 }
 
 impl Sent {
@@ -31,7 +33,7 @@ impl Sent {
             return Some(Self {
                 properties,
                 is_huge,
-                is_deep: false,
+                ..Self::default()
             });
         }
         let mut sent = Self::default();
@@ -88,7 +90,10 @@ impl Old {
         let mut fields: BTreeMap<String, &RawValue> = serde_json::from_str(text).ok()?;
         let sent = match fields.remove(field) {
             Some(raw) if raw.get().starts_with('{') => Sent::read(raw.get())?,
-            _ => Sent::default(),
+            raw => Sent {
+                is_other: raw.is_some_and(|raw| raw.get() != "null"),
+                ..Sent::default()
+            },
         };
         let (row, _) = Self::read(&serde_json::to_string(&fields).ok()?)?;
         Some((row, sent))
