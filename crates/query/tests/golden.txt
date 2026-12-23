@@ -75,10 +75,12 @@ SELECT properties.email, properties.name.first, properties.plan FROM persons WHE
 => Text("name"), Text("first"), Text("plan"), Text("0197c5a0-0000-7000-8000-000000000001")
 
 SELECT event FROM events WHERE $group_0 = 'acme' AND timestamp >= '2026-01-01' AND timestamp < now() AND (timestamp > '2026-02-01' OR event = 'x')
-=> ?
+=> SELECT t0.c1 AS c2 FROM (SELECT r.event AS c1, r.group_0 AS c3, r.timestamp AS c4 FROM (SELECT * FROM events FINAL PREWHERE distinct_id IN (SELECT distinct_id FROM events WHERE team_id = 7 AND group_0 = {p0:String} AND timestamp >= {p1:DateTime64(6, 'UTC')} AND timestamp < now64(6, {p2:String})) WHERE team_id = 7) AS r) AS t0 WHERE ((t0.c3 = {p0:String}) AND (t0.c4 >= {p1:DateTime64(6, 'UTC')}) AND (t0.c4 < now64(6, {p2:String})) AND ((t0.c4 > {p3:DateTime64(6, 'UTC')}) OR (t0.c1 = {p4:String}))) LIMIT 101
+=> Text("acme"), Text("2026-01-01 00:00:00.000000"), Text("UTC"), Text("2026-02-01 00:00:00.000000"), Text("x")
 
 SELECT event FROM events WHERE person_id = '0197c5a0-0000-7000-8000-000000000001' AND timestamp > '2026-01-01'
-=> ?
+=> SELECT t0.c1 AS c2 FROM (SELECT r.event AS c1, if(notEmpty(o.distinct_id), o.person_id, r.person_id) AS c3, r.timestamp AS c4 FROM (SELECT * FROM events FINAL PREWHERE distinct_id IN (SELECT distinct_id FROM events WHERE team_id = 7 AND person_id = {p0:UUID} AND timestamp > {p1:DateTime64(6, 'UTC')} UNION DISTINCT SELECT distinct_id FROM person_overrides FINAL WHERE team_id = 7 AND is_deleted = 0 AND person_id = {p0:UUID}) WHERE team_id = 7) AS r LEFT JOIN (SELECT r.distinct_id AS distinct_id, r.person_id AS person_id FROM (SELECT * FROM person_overrides FINAL WHERE team_id = 7) AS r WHERE (r.is_deleted = 0)) AS o ON (o.distinct_id = r.distinct_id)) AS t0 WHERE ((t0.c3 = {p0:UUID}) AND (t0.c4 > {p1:DateTime64(6, 'UTC')})) LIMIT 101
+=> Text("0197c5a0-0000-7000-8000-000000000001"), Text("2026-01-01 00:00:00.000000")
 
 SELECT event FROM events WHERE person_id = '0197c5a0-0000-7000-8000-000000000001' AND event != 'x'
 => SELECT t0.c1 AS c2 FROM (SELECT r.event AS c1, if(notEmpty(o.distinct_id), o.person_id, r.person_id) AS c3 FROM (SELECT * FROM events FINAL PREWHERE distinct_id IN (SELECT distinct_id FROM events WHERE team_id = 7 AND person_id = {p0:UUID} UNION DISTINCT SELECT distinct_id FROM person_overrides FINAL WHERE team_id = 7 AND is_deleted = 0 AND person_id = {p0:UUID}) WHERE team_id = 7) AS r LEFT JOIN (SELECT r.distinct_id AS distinct_id, r.person_id AS person_id FROM (SELECT * FROM person_overrides FINAL WHERE team_id = 7) AS r WHERE (r.is_deleted = 0)) AS o ON (o.distinct_id = r.distinct_id)) AS t0 WHERE ((t0.c3 = {p0:UUID}) AND (t0.c1 != {p1:String})) LIMIT 101
