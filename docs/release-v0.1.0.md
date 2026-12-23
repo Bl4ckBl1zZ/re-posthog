@@ -15,7 +15,7 @@ migrations. The results below stay those of `1107cf16`; those of the new build a
 - In the tests that stopped programs, cut the power, filled disks or sent too much, no acknowledged event was lost or stored twice.
 - It stays within its budget of memory and CPU.
 - **Two serious security findings in `1107cf16`:** somebody who is signed in can use up the memory of the server, or end the app.
-  The first is fixed for the final build, the second is **OPEN**.
+  Both are fixed for the final build. **OPEN:** the attacks on that build.
 - Of the server tests, **one failed again when repeated**: large results took a little more memory than its limit, which was then raised. Six others failed first and passed when repeated.
   Parts of the attack suite failed on 4 CPUs. The test of changes to persons under load failed too.
 - Install, backup, restore and update passed on x86. **On ARM it was only tried under emulation, and mostly in an earlier version.**
@@ -93,7 +93,7 @@ Done on 22 and 23 December by agents that also built parts of the program, not b
 from reading code. **It was never done as a whole on `1107cf16`:** they read the code of that time, not every line, and later
 single changes. On `1107cf16` only the attack suite ran.
 
-**Two high findings are open in `1107cf16`.** One is fixed after it, the other is the first line under *Open*. All other critical and high ones that the reviewers know of
+**Two high findings are open in `1107cf16`**, and fixed after it, so in the final build. All other critical and high ones that the reviewers know of
 are fixed there. "Critical" and "high" are their own ratings:
 
 | Where | Found | Fixed in |
@@ -111,6 +111,8 @@ Fixed after `1107cf16`, so only in the final build:
 - High if people of other owners have projects on the server, otherwise medium: a member could use up the memory of the server with rules for exceptions,
   logs or traces. The patterns of all rules of a project now share a limit (`eb456773`, `0cd70517`). Rules over it do nothing, and the
   data is stored. The move names such rules.
+- High if not all members are trusted, otherwise medium: a member who may change exports could end the app with a storage server of their own that sends an
+  endless answer. Now at most 64 KB of an answer are read (`2c71dcaa`). Fixed and tested; the attack on the final build follows.
 - Medium, found by reading: members of many projects could have the server prepare large patterns of feature flags all at the same time, up to 128 MB for
   each project. Now two are prepared at a time (`bf2ff41a`). A change to flags with such patterns can show later when several wait; until then
   the flags before the change answer. All other flags do not wait.
@@ -130,8 +132,6 @@ that was built anew for each request (`5119dee2`).
 
 Open:
 
-- **OPEN, high, being fixed before the release:** a member who may change exports can end the app. Strangers cannot. High if not all members are
-  trusted, otherwise medium. The details follow once it is fixed.
 - **OPEN, running:** a reading of what changed late in error tracking, experiments, logs, capture, AI, flags, recordings and surveys.
 - **Not read in full by the second reviewer:** the web app, the queries, the calculation of cohorts, the deployment, and parts of the move.
 - Medium or lower: the slow connections under [Limits](#known-limits). Not rated: the large join there.
@@ -314,7 +314,7 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 
 ## Open before the release
 
-- [ ] **OPEN** The fix of the second high finding of the security review
+- [ ] **OPEN** The attacks on the final build, with the two high findings that were fixed last
 - [ ] **OPEN** The end of the security review that still runs
 - [ ] **OPEN** How long it takes to erase the events of 2,000 deleted persons, and a run of that test to its end
 - [ ] **OPEN** Why a dashboard over 90 million events took 325 s for one person
