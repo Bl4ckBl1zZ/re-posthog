@@ -86,7 +86,7 @@ pub async fn events(history: &History<'_>) -> Result<Section> {
     }
     let has_mirror = history.target.mirror.is_some();
     let pages = pages(table, columns(table, has_mirror, false), PAGE);
-    let deletes = Deletes::load(history, pass.started()).await?;
+    let deletes = Deletes::load(history, pass.deletes_since()).await?;
     let filter = Filter {
         history,
         deletes: &deletes,

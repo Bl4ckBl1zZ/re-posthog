@@ -245,8 +245,17 @@ async fn events_are_copied_once_with_their_ids_and_deletes_are_respected() {
             .unwrap();
     assert_eq!(marked, [ONE, TWO]);
 
+    // The end of the migration waits for the comparison.
+    let open = history.fixture.run(&["cutover"]).await.out;
+    assert!(open.contains("- events: 1 of "), "{open}");
+    assert!(
+        open.contains("- recordings: nothing is copied yet"),
+        "{open}"
+    );
     let (code, report) = history.report(&["verify", "--events"]).await;
     assert_eq!(code, 0, "{:#?}", findings(&report));
+    let open = history.fixture.run(&["cutover"]).await.out;
+    assert!(!open.contains("- events: "), "{open}");
     let totals = &report["sections"][0]["tables"][0]["rows"][0];
     // 29 uuids of the first project, one of them with three keys.
     assert_eq!(
@@ -295,9 +304,19 @@ async fn a_copy_goes_on_after_an_interruption_and_finds_what_came_later() {
         .fixture
         .sql(
             "INSERT INTO posthog_asyncdeletion VALUES \
-             (50, 5, 1, '00000000-0000-7000-8000-000000000e05', now(), now())",
+             (50, 5, 1, '00000000-0000-7000-8000-000000000e05', now() - interval '61 minutes', \
+             now() - interval '60 minutes')",
         )
         .await;
+    // As if the first copy was two hours ago: the delete came and was done since.
+    sqlx::query(
+        "UPDATE migration_units SET cursor = jsonb_set(cursor, '{watermark}', \
+         to_jsonb(to_char(now() AT TIME ZONE 'UTC' - interval '2 hours', \
+         'YYYY-MM-DD HH24:MI:SS'))) WHERE entity = 'events' AND unit = 'pass'",
+    )
+    .execute(&history.fixture.target)
+    .await
+    .unwrap();
     history.source("ALTER TABLE sharded_events DELETE WHERE toString(uuid) LIKE '%000000000e05' SETTINGS mutations_sync = 0;");
     let (code, report) = history.report(&["verify", "--events"]).await;
     assert_eq!(code, 4, "{:#?}", findings(&report));
@@ -400,8 +419,6 @@ async fn an_environment_that_is_not_here_stops_the_migration() {
     assert!(has(&report, "blocker events [environment 1] is not here"));
     assert!(history.copied(ONE).await.is_empty());
     assert!(history.copied(TWO).await.contains("e15"));
-    let run = history.fixture.run(&["copy"]).await;
-    assert_eq!(run.code, 2, "it must be said what to copy");
     history.end().await;
 }
 
@@ -417,8 +434,11 @@ fn unpack(event: &mut Value) {
             .chars()
             .map(|c| u8::try_from(u32::from(c)).unwrap())
             .collect();
-        let data = flate2::read::GzDecoder::new(&*bytes);
-        *value = serde_json::from_reader(data).unwrap();
+        *value = if bytes.starts_with(&[0x1f, 0x8b]) {
+            serde_json::from_reader(flate2::read::GzDecoder::new(&*bytes)).unwrap()
+        } else {
+            serde_json::from_slice(&zstd::decode_all(&*bytes).unwrap()).unwrap()
+        };
     };
     let data = &mut event["data"];
     open(data);

@@ -240,7 +240,7 @@ async fn a_real_posthog_is_mirrored_copied_and_compared() {
     })
     .await;
     let blocks = format!(
-        "SELECT toUInt64(sum(event_count)) AS count FROM raw_session_replay_events \
+        "SELECT toUInt64(sum(event_count)) AS count FROM session_replay_events \
          WHERE session_id = '{session}'"
     );
     until("the mirrored recording", 180, async || {
@@ -311,7 +311,7 @@ async fn a_real_posthog_is_mirrored_copied_and_compared() {
     let there = recordings(
         &source,
         "SELECT session_id, toUInt64(sum(event_count)) AS events \
-         FROM raw_session_replay_events GROUP BY session_id",
+         FROM session_replay_events GROUP BY session_id",
     )
     .await;
     let copied = recordings(

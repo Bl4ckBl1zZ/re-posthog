@@ -90,9 +90,19 @@ impl Pass {
     }
 
     pub fn started(&self) -> Option<DateTime<Utc>> {
-        let time = NaiveDateTime::parse_from_str(&self.watermark, "%Y-%m-%d %H:%M:%S%.f");
-        time.ok().map(|time| time.and_utc())
+        time(&self.watermark)
     }
+
+    /// Requests to delete from this time on can concern events that we have copied before.
+    /// Also those between the last pass and this one, which can be done by now.
+    pub fn deletes_since(&self) -> Option<DateTime<Utc>> {
+        time(self.since.as_deref().unwrap_or(&self.watermark))
+    }
+}
+
+fn time(text: &str) -> Option<DateTime<Utc>> {
+    let time = NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f");
+    time.ok().map(|time| time.and_utc())
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -418,7 +428,7 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
     }
     // Again, for what has changed since: 1.9 and 3.5.
     let merged = overrides::copy(history).await?;
-    let deletes = Deletes::load(history, pass.started()).await?;
+    let deletes = Deletes::load(history, pass.deletes_since()).await?;
     deletes.apply(history).await?;
     left_behind(history, &mut notes).await?;
     history.save_notes("events_notes", STEP, &notes).await?;
