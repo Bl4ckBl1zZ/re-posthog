@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use lettre::message::Mailbox;
+use lettre::message::{Mailbox, MultiPart};
 use lettre::{AsyncSmtpTransport, AsyncTransport as _, Message, Tokio1Executor};
 
 #[derive(Debug, Clone)]
@@ -11,6 +11,8 @@ pub struct Mail {
     pub to: String,
     pub subject: String,
     pub text: String,
+    /// The same for mail programs that show HTML.
+    pub html: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -50,9 +52,12 @@ impl Mailer for SmtpMailer {
         let message = Message::builder()
             .from(self.from.clone())
             .to(Mailbox::new(None, to))
-            .subject(mail.subject)
-            .body(mail.text)
-            .map_err(|error| MailError(error.to_string()))?;
+            .subject(mail.subject);
+        let message = match mail.html {
+            None => message.body(mail.text),
+            Some(html) => message.multipart(MultiPart::alternative_plain_html(mail.text, html)),
+        };
+        let message = message.map_err(|error| MailError(error.to_string()))?;
         let sent = self.transport.send(message).await;
         // Servers repeat the recipient in their answer, so only the kind is kept.
         sent.map(|_| ()).map_err(|error| {
@@ -140,6 +145,7 @@ mod tests {
                 to: "me@example.com".into(),
                 subject: "Invitation to A\r\nBcc: x@example.com".into(),
                 text: "The link".into(),
+                html: None,
             };
             let sent = mailer.send(mail).await;
             assert_eq!(sent.is_ok(), works);

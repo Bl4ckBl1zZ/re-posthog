@@ -34,13 +34,13 @@ mod http;
 mod keys;
 mod limits;
 mod login;
-pub mod mail;
 mod me;
 mod organizations;
 mod password;
 mod projects;
 mod teams;
 
+pub use app_core::mail;
 use clock::{Clock, RealClock};
 pub use http::remember_peer;
 use limits::{Limits, Place, Queues, Running};

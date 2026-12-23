@@ -330,7 +330,14 @@ impl Accounts {
             return Ok(());
         };
         let subject = subject.into();
-        let sent = mailer.send(Mail { to, subject, text }).await;
+        let sent = mailer
+            .send(Mail {
+                to,
+                subject,
+                text,
+                html: None,
+            })
+            .await;
         sent.map_err(|error| ApiError::Unavailable(error.to_string()))
     }
 

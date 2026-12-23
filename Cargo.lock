@@ -131,6 +131,7 @@ dependencies = [
  "anyhow",
  "app-capture",
  "app-core",
+ "app-destinations",
  "app-flags",
  "app-ingest",
  "app-jobs",
@@ -235,6 +236,7 @@ dependencies = [
  "chacha20poly1305",
  "chrono",
  "hmac 0.13.0",
+ "lettre",
  "proptest",
  "rand",
  "reqwest",
@@ -249,6 +251,41 @@ dependencies = [
  "utoipa",
  "utoipa-axum",
  "uuid",
+]
+
+[[package]]
+name = "app-destinations"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "app-core",
+ "app-flags",
+ "app-ingest",
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "chrono",
+ "chrono-tz",
+ "flate2",
+ "futures",
+ "hmac 0.13.0",
+ "http-body-util",
+ "object_store",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tower",
+ "tracing",
+ "utoipa",
+ "utoipa-axum",
+ "uuid",
+ "wiremock",
 ]
 
 [[package]]
