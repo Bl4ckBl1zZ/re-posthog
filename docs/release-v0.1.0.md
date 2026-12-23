@@ -205,7 +205,14 @@ What differs from `1107cf16`:
 
 The parts that take in and store events (`crates/capture`, `crates/ingest`), the web app and the way in which the images are built did not change.
 
-**OPEN:** what ran on it:
+The files:
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `analytics-arm64.tar.gz` | 107,381,747 bytes | `16cd131517fede5f166d2d78c0da90b6eab440a9a6a0ce7205a02681475a97a1` |
+| `analytics-amd64.tar.gz` | 109,602,657 bytes | `df0289fe678b06a606ac7f24ffc431a8ad8c8290aa4ebd16fc14c028e78a27c6` |
+
+What ran on it:
 
 | Suite | Result |
 |---|---|
@@ -214,7 +221,10 @@ The parts that take in and store events (`crates/capture`, `crates/ingest`), the
 | Browser tests, real SDKs | **OPEN** |
 | Server tests | **OPEN.** On `409ad064`, which lacks only the last fix, 1,061 of 1,061 passed in the parts that ran |
 | Attacks | **OPEN** |
-| The images, install, backup, restore, update | **OPEN** |
+| The images start, answer and pass their self-test | Passed for both, ARM under emulation. Countries and cities: passed on x86, not run on ARM |
+| Install, backup, restore, and the update from `1107cf16`, on x86 | **OPEN** |
+| The same on a whole emulated ARM machine | **OPEN:** running. With `1107cf16` only the install was done, and passed. Then it was stopped, as the computer was short of memory |
+| Install page, data that does not fit together, full disks, Dokploy | Not repeated. [Passed on `1107cf16`](#install-backup-and-update) |
 
 The part of the attack suite in which SDKs catch up is not repeated. It needs a large machine. On `1107cf16` it passed with 8 CPUs, and failed twice
 with 4. After that the rules changed that decide which logs, spans and exceptions are stored (`eb456773`, `0cd70517`), but not the parts that take
@@ -357,6 +367,6 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 - [ ] **OPEN** The end of the 6-hour run
 - [ ] **OPEN, a condition:** a first run on a real ARM server. The [early check](move-early-check.md) can give it, if that server is
       ARM. It shows that the program runs there, not yet the whole stack with its databases and proxy
-- [ ] **OPEN** The files for both architectures with their sizes and checksums, and their tests: [The final build](#the-final-build)
+- [ ] **OPEN** The tests of v0.1.0 that still run: [The final build](#the-final-build)
 - [ ] **OPEN** Clean-up: the rented machines and the saved one, containers, volumes and folders of the tests on the development
       machine, worktrees and branches. Volumes without a label of this project have an unknown owner and must stay
