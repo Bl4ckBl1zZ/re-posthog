@@ -14,6 +14,13 @@ export default defineConfig({
   retries: 0,
   forbidOnly: true,
   reporter: [["list"], ["html", { outputFolder: join(results, "html"), open: "never" }], ["json", { outputFile: join(results, "report.json") }]],
+  // The set-up needs a server without users.
+  projects: process.env.E2E_STANDIN
+    ? [{ name: "standin", testMatch: "standin.spec.ts" }]
+    : [
+        { name: "setup", testMatch: "setup.spec.ts" },
+        { name: "product", testIgnore: ["setup.spec.ts", "standin.spec.ts"], dependencies: ["setup"] },
+      ],
   use: {
     ...devices["Desktop Chrome"],
     baseURL: process.env.E2E_URL,
