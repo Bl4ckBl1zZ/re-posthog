@@ -180,7 +180,7 @@ source were run: in its documentation, templates, examples and tests, without `e
 of the others are no whole queries, such as templates with gaps. The rest need:
 
 - tables that do not exist here: `system.*`, `posthog.ai_events`, warehouse tables, and those named above (14)
-- `issue_id` of `events`: use `properties.$exception_fingerprint` (2)
+- `issue_id` of `events` (2)
 - the `$virt_` columns (2) and `JSONCleanPostHogEvent` (1)
 - `Merge` functions on recordings, which are one row here (2), and `person` of a recording: join `events` (1)
 - a smaller query: `$channel_type` can be used about four times in one (1)
