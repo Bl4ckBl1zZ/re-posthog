@@ -85,6 +85,8 @@ class Accepted:
     sent    optional, for a person's property: true if each side has some value
             that this person really sent for it
     near    optional, for numbers: the largest relative difference
+    within  optional, for numbers: the largest difference
+    more    optional, for lists: true if a has all that b has, and more
     cut     optional, for times: true if a is b without its fraction of a second
     """
 
@@ -97,7 +99,7 @@ class Accepted:
                 raise ValueError(f"an accepted difference needs a real reason: {rule}")
             if len(parts) < 2 or not parts[0] or not parts[-1] or any(re.search(r"[*?\[]", part) for part in (parts[0], parts[-1])):
                 raise ValueError(f"too wide, name the section and the field: {rule.get('path')}")
-            if unknown := rule.keys() - {"path", "reason", "a", "b", "sent", "near", "cut"}:
+            if unknown := rule.keys() - {"path", "reason", "a", "b", "sent", "near", "cut", "within", "more"}:
                 raise ValueError(f"unknown fields {unknown}")
         self.used = collections.Counter()
 
@@ -108,6 +110,10 @@ class Accepted:
             if not same_path(path, rule["path"]) or any(side in rule and rule[side] != value for side, value in (("a", a), ("b", b))):
                 continue
             if "near" in rule and not (is_number(a) and is_number(b) and math.isclose(a, b, rel_tol=rule["near"])):
+                continue
+            if "within" in rule and not (is_number(a) and is_number(b) and abs(a - b) <= rule["within"]):
+                continue
+            if rule.get("more") and not (isinstance(a, list) and isinstance(b, list) and not collections.Counter(map(str, b)) - collections.Counter(map(str, a))):
                 continue
             if rule.get("cut") and not (isinstance(a, str) and isinstance(b, str) and a == re.sub(r"\.\d+", ".000", b)):
                 continue
@@ -154,7 +160,12 @@ def compare(a, b, accepted=None, sections=None):
             failures.append((f"meta/definitions of {section}", *made))
         if refused := [name for name, answer in a[section].items() if is_refused(answer)]:
             notes.append(f"{section}: a refused {len(refused)} questions, not compared")
-        for path, left, right in differences(a[section], b[section], section):
+        sides = [side[section] for side in (a, b)]
+        if section in ("wide", "random", "web"):
+            sides = [tidy_rows(side) for side in sides]
+            for name in sides[0].keys() & sides[1].keys():
+                in_order_of(sides[0][name], sides[1][name])
+        for path, left, right in differences(*sides, section):
             parts = path.split("/")
             if not same_namespace and section == "flags" and parts[2:] and parts[2].startswith("rollout"):
                 continue
@@ -164,6 +175,39 @@ def compare(a, b, accepted=None, sections=None):
             else:
                 failures.append((path, left, right))
     return failures, fine, notes
+
+
+def tidy_rows(value):
+    """A field that is null and one that is not there are the same to every client.
+    And without the column of the tables of web analytics that is always empty: the web
+    app of PostHog shows a button there."""
+    if isinstance(value, list):
+        return [tidy_rows(one) for one in value]
+    if not isinstance(value, dict):
+        return value
+    kept = {key: tidy_rows(one) for key, one in value.items() if one is not None and (key, one) != ("has_more", False)}
+    if isinstance(kept.get("columns"), list) and kept["columns"][-1:] == ["context.columns.cross_sell"]:
+        kept["columns"] = kept["columns"][:-1]
+        kept["rows"] = [row[:-1] if row[-1:] == [""] else row for row in kept["rows"]]
+    return kept
+
+
+def in_order_of(a, b):
+    """PostHog lists breakdown values with the same number in any order. Puts the rows of
+    b in the order of a if they are for the same values, and the numbers they are sorted
+    by come in the same order on both sides. So only equal ones can change places."""
+    rows = [side.get("rows") for side in (a, b) if isinstance(side, dict)]
+    if len(rows) != 2 or not all(isinstance(side, list) and side for side in rows):
+        return
+    steps = [[row if isinstance(row, list) else [row] for row in side] for side in rows]
+    if not all(row and isinstance(row[0], dict) and "breakdown_value" in row[0] for side in steps for row in side):
+        return
+    names = [[json.dumps([row[0].get(key) for key in ("breakdown_value", "compare_label", "order", "status", "date", "label")]) if len(row) == 1
+              else json.dumps(row[0]["breakdown_value"]) for row in side] for side in steps]
+    sizes = [[(row[-1].get("count"), row[-1].get("aggregated_value")) for row in side] for side in steps]
+    if len(set(names[0])) == len(names[0]) and sorted(names[0]) == sorted(names[1]) and sizes[0] == sizes[1]:
+        found = dict(zip(names[1], rows[1]))
+        b["rows"] = [found[name] for name in names[0]]
 
 
 def report(failures, limit=5):

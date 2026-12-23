@@ -556,3 +556,13 @@ def questions():
         "web": (TEAM, web(NO_IDS)),
         "experiments": (FLAG, experiments("x~"), metrics(NO_IDS)),
     }
+
+
+if __name__ == "__main__":   # shows questions: python3 wide.py "utc trends 45" "funnel by group"
+    import json
+    import sys
+
+    named = Ids("u~", {name: f"cohort {name}" for name in NO_IDS.cohorts}, {name: f"action {name}" for name in NO_IDS.actions})
+    asked = {**wide(named), **web(named), **{name: query for setting in SETTINGS for name, query in dice(setting, named).items()}}
+    for name in sys.argv[1:]:
+        print(name, json.dumps(asked[name], ensure_ascii=False, indent=1))
