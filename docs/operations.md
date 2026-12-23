@@ -31,6 +31,11 @@ rewrites that table. That took 30 s for a million persons, in which nothing can 
 or written to it. Events are accepted meanwhile and processed afterwards. The table needs
 its own size again as free space on the disk for that time.
 
+If a webhook, another destination or an export to S3 fails after an update with `The address
+is in a private network, which this server does not call`, allow it: set
+`ALLOWED_PRIVATE_HOSTS=ntfy.lan, 10.1.0.0/16` in `.env` and run `./analytics install`, or set it
+under *Environment* in Dokploy and deploy. See [configuration.md](configuration.md).
+
 ## When the databases do not work
 
 Events are accepted and kept on disk while Postgres or ClickHouse is away, slow or

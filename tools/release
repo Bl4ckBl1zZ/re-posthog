@@ -12,6 +12,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 builder=analytics-release
+# The memory is for one build.
+exec 9> "/tmp/$builder.lock"
+flock 9
 native=$(docker version -f '{{.Server.Arch}}')
 
 if [[ ${1:-} == --push ]]; then
@@ -33,6 +36,8 @@ if ! docker buildx inspect "$builder" > /dev/null 2>&1; then
     --driver-opt "memory=${BUILD_MEMORY:-4g},memory-swap=${BUILD_MEMORY:-4g}" > /dev/null
   rm "$config"
 fi
+# A copy without .git, as in a slot, has the commit in a file.
+if [[ -s .commit ]]; then COMMIT=$(< .commit); fi
 commit=${COMMIT:-$(git describe --always --dirty --abbrev=40 --exclude '*' 2> /dev/null || echo unknown)}
 architectures=("$@")
 if ((!$#)); then architectures=("$native" "$([[ $native == amd64 ]] && echo arm64 || echo amd64)"); fi

@@ -10,7 +10,10 @@ of memory for the build, and `qemu` in `binfmt_misc` to start the image of the o
 
 On the machine for development, in a slot:
 
-    dev run --mem 4 <lane> <worktree> -- env COMMIT=$(git rev-parse HEAD) tools/release
+    git rev-parse HEAD > .commit
+    dev run --mem 4 <lane> <worktree> -- tools/release
+
+The worktree is copied when the job starts, so a job that waits can still get a newer commit.
 
 Before `--push`, test the image that will be published:
 
