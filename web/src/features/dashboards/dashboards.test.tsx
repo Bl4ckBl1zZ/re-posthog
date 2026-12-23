@@ -116,6 +116,20 @@ test('filters of the address go to every tile and are saved only when asked', as
   await waitFor(() => expect(router.state.location.search).toEqual({}))
 })
 
+test('an insight that is opened from a dashboard has its numbers, until somebody wants its own', async () => {
+  const filters = encodeURIComponent(JSON.stringify({ date_from: '-3d', date_to: null }))
+  renderApp(`/project/1/dashboard/1?filters=${filters}`)
+  const href = (await screen.findByRole('link', { name: 'Daily visitors' })).getAttribute('href')!
+  cleanup()
+  const { user, world, router } = renderApp(href.replace(/ins\d+/, 'insight1'))
+  const own = await screen.findByRole('button', { name: 'Show the insight as it is saved' })
+  const asked = () => sent(world, 'POST', '/api/environments/1/query/').at(-1) as { filters_override?: { date_from?: string } }
+  await waitFor(() => expect(asked().filters_override?.date_from).toBe('-3d'))
+  await user.click(own)
+  await waitFor(() => expect(asked().filters_override).toBeUndefined())
+  expect(router.state.location.search).not.toHaveProperty('dashboard')
+}, 20_000)
+
 test('a breakdown for all insights is chosen, saved in the format of PostHog and taken away', async () => {
   const { user, world } = renderApp('/project/1/dashboard/1')
   await user.click(await screen.findByRole('button', { name: 'Breakdown' }))

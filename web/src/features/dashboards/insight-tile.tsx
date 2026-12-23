@@ -59,6 +59,8 @@ export function InsightTile({ tile, spec, dashboardId, isStoredFor, actions, mov
           <Link
             to="/project/$teamId/insights/$shortId"
             params={{ teamId: team.id, shortId: insight.short_id }}
+            // Or the page would show other numbers than this tile.
+            search={overrides.filtersOverride || overrides.variablesOverride ? { dashboard: overrides } : {}}
             className="hover:underline"
           >
             {name}

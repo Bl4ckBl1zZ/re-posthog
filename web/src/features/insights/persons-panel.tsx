@@ -43,7 +43,7 @@ interface PersonsPanelProps {
   actors: Actors | null
   onClose: () => void
   /** Filters of the dashboard that the value was counted with. */
-  overrides?: Omit<QuerySpec, 'query'>
+  overrides?: Omit<QuerySpec, 'query'> | undefined
 }
 
 /** The persons behind a value of a chart, at the side of the page. */

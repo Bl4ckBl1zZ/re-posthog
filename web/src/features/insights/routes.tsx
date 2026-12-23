@@ -1,6 +1,6 @@
 import { createRoute, lazyRouteComponent } from '@tanstack/react-router'
 
-import type { QueryNode } from '@/api/query'
+import type { QueryNode, QuerySpec } from '@/api/query'
 import { projectRoute } from '@/app/routes'
 import { searchFlag, searchJson, searchOneOf, searchText } from '@/lib/search'
 
@@ -47,10 +47,20 @@ const create = createRoute({
   component: lazyRouteComponent(() => import('./insight-page'), 'NewInsightPage'),
 })
 
+/** The filters and variables of a dashboard that an insight was opened from. */
+export type DashboardOverrides = Pick<QuerySpec, 'filtersOverride' | 'variablesOverride'>
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+const isOverrides = (value: unknown): value is DashboardOverrides =>
+  isObject(value) && [value.filtersOverride, value.variablesOverride].every((part) => part === undefined || isObject(part))
+
 const one = createRoute({
   getParentRoute: () => projectRoute,
   path: 'insights/$shortId',
-  validateSearch: (search: Record<string, unknown>): EditorSearch => ({ q: searchJson(search.q, isQuery) }),
+  validateSearch: (search: Record<string, unknown>): EditorSearch & { dashboard?: DashboardOverrides | undefined } => ({
+    q: searchJson(search.q, isQuery),
+    dashboard: searchJson(search.dashboard, isOverrides),
+  }),
   component: lazyRouteComponent(() => import('./insight-page'), 'InsightPage'),
 })
 

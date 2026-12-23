@@ -307,6 +307,9 @@ impl Sql {
     }
 }
 
+/// A distinct id, its person, and the properties that this person can be called by.
+type Known = (String, Uuid, Jsonb<Map<String, Value>>);
+
 async fn finish(
     context: &Context,
     team: TeamId,
@@ -322,7 +325,6 @@ async fn finish(
     let settings = context.teams.by_id(team).await?;
     let names = settings.map_or(vec![], |team| team.person_names());
     // Only what a person can be called by: all properties of all persons can be large.
-    type Known = (String, Uuid, Jsonb<Map<String, Value>>);
     let persons: Vec<Known> = sqlx::query_as(
         "SELECT known.distinct_id, person.uuid, \
              (SELECT coalesce(jsonb_object_agg(name, person.properties -> name), '{}') \

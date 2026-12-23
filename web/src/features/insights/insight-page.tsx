@@ -9,6 +9,7 @@ import { ApiError } from '@/api/request'
 import { useCurrentProject, useTeamId } from '@/app/session'
 import { ChartCaution } from '@/charts'
 import { Badge } from '@/components/badge'
+import { Banner } from '@/components/banner'
 import { Button, IconButton, LinkButton } from '@/components/button'
 import { CodeEditor } from '@/components/code-editor'
 import { ConfirmDialog } from '@/components/dialog'
@@ -22,6 +23,7 @@ import { UnsavedGuard } from '@/components/unsaved-guard'
 import { useAlertLines } from '@/features/alerts/lines'
 import { useNotes } from '@/features/annotations/on-charts'
 import { MessagesMenu } from '@/features/alerts/messages-menu'
+import { drawnQuery } from '@/features/dashboards/names'
 import { SharingDialog } from '@/features/dashboards/sharing-dialog'
 import { RatesNote } from '@/features/sql/rates-note'
 import { useSettled } from '@/lib/use-settled'
@@ -35,6 +37,7 @@ import { InsightResult } from './insight-result'
 import { LOSS_TEXT, LossBanner } from './loss'
 import { LostLooks } from './lost-looks'
 import { PersonsPanel } from './persons-panel'
+import type { DashboardOverrides } from './routes'
 import {
   describeQuery,
   displayOf,
@@ -62,7 +65,7 @@ export function NewInsightPage() {
 export function InsightPage() {
   const teamId = useTeamId()
   const { shortId } = useParams({ from: '/signed-in/project/$teamId/insights/$shortId' })
-  const { q } = useSearch({ from: '/signed-in/project/$teamId/insights/$shortId' })
+  const { q, dashboard } = useSearch({ from: '/signed-in/project/$teamId/insights/$shortId' })
   const { data, error, refetch } = useQuery(insightQuery(teamId, shortId))
   const id = data?.id
   useEffect(() => {
@@ -80,7 +83,7 @@ export function InsightPage() {
     return <ErrorState isPage error={error} onRetry={() => void refetch()} />
   }
   if (!data) return <LoadingState />
-  return <InsightEditor key={shortId} insight={data} q={q} />
+  return <InsightEditor key={shortId} insight={data} q={q} dashboard={dashboard} />
 }
 
 type Open = 'details' | 'copy' | 'dashboards' | 'history' | 'share' | 'delete' | null
@@ -90,9 +93,11 @@ interface InsightEditorProps {
   type?: string | undefined
   /** A query from the address that is not saved. */
   q: QueryNode | undefined
+  /** Of the dashboard that it was opened from. */
+  dashboard?: DashboardOverrides | undefined
 }
 
-function InsightEditor({ insight, type, q }: InsightEditorProps) {
+function InsightEditor({ insight, type, q, dashboard }: InsightEditorProps) {
   const teamId = useTeamId()
   const { team } = useCurrentProject()
   const withoutTests = team.test_account_filters_default_checked
@@ -119,7 +124,9 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
   }, [navigate, settledDraft])
 
   const spec = isInsightQuery(settled) ? runnable(settled) : settled
-  const run = useQueryRun(teamId, spec && { query: spec })
+  // They would hide what somebody changes here.
+  const overrides = settledDraft === null ? dashboard : undefined
+  const run = useQueryRun(teamId, spec && { query: spec, ...overrides })
   // Only of what is shown in the editor, which may be ahead.
   const isOfDraft = !run.isOutdated && isInsightQuery(source) && same(runnable(source), spec)
   const lines = useAlertLines(teamId, insight && { id: insight.id, query: withSource(stored, settled) })
@@ -260,6 +267,16 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
           </p>
         </LossBanner>
         <LostLooks query={insight?.query} />
+        {dashboard && draft === null && (
+          <Banner>
+            <span className="flex flex-wrap items-center gap-2">
+              Shown with the dates, filters and variables of the dashboard. Those of the insight are below.
+              <Button size="sm" onClick={() => void navigate({ to: '.', search: (before) => ({ ...before, dashboard: undefined }), replace: true })}>
+                Show the insight as it is saved
+              </Button>
+            </span>
+          </Banner>
+        )}
         {isInsightQuery(source) && <KindPicker query={source} onChange={change} />}
         <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[22rem_minmax(0,1fr)]">
           <div className="order-2 min-w-0 lg:order-1">
@@ -293,7 +310,7 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
                 <div className="p-4">
                   <ChartCaution value={insight?.import_loss ? LOSS_TEXT : null}>
                     <InsightResult
-                      query={withSource(stored, settled)}
+                      query={drawnQuery(withSource(stored, settled), overrides?.filtersOverride)}
                       results={answer.results}
                       columns={answer.columns}
                       types={answer.types}
@@ -307,14 +324,14 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
                     />
                   </ChartCaution>
                   <RatesNote teamId={teamId} query={settled} />
-                  {isInsightQuery(settled) && settled.kind === 'FunnelsQuery' && <Correlation teamId={teamId} query={settled} onPick={setActors} />}
+                  {!overrides && isInsightQuery(settled) && settled.kind === 'FunnelsQuery' && <Correlation teamId={teamId} query={settled} onPick={setActors} />}
                 </div>
               )}
             </QueryView>
           </div>
         </div>
       </div>
-      <PersonsPanel teamId={teamId} actors={actors} onClose={() => setActors(null)} />
+      <PersonsPanel teamId={teamId} actors={actors} onClose={() => setActors(null)} overrides={overrides} />
       <DetailsDialog
         open={open === 'details'}
         onClose={close}

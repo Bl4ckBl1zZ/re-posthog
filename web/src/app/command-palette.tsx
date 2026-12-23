@@ -13,7 +13,7 @@ import { setTheme } from './theme'
 export default function CommandPalette({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate()
   const { organization, team } = useCurrentProject()
-  const { found, onSearch } = useFoundObjects()
+  const { found, isSearching, onSearch } = useFoundObjects()
 
   const features = [...NAV_TOP, ...NAV_GROUPS.flatMap((group) => group.features), ...NAV_FOOTER]
   const { is_staff: isInstanceAdmin = false } = useMe()
@@ -66,7 +66,7 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
         <Dialog.Backdrop className="fixed inset-0 z-40 bg-black/40" />
         <Dialog.Popup className="fixed top-[12vh] left-1/2 z-40 w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 overflow-hidden rounded-lg border border-line bg-raised shadow-popup outline-none">
           <Dialog.Title className="sr-only">Search and commands</Dialog.Title>
-          <SearchList label="Search insights, dashboards, pages and more" groups={groups} onRun={onClose} onSearch={onSearch} />
+          <SearchList label="Search insights, dashboards, pages and more" groups={groups} onRun={onClose} onSearch={onSearch} isSearching={isSearching} />
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

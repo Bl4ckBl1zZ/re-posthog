@@ -35,10 +35,12 @@ interface SearchListProps {
   onRun: () => void
   /** Gets what is typed, for groups that come from the server. */
   onSearch?: (search: string) => void
+  /** The groups of the server can still come. */
+  isSearching?: boolean
 }
 
 /** A box to type in with a list of things to do below it. For a dialog or popover. */
-export function SearchList({ label, groups, onRun, onSearch }: SearchListProps) {
+export function SearchList({ label, groups, onRun, onSearch, isSearching = false }: SearchListProps) {
   const [search, setSearch] = useState('')
   const shown = groups
     .map((group) => ({ ...group, items: group.found ? group.items : group.items.filter((item) => matches(item, search.trim())) }))
@@ -64,7 +66,7 @@ export function SearchList({ label, groups, onRun, onSearch }: SearchListProps) 
         className="h-10 w-full shrink-0 border-b border-line bg-transparent px-3 outline-none pointer-coarse:text-[1rem]"
       />
       <Autocomplete.Empty>
-        <p className="px-4 py-6 text-center text-muted">Nothing matches “{search}”.</p>
+        <p className="px-4 py-6 text-center text-muted">{isSearching ? 'Searching…' : `Nothing matches “${search}”.`}</p>
       </Autocomplete.Empty>
       <Autocomplete.List className="max-h-[min(24rem,60vh)] scroll-py-1 overflow-y-auto p-1 data-empty:p-0">
         {(group: SearchGroup) => (

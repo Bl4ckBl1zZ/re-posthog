@@ -43,12 +43,12 @@ const KINDS: { type: string; label: string; icon: LucideIcon; path: (id: string,
 ]
 
 /** What people have made in this project, for the command palette. Pages are found without the server. */
-export function useFoundObjects(): { found: SearchGroup[]; onSearch: (text: string) => void } {
+export function useFoundObjects(): { found: SearchGroup[]; isSearching: boolean; onSearch: (text: string) => void } {
   const teamId = useTeamId()
   const navigate = useNavigate()
   const [text, setText] = useState('')
   const settled = useSettled(text.trim())
-  const { data } = useQuery(searchQuery(teamId, settled))
+  const { data, isFetching } = useQuery(searchQuery(teamId, settled))
   const hits = text.trim() === '' ? [] : (data?.results ?? [])
   const found = KINDS.map(({ type, label, icon, path }): SearchGroup => {
     const items = hits
@@ -64,5 +64,5 @@ export function useFoundObjects(): { found: SearchGroup[]; onSearch: (text: stri
       )
     return { value: label, items, found: true }
   })
-  return { found: found.filter(({ items }) => items.length > 0), onSearch: setText }
+  return { found: found.filter(({ items }) => items.length > 0), isSearching: isFetching || settled !== text.trim(), onSearch: setText }
 }
