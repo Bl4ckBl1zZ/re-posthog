@@ -18,7 +18,7 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | C1 Accounts | PR 8, all 13 fixed (1ce7205), master merged, second security re-check running (rev31) | c | crates/api/src/accounts |
 | C2 Jobs | merged (PR 23) | jobs:22000 | crates/jobs |
 | E1 HogQL | fixing review findings (2 critical); then ClickHouse migration 0003 (own columns) | e | crates/query except insights |
-| F1 Web shell | PR 17, fixing review findings (7 high); then shared pickers and query runner | f | web except charts |
+| F1 Web shell | PR 17 (a68bf0b) green, re-check running (rev32); PR 29 on top (building blocks, account flows; 3df05d3) green, review running (rev33). After PR 8: move sign-in and settings to the generated client | f | web except charts |
 | F2 Charts | merged (PR 7) | charts:22100 | web/src/charts |
 | G1 Migration base and check | PR 11, fixing re-check findings (6 before copy); migration 0009 | g | crates/migrate except convert |
 | G2 Format converters | merged (PR 14) | convert:22200 | crates/migrate/src/convert |
@@ -111,6 +111,9 @@ trend 22 ms, with `FINAL` 263 ms.
 - PostHog answers by chance for several `$groupidentify` of one group in a batch, and for two
   ids of one person changing it at the same time: accepted differences, ours is fixed.
   A change of only `$current_url`, `$browser` and the like is not stored on the person.
+- Endpoints the pickers need, still without a server: `event_definitions/` and `actions/`,
+  each with `?search=&limit=`, returning at least `id` and `name`. Lane E or C, phase 2.
+- Accounts: a wrong code on a reset should answer with `attr: "code"`, not `token`.
 - Rule: bytes of a deleted recording are wiped from shared files within 7 days.
 - The ClickHouse client sets `wait_end_of_query=1`, so ClickHouse writes every result to
   its own disk. Give the read client a `buffer_size` (lane E, after its review).
