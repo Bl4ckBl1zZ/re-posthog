@@ -13,9 +13,9 @@ use tokio_util::sync::CancellationToken;
 fn config(data: &std::path::Path, url: &str) -> Config {
     Config::read(|name| match name {
         "PUBLIC_URL" => Some(url.into()),
-        "DATA_DIR" => Some(data.to_str().unwrap().into()),
+        "DATA_DIR" | "LOG_NAME" => Some(data.to_str().unwrap().into()),
         "SECRET_KEY" => Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into()),
-        "SIGNUP_ENABLED" => Some("true".into()),
+        "SIGNUP_ENABLED" | "ALLOW_PRIVATE_NETWORK" => Some("true".into()),
         _ => std::env::var(name).ok(),
     })
     .unwrap()
@@ -426,6 +426,40 @@ async fn a_newer_schema_stops_the_work_but_not_the_intake() {
     sqlx::raw_sql(drop).execute(&home).await.unwrap();
 }
 
+/// For tests with servers that stop: those would take the jobs of other tests with them.
+struct OwnDatabase {
+    home: sqlx::PgPool,
+    pool: sqlx::PgPool,
+    name: String,
+    url: String,
+}
+
+impl OwnDatabase {
+    async fn new() -> Self {
+        let name = format!("server_{}", uuid::Uuid::new_v4().simple());
+        let home = std::env::var("DATABASE_URL").unwrap();
+        let home = sqlx::PgPool::connect(&home).await.unwrap();
+        let create = sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}"));
+        sqlx::raw_sql(create).execute(&home).await.unwrap();
+        let options = home.connect_options().as_ref().clone().database(&name);
+        let url = sqlx::ConnectOptions::to_url_lossy(&options).to_string();
+        let pool = sqlx::PgPool::connect_with(options).await.unwrap();
+        Self {
+            home,
+            pool,
+            name,
+            url,
+        }
+    }
+
+    async fn drop(self) {
+        self.pool.close().await;
+        let drop = format!("DROP DATABASE {} WITH (FORCE)", self.name);
+        let drop = sqlx::AssertSqlSafe(drop);
+        sqlx::raw_sql(drop).execute(&self.home).await.unwrap();
+    }
+}
+
 /// Status of a request that sends one event, and of `/_ready`.
 async fn accepts(url: &str) -> Option<(u16, u16)> {
     let http = Client::new();
@@ -443,15 +477,16 @@ async fn accepts(url: &str) -> Option<(u16, u16)> {
 /// A disk that fails must not end the pages, nor may anything be acknowledged on it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_disk_that_fails_stops_the_intake_until_it_works() {
-    app_core::testing::seed(&app_core::testing::context()).await;
+    let own = OwnDatabase::new().await;
     let data = tempfile::tempdir().unwrap();
     let start = async || {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let stop = CancellationToken::new();
         let retry = Duration::from_millis(500);
-        let run =
-            app_api::server::run_with(config(data.path(), &url), listener, stop.clone(), retry);
+        let mut config = config(data.path(), &url);
+        config.database_url = app_core::config::Hidden(own.url.clone());
+        let run = app_api::server::run_with(config, listener, stop.clone(), retry);
         (url, stop, tokio::spawn(run))
     };
     // The log cannot be opened: its place is taken.
@@ -498,4 +533,145 @@ async fn a_disk_that_fails_stops_the_intake_until_it_works() {
     stop.cancel();
     let ended = tokio::time::timeout(Duration::from_secs(40), server).await;
     ended.unwrap().unwrap().unwrap();
+    own.drop().await;
+}
+
+fn copy(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+
+/// A volume that is not mounted, the wrong one, or a lost log: a new, empty log would
+/// hide what is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_log_of_the_database_is_used() {
+    let own = OwnDatabase::new().await;
+    let base = tempfile::tempdir().unwrap();
+    let name = base.path().to_str().unwrap().to_owned();
+    let settings = |data: &std::path::Path, url: &str| {
+        let mut config = config(data, url);
+        config.log_name.clone_from(&name);
+        config.database_url = app_core::config::Hidden(own.url.clone());
+        config
+    };
+    let start = async |data: &str| {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let stop = CancellationToken::new();
+        let config = settings(&base.path().join(data), &url);
+        let retry = Duration::from_millis(500);
+        let run = app_api::server::run_with(config, listener, stop.clone(), retry);
+        (url, stop, tokio::spawn(run))
+    };
+    let answers = async |url: &str, expected: (u16, u16)| {
+        until("the answer", async || {
+            (accepts(url).await? == expected).then_some(())
+        })
+        .await;
+    };
+    let end = async |stop: CancellationToken, server: tokio::task::JoinHandle<_>| {
+        stop.cancel();
+        let ended = tokio::time::timeout(Duration::from_secs(40), server).await;
+        let ended: anyhow::Result<()> = ended.unwrap().unwrap();
+        ended.unwrap();
+    };
+    let dir = |data: &str| base.path().join(data).join("log");
+
+    // The first start makes one, and the next one uses it.
+    for _ in 0..2 {
+        let (url, stop, server) = start("right").await;
+        answers(&url, (200, 200)).await;
+        end(stop, server).await;
+    }
+    let id = std::fs::read(dir("right").join("id")).unwrap();
+
+    // Nothing is there. It stays up and makes nothing, until somebody wants a new one.
+    std::fs::create_dir(base.path().join("empty")).unwrap();
+    let (url, stop, server) = start("empty").await;
+    answers(&url, (503, 503)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(accepts(&url).await, Some((503, 503)));
+    assert!(!dir("empty").exists());
+    // The volume is mounted while it runs.
+    std::fs::rename(dir("right"), dir("empty")).unwrap();
+    answers(&url, (200, 200)).await;
+    end(stop, server).await;
+    std::fs::rename(dir("empty"), dir("right")).unwrap();
+    assert_eq!(std::fs::read(dir("right").join("id")).unwrap(), id);
+
+    let (url, stop, server) = start("empty").await;
+    answers(&url, (503, 503)).await;
+    let config = settings(&base.path().join("empty"), &url);
+    app_api::disk::accept(&config).await.unwrap();
+    answers(&url, (200, 200)).await;
+    end(stop, server).await;
+
+    // Now the first one is the wrong one.
+    let (url, stop, server) = start("right").await;
+    answers(&url, (503, 503)).await;
+    end(stop, server).await;
+
+    // A copy of the right one, as a restore makes it, is known.
+    std::fs::rename(dir("empty").join("id"), dir("empty").join("copy-of")).unwrap();
+    for _ in 0..2 {
+        let (url, stop, server) = start("empty").await;
+        answers(&url, (200, 200)).await;
+        end(stop, server).await;
+    }
+
+    // Only the database is from a backup, or only the data directory was copied by hand.
+    let events = async || {
+        let sql = "SELECT id, (ends->>'events')::bigint FROM disk_log WHERE name = $1";
+        let row = sqlx::query_as::<_, (String, i64)>(sql).bind(&name);
+        row.fetch_one(&own.pool).await.unwrap()
+    };
+    let (id, seen) = events().await;
+    assert!(seen >= 2, "{seen}");
+    // From before the last events: it goes on.
+    let older = sqlx::query("UPDATE disk_log SET ends = '{\"events\": 1}' WHERE name = $1");
+    older.bind(&name).execute(&own.pool).await.unwrap();
+    copy(&dir("empty"), &dir("copied"));
+    let (url, stop, server) = start("empty").await;
+    answers(&url, (200, 200)).await;
+    end(stop, server).await;
+    let now = events().await;
+    assert!(now.0 == id && now.1 > seen, "{now:?}");
+    // The copy was made before that, so it lacks something.
+    let (url, stop, server) = start("copied").await;
+    answers(&url, (503, 503)).await;
+    end(stop, server).await;
+    // The newest one is good, wherever it is.
+    std::fs::remove_dir_all(dir("copied")).unwrap();
+    copy(&dir("empty"), &dir("copied"));
+    let (url, stop, server) = start("copied").await;
+    answers(&url, (200, 200)).await;
+    end(stop, server).await;
+    // From before the database knew its log.
+    let none = sqlx::query("DELETE FROM disk_log WHERE name = $1");
+    none.bind(&name).execute(&own.pool).await.unwrap();
+    let (url, stop, server) = start("copied").await;
+    answers(&url, (200, 200)).await;
+    end(stop, server).await;
+    assert_eq!(events().await.0, id);
+
+    // The database is new, but there are files of an app that ran before.
+    std::fs::create_dir_all(base.path().join("files/blobs/a")).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let mut config = settings(&base.path().join("files"), &url);
+    config.log_name.push_str("-new");
+    let stop = CancellationToken::new();
+    let server = tokio::spawn(app_api::server::run(config, listener, stop.clone()));
+    answers(&url, (503, 503)).await;
+    assert!(!dir("files").exists());
+    end(stop, server).await;
+    own.drop().await;
 }

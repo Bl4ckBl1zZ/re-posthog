@@ -14,6 +14,9 @@ use uuid::Uuid;
 /// Start of the names of unfinished files, which are directly in the root. Backups
 /// leave them out by this name.
 const UNFINISHED: &str = ".tmp-";
+/// Start of the names of notes, each of which exists until directories that were just made
+/// are on the disk under their names.
+const MADE: &str = ".tmp-made-";
 const UNFINISHED_AGE: Duration = Duration::from_secs(24 * 3600);
 
 /// One file per key below a directory. A key cannot be the parent of another one.
@@ -49,6 +52,12 @@ fn renew_name(path: &Path) -> io::Result<()> {
     other.push(AGAIN);
     fs::rename(path, &other)?;
     fs::rename(&other, path)
+}
+
+fn make_note(root: &Path) -> io::Result<PathBuf> {
+    let note = root.join(format!("{MADE}{}", Uuid::new_v4()));
+    File::create_new(&note)?;
+    Ok(note)
 }
 
 /// All directories below this one. Files that are not in them safely were never
@@ -90,7 +99,8 @@ impl Names {
         *lock(&self.failed) = None;
     }
 
-    /// Makes sure that the names of all directories are on the disk.
+    /// Makes sure that the names of all directories are on the disk. Renames them only if
+    /// somebody made some and did not get to the end, since others may look at them.
     fn renew(&self, root: &Path) -> io::Result<()> {
         let mut users = lock(&self.users);
         let file = match users.take() {
@@ -98,11 +108,24 @@ impl Names {
             None => File::open(root)?,
         };
         if file.try_lock().is_ok() {
-            if fs::read_dir(root)?.next().is_none() {
-                // May have been made just now, and may be where another disk begins.
-                let _ = renew_name(root);
+            let mut notes = vec![];
+            for entry in fs::read_dir(root)? {
+                let entry = entry?;
+                if entry.file_name().to_string_lossy().starts_with(MADE) {
+                    notes.push(entry.path());
+                }
             }
-            renew_directories(root)?;
+            if !notes.is_empty() {
+                // One that is on the disk itself: a crash in between leaves names that
+                // have to be put back.
+                let note = make_note(root)?;
+                sync_directory(root)?;
+                renew_directories(root)?;
+                for note in notes.iter().chain([&note]) {
+                    fs::remove_file(note)?;
+                }
+            }
+            sync_directory(root)?;
         } else {
             tracing::warn!("another program uses the files of recordings");
             sync_directory(root)?;
@@ -158,11 +181,18 @@ impl DiskBlobs {
 
     fn prepare(&self) -> io::Result<()> {
         let root = &self.root;
+        // An attempt before this may have made it and failed to store its name. Fails if
+        // there is something in it, or if another disk begins here.
+        if fs::remove_dir(root).is_ok() {
+            *lock(&self.names.users) = None;
+        }
         fs::create_dir_all(root)?;
         // What a crash left. Another process may be writing newer ones.
         for entry in fs::read_dir(root)? {
             let entry = entry?;
-            if !entry.file_name().to_string_lossy().starts_with(UNFINISHED) {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with(UNFINISHED) || name.starts_with(MADE) {
                 continue;
             }
             let modified = entry.metadata()?.modified()?;
@@ -211,13 +241,19 @@ fn put(root: &Path, names: &Names, key: &str, data: &[u8]) -> io::Result<()> {
         file.write_all(data)?;
         file.sync_all()?;
         let parent = target.parent().unwrap_or(root);
+        let note = (!parent.exists()).then(|| make_note(root)).transpose()?;
         fs::create_dir_all(parent)?;
         fs::rename(&unfinished, &target)?;
         // Every level, also those that exist: whoever made them may have crashed
         // before syncing.
         let levels = parent.ancestors();
         let levels = levels.take_while(|directory| directory.starts_with(root));
-        names.sync(levels, sync_directory)
+        names.sync(levels, sync_directory)?;
+        if let Some(note) = note {
+            // If it stays, the next start does more than it has to.
+            let _ = fs::remove_file(note);
+        }
+        Ok(())
     };
     let result = write();
     if result.is_err() {
@@ -407,9 +443,12 @@ mod tests {
         for part in ["a", "a/b"] {
             let path = directory.path().join("blobs").join(part);
             fs::rename(&path, format!("{}{AGAIN}", path.display())).unwrap();
+            make_note(&directory.path().join("blobs")).unwrap();
             assert_eq!(open().get("a/b/1", 0..1).await.unwrap(), "x");
         }
         assert_eq!(open().list("", "", 10).await.unwrap(), ["a/b/1"]);
+        let names = fs::read_dir(directory.path().join("blobs")).unwrap();
+        assert_eq!(names.count(), 1, "no note is left");
     }
 
     #[tokio::test]

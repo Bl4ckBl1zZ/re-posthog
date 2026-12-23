@@ -120,7 +120,8 @@ async fn positions(log: &dyn DurableLog) {
             "{bad}"
         );
     }
-    let token = format!("{}:events:ingest:1-2", log.log_id());
+    let token = log.prepare(Events, Ingest, 2).await.unwrap();
+    assert_token(&token, log.log_id(), "events:ingest:1-2");
     for _ in 0..2 {
         let prepared = log.prepare(Events, Ingest, 2).await.unwrap();
         assert_eq!(prepared, token, "the same token each time");
@@ -138,6 +139,12 @@ async fn positions(log: &dyn DurableLog) {
         );
     }
     assert_eq!(log.position(Events, Ingest).await.unwrap(), at(1, Some(2)));
+}
+
+/// There can be something between the id and the rest.
+pub fn assert_token(token: &str, id: &str, rest: &str) {
+    let end = format!(":{rest}");
+    assert!(token.starts_with(id) && token.ends_with(&end), "{token}");
 }
 
 async fn after_reopening(log: &dyn DurableLog) {
@@ -158,8 +165,7 @@ async fn after_reopening(log: &dyn DurableLog) {
     let batch = log.read(Events, 1, Some(2), 1000).await.unwrap();
     assert_eq!(payloads(&batch), [(1, &b""[..])]);
     let token = log.prepare(Events, Ingest, 2).await.unwrap();
-    let expected = format!("{}:events:ingest:1-2", log.log_id());
-    assert_eq!(token, expected, "the token survives");
+    assert_token(&token, log.log_id(), "events:ingest:1-2");
     log.commit(Events, Ingest, 2).await.unwrap();
     let rest = log.read(Events, 2, None, 1000).await.unwrap();
     assert_eq!(payloads(&rest), [(2, &b"cc"[..])]);

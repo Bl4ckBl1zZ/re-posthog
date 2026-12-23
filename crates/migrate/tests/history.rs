@@ -67,7 +67,9 @@ impl History {
             admin.statement(sql).execute().await.unwrap();
         }
         let target = client(&database);
-        app_core::schema::migrate_clickhouse(&fixture.target, &target).await.unwrap();
+        app_core::schema::migrate_clickhouse(&fixture.target, &target)
+            .await
+            .unwrap();
         fixture.set("CLICKHOUSE_DATABASE", &database);
         let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
         fixture.set("SECRET_KEY", key);

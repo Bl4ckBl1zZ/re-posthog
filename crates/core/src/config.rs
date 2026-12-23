@@ -41,6 +41,9 @@ pub struct Config {
     pub geoip_database: Option<PathBuf>,
     /// `CACHE_BYTES`: limit for all in-process caches together.
     pub cache_bytes: u64,
+    /// `LOG_NAME`: under which the database knows the disk log. Only for tests, in which
+    /// many servers share a database.
+    pub log_name: String,
     /// `LOG_MAX_BYTES`: size at which the disk log stops accepting data.
     pub log_max_bytes: u64,
     /// `SIGNUP_ENABLED`: anyone may make an account. The first one always works.
@@ -157,6 +160,7 @@ impl Config {
             trusted_proxies: parse("TRUSTED_PROXIES", get("TRUSTED_PROXIES"), 0)?,
             geoip_database: get("GEOIP_DATABASE").map(PathBuf::from),
             cache_bytes: parse("CACHE_BYTES", get("CACHE_BYTES"), 64 << 20)?,
+            log_name: or("LOG_NAME", "main"),
             log_max_bytes: parse("LOG_MAX_BYTES", get("LOG_MAX_BYTES"), 20 << 30)?,
             signup_enabled: parse("SIGNUP_ENABLED", get("SIGNUP_ENABLED"), false)?,
             allow_private_network: parse(

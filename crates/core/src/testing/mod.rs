@@ -13,6 +13,6 @@ pub use fakes::{
     new_team, seed, team, teams,
 };
 pub use log::MemoryLog;
-pub use log_contract::check_log_contract;
+pub use log_contract::{assert_token, check_log_contract};
 pub use person_contract::check_person_store_contract;
 pub use persons::MemoryPersons;

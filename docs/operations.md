@@ -44,6 +44,28 @@ If the log on disk gets full too, intake answers 503 until there is room. Keep t
 of the server right (NTP): when it jumps by days, events that SDKs send again just
 then are stored twice.
 
+Only the very first start waits for Postgres before it accepts events.
+
+## When the log is missing or another one
+
+The database knows which event log belongs to it. If the app finds no log in `/data/log`
+although there was one, or another one, it does not make a new, empty log, since that would
+hide lost events. It stays up, answers SDKs with 503, so they keep their events and try
+again, and says in its output and on the page about the instance what is missing. It looks
+again every 30 seconds.
+
+- Usually the data volume is not mounted, or it is the wrong one. Mount the right one.
+- If the log is really gone, or you want to use what is there:
+  `docker compose exec app /analytics log accept`. Without a log it makes a new one. Events
+  that were in the old log and not processed yet are then lost.
+
+It also refuses a log that lacks records which the database has seen in it: that is an older
+copy, for example one that was copied by hand to a new machine while the app still ran. Stop
+the app, copy `/data` again and start it there. If only Postgres is from a backup and the log
+stayed, the app goes on.
+
+A restore needs nothing of this: a restored log says which log it is a copy of.
+
 ## Backups
 
     ./analytics backup               # while everything runs

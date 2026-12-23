@@ -5,8 +5,9 @@
 set -euo pipefail
 binary=$1 port=${2:-8000} url=http://127.0.0.1:${2:-8000}
 data=$(mktemp -d)
-# It must start, and accept events, while no database can be reached.
-export PUBLIC_URL=$url SECRET_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= DATA_DIR=$data
+# It must start while no database can be reached. Without a log on the disk, it then takes
+# no events yet.
+export PUBLIC_URL=$url SECRET_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= DATA_DIR=$data LOG_NAME=$data
 export DATABASE_URL=postgres://none:none@127.0.0.1:1/none CLICKHOUSE_URL=http://127.0.0.1:1
 LISTEN=127.0.0.1:$port "$binary" &
 server=$!
