@@ -64,7 +64,7 @@ async fn fill() {
             write(context, include_str!("insight_speed.sql"), &params).await;
         }
     });
-    batches.buffered(8).collect::<Vec<_>>().await;
+    batches.buffered(number("INSERTS", 8) as usize).collect::<Vec<_>>().await;
     let persons = "INSERT INTO persons SELECT {team:Int64}, toUUID(concat('00000000-0000-4000-8000-', \
         leftPad(hex(number), 12, '0'))), concat('{\"email\":\"user-', toString(number), '@example.com\",\"plan\":\"', \
         ['free','free','free','pro','team'][1 + number % 5], '\"}'), true, \

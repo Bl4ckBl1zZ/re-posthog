@@ -4,6 +4,7 @@
 #   insight-speed fill      # about 10 minutes on 8 cores; EVENTS=5000000 for less
 #   insight-speed measure   # RANGES=7,30  ONLY=retention
 #   insight-speed load      # five people with dashboards while events come in
+#   insight-speed dashboards # fill, and then load. EVENTS=3000000 is for a PC: 5 GB of memory
 #   insight-speed web       # web analytics; RANGES, ONLY, and MINUTES=5 to stop early
 #   insight-speed web-page  # all queries of its overview at once; RANGES, MINUTES
 #   insight-speed all       # all of these, each with a limit, in about an hour
@@ -44,10 +45,14 @@ image=$(grep -o 'clickhouse/clickhouse-server:[^ ]*' deploy/compose.yml | head -
 case ${1:-} in
 fill)
   free=$(df --output=avail -BG / | tail -1 | tr -dc 0-9)
-  ((free >= 25)) || { echo "only $free GB of disk are free"; exit 3; }
+  # Few events need little, and leave room for others on this computer.
+  export INSERTS=8
+  cores=$(nproc) memory=14g disk=25
+  if ((${EVENTS:-90000000} <= 10000000)); then cores=4 memory=5g disk=6 INSERTS=1; fi
+  ((free >= disk)) || { echo "only $free GB of disk are free"; exit 3; }
   docker rm -fv "$name" >/dev/null 2>&1 || true
   config
-  docker run -d --name "$name" --label job=rewrite --cpus "$(nproc)" --memory 14g --memory-swap 14g --ulimit nofile=262144:262144 \
+  docker run -d --name "$name" --label job=rewrite --cpus "$cores" --memory "$memory" --memory-swap "$memory" --ulimit nofile=262144:262144 \
     -e CLICKHOUSE_DB=analytics -e CLICKHOUSE_USER=analytics -e CLICKHOUSE_PASSWORD=speed -e CLICKHOUSE_READ_PASSWORD=speed \
     -e CLICKHOUSE_SKIP_USER_SETUP=1 -p "127.0.0.1:$port:8123" \
     -v "$state/clickhouse-server.xml:/etc/clickhouse-server/config.d/analytics.xml:ro" \
@@ -69,6 +74,7 @@ fill)
   ;;
 measure) ready; full; timed measure ;;
 load) ready; full; timed load ;;
+dashboards) tools/test/insight-speed fill && tools/test/insight-speed load ;;
 web) ready; full; timed measure web_speed ;;
 web-page) ready; full; timed web_page web_speed ;;
 all)
@@ -91,5 +97,5 @@ all)
 restart) config; size 2 2g ;;
 sql) sql "$2" ;;
 clean) docker rm -fv "$name"; rm -rf "$state" ;;
-*) sed -n 2,12p "$0"; exit 2 ;;
+*) sed -n 2,13p "$0"; exit 2 ;;
 esac
