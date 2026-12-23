@@ -16,7 +16,8 @@ The published version will be one more build, after the migrations are frozen. T
 - In the tests that stopped programs, cut the power, filled disks or sent too much, no acknowledged event was lost or stored twice.
 - It stays within its budget of memory and CPU.
 - **One serious security finding is open:** somebody who is signed in can use up the memory of the server.
-- **7 server tests failed** and were not repeated yet. Parts of the attack suite failed on 4 CPUs.
+- Of the server tests, **one still fails**: large results take a little more memory than its limit. Six others failed first and passed when repeated.
+  Parts of the attack suite failed on 4 CPUs.
 - **Most tests of install, backup and update ran on earlier versions only**, and it never ran on a real ARM server.
 - Large questions over 90 million events can take minutes or fail.
 
@@ -35,9 +36,9 @@ Found by reading code and tests at `7fc77b15`; [completeness.md](completeness.md
 
 | Suite | Result on `1107cf16` |
 |---|---|
-| Server tests | **1,744 of 1,750 passed, 6 failed.** 43 more are left out of the normal run. 22 of these ran on their own: 21 passed, **1 failed**. See below |
+| Server tests | **1,744 of 1,750 passed at first, the other 6 when repeated.** 43 more are left out of the normal run. 22 of these ran on their own: 21 passed, **1 fails**. See below |
 | Format, lints, tests in the documentation | Passed |
-| Unit tests of the web app | **OPEN:** no run on this commit is known |
+| Web app: types, lint, unit tests, build | Passed: 764 of 764 unit tests |
 | Comparison with recorded answers of a real PostHog, 8 recordings | 0 differences, apart from those that were looked at and accepted |
 | Real SDKs | 8 of 8 passed, and 4 of 4 for AI |
 | Browser tests on the real program | 107 of 107 passed |
@@ -61,17 +62,17 @@ Found by reading code and tests at `7fc77b15`; [completeness.md](completeness.md
 
 ### The 7 failed server tests
 
-**OPEN: the repeat has not run, and no cause is proven.** The first five ran on one virtual machine.
+All were repeated on the same code. The first five had failed on one virtual machine that was very slow; why it was slow is not known.
 
-| Test | What happened |
-|---|---|
-| `accounts endpoints::keys_at_every_endpoint` | Ended after 3 minutes without a result |
-| `server a_disk_that_fails_stops_the_intake_until_it_works` | Ended after 3 minutes without a result |
-| `whole_move rough::a_lost_event_is_found_whatever_the_clocks_say` | Ended after 8 minutes without a result |
-| `insights stored::stored_insights_survive` | Only 9,587 of 16,101 events were there when it stopped waiting |
-| `routes bad_input::bad_input_is_no_server_error_2` | 4 server errors, which did not come again |
-| `app-errors long_names_for_many_frames` | An exception without its issue, also when run again on the same machine |
-| `app-query forty_large_results_at_once` | 160 MB of memory, the limit is 150 |
+| Test | At first | Repeated |
+|---|---|---|
+| `accounts endpoints::keys_at_every_endpoint` | Ended after 3 minutes without a result | Passed twice |
+| `server a_disk_that_fails_stops_the_intake_until_it_works` | Ended after 3 minutes without a result | Passed twice |
+| `whole_move rough::a_lost_event_is_found_whatever_the_clocks_say` | Ended after 8 minutes without a result | Passed twice |
+| `insights stored::stored_insights_survive` | Only 9,587 of 16,101 events were there when it stopped waiting | Passed twice |
+| `routes bad_input::bad_input_is_no_server_error_2` | 4 server errors | Passed twice |
+| `app-errors long_names_for_many_frames` | An exception was stored without its issue, 2 of 2 times on one machine | Passed 13 of 13 times on another. **The cause is not found** |
+| `app-query forty_large_results_at_once` | 160 MB of memory, the limit is 150 | **Still fails**, 9 of 10 times, with 143 to 179 MB. The earlier `8fe9c7d0` takes as much |
 
 ### Attacks
 
@@ -247,8 +248,8 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 
 - [ ] **OPEN** Decide on the open high finding of the security review, and fix it
 - [ ] **OPEN** The end of the two security reviews that still run
-- [ ] **OPEN** Repeat the 7 failed server tests, and find the cause of those that fail again
-- [ ] **OPEN** Unit tests of the web app on `1107cf16`
+- [ ] **OPEN** Decide on the server test that still fails: use less memory, or raise its limit
+- [ ] **OPEN** The cause of the exception without an issue
 - [ ] **OPEN** Changes of persons under load on `1107cf16`
 - [ ] **OPEN** The run over 90 million events
 - [ ] **OPEN** The end of the 6-hour run
