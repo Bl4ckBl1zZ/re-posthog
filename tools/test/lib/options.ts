@@ -14,6 +14,8 @@ const { values, positionals } = parseArgs({
     minutes: { type: "string" },
     outage: { type: "string" },
     only: { type: "string" },
+    cpus: { type: "string" },
+    events: { type: "string" },
   },
 });
 
@@ -22,6 +24,10 @@ export const standin = values.standin || values.faults !== "";
 export const faults = values.faults;
 export const only = values.only;
 export const minutes = values.minutes ? Number(values.minutes) : undefined;
+/** For the whole stack in `budget`. Fewer than 2 stand for 2 slower ones. */
+export const cpuLimit = values.cpus ? Number(values.cpus) : 2;
+/** Events, in millions, that `budget` finds there. */
+export const millions = values.events ? Number(values.events) : 0;
 export const profile = positionals[0];
 /** Seconds that a database is away in `crash`. */
 export const outage = values.outage ? Number(values.outage) : undefined;
