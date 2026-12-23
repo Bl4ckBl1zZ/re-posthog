@@ -10,7 +10,7 @@ build() { # name folder
   docker build ${BUILD_OPTIONS:-} --progress plain --label job=rewrite -t "analytics:$1" "$2" > "$work/log" 2>&1 || { tail -40 "$work/log"; return 1; }
   echo "analytics:$1 after $SECONDS s, $(docker image inspect -f '{{.Size}}' "analytics:$1") bytes"
 }
-build old .
+if ! docker image inspect analytics:old > /dev/null 2>&1; then build old .; fi
 mkdir "$work/new"
 tar -c --exclude=./target --exclude=node_modules --exclude=./web/dist Cargo.toml Cargo.lock Dockerfile .dockerignore clippy.toml rust-toolchain.toml \
   assets crates migrations docs/compat/migration tests/Cargo.toml web | tar -x -C "$work/new"

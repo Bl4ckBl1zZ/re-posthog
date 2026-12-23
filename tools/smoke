@@ -17,7 +17,8 @@ page=$(curl -fsS -H 'Accept: text/html' "$url/person/jo@example.com") || fail pa
 asset=$(grep -o '/assets/[^"]*\.js' <<< "$page" | head -1)
 [[ -n $asset ]] || fail 'the page has no script'
 curl -fsS "$url$asset" -o /dev/null || fail "$asset"
-[[ $(curl -s -o /dev/null -w '%{http_code}' -H 'Accept: text/html' "$url/e/?data=x") == 404 ]] || fail 'an SDK path got a page'
+answer=$(curl -s -w '\n%{http_code}' -H 'Accept: text/html' "$url/e/?data=x")
+[[ ${answer##*$'\n'} == 4* && $answer != *'<html'* ]] || fail "an SDK path answered: ${answer: -200}"
 exec 3<> "/dev/tcp/127.0.0.1/$port"
 printf 'POST /e/ HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n' >&3
 kill -TERM $server
