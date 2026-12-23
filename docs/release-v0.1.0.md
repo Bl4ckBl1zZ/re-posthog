@@ -14,7 +14,8 @@ migrations. The results below stay those of `1107cf16`; those of the new build a
 - The features of all three stages of the [plan](../PLAN.md) are built, with the gaps below.
 - In the tests that stopped programs, cut the power, filled disks or sent too much, no acknowledged event was lost or stored twice.
 - It stays within its budget of memory and CPU.
-- **One serious security finding is open:** somebody who is signed in can use up the memory of the server.
+- **Two serious security findings are open in `1107cf16`:** somebody who is signed in can use up the memory of the server or end the app.
+  Both are to be fixed before the release.
 - Of the server tests, **one failed again when repeated**: large results took a little more memory than its limit, which was then raised. Six others failed first and passed when repeated.
   Parts of the attack suite failed on 4 CPUs.
 - Install, backup, restore and update passed on x86. **On ARM it was only tried under emulation, and mostly in an earlier version.**
@@ -91,7 +92,7 @@ Done on 22 and 23 December by agents that also built parts of the program, not b
 from reading code. **It was never done as a whole on `1107cf16`:** they read the code of that time, not every line, and later
 single changes. On `1107cf16` only the attack suite ran.
 
-**One high finding is open in `1107cf16`**, the first line under *Open*. All other critical and high ones that the reviewers know of
+**Two high findings are open in `1107cf16`**, the first lines under *Open*. All other critical and high ones that the reviewers know of
 are fixed there. "Critical" and "high" are their own ratings:
 
 | Where | Found | Fixed in |
@@ -119,9 +120,9 @@ Open:
 
 - **OPEN, high, being fixed before the release:** somebody who is signed in can use up the memory of the server. Strangers cannot. High if people of other
   owners have projects on the server, medium if all belong to one owner. The details follow once it is fixed.
-- **OPEN, running:** a reading of what changed late in error tracking, experiments, logs, capture, AI, flags, recordings and surveys, and a
-  first separate review of the requests that the server sends to others (destinations, alerts, source maps, storage). So far
-  only their author had read and tested these.
+- **OPEN, high, being fixed before the release:** a member who may change exports can end the app. Strangers cannot. High if not all members are
+  trusted, otherwise medium. The details follow once it is fixed.
+- **OPEN, running:** a reading of what changed late in error tracking, experiments, logs, capture, AI, flags, recordings and surveys.
 - **Not read in full by the second reviewer:** the web app, the queries, the calculation of cohorts, the deployment, and parts of the move.
 - Medium or lower: the slow connections under [Limits](#known-limits). Not rated: the large join there.
 - Low: recordings load pictures from other servers if the viewer turns that on. A stranger can use up the [mails for a new
@@ -130,7 +131,11 @@ Open:
 - Two libraries for dates and time zones are no longer maintained. No hole in them was known when they were looked at.
 - Not proven or not measured: the 14 routes above, and bodies that grow when unpacked for source maps and for one old way
   of packing (lz-string).
-- Requests to others were never tried with real accounts of Slack, Discord, Teams or Amazon S3, only with stand-ins.
+- **Requests that the server sends to others** (destinations, alerts, source maps, storage) had a review of their own on `1107cf16`. In 122
+  requests to addresses inside, also behind names and redirects, none got through. Alerts and proxy settings were only read,
+  and real IPv6 connections were not tried. Nor were real accounts of Slack, Discord, Teams or Amazon S3. Open there, low: names of inside services can be
+  guessed from an error, strangers can cause downloads through source maps, and ports on the server's own public address can be reached.
+  Low to medium: one very slow storage server can hold up the exports of other projects.
 
 ### Install, backup and update
 
@@ -279,8 +284,8 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 
 ## Open before the release
 
-- [ ] **OPEN** The fix of the high finding of the security review
-- [ ] **OPEN** The end of the two security reviews that still run
+- [ ] **OPEN** The fixes of the two high findings of the security review
+- [ ] **OPEN** The end of the security review that still runs
 - [ ] **OPEN** Changes of persons under load on `1107cf16`
 - [ ] **OPEN** The run over 90 million events
 - [ ] **OPEN** The end of the 6-hour run
