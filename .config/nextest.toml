@@ -1,4 +1,7 @@
-# A test that hangs must not hold a build slot.
+# A test that hangs must not hold a build slot or a VM.
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 5 }
+
 [[profile.default.overrides]]
 filter = "package(app-capture)"
 slow-timeout = { period = "60s", terminate-after = 3 }
