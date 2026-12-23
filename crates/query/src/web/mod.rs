@@ -237,7 +237,7 @@ impl Web {
                 let mut actions = self.target.environment.actions.iter();
                 let action = actions.find(|action| Some(action.id) == id(wanted));
                 let action = action.ok_or_else(|| wrong("There is no such action."))?;
-                self.target.action("events", &action.steps)?
+                self.target.own_action("events", action)?
             }
         };
         let mut all = vec![is_met];

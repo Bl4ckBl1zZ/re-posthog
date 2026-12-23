@@ -4,6 +4,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::filters::{Rules, Scope, element, properties, wrong};
+use crate::hogql::Action;
 use crate::hogql::ast::{CompareOp, Expr};
 use crate::hogql::build::*;
 use crate::hogql::error::Result;
@@ -22,6 +23,11 @@ struct Step {
     href_matching: Option<String>,
     url: Option<String>,
     url_matching: Option<String>,
+}
+
+/// The steps of an action of the project. Null if they cannot be read.
+pub(crate) fn read(action: &Action) -> Value {
+    app_core::json::read(&action.steps).unwrap_or_default().0
 }
 
 /// The condition on events for `actions.steps`. An action without steps matches every

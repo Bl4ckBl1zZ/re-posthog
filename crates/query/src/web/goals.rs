@@ -18,7 +18,7 @@ fn shown(web: &Web) -> impl Iterator<Item = &Action> {
 }
 
 fn build(web: &Web) -> Built<(Query, ())> {
-    let matches = shown(web).map(|action| web.target.action("events", &action.steps));
+    let matches = shown(web).map(|action| web.target.own_action("events", action));
     let matches: Vec<_> = matches.collect::<Built<_>>()?;
     let time = timestamp();
     let (now, before) = (web.now(&time), web.before(&time));

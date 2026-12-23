@@ -58,7 +58,9 @@ pub enum PropertyType {
 pub struct Action {
     pub id: i64,
     pub name: String,
-    pub steps: serde_json::Value,
+    /// JSON text. Every query has all actions of the project and needs few of them, and as
+    /// values they can take many times as much memory.
+    pub steps: String,
     pub pinned_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 

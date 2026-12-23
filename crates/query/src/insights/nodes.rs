@@ -67,7 +67,7 @@ impl Node {
                 .as_deref()
                 .map(|event| eq(field(["event"]), event))),
             "ActionsNode" => match self.action(target) {
-                Some(action) => target.action("events", &action.steps).map(Some),
+                Some(action) => target.own_action("events", action).map(Some),
                 None => Ok(Some(false.into())),
             },
             "GroupNode" => {

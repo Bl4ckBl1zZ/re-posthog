@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::{TeamId, UserId};
-use app_core::json::Document;
 use app_core::persons::PersonStore;
 use app_core::query::{
     Freshness, PERSON_COLUMNS, People, QueryEngine, QueryRequest, QueryResponse, Waits,
@@ -134,6 +133,15 @@ impl Target {
         let mut condition = actions::steps(steps, &self.rules())?;
         hogql::qualify(&mut condition, View::Events, table, &self.environment);
         Ok(condition)
+    }
+
+    /// The same for one that the project has.
+    pub fn own_action(
+        &self,
+        table: &str,
+        action: &hogql::Action,
+    ) -> Result<ast::Expr, hogql::Error> {
+        self.action(table, &actions::read(action))
     }
 
     /// The condition that leaves out the team's own people.
@@ -731,8 +739,8 @@ pub async fn load_target(
     .bind(team.project_id)
     .bind(team.id)
     .fetch_all(postgres);
-    let actions = sqlx::query_as::<_, (i64, String, Document, Option<DateTime<Utc>>)>(
-        "SELECT id, name, steps, pinned_at FROM actions \
+    let actions = sqlx::query_as::<_, (i64, String, String, Option<DateTime<Utc>>)>(
+        "SELECT id, name, steps::text, pinned_at FROM actions \
          WHERE project_id = $1 AND deleted_at IS NULL ORDER BY id",
     )
     .bind(team.project_id)
@@ -785,7 +793,7 @@ pub async fn load_target(
         .map(|(id, name, steps, pinned_at)| Action {
             id,
             name,
-            steps: steps.value,
+            steps,
             pinned_at,
         })
         .collect();

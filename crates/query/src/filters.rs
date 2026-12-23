@@ -290,7 +290,7 @@ fn performed(property: &Property, key: &str, scope: Scope, rules: &Rules) -> Res
                 .find(|action| action.id.to_string() == key);
             let action = action
                 .ok_or_else(|| wrong(format!("The action `{key}` of a filter does not exist.")))?;
-            crate::actions::steps(&action.steps, rules)?
+            crate::actions::steps(&crate::actions::read(action), rules)?
         }
         _ => eq(field(["event"]), key),
     }];

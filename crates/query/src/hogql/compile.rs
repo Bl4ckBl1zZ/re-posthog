@@ -1337,7 +1337,7 @@ impl Compiler<'_> {
             return Err(Error::new("`matchesAction` needs `FROM events`.", span));
         }
         let rules = Rules::new(env, self.options.now);
-        let condition = crate::actions::steps(&action.steps, &rules);
+        let condition = crate::actions::steps(&crate::actions::read(action), &rules);
         self.made_condition(condition, view, &alias, span)
     }
 
