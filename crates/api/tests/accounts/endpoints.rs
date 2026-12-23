@@ -28,7 +28,7 @@ async fn world(server: &Server) -> World {
         .execute(&server.pool)
         .await
         .unwrap();
-    server.team_key(teams[0], &["feature_flag:read"]).await;
+    server.team_key(teams[1], &["feature_flag:read"]).await;
     server.personal_key(owner.id, &["*"], None, None).await;
     server.session(owner.id).await;
     let invites = format!("/api/organizations/{organization}/invites/");
@@ -38,7 +38,7 @@ async fn world(server: &Server) -> World {
         .await
         .expect(201);
     let secret: Uuid = sqlx::query_scalar("SELECT id FROM team_secret_keys WHERE team_id = $1")
-        .bind(teams[0])
+        .bind(teams[1])
         .fetch_one(&server.pool)
         .await
         .unwrap();
@@ -57,10 +57,11 @@ async fn world(server: &Server) -> World {
     .unwrap();
     let id = invite.body["id"].as_str().unwrap().to_owned();
     World {
+        // The second environment, because the first cannot be deleted alone.
         ids: vec![
             ("{organization}", organization.to_string()),
             ("{project}", project.to_string()),
-            ("{environment}", teams[0].to_string()),
+            ("{environment}", teams[1].to_string()),
             ("{user}", user.uuid.to_string()),
             ("{invite}", id),
             ("{key}", secret.to_string()),

@@ -342,3 +342,28 @@ async fn a_day_later_nothing_is_left_of_a_project_and_all_of_the_one_beside_it()
         .await
         .expect(200);
 }
+
+#[tokio::test]
+async fn the_first_environment_only_goes_with_its_project() {
+    let world = world().await;
+    let (server, cookie) = (&world.server, &world.owner.cookie);
+    let path = |team: i64| format!("/api/environments/{team}/");
+    let first = path(world.teams[0]);
+    let refused = server.call(cookie, "DELETE", &first, Value::Null).await;
+    let detail = refused.expect(400).body["detail"].clone();
+    assert!(
+        detail
+            .as_str()
+            .unwrap()
+            .contains("Delete the whole project")
+    );
+    server.get(cookie, &first).await.expect(200);
+    // The others can go. Then it is the only one, which is refused as well.
+    world.delete(&path(world.teams[1])).await;
+    let last = server.call(cookie, "DELETE", &first, Value::Null).await;
+    last.expect(409);
+    world
+        .delete(&format!("/api/projects/{}/", world.project))
+        .await;
+    server.get(cookie, &first).await.expect(404);
+}

@@ -177,3 +177,19 @@ GROUP BY day, event
 - Compare the checksum as well: `sum` of `cityHash64(uuid)` modulo 2^64 over distinct keys. Same count with another checksum means other events. The target can use any hash, as long as the CLI computes both. If the target is ClickHouse too, use the same expression.
 - Only compare days that are closed: older than the cut-off, with no new `inserted_at` since the copy.
 - 26 GB is small: the whole check takes minutes at one month per query.
+
+### What `migrate verify --events` compares
+
+Per environment, UTC day and event name, both servers compute the number of events, a checksum of their keys, one of time, properties and elements, and one of the person and its properties. Only names whose sums differ are read event by event, so that each difference gets a reason. All of these stop `cutover`:
+
+| Difference | What brings it in order |
+| --- | --- |
+| Missing here, a day without events included | `copy --events` |
+| Arrived at the source after the copy | `copy --events` |
+| Another time, also within the same day | `copy --events` copies the day again |
+| Other properties or elements | `copy --events` copies the day again |
+| Another person, or other properties of the person | `copy --events` copies the day again |
+| A distinct id that was merged into another person | `copy --events` brings the merges |
+| Copied, but not at the source, also on days or under names that only exist here | `copy --events` if the source lists the delete. Else an operator decides |
+
+An event that also came here directly counts more than its copy, so its content is not compared. Events of an old version without a person got one here, so theirs is not compared either. The texts of AI events are compared apart ([8.1](08-other-products.md)).

@@ -30,12 +30,26 @@ struct Row<'a> {
     person_id: Uuid,
     version: i64,
     is_deleted: u8,
+    /// The person comes from our own persons.
+    #[serde(skip)]
+    is_ours: bool,
 }
 
 /// Copies all overrides of the source. Called before the first event and after the last
 /// one: persons merge while we copy, and the source can also drop an override once it
 /// has changed the events. Returns how many there are.
 pub async fn copy(history: &History<'_>) -> Result<i64> {
+    go(history, None).await
+}
+
+/// Distinct ids by environment whose events belong to another person here than they should.
+pub async fn compare(history: &History<'_>) -> Result<Vec<(i64, Vec<String>)>> {
+    let mut wrong = Vec::new();
+    go(history, Some(&mut wrong)).await?;
+    Ok(wrong)
+}
+
+async fn go(history: &History<'_>, mut wrong: Option<&mut Vec<(i64, Vec<String>)>>) -> Result<i64> {
     let Some(table) = history
         .schema
         .clickhouse
@@ -64,7 +78,15 @@ pub async fn copy(history: &History<'_>) -> Result<i64> {
             after.clone_from(&last.distinct_id);
             count += rows.iter().filter(|row| row.deleted == 0).count();
             let is_last = rows.len() < PAGE;
-            store(history, here.0, &rows).await?;
+            let expected = expected(history, here.0, &rows).await?;
+            if let Some(wrong) = &mut wrong {
+                let found = differences(history, here.0, &expected).await?;
+                if !found.is_empty() {
+                    wrong.push((*team, found));
+                }
+            } else {
+                store(history, &expected).await?;
+            }
             if is_last {
                 break;
             }
@@ -73,7 +95,11 @@ pub async fn copy(history: &History<'_>) -> Result<i64> {
     Ok(i64::try_from(count).unwrap_or(i64::MAX))
 }
 
-async fn store(history: &History<'_>, team: i64, rows: &[Override]) -> Result<()> {
+async fn expected<'a>(
+    history: &History<'_>,
+    team: i64,
+    rows: &'a [Override],
+) -> Result<Vec<Row<'a>>> {
     // Where we know the id, our person counts: it can have merged again here.
     let mut ours: HashMap<String, (Uuid, i64)> = HashMap::new();
     for part in rows.chunks(5000) {
@@ -93,21 +119,68 @@ async fn store(history: &History<'_>, team: i64, rows: &[Override]) -> Result<()
                 .map(|(id, uuid, version)| (id, (uuid, version))),
         );
     }
-    let mut data = Vec::new();
-    for row in rows {
+    let rows = rows.iter().map(|row| {
         let known = ours.get(&row.distinct_id).filter(|_| row.deleted == 0);
         let (person_id, version) = match known {
             Some((person, version)) => (*person, row.version.max(*version)),
             None => (row.person, row.version),
         };
-        let row = Row {
+        Row {
             team_id: team,
             distinct_id: &row.distinct_id,
             person_id,
+            is_ours: known.is_some(),
             version: version.max(0),
             is_deleted: row.deleted,
-        };
-        serde_json::to_writer(&mut data, &row)
+        }
+    });
+    Ok(rows.collect())
+}
+
+/// A higher version here is a later change, and right if our persons say the same.
+async fn differences(
+    history: &History<'_>,
+    team: i64,
+    expected: &[Row<'_>],
+) -> Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Here {
+        id: String,
+        person: Uuid,
+        newest: i64,
+        gone: u8,
+    }
+    let mut wrong = Vec::new();
+    for part in expected.chunks(200) {
+        let rows = history.clickhouse.statement(
+            "SELECT distinct_id AS id, person_id AS person, toInt64(version) AS newest, \
+             toUInt8(is_deleted) AS gone FROM person_overrides FINAL \
+             WHERE team_id = {team:Int64} \
+             AND distinct_id IN (SELECT arrayJoin({ids:Array(String)}))",
+        );
+        let rows = rows
+            .param("team", team)
+            .param_array("ids", part.iter().map(|row| row.distinct_id));
+        let rows: Vec<Here> = rows.rows().await?;
+        let here: HashMap<&str, &Here> = rows.iter().map(|row| (row.id.as_str(), row)).collect();
+        for row in part {
+            let is_right = here.get(row.distinct_id).is_some_and(|here| {
+                let is_same = here.gone == row.is_deleted
+                    && (row.is_deleted != 0 || here.person == row.person_id);
+                is_same || (here.newest > row.version && !row.is_ours)
+            });
+            if !is_right {
+                wrong.push(row.distinct_id.to_owned());
+            }
+        }
+    }
+    Ok(wrong)
+}
+
+async fn store(history: &History<'_>, rows: &[Row<'_>]) -> Result<()> {
+    let mut data = Vec::new();
+    for row in rows {
+        serde_json::to_writer(&mut data, row)
             .map_err(|_| super::HistoryError::Other("cannot write an override".into()))?;
         data.push(b'\n');
     }

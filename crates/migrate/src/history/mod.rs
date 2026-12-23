@@ -100,6 +100,9 @@ pub enum Step {
     /// The same for the end of the migration, which has begun at that time.
     LastRecordings(DateTime<Utc>),
     VerifyEvents,
+    VerifyRecordings,
+    /// Only what was copied since the last comparison, for the end of the migration.
+    VerifyLastRecordings(DateTime<Utc>),
 }
 
 /// Whether something was left out only because it may not have arrived here yet, so that
@@ -121,6 +124,7 @@ impl Step {
             Self::CopyEvents => events::STEP,
             Self::CopyRecordings | Self::LastRecordings(_) => recordings::STEP,
             Self::VerifyEvents => verify::STEP,
+            Self::VerifyRecordings | Self::VerifyLastRecordings(_) => recordings::VERIFY,
         }
     }
 }
@@ -148,7 +152,7 @@ pub async fn run(
         postgres,
         teams,
         finishing: match step {
-            Step::LastRecordings(since) => Some(since),
+            Step::LastRecordings(since) | Step::VerifyLastRecordings(since) => Some(since),
             _ => None,
         },
         say,
@@ -157,6 +161,8 @@ pub async fn run(
         Step::CopyEvents => events::copy(&history).await,
         Step::CopyRecordings | Step::LastRecordings(_) => recordings::copy(&history).await,
         Step::VerifyEvents => verify::events(&history).await,
+        Step::VerifyRecordings => recordings::verify(&history, false).await,
+        Step::VerifyLastRecordings(_) => recordings::verify(&history, true).await,
     };
     let mut section = section?;
     progress.finish(step.name()).await?;

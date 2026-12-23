@@ -1011,8 +1011,10 @@ pub async fn update_environment(
     Ok(Json(new))
 }
 
-/// Needs an admin of the organisation. The last environment of a project can only
-/// go with the project. Captured events are not removed by this.
+/// Needs an admin of the organisation. It is gone at once, and its data is deleted after
+/// a day, in which an instance admin can bring it back. The first environment of a
+/// project has the dashboards and insights of all, so it can only go with the project,
+/// like the last one.
 #[utoipa::path(delete, path = "/api/environments/{environment}/",
     operation_id = "deleteEnvironment", tag = "environments",
     params(("environment" = String, Path, description = "Id, or `@current`")),
@@ -1038,6 +1040,18 @@ pub async fn delete_environment(
     if others == 0 {
         let detail = "This is the only environment. Delete the project instead.";
         return Err(ApiError::Conflict(detail.into()));
+    }
+    // The same one as in `app_product::http::access`.
+    let first: i64 = sqlx::query_scalar(
+        "SELECT id FROM teams WHERE project_id = $1 ORDER BY id <> project_id, id LIMIT 1",
+    )
+    .bind(reach.project_id)
+    .fetch_one(&mut *db)
+    .await?;
+    if id == first {
+        let detail = "Dashboards and insights of the whole project belong to its first \
+                      environment. Delete the whole project, or keep this environment.";
+        return Err(ApiError::invalid("environment", detail));
     }
     app_deletion::request(&mut db, What::Team(id), Some(reach.caller.user_id)).await?;
     let entry = reach.record(&mut db, Some(id), "Team", id, "deleted", json!({}));

@@ -154,6 +154,16 @@ async fn end_earlier_changes(context: &Context, stop: &CancellationToken) -> Res
     Err("an earlier change of events is not finished".into())
 }
 
+/// Whether a job of the server is changing stored events at this moment.
+pub async fn are_changing(postgres: &sqlx::PgPool) -> Result<bool, sqlx::Error> {
+    // Given back when the statement ends.
+    let is_free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock_shared($1)")
+        .bind(LOCK)
+        .fetch_one(postgres)
+        .await?;
+    Ok(!is_free)
+}
+
 async fn pause(stop: &CancellationToken) -> Result<(), Retry> {
     tokio::select! {
         () = stop.cancelled() => Err("stopped".into()),

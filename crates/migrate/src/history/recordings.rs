@@ -9,7 +9,9 @@ use std::io::Read as _;
 
 use app_core::context::Context;
 use app_core::ids::TeamId;
-use app_replay::import::{ConsoleLog, Figures, ImportError, OldBlock, import, split_windows};
+use app_replay::import::{
+    ConsoleLog, Figures, ImportError, Kept, OldBlock, compare, import, split_windows,
+};
 use bytes::Bytes;
 use chrono::{DateTime, TimeDelta, Utc};
 use futures::StreamExt as _;
@@ -18,9 +20,9 @@ use serde_json::json;
 use serde_json::value::RawValue;
 use uuid::Uuid;
 
-use super::{History, HistoryError, Notes, Result, Tally, copied_table, offline};
+use super::{History, HistoryError, Notes, Result, Tally, by_team, copied_table, offline};
 use crate::check::recordings::{key_of, parse_url};
-use crate::progress::{Finding, Progress as _, Severity, Unit, UnitId};
+use crate::progress::{Finding, Fingerprint, Progress as _, Severity, Unit, UnitId};
 use crate::report::Section;
 use crate::schema::ChTable;
 use crate::source::{ReadOnlyStore, SourceError};
@@ -28,6 +30,12 @@ use crate::source::{ReadOnlyStore, SourceError};
 pub const STEP: &str = "copy recordings";
 /// `<environment>/<day>`, or `<environment>/pinned`.
 const DAYS: &str = "recordings";
+/// Units of [`DAYS`] too, so that a cutover waits for them.
+const RUN: &str = "run";
+const VERIFIED: &str = "compared";
+pub const VERIFY: &str = "verify recordings";
+/// The same units for the comparison.
+const COMPARED: &str = "verify_recordings";
 /// Sessions in one query.
 const PAGE: usize = 200;
 /// Events in one call of the import.
@@ -131,6 +139,8 @@ struct Pinned {
 
 struct Copier<'a> {
     history: &'a History<'a>,
+    /// Only look whether everything is here.
+    is_check: bool,
     context: Context,
     deleted: HashSet<(i64, String)>,
     pinned: BTreeMap<(i64, String), Pinned>,
@@ -142,7 +152,43 @@ struct Copier<'a> {
     sizes: HashMap<(usize, String), Option<u64>>,
 }
 
+const NOT_HERE: (Severity, &str) = (
+    Severity::Blocker,
+    "or parts of them are not here. The next `migrate copy --recordings` brings them",
+);
+const OTHER: (Severity, &str) = (
+    Severity::Blocker,
+    "are not here as they are at the source, or their files here are damaged",
+);
+const STILL_HERE: (Severity, &str) = (
+    Severity::Blocker,
+    "were deleted at the source, but are still here. The next `migrate copy --recordings` \
+     deletes them",
+);
+const MORE: (Severity, &str) = (
+    WARNING,
+    "have copied parts here that the source does not have, or does not have any more",
+);
+/// What a comparison reports. The copy has noted all else.
+const CHECKED: [(Severity, &str); 6] = [NOT_HERE, OTHER, STILL_HERE, MORE, NOT_READ, RECENT];
+
+/// Copies, and has to be compared again after that.
 pub async fn copy(history: &History<'_>) -> Result<Section> {
+    go(history, false, false).await
+}
+
+/// Reads all recordings of the source again and compares them with what is here. `rest`:
+/// only those days that were copied since they were compared.
+pub async fn verify(history: &History<'_>, rest: bool) -> Result<Section> {
+    let done = history.progress.units(DAYS).await?;
+    if done.get(RUN).is_none_or(|unit| unit.completed_at.is_none()) {
+        let text = "the copy has not run to its end: run `migrate copy --recordings` first";
+        return Err(HistoryError::Other(text.into()));
+    }
+    go(history, true, rest).await
+}
+
+async fn go(history: &History<'_>, is_check: bool, rest: bool) -> Result<Section> {
     let mut section = Section::new("recordings", "Recordings");
     if history.source.stores.is_empty() {
         let text =
@@ -150,13 +196,23 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
         return Err(HistoryError::Other(text.into()));
     }
     app_core::migration::open(&history.postgres).await?;
-    // So that a cutover waits for the end of the run.
-    let run = UnitId::new(DAYS, "run");
+    // So that a cutover waits for the end of the run, and for the comparison.
+    let run = UnitId::new(DAYS, if is_check { VERIFIED } else { RUN });
+    let step = if is_check { VERIFY } else { STEP };
     let progress = history.progress;
-    progress.save(&run, &Unit::default(), STEP, &[]).await?;
+    progress.save(&run, &Unit::default(), step, &[]).await?;
+    if !is_check {
+        let compared = UnitId::new(DAYS, VERIFIED);
+        progress
+            .save(&compared, &Unit::default(), VERIFY, &[])
+            .await?;
+    } else if !rest {
+        progress.forget(&[COMPARED]).await?;
+    }
     let index = history.schema.clickhouse.data("session_replay_events");
     let mut copier = Copier {
         history,
+        is_check,
         context: offline::context(history)?,
         deleted: deleted(history, index).await?,
         pinned: pinned(history).await?,
@@ -175,7 +231,7 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
     let mut notes = Notes::default();
     let mut left: BTreeSet<(i64, String)> = copier.pinned.keys().cloned().collect();
     if let Some(index) = index {
-        let done = history.progress.units(DAYS).await?;
+        let done = history.progress.units(copier.entity()).await?;
         for day in days(history, index).await? {
             let Some(here) = history.team(day.team, "recordings", day.sessions, &mut notes) else {
                 continue;
@@ -187,16 +243,32 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
         left.retain(|session| !known.contains(session));
     }
     copier.pinned_only(left, &mut notes).await?;
-    copier.deleted_since(index).await?;
-    old_tables(history, &mut notes);
-    history.save_notes("recordings_notes", STEP, &notes).await?;
+    copier.deleted_since(index, &mut notes).await?;
+    if is_check {
+        history
+            .save_notes("verify_recordings_notes", step, &notes)
+            .await?;
+    } else {
+        old_tables(history, &mut notes);
+        history.save_notes("recordings_notes", step, &notes).await?;
+    }
     let done = Unit {
         completed_at: Some(Utc::now()),
         ..Unit::default()
     };
-    progress.save(&run, &done, STEP, &[]).await?;
-    let units = history.progress.units(DAYS).await?;
-    copied_table(&mut section, &units, "Copied recordings");
+    progress.save(&run, &done, step, &[]).await?;
+    let units = history.progress.units(copier.entity()).await?;
+    if is_check {
+        let teams = by_team(&units);
+        let rows = teams
+            .iter()
+            .map(|(team, [_, _, same, wrong])| vec![json!(team), json!(same), json!(wrong)]);
+        let columns = ["environment", "the same here", "not the same"];
+        section.whole_table("Compared recordings", &columns, rows.collect());
+    } else {
+        copied_table(&mut section, &units, "Copied recordings");
+        history.say("now run `migrate verify --recordings`");
+    }
     Ok(section)
 }
 
@@ -435,6 +507,14 @@ struct Content {
 }
 
 impl Copier<'_> {
+    fn entity(&self) -> &'static str {
+        if self.is_check { COMPARED } else { DAYS }
+    }
+
+    fn step(&self) -> &'static str {
+        if self.is_check { VERIFY } else { STEP }
+    }
+
     async fn day(
         &mut self,
         index: &ChTable,
@@ -443,7 +523,8 @@ impl Copier<'_> {
         old: Option<Unit>,
     ) -> Result<()> {
         let history = self.history;
-        let id = UnitId::new(DAYS, format!("{}/{}", day.team, day.day));
+        let name = format!("{}/{}", day.team, day.day);
+        let id = UnitId::new(self.entity(), &name);
         let mut unit = old.unwrap_or_default();
         let cursor = unit.cursor.take();
         let cursor = cursor.and_then(|cursor| serde_json::from_value::<DayCursor>(cursor).ok());
@@ -463,6 +544,12 @@ impl Copier<'_> {
                 }
             }
         };
+        if !self.is_check {
+            // What was compared before does not count any more.
+            let id = UnitId::new(COMPARED, &name);
+            let open = Unit::default();
+            history.progress.save(&id, &open, VERIFY, &[]).await?;
+        }
         let sql = session_sql(index);
         loop {
             let query = history.source.clickhouse.query(sql.clone());
@@ -486,14 +573,33 @@ impl Copier<'_> {
                     &mut cursor.is_open,
                 )
                 .await?;
-            unit.written += written;
-            unit.skipped = unit.read - unit.written;
+            if self.is_check {
+                let wrong = self.report_only(&mut cursor.tally);
+                unit.skipped = wrong;
+                unit.written += written;
+            } else {
+                unit.written += written;
+                unit.skipped = unit.read - unit.written;
+            }
             unit.completed_at = is_last.then(Utc::now);
             unit.cursor = Some(json!(cursor));
             let findings = cursor
                 .tally
                 .findings("recordings", &format!("environment {}", day.team));
-            history.progress.save(&id, &unit, STEP, &findings).await?;
+            history
+                .progress
+                .save(&id, &unit, self.step(), &findings)
+                .await?;
+            if is_last && self.is_check {
+                if unit.skipped > 0 {
+                    self.again(&name, day.team).await?;
+                }
+                history.say(&format!(
+                    "environment {}, {}: {} recordings are the same, {} not",
+                    day.team, day.day, unit.written, unit.skipped
+                ));
+                return Ok(());
+            }
             if is_last {
                 history.say(&format!(
                     "environment {}, {}: {} recordings copied, {} left out",
@@ -502,6 +608,34 @@ impl Copier<'_> {
                 return Ok(());
             }
         }
+    }
+
+    /// Leaves only what the comparison itself has found, and returns how many are wrong.
+    fn report_only(&self, tally: &mut Tally) -> i64 {
+        tally
+            .0
+            .retain(|reason, _| CHECKED.iter().any(|(_, known)| known == reason));
+        let wrong = [NOT_HERE.1, OTHER.1].map(|why| tally.0.get(why).map_or(0, |it| it.count));
+        wrong.iter().sum()
+    }
+
+    /// Lets the next copy do this day again.
+    async fn again(&self, name: &str, team: i64) -> Result<()> {
+        let progress = self.history.progress;
+        let id = UnitId::new(DAYS, name);
+        let Some(mut unit) = progress.unit(&id).await? else {
+            return Ok(());
+        };
+        let cursor = unit.cursor.take();
+        let cursor = cursor.and_then(|cursor| serde_json::from_value::<DayCursor>(cursor).ok());
+        let mut cursor = cursor.unwrap_or_default();
+        cursor.is_open = true;
+        unit.cursor = Some(json!(cursor));
+        let findings = cursor
+            .tally
+            .findings("recordings", &format!("environment {team}"));
+        progress.save(&id, &unit, STEP, &findings).await?;
+        Ok(())
     }
 
     /// Pinned recordings that the index has forgotten: only their file is left.
@@ -529,17 +663,22 @@ impl Copier<'_> {
             let (mut tally, mut is_open) = (Tally::default(), false);
             let written = self.sessions(team, here, sessions, &mut tally, &mut is_open);
             let written = written.await?;
+            let skipped = if self.is_check {
+                self.report_only(&mut tally)
+            } else {
+                count - written
+            };
             let unit = Unit {
                 read: count,
                 written,
-                skipped: count - written,
+                skipped,
                 completed_at: Some(Utc::now()),
                 ..Unit::default()
             };
-            let id = UnitId::new(DAYS, format!("{team}/pinned"));
+            let id = UnitId::new(self.entity(), format!("{team}/pinned"));
             let findings = tally.findings("recordings", &format!("environment {team}"));
             let progress = self.history.progress;
-            progress.save(&id, &unit, STEP, &findings).await?;
+            progress.save(&id, &unit, self.step(), &findings).await?;
         }
         Ok(())
     }
@@ -625,8 +764,69 @@ impl Copier<'_> {
         Ok(copied)
     }
 
+    /// Returns how many recordings are not here as they should be.
+    async fn compare(&self, mut blocks: Vec<OldBlock>, tally: &mut Tally) -> Result<i64> {
+        #[derive(Deserialize)]
+        struct Row {
+            session_id: String,
+            block_id: Uuid,
+        }
+        let gone: HashSet<String> = self.deleted_here(&blocks).await?.into_iter().collect();
+        blocks.retain(|block| !gone.contains(&block.session_id));
+        let Some(team) = blocks.first().map(|block| block.team_id) else {
+            return Ok(i64::try_from(gone.len()).unwrap_or_default());
+        };
+        let kept = compare(&self.context, &blocks).await.map_err(|error| {
+            tracing::debug!(%error, "cannot read recordings");
+            HistoryError::Other("the recordings of the target cannot be read".into())
+        })?;
+        let mut wrong: BTreeMap<&str, (Severity, &'static str)> = BTreeMap::new();
+        for (block, kept) in blocks.iter().zip(kept) {
+            match kept {
+                Kept::Same => {}
+                Kept::Missing => {
+                    wrong.insert(&block.session_id, NOT_HERE);
+                }
+                Kept::Other => {
+                    wrong.entry(&block.session_id).or_insert(OTHER);
+                }
+            }
+        }
+        let known: HashSet<(&str, Uuid)> = blocks
+            .iter()
+            .map(|block| (block.session_id.as_str(), block.block_id))
+            .collect();
+        let sessions: BTreeSet<&str> = known.iter().map(|(session, _)| *session).collect();
+        let sessions: Vec<&str> = sessions.into_iter().collect();
+        let mut more: BTreeSet<String> = BTreeSet::new();
+        for part in sessions.chunks(500) {
+            let rows = self.history.clickhouse.statement(
+                "SELECT session_id, block_id FROM replay_blocks FINAL \
+                 WHERE team_id = {team:Int64} AND session_id IN {ids:Array(String)} \
+                 AND version = 0 AND is_deleted = 0",
+            );
+            let rows = rows.param("team", team).param_array("ids", part);
+            for row in rows.rows::<Row>().await? {
+                if !known.contains(&(row.session_id.as_str(), row.block_id)) {
+                    more.insert(row.session_id);
+                }
+            }
+        }
+        for session in more {
+            tally.add(MORE, session);
+        }
+        let count = wrong.len() + gone.len();
+        for (session, reason) in wrong {
+            tally.add(reason, session);
+        }
+        Ok(i64::try_from(count).unwrap_or_default())
+    }
+
     /// Returns how many sessions could not be stored.
     async fn write(&self, mut blocks: Vec<OldBlock>, tally: &mut Tally) -> Result<i64> {
+        if self.is_check {
+            return self.compare(blocks, tally).await;
+        }
         let mut refused = 0;
         while !blocks.is_empty() {
             match import(&self.context, blocks.clone()).await {
@@ -941,7 +1141,8 @@ impl Copier<'_> {
 
     /// Removes recordings here that were deleted there while we copied, and those that a
     /// copy has brought here before.
-    async fn deleted_since(&self, index: Option<&ChTable>) -> Result<()> {
+    /// A comparison only counts them.
+    async fn deleted_since(&self, index: Option<&ChTable>, notes: &mut Notes) -> Result<()> {
         #[derive(Deserialize)]
         struct Row {
             session_id: String,
@@ -953,6 +1154,7 @@ impl Copier<'_> {
             }
         }
         for (team, sessions) in teams {
+            let mut left: Vec<String> = Vec::new();
             for part in sessions.chunks(500) {
                 let rows = self.history.clickhouse.statement(
                     "SELECT DISTINCT session_id FROM replay_blocks FINAL \
@@ -965,10 +1167,24 @@ impl Copier<'_> {
                 if ids.is_empty() {
                     continue;
                 }
+                if self.is_check {
+                    left.extend(ids);
+                    continue;
+                }
                 let deleted = app_replay::delete_recordings(&self.context, team, ids).await;
                 deleted.map_err(|_| {
                     HistoryError::Other("the target did not delete recordings".into())
                 })?;
+            }
+            if !left.is_empty() {
+                notes.found.push(Finding {
+                    severity: STILL_HERE.0,
+                    entity: "recordings".into(),
+                    item: format!("environment {team} here"),
+                    reason: STILL_HERE.1.into(),
+                    count: i64::try_from(left.len()).unwrap_or(i64::MAX),
+                    ids: Some(Fingerprint::of(left)),
+                });
             }
         }
         Ok(())

@@ -49,8 +49,10 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Needs an admin of the organisation. The last environment of a project can only
-         *     go with the project. Captured events are not removed by this.
+         * Needs an admin of the organisation. It is gone at once, and its data is deleted after
+         *     a day, in which an instance admin can bring it back. The first environment of a
+         *     project has the dashboards and insights of all, so it can only go with the project,
+         *     like the last one.
          */
         delete: operations["deleteEnvironment"];
         options?: never;

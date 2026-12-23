@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# The tables of the running reference as files, without any row: schema FOLDER.
+# Tables of the ee/ folder are left out, see the licences in README.md.
+set -euo pipefail
+folder=${1:?a folder}
+one() { docker ps --filter label=job=rewrite --filter label=reference --filter "label=com.docker.compose.service=$1" --format '{{.Names}}' | head -n 1; }
+clickhouse=$(one clickhouse) db=$(one db)
+[[ -n $clickhouse && -n $db ]] || { echo "schema: the reference does not run" >&2; exit 1; }
+mkdir -p "$folder"
+ask() { docker exec "$clickhouse" clickhouse-client --query "$1 FORMAT JSONEachRow"; }
+ask "SELECT name, engine, create_table_query FROM system.tables WHERE database = 'posthog' ORDER BY name" >"$folder/clickhouse-tables.jsonl"
+ask "SELECT table, name, type, default_kind, default_expression, position FROM system.columns WHERE database = 'posthog' ORDER BY table, position" >"$folder/clickhouse-columns.jsonl"
+# The persons can have a database of their own.
+for database in $(docker exec "$db" psql -U posthog -d posthog -Atc "SELECT datname FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres'"); do
+  docker exec "$db" pg_dump -U posthog --schema-only --no-owner --no-privileges --exclude-table='ee_*' "$database" >"$folder/postgres-$database.sql"
+done
+docker inspect --format '{{index .Config.Image}}' "$clickhouse" "$db" >"$folder/images.txt"
+grep -h 'image:\|&posthog' "$(dirname "$(readlink -f "$0")")/compose.override.yaml" | grep -o 'ghcr.io/posthog/posthog:[^ ]*' | head -n 1 >>"$folder/images.txt"
+for file in "$folder"/*; do [[ -s $file ]] || { echo "schema: $file is empty" >&2; exit 1; }; done
+wc -l "$folder"/*

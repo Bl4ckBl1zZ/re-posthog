@@ -3,11 +3,13 @@
 
 use std::collections::{HashMap, HashSet};
 
+use app_core::ids::TeamId;
+use app_core::secrets::Secrets;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{History, Result};
+use super::{History, HistoryError, Result};
 use crate::progress::Severity;
 
 const PER_QUERY: usize = 500;
@@ -23,6 +25,24 @@ pub struct Deletes {
     events: HashSet<(i64, Uuid)>,
     /// `adhoc_events_deletion`: only what had arrived.
     listed: HashMap<(i64, Uuid), i64>,
+    /// By environment there: distinct ids that were deleted here, like `distinct_ids`.
+    erased: HashMap<i64, Erased>,
+}
+
+/// `erased_distinct_ids`, which has the ids only as hashes with a key.
+struct Erased {
+    secrets: Secrets,
+    here: TeamId,
+    hashes: HashMap<[u8; 32], i64>,
+}
+
+impl Erased {
+    fn until(&self, distinct_id: &str) -> Option<i64> {
+        // Persons have their ids in this form.
+        let id = distinct_id.replace('\0', "\u{fffd}");
+        let hash = self.secrets.erased_id_hash(self.here, &id);
+        self.hashes.get(&hash).copied()
+    }
 }
 
 /// What decides whether an event is erased.
@@ -57,7 +77,11 @@ impl Deletes {
             self.distinct_ids
                 .get(&(event.team, event.distinct_id.to_owned()))
         };
-        if person.is_some_and(covers) || merged().is_some_and(covers) {
+        let erased = || self.erased.get(&event.team)?.until(event.distinct_id);
+        if person.is_some_and(covers)
+            || merged().is_some_and(covers)
+            || erased().is_some_and(|at| covers(&at))
+        {
             return Some(PERSON);
         }
         let key = (event.team, event.uuid);
@@ -211,6 +235,35 @@ impl Deletes {
                     later(&mut self.distinct_ids, (*team, id), at);
                 }
             }
+            for (id, at) in erased_ids(history, *here).await? {
+                later(&mut self.distinct_ids, (*team, id), at);
+            }
+            let hashes: Vec<(Vec<u8>, DateTime<Utc>)> = sqlx::query_as(
+                "SELECT id_hash, erased_at FROM erased_distinct_ids WHERE team_id = $1",
+            )
+            .bind(here)
+            .fetch_all(&history.postgres)
+            .await?;
+            let hashes = hashes.into_iter().map(|(hash, at)| {
+                let hash = <[u8; 32]>::try_from(hash);
+                let hash = hash.map_err(|_| {
+                    HistoryError::Other("erased_distinct_ids has a hash of another size".into())
+                })?;
+                Ok((hash, at.timestamp_micros()))
+            });
+            let hashes: HashMap<_, _> = hashes.collect::<Result<_>>()?;
+            if !hashes.is_empty() {
+                let secrets = Secrets::new(&history.target.secret_key.0).map_err(|_| {
+                    HistoryError::Other("the target's SECRET_KEY cannot be used".into())
+                })?;
+                let here = *here;
+                let erased = Erased {
+                    secrets,
+                    here,
+                    hashes,
+                };
+                self.erased.insert(*team, erased);
+            }
             let events: Vec<Uuid> =
                 sqlx::query_scalar("SELECT event_uuid FROM event_deletions WHERE team_id = $1")
                     .bind(here)
@@ -230,7 +283,10 @@ impl Deletes {
                 mine.map(|((_, key), at)| (key.to_string(), *at)).collect()
             };
             let mine = self.distinct_ids.iter().filter(|((id, _), _)| id == team);
-            let distinct_ids = mine.map(|((_, key), at)| (key.clone(), *at)).collect();
+            let mut distinct_ids: Vec<_> = mine.map(|((_, key), at)| (key.clone(), *at)).collect();
+            if let Some(erased) = self.erased.get(team) {
+                distinct_ids.extend(copied_ids(history, erased).await?);
+            }
             let events = self.events.iter().filter(|(id, _)| id == team);
             let events = events.map(|(_, key)| (key.to_string(), i64::MAX)).collect();
             let both = "timestamp <= fromUnixTimestamp64Micro(AT, 'UTC') \
@@ -251,9 +307,100 @@ impl Deletes {
     }
 }
 
+/// Distinct ids of persons that were deleted here with their events, and the time of that.
+///
+/// `person_deletions` forgets the ids as soon as the events are deleted. But events that
+/// are copied after that can have a person that was merged into the deleted one at the
+/// source, and only the id says so. A deletion also writes each id to `person_overrides`,
+/// where it stays while a migration is open.
+async fn erased_ids(history: &History<'_>, team: TeamId) -> Result<Vec<(String, i64)>> {
+    #[derive(Deserialize)]
+    struct Row {
+        id: String,
+        person: Uuid,
+        at: i64,
+    }
+    /// Versions of the source are small numbers, ours are microseconds.
+    const OURS: i64 = 1_000_000_000_000_000;
+    let deletions: Vec<(Uuid, DateTime<Utc>, bool)> = sqlx::query_as(
+        "SELECT person_uuid, requested_at, delete_events FROM person_deletions WHERE team_id = $1",
+    )
+    .bind(team)
+    .fetch_all(&history.postgres)
+    .await?;
+    let mut persons: HashMap<Uuid, Vec<(i64, bool)>> = HashMap::new();
+    for (person, at, with_events) in deletions {
+        let of_person = persons.entry(person).or_default();
+        of_person.push((at.timestamp_micros(), with_events));
+    }
+    // Of the others all events stay.
+    persons.retain(|_, deletions| deletions.iter().any(|(_, with_events)| *with_events));
+    let keys: Vec<Uuid> = persons.keys().copied().collect();
+    let mut found = Vec::new();
+    for part in keys.chunks(PER_QUERY) {
+        let rows = history.clickhouse.statement(
+            "SELECT distinct_id AS id, person_id AS person, toInt64(version) AS at \
+             FROM person_overrides WHERE team_id = {team:Int64} AND is_deleted = 1 \
+             AND version >= {ours:Int64} AND person_id IN {keys:Array(UUID)}",
+        );
+        let rows = rows
+            .param("team", team)
+            .param("ours", OURS)
+            .param_array("keys", part.iter().map(Uuid::to_string));
+        for row in rows.rows::<Row>().await? {
+            // The person can have come back and been deleted again. The version is the time
+            // of its deletion, but not to the microsecond.
+            let of_person = persons.get(&row.person).into_iter().flatten();
+            let deletion = of_person.min_by_key(|(at, _)| at.abs_diff(row.at));
+            if let Some((at, true)) = deletion {
+                found.push((row.id, *at));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Distinct ids of copied events that were deleted here.
+async fn copied_ids(history: &History<'_>, erased: &Erased) -> Result<Vec<(String, i64)>> {
+    /// In one answer.
+    const IDS: u64 = 100_000;
+    #[derive(Deserialize)]
+    struct Count {
+        ids: i64,
+    }
+    #[derive(Deserialize)]
+    struct Row {
+        id: String,
+    }
+    let latest = erased.hashes.values().copied().max().unwrap_or_default();
+    let ask = |select: &str, more: &str| {
+        let sql = format!(
+            "SELECT {select} FROM events WHERE team_id = {{team:Int64}} AND version = 0 \
+             AND created_at <= fromUnixTimestamp64Micro({{latest:Int64}}, 'UTC') {more}"
+        );
+        let ask = history.clickhouse.statement(sql);
+        let ask = ask.param("team", erased.here).param("latest", latest);
+        ask.timeout(std::time::Duration::from_secs(600))
+    };
+    let count = ask("toInt64(uniq(distinct_id)) AS ids", "");
+    let count = count.rows::<Count>().await?;
+    let parts = count.first().map_or(0, |count| count.ids.unsigned_abs()) / IDS + 1;
+    let mut found = Vec::new();
+    for part in 0..parts {
+        let more = format!("AND cityHash64(distinct_id) % {parts} = {part}");
+        let rows = ask("DISTINCT distinct_id AS id", &more);
+        for row in rows.rows::<Row>().await? {
+            if let Some(at) = erased.until(&row.id) {
+                found.push((row.id, at));
+            }
+        }
+    }
+    Ok(found)
+}
+
 async fn remove(
     history: &History<'_>,
-    team: app_core::ids::TeamId,
+    team: TeamId,
     column: &str,
     kind: &str,
     condition: &str,
