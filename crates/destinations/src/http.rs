@@ -512,8 +512,7 @@ async fn update(
             ..old.clone()
         };
         let all = now.all_inputs(&context.secrets).unwrap_or_default();
-        let allow_private = context.config.allow_private_network;
-        let checked = template(&old.template_id)?.check(&all, allow_private);
+        let checked = template(&old.template_id)?.check(&all, &context.config.network());
         checked.map_err(|(key, error)| ApiError::invalid(&format!("inputs.{key}"), error))?;
     }
     sqlx::query(
