@@ -141,7 +141,7 @@ export function ActionsPage() {
         description="One name for events that mean the same, such as a click on any of the buttons that buy."
         actions={newButton}
       />
-      <div className="mb-3 max-w-72">
+      <div className="mb-3 sm:max-w-72">
         <TextField
           label="Search actions"
           hideLabel
