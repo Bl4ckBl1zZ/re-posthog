@@ -536,3 +536,38 @@ async fn migrate(context: &Context, tell: &watch::Sender<Option<String>>) {
         tokio::time::sleep(retry).await;
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "tests may panic")]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    /// SDKs can send events with GET, and a page that closes does not wait for the answer.
+    #[tokio::test]
+    async fn only_queries_stop_when_the_client_leaves() {
+        let slow = || async {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            "done"
+        };
+        let router = Router::new()
+            .route("/e/", get(slow))
+            .route("/api/slow", get(slow));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let stop = CancellationToken::new();
+        let server = tokio::spawn(serve(listener, router, stop.clone()));
+        for (path, status) in [("/e/?data=x", "200"), ("/api/slow", "408")] {
+            let mut client = TcpStream::connect(address).await.unwrap();
+            let request = format!("GET {path} HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n");
+            client.write_all(request.as_bytes()).await.unwrap();
+            client.shutdown().await.unwrap();
+            let mut answer = String::new();
+            client.read_to_string(&mut answer).await.unwrap();
+            let start = format!("HTTP/1.1 {status}");
+            assert!(answer.starts_with(&start), "{path}: {answer}");
+        }
+        stop.cancel();
+        server.await.unwrap();
+    }
+}
