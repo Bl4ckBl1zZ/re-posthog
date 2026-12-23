@@ -409,12 +409,24 @@ async fn what_may_have_arrived_is_repeated_only_with_an_id() {
 
 #[tokio::test]
 async fn an_event_that_ingestion_dropped_is_not_sent() {
-    let world = World::new().await;
+    let mut world = World::new().await;
+    let directory = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let mut config = (*world.context.config).clone();
+    config.data_dir.clone_from(&directory);
+    world.context.config = Arc::new(config);
     let server = MockServer::start().await;
     let id = world.ok("POST", "destinations", webhook(&server)).await["id"].clone();
+    let mut reader = Reader::new(world.context.clone());
+    // Before ingestion is open, nobody knows whether something is set aside.
     world.send(&["paid"], false).await;
     world.ingested().await;
-    let mut reader = Reader::new(world.context.clone());
+    reader.step(false).await.unwrap();
+    assert_eq!(world.take_jobs()[0].kind, "destinations.late");
+
+    let options = app_ingest::Options::default();
+    app_ingest::Consumer::open(world.context.clone(), options).await;
+    world.send(&["paid"], false).await;
+    world.ingested().await;
     reader.step(false).await.unwrap();
     assert!(world.statuses(&id).await.is_empty() && world.take_jobs().is_empty());
     // If the reader cannot go on, the events are left to a job.
@@ -422,6 +434,7 @@ async fn an_event_that_ingestion_dropped_is_not_sent() {
     world.ingested().await;
     reader.step(true).await.unwrap();
     assert_eq!(world.take_jobs()[0].kind, "destinations.late");
+    let _ = std::fs::remove_dir_all(directory);
 }
 
 /// The reader comes to it while its source map is loaded, and it is not stored yet.

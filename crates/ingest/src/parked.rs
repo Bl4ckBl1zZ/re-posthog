@@ -38,7 +38,7 @@ struct Header {
     /// A checksum of each record. None in files of older versions.
     #[serde(default)]
     sums: Vec<u64>,
-    /// When the oldest of them arrived. Only for events that wait.
+    /// When they were set aside. Only for events that wait.
     #[serde(default)]
     since: Option<DateTime<Utc>>,
 }
@@ -209,11 +209,17 @@ impl Parked {
         if records.is_empty() {
             return Ok(());
         }
-        let name = format!(
+        let mut name = format!(
             "{batch}/{}-{:016x}",
             self.kind.name(),
             hash(token.as_bytes())
         );
+        if self.kind == Kind::Waiting {
+            // If the batch is decided again, others can wait than before. What is in two files
+            // is stored once, because the window has it then.
+            let offsets = records.iter().map(|(offset, _)| offset.to_le_bytes());
+            name += &format!("-{:016x}", hash(&offsets.collect::<Vec<_>>().concat()));
+        }
         if self.named(&name).is_some() {
             return Ok(());
         }
@@ -583,5 +589,21 @@ mod tests {
         assert_eq!(offsets, [3, 12, 14]);
         assert!(!parked.has("a") && parked.has("b"));
         assert!(path.join("damaged.damaged").exists() && !path.join("cut.new").exists());
+    }
+
+    #[test]
+    fn a_batch_that_is_decided_again_can_let_others_wait() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut waiting = Parked::open(directory.path().into(), Kind::Waiting).unwrap();
+        let records = events(0..3);
+        for some in [&records[..1], &records[..1], &records[1..]] {
+            waiting.add("a", "batch", some, None).unwrap();
+        }
+        let waiting = Parked::open(directory.path().into(), Kind::Waiting).unwrap();
+        assert_eq!(waiting.size_of("a").0, 2);
+        let offsets = waiting.files["a"]
+            .iter()
+            .map(|file| (file.first, file.count));
+        assert_eq!(offsets.collect::<Vec<_>>(), [(0, 1), (1, 2)]);
     }
 }

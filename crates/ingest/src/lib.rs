@@ -32,7 +32,7 @@ use utoipa_axum::router::OpenApiRouter;
 
 pub use consumer::{Consumer, Options};
 pub use geoip::MaxMind;
-pub use metrics::{Lag, Metrics, Mirror, metrics};
+pub use metrics::{Lag, Metrics, Mirror, may_be_set_aside, metrics};
 pub use mirror::{MirrorOptions, StoredEvent, run as run_mirror, size_from};
 pub use parked::set_aside;
 pub use unreadable::{Unreadable, unreadable};

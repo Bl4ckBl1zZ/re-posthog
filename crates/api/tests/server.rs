@@ -900,9 +900,17 @@ async fn a_cancelled_deletion_loses_no_accepted_events() {
     );
     let seed = sqlx::raw_sql(sqlx::AssertSqlSafe(seed));
     seed.execute(&own.pool).await.unwrap();
+    // Its script never comes.
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let script = format!("http://{}/a.js", silent.local_addr().unwrap());
+    let frame = json!({"platform": "web:javascript", "filename": script, "lineno": 1, "colno": 1});
+    let errors = json!([{"type": "E", "stacktrace": {"type": "raw", "frames": [frame]}}]);
     let send = async |name: &str| {
-        let event = json!({"event": name, "distinct_id": "ann", "uuid": uuid::Uuid::now_v7(),
+        let mut event = json!({"event": name, "distinct_id": "ann", "uuid": uuid::Uuid::now_v7(),
             "properties": {"$set": {"last": name}}});
+        if name == "$exception" {
+            event["properties"]["$exception_list"] = errors.clone();
+        }
         let batch = json!({"api_key": token, "batch": [event]});
         let request = Client::new().post(format!("{url}/batch/")).json(&batch);
         assert_eq!(request.send().await.unwrap().status(), StatusCode::OK);
@@ -920,6 +928,14 @@ async fn a_cancelled_deletion_loses_no_accepted_events() {
     send("a-first").await;
     stored("a-first").await;
 
+    // It waits in a file of its own until the project is deleted.
+    send("$exception").await;
+    until("waiting", async || {
+        let files = std::fs::read_dir(data.path().join("ingest/waiting")).ok()?;
+        (files.count() == 1).then_some(())
+    })
+    .await;
+
     // ClickHouse hangs, and someone deletes the project. Two are in the log by then, and
     // one arrives later. Nobody remembers the project after more than 5 seconds.
     hold.send(true).unwrap();
@@ -934,7 +950,7 @@ async fn a_cancelled_deletion_loses_no_accepted_events() {
     tokio::time::sleep(Duration::from_secs(7)).await;
     send("d-later").await;
     hold.send(false).unwrap();
-    stored("a-first b-hangs c-waits d-later").await;
+    stored("$exception a-first b-hangs c-waits d-later").await;
 
     // It comes back.
     let cancel = sqlx::raw_sql(
@@ -943,7 +959,7 @@ async fn a_cancelled_deletion_loses_no_accepted_events() {
     );
     cancel.execute(&own.pool).await.unwrap();
     send("e-back").await;
-    stored("a-first b-hangs c-waits d-later e-back").await;
+    stored("$exception a-first b-hangs c-waits d-later e-back").await;
     let last: Value = sqlx::query_scalar("SELECT properties->'last' FROM persons")
         .fetch_one(&own.pool)
         .await
@@ -957,7 +973,7 @@ async fn a_cancelled_deletion_loses_no_accepted_events() {
     tokio::time::sleep(Duration::from_secs(6)).await;
     send("f-too-late").await;
     tokio::time::sleep(Duration::from_secs(5)).await;
-    stored("a-first b-hangs c-waits d-later e-back").await;
+    stored("$exception a-first b-hangs c-waits d-later e-back").await;
     stop.cancel();
     let ended = tokio::time::timeout(Duration::from_secs(60), server).await;
     let ended: anyhow::Result<()> = ended.unwrap().unwrap();

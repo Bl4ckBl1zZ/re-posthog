@@ -77,6 +77,17 @@ pub async fn world(change: impl FnOnce(&mut Team)) -> World {
     }
 }
 
+/// More projects.
+pub async fn add_teams(world: &mut World, count: usize) -> Vec<Team> {
+    let mut teams = vec![];
+    for _ in 0..count {
+        teams.push(new_team(&world.context).await);
+    }
+    let all = [&teams[..], &[world.team.clone(), world.other.clone()]].concat();
+    world.context.teams = context_with(all).teams;
+    teams
+}
+
 pub fn with_clickhouse(context: &Context, url: &str) -> Context {
     let mut config = context.config.clickhouse.clone();
     config.url = url.into();

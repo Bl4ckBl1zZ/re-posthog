@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The files of ingestion in both kinds of restore. Parked events are nowhere else.
+# The files of ingestion in both kinds of restore. Events that were set aside are nowhere else.
 source "$(dirname "$0")/lib.sh"
 begin ingest 22470
 sed -i 's/app: { labels/app: { environment: { KEEP_SEGMENTS: "1000000", INGEST_DELAY: "0.2" }, labels/' "$DIR/compose.override.yml"
@@ -22,6 +22,8 @@ release() {
   fail 'parked events are not released'
 }
 unreadable() { in_data "mkdir -p /data/ingest/unreadable && echo x > /data/ingest/unreadable/$1 && chown -R 65532:65532 /data/ingest"; }
+# An exception that waits for its source map. The stand-in leaves these files alone.
+wait_for_map() { in_data "mkdir -p /data/ingest/waiting && echo x > /data/ingest/waiting/$1 && chown -R 65532:65532 /data/ingest"; }
 start_load() { # file
   load "$1" 8 > /dev/null & loader=$!
   sleep 2
@@ -31,16 +33,20 @@ stop_load() { kill "$loader"; wait "$loader"; }
 restore_of_everything() {
   park "$WORK/parked"
   unreadable old
+  wait_for_map old
   start_load "$WORK/lost"
   quietly analytics backup
   stop_load
   release
+  in_data 'rm /data/ingest/waiting/old'
+  wait_for_map new
   unreadable new
   # Left behind, it would be the plan of another batch.
   quietly analytics restore "$(last_backup)" --yes
   exactly_once
   [[ $(parked) == 20 ]] || fail "$(parked) of 20 parked events are back"
   [[ $(in_data 'ls /data/ingest/unreadable') == old ]] || fail 'not the unreadable files of the backup'
+  [[ $(in_data 'ls /data/ingest/waiting') == old ]] || fail 'not the waiting exceptions of the backup'
   release
   stored "$WORK/parked"
   quietly analytics restore --finish
@@ -48,12 +54,15 @@ restore_of_everything() {
 
 restore_that_keeps_the_log() {
   park "$WORK/kept"
+  wait_for_map old
   start_load "$WORK/acked"
   quietly analytics backup
   sleep 1
   # These are now only in ClickHouse, which is about to be replaced.
   release
+  in_data 'rm /data/ingest/waiting/old'
   stop_load
+  wait_for_map new
   park "$WORK/kept"
   unreadable current
   # As if the app had crashed with a plan. It does not fit the position of the backup.
@@ -61,6 +70,7 @@ restore_that_keeps_the_log() {
   quietly analytics restore "$(last_backup)" --keep-log --yes
   exactly_once
   [[ $(parked) == 40 ]] || fail "$(parked) parked events, not 40"
+  [[ $(in_data 'ls /data/ingest/waiting' | xargs) == 'new old' ]] || fail 'waiting exceptions are missing'
   in_data 'test -e /data/ingest/unreadable/current' || fail 'the unreadable files are gone'
   release
   stored "$WORK/kept"
