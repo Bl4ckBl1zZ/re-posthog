@@ -1,0 +1,103 @@
+import { Ban, RefreshCw } from 'lucide-react'
+import { type ReactNode, useEffect, useState } from 'react'
+
+import { explainQueryError, type QueryAnswer, type QueryRun } from '@/api/query'
+import { cx } from '@/lib/cx'
+
+import { Banner } from './banner'
+import { Button } from './button'
+import { ErrorBoundary } from './error-boundary'
+import { EmptyState, ErrorState, Skeleton } from './states'
+import { TimeAgo } from './time'
+
+interface QueryViewProps<Results> {
+  run: QueryRun<Results>
+  children: (answer: QueryAnswer<Results>) => ReactNode
+  /** Shown when `run` was given no query yet. */
+  idle?: ReactNode
+  /** CSS height of the place, so that nothing jumps when the result arrives. */
+  minHeight?: string
+}
+
+/** The result of `useQueryRun` with all that can happen on the way: loading, stopping, faults, its age. */
+export function QueryView<Results>({ run, children, idle = null, minHeight = '16rem' }: QueryViewProps<Results>) {
+  const { data, error, isRunning, isOutdated, isCancelled, cancel, refresh } = run
+  const problem = error && explainQueryError(error)
+  let content: ReactNode = idle
+  if (data && !(problem && isOutdated)) {
+    content = (
+      <div aria-busy={isRunning} className={cx('transition-opacity', isOutdated && 'opacity-50')}>
+        <ErrorBoundary key={data.last_refresh}>{children(data)}</ErrorBoundary>
+      </div>
+    )
+  } else if (problem) {
+    content = (
+      <ErrorState title={problem.title} error={new Error(problem.detail)} {...(problem.canRetry && { onRetry: refresh })} />
+    )
+  } else if (isRunning) {
+    content = (
+      <div className="flex flex-col gap-3 p-4" style={{ minHeight }}>
+        <Skeleton className="min-h-0 w-full flex-1" />
+      </div>
+    )
+  } else if (isCancelled) {
+    content = (
+      <EmptyState icon={<Ban size={20} aria-hidden />} title="Stopped" action={<Button onClick={refresh}>Run again</Button>}>
+        The query was stopped before it was done.
+      </EmptyState>
+    )
+  }
+  return (
+    <div className="flex flex-col" style={{ minHeight }}>
+      {data && problem && !isOutdated && (
+        <div className="p-3">
+          <Banner tone="warning">
+            Could not refresh: {problem.detail}
+          </Banner>
+        </div>
+      )}
+      <div className="flex-1">{content}</div>
+      <div className="flex min-h-9 items-center gap-2 px-4 pb-2 text-xs text-muted">
+        {isRunning ? (
+          <Running onCancel={cancel} />
+        ) : (
+          data &&
+          !isOutdated && (
+            <>
+              <span>
+                Calculated <TimeAgo value={data.last_refresh} />
+              </span>
+              <Button size="sm" variant="ghost" icon={<RefreshCw size={12} aria-hidden />} onClick={refresh}>
+                Refresh
+              </Button>
+            </>
+          )
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** Quick queries show nothing: words that flash up are only noise. */
+function Running({ onCancel }: { onCancel: () => void }) {
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    const timer = setInterval(() => setSeconds((count) => count + 1), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  return (
+    <>
+      <span role="status">{seconds > 0 && 'Calculating…'}</span>
+      {seconds > 0 && (
+        <>
+          <span aria-hidden className="tabular-nums">
+            {seconds} s
+          </span>
+          <Button size="sm" variant="ghost" onClick={onCancel}>
+            Stop
+          </Button>
+        </>
+      )}
+    </>
+  )
+}

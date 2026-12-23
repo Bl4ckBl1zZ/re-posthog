@@ -1,7 +1,9 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ArrowDown, ArrowUp, ChevronsUpDown } from 'lucide-react'
+import { Link, type LinkProps } from '@tanstack/react-router'
 import { type ReactNode, useMemo, useRef, useState } from 'react'
 
+import type { MoreRows } from '@/api/pages'
 import { cx } from '@/lib/cx'
 import { useIsPhone } from '@/lib/use-phone'
 
@@ -52,6 +54,13 @@ interface DataTableProps<Row> {
   height?: string
   /** Marks one row, for example the one that is open next to the table. */
   selectedKey?: string | number | null
+  /**
+   * Makes the whole row a link, which opens in a new tab like any other. Write it with `linkOptions`,
+   * which checks the address. The first column must not have links or buttons.
+   */
+  rowLink?: (row: Row) => Pick<LinkProps, 'to' | 'params' | 'search'>
+  /** The rest of a list that comes in pages: `more` of `usePages`. The server sorts these. */
+  more?: MoreRows
 }
 
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
@@ -164,6 +173,8 @@ export function DataTable<Row>({
   onSortChange,
   height,
   selectedKey = null,
+  rowLink,
+  more,
 }: DataTableProps<Row>) {
   const isPhone = useIsPhone()
   const phone = isPhone && columns.some((column) => column.belowOnPhone) ? phoneLayout(columns) : undefined
@@ -227,10 +238,12 @@ export function DataTable<Row>({
         data-selected={key === selectedKey || undefined}
         className={cx(
           phone && `${SUBGRID} border-b border-line py-1.5 last:border-b-0`,
+          // The link lies over the whole row, and what can be pressed in other cells over the link.
+          rowLink && 'relative [&_td:not(:first-child)_:is(a,button)]:relative [&_td:not(:first-child)_:is(a,button)]:z-1',
           'hover:bg-sunken/60 data-selected:bg-accent-soft',
         )}
       >
-        {columns.map((column) => {
+        {columns.map((column, position) => {
           const isMoved = phone && column.belowOnPhone
           return (
             <td
@@ -250,7 +263,13 @@ export function DataTable<Row>({
                   {column.header}
                 </span>
               )}
-              {column.cell(row)}
+              {position === 0 && rowLink ? (
+                <Link {...rowLink(row)} className="after:absolute after:inset-0 focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-accent">
+                  {column.cell(row)}
+                </Link>
+              ) : (
+                column.cell(row)
+              )}
             </td>
           )
         })}
@@ -322,12 +341,27 @@ export function DataTable<Row>({
       </table>
     </div>
   )
-  return stale ? (
+  return (
     <>
       {stale}
       {table}
+      {more && rows && <MoreRowsBar more={more} count={rows.length} />}
     </>
-  ) : (
-    table
+  )
+}
+
+function MoreRowsBar({ more, count }: { more: MoreRows; count: number }) {
+  return (
+    <div className="flex flex-wrap items-center gap-3 border-t border-line px-4 py-2 text-xs text-muted">
+      <span role="status">
+        {more.hasMore ? `The first ${count.toLocaleString('en')} rows` : `All ${count.toLocaleString('en')} rows`}
+      </span>
+      {more.error && <span className="text-danger">{more.error.message}</span>}
+      {more.hasMore && (
+        <Button size="sm" onClick={more.load} loading={more.isLoading}>
+          {more.error ? 'Try again' : 'Load more'}
+        </Button>
+      )}
+    </div>
   )
 }

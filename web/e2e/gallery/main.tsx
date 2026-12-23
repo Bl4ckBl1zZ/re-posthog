@@ -27,6 +27,8 @@ import { toast, Toaster } from '@/components/toast'
 import { TooltipProvider } from '@/components/tooltip'
 import type { DateRange } from '@/lib/date-range'
 
+import { Entry } from './entry'
+
 interface Row {
   id: number
   event: string
@@ -199,12 +201,13 @@ function Gallery() {
   )
 }
 
+const name = window.location.pathname.split('/')[2]
 const root = document.getElementById('root')
 if (!root) throw new Error('no root')
 createRoot(root).render(
   <QueryClientProvider client={new QueryClient()}>
     <TooltipProvider>
-      <Gallery />
+      {name ? <Entry name={name} /> : <Gallery />}
       <Toaster />
     </TooltipProvider>
   </QueryClientProvider>,

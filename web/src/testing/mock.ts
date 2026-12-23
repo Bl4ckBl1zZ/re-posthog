@@ -8,6 +8,7 @@ export interface MockRequest {
   /** Values of the `:name` parts of the path. */
   params: Record<string, string>
   query: URLSearchParams
+  url: URL
   /** The parsed JSON body, or an empty object. */
   body: Record<string, unknown>
 }
@@ -25,6 +26,19 @@ export function fail(status: number, code: string, detail: string, attr: string 
 
 export function page<T>(results: T[]) {
   return { count: results.length, next: null, previous: null, results }
+}
+
+/** A list that comes in parts of `size`, with the address of the next part, as the server does it. */
+export function cursorPage<T>({ url, query }: MockRequest, results: T[], size: number) {
+  const start = Number(query.get('cursor') ?? 0)
+  const next = new URL(url)
+  next.searchParams.set('cursor', String(start + size))
+  return {
+    count: results.length,
+    next: start + size < results.length ? next.href : null,
+    previous: null,
+    results: results.slice(start, start + size),
+  }
 }
 
 /** Sends each value as one server-sent event. Ends the stream when the generator ends. */
@@ -84,7 +98,7 @@ export function createMockServer(world: World, features: MockFeature[]): MockSer
         return fail(401, 'not_authenticated', 'Authentication credentials were not provided.')
       }
       try {
-        const result = await handle({ params, query: url.searchParams, body })
+        const result = await handle({ params, query: url.searchParams, url, body })
         if (result instanceof Response) return result
         return result === undefined ? new Response(null, { status: 204 }) : Response.json(result)
       } catch (error) {

@@ -4,6 +4,7 @@ import { lazy, Suspense, useEffect } from 'react'
 
 import { ApiError } from '@/api/request'
 import { LinkButton } from '@/components/button'
+import { isOldBuild } from '@/components/error-boundary'
 import { EmptyState, ErrorState } from '@/components/states'
 import { Toaster } from '@/components/toast'
 import { TooltipProvider } from '@/components/tooltip'
@@ -47,13 +48,13 @@ export function NotFound() {
   )
 }
 
-/** Any page that throws. A new release removes old files, so a missing chunk needs a reload. */
+/** Any page that throws. */
 export function ErrorPage({ error: thrown }: ErrorComponentProps) {
   const error = thrown instanceof Error ? thrown : new Error(String(thrown))
   const router = useRouter()
   const { reset } = useQueryErrorResetBoundary()
   useEffect(() => reset(), [reset])
-  const stale = /dynamically imported module|module script/i.test(error.message)
+  const stale = isOldBuild(error)
   const message = stale
     ? 'The app was updated in the meantime.'
     : 'Something went wrong in the app. Reloading may help.'

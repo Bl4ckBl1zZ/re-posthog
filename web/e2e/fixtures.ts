@@ -9,16 +9,17 @@ import AxeBuilder from '@axe-core/playwright'
 import { expect, type Page, test as base } from '@playwright/test'
 
 import { createMockServer, type MockFeature, type MockServer } from '@/testing/mock'
-import { taxonomy } from '@/testing/taxonomy'
+import { shared } from '@/testing/shared'
 import { createWorld, type World } from '@/testing/world'
 
 const FEATURES = fileURLToPath(new URL('../src/features', import.meta.url))
 /** The same as `src/testing/features.ts`, which only works in Vite. */
-const mockFeatures = [taxonomy]
+const mockFeatures: MockFeature[] = []
 for (const path of globSync('*/mock.ts', { cwd: FEATURES })) {
   const { mock } = (await import(pathToFileURL(join(FEATURES, path)).href)) as { mock: MockFeature }
   mockFeatures.push(mock)
 }
+mockFeatures.push(...shared)
 
 const DIST = fileURLToPath(new URL('../dist', import.meta.url))
 /** A page with every component, only for these tests. */

@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react'
 
+import { ErrorBoundary } from './error-boundary'
+
 interface PageHeaderProps {
   title: string
   description?: ReactNode
@@ -34,7 +36,7 @@ interface PanelProps {
   id?: string
 }
 
-/** A titled box for one topic. */
+/** A titled box for one topic. A fault in one leaves the others alone. */
 export function Panel({ title, description, actions, children, flush = false, id }: PanelProps) {
   return (
     <section id={id} className="min-w-0 rounded-lg border border-line bg-surface">
@@ -47,7 +49,9 @@ export function Panel({ title, description, actions, children, flush = false, id
           {actions}
         </div>
       )}
-      <div className={flush ? undefined : 'p-4'}>{children}</div>
+      <div className={flush ? undefined : 'p-4'}>
+        <ErrorBoundary>{children}</ErrorBoundary>
+      </div>
     </section>
   )
 }

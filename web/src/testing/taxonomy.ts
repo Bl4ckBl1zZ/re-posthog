@@ -29,18 +29,28 @@ const VALUES: Record<string, string[]> = {
   $os: ['Windows', 'macOS', 'Linux', 'iOS', 'Android'],
   plan: ['free', 'team', 'business'],
 }
+const EVENTS = ['$pageview', '$autocapture', 'product viewed', 'added to cart', 'order placed', '$pageleave']
+const ACTIONS = [
+  { id: 31, name: 'Checkout started' },
+  { id: 32, name: 'Signed up' },
+]
 const GROUP_TYPES: GroupType[] = [
   { group_type: 'company', group_type_index: 0, name_singular: 'Company', name_plural: 'Companies' },
 ]
 
-/** What the property filter asks for. */
+/** What the pickers ask for. */
 export const taxonomy: MockFeature = () => {
   const values = (query: URLSearchParams) => {
     const search = (query.get('value') ?? '').toLowerCase()
     const known = VALUES[query.get('key') ?? ''] ?? []
     return { results: known.filter((name) => name.toLowerCase().includes(search)).map((name) => ({ name })) }
   }
+  const named = <T extends { name: string }>(items: T[], query: URLSearchParams) =>
+    page(items.filter(({ name }) => name.toLowerCase().includes((query.get('search') ?? '').toLowerCase())))
   return {
+    'GET /api/projects/:team/event_definitions/': ({ query, params }) =>
+      named((params.team === '7' ? ['only in 7'] : EVENTS).map((name) => ({ id: `event-${name}`, name })), query),
+    'GET /api/projects/:team/actions/': ({ query }) => named(ACTIONS, query),
     'GET /api/projects/:team/groups_types/': () => GROUP_TYPES,
     'GET /api/projects/:team/property_definitions/': ({ query, params }) => {
       const type = query.get('type')
