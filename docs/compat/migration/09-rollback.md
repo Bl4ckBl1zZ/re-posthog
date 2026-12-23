@@ -35,4 +35,19 @@ The mirrored events trigger webhooks, CDP destinations, batch exports, surveys, 
 
 ## 9.4 Point of no return
 
-Rollback ends when the mirror stops, when the old host is switched off, or when a user deletes data that must not come back. `cutover --finalize` should ask once more and print the table in 9.1 with real numbers.
+Going back is easy while the mirror is on and the old host is up. With the mirror off, `rollback` still lists what is only here and can send the events, but recordings stay here. `rollback` without `--start` and `--send-events` can be run at any time and changes nothing. The way back ends when the old host is switched off. `migrate close` then ends the move and removes the hashes of deleted people.
+
+## 9.5 Rehearsed with clients
+
+The step `back` of `crates/api/tests/whole_move.rs` (dry run, with a small stand-in for PostHog, December 2026). Clients send in the form of posthog-js and posthog-node, with their retries, about 25 events a second and one recording without a break, to one address that is switched: old, new, old. It answers 502 for 0.5 s at the first switch and for 1.5 s on the way back.
+
+| | |
+| --- | --- |
+| Without the mirror | 41 events and 1 recording are only here. `rollback` lists exactly these, `--send-events` brings the 41 back |
+| There and back with the mirror | 1,377 events accepted, 1,377 at the old instance, 0 missing, 0 doubled |
+| The recording over both switches | 112 of 112 snapshots, none doubled |
+| While the address is switched | 29 requests got 502. 13 were taken at another try. posthog-node gave up 15 events on the way back, posthog-js none |
+| Second cutover, with traffic | 34 s |
+| The next copy after that | All 1,372 events once. The 5 events of a person who was deleted here stay away |
+
+`cutover --finish` waits only for events that were forwarded before it began. Before December 2026 it waited for all of them, so with steady traffic it did not end.
