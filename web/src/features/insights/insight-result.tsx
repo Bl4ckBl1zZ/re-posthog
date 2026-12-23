@@ -209,7 +209,7 @@ function Chart(props: PartProps) {
   }
 }
 
-function Trends({ query, results, title, height, toolbar = true, timezone, computedAt, lines = [], notes, onPick }: PartProps) {
+function Trends({ query, results, title, height, toolbar = true, timezone, computedAt, lines = [], notes = [], onPick }: PartProps) {
   const list = useMemo(() => withLooks(query, results as TrendResult[]), [query, results])
   const stored = useMemo(() => hiddenOf(query, list), [query, list])
   // What somebody hides here is for now, until other ones are stored as hidden.
