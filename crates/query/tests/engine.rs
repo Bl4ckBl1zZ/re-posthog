@@ -139,6 +139,9 @@ async fn endpoint_runs_hogql() {
     );
     let (_, again) = post(&context, &path, Some(&auth), good.clone()).await;
     assert_eq!(again["is_cached"], true);
+    let other = format!("/api/projects/{}/query/", team.id);
+    let (_, same) = post(&context, &other, Some(&auth), good.clone()).await;
+    assert_eq!(same["results"], answer["results"]);
     let mut forced = good.clone();
     forced["refresh"] = "force_blocking".into();
     assert_eq!(

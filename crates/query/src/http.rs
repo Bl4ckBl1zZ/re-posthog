@@ -13,6 +13,7 @@ use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse as _, Response};
+use axum::routing::post;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use futures::stream;
@@ -221,4 +222,7 @@ pub(crate) fn routes() -> OpenApiRouter<Context> {
         .routes(routes!(validate))
         .routes(routes!(autocomplete))
         .routes(routes!(schema))
+        // PostHog's other name for it, which most clients use.
+        .route("/api/projects/{team_id}/query/", post(run))
+        .route("/api/projects/{team_id}/query", post(run))
 }

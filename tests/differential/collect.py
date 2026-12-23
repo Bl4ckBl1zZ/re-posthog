@@ -81,6 +81,13 @@ class Side:
     def api(self, method, path, body=None):
         return self.call(method, self.project + path, body, {"Authorization": f"Bearer {self.key}"})
 
+    def set_zone(self, zone):
+        """In our app an environment has a time zone, a project does not."""
+        url = self.project if self.clickhouse else self.project.replace("/projects/", "/environments/")
+        answer = self.call("PATCH", url + "/", {"timezone": zone}, {"Authorization": f"Bearer {self.key}"})
+        if answer.get("timezone") != zone:
+            raise RuntimeError(f"the time zone is {answer.get('timezone')}, not {zone}")
+
     def query(self, query):
         answer = self.api("POST", "/query/", {"query": query, "refresh": "force_blocking"})
         if answer.get("error"):
@@ -485,11 +492,11 @@ class Run:
 
     def zone(self):
         """The same questions in a project with another time zone."""
-        self.side.api("PATCH", "/", {"timezone": definitions.ZONE})
+        self.side.set_zone(definitions.ZONE)
         try:
             return {**self.insights(definitions.zone_insights(self.ns)), **self.queries(definitions.zone_hogql(self.ns))}
         finally:
-            self.side.api("PATCH", "/", {"timezone": "UTC"})
+            self.side.set_zone("UTC")
 
     def dashboards(self):
         """Also what each tile shows."""
