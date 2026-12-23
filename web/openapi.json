@@ -9528,6 +9528,139 @@
         }
       }
     },
+    "/api/projects/{team_id}/error_tracking/spike_detection_config": {
+      "get": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Shows when an issue counts as spiking.",
+        "operationId": "getErrorSpikeSettings",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpikeSettings"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Changes when an issue counts as spiking.",
+        "operationId": "updateErrorSpikeSettings",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpikeChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpikeSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{team_id}/error_tracking/stack_frames/batch_get": {
       "post": {
         "tags": [
@@ -35245,6 +35378,61 @@
               "type": "object"
             },
             "description": "Spans with `trace_id`, `span_id`, `name`, `duration_nano` and others."
+          }
+        }
+      },
+      "SpikeChange": {
+        "type": "object",
+        "description": "What is missing stays as it is.",
+        "properties": {
+          "multiplier": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "1 to 1000"
+          },
+          "snooze_duration_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "5 to 10,080"
+          },
+          "threshold": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "1 to 1,000,000"
+          }
+        }
+      },
+      "SpikeSettings": {
+        "type": "object",
+        "required": [
+          "multiplier",
+          "threshold",
+          "snooze_duration_minutes"
+        ],
+        "properties": {
+          "multiplier": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Times the usual number in five minutes."
+          },
+          "snooze_duration_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Time without another message about the same issue."
+          },
+          "threshold": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Fewer in five minutes are never a spike."
           }
         }
       },

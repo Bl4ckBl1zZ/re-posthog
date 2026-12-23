@@ -1944,6 +1944,24 @@ export interface paths {
         patch: operations["updateErrorRule"];
         trace?: never;
     };
+    "/api/projects/{team_id}/error_tracking/spike_detection_config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Shows when an issue counts as spiking. */
+        get: operations["getErrorSpikeSettings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Changes when an issue counts as spiking. */
+        patch: operations["updateErrorSpikeSettings"];
+        trace?: never;
+    };
     "/api/projects/{team_id}/error_tracking/stack_frames/batch_get": {
         parameters: {
             query?: never;
@@ -8577,6 +8595,41 @@ export interface components {
             nextCursor?: string | null;
             /** @description Spans with `trace_id`, `span_id`, `name`, `duration_nano` and others. */
             results: Record<string, never>[];
+        };
+        /** @description What is missing stays as it is. */
+        SpikeChange: {
+            /**
+             * Format: int32
+             * @description 1 to 1000
+             */
+            multiplier?: number | null;
+            /**
+             * Format: int32
+             * @description 5 to 10,080
+             */
+            snooze_duration_minutes?: number | null;
+            /**
+             * Format: int32
+             * @description 1 to 1,000,000
+             */
+            threshold?: number | null;
+        };
+        SpikeSettings: {
+            /**
+             * Format: int32
+             * @description Times the usual number in five minutes.
+             */
+            multiplier: number;
+            /**
+             * Format: int32
+             * @description Time without another message about the same issue.
+             */
+            snooze_duration_minutes: number;
+            /**
+             * Format: int32
+             * @description Fewer in five minutes are never a spike.
+             */
+            threshold: number;
         };
         Split: {
             /** @description Each becomes an issue of its own. */
@@ -15617,6 +15670,108 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorRule"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getErrorSpikeSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpikeSettings"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateErrorSpikeSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpikeChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpikeSettings"];
                 };
             };
             400: {

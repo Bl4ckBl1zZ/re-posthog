@@ -796,7 +796,12 @@ async fn a_new_error_is_announced_once() {
     until("no work", async || {
         let seen = app_core::testing::context().clickhouse;
         let sql = "SELECT count() FROM events WHERE team_id = {team:Int64}";
-        let seen = seen.statement(sql).param("team", team).execute().await.ok()?;
+        let seen = seen
+            .statement(sql)
+            .param("team", team)
+            .execute()
+            .await
+            .ok()?;
         (seen.trim_ascii() == b"2" && count(WAITING).await == 0).then_some(())
     })
     .await;

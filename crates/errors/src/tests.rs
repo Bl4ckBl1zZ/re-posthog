@@ -651,13 +651,12 @@ async fn messages_about_issues() {
     let done = s.processor.process(s.team.id, &[old]).await.unwrap();
     assert!(matches!(done[0], Outcome::Stored(_)));
     assert!(s.messages().is_empty());
-    let kept: i32 = sqlx::query_scalar(
-        "SELECT max(length(description)) FROM error_issues WHERE team_id = $1",
-    )
-    .bind(s.team.id)
-    .fetch_one(&s.context.postgres)
-    .await
-    .unwrap();
+    let kept: i32 =
+        sqlx::query_scalar("SELECT max(length(description)) FROM error_issues WHERE team_id = $1")
+            .bind(s.team.id)
+            .fetch_one(&s.context.postgres)
+            .await
+            .unwrap();
     assert_eq!(kept, 255);
 
     let path = format!("issues/{id}");
