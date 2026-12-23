@@ -2004,14 +2004,17 @@ async fn hostile_ids_and_sizes_do_not_stop_the_copy() {
     let id = |start: &str| {
         format!("toUUID(concat('{start}-0000-7000-8000-', leftPad(toString(number), 12, '0')))")
     };
+    // An event and its texts have the same time, also if a second passes between the inserts.
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let now = format!("toDateTime({now})");
     let trace =
         "if(number < 3, repeat('%', 60000 + number), concat(repeat('%', 80), toString(number)))";
     history.source(&format!(
         "{event} SELECT {id}, '$ai_generation', concat('{{\"$ai_trace_id\":\"', {trace}, '\"}}'), \
-         now(), 1, 'alice', now(), {person}, 'full', now(), now() FROM numbers(700); \
+         {now}, 1, 'alice', {now}, {person}, 'full', {now}, {now} FROM numbers(700); \
          INSERT INTO sharded_ai_events (uuid, event, timestamp, team_id, distinct_id, person_id, \
-         properties, trace_id, input, _timestamp) SELECT {id}, '$ai_generation', now(), 1, \
-         'alice', {person}, '{{}}', {trace}, '\"kept\"', now() FROM numbers(700);",
+         properties, trace_id, input, _timestamp) SELECT {id}, '$ai_generation', {now}, 1, \
+         'alice', {person}, '{{}}', {trace}, '\"kept\"', {now} FROM numbers(700);",
         id = id("a1a1a1a1")
     ));
     // Somebody with very many and very long ids was deleted here.
