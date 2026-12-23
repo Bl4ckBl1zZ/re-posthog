@@ -376,6 +376,14 @@ impl Paths {
     }
 }
 
+/// As in PostHog, paths begin with the first day, also if the range begins later on it.
+fn whole_days(range: &Range) -> Range {
+    Range {
+        from: range.align(range.from),
+        ..range.clone()
+    }
+}
+
 pub(super) async fn run(insight: &Insight<'_>, node: &Value) -> Result<QueryResponse, ApiError> {
     let paths = Paths::read(node)?;
     let range = insight
@@ -387,7 +395,7 @@ pub(super) async fn run(insight: &Insight<'_>, node: &Value) -> Result<QueryResp
     let least = paths.filter.min_edge_weight.filter(|weight| *weight > 0);
     let most = paths.filter.max_edge_weight.filter(|weight| *weight > 0);
     let (edges, made) = if let Some(of) = &paths.funnel {
-        let (mut edges, made) = paths.funnel_edges(insight, of, &range).await?;
+        let (mut edges, made) = paths.funnel_edges(insight, of, &whole_days(&range)).await?;
         edges.retain(|edge| {
             least.is_none_or(|least| edge.value >= least)
                 && most.is_none_or(|most| edge.value <= most)
@@ -405,7 +413,12 @@ pub(super) async fn run(insight: &Insight<'_>, node: &Value) -> Result<QueryResp
             call("count", []).named("value"),
             call("avg", [field(["duration"])]).named("duration_average"),
         ])
-        .from_query(paths.steps(insight, &range, false).map_err(hogql)?, "steps")
+        .from_query(
+            paths
+                .steps(insight, &whole_days(&range), false)
+                .map_err(hogql)?,
+            "steps",
+        )
         .filter(compare(CompareOp::NotEq, field(["source"]), ""))
         .group_by([field(["source"]), field(["target"])])
         .order_by(count(), Order::Desc)
@@ -498,7 +511,11 @@ pub(super) async fn funnel_actors(
     let range = insight
         .range(&paths.common.dates(), Interval::Day, &[])
         .await?;
-    Ok(Some(paths.funnel_persons(insight, of, &range).await?))
+    Ok(Some(
+        paths
+            .funnel_persons(insight, of, &whole_days(&range))
+            .await?,
+    ))
 }
 
 /// Who went from `pathStartKey` to `pathEndKey`, or stopped at `pathDropoffKey`. With
@@ -518,7 +535,9 @@ pub(super) async fn actors(
         call("count", []).named("event_count"),
     ])
     .from_query(
-        paths.steps(insight, &range, with_events).map_err(hogql)?,
+        paths
+            .steps(insight, &whole_days(&range), with_events)
+            .map_err(hogql)?,
         "steps",
     )
     .group_by([field(["person_id"])]);
