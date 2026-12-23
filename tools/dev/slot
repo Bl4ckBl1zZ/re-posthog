@@ -9,7 +9,7 @@ source "$(dirname "$(readlink -f "$0")")/lib.sh"
 
 SLOTS=4
 KEEP_FREE_MB=10240
-RECENT=180        # seconds during which a job's unused allowance is reserved
+RECENT=60         # seconds during which a job's unused allowance is reserved
 SMALL_MB=3072     # larger jobs that do not fit let others pass ...
 YIELD_FOR=${SLOT_YIELD_FOR:-600}   # ... for this many seconds, then they hold the queue
 FREE_CACHE=5      # seconds a Windows memory reading is reused
