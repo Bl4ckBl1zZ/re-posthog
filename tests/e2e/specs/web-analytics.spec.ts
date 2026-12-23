@@ -69,6 +69,10 @@ test("web analytics shows what visitors did", async ({ page, data, shot }) => {
   await expect(summary.getByText("66.7%")).toBeVisible();
   await expect(row(page, "Pages", /^\/ .*2/)).toBeVisible();
   await expect(row(page, "Pages", /^\/orders\/<id> .*2/)).toBeVisible();
+  // Tiles ask for their numbers when someone scrolls to them.
+  for (const name of ["Sources", "Devices", "Geography", "Goals", "Retention", "Active hours"]) {
+    await page.getByRole("heading", { name, exact: true }).scrollIntoViewIfNeeded();
+  }
   for (const channel of ["Organic Search", "Email", "Direct"]) await expect(row(page, "Channels", channel)).toBeVisible();
   await expect(row(page, "Goals", /Signed up .*1.*1.*33.3%/)).toBeVisible();
   await expect(page.getByRole("heading", { name: "Retention" })).toBeVisible();

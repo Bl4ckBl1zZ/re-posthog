@@ -455,6 +455,18 @@ async fn sources_and_devices() {
                 ["referrer:www.google.com / (none) / (none)", 1]
             ]),
         ),
+        (
+            "FirstPageviewChannelType",
+            json!([["Email", 1], ["Organic Search", 1], ["Paid Search", 1]]),
+        ),
+        ("FirstPageviewUTMSource", json!([["News", 1], [null, 1]])),
+        (
+            "FirstPageviewUTMSourceMediumCampaign",
+            json!([
+                ["News / email / march", 1],
+                ["referrer:www.google.com / (none) / (none)", 1]
+            ]),
+        ),
         ("Browser", json!([["Chrome", 1], ["Safari", 1]])),
         ("OS", json!([[null, 2]])),
         (
@@ -597,6 +609,63 @@ async fn channels() {
         .results;
     for (index, (properties, expected)) in cases.iter().enumerate() {
         assert_eq!(found[index][0], *expected, "{properties}");
+    }
+}
+
+#[tokio::test]
+async fn bots_can_be_left_out() {
+    let site = site(|_| {}).await;
+    let rows = [
+        json!({"$raw_user_agent": "Mozilla/5.0 (X11; Linux x86_64) Chrome/120.0.0.0 Safari/537.36"}),
+        json!({"$raw_user_agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"}),
+        json!({"$lib": "web"}),
+        json!({"$lib": "posthog-python"}),
+    ];
+    let rows: Vec<Value> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(index, properties)| {
+            let time = format!("2024-07-01 10:00:0{index}");
+            let row = event(site.team.id, "$pageview", &format!("b{index}"), &time, properties);
+            with(
+                row,
+                json!({"session_id": format!("b{index}"), "person_id": person(2000 + index as u128)}),
+            )
+        })
+        .collect();
+    insert(&site.context.clickhouse, "events", &rows).await;
+    let sql =
+        "SELECT properties.$virt_is_bot, properties.$virt_bot_name, properties.$virt_bot_operator,
+            properties.$virt_traffic_type, properties.$virt_traffic_category
+        FROM events WHERE timestamp > '2024-07-01' AND timestamp < '2024-07-02' ORDER BY timestamp";
+    let request = QueryRequest {
+        query: json!({"kind": "HogQLQuery", "query": sql}),
+        filters_override: None,
+        variables_override: None,
+        freshness: Freshness::CacheAllowed,
+    };
+    let found = site.engine.run(site.team.id, request).await.unwrap();
+    assert_eq!(
+        found.results,
+        json!([
+            [false, "", "", "Regular", "regular"],
+            [true, "Googlebot", "Google", "Bot", "search_crawler"],
+            [true, "", "", "Automation", "no_user_agent"],
+            [false, "", "", "Regular", "regular"],
+        ])
+    );
+    // As PostHog saves the filter.
+    for (value, expected) in [
+        (json!(["false"]), 2.0),
+        (json!(["true"]), 2.0),
+        (json!(false), 2.0),
+    ] {
+        let node = json!({"dateRange": {"date_from": "2024-07-01", "date_to": "2024-07-01"},
+            "properties": [{"key": "$virt_is_bot", "value": value, "operator": "exact", "type": "event"}]});
+        assert_eq!(
+            site.overview(node).await[0],
+            json!(["visitors", expected, null])
+        );
     }
 }
 
@@ -783,4 +852,114 @@ async fn only_members_get_an_answer() {
     );
     assert_eq!(status(Some(format!("Test {}", site.other.id))).await, 404);
     assert_eq!(status(None).await, 401);
+}
+
+/// One scan of the events gives what the slower join with the table `sessions` gives.
+#[tokio::test]
+async fn sessions_are_those_of_the_table() {
+    let site = site(|_| {}).await;
+    let mut seed = 7_u64;
+    let mut random = |below: u64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % below
+    };
+    let mut rows = vec![];
+    for session in 0..300 {
+        // From the 1st to the 20th of April, and some over midnight.
+        let start = random(20 * 24 * 60);
+        let (person_id, device) = (random(120), random(3));
+        for _ in 0..=random(6) {
+            let minute = start + random(40) * random(2);
+            let mut properties = json!({"$device_type": (["Desktop", "Mobile", "Tablet"][device as usize]),
+                "$current_url": format!("https://site.com/{}", random(5)), "$pathname": format!("/{}", random(5))});
+            if random(3) == 0 {
+                properties["utm_source"] = ["News", "google", ""][random(3) as usize].into();
+                properties["$referring_domain"] =
+                    ["$direct", "bing.com"][random(2) as usize].into();
+            }
+            let name =
+                ["$pageview", "$pageview", "$screen", "$autocapture", "other"][random(5) as usize];
+            let time = format!(
+                "2024-04-{:02} {:02}:{:02}:{:02}",
+                1 + minute / 1440,
+                minute / 60 % 24,
+                minute % 60,
+                random(60)
+            );
+            let row = event(
+                site.team.id,
+                name,
+                &format!("d{person_id}"),
+                &time,
+                properties,
+            );
+            rows.push(with(
+                row,
+                json!({"session_id": format!("r{session}"), "person_id": person(1000 + u128::from(person_id))}),
+            ));
+        }
+    }
+    insert(&site.context.clickhouse, "events", &rows).await;
+    let (now, before) = (
+        "BETWEEN '2024-04-10' AND '2024-04-15 23:59:59.999999'",
+        "BETWEEN '2024-04-04' AND '2024-04-09 23:59:59.999999'",
+    );
+    for (more, condition) in [
+        (json!([]), "true"),
+        (
+            json!([{"key": "$device_type", "value": "Mobile", "type": "event"}]),
+            "properties.$device_type = 'Mobile'",
+        ),
+        (
+            json!([{"key": "$channel_type", "value": "Organic Search", "type": "session"}]),
+            "session.$channel_type = 'Organic Search'",
+        ),
+        (
+            json!([{"key": "$pathname", "value": "/1", "type": "event"},
+                {"key": "$session_duration", "value": 60, "operator": "gt", "type": "session"}]),
+            "properties.$pathname = '/1' AND session.$session_duration > 60",
+        ),
+    ] {
+        let numbers = |when: &str| {
+            format!(
+                "uniqIf(p, s {when}), sumIf(v, s {when}), countIf(s {when}), avgIf(d, s {when}), 100 * avgIf(b, s {when})"
+            )
+        };
+        let query = format!(
+            "SELECT {}, {} FROM (SELECT any(person_id) AS p, min(session.$start_timestamp) AS s,
+                any(session.$session_duration) AS d, count() AS v, any(session.$is_bounce) AS b
+             FROM events WHERE (timestamp {now} OR timestamp {before}) AND $session_id != ''
+                AND event IN ('$pageview', '$screen') AND {condition} GROUP BY $session_id)",
+            numbers(now),
+            numbers(before)
+        );
+        let request = QueryRequest {
+            query: json!({"kind": "HogQLQuery", "query": query}),
+            filters_override: None,
+            variables_override: None,
+            freshness: Freshness::CacheAllowed,
+        };
+        let table = site
+            .engine
+            .run(site.team.id, request)
+            .await
+            .unwrap()
+            .results;
+        let node = json!({"dateRange": {"date_from": "2024-04-10", "date_to": "2024-04-15"},
+            "properties": more, "compareFilter": {"compare": true}});
+        let found = site.run("WebOverviewQuery", node).await.unwrap().results;
+        for index in 0..5 {
+            for (place, name) in [(index, "value"), (index + 5, "previous")] {
+                let (one, other) = (found[index][name].as_f64(), table[0][place].as_f64());
+                let is_same = match (one, other) {
+                    (Some(one), Some(other)) => (one - other).abs() < 1e-6,
+                    (one, other) => one == other,
+                };
+                assert!(is_same, "{condition} {index} {name}: {one:?} {other:?}");
+            }
+        }
+        assert!(table[0][2].as_f64().unwrap() > 3.0, "{condition}");
+    }
 }

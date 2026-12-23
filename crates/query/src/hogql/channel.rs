@@ -50,11 +50,12 @@ impl Names {
         all
     }
 
-    fn line(&self, name: Sql, other: Sql) -> Sql {
+    /// 0 for other names.
+    fn line(&self, name: Sql) -> Sql {
         let (names, lines) = (self.names.clone(), self.lines.clone());
         func(
             "transform",
-            [name, Sql::Array(names), Sql::Array(lines), other],
+            [name, Sql::Array(names), Sql::Array(lines), Sql::Int(0)],
         )
     }
 
@@ -233,8 +234,9 @@ pub(crate) fn channel_type(shared: &mut Shared, entry: &Entry) -> Sql {
     // The long lists are in the statement only twice for each of the two.
     let site = |name: &Sql| {
         let short = func("cutToFirstSignificantSubdomain", [name.clone()]);
-        let short = SOURCES.line(short, Sql::Int(0));
-        SOURCES.channel(SOURCES.line(name.clone(), short), is_paid.clone())
+        let own = func("nullIf", [SOURCES.line(name.clone()), Sql::Int(0)]);
+        let line = func("coalesce", [own, SOURCES.line(short)]);
+        SOURCES.channel(line, is_paid.clone())
     };
     let shopping = campaign_is("(([^a-df-z]|^)shop|shopping)");
     let shopping = func(
@@ -245,7 +247,7 @@ pub(crate) fn channel_type(shared: &mut Shared, entry: &Entry) -> Sql {
             Sql::Null,
         ],
     );
-    let medium_line = MEDIUMS.line(medium.clone(), Sql::Int(0));
+    let medium_line = MEDIUMS.line(medium.clone());
     let rest = func(
         "multiIf",
         [

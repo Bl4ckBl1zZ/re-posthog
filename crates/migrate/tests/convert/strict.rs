@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use app_migrate::convert::{
-    CohortRow, Conversion, FlagRow, NoteKind, OldForms, Outcome, convert_action, convert_cohort,
+    CohortRow, Conversion, FlagRow, NoteKind, Outcome, convert_action, convert_cohort,
     convert_dashboard_filters, convert_flag, convert_insight, convert_tile_overrides,
 };
 use serde_json::{Value, json};
@@ -510,7 +510,6 @@ fn notes_of_flags_without_conditions() {
             filters: &filters,
             rollout_percentage: Some(50.0),
             has_encrypted_payloads: false,
-            old: OldForms::default(),
         };
         let result = convert_flag(row);
         assert_eq!(result.outcome, Outcome::Ready);
@@ -567,7 +566,6 @@ fn checks_that_must_stay() {
             filters: &filters,
             rollout_percentage: None,
             has_encrypted_payloads: false,
-            old: OldForms::default(),
         })
     };
     assert_eq!(flag(i64::from(i32::MAX)).outcome, Outcome::Ready);
@@ -813,7 +811,6 @@ fn debug_shows_no_stored_json() {
         filters: &stored,
         rollout_percentage: Some(5.0),
         has_encrypted_payloads: true,
-        old: OldForms::default(),
     };
     for text in [
         format!("{cohort:?}"),
@@ -1003,7 +1000,6 @@ fn notes_hold_no_stored_words() {
             filters: v,
             rollout_percentage: Some(5.0),
             has_encrypted_payloads: false,
-            old: OldForms::default(),
         })
     };
     check("flag", &flag, &as_flag);

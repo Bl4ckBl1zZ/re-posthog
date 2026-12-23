@@ -1,0 +1,20 @@
+<!-- ClickHouse for a server with 4 GB: small caches and no system logs that grow
+     while nothing happens. Meant to equal what the product ships; keep in step. -->
+<clickhouse>
+  <max_server_memory_usage>1900000000</max_server_memory_usage>
+  <mark_cache_size>134217728</mark_cache_size>
+  <uncompressed_cache_size>0</uncompressed_cache_size>
+  <trace_log remove="1"/>
+  <metric_log remove="1"/>
+  <asynchronous_metric_log remove="1"/>
+  <text_log remove="1"/>
+  <processors_profile_log remove="1"/>
+  <query_log remove="1"/>
+  <query_thread_log remove="1"/>
+  <query_views_log remove="1"/>
+  <part_log remove="1"/>
+  <latency_log remove="1"/>
+  <query_metric_log remove="1"/>
+  <background_schedule_pool_log remove="1"/>
+  <error_log remove="1"/>
+</clickhouse>

@@ -15,7 +15,7 @@ use super::stream::Failure;
 use super::{COPY_OF, Config, ID, Limits, STREAMS, blocking, parse_line, read_streams};
 
 /// All streams that this version knows.
-const KNOWN: [Stream; 3] = [Stream::Events, Stream::Replay, Stream::Logs];
+const KNOWN: [Stream; 2] = [Stream::Events, Stream::Replay];
 
 /// The id of a log, also while it is in use, or for a copy the id of the log that it
 /// was made from. `None` if there is neither `id` nor `copy-of`.

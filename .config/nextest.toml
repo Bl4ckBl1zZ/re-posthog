@@ -3,5 +3,5 @@
 slow-timeout = { period = "60s", terminate-after = 5 }
 
 [[profile.default.overrides]]
-filter = "package(app-capture) or package(app-logs) or package(app-api)"
+filter = "package(app-capture)"
 slow-timeout = { period = "60s", terminate-after = 3 }

@@ -24,13 +24,10 @@ mod properties;
 mod replay;
 mod store;
 mod timestamp;
-mod upload;
 mod v0;
 mod v1;
 
-pub use http::{cors, token_problem};
 pub use intake::Settings;
-pub use upload::{Limits as UploadLimits, UploadError, Uploads};
 
 /// All HTTP endpoints of this module.
 ///

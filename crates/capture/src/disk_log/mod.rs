@@ -125,11 +125,10 @@ pub struct Limits {
 }
 
 impl Config {
-    /// Events and replay each get two fifths of `max_bytes`, logs and traces one.
+    /// Events and replay each get half of `max_bytes`.
     pub fn new(dir: impl Into<PathBuf>, max_bytes: u64) -> Self {
         let retention = Duration::from_secs(48 * 60 * 60);
-        let share = max_bytes / 5;
-        let max_bytes = share * 2;
+        let max_bytes = max_bytes / 2;
         let events = Limits {
             max_bytes,
             min_free_bytes: GB,
@@ -140,20 +139,11 @@ impl Config {
             min_free_bytes: 3 * GB,
             retention,
         };
-        let logs = Limits {
-            max_bytes: share,
-            min_free_bytes: 5 * GB,
-            retention,
-        };
         Self {
             dir: dir.into(),
-            streams: vec![
-                (Stream::Events, events),
-                (Stream::Replay, replay),
-                (Stream::Logs, logs),
-            ],
+            streams: vec![(Stream::Events, events), (Stream::Replay, replay)],
             // Small enough that a full log can free space step by step.
-            segment_bytes: (share / 8).min(64 * 1024 * 1024),
+            segment_bytes: (max_bytes / 8).min(64 * 1024 * 1024),
             segment_age: Duration::from_secs(60 * 60),
             queue_bytes: 64 * 1024 * 1024,
             read_patience: Duration::from_secs(5 * 60),

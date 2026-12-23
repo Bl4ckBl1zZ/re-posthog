@@ -13,13 +13,11 @@ pub mod matching;
 pub mod model;
 mod people;
 pub mod record;
-mod repeat;
 pub mod request;
 pub mod response;
 mod schedule;
 mod sdk;
 pub mod store;
-pub mod surveys;
 
 use std::sync::Arc;
 
@@ -28,8 +26,6 @@ use app_core::jobs::JobHandler;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use utoipa_axum::router::OpenApiRouter;
-
-pub use api::{Input, Page, PageQuery, Params, QueryOf, with_slash};
 
 /// Encrypted payloads are sealed with this.
 const PAYLOAD_PURPOSE: &str = "flag_payload";

@@ -36,10 +36,6 @@ is wrong, and so does the log:
 | `no events are accepted because of the disk` | The disk failed to store something. The app stops, Docker starts it again, and it checks the log. If the disk still does not work, or this happened 3 times in 10 minutes, the app stays up: the pages work, intake answers 503 so that SDKs send again, nothing is processed, and it tries again every 30 s. Look at the disk (`dmesg`). Metric: `log_refuses_writes` |
 | `refuses migration …, see the log` | The log has the error of the database. The app tries again every 15 s |
 
-`./analytics status` shows the message. The container stays healthy, so nothing starts
-it again and again. `install`, `update` and `restore` wait 45 seconds for the disk and
-then end with an error, never with success. A full disk is not a broken one.
-
 If the log on disk gets full too, intake answers 503 until there is room. Keep the clock
 of the server right (NTP): when it jumps by days, events that SDKs send again just
 then are stored twice.

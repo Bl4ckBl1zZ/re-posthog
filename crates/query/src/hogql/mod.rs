@@ -1,6 +1,7 @@
 //! HogQL: text to syntax tree to ClickHouse SQL. See `docs/hogql.md`.
 
 pub mod ast;
+mod bots;
 pub mod build;
 mod channel;
 pub mod compile;

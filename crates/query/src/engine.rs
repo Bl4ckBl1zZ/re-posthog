@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use app_core::context::Context;
 use app_core::error::ApiError;
@@ -76,8 +76,7 @@ pub struct Target {
 pub struct Run {
     pub options: Options,
     pub limits: Limits,
-    /// How old a kept result may be, or more if it took long, see [`lasts`]. Zero runs
-    /// the query.
+    /// How old a kept result may be. Zero runs the query.
     pub max_age: Duration,
 }
 
@@ -153,8 +152,6 @@ pub struct Answer {
 struct Kept {
     body: Bytes,
     values: usize,
-    /// Without the time in the queue.
-    took: Duration,
     calculated_at: DateTime<Utc>,
 }
 
@@ -326,21 +323,20 @@ impl Engine {
         ));
         let work = async {
             let mut tries = self.tries(target, &compiled);
-            let (all, took) = loop {
+            let all = loop {
                 let slot = tries.slot().await?;
                 let mut all = S::default();
                 let add = |line: &[u8]| each(&mut all, line);
-                let start = Instant::now();
                 match walk(&self.database, &compiled, run.limits, slot, add).await {
                     Err(RunError::Crowded) if tries.are_left() => {}
                     done => {
                         done?;
-                        break (all, start.elapsed());
+                        break all;
                     }
                 }
             };
             serde_json::to_vec(&all)
-                .map(|body| (Bytes::from(body), took))
+                .map(Bytes::from)
                 .map_err(|error| RunError::Other(error.into()))
         };
         let (kept, is_cached) = self.kept(key.into(), run.max_age, work).await?;
@@ -354,21 +350,20 @@ impl Engine {
         &self,
         key: [u8; 32],
         max_age: Duration,
-        work: impl Future<Output = Result<(Bytes, Duration), RunError>>,
+        work: impl Future<Output = Result<Bytes, RunError>>,
     ) -> Result<(Arc<Kept>, bool), QueryError> {
         if let Some(old) = self.results.get(&key).await {
             let age = Utc::now().signed_duration_since(old.calculated_at);
-            if age.to_std().unwrap_or_default() < lasts(max_age, old.took) {
+            if age.to_std().unwrap_or_default() < max_age {
                 return Ok((old, true));
             }
             self.results.invalidate(&key).await;
         }
         let work = async {
-            let (body, took) = work.await?;
+            let body = work.await?;
             Ok::<_, RunError>(Arc::new(Kept {
                 values: count_values(&body),
                 body,
-                took,
                 calculated_at: Utc::now(),
             }))
         };
@@ -405,10 +400,9 @@ impl Engine {
             let mut tries = self.tries(target, &compiled);
             loop {
                 let slot = tries.slot().await?;
-                let start = Instant::now();
                 match fetch(&self.database, &compiled, limits, slot).await {
                     Err(RunError::Crowded) if tries.are_left() => {}
-                    done => return done.map(|body| (body, start.elapsed())),
+                    done => return done,
                 }
             }
         };
@@ -438,15 +432,6 @@ impl Engine {
             is_cached,
             _room: room,
         })
-    }
-}
-
-/// How old a result may be. One that took long is kept for longer, a minute for each
-/// second, or people with many large insights would wait for them again and again.
-fn lasts(max_age: Duration, took: Duration) -> Duration {
-    match max_age.is_zero() {
-        true => max_age,
-        false => max_age.max(took * 60).min(MAX_AGE),
     }
 }
 
@@ -1076,24 +1061,4 @@ impl Engine {
 /// For code that writes queries, and for the endpoints that do not run anything.
 pub async fn target(context: &Context, team: Arc<Team>) -> Result<Target, ApiError> {
     load_target(&context.postgres, &*context.persons, team).await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn slow_results_last_longer() {
-        let seconds = Duration::from_secs;
-        for (max_age, took, expected) in [
-            (180, 1, 180),
-            (180, 10, 600),
-            (900, 10, 900),
-            (180, 100, 3600),
-            // Calculate it again, whatever it takes.
-            (0, 100, 0),
-        ] {
-            assert_eq!(lasts(seconds(max_age), seconds(took)), seconds(expected));
-        }
-    }
 }

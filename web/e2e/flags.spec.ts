@@ -19,16 +19,6 @@ test('list, flag and its parts', async ({ page, checkPage }) => {
   }
 })
 
-test('repeated change', async ({ page, checkPage }) => {
-  await page.goto(`${url}/21?tab=schedule`)
-  await expect(page.getByText(/Every week, until/)).toBeVisible()
-  await page.getByRole('button', { name: 'Schedule a change' }).click()
-  await page.getByRole('combobox', { name: 'Repeat' }).click()
-  await page.getByRole('option', { name: /Cron/ }).click()
-  await expect(page.getByLabel('Cron expression', { exact: true })).toBeVisible()
-  await checkPage('flag-repeat')
-})
-
 test('editor', async ({ page, checkPage }) => {
   await page.goto(`${url}/21/edit`)
   await expect(page.getByText(/Fits about/).first()).toBeVisible()

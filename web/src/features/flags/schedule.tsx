@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { CalendarClock, Pause, Play, Plus, Trash2 } from 'lucide-react'
+import { CalendarClock, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
@@ -21,10 +21,7 @@ import {
   createSchedule,
   deleteSchedule,
   type FeatureFlag,
-  type Interval,
   listSchedule,
-  type NewScheduledChange,
-  repeatSchedule,
   type ScheduledChange,
   scheduleKey,
   type SchedulePayload,
@@ -46,21 +43,6 @@ export function describePayload(payload: SchedulePayload): string {
   }
 }
 
-const INTERVALS: Record<Interval, string> = {
-  daily: 'Every day',
-  weekly: 'Every week',
-  monthly: 'Every month',
-  yearly: 'Every year',
-}
-
-/** Undefined for a change that comes once. */
-function describeRepeat(change: ScheduledChange): string | undefined {
-  const { recurrence_interval: interval, cron_expression: cron, timezone, end_date: end } = change
-  if (interval === null && cron === null) return undefined
-  const times = interval !== null ? INTERVALS[interval] : `Cron ${cron} (${timezone ?? 'UTC'})`
-  return end === null ? times : `${times}, until ${formatDateTime(end)}`
-}
-
 export function FlagSchedule({ flag }: { flag: FeatureFlag }) {
   const teamId = useTeamId()
   const queryClient = useQueryClient()
@@ -76,11 +58,6 @@ export function FlagSchedule({ flag }: { flag: FeatureFlag }) {
       toast.success('Scheduled change removed')
     },
   })
-  const repeat = useMutation({
-    mutationFn: (change: ScheduledChange) => repeatSchedule(teamId, change.id, !change.is_recurring),
-    onSuccess: async () => queryClient.invalidateQueries({ queryKey }),
-    onError: (error) => toast.error(error.message),
-  })
   const columns: Column<ScheduledChange>[] = [
     { id: 'what', header: 'Change', cell: (change) => describePayload(change.payload) },
     {
@@ -88,15 +65,7 @@ export function FlagSchedule({ flag }: { flag: FeatureFlag }) {
       header: 'When',
       belowOnPhone: true,
       sortValue: (change) => change.scheduled_at,
-      cell: (change) => {
-        const times = describeRepeat(change)
-        return (
-          <span className="flex flex-col">
-            {formatDateTime(change.scheduled_at)}
-            {times !== undefined && <span className="text-xs text-muted">{times}</span>}
-          </span>
-        )
-      },
+      cell: (change) => formatDateTime(change.scheduled_at),
     },
     {
       id: 'state',
@@ -113,18 +82,7 @@ export function FlagSchedule({ flag }: { flag: FeatureFlag }) {
             <Badge tone="success">Done</Badge> <TimeAgo value={change.executed_at} />
           </span>
         ) : (
-          <span className="flex flex-col items-start gap-0.5">
-            {describeRepeat(change) !== undefined && !change.is_recurring ? (
-              <Badge>Paused</Badge>
-            ) : (
-              <Badge tone="info">Waiting</Badge>
-            )}
-            {change.last_executed_at !== null && (
-              <span className="text-xs text-muted">
-                Last done <TimeAgo value={change.last_executed_at} />
-              </span>
-            )}
-          </span>
+          <Badge tone="info">Waiting</Badge>
         ),
     },
     { id: 'who', header: 'By', belowOnPhone: true, cell: ({ created_by: user }) => user?.first_name || user?.email || '–' },
@@ -134,26 +92,15 @@ export function FlagSchedule({ flag }: { flag: FeatureFlag }) {
       hideHeader: true,
       align: 'right',
       cell: (change) => (
-        <span className="inline-flex gap-1">
-          {change.executed_at === null && describeRepeat(change) !== undefined && (
-            <IconButton
-              size="sm"
-              label={`${change.is_recurring ? 'Pause' : 'Resume'}: ${describePayload(change.payload)}`}
-              icon={change.is_recurring ? <Pause size={14} aria-hidden /> : <Play size={14} aria-hidden />}
-              disabled={repeat.isPending}
-              onClick={() => repeat.mutate(change)}
-            />
-          )}
-          <IconButton
-            size="sm"
-            label={`Remove: ${describePayload(change.payload)}`}
-            icon={<Trash2 size={14} aria-hidden />}
-            onClick={() => {
-              remove.reset()
-              setRemoving(change)
-            }}
-          />
-        </span>
+        <IconButton
+          size="sm"
+          label={`Remove: ${describePayload(change.payload)}`}
+          icon={<Trash2 size={14} aria-hidden />}
+          onClick={() => {
+            remove.reset()
+            setRemoving(change)
+          }}
+        />
       ),
     },
   ]
@@ -211,15 +158,10 @@ function ScheduleDialog({ flag, onClose }: { flag: FeatureFlag; onClose: () => v
   const [active, setActive] = useState(!flag.active)
   const [when, setWhen] = useState(() => toLocalInput(new Date(Date.now() + 3_600_000)))
   const [form, setForm] = useState<FlagForm>(() => ({ ...toForm(flag), conditions: [everybody()] }))
-  const [repeat, setRepeat] = useState<Interval | 'never' | 'cron'>('never')
-  const [cron, setCron] = useState('')
-  const [until, setUntil] = useState('')
   const [problem, setProblem] = useState('')
-  // A condition would be added again each time.
-  const repeats = operation === 'add_release_condition' ? 'never' : repeat
   const variants = variantsOf(flag.filters)
   const create = useMutation({
-    mutationFn: (body: NewScheduledChange) => createSchedule(teamId, flag.id, body),
+    mutationFn: (body: { payload: SchedulePayload; scheduled_at: string }) => createSchedule(teamId, flag.id, body),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: scheduleKey(teamId, flag.id) })
       toast.success('Change scheduled')
@@ -247,21 +189,8 @@ function ScheduleDialog({ flag, onClose }: { flag: FeatureFlag; onClose: () => v
           ? (Object.values(problems.variants)[0] ?? problems.variantSum)
           : undefined
     if (wrong !== undefined) return setProblem(wrong)
-    const body: NewScheduledChange = { payload: toPayload(), scheduled_at: time.toISOString() }
-    if (repeats !== 'never') {
-      body.is_recurring = true
-      if (repeats === 'cron') {
-        if (cron.trim().split(/\s+/).length !== 5) return setProblem('A cron expression has five fields, such as 0 9 * * 1-5.')
-        body.cron_expression = cron.trim()
-      } else body.recurrence_interval = repeats
-      if (until !== '') {
-        const end = new Date(until)
-        if (!(end.getTime() > time.getTime())) return setProblem('The end must be after the first time.')
-        body.end_date = end.toISOString()
-      }
-    }
     setProblem('')
-    create.mutate(body)
+    create.mutate({ payload: toPayload(), scheduled_at: time.toISOString() })
   }
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
 
@@ -315,35 +244,9 @@ function ScheduleDialog({ flag, onClose }: { flag: FeatureFlag; onClose: () => v
             problems={hasProblems(problems) ? problems.variants : {}}
           />
         )}
-        <Field label={repeats === 'never' ? 'Date and time' : 'First time'} hint={`In your time zone, ${zone}.`}>
+        <Field label="Date and time" hint={`In your time zone, ${zone}.`}>
           <Input type="datetime-local" value={when} onValueChange={setWhen} />
         </Field>
-        {operation !== 'add_release_condition' && (
-          <Field label="Repeat">
-            <Select
-              options={[
-                { value: 'never', label: 'Never' },
-                ...Object.entries(INTERVALS).map(([value, label]) => ({ value: value as Interval, label })),
-                { value: 'cron', label: 'Cron expression', description: 'Such as every weekday at nine' },
-              ]}
-              value={repeat}
-              onChange={setRepeat}
-            />
-          </Field>
-        )}
-        {repeats === 'cron' && (
-          <Field
-            label="Cron expression"
-            hint="Minute, hour, day, month, weekday, in the time zone of the project. It counts from the first time on."
-          >
-            <Input value={cron} onValueChange={setCron} placeholder="0 9 * * 1-5" />
-          </Field>
-        )}
-        {repeats !== 'never' && (
-          <Field label="Until" hint="Leave it empty to go on without an end.">
-            <Input type="datetime-local" value={until} onValueChange={setUntil} />
-          </Field>
-        )}
         <DialogActions>
           <Button onClick={onClose}>Cancel</Button>
           <Button type="submit" variant="primary" loading={create.isPending}>

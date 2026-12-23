@@ -16,8 +16,6 @@ use serde_json::{Map, Value, json};
 use super::fields::{free_key, is_blank, join};
 use super::nodes::quoted;
 use super::{Conversion, Notes, deep_failure, too_deep};
-use crate::check::Ctx;
-use crate::source::SourceError;
 
 /// The columns of `posthog_featureflag` that decide how a flag evaluates.
 #[derive(Clone, Copy)]
@@ -27,45 +25,6 @@ pub struct FlagRow<'a> {
     pub rollout_percentage: Option<f64>,
     /// The payloads are then encrypted text and not JSON.
     pub has_encrypted_payloads: bool,
-    pub old: OldForms,
-}
-
-/// Old forms that the version of the source still reads. An update of PostHog rewrites
-/// them once, in the migrations `1051_backfill_holdout_format` and
-/// `1078_backfill_feature_enrollment_fix`. After that nothing reads them, so one that is
-/// still there has no effect. The default is a source with these migrations.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct OldForms {
-    pub holdout_groups: bool,
-    pub super_groups: bool,
-}
-
-impl OldForms {
-    pub async fn read(ctx: &Ctx<'_>) -> Result<Self, SourceError> {
-        const TABLE: &str = "django_migrations";
-        if !ctx.has_table(TABLE) {
-            return Ok(Self::default());
-        }
-        let sql = "SELECT name::text FROM django_migrations WHERE app = 'posthog'";
-        let names: Vec<(String,)> = ctx.pg(TABLE, sql).all().await?;
-        Ok(Self::of(names.iter().map(|(name,)| name.as_str())))
-    }
-
-    /// From the names of the migrations of the app `posthog` that the source has run.
-    pub fn of<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
-        let (mut any, mut holdout, mut enrollment) = (false, false, false);
-        for name in names {
-            any = true;
-            // One that stands for all before it.
-            let squash = name.starts_with("0001_squash");
-            holdout |= squash || name.starts_with("1051_backfill_holdout");
-            enrollment |= squash || name == "1078_backfill_feature_enrollment_fix";
-        }
-        Self {
-            holdout_groups: any && !holdout,
-            super_groups: any && !enrollment,
-        }
-    }
 }
 
 /// Without `filters`, which can hold customer data.
@@ -74,7 +33,6 @@ impl fmt::Debug for FlagRow<'_> {
         f.debug_struct("FlagRow")
             .field("rollout_percentage", &self.rollout_percentage)
             .field("has_encrypted_payloads", &self.has_encrypted_payloads)
-            .field("old", &self.old)
             .finish_non_exhaustive()
     }
 }
@@ -182,7 +140,6 @@ pub fn convert_flag(row: FlagRow) -> Conversion {
     }
 
     let mut filters = stored.clone();
-    old_forms(&mut filters, row.old, &mut notes);
     ignored(&mut filters, row.rollout_percentage, &mut notes);
     if let Some(Value::Array(groups)) = filters.get_mut("groups") {
         for (i, group) in groups.iter_mut().enumerate() {
@@ -336,40 +293,6 @@ fn fields(
             .is_some_and(|v| !v.is_null() && !wanted.fits(v))
         {
             notes.block(&join(path, key), UNREADABLE);
-        }
-    }
-}
-
-/// What an update of PostHog does with the old forms that the source still reads.
-fn old_forms(filters: &mut Map<String, Value>, old: OldForms, notes: &mut Notes) {
-    let is_list = |value: Option<&Value>| {
-        value
-            .and_then(Value::as_array)
-            .is_some_and(|list| !list.is_empty())
-    };
-    if old.super_groups && is_list(filters.get("super_groups")) {
-        filters.remove("super_groups");
-        if filters.insert("feature_enrollment".into(), true.into()) != Some(true.into()) {
-            let message = "the old early access condition, now `feature_enrollment`";
-            notes.changed("super_groups", message);
-        }
-    }
-    let has_holdout = filters.get("holdout").is_some_and(|h| !is_blank(h));
-    if old.holdout_groups && !has_holdout && is_list(filters.get("holdout_groups")) {
-        let first = &filters["holdout_groups"][0];
-        let id = first["variant"]
-            .as_str()
-            .and_then(|variant| variant.split_once('-'))
-            .and_then(|(_, id)| id.trim().parse::<i64>().ok());
-        let share = match &first["rollout_percentage"] {
-            Value::Null => Some(json!(100)),
-            share => share.is_number().then(|| share.clone()),
-        };
-        if let (Some(id), Some(share)) = (id, share) {
-            filters.remove("holdout_groups");
-            let holdout = json!({"id": id, "exclusion_percentage": share});
-            filters.insert("holdout".into(), holdout);
-            notes.changed("holdout_groups", "the old form of a holdout, now `holdout`");
         }
     }
 }

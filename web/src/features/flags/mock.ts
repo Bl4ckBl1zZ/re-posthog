@@ -103,12 +103,6 @@ export const flags = mockState(() => ({
       executed_at: null,
       failure_reason: null,
       created_by: robin,
-      is_recurring: true,
-      recurrence_interval: 'weekly',
-      cron_expression: null,
-      timezone: 'Europe/Berlin',
-      end_date: '2027-06-30T08:00:00Z',
-      last_executed_at: null,
     },
   ] as ScheduledChange[],
   early: [
@@ -256,12 +250,6 @@ export const mock: MockFeature = (world) => {
       page(state.schedule.filter((item) => item.record_id === query.get('record_id'))),
     'POST /api/projects/:team/scheduled_changes/': ({ body }) => {
       const added = {
-        is_recurring: false,
-        recurrence_interval: null,
-        cron_expression: null,
-        timezone: 'UTC',
-        end_date: null,
-        last_executed_at: null,
         ...body,
         id: state.schedule.length + 1,
         executed_at: null,
@@ -270,11 +258,6 @@ export const mock: MockFeature = (world) => {
       } as unknown as ScheduledChange
       state.schedule.push(added)
       return added
-    },
-    'PATCH /api/projects/:team/scheduled_changes/:id/': ({ params, body }) => {
-      const found = state.schedule.find(({ id }) => String(id) === params.id)
-      if (!found) throw fail(404, 'not_found', 'Not found.')
-      return Object.assign(found, body)
     },
     'DELETE /api/projects/:team/scheduled_changes/:id/': ({ params }) => {
       state.schedule = state.schedule.filter(({ id }) => String(id) !== params.id)

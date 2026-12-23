@@ -2,7 +2,6 @@
 //! how it changes over time.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::iter;
 
 use app_core::error::ApiError;
 use app_core::query::QueryResponse;
@@ -141,11 +140,10 @@ type Found = (i64, u64, Vec<String>);
 /// How many came to the first and the last step, by interval.
 type Line = BTreeMap<usize, (u64, u64)>;
 
-/// One actor: their id if it is needed, the time, the bits and the texts of each event,
-/// and the breakdown value of the first or last one. ClickHouse keeps lists of numbers in
-/// much less memory than lists of tuples. Without texts, that list is empty.
+/// One actor: their id if it is needed, their events, and the breakdown value of the
+/// first or last one.
 #[derive(Deserialize)]
-struct Row(String, Vec<i64>, Vec<u64>, Vec<Vec<String>>, Vec<String>);
+struct Row(String, Vec<Found>, Vec<String>);
 
 /// One value of a breakdown for one actor.
 pub(super) struct Walked {
@@ -340,12 +338,7 @@ impl Plan {
     fn read(&self, line: &[u8]) -> Result<Actor, RunError> {
         let row: Row = serde_json::from_slice(line)
             .map_err(|error| RunError::Other(app_core::clickhouse::Error::Result(error)))?;
-        let Row(id, times, bits, texts, value) = row;
-        let texts = texts.into_iter().chain(iter::repeat(vec![]));
-        let events = times.into_iter().zip(bits).zip(texts);
-        let mut events: Vec<Found> = events
-            .map(|((time, bits), texts)| (time, bits, texts))
-            .collect();
+        let Row(id, mut events, value) = row;
         events.sort_by_key(|(time, steps, _)| (*time, *steps));
         let mut sessions = vec![];
         if self.has_sessions {
@@ -880,7 +873,7 @@ impl Insight<'_> {
         let values = values.map(Breakdown::plain_values);
         let none = || call("splitByChar", [",".into(), "".into()]);
         let (own, one) = match (values, plan.attribution) {
-            (None, _) => (None, call("any", [none()])),
+            (None, _) => (none(), call("any", [none()])),
             (Some(values), attribution @ (Attribution::First | Attribution::Last)) => {
                 let is_list = by.is_some_and(|by| by.breakdown.is_multiple);
                 let filled = compare(CompareOp::NotEq, field(["x"]), "");
@@ -890,9 +883,9 @@ impl Insight<'_> {
                     _ => "argMaxIf",
                 };
                 let filled = if is_list { filled } else { true.into() };
-                (None, call(name, [values, time(), filled]))
+                (none(), call(name, [values, time(), filled]))
             }
-            (Some(values), _) => (Some(values), call("any", [none()])),
+            (Some(values), _) => (values, call("any", [none()])),
         };
         let id = match wanted.ids {
             true => call("toString", [actor.clone()]),
@@ -905,19 +898,18 @@ impl Insight<'_> {
                     let text = call("toString", [field([name])]);
                     call("ifNull", [text, "".into()])
                 });
-                Some(match own {
-                    Some(own) => call("arrayConcat", [own, array(texts)]),
-                    None => array(texts),
-                })
+                call("arrayConcat", [own, array(texts)])
             }
             false => own,
         };
-        let list = |of: Expr| call("groupArray", [of]);
+        let event = tuple([
+            call("toUnixTimestamp64Micro", [time()]),
+            mask.unwrap_or_else(|| 0i64.into()),
+            own,
+        ]);
         let columns = [
             id.named("actor"),
-            list(call("toUnixTimestamp64Micro", [time()])).named("times"),
-            list(mask.unwrap_or_else(|| 0i64.into())).named("bits"),
-            own.map_or_else(|| array([]), list).named("texts"),
+            call("groupArray", [event]).named("events"),
             one.named("value"),
         ];
         Ok(select(columns)

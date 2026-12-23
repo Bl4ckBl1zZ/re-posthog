@@ -1,7 +1,6 @@
 -- Synthetic rows. Team 1 is a project with a second environment (team 2). Team 3 belongs to another organisation.
 BEGIN;
 INSERT INTO django_migrations (app, name, applied) VALUES
-  ('posthog', '1051_backfill_holdout_format', '2026-01-01Z'), ('posthog', '1078_backfill_feature_enrollment_fix', '2026-01-02Z'),
   ('posthog', '1471_example_latest', '2026-12-01Z'), ('posthog', '9001_fork_only_change', '2026-12-02Z');
 INSERT INTO posthog_organization VALUES
   ('00000000-0000-4000-8000-00000000000a', 'Example Org', 'example-org', '2023-01-01Z', false, false, NULL),

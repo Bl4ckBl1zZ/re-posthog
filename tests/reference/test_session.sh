@@ -32,10 +32,6 @@ go --fresh; check "a failed move" 1 $? "${start}reference stage databases;move h
 rm "$T/break"
 go; check "  goes on where it was" 0 $? "reference run --set rehearsal --stage databases;$rest"
 
-rm -r "$T/folder"; echo ask >"$T/break"
-go --fresh; check "finish does not need ask" 1 $? "$start$rest"
-rm "$T/break"
-
 rm -r "$T/folder"; echo the-test >"$T/break"
 go --fresh; check "the move does not need the mirror test" 1 $? "$start$rest"
 rm "$T/break"

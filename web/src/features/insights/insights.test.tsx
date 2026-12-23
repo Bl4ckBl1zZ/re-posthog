@@ -126,15 +126,6 @@ test('results of SQL are rows, and old addresses still work', async () => {
   expect(router.state.location.pathname).toBe('/project/1/insights/insight7')
 })
 
-test('SQL that was saved as a chart is a chart', async () => {
-  renderApp('/project/1/insights/insight7', (world) => {
-    const item = insights(world).items[6]
-    if (item?.query) item.query = { ...item.query, display: 'ActionsBar' }
-  })
-  const chart = within(await screen.findByRole('figure', { name: 'Largest orders' }))
-  expect(chart.getByRole('button', { name: 'Download as PNG' })).toBeTruthy()
-})
-
 test('trends as a box plot and as heat maps', async () => {
   const { world, user } = renderApp('/project/1/insights/insight1')
   const choose = async (name: string) => {

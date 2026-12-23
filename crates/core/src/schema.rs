@@ -13,7 +13,7 @@ use crate::clickhouse::{self, ClickHouse, Statement};
 static POSTGRES: Migrator = sqlx::migrate!("../../migrations/postgres");
 
 /// In order. Never change a released file: add another one.
-const CLICKHOUSE: &[(&str, &str)] = &[
+const CLICKHOUSE: [(&str, &str); 9] = [
     (
         "0001_events",
         include_str!("../../../migrations/clickhouse/0001_events.sql"),
@@ -35,10 +35,6 @@ const CLICKHOUSE: &[(&str, &str)] = &[
         include_str!("../../../migrations/clickhouse/0004_errors.sql"),
     ),
     (
-        "0005_logs",
-        include_str!("../../../migrations/clickhouse/0005_logs.sql"),
-    ),
-    (
         "0006_ai",
         include_str!("../../../migrations/clickhouse/0006_ai.sql"),
     ),
@@ -49,6 +45,10 @@ const CLICKHOUSE: &[(&str, &str)] = &[
     (
         "0007_custom_properties",
         include_str!("../../../migrations/clickhouse/0007_custom_properties.sql"),
+    ),
+    (
+        "0008_web_columns",
+        include_str!("../../../migrations/clickhouse/0008_web_columns.sql"),
     ),
 ];
 
@@ -232,14 +232,14 @@ async fn apply_clickhouse(
     .await?;
     let applied = String::from_utf8_lossy(&applied);
     let applied: Vec<_> = applied.lines().collect();
-    let last = CLICKHOUSE.iter().map(|(name, _)| *name).max();
+    let last = CLICKHOUSE.map(|(name, _)| name).into_iter().max();
     let last = last.unwrap_or_default();
     let is_known = |name: &str| CLICKHOUSE.iter().any(|(known, _)| *known == name);
     if let Some(name) = applied.iter().rev().find(|name| !is_known(name)) {
         let found = format!("migration {name}");
         return Err(unknown(CLICKHOUSE_NAME, &found, last, *name > last));
     }
-    for &(name, file) in CLICKHOUSE {
+    for (name, file) in CLICKHOUSE {
         if applied.contains(&name) {
             continue;
         }

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::{Built, Found, Pick, Results, Web, ask, columns, in_session, is_page, timestamp};
 use crate::hogql::Action;
-use crate::hogql::ast::{CompareOp, Query};
+use crate::hogql::ast::{Expr, Query};
 use crate::hogql::build::*;
 use crate::insights::Insight;
 
@@ -20,41 +20,28 @@ fn shown(web: &Web) -> impl Iterator<Item = &Action> {
 fn build(web: &Web) -> Built<(Query, ())> {
     let matches = shown(web).map(|action| web.target.action("events", &action.steps));
     let matches: Vec<_> = matches.collect::<Built<_>>()?;
-    let mut inner = select([
-        expr_template("any(person_id)", &[])?.named("w_person"),
-        expr_template("min(session.$start_timestamp)", &[])?.named("w_start"),
-    ]);
-    let start = field(["w_start"]);
-    let people = || field(["w_person"]);
-    let mut outer = select([
-        call("uniqIf", [people(), web.now(&start)]).named("n"),
-        call("uniqIf", [people(), web.before(&start)]).named("b"),
+    let time = timestamp();
+    let (now, before) = (web.now(&time), web.before(&time));
+    let people = |when: Expr| call("uniqIf", [field(["person_id"]), when]);
+    let mut query = select([
+        people(now.clone()).named("n"),
+        people(before.clone()).named("b"),
     ]);
     for (index, action) in matches.iter().enumerate() {
-        for (letter, when) in [
-            ("n", web.now(&timestamp())),
-            ("b", web.before(&timestamp())),
-        ] {
-            let name = format!("w_{letter}{index}");
-            let count = call("countIf", [and([action.clone(), when])]);
-            inner = inner.column(count.named(&name));
-            let did = compare(CompareOp::Gt, field([name.as_str()]), 0);
-            outer = outer
-                .column(call("sum", [field([name.as_str()])]).named(format!("{letter}t{index}")))
-                .column(call("uniqIf", [people(), did]).named(format!("{letter}p{index}")));
+        for (letter, when) in [("n", &now), ("b", &before)] {
+            let did = and([action.clone(), when.clone()]);
+            query = query
+                .column(call("countIf", [did.clone()]).named(format!("{letter}t{index}")))
+                .column(people(did).named(format!("{letter}p{index}")));
         }
     }
-    let inner = inner
+    let query = query
         .from("events")
-        .filter(web.during(&timestamp()))
+        .filter(web.during(&time))
         .filter(in_session())
         .filter(or([is_page()].into_iter().chain(matches)))
-        .filter(web.event_filters(Pick::All)?)
-        .group_by([field(["$session_id"])]);
-    let outer = outer
-        .from_query(inner.build(), "w")
-        .filter(web.during(&start));
-    Ok((outer.build(), ()))
+        .filter(web.event_filters(Pick::All)?);
+    Ok((query.build(), ()))
 }
 
 pub(super) async fn run(insight: &Insight<'_>, web: &Arc<Web>) -> Found {

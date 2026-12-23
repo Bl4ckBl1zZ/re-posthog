@@ -1,10 +1,12 @@
 //! The queries of web analytics, in PostHog's formats.
 //!
-//! As there, visits count for the period in which their session started, and events only
-//! if they are in one of the periods themselves.
+//! As there, sessions count for the period in which they started, and events only if they
+//! are in one of the periods themselves. Tables by a property of the event, such as the
+//! page or the country, count by the time of the event.
 
 mod goals;
 mod overview;
+mod sessions;
 mod stats;
 mod tables;
 
@@ -186,10 +188,13 @@ impl Web {
     }
 
     fn event_filters(&self, pick: Pick) -> Built<Expr> {
+        self.filters_on_events(&picked(&self.node.properties, pick))
+    }
+
+    fn filters_on_events(&self, filters: &Value) -> Built<Expr> {
         let mut all = vec![];
-        let filters = picked(&self.node.properties, pick);
-        if !is_empty(&filters) {
-            all.push(self.target.filter("events", Scope::Event, &filters)?);
+        if !is_empty(filters) {
+            all.push(self.target.filter("events", Scope::Event, filters)?);
         }
         if self.node.filter_test_accounts == Some(true) {
             all.push(self.target.without_test_accounts("events", Scope::Event)?);

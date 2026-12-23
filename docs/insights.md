@@ -52,8 +52,6 @@ million events, and measures all insights over 7, 30 and 180 days.
 - ClickHouse runs two queries at a time. The others wait, and people take turns: a
   dashboard with 20 tiles does not hold up the insight of somebody else.
 - Equal queries at the same time run once, and all get the answer.
-- Results are kept for 3 minutes, and those of more than a week for 15. A result that
-  took long is kept for a minute per second, at most an hour. Refresh always runs again.
 - All queries of people together have a memory limit (`max_memory_usage_for_user` in
   `deploy/compose.yml`), so that there is always room to store events. A query that needed
   more than was left runs again alone. It fails only if it needs too much by itself.

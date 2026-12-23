@@ -238,11 +238,10 @@ async fn a_real_posthog_is_mirrored_copied_and_compared() {
         "",
     );
     let mirrored = "SELECT uniqExact(uuid) AS count FROM events \
-                    WHERE JSONExtractString(properties, '$mirrored_by') = 'rehearsal-1' \
-                    AND NOT startsWith(event, '$ai_')";
+                    WHERE JSONExtractString(properties, '$mirrored_by') = 'rehearsal-1'";
     let wanted = here.len() as u64;
     until("the mirrored events", 180, async || {
-        count(&source, mirrored).await == wanted - 1
+        count(&source, mirrored).await == wanted
     })
     .await;
     let direct = "SELECT count() AS count FROM events WHERE event LIKE 'direct%'";
@@ -252,18 +251,7 @@ async fn a_real_posthog_is_mirrored_copied_and_compared() {
     .await;
     let texts = "SELECT count() AS count FROM ai_events \
                  WHERE trace_id IN ('before', 'after') AND input != ''";
-    // A service of its own stores them, which a small PostHog can lack.
-    let mut has_ai = false;
-    for _ in 0..180 {
-        has_ai = count(&source, texts).await == 2;
-        if has_ai {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    if !has_ai {
-        println!("NOT CHECKED: this PostHog has not stored the AI events");
-    }
+    until("the texts", 180, async || count(&source, texts).await == 2).await;
     let blocks = format!(
         "SELECT toUInt64(sum(event_count)) AS count FROM session_replay_events \
          WHERE session_id = '{session}'"
@@ -317,17 +305,8 @@ async fn a_real_posthog_is_mirrored_copied_and_compared() {
         let rows = client.statement(sql).rows::<Id>().await.unwrap();
         rows.into_iter().map(|row| row.uuid).collect()
     };
-    let without = if has_ai {
-        ""
-    } else {
-        "WHERE NOT startsWith(event, '$ai_')"
-    };
-    let at_source = ids(
-        &source,
-        &format!("SELECT DISTINCT uuid FROM events {without}"),
-    )
-    .await;
-    let at_target = ids(&ours, &format!("SELECT uuid FROM events FINAL {without}")).await;
+    let at_source = ids(&source, "SELECT DISTINCT uuid FROM events").await;
+    let at_target = ids(&ours, "SELECT uuid FROM events FINAL").await;
     assert_eq!(at_target.len(), at_source.len());
     let set = |ids: Vec<Uuid>| ids.into_iter().collect::<BTreeSet<_>>();
     assert_eq!(set(at_target), set(at_source));
@@ -338,7 +317,7 @@ async fn a_real_posthog_is_mirrored_copied_and_compared() {
         input: String,
         output: String,
     }
-    for trace in ["before", "after"].into_iter().filter(|_| has_ai) {
+    for trace in ["before", "after"] {
         let sql = "SELECT JSONExtractRaw(properties, '$ai_input') AS input, \
                    JSONExtractRaw(properties, '$ai_output_choices') AS output FROM events FINAL \
                    WHERE JSONExtractString(properties, '$ai_trace_id') = {trace:String}";

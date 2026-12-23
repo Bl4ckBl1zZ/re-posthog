@@ -254,13 +254,6 @@ async fn numbers() {
             format!("Chrome 3; Safari 1; {none} 1"),
         ),
         (
-            with(
-                by(json!({"breakdown": "concat(properties.$browser, '/?')", "breakdown_type": "hogql", "breakdown_normalize_url": true})),
-                shown("ActionsPie"),
-            ),
-            "Chrome 3; / 1; Safari 1".into(),
-        ),
-        (
             with(browser.clone(), views("weekly_active")),
             format!("Chrome [1,1,1,1,1] 5; Safari [1,1,1,1,1] 5; {none} [0,0,0,0,1] 1"),
         ),

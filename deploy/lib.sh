@@ -78,10 +78,9 @@ http_answer() {
     host=$(inspect "$(container app)" '{{range .NetworkSettings.Networks}}{{println .IPAddress}}{{end}}' | head -1) port=8000
   fi
   # shellcheck disable=SC2016  # expanded by the inner shell
-  local ask='exec 3<> "/dev/tcp/$1/$2" || exit
+  local ask='exec 3<> "/dev/tcp/$1/$2"
     printf "GET %s HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" "$3" >&3
-    read -r _ status _ <&3 || exit
-    echo "$status"
+    read -r _ status _ <&3; echo "$status"
     end=$(printf "\r")
     while read -r line <&3 && [[ $line != "$end" ]]; do :; done
     cat <&3 || true'
@@ -103,16 +102,10 @@ wait_ready() {
     answer=$(http_answer /_ready)
     status=${answer%%$'\n'*}
     if [[ $status == 200 ]]; then return 0; fi
-    # The disk failed, or the log is not the one of this database. Then it stays up,
-    # and looks again every 30 seconds. Before its first start it only waits for Postgres.
-    if [[ $answer == *'no events are accepted'* ]] &&
-      ! docker logs --since 10s "$(container app)" 2>&1 | grep -q 'Postgres does not answer, so nobody knows'; then
+    # Then it stays up without accepting events, and tries again every 30 seconds.
+    if [[ $answer == *'because of the disk'* ]]; then
       refused=${refused:-$SECONDS}
-      if ((SECONDS > refused + 45)); then
-        warn "THE APP ACCEPTS NO EVENTS: its disk fails, or its log is missing, too old or another one. See docs/operations.md. It says:"
-        docker logs "$(container app)" 2>&1 | grep -E 'NO EVENTS ARE ACCEPTED|the disk failed' | tail -1 >&2 || true
-        break
-      fi
+      if ((SECONDS > refused + 45)); then warn "THE DISK OF THE APP FAILS, so no events are accepted. Look at the disk and the kernel log."; break; fi
     else
       refused=''
     fi
@@ -125,7 +118,7 @@ wait_ready() {
       deadline=$((SECONDS + $(setting READY_TIMEOUT 600)))
     fi
     # It tries again, which helps if a database went away meanwhile, but no other way.
-    if docker logs --since "$(inspect "$(container app)" '{{.State.StartedAt}}')" "$(container app)" 2>&1 | grep -qE 'refuses migration|executing migration|previously applied|waiting for the databases.*ClickHouse error'; then
+    if docker logs --since "$(inspect "$(container app)" '{{.State.StartedAt}}')" "$(container app)" 2>&1 | grep -qE 'executing migration|previously applied|waiting for the databases.*ClickHouse error'; then
       started=${started:-$SECONDS}
       if ((SECONDS > started + 30)); then warn "an update of the database schema fails"; break; fi
     fi

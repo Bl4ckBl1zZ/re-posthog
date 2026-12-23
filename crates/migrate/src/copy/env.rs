@@ -10,7 +10,6 @@ use super::access::{self, Project};
 use super::row::Old;
 use crate::check::Ctx;
 use crate::check::accounts::default_mode;
-use crate::convert::OldForms;
 use crate::crypto::KeyRing;
 
 pub struct Team {
@@ -37,8 +36,6 @@ pub struct Env {
     pub revoked: BTreeSet<String>,
     pub tags: BTreeMap<String, String>,
     pub contexts: BTreeMap<String, String>,
-    /// Old forms of flags that the source still reads.
-    pub old_flags: OldForms,
     /// Number and model name.
     pub content_types: BTreeMap<i64, String>,
 }
@@ -117,7 +114,6 @@ impl Env {
             revoked: revoked.iter().map(|row| row.id("secure_value")).collect(),
             tags: names(&whole(ctx, "posthog_tag").await?, "name"),
             contexts: names(&whole(ctx, "posthog_evaluationcontext").await?, "name"),
-            old_flags: OldForms::read(ctx).await?,
             content_types: content_types
                 .iter()
                 .filter_map(|row| Some((row.number("id")?, row.text("model")?.to_owned())))

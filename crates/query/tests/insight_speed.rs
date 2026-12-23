@@ -36,7 +36,7 @@ async fn write(context: &Context, sql: &str, params: &[(&str, u64)]) {
     statement
         .setting("max_execution_time", 1800)
         // These two filled 90 million events with 8 cores and 14 GB.
-        .setting("min_insert_block_size_rows", number("BLOCK", 500_000))
+        .setting("min_insert_block_size_rows", 500_000)
         .setting("max_memory_usage", 2_500_000_000_u64)
         .execute()
         .await
@@ -64,8 +64,7 @@ async fn fill() {
             write(context, include_str!("insight_speed.sql"), &params).await;
         }
     });
-    let at_once = number("INSERTS", 8) as usize;
-    batches.buffered(at_once).collect::<Vec<_>>().await;
+    batches.buffered(8).collect::<Vec<_>>().await;
     let persons = "INSERT INTO persons SELECT {team:Int64}, toUUID(concat('00000000-0000-4000-8000-', \
         leftPad(hex(number), 12, '0'))), concat('{\"email\":\"user-', toString(number), '@example.com\",\"plan\":\"', \
         ['free','free','free','pro','team'][1 + number % 5], '\"}'), true, \

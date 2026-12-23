@@ -10,6 +10,7 @@ use crate::dates::DateRange;
 use crate::filters::{Filters, Rules, Scope as FilterScope};
 
 use super::ast::{self, ArithmeticOp, CompareOp, Constant, Expr, ExprKind};
+use super::channel::{Entry, channel_type};
 use super::error::{Error, Result, Span};
 use super::functions::{self, Kind};
 use super::macros;
@@ -1165,6 +1166,40 @@ impl Compiler<'_> {
         self.made_condition(condition, view, &alias, span)
     }
 
+    /// `channelType(source, medium, campaign, domain, url, gclid, fbclid, gad_source)`
+    /// for insights that make sessions themselves.
+    fn channel(&mut self, args: &[Expr], span: Span) -> Result<Typed> {
+        let args = args.iter().map(|arg| Ok(self.raw(arg)?.sql));
+        let args: Vec<Sql> = args.collect::<Result<_>>()?;
+        let Ok(
+            [
+                source,
+                medium,
+                campaign,
+                domain,
+                url,
+                gclid,
+                fbclid,
+                gad_source,
+            ],
+        ) = <[Sql; 8]>::try_from(args)
+        else {
+            return Err(Error::new("`channelType` needs 8 values.", span));
+        };
+        let entry = Entry {
+            source,
+            medium,
+            campaign,
+            domain,
+            url,
+            gclid,
+            fbclid,
+            gad_source,
+        };
+        let channel = channel_type(&mut self.shared, &entry);
+        Ok(Typed::new(channel, Type::new(Base::String)))
+    }
+
     /// `matchesAction('Signed up')`, also with the id of the action.
     fn matches_action(&mut self, args: &[Expr], span: Span) -> Result<Typed> {
         let env = self.shared.env;
@@ -1780,6 +1815,9 @@ impl Compiler<'_> {
         let Some((function, combinators)) = functions::find(&call.name) else {
             if call.name.eq_ignore_ascii_case("matchesAction") {
                 return self.matches_action(&call.args, span);
+            }
+            if call.name == "channelType" {
+                return self.channel(&call.args, span);
             }
             if let Some(made) = macros::expand(call, span)? {
                 return self.raw(&made);

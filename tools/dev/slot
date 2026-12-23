@@ -304,8 +304,7 @@ echo "$$ $(pid_start $$) $(date +%s) $lane $mem $token $label" >"$holder"
   # shellcheck disable=SC2016  # expanded by sh
   sudo -n sh -c 'mkdir -p "$1" && echo "$2" >"$1/cgroup.procs"' sh "$CGROUPS/$token" "$BASHPID" </dev/null ||
     { echo "slot: cannot create a cgroup for the job" >&2; exit 125; }
-  # Incremental data took 40 % of all build folders, and jobs are too far apart to gain by it.
-  export REWRITE_SLOT_TOKEN=$token CARGO_BUILD_JOBS=7 CARGO_INCREMENTAL=0
+  export REWRITE_SLOT_TOKEN=$token CARGO_BUILD_JOBS=7
   export NEXTEST_TEST_THREADS=${NEXTEST_TEST_THREADS:-7} RUST_TEST_THREADS=${RUST_TEST_THREADS:-7}
   exec setsid setpriv --pdeathsig KILL env --default-signal=INT,QUIT,TERM,HUP \
     nice -n 10 ionice -c 2 -n 7 "$@"

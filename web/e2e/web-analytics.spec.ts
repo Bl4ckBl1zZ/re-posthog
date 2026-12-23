@@ -3,6 +3,10 @@ import { expect, test } from './fixtures'
 test('web analytics', async ({ page, checkPage }) => {
   await page.goto('/project/1/web')
   await expect(page.getByRole('table', { name: 'Pages' })).toBeVisible()
+  // Tiles ask for their numbers when someone scrolls to them.
+  for (const name of ['Sources', 'Devices', 'Geography', 'Goals', 'Retention', 'Active hours']) {
+    await page.getByRole('heading', { name, exact: true }).scrollIntoViewIfNeeded()
+  }
   await expect(page.getByRole('table', { name: 'Goals' })).toBeVisible()
   await expect(page.getByText('Calculating…')).toHaveCount(0)
   await checkPage('web-overview')

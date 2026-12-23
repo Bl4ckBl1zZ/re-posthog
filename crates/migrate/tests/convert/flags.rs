@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 
 use app_migrate::convert::{
-    CohortRow, Conversion, FlagRow, NoteKind, OldForms, Outcome, convert_cohort, convert_flag,
+    CohortRow, Conversion, FlagRow, NoteKind, Outcome, convert_cohort, convert_flag,
 };
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
@@ -284,7 +284,6 @@ fn convert(filters: &Value, column: Option<f64>) -> Conversion {
         filters,
         rollout_percentage: column,
         has_encrypted_payloads: false,
-        old: OldForms::default(),
     })
 }
 
@@ -656,7 +655,6 @@ fn payloads_stay_as_they_are() {
         filters: &stored,
         rollout_percentage: None,
         has_encrypted_payloads: true,
-        old: OldForms::default(),
     };
     assert_eq!(paths(&convert_flag(row), NoteKind::Unsupported), ["groups"]);
 }
@@ -1061,88 +1059,4 @@ fn old_groups_are_marked_for_flags() {
     }
     let filters = json!({"properties": {"type": "AND", "values": [{"type": "cohort", "key": "id", "value": 5}]}});
     assert_eq!(convert(Some(&filters)).value["filters"], filters);
-}
-
-/// A source from before the migrations of PostHog that rewrite the old forms still reads
-/// them, so they must go on to work.
-#[test]
-fn old_sources() {
-    let all = OldForms {
-        holdout_groups: true,
-        super_groups: true,
-    };
-    let convert = |filters: &Value, old| {
-        convert_flag(FlagRow {
-            filters,
-            rollout_percentage: None,
-            has_encrypted_payloads: false,
-            old,
-        })
-    };
-    let joined = json!([{"properties": [{"key": "$feature_enrollment/k"}]}]);
-    let stored = json!({"groups": [], "super_groups": joined,
-        "holdout_groups": [{"variant": "holdout-7", "rollout_percentage": 10}]});
-    let result = convert(&stored, all);
-    let now = json!({"groups": [], "feature_enrollment": true,
-        "holdout": {"id": 7, "exclusion_percentage": 10}});
-    assert_eq!(result.value, now);
-    assert_eq!(result.outcome, Outcome::Ready);
-    assert_eq!(
-        paths(&result, NoteKind::Changed),
-        ["super_groups", "holdout_groups"]
-    );
-    assert_eq!(paths(&result, NoteKind::Lossy), Vec::<String>::new());
-    assert_eq!(convert(&result.value, all).value, now);
-    // Each on its own.
-    let one = OldForms {
-        holdout_groups: false,
-        ..all
-    };
-    let result = convert(&stored, one);
-    assert_eq!(
-        result.value,
-        json!({"groups": [], "feature_enrollment": true})
-    );
-    assert_eq!(paths(&result, NoteKind::Lossy), ["holdout_groups"]);
-    // The new form wins, and what the update skips is skipped here.
-    let holdout = json!({"id": 1, "exclusion_percentage": 5});
-    let stored = json!({"groups": [], "super_groups": [], "holdout": holdout,
-        "holdout_groups": [{"variant": "holdout-7"}]});
-    assert_eq!(
-        convert(&stored, all).value,
-        json!({"groups": [], "holdout": holdout})
-    );
-    for odd in [
-        json!([{"variant": "seven"}]),
-        json!([1]),
-        json!({"variant": "holdout-7"}),
-    ] {
-        let result = convert(&json!({"groups": [], "holdout_groups": odd}), all);
-        assert_eq!(result.value, json!({"groups": []}));
-    }
-    let result = convert(&json!({"holdout_groups": [{"variant": "holdout-7"}]}), all);
-    assert_eq!(
-        result.value["holdout"],
-        json!({"id": 7, "exclusion_percentage": 100})
-    );
-}
-
-#[test]
-fn which_sources_read_old_forms() {
-    let of = |names: &[&str]| {
-        let old = OldForms::of(names.iter().copied());
-        (old.holdout_groups, old.super_groups)
-    };
-    assert_eq!(of(&["0001_initial", "1050_rename"]), (true, true));
-    assert_eq!(
-        of(&["0001_initial", "1051_backfill_holdout_format"]),
-        (false, true)
-    );
-    let both = [
-        "1051_backfill_holdout_format",
-        "1078_backfill_feature_enrollment_fix",
-    ];
-    assert_eq!(of(&both), (false, false));
-    assert_eq!(of(&["0001_squash_2026_09_07_initial"]), (false, false));
-    assert_eq!(of(&[]), (false, false));
 }

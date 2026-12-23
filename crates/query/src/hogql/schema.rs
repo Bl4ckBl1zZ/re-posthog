@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use app_core::ids::TeamId;
 use chrono_tz::Tz;
 
+use super::bots::virtual_property;
 use super::channel::{ChannelRule, Entry, channel_type};
 use super::error::{Error, Result, Span};
 use super::sql::*;
@@ -255,6 +256,7 @@ const SESSIONS: &[ColumnInfo] = &[
         Base::String,
         "Last link to another site that was clicked",
     ),
+    hidden("$ad_ids", Base::String, "Names of all ad ids"),
     hidden("$entry_gclsrc", Base::String, "First gclsrc"),
     hidden("$entry_dclid", Base::String, "First dclid"),
     hidden("$entry_gbraid", Base::String, "First gbraid"),
@@ -372,9 +374,8 @@ pub(crate) fn json_value(shared: &mut Shared, json: Sql, path: &[Key]) -> Sql {
 }
 
 /// Event properties that have a column of their own, which holds what [`json_value`]
-/// gives: see `0003_property_columns.sql`, `0004_errors.sql` and `0006_ai_properties.sql` in
-/// `migrations/clickhouse`.
-pub(crate) const PROPERTY_COLUMNS: [(&str, &str); 36] = [
+/// gives: see 0003, 0004, 0006 and 0008 in `migrations/clickhouse`.
+pub(crate) const PROPERTY_COLUMNS: [(&str, &str); 41] = [
     ("$current_url", "p_current_url"),
     ("$pathname", "p_pathname"),
     ("$host", "p_host"),
@@ -411,6 +412,30 @@ pub(crate) const PROPERTY_COLUMNS: [(&str, &str); 36] = [
     ("$ai_output_tokens", "p_ai_output_tokens"),
     ("$ai_latency", "p_ai_latency"),
     ("$ai_is_error", "p_ai_is_error"),
+    ("$prev_pageview_pathname", "p_prev_pageview_pathname"),
+    ("$prev_pageview_duration", "p_prev_pageview_duration"),
+    ("$external_click_url", "p_external_click_url"),
+    ("fbclid", "p_fbclid"),
+    ("gad_source", "p_gad_source"),
+];
+
+/// The names that `p_ad_ids` can have, in the order in which they are shown.
+const AD_IDS: [&str; 15] = [
+    "gclid",
+    "gad_source",
+    "gclsrc",
+    "dclid",
+    "gbraid",
+    "wbraid",
+    "fbclid",
+    "msclkid",
+    "twclid",
+    "li_fat_id",
+    "mc_cid",
+    "igshid",
+    "ttclid",
+    "_kx",
+    "irclid",
 ];
 
 /// The JSON of all properties whose names do not start with `$`: see
@@ -610,6 +635,15 @@ impl TableUse {
         if path.is_empty() {
             return (json, Type::new(Base::Json));
         }
+        if let (Some(PropertyOwner::Event), [Key::Name(name)]) = (owner, path)
+            && name.starts_with("$virt_")
+        {
+            let mut read = |name: &str| self.event_property(shared, &[Key::Name(name.to_owned())]);
+            let (agent, lib) = (read("$raw_user_agent"), read("$lib"));
+            if let Some(found) = virtual_property(name, &agent, &lib) {
+                return found;
+            }
+        }
         let value = match owner {
             Some(PropertyOwner::Event) => self.event_property(shared, path),
             _ => json_value(shared, json, path),
@@ -786,6 +820,20 @@ impl TableUse {
                 [Sql::Text("second"), session_start(), session_end()],
             )
         };
+        if name == "$ad_ids" {
+            self.more.insert("p_ad_ids");
+            let list = func("splitByChar", [Sql::Text(","), row("p_ad_ids")]);
+            let found = func("groupUniqArrayArray", [list]);
+            let one = shared.name('x');
+            let is_found = func("has", [found, Sql::Name(one)]);
+            let all = Sql::Array(AD_IDS.map(Sql::Text).into());
+            let known = func(
+                "arrayFilter",
+                [Sql::Lambda(vec![one], Box::new(is_found)), all],
+            );
+            let text = func("arrayStringConcat", [known, Sql::Text(",")]);
+            return func("nullIf", [text, Sql::Text("")]);
+        }
         let mut property = |name: &str| self.event_property(shared, &[Key::Name(name.to_owned())]);
         // Rows without the property are left out by these functions.
         let first = |value| func("argMin", [value, row("timestamp")]);
@@ -1112,12 +1160,14 @@ mod tests {
             include_str!("../../../../migrations/clickhouse/0003_property_columns.sql"),
             include_str!("../../../../migrations/clickhouse/0004_errors.sql"),
             include_str!("../../../../migrations/clickhouse/0006_ai_properties.sql"),
+            include_str!("../../../../migrations/clickhouse/0008_web_columns.sql")
         );
         let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
         let made: Vec<String> = words(file)
             .split("ADD COLUMN IF NOT EXISTS ")
             .filter(|part| part.starts_with("p_"))
             .map(|part| part.split(" CODEC").next().unwrap_or_default().to_owned())
+            .filter(|column| !column.starts_with("p_ad_ids"))
             .collect();
         let expected = PROPERTY_COLUMNS.iter().map(|(name, column)| {
             format!(
