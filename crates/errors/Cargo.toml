@@ -25,6 +25,7 @@ moka = { workspace = true, features = ["sync"] }
 proguard.workspace = true
 regex.workspace = true
 reqwest.workspace = true
+rustc-demangle.workspace = true
 rustix.workspace = true
 semver.workspace = true
 serde.workspace = true
