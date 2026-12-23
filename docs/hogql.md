@@ -162,17 +162,11 @@ All of these give an error that says so, with its position:
 - `modifiers` are ignored.
 - `NULL LIKE NULL` is false when neither side is a constant.
 - A filter on `distinct_id` of persons does not find persons without events.
-<<<<<<< HEAD
 - `{filters(column AS 'key')}` and `{filters.compareDate(...)}` do not exist.
-- `matchesInsight` and `sparkline` give an error. They come later.
-=======
-- `{filters.breakdown}`, `{filters(...)}`, `{filters.interval('week')}` and
-  `compareFilter.compare_to` do not exist.
 - `matchesInsight` gives an error. It comes later.
 - `getSurveyResponse` and `uniqueSurveySubmissionsFilter` work as in PostHog. `explainCSPReport`,
   `embedText`, `languageCodeToName`, `getTrafficType`, `isLikelyBot` and the like, `lookupDomainType` and
   its relatives, `tumble`, `hop`, `percentile_cont` and the `$virt_` columns do not exist.
->>>>>>> eea7c58 (More of PostHog's SQL, with a test of what people save)
 - `convertCurrency` has rates until 2024: see `docs/insights.md`.
 - `behavioral` filters find people who did an event or action, once or so many times,
   in a time. Other behaviour needs a cohort.

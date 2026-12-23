@@ -65,7 +65,7 @@ test("a chart is saved, opened again and shown as an insight", async ({ page, da
 
   // Another browser has no tab of it.
   await page.evaluate(() => localStorage.clear());
-  await page.getByRole("link", { name: "Open in SQL editor" }).click();
+  await page.getByRole("link", { name: "Open in the SQL editor" }).click();
   await expect(page.getByRole("textbox", { name: "SQL" })).toContainText("INTERVAL 30 DAY");
   await expect(page.getByRole("combobox", { name: "Show as" })).toHaveText("Line chart");
   await page.getByRole("combobox", { name: "Show as" }).click();
