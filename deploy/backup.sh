@@ -33,7 +33,7 @@
 #   .partial-<id>/  not complete. A folder without SHA256SUMS is not either.
 
 RCLONE=ghcr.io/rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
-HELPER='' WATCHER='' GUARD='' OWNER='' BACKUP_ID='' START_AGAIN=''
+HELPER='' PREPARING='' WATCHER='' GUARD='' OWNER='' BACKUP_ID='' START_AGAIN=''
 # More options for the helper containers. The tests set labels with it.
 read -ra HELPER_OPTIONS <<< "${HELPER_OPTIONS:-}"
 
@@ -74,8 +74,14 @@ on_exit() {
   if [[ -n $GUARD ]]; then thaw || true; fi
   if [[ -n $WATCHER ]]; then docker rm -f "$WATCHER" > /dev/null 2>&1 || true; fi
   if [[ -n $START_AGAIN ]]; then docker start "$APP" > /dev/null || true; fi
-  # It has hard links to files that the app writes to.
-  if ((code)) && [[ -n $HELPER ]]; then helper clean <<< 'rm -rf /data/.backup-*' 2> /dev/null || true; fi
+  # What is not complete goes at once: the disk may be full, and .backup-* has hard
+  # links to files that the app writes to.
+  if ((code)) && [[ -n $HELPER ]]; then
+    if [[ -n $BACKUP_ID ]]; then
+      helper clean "$BACKUP_ID" <<< 'rm -rf /data/.backup-* "/backups/.partial-$1" /backups/.recordings /backups/.clickhouse/*' 2> /dev/null || true
+    fi
+    if [[ -n $PREPARING ]]; then drop_prepared; fi
+  fi
   helper_stop
   if ((code)) && restore_pending; then
     echo "The restore is not finished, and the app is stopped. Go on with:" >&2

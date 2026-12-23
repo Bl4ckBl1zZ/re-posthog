@@ -92,6 +92,7 @@ restore() {
   stamp=$(date -u +%Y%m%dt%H%M%Sz)
   printf '%s\n' "id=$id" "stamp=$stamp" "keep_log=$keep_log" "image=$image" "with_version=$with_version" "owner=$OWNER" > "$STATE.new"
   sync "$STATE.new"
+  PREPARING=''
   mv "$STATE.new" "$STATE"
   # Its name too, or a power loss later would leave a restore that nobody finishes.
   sync "$(dirname "$STATE")"
@@ -102,8 +103,10 @@ restore() {
 
 prepare() {
   # Of a restore or backup that was killed.
-  helper clean <<< 'rm -rf /data/.new /data/.new-* /data/.backup-*'
+  drop_prepared
   check_space "$1"
+  # shellcheck disable=SC2034  # used by on_exit
+  PREPARING=1
   say "loading the databases next to the current ones"
   sql "DROP DATABASE IF EXISTS analytics_new WITH (FORCE)"
   sql "CREATE DATABASE analytics_new"
@@ -148,6 +151,12 @@ mv /data/.new/blobs /data/.new-blobs
 rmdir /data/.new
 sync -f /data
 END
+}
+
+drop_prepared() {
+  helper clean <<< 'rm -rf /data/.new /data/.new-* /data/.backup-* /backups/.clickhouse/*' || true
+  sql "DROP DATABASE IF EXISTS analytics_new WITH (FORCE)" > /dev/null || true
+  ch "DROP DATABASE IF EXISTS analytics_new SYNC" || true
 }
 
 # Room for the new data next to the old, for each disk that holds some of it.
@@ -200,6 +209,7 @@ switch_over() {
       if ! database_exists analytics_new; then die "cannot move ingestion back in the log"; fi
       rm "$STATE"
       docker start "$APP" > /dev/null
+      drop_prepared
       die "the log on this server cannot be used. The data was not changed; try without --keep-log."
     fi
   fi
