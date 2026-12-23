@@ -41,22 +41,23 @@ fi
 trap 'echo "failed: line $LINENO: $BASH_COMMAND" >&2' ERR
 page=/source/docs/install.md
 check() { echo "ok: page: $1"; }
-# The indented blocks of a section, one per call: block <heading> <number>
+# The indented blocks of a section, one per call: block <heading without its number> <number>
 block() {
   awk -v heading="## $1" -v wanted="$2" '
-    /^##+ / { inside = ($0 == heading) }
+    /^##+ / { title = $0; sub(/^## [0-9]+\. /, "## ", title); inside = (title == heading) }
     inside && /^    / { if (!open) { n++; open = 1 } if (n == wanted) print substr($0, 5); next }
     inside && /^$/ && open { if (n == wanted) print ""; next }
-    { open = 0 }' "$page"
+    { open = 0 }
+    END { if (n < wanted) { print "docs/install.md has no block " wanted " in: " heading > "/dev/stderr"; exit 1 } }' "$page"
 }
-block '1. Install' 1 > /tmp/install
+block Install 1 > /tmp/install
 cat /tmp/install
 bash -e /tmp/install
 check 'the commands of the first step'
 
 echo '127.0.0.1 analytics.example.com' >> /etc/hosts
 # Only this is not on the page: certificates of its own, since nobody can reach this machine.
-{ printf '{\n\tlocal_certs\n\tskip_install_trust\n}\n'; block '2. Reverse proxy' 1; } > /etc/caddy/Caddyfile
+{ printf '{\n\tlocal_certs\n\tskip_install_trust\n}\n'; block 'Reverse proxy' 1; } > /etc/caddy/Caddyfile
 caddy start --config /etc/caddy/Caddyfile > /tmp/caddy 2>&1 || { cat /tmp/caddy; exit 1; }
 for _ in {1..30}; do if curl -fks https://analytics.example.com/_ready > /dev/null; then break; fi; sleep 1; done
 product() { INSECURE=1 python3 /checkout/deploy/test/real.py https://analytics.example.com /tmp/session "$@"; }
@@ -70,7 +71,7 @@ caddy stop > /dev/null 2>&1
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=analytics.example.com -keyout /tmp/key.pem -out /tmp/cert.pem 2> /dev/null
 rm -f /etc/nginx/sites-enabled/default
 { echo 'server { listen 443 ssl; server_name analytics.example.com; ssl_certificate /tmp/cert.pem; ssl_certificate_key /tmp/key.pem;'
-  block '2. Reverse proxy' 2
+  block 'Reverse proxy' 2
   echo '}'; } > /etc/nginx/conf.d/analytics.conf
 nginx
 product check
@@ -83,7 +84,7 @@ sleep 1
 product check
 check 'the gate behind nginx'
 
-block '3. Backups' 1 > /tmp/backups
+block Backups 1 > /tmp/backups
 mkdir -p /etc/cron.d
 bash -e /tmp/backups
 # As cron would run it, without the time and the user.
