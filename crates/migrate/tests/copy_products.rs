@@ -137,14 +137,14 @@ INSERT INTO posthog_hogfunction VALUES
   ('00000000-0000-4000-8000-000000000937', 1, 'New issue', '', 'internal_destination', 'template-discord', true, false, '', '{"webhookUrl": {"value": "https://discord.com/api/webhooks/3/made-up"}, "content": {"value": "{event.properties.name}"}}', NULL, '{"source": "internal-events", "events": [{"id": "$error_tracking_issue_created", "type": "events"}]}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1);
 CREATE TABLE posthog_experimentholdout (id serial PRIMARY KEY, team_id int, name varchar(400), filters jsonb, created_at timestamptz);
 INSERT INTO posthog_experimentholdout VALUES (3, 1, 'Tenth', '[{"properties": [], "rollout_percentage": 10, "variant": "holdout-3"}]', '2025-01-01Z');
-CREATE TABLE posthog_experiment (id serial PRIMARY KEY, team_id int, name varchar(400), feature_flag_id int, holdout_id int, filters jsonb, parameters jsonb, metrics jsonb, start_date timestamptz, end_date timestamptz, conclusion varchar(30), archived bool, deleted bool, created_at timestamptz);
+CREATE TABLE posthog_experiment (id serial PRIMARY KEY, team_id int, name varchar(400), feature_flag_id int, holdout_id int, filters jsonb, parameters jsonb, metrics jsonb, start_date timestamptz, end_date timestamptz, conclusion varchar(30), archived bool, deleted bool, created_at timestamptz, variants jsonb);
 INSERT INTO posthog_experiment VALUES
-  (4, 1, 'Button', 1, 3, '{}', '{"excluded_variants": ["b"]}', '[{"kind": "ExperimentMetric", "metric_type": "mean", "source": {"kind": "EventsNode", "event": "purchase"}}]', '2025-01-02Z', '2025-01-02Z', 'won', false, false, '2025-01-01Z'),
-  (5, 1, 'Old form', 1, NULL, '{"insight": "TRENDS", "events": [{"id": "purchase"}]}', NULL, '[]', NULL, NULL, NULL, false, false, '2025-01-01Z');
+  (4, 1, 'Button', 1, 3, '{}', '{"excluded_variants": ["b"]}', '[{"kind": "ExperimentMetric", "metric_type": "mean", "source": {"kind": "EventsNode", "event": "purchase"}}]', '2025-01-02Z', '2025-01-02Z', 'won', false, false, '2025-01-01Z', '{"test": {"transforms": []}}'),
+  (5, 1, 'Old form', 1, NULL, '{"insight": "TRENDS", "events": [{"id": "purchase"}]}', NULL, '[]', NULL, NULL, NULL, false, false, '2025-01-01Z', NULL);
 CREATE TABLE posthog_experimentsavedmetric (id serial PRIMARY KEY, team_id int, name varchar(400), query jsonb, created_at timestamptz);
 INSERT INTO posthog_experimentsavedmetric VALUES
   (6, 1, 'Sales', '{"kind": "ExperimentMetric", "metric_type": "mean", "source": {"kind": "EventsNode", "event": "purchase"}}', '2025-01-01Z'),
-  (7, 1, 'Sales', '{"kind": "ExperimentTrendsQuery"}', '2025-01-01Z');
+  (7, 1, 'SALES', '{"kind": "ExperimentTrendsQuery"}', '2025-01-01Z');
 CREATE TABLE posthog_experimenttosavedmetric (id serial PRIMARY KEY, experiment_id int, saved_metric_id int, metadata jsonb, created_at timestamptz);
 INSERT INTO posthog_experimenttosavedmetric VALUES (8, 4, 6, '{"type": "primary"}', '2025-01-01Z');
 CREATE TABLE posthog_survey (id uuid PRIMARY KEY, team_id int, name varchar(400), description text, type varchar(40), questions jsonb, conditions jsonb, linked_flag_id int, schedule varchar(40), responses_limit int, response_sampling_limit int, start_date timestamptz, archived bool, created_at timestamptz);
@@ -326,21 +326,22 @@ async fn issues_and_symbols(fixture: &Fixture, found: &[String], data: &std::pat
 
 async fn experiments_and_surveys(fixture: &Fixture, found: &[String]) {
     let experiments = "SELECT id, holdout_id, feature_flag_id AS flag, end_date > start_date AS ended, conclusion, \
-                       excluded_variants AS without, jsonb_array_length(metrics) AS metrics FROM experiments ORDER BY id";
+                       excluded_variants AS without, jsonb_array_length(metrics) AS metrics, \
+                       variants IS NOT NULL AS page FROM experiments ORDER BY id";
     assert_eq!(
         rows(fixture, experiments).await,
         json!([
             {"id": 4, "holdout_id": 3, "flag": 1, "ended": true, "conclusion": "won",
-             "without": ["b"], "metrics": 1},
+             "without": ["b"], "metrics": 1, "page": true},
             {"id": 5, "holdout_id": null, "flag": 1, "ended": null, "conclusion": null,
-             "without": [], "metrics": 0},
+             "without": [], "metrics": 0, "page": false},
         ])
     );
     has(found, "warning experiments [metrics]", "(1)");
     has(found, "warning experiment_saved_metrics", "(1)");
     let shared = "SELECT m.name, l.experiment_id AS used FROM experiment_saved_metrics m \
                   LEFT JOIN experiment_saved_metric_links l ON l.saved_metric_id = m.id ORDER BY m.id";
-    let expected = json!([{"name": "Sales", "used": 4}, {"name": "Sales (7)", "used": null}]);
+    let expected = json!([{"name": "Sales", "used": 4}, {"name": "SALES (7)", "used": null}]);
     assert_eq!(rows(fixture, shared).await, expected);
 
     let surveys = "SELECT name, conditions, linked_flag_id AS flag, responses_limit AS most, archived, \

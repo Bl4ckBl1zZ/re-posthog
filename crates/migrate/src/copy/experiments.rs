@@ -55,7 +55,7 @@ pub const SPECS: &[Spec] = &[
     Spec {
         source: SHARED,
         sides: &[
-            side(SHARED, "name", "name"),
+            side(SHARED, "team_id", "team_id"),
             side(TAGS, "experiment_saved_metric_id", "id"),
             side(TAGS, "object_id", "id"),
         ],
@@ -168,6 +168,7 @@ fn experiment(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "name": old.any_text(&["name"]),
         "description": old.text("description"),
         "type": if web { "web" } else { "product" },
+        "variants": given(old.get("variants")),
         "parameters": parameters,
         "running_time_calculation": object(old, "running_time_calculation"),
         "excluded_variants": excluded,
@@ -198,12 +199,13 @@ fn shared(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     if !app_experiments::knows_metric(old.get("query")) {
         cx.notes.add(Warning, "", LEGACY, &id);
     }
-    // Names are unique here. The oldest one keeps it.
-    let mut same = cx.side(SHARED, "name", old).iter();
-    let is_later = same.any(|other| {
-        other.number("team_id") == old.number("team_id") && other.number("id") < old.number("id")
-    });
+    // Names are unique here, also in lower case. The oldest one keeps it.
     let mut name = old.any_text(&["name"]).to_owned();
+    let mut same = cx.side(SHARED, "team_id", old).iter();
+    let is_later = same.any(|other| {
+        other.number("id") < old.number("id")
+            && other.any_text(&["name"]).to_lowercase() == name.to_lowercase()
+    });
     if is_later {
         name = format!("{name} ({id})");
     }

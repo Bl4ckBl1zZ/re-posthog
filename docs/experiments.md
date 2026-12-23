@@ -29,7 +29,8 @@ Everything that changes the flag happens in the transaction that changes the exp
 ## Known gaps
 
 - Data warehouse sources, for metrics and for exposures.
-- Experiments on a rule of a flag. `migrate copy` leaves them out and says so.
+- Experiments on a rule of a flag. `migrate copy` brings them and says that they count everybody who got a
+  variant of the flag.
 - Metrics of the first kinds (`ExperimentTrendsQuery`, `ExperimentFunnelsQuery`): kept, without results.
 - `metrics_recalculation`: our page asks for each metric itself.
 - `running_time_target`, `setup_context`, sessions of an experiment, prompts and clean-up tasks.

@@ -285,6 +285,7 @@ async fn source_rows(ctx: &Ctx<'_>, team: i64, project: i64) -> Result<Rows, Cop
             name: String::new(),
             active: row.is("active"),
             ensure_experience_continuity: row.is("ensure_experience_continuity"),
+            has_experiment: false,
             version: 1,
             evaluation_runtime: row.text("evaluation_runtime").unwrap_or("all").to_owned(),
             bucketing_identifier: row
@@ -356,6 +357,7 @@ async fn target_rows(pool: &PgPool, team: i64, project: i64) -> Result<Rows, Cop
         name: String::new(),
         active: row.2,
         ensure_experience_continuity: row.3,
+        has_experiment: false,
         version: 1,
         evaluation_runtime: row.4,
         bucketing_identifier: row.5,
