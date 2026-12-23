@@ -349,6 +349,18 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "X-Query-Id",
+            "in": "header",
+            "description": "A name for this request, to ask what it waits for",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -487,6 +499,60 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Schema"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/environments/{team_id}/query/turn/": {
+      "get": {
+        "summary": "Tells what a query of the same person waits for, by the `X-Query-Id` of its request.",
+        "operationId": "getQueryTurn",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Turn"
                 }
               }
             }
@@ -35969,6 +36035,22 @@
           }
         }
       },
+      "Turn": {
+        "type": "object",
+        "properties": {
+          "waits": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Waits",
+                "description": "`null` if the query runs, or if there is none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "TwoFactorSetup": {
         "type": "object",
         "required": [
@@ -36681,6 +36763,14 @@
             }
           }
         }
+      },
+      "Waits": {
+        "type": "string",
+        "description": "Why a query has not started yet.",
+        "enum": [
+          "for_turn",
+          "for_long"
+        ]
       },
       "WhichSpans": {
         "type": "object",

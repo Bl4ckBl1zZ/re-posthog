@@ -170,6 +170,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/environments/{team_id}/query/turn/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Tells what a query of the same person waits for, by the `X-Query-Id` of its request. */
+        get: operations["getQueryTurn"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/environments/{team_id}/query/validate/": {
         parameters: {
             query?: never;
@@ -8819,6 +8836,9 @@ export interface components {
             has_more: boolean;
             results: components["schemas"]["Trace"][];
         };
+        Turn: {
+            waits?: components["schemas"]["Waits"] | null;
+        };
         TwoFactorSetup: {
             /** @description To show as a QR code. */
             otpauth_url: string;
@@ -9033,6 +9053,11 @@ export interface components {
             previous?: string | null;
             results: components["schemas"]["View"][];
         };
+        /**
+         * @description Why a query has not started yet.
+         * @enum {string}
+         */
+        Waits: "for_turn" | "for_long";
         WhichSpans: {
             /** @description All that is kept, if this is missing. */
             dateRange?: Record<string, never>;
@@ -9309,7 +9334,10 @@ export interface operations {
     runQuery: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description A name for this request, to ask what it waits for */
+                "X-Query-Id"?: string | null;
+            };
             path: {
                 team_id: number;
             };
@@ -9421,6 +9449,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Schema"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getQueryTurn: {
+        parameters: {
+            query: {
+                name: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Turn"];
                 };
             };
             401: {
