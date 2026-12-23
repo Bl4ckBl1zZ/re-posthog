@@ -10,8 +10,8 @@ console.log(`e2e: results in ${directory}`);
 const stack = await Stack.start(app);
 let code: number;
 try {
-  // The set-up runs in any case: the others depend on it.
-  const filter = [...(only ? ["--grep", `${only}|sets the server up`] : []), ...(quick ? ["--grep-invert", "@slow"] : [])];
+  // The set-up runs in any case: the others depend on it. E2E_NO_SETUP=1 leaves it out.
+  const filter = [...(only ? ["--grep", `${only}|sets the server up`] : []), ...(quick ? ["--grep-invert", "@slow"] : []), ...(process.env.E2E_NO_SETUP ? ["--no-deps"] : [])];
   code = await new Promise((resolve, reject) => {
     const child = spawn("node_modules/.bin/playwright", ["test", ...filter], {
       cwd: import.meta.dirname,
