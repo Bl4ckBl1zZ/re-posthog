@@ -348,11 +348,31 @@ export class Stack implements Running {
    * a power cut seconds after its first start would leave it unusable. */
   settle = () => Promise.all(SERVICES.map((service) => run("sync", ["-f", diskOf(service)])));
 
-  /** Everything that was not fsynced is gone, as when the power fails: the file
-   * system stops at once without writing its cache, then all processes are killed. */
-  async cutPower() {
-    const stop = "import fcntl,os,struct,sys;fcntl.ioctl(os.open(sys.argv[1],os.O_RDONLY),0x8004587D,struct.pack('I',2))";
-    await Promise.all(SERVICES.map((service) => run("sudo", ["python3", "-c", stop, diskOf(service)])));
+  /** Everything that was not fsynced is gone, as when the power fails. First no program
+   * runs any more, but what the kernel is doing at that moment goes on, so a write or a
+   * sync can be cut in the middle. Then the file systems stop at once without writing
+   * their caches, and the processes are killed. */
+  cutPower = () => this.stopDisks(true);
+
+  /** The same without stopping the programs first: disks that die under a running server.
+   * ext4 can then say that a sync has worked although its data is gone. */
+  loseDisks = () => this.stopDisks(false);
+
+  private async stopDisks(frozen: boolean) {
+    const stop = `import fcntl,os,struct,sys,time
+half=len(sys.argv)//2+1
+disks=[os.open(path,os.O_RDONLY) for path in sys.argv[half:]]
+for path in sys.argv[1:half]:
+  try:
+    with open(path+"/cgroup.freeze","w") as file: file.write("1")
+  except FileNotFoundError: pass
+time.sleep(0.001)
+for disk in disks: fcntl.ioctl(disk,0x8004587D,struct.pack("I",2))`;
+    // Not quite at the same time.
+    const one = "import fcntl,os,struct,sys;fcntl.ioctl(os.open(sys.argv[1],os.O_RDONLY),0x8004587D,struct.pack('I',2))";
+    const groups = SERVICES.map((service) => this.paths[service] ?? "/none");
+    if (frozen) await run("sudo", ["python3", "-c", stop, ...groups, ...SERVICES.map(diskOf)]);
+    else await Promise.all(SERVICES.map((service) => run("sudo", ["python3", "-c", one, diskOf(service)])));
     await Promise.all(SERVICES.map((service) => this.kill(service).catch(() => "")));
     await unmount();
     await mountAll();

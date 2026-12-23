@@ -122,6 +122,10 @@ const ACTIONS: Record<string, () => Promise<void>> = {
     await during("power cut", false, () => stack.cutPower());
     await recover();
   },
+  "disk-dies": async () => {
+    await during("all disks die, then all is killed", false, () => stack.loseDisks());
+    await recover();
+  },
   "power-cut-disk-full": async () => {
     await during("power cut with full disks", false, async () => {
       for (const service of SERVICES) await stack.fillDisk(service);
