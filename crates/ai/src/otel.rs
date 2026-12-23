@@ -511,6 +511,9 @@ fn event(
         properties.insert(to.into(), value);
     }
     add_instructions(&mut properties);
+    add_indexed(&mut properties, "gen_ai.prompt.", "$ai_input");
+    add_indexed(&mut properties, "gen_ai.completion.", "$ai_output_choices");
+    add_states(&mut properties);
     for key in ["gen_ai.operation.name", "llm.request.type", "user.id", "posthog.distinct_id"] {
         properties.remove(key);
     }
@@ -527,8 +530,10 @@ fn event(
     }
     set("$ai_ingestion_source", "otel".into());
     if !span.name.is_empty() {
-        set("$ai_span_name", span.name.into());
+        let entry = properties.entry("$ai_span_name");
+        entry.or_insert(span.name.into());
     }
+    let mut set = |key: &str, value: Value| properties.insert(key.into(), value);
     if span.end > span.start {
         set("$ai_latency", ((span.end - span.start) as f64 / 1e9).into());
     }
@@ -572,6 +577,83 @@ fn event(
         skip_person_processing: false,
         properties: serde_json::value::to_raw_value(&properties).ok()?,
     })
+}
+
+/// Traceloop has an attribute for each part of a message: `gen_ai.prompt.0.role`.
+fn add_indexed(properties: &mut Attributes, prefix: &str, to: &str) {
+    let mut messages = std::collections::BTreeMap::<usize, Attributes>::new();
+    let keys = properties.keys().filter(|key| key.starts_with(prefix));
+    for key in keys.cloned().collect::<Vec<_>>() {
+        let Some((index, field)) = key[prefix.len()..].split_once('.') else {
+            continue;
+        };
+        let (Ok(index), Some(value)) = (index.parse(), properties.get(&key).cloned()) else {
+            continue;
+        };
+        properties.remove(&key);
+        let message = messages.entry(index).or_default();
+        let call = field.strip_prefix("tool_calls.");
+        let call = call.and_then(|rest| rest.split_once('.'));
+        if let Some((number, part)) = call {
+            let calls = message.entry("tool_calls").or_insert_with(|| json!([]));
+            let number = number.parse::<usize>().unwrap_or(0).min(MAX_AI_SPANS);
+            if let Value::Array(calls) = calls {
+                while calls.len() <= number {
+                    calls.push(json!({"type": "function", "function": {}}));
+                }
+                match part {
+                    "name" | "arguments" => calls[number]["function"][part] = value,
+                    _ => calls[number][part] = value,
+                }
+            }
+        } else {
+            message.insert(field.to_owned(), value);
+        }
+    }
+    if !messages.is_empty() && !properties.contains_key(to) {
+        let messages = messages.into_values().map(Value::Object);
+        properties.insert(to.into(), messages.collect());
+    }
+}
+
+/// What went into a tool or an agent and what came out, and why a model stopped.
+fn add_states(properties: &mut Attributes) {
+    for (from, to) in [
+        ("ai.toolCall.args", "$ai_input_state"),
+        ("gen_ai.tool.call.arguments", "$ai_input_state"),
+        ("tool_arguments", "$ai_input_state"),
+        ("traceloop.entity.input", "$ai_input_state"),
+        ("ai.toolCall.result", "$ai_output_state"),
+        ("gen_ai.tool.call.result", "$ai_output_state"),
+        ("tool_response", "$ai_output_state"),
+        ("final_result", "$ai_output_state"),
+        ("traceloop.entity.output", "$ai_output_state"),
+        ("ai.toolCall.name", "$ai_span_name"),
+        ("gen_ai.tool.name", "$ai_span_name"),
+        ("gen_ai.agent.name", "$ai_span_name"),
+        ("traceloop.entity.name", "$ai_span_name"),
+        ("ai.telemetry.functionId", "$ai_span_name"),
+        ("ai.response.finishReason", "$ai_stop_reason"),
+        ("llm.response.finish_reason", "$ai_stop_reason"),
+        ("gen_ai.response.finish_reasons", "$ai_stop_reason"),
+        ("ai.usage.outputTokenDetails.reasoningTokens", "$ai_reasoning_tokens"),
+    ] {
+        let Some(mut value) = properties.remove(from) else {
+            continue;
+        };
+        if properties.contains_key(to) {
+            continue;
+        }
+        if to.ends_with("_state")
+            && let Some(parsed) = value.as_str().and_then(|text| serde_json::from_str(text).ok())
+        {
+            value = parsed;
+        }
+        if let (true, Value::Array(reasons)) = (to == "$ai_stop_reason", &value) {
+            value = reasons.first().cloned().unwrap_or_default();
+        }
+        properties.insert(to.into(), value);
+    }
 }
 
 /// Some libraries send the system prompt apart from the messages.

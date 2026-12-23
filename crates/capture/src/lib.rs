@@ -12,6 +12,7 @@ use axum::routing::{MethodRouter, post};
 use tokio_util::sync::CancellationToken;
 use utoipa_axum::router::OpenApiRouter;
 
+mod ai;
 mod body;
 mod fields;
 mod http;
@@ -49,18 +50,20 @@ pub fn routes() -> OpenApiRouter<Context> {
 pub fn routes_with(settings: Settings) -> OpenApiRouter<Context> {
     let intake = Arc::new(intake::Intake::new(settings));
     let mut events = OpenApiRouter::new();
-    for (path, unwrap_twice, engage) in [
-        ("/e", true, false),
-        ("/i/v0/e", false, false),
-        ("/batch", false, false),
-        ("/capture", true, false),
-        ("/track", true, false),
-        ("/engage", true, true),
+    for (path, unwrap_twice, engage, large_ai) in [
+        ("/e", true, false, false),
+        ("/i/v0/e", false, false, false),
+        ("/batch", false, false, false),
+        ("/i/v0/ai/batch", false, false, true),
+        ("/capture", true, false, false),
+        ("/track", true, false, false),
+        ("/engage", true, true, false),
     ] {
         let intake = Arc::clone(&intake);
         let kind = v0::Path {
             unwrap_twice,
             engage,
+            large_ai,
         };
         let handle = move |State(context): State<Context>, request: Request| {
             v0::handle(context, Arc::clone(&intake), kind, request)
@@ -75,12 +78,21 @@ pub fn routes_with(settings: Settings) -> OpenApiRouter<Context> {
         }
     };
     let methods = post(handle.clone()).get(handle).options(preflight);
-    let events = both(events, "/s", methods).layer(http::cors(http::V0_METHODS));
+    let events = both(events, "/s", methods);
+    let handle = {
+        let intake = Arc::clone(&intake);
+        move |State(context): State<Context>, request: Request| {
+            ai::handle(context, Arc::clone(&intake), request)
+        }
+    };
+    let methods = post(handle).options(preflight);
+    let events = both(events, "/i/v0/ai", methods).layer(http::cors(http::V0_METHODS));
 
     let handle = move |State(context): State<Context>, request: Request| {
         v1::handle(context, Arc::clone(&intake), request)
     };
-    let v1 = both(OpenApiRouter::new(), "/i/v1/analytics/events", post(handle))
+    let v1 = both(OpenApiRouter::new(), "/i/v1/analytics/events", post(handle.clone()));
+    let v1 = both(v1, "/i/v1/ai/events", post(handle))
         .layer(from_fn(v1::echo_request_id))
         .layer(http::cors(http::V1_METHODS));
     events.merge(v1)

@@ -8,7 +8,7 @@ use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,23 +24,26 @@ pub fn routes() -> OpenApiRouter<Context> {
     let mut router = OpenApiRouter::new()
         .routes(routes!(list, create))
         .routes(routes!(read, publish))
-        .routes(routes!(versions))
+        .routes(routes!(resolve))
+        .routes(routes!(set_label, remove_label))
+        .routes(routes!(duplicate))
         .routes(routes!(archive));
     // Without the slash, and the older address, which the SDKs use.
-    for base in [base, "/api/environments/{team_id}/llm_prompts"] {
+    let old = "/api/environments/{team_id}/llm_prompts";
+    for (base, slash) in [(base, ""), (old, ""), (old, "/")] {
         let name = format!("{base}/name/{{name}}");
         router = router
-            .route(base, get(list).post(create))
-            .route(&name, get(read).patch(publish))
-            .route(&format!("{name}/versions"), get(versions))
-            .route(&format!("{name}/archive"), post(archive));
+            .route(&format!("{base}{slash}"), get(list).post(create))
+            .route(&format!("{name}{slash}"), get(read).patch(publish))
+            .route(&format!("{base}/resolve/name/{{name}}{slash}"), get(resolve))
+            .route(
+                &format!("{name}/labels/{{label}}{slash}"),
+                put(set_label).delete(remove_label),
+            )
+            .route(&format!("{name}/duplicate{slash}"), post(duplicate))
+            .route(&format!("{name}/archive{slash}"), post(archive));
     }
-    let base = "/api/environments/{team_id}/llm_prompts";
     router
-        .route(&format!("{base}/"), get(list).post(create))
-        .route(&format!("{base}/name/{{name}}/"), get(read).patch(publish))
-        .route(&format!("{base}/name/{{name}}/versions/"), get(versions))
-        .route(&format!("{base}/name/{{name}}/archive/"), post(archive))
 }
 
 #[derive(Debug, Serialize, ToSchema, sqlx::FromRow)]
@@ -50,13 +53,22 @@ struct Prompt {
     /// Text, or a list of messages.
     #[schema(value_type = Object)]
     prompt: Value,
+    /// Model, temperature and the like.
+    #[schema(value_type = Option<Object>)]
+    config: Option<Value>,
     version: i32,
     latest_version: i32,
+    version_count: i32,
     is_latest: bool,
     version_description: Option<String>,
-    /// E-mail address.
-    created_by: Option<String>,
+    /// Labels on this version.
+    labels: Vec<String>,
+    /// `id`, `first_name` and `email`.
+    #[schema(value_type = Option<Object>)]
+    created_by: Option<Value>,
     created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    first_version_created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -67,22 +79,69 @@ struct PromptList {
     results: Vec<Prompt>,
 }
 
+#[derive(Debug, Serialize, ToSchema, sqlx::FromRow)]
+struct Label {
+    name: String,
+    version: i32,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct Resolved {
+    prompt: Prompt,
+    /// The newest first, at most 1000.
+    versions: Vec<Prompt>,
+    has_more: bool,
+    labels: Vec<Label>,
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 struct NewPrompt {
     /// Letters, digits, `-` and `_`.
     name: String,
     #[schema(value_type = Object)]
     prompt: Value,
+    #[schema(value_type = Option<Object>)]
+    config: Option<Value>,
     version_description: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
+struct Edit {
+    /// Must be there exactly once.
+    old: String,
+    new: String,
+}
+
+/// Needs `prompt`, `edits` or `config`.
+#[derive(Debug, Deserialize, ToSchema)]
 struct NewVersion {
-    #[schema(value_type = Object)]
-    prompt: Value,
+    #[schema(value_type = Option<Object>)]
+    prompt: Option<Value>,
+    /// Changes to the text, instead of `prompt`.
+    edits: Option<Vec<Edit>>,
+    /// Stays as it was if left out. `null` removes it.
+    #[serde(default, deserialize_with = "given")]
+    #[schema(value_type = Option<Object>)]
+    config: Option<Value>,
     /// The version that was edited. If there is a newer one by now, nothing is saved.
     base_version: i32,
     version_description: Option<String>,
+}
+
+/// So that `null` is not the same as nothing.
+fn given<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(value).map(Some)
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+struct LabelVersion {
+    version: i32,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+struct NewName {
+    new_name: String,
 }
 
 #[derive(Debug, Default, Deserialize, IntoParams)]
@@ -90,6 +149,8 @@ struct NewVersion {
 struct Which {
     /// The newest if left out.
     version: Option<i32>,
+    /// The version with this label, such as `production`.
+    label: Option<String>,
     /// Project token. Needed when the project in the path is `@current`.
     token: Option<String>,
 }
@@ -134,29 +195,75 @@ fn check(prompt: &Value) -> Result<(), ApiError> {
     }
 }
 
-const COLUMNS: &str = "p.id, p.name, p.prompt, p.version, \
+fn check_name(name: &str) -> Result<(), ApiError> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    if name.is_empty() || name.len() > 255 || !name.chars().all(allowed) {
+        let text = "Use only letters, digits, - and _, at most 255.";
+        return Err(ApiError::invalid("name", text));
+    }
+    if name.eq_ignore_ascii_case("new") {
+        return Err(ApiError::invalid("name", "`new` cannot be used as a name."));
+    }
+    Ok(())
+}
+
+fn check_config(config: Option<Value>) -> Result<Option<Value>, ApiError> {
+    let config = config.filter(|config| !config.is_null());
+    let Some(value) = &config else {
+        return Ok(None);
+    };
+    let text = value.to_string();
+    if !value.is_object() || text.len() > MAX_BYTES || text.contains("\\u0000") {
+        let text = "Must be a JSON object of up to 1 MB, such as {\"temperature\": 0}.";
+        return Err(ApiError::invalid("config", text));
+    }
+    Ok(config)
+}
+
+const COLUMNS: &str = "p.id, p.name, p.prompt, p.config, p.version, \
     max(p.version) OVER (PARTITION BY p.name) AS latest_version, \
+    (count(*) OVER (PARTITION BY p.name))::int AS version_count, \
     p.version = max(p.version) OVER (PARTITION BY p.name) AS is_latest, \
-    p.description AS version_description, u.email AS created_by, p.created_at";
+    p.description AS version_description, \
+    ARRAY(SELECT label FROM ai_prompt_labels l WHERE l.prompt_id = p.id ORDER BY label) AS labels, \
+    CASE WHEN u.id IS NOT NULL THEN \
+        jsonb_build_object('id', u.id, 'first_name', u.name, 'email', u.email) END AS created_by, \
+    p.created_at, p.created_at AS updated_at, \
+    min(p.created_at) OVER (PARTITION BY p.name) AS first_version_created_at";
+
+/// Which versions of the prompts to read.
+#[derive(Clone, Copy)]
+enum Pick<'a> {
+    All,
+    Newest,
+    Version(i32),
+    Label(&'a str),
+}
 
 async fn select(
     connection: &mut sqlx::PgConnection,
     team: TeamId,
     name: Option<&str>,
-    version: Option<i32>,
-    newest: bool,
+    pick: Pick<'_>,
 ) -> Result<Vec<Prompt>, ApiError> {
     let sql = format!(
         "SELECT * FROM (SELECT {COLUMNS} FROM ai_prompts p LEFT JOIN users u ON u.id = p.created_by \
              WHERE p.team_id = $1 AND p.archived_at IS NULL AND ($2::text IS NULL OR p.name = $2)) all_versions \
          WHERE ($3::int IS NULL OR version = $3) AND (NOT $4 OR is_latest) \
+             AND ($5::text IS NULL OR $5 = ANY(labels)) \
          ORDER BY name, version DESC LIMIT 1000"
     );
+    let (version, label) = match pick {
+        Pick::Version(version) => (Some(version), None),
+        Pick::Label(label) => (None, Some(label)),
+        Pick::All | Pick::Newest => (None, None),
+    };
     let rows = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(team)
         .bind(name)
         .bind(version)
-        .bind(newest)
+        .bind(matches!(pick, Pick::Newest))
+        .bind(label)
         .fetch_all(connection)
         .await?;
     Ok(rows)
@@ -185,7 +292,7 @@ async fn list(
     let which = query.map(|query| query.0).unwrap_or_default();
     let access = access(&context, &headers, &team, which.token.as_deref(), false).await?;
     let mut connection = context.postgres.acquire().await?;
-    let prompts = select(&mut connection, access.team.id, None, None, true).await?;
+    let prompts = select(&mut connection, access.team.id, None, Pick::Newest).await?;
     Ok(page(prompts))
 }
 
@@ -202,18 +309,24 @@ async fn create(
 ) -> Result<(StatusCode, Json<Prompt>), ApiError> {
     let access = access(&context, &headers, &team, None, true).await?;
     let new = body(input)?;
-    let allowed = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    if new.name.is_empty() || new.name.len() > 255 || !new.name.chars().all(allowed) {
-        let text = "Use only letters, digits, - and _, at most 255.";
-        return Err(ApiError::invalid("name", text));
-    }
+    check_name(&new.name)?;
     check(&new.prompt)?;
-    let description = new.version_description;
-    let added = insert(&context, &access, &new.name, 1, &new.prompt, description).await?;
+    let content = Content {
+        prompt: new.prompt,
+        config: check_config(new.config)?,
+        description: new.version_description,
+    };
+    let added = insert(&context, &access, &new.name, 1, content).await?;
     let prompt = added.ok_or_else(|| {
         ApiError::invalid("name", "There is a prompt with this name already.")
     })?;
     Ok((StatusCode::CREATED, Json(prompt)))
+}
+
+struct Content {
+    prompt: Value,
+    config: Option<Value>,
+    description: Option<String>,
 }
 
 /// `None` if this version exists.
@@ -222,10 +335,9 @@ async fn insert(
     access: &TeamAccess,
     name: &str,
     version: i32,
-    prompt: &Value,
-    description: Option<String>,
+    content: Content,
 ) -> Result<Option<Prompt>, ApiError> {
-    let description = description.map(|text| text.replace('\0', ""));
+    let description = content.description.map(|text| text.replace('\0', ""));
     let description = description.filter(|text| !text.trim().is_empty());
     if description.as_ref().is_some_and(|text| text.chars().count() > 400) {
         let text = "Must be at most 400 characters.";
@@ -233,14 +345,15 @@ async fn insert(
     }
     let mut transaction = context.postgres.begin().await?;
     let added = sqlx::query(
-        "INSERT INTO ai_prompts (team_id, name, version, prompt, description, created_by) \
-         VALUES ($1, $2, $3, $4, $5, $6) \
+        "INSERT INTO ai_prompts (team_id, name, version, prompt, config, description, created_by) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) \
          ON CONFLICT (team_id, name, version) WHERE archived_at IS NULL DO NOTHING",
     )
     .bind(access.team.id)
     .bind(name)
     .bind(version)
-    .bind(prompt)
+    .bind(content.prompt)
+    .bind(content.config)
     .bind(description)
     .bind(access.user_id)
     .execute(&mut *transaction)
@@ -249,7 +362,7 @@ async fn insert(
         return Ok(None);
     }
     let team = access.team.id;
-    let rows = select(&mut transaction, team, Some(name), Some(version), false).await?;
+    let rows = select(&mut transaction, team, Some(name), Pick::Version(version)).await?;
     transaction.commit().await?;
     Ok(rows.into_iter().next())
 }
@@ -269,30 +382,189 @@ async fn read(
     let which = query.map_err(|error| ApiError::invalid("version", error.body_text()))?;
     let access = access(&context, &headers, &team, which.token.as_deref(), false).await?;
     let mut connection = context.postgres.acquire().await?;
-    let (team, version) = (access.team.id, which.version);
-    let newest = version.is_none();
-    let rows = select(&mut connection, team, Some(&name), version, newest).await?;
+    let pick = match (which.version, &which.label) {
+        (Some(_), Some(_)) => {
+            let text = "Give a version or a label, not both.";
+            return Err(ApiError::invalid("label", text));
+        }
+        (Some(version), None) => Pick::Version(version),
+        (None, Some(label)) => Pick::Label(label),
+        (None, None) => Pick::Newest,
+    };
+    let rows = select(&mut connection, access.team.id, Some(&name), pick).await?;
     rows.into_iter().next().map(Json).ok_or(ApiError::NotFound)
 }
 
-/// All versions of a prompt, the newest first.
-#[utoipa::path(get, path = "/api/projects/{team_id}/llm_prompts/name/{name}/versions/",
-    operation_id = "listAiPromptVersions",
-    params(("team_id" = i64, Path), ("name" = String, Path)),
-    responses((status = 200, body = PromptList), (status = 401, body = ErrorBody),
+/// One prompt with its history and its labels.
+#[utoipa::path(get, path = "/api/projects/{team_id}/llm_prompts/resolve/name/{name}/",
+    operation_id = "resolveAiPrompt",
+    params(("team_id" = i64, Path), ("name" = String, Path), Which),
+    responses((status = 200, body = Resolved), (status = 401, body = ErrorBody),
         (status = 404, body = ErrorBody)))]
-async fn versions(
+async fn resolve(
+    State(context): State<Context>,
+    Path((team, name)): Path<(String, String)>,
+    query: Result<Query<Which>, QueryRejection>,
+    headers: HeaderMap,
+) -> Result<Json<Resolved>, ApiError> {
+    let which = query.map_err(|error| ApiError::invalid("version", error.body_text()))?;
+    let access = access(&context, &headers, &team, which.token.as_deref(), false).await?;
+    let mut connection = context.postgres.acquire().await?;
+    let team = access.team.id;
+    let versions = select(&mut connection, team, Some(&name), Pick::All).await?;
+    let pick = match which.version {
+        Some(version) => Pick::Version(version),
+        None => Pick::Newest,
+    };
+    let one = select(&mut connection, team, Some(&name), pick).await?;
+    let labels = sqlx::query_as(
+        "SELECT l.label AS name, p.version, l.updated_at FROM ai_prompt_labels l \
+         JOIN ai_prompts p ON p.id = l.prompt_id \
+         WHERE l.team_id = $1 AND l.prompt_name = $2 AND p.archived_at IS NULL ORDER BY l.label",
+    )
+    .bind(team)
+    .bind(&name)
+    .fetch_all(&mut *connection)
+    .await?;
+    Ok(Json(Resolved {
+        prompt: one.into_iter().next().ok_or(ApiError::NotFound)?,
+        has_more: versions.len() == 1000,
+        versions,
+        labels,
+    }))
+}
+
+fn check_label(label: &str) -> Result<(), ApiError> {
+    let is_end = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    let allowed = |c: char| is_end(c) || "._-".contains(c);
+    let is_name = label.len() <= 128
+        && label.chars().all(allowed)
+        && label.starts_with(is_end)
+        && label.ends_with(is_end)
+        && !label.chars().all(|c| c.is_ascii_digit());
+    if label == "latest" {
+        let text = "`latest` is always the newest version and cannot be set.";
+        return Err(ApiError::invalid("label", text));
+    }
+    if !is_name {
+        let text = "Use lower case letters, digits, dots, - and _, and not only digits.";
+        return Err(ApiError::invalid("label", text));
+    }
+    Ok(())
+}
+
+/// Puts a label on a version, and takes it from the one that had it.
+#[utoipa::path(put, path = "/api/projects/{team_id}/llm_prompts/name/{name}/labels/{label}/",
+    operation_id = "setAiPromptLabel",
+    params(("team_id" = i64, Path), ("name" = String, Path), ("label" = String, Path)),
+    request_body = LabelVersion,
+    responses((status = 200, body = Label), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 404, body = ErrorBody)))]
+async fn set_label(
+    State(context): State<Context>,
+    Path((team, name, label)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    input: Result<Json<LabelVersion>, JsonRejection>,
+) -> Result<Json<Label>, ApiError> {
+    let access = access(&context, &headers, &team, None, true).await?;
+    let version = body(input)?.version;
+    check_label(&label)?;
+    let label = sqlx::query_as(
+        "INSERT INTO ai_prompt_labels (team_id, prompt_name, label, prompt_id) \
+         SELECT team_id, name, $4, id FROM ai_prompts \
+         WHERE team_id = $1 AND name = $2 AND version = $3 AND archived_at IS NULL \
+         ON CONFLICT (team_id, prompt_name, label) \
+             DO UPDATE SET prompt_id = excluded.prompt_id, updated_at = now() \
+         RETURNING label AS name, $3 AS version, updated_at",
+    )
+    .bind(access.team.id)
+    .bind(&name)
+    .bind(version)
+    .bind(&label)
+    .fetch_optional(&context.postgres)
+    .await?;
+    label.map(Json).ok_or(ApiError::NotFound)
+}
+
+#[utoipa::path(delete, path = "/api/projects/{team_id}/llm_prompts/name/{name}/labels/{label}/",
+    operation_id = "removeAiPromptLabel",
+    params(("team_id" = i64, Path), ("name" = String, Path), ("label" = String, Path)),
+    responses((status = 204), (status = 401, body = ErrorBody), (status = 404, body = ErrorBody)))]
+async fn remove_label(
+    State(context): State<Context>,
+    Path((team, name, label)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let access = access(&context, &headers, &team, None, true).await?;
+    let done = sqlx::query(
+        "DELETE FROM ai_prompt_labels WHERE team_id = $1 AND prompt_name = $2 AND label = $3",
+    )
+    .bind(access.team.id)
+    .bind(&name)
+    .bind(&label)
+    .execute(&context.postgres)
+    .await?;
+    match done.rows_affected() {
+        0 => Err(ApiError::NotFound),
+        _ => Ok(StatusCode::NO_CONTENT),
+    }
+}
+
+/// Copies the newest version to a new prompt.
+#[utoipa::path(post, path = "/api/projects/{team_id}/llm_prompts/name/{name}/duplicate/",
+    operation_id = "duplicateAiPrompt",
+    params(("team_id" = i64, Path), ("name" = String, Path)), request_body = NewName,
+    responses((status = 201, body = Prompt), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 404, body = ErrorBody)))]
+async fn duplicate(
     State(context): State<Context>,
     Path((team, name)): Path<(String, String)>,
     headers: HeaderMap,
-) -> Result<Json<PromptList>, ApiError> {
-    let access = access(&context, &headers, &team, None, false).await?;
+    input: Result<Json<NewName>, JsonRejection>,
+) -> Result<(StatusCode, Json<Prompt>), ApiError> {
+    let access = access(&context, &headers, &team, None, true).await?;
+    let new_name = body(input)?.new_name;
+    check_name(&new_name)?;
+    let from = newest(&context, access.team.id, &name).await?;
+    let content = Content {
+        prompt: from.prompt,
+        config: from.config,
+        description: None,
+    };
+    let added = insert(&context, &access, &new_name, 1, content).await?;
+    let prompt = added.ok_or_else(|| {
+        ApiError::invalid("new_name", "There is a prompt with this name already.")
+    })?;
+    Ok((StatusCode::CREATED, Json(prompt)))
+}
+
+async fn newest(context: &Context, team: TeamId, name: &str) -> Result<Prompt, ApiError> {
     let mut connection = context.postgres.acquire().await?;
-    let rows = select(&mut connection, access.team.id, Some(&name), None, false).await?;
-    if rows.is_empty() {
-        return Err(ApiError::NotFound);
+    let rows = select(&mut connection, team, Some(name), Pick::Newest).await?;
+    rows.into_iter().next().ok_or(ApiError::NotFound)
+}
+
+/// Applies changes to the text, one after the other.
+fn edited(prompt: Value, edits: &[Edit]) -> Result<Value, ApiError> {
+    let invalid = |text: String| ApiError::invalid("edits", text);
+    let Value::String(mut text) = prompt else {
+        return Err(invalid("Only a prompt that is a text can be edited.".into()));
+    };
+    if edits.is_empty() {
+        return Err(invalid("Give at least one edit.".into()));
     }
-    Ok(page(rows))
+    for (n, Edit { old, new }) in edits.iter().enumerate() {
+        let found = if old.is_empty() { 0 } else { text.matches(old.as_str()).count() };
+        if found != 1 {
+            let text = format!("`old` of edit {n} is there {found} times and must be there once.");
+            return Err(invalid(text));
+        }
+        text = text.replacen(old.as_str(), new, 1);
+        if text.len() > MAX_BYTES {
+            return Err(invalid("The prompt is over 1 MB.".into()));
+        }
+    }
+    Ok(text.into())
 }
 
 /// Publishes a new version.
@@ -310,22 +582,32 @@ async fn publish(
 ) -> Result<Json<Prompt>, ApiError> {
     let access = access(&context, &headers, &team, None, true).await?;
     let new = body(input)?;
-    check(&new.prompt)?;
-    let latest: Option<i32> = sqlx::query_scalar(
-        "SELECT max(version) FROM ai_prompts \
-         WHERE team_id = $1 AND name = $2 AND archived_at IS NULL",
-    )
-    .bind(access.team.id)
-    .bind(&name)
-    .fetch_one(&context.postgres)
-    .await?;
-    let latest = latest.ok_or(ApiError::NotFound)?;
+    let last = newest(&context, access.team.id, &name).await?;
     let conflict = || ApiError::Conflict("Somebody else has published a newer version.".into());
-    if latest != new.base_version {
+    if last.version != new.base_version {
         return Err(conflict());
     }
-    let description = new.version_description;
-    let added = insert(&context, &access, &name, latest + 1, &new.prompt, description).await?;
+    let prompt = match (new.prompt, new.edits) {
+        (Some(_), Some(_)) => {
+            return Err(ApiError::invalid("prompt", "Give `prompt` or `edits`, not both."));
+        }
+        (Some(prompt), None) => prompt,
+        (None, Some(edits)) => edited(last.prompt, &edits)?,
+        (None, None) if new.config.is_some() => last.prompt,
+        (None, None) => {
+            return Err(ApiError::invalid("prompt", "Give `prompt`, `edits` or `config`."));
+        }
+    };
+    check(&prompt)?;
+    let content = Content {
+        prompt,
+        config: match new.config {
+            Some(config) => check_config(Some(config))?,
+            None => last.config,
+        },
+        description: new.version_description,
+    };
+    let added = insert(&context, &access, &name, last.version + 1, content).await?;
     added.map(Json).ok_or_else(conflict)
 }
 
@@ -341,7 +623,8 @@ async fn archive(
 ) -> Result<StatusCode, ApiError> {
     let access = access(&context, &headers, &team, None, true).await?;
     let done = sqlx::query(
-        "UPDATE ai_prompts SET archived_at = now() \
+        "WITH labels AS (DELETE FROM ai_prompt_labels WHERE team_id = $1 AND prompt_name = $2) \
+         UPDATE ai_prompts SET archived_at = now() \
          WHERE team_id = $1 AND name = $2 AND archived_at IS NULL",
     )
     .bind(access.team.id)

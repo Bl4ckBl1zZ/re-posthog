@@ -273,6 +273,7 @@ async fn background(
     tracing::info!("ready");
 
     let mut handlers = accounts::jobs();
+    handlers.extend(app_ai::jobs());
     handlers.extend(app_capture::jobs());
     handlers.extend(app_flags::jobs());
     handlers.extend(app_ingest::jobs());
@@ -289,6 +290,7 @@ async fn background(
         };
     }
     start!("accounts", accounts::run);
+    start!("ai", app_ai::run);
     start!("capture", app_capture::run);
     start!("flags", app_flags::run);
     start!("ingestion", app_ingest::run);

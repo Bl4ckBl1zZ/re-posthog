@@ -39,6 +39,7 @@ fn base() -> OpenApiRouter {
 fn modules() -> OpenApiRouter<Context> {
     OpenApiRouter::new()
         .merge(accounts::routes())
+        .merge(app_ai::routes())
         .merge(app_capture::routes())
         .merge(app_definitions::routes())
         .merge(app_flags::routes())
@@ -60,7 +61,9 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
 pub fn router(context: Option<Context>) -> Router {
     let mut router = base().split_for_parts().0;
     if let Some(context) = context {
-        router = router.merge(modules().split_for_parts().0.with_state(context));
+        let modules = modules().split_for_parts().0.with_state(context);
+        let mcp = app_ai::mcp::router(modules.clone());
+        router = router.merge(modules).merge(mcp);
     }
     let doc = openapi();
     router

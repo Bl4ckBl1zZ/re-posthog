@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+app-ai.workspace = true
 app-core.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true

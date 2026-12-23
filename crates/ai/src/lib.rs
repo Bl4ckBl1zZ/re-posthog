@@ -6,6 +6,7 @@ mod cost;
 pub mod enrich;
 pub mod mcp;
 mod otel;
+mod prices;
 mod prompts;
 mod traces;
 

@@ -1,10 +1,15 @@
 //! What ingestion adds to `$ai_…` events, in PostHog's properties, so that queries,
 //! insights and copied events all read the same.
 
-use serde_json::Value;
+use std::borrow::Cow;
+use std::sync::LazyLock;
 
-use crate::cost::{self, Price, Usage};
+use regex::Regex;
+use serde_json::{Map, Value, json};
 
+use crate::cost;
+
+/// Spans around a call must not have a cost too, or it is counted twice.
 const COSTED: [&str; 3] = ["$ai_generation", "$ai_embedding", "$ai_evaluation"];
 const IDS: [&str; 5] = [
     "$ai_trace_id",
@@ -13,140 +18,237 @@ const IDS: [&str; 5] = [
     "$ai_generation_id",
     "$ai_session_id",
 ];
+/// All other properties that are read. The large ones only up to [`MAX_CONTENT`].
+const READ: [&str; 47] = [
+    "$ai_input_cost_usd",
+    "$ai_output_cost_usd",
+    "$ai_request_cost_usd",
+    "$ai_web_search_cost_usd",
+    "$ai_total_cost_usd",
+    "$ai_cost_passthrough",
+    "$ai_cache_reporting_exclusive",
+    "$ai_model",
+    "$ai_provider",
+    "$ai_framework",
+    "$ai_service_tier",
+    "$ai_input_token_price",
+    "$ai_output_token_price",
+    "$ai_cache_read_token_price",
+    "$ai_cache_write_token_price",
+    "$ai_cache_write_1h_token_price",
+    "$ai_request_price",
+    "$ai_web_search_price",
+    "$ai_input_tokens",
+    "$ai_output_tokens",
+    "$ai_text_input_tokens",
+    "$ai_text_output_tokens",
+    "$ai_reasoning_tokens",
+    "$ai_cache_read_input_tokens",
+    "$ai_cache_creation_input_tokens",
+    "$ai_cache_creation_5m_input_tokens",
+    "$ai_cache_creation_1h_input_tokens",
+    "$ai_audio_input_tokens",
+    "$ai_image_input_tokens",
+    "$ai_audio_output_tokens",
+    "$ai_image_output_tokens",
+    "$ai_cache_read_audio_tokens",
+    "$ai_cache_read_image_tokens",
+    "$ai_request_count",
+    "$ai_web_search_count",
+    "$ai_usage",
+    "$ai_model_parameters",
+    "$ai_temperature",
+    "$ai_stream",
+    "$ai_max_tokens",
+    "$ai_is_error",
+    "$ai_error",
+    "$ai_error_normalized",
+    "$ai_tools_called",
+    "$ai_tool_call_count",
+    "$ai_output_choices",
+    "$ai_model_cost_used",
+];
+const MAX_CONTENT: usize = 500_000;
 
-/// Properties to set, as JSON. `get` gives the JSON of a property of the event.
-pub fn additions<'a>(
+/// Properties to set, as JSON, and those to remove. `get` gives the JSON of a property.
+pub fn changes<'a>(
     event: &str,
     get: impl Fn(&str) -> Option<&'a str>,
-) -> Vec<(&'static str, String)> {
-    let mut added = vec![];
+) -> Vec<(String, Option<String>)> {
     if !event.starts_with("$ai_") {
-        return added;
+        return vec![];
     }
-    // Ids are compared as text.
+    let mut before = Map::new();
+    for key in IDS.into_iter().chain(READ) {
+        let json = get(key).filter(|json| json.len() <= MAX_CONTENT);
+        let value = json.and_then(|json| serde_json::from_str(json).ok());
+        if let Some(value) = value {
+            before.insert(key.to_owned(), value);
+        }
+    }
+    let mut after = before.clone();
+    // Of any size, as nobody needs it later.
+    let usage = get("$ai_usage").is_some();
+    enrich(event, &mut after);
+
+    let set = after.iter().filter(|(key, value)| before.get(*key) != Some(*value));
+    let mut changes: Vec<_> = set
+        .map(|(key, value)| (key.clone(), Some(value.to_string())))
+        .collect();
+    let gone = before.keys().filter(|key| !after.contains_key(*key));
+    changes.extend(gone.map(|key| (key.clone(), None)));
+    if usage && COSTED.contains(&event) && !before.contains_key("$ai_usage") {
+        changes.push(("$ai_usage".into(), None));
+    }
+    changes
+}
+
+fn enrich(event: &str, props: &mut Map<String, Value>) {
     for key in IDS {
-        match get(key).and_then(|json| json.bytes().next()) {
-            None | Some(b'"' | b'n') => {}
-            Some(b'{' | b'[') => added.push((key, "null".into())),
-            Some(_) => added.push((key, format!("\"{}\"", get(key).unwrap_or_default().trim()))),
-        }
-    }
-    if COSTED.contains(&event) {
-        add_cost(&mut added, &get);
-        add_parameters(&mut added, &get);
-    }
-    added
-}
-
-fn add_cost<'a>(
-    added: &mut Vec<(&'static str, String)>,
-    get: &impl Fn(&str) -> Option<&'a str>,
-) {
-    let number = |key: &str| {
-        let value: Value = serde_json::from_str(get(key)?).ok()?;
-        let number = match &value {
-            Value::String(text) if !text.trim().is_empty() => text.trim().parse().ok(),
-            other => other.as_f64(),
+        let text = match props.get(key) {
+            Some(Value::Number(number)) => number.to_string(),
+            Some(Value::Bool(value)) => value.to_string(),
+            Some(Value::Array(_) | Value::Object(_)) => {
+                props.remove(key);
+                continue;
+            }
+            _ => continue,
         };
-        number.filter(|number: &f64| number.is_finite())
-    };
-    let text = |key: &str| serde_json::from_str::<String>(get(key)?).ok();
-    let mut set = |key: &'static str, value: Value| added.push((key, value.to_string()));
-
-    let parts = [
-        "$ai_input_cost_usd",
-        "$ai_output_cost_usd",
-        "$ai_request_cost_usd",
-        "$ai_web_search_cost_usd",
-    ];
-    let sent = parts.map(number);
-    let sent_total = number("$ai_total_cost_usd");
-    let positive = |cost: Option<f64>| cost.is_some_and(|cost| cost > 0.0);
-    if positive(sent[0]) && positive(sent[1]) {
-        if !positive(sent_total) {
-            let total = sent.iter().flatten().sum();
-            set("$ai_total_cost_usd", cost::rounded(total).into());
-        }
-        return set("$ai_cost_model_source", "passthrough".into());
+        props.insert(key.into(), text.into());
     }
-    let passes = matches!(get("$ai_cost_passthrough"), Some("true" | "\"true\""));
-    if passes && sent_total.is_some() {
-        return set("$ai_cost_model_source", "passthrough".into());
+    let is_true = |value: &Value| *value == json!(true) || *value == json!("true");
+    let has_name = props
+        .get("$ai_error_normalized")
+        .is_some_and(|name| !name.is_null() && *name != json!(""));
+    if props.get("$ai_is_error").is_some_and(is_true) && !has_name {
+        let text = match props.get("$ai_error") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(text)) => group_error(text),
+            Some(other) => group_error(&other.to_string()),
+        };
+        let text = if text.is_empty() { "Unknown error".into() } else { text };
+        props.insert("$ai_error_normalized".into(), text.into());
     }
-
-    let model = text("$ai_model").unwrap_or_default();
-    let own = number("$ai_input_token_price").zip(number("$ai_output_token_price"));
-    let own = own.map(|(input, output)| Price {
-        input,
-        output,
-        cache_read: number("$ai_cache_read_token_price"),
-        cache_write: number("$ai_cache_write_token_price"),
-        cache_write_1h: number("$ai_cache_write_1h_token_price"),
-        request: number("$ai_request_price"),
-        web_search: number("$ai_web_search_price"),
-    });
-    let (name, source, price) = match &own {
-        Some(price) => ("custom", "custom", price),
-        None if model.is_empty() => return,
-        None => match cost::price(&model) {
-            Some((name, price)) => (name, "openrouter", price),
-            None => return,
-        },
-    };
-    let usage = Usage {
-        input: number("$ai_input_tokens"),
-        output: number("$ai_output_tokens"),
-        cache_read: number("$ai_cache_read_input_tokens"),
-        cache_write: number("$ai_cache_creation_input_tokens"),
-        cache_write_5m: number("$ai_cache_creation_5m_input_tokens"),
-        cache_write_1h: number("$ai_cache_creation_1h_input_tokens"),
-        reasoning: number("$ai_reasoning_tokens"),
-        web_searches: number("$ai_web_search_count"),
-        exclusive: match get("$ai_cache_reporting_exclusive") {
-            Some("true") => Some(true),
-            Some("false") => Some(false),
-            _ => None,
-        },
-    };
-    set("$ai_model_cost_used", name.into());
-    set("$ai_cost_model_source", source.into());
-    let provider = text("$ai_provider").unwrap_or_default();
-    let Some(cost) = cost::cost(&model, &provider, price, &usage) else {
+    if !COSTED.contains(&event) {
         return;
-    };
-    let ours = [
-        cost.input,
-        cost.output,
-        Some(cost.request),
-        Some(cost.web_search),
-    ];
-    let mut total = 0.0;
-    for ((key, sent), ours) in parts.into_iter().zip(sent).zip(ours) {
-        total += sent.or(ours).unwrap_or(0.0);
-        if let (None, Some(ours)) = (sent, ours) {
-            set(key, ours.into());
+    }
+    cost::read_usage(props);
+    cost::add_costs(props);
+    if let Some(Value::Object(from)) = props.get("$ai_model_parameters").cloned() {
+        for (key, names) in [
+            ("$ai_temperature", &["temperature"][..]),
+            ("$ai_stream", &["stream"]),
+            ("$ai_max_tokens", &["max_tokens", "max_completion_tokens"]),
+        ] {
+            if let Some(value) = names.iter().find_map(|name| from.get(*name)) {
+                props.insert(key.into(), value.clone());
+            }
         }
     }
-    if sent_total.is_none() {
-        set("$ai_total_cost_usd", cost::rounded(total).into());
+    if event == "$ai_generation" {
+        add_tools(props);
     }
 }
 
-fn add_parameters<'a>(
-    added: &mut Vec<(&'static str, String)>,
-    get: &impl Fn(&str) -> Option<&'a str>,
-) {
-    let parameters = get("$ai_model_parameters").and_then(|json| serde_json::from_str(json).ok());
-    let Some(Value::Object(parameters)) = parameters else {
-        return;
+/// The same error with other ids and numbers gets the same text, as PostHog makes it.
+fn group_error(text: &str) -> String {
+    static RULES: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
+        let rules = [
+            (r"(?i)req_[a-z0-9]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "<ID>"),
+            (r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+Z?", "<TIMESTAMP>"),
+            (r"(?i)projects/[0-9a-z-]+(/[a-z]+/[0-9a-z-]+)+", "projects/<PATH>"),
+            (r#""responseId":"[a-zA-Z0-9_-]+""#, r#""responseId":"<RESPONSE_ID>""#),
+            (r#""id":\s*"[a-zA-Z0-9_-]+""#, r#""id": "<ID>""#),
+            (r#"tool_call_id=['"][a-zA-Z0-9_-]+['"]"#, "tool_call_id='<TOOL_CALL_ID>'"),
+            (r"toolu_[a-zA-Z0-9]+", "<TOOL_ID>"),
+            (r"function call call_[a-zA-Z0-9]+", "function call call_<CALL_ID>"),
+            (r"(user_id.{0,4})user_[a-zA-Z0-9]+", "${1}user_<USER_ID>"),
+            (r"0x[0-9a-fA-F]+", "<OBJECT_ID>"),
+            (r#"(?i)id=['"][a-z0-9_-]+['"]"#, "id='<ID>'"),
+            (r#""tokenCount":\s*[0-9]+"#, r#""tokenCount":<TOKEN_COUNT>"#),
+            (r"[0-9]{9,}", "<ID>"),
+            (r"[0-9]+", "<N>"),
+            (r"\s+", " "),
+        ];
+        let rules = rules.into_iter();
+        rules
+            .filter_map(|(rule, name)| Some((Regex::new(rule).ok()?, name)))
+            .collect()
+    });
+    let mut text: Cow<'_, str> = match text.char_indices().nth(1000) {
+        Some((end, _)) => format!("{}...", &text[..end]).into(),
+        None => text.into(),
     };
-    for (key, from) in [
-        ("$ai_temperature", &["temperature"][..]),
-        ("$ai_stream", &["stream"]),
-        ("$ai_max_tokens", &["max_tokens", "max_completion_tokens"]),
-    ] {
-        if let Some(value) = from.iter().find_map(|name| parameters.get(*name)) {
-            added.push((key, value.to_string()));
+    for (rule, name) in RULES.iter() {
+        if let Cow::Owned(changed) = rule.replace_all(&text, *name) {
+            text = changed.into();
+        }
+    }
+    text.trim().to_owned()
+}
+
+const MAX_TOOLS: usize = 100;
+
+/// Names of the tools that the model wants to use, with commas.
+fn add_tools(props: &mut Map<String, Value>) {
+    let mut names = vec![];
+    match props.get("$ai_tools_called") {
+        None | Some(Value::Null) => {
+            let parsed;
+            let choices = match props.get("$ai_output_choices") {
+                Some(Value::String(text)) => {
+                    parsed = serde_json::from_str(text).unwrap_or(Value::Null);
+                    &parsed
+                }
+                Some(other) => other,
+                None => return,
+            };
+            let choices = choices.get("choices").unwrap_or(choices);
+            for choice in choices.as_array().into_iter().flatten() {
+                read_tools(choice, &mut names);
+            }
+        }
+        Some(Value::Array(sent)) => names.extend(sent.iter().filter_map(Value::as_str)
+            .map(str::to_owned)),
+        Some(Value::String(sent)) => names.extend(sent.split(',').map(str::to_owned)),
+        Some(_) => {}
+    }
+    let clean = |name: String| {
+        let name: String = name.trim().replace(',', "_").chars().take(200).collect();
+        (!name.is_empty()).then_some(name)
+    };
+    let names: Vec<_> = names.into_iter().filter_map(clean).take(MAX_TOOLS).collect();
+    if names.is_empty() {
+        props.remove("$ai_tools_called");
+        return;
+    }
+    let count = props.entry("$ai_tool_call_count").or_insert(Value::Null);
+    if count.is_null() {
+        *count = names.len().into();
+    }
+    props.insert("$ai_tools_called".into(), names.join(",").into());
+}
+
+/// Reads the shapes of OpenAI, Anthropic, Gemini, OpenTelemetry and the Vercel AI SDK.
+fn read_tools(choice: &Value, names: &mut Vec<String>) {
+    let kind = |item: &Value| item["type"].as_str().unwrap_or_default().to_owned();
+    if matches!(&*kind(choice), "function_call" | "custom_tool_call" | "computer_call") {
+        names.extend(choice["name"].as_str().map(str::to_owned));
+        return;
+    }
+    let message = choice.get("message").filter(|message| message.is_object());
+    let message = message.unwrap_or(choice);
+    for list in ["tool_calls", "content", "parts"] {
+        for call in message[list].as_array().into_iter().flatten() {
+            let calls = ["tool_use", "tool-call", "tool_call", "function"];
+            let is_call = calls.contains(&&*kind(call));
+            let name = call.pointer("/functionCall/name");
+            let name = name.or_else(|| call.pointer("/function/name"));
+            let name = name.or_else(|| {
+                let own = call.get("name").or_else(|| call.get("toolName"));
+                own.filter(|_| is_call)
+            });
+            names.extend(name.and_then(Value::as_str).map(str::to_owned));
         }
     }
 }
@@ -154,59 +256,74 @@ fn add_parameters<'a>(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use std::collections::BTreeMap;
-
-    use serde_json::json;
-
     use super::*;
 
-    fn enriched(event: &str, properties: Value) -> BTreeMap<String, Value> {
-        let raw: BTreeMap<String, String> = properties
-            .as_object()
-            .unwrap()
+    /// The event as it is stored.
+    fn stored(event: &str, properties: Value) -> Value {
+        let Value::Object(mut properties) = properties else {
+            panic!()
+        };
+        let raw: Map<String, Value> = properties
             .iter()
-            .map(|(key, value)| (key.clone(), value.to_string()))
+            .map(|(key, value)| (key.clone(), value.to_string().into()))
             .collect();
-        additions(event, |key| raw.get(key).map(String::as_str))
-            .into_iter()
-            .map(|(key, json)| (key.to_owned(), serde_json::from_str(&json).unwrap()))
-            .collect()
+        for (key, json) in changes(event, |key| raw.get(key)?.as_str()) {
+            match json {
+                Some(json) => properties.insert(key, serde_json::from_str(&json).unwrap()),
+                None => properties.remove(&key),
+            };
+        }
+        properties.into()
     }
 
     #[test]
-    fn a_generation_gets_its_cost() {
-        let properties = json!({"$ai_model": "gpt-4o-mini", "$ai_provider": "openai", "$ai_trace_id": 7,
-            "$ai_input_tokens": 1000, "$ai_output_tokens": "2000",
+    fn a_generation() {
+        let sent = json!({"$ai_model": "gpt-4o-mini", "$ai_trace_id": 7, "$ai_parent_id": {},
+            "$ai_input_tokens": 1000, "$ai_output_tokens": 500, "own": [1],
+            "$ai_usage": {"x": 1}, "$ai_input": "a",
             "$ai_model_parameters": {"temperature": 0.5, "max_completion_tokens": 9}});
-        let added = enriched("$ai_generation", properties.clone());
-        let (_, price) = cost::price("gpt-4o-mini").unwrap();
-        let total = cost::rounded(price.input * 1000.0 + price.output * 2000.0);
-        assert_eq!(added["$ai_total_cost_usd"], json!(total));
-        assert_eq!(added["$ai_model_cost_used"], "openai/gpt-4o-mini");
-        assert_eq!(added["$ai_trace_id"], "7");
-        assert_eq!(added["$ai_temperature"], 0.5);
-        assert_eq!(added["$ai_max_tokens"], 9);
-        // A span costs nothing by itself, and other events are left alone.
-        assert!(!enriched("$ai_span", properties.clone()).contains_key("$ai_total_cost_usd"));
-        assert!(enriched("$pageview", properties).is_empty());
+        let event = stored("$ai_generation", sent.clone());
+        assert_eq!(event["$ai_total_cost_usd"], 0.00045);
+        assert_eq!(event["$ai_model_cost_used"], "openai/gpt-4o-mini");
+        assert_eq!((&event["$ai_trace_id"], &event["own"]), (&json!("7"), &json!([1])));
+        assert_eq!((&event["$ai_temperature"], &event["$ai_max_tokens"]), (&json!(0.5), &json!(9)));
+        assert!(event.get("$ai_usage").is_none() && event.get("$ai_parent_id").is_none());
+        // Spans have no cost, and other events stay as they are.
+        assert!(stored("$ai_span", sent.clone()).get("$ai_total_cost_usd").is_none());
+        assert_eq!(stored("$pageview", sent.clone()), sent);
+        // Doing it again changes nothing.
+        assert_eq!(stored("$ai_generation", event.clone()), event);
     }
 
     #[test]
-    fn costs_and_prices_of_the_sender_win() {
-        let sent = json!({"$ai_model": "gpt-4o", "$ai_input_cost_usd": 0.1, "$ai_output_cost_usd": 0.2});
-        let added = enriched("$ai_generation", sent);
-        assert_eq!(added["$ai_total_cost_usd"], 0.3);
-        assert_eq!(added["$ai_cost_model_source"], "passthrough");
-        let sent = json!({"$ai_model": "mine", "$ai_input_tokens": 10, "$ai_output_tokens": 1,
-            "$ai_input_token_price": 0.5, "$ai_output_token_price": 1});
-        let added = enriched("$ai_generation", sent);
-        assert_eq!(added["$ai_total_cost_usd"], 6.0);
-        assert_eq!(added["$ai_cost_model_source"], "custom");
+    fn errors_are_grouped() {
+        let name = |error: Value| {
+            let sent = json!({"$ai_is_error": true, "$ai_error": error});
+            stored("$ai_span", sent)["$ai_error_normalized"].clone()
+        };
+        assert_eq!(name(json!("Limit 500 of req_abc123  hit")), "Limit <N> of <ID> hit");
+        assert_eq!(name(json!({"message": "a"})), r#"{"message":"a"}"#);
+        assert_eq!(name(Value::Null), "Unknown error");
+        assert!(stored("$ai_span", json!({"$ai_error": "a"})).get("$ai_error_normalized").is_none());
     }
 
     #[test]
-    fn unknown_models_have_no_cost() {
-        let sent = json!({"$ai_model": "zzz", "$ai_input_tokens": 10, "$ai_output_tokens": 1});
-        assert!(enriched("$ai_generation", sent).is_empty());
+    fn tools() {
+        let names = |choices: Value| {
+            let event = stored("$ai_generation", json!({"$ai_output_choices": choices}));
+            event["$ai_tools_called"].clone()
+        };
+        let openai = json!([{"role": "assistant", "tool_calls": [
+            {"type": "function", "function": {"name": "a"}}, {"function": {"name": "b,c"}}]}]);
+        assert_eq!(names(openai.clone()), "a,b_c");
+        assert_eq!(names(openai.to_string().into()), "a,b_c", "as text");
+        let anthropic = json!([{"content": [{"type": "text", "name": "no"},
+            {"type": "tool_use", "name": "a"}]}]);
+        assert_eq!(names(anthropic), "a");
+        assert_eq!(names(json!([{"type": "function_call", "name": "a"}])), "a");
+        assert_eq!(names(json!([{"role": "assistant", "content": "a"}])), Value::Null);
+        assert_eq!(names(json!("tool_use")), Value::Null);
+        let sent = stored("$ai_generation", json!({"$ai_tools_called": ["a", "b"]}));
+        assert_eq!((&sent["$ai_tools_called"], &sent["$ai_tool_call_count"]), (&json!("a,b"), &json!(2)));
     }
 }

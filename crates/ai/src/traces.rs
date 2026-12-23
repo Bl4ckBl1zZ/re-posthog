@@ -34,6 +34,10 @@ pub fn routes() -> OpenApiRouter<Context> {
         .routes(routes!(traces))
         .routes(routes!(trace))
         .routes(routes!(event))
+        .routes(routes!(events))
+        .routes(routes!(sessions))
+        .route(&format!("{base}/events"), get(events))
+        .route(&format!("{base}/sessions"), get(sessions))
         .route(&format!("{base}/overview"), get(overview))
         .route(&format!("{base}/traces"), get(traces))
         .route(&format!("{base}/traces/{{trace_id}}"), get(trace))
@@ -133,6 +137,15 @@ struct ErrorUse {
     trace_id: String,
 }
 
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+struct ToolUse {
+    tool: String,
+    calls: u64,
+    traces: u64,
+    users: u64,
+    last_seen: String,
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 struct Overview {
     totals: Totals,
@@ -144,6 +157,8 @@ struct Overview {
     users: Vec<UserUse>,
     /// The most frequent first, at most 50.
     errors: Vec<ErrorUse>,
+    /// Tools that models asked for, the most used first, at most 50.
+    tools: Vec<ToolUse>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -383,13 +398,27 @@ async fn overview(
     let errors = range.rows(
         &context,
         format!(
-            "SELECT substringUTF8({ERROR}, 1, 300) AS message, \
+            "SELECT if(JSONExtractString(properties, '$ai_error_normalized') != '', \
+                 JSONExtractString(properties, '$ai_error_normalized'), \
+                 substringUTF8({ERROR}, 1, 300)) AS message, \
              count() AS count, {last} AS last_seen, any(ai_trace_id) AS trace_id \
              {from} AND ai_is_error GROUP BY message ORDER BY count DESC, message LIMIT 50"
         ),
     );
-    let (totals, days, models, users, errors) =
-        tokio::try_join!(totals, days, models, users, errors)?;
+    let tools = range.rows(
+        &context,
+        format!(
+            "SELECT arrayJoin(splitByChar(',', JSONExtractString(properties, '$ai_tools_called'))) \
+                 AS tool, count() AS calls, uniqExactIf(ai_trace_id, ai_trace_id != '') AS traces, \
+                 uniqExact(distinct_id) AS users, {last} AS last_seen {from} \
+             AND event = '$ai_generation' \
+             AND JSONExtractString(properties, '$ai_tools_called') != '' \
+             GROUP BY tool ORDER BY calls DESC, tool LIMIT 50"
+        ),
+    );
+    // One after the other in two rows, as ClickHouse has little memory.
+    let (totals, days, models) = tokio::try_join!(totals, days, models)?;
+    let (users, errors, tools) = tokio::try_join!(users, errors, tools)?;
     let missing = || ApiError::internal("no totals");
     Ok(Json(Overview {
         totals: totals.into_iter().next().ok_or_else(missing)?,
@@ -397,6 +426,7 @@ async fn overview(
         models,
         users,
         errors,
+        tools,
     }))
 }
 
@@ -569,4 +599,189 @@ async fn event(
     let statement = statement(&context, sql).param("team", access.team.id.0);
     let rows: Vec<EventDetail> = statement.param("id", id).rows().await.map_err(unreadable)?;
     rows.into_iter().next().map(Json).ok_or(ApiError::NotFound)
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct EventFilters {
+    date_from: Option<String>,
+    date_to: Option<String>,
+    model: Option<String>,
+    /// Distinct id.
+    user: Option<String>,
+    #[serde(default)]
+    errors: bool,
+    /// `$ai_generation` if left out. Also `$ai_feedback` and `$ai_metric`.
+    event: Option<String>,
+    /// Of one trace.
+    trace_id: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+struct EventRow {
+    uuid: Uuid,
+    event: String,
+    timestamp: String,
+    trace_id: String,
+    name: String,
+    distinct_id: String,
+    model: String,
+    provider: String,
+    cost: Option<f64>,
+    input_tokens: Option<f64>,
+    output_tokens: Option<f64>,
+    latency: Option<f64>,
+    is_error: bool,
+    /// The text of `$ai_feedback`, or name and value of `$ai_metric`.
+    text: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct EventPage {
+    results: Vec<EventRow>,
+    has_more: bool,
+}
+
+fn place(limit: Option<u32>, offset: Option<u32>) -> Result<(u32, u32), ApiError> {
+    let offset = offset.unwrap_or(0);
+    if offset > 10_000 {
+        return Err(ApiError::invalid("offset", "Must be at most 10000."));
+    }
+    Ok((limit.unwrap_or(50).clamp(1, 200), offset))
+}
+
+/// Single AI events, the newest first: generations, embeddings, feedback or metrics.
+#[utoipa::path(get, path = "/api/projects/{team_id}/ai/events/", operation_id = "listAiEvents",
+    params(("team_id" = i64, Path), EventFilters),
+    responses((status = 200, body = EventPage), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 404, body = ErrorBody)))]
+async fn events(
+    State(context): State<Context>,
+    Path(team): Path<String>,
+    filters: Result<Query<EventFilters>, QueryRejection>,
+    headers: HeaderMap,
+) -> Result<Json<EventPage>, ApiError> {
+    let access = access(&context, &headers, &team).await?;
+    let filters = query(filters)?;
+    let (limit, offset) = place(filters.limit, filters.offset)?;
+    let name = filters.event.unwrap_or_else(|| "$ai_generation".into());
+    if !name.starts_with("$ai_") {
+        return Err(ApiError::invalid("event", "Must start with $ai_."));
+    }
+    let range = Range::new(
+        &access,
+        &Filters {
+            date_from: filters.date_from,
+            date_to: filters.date_to,
+            model: filters.model,
+            user: filters.user,
+            errors: filters.errors,
+        },
+    )?;
+    let text = |key: &str| format!("JSONExtractString(properties, '{key}')");
+    // Sorted without the properties, which are read for one page only.
+    let sql = format!(
+        "SELECT uuid, event, {time} AS timestamp, ai_trace_id AS trace_id, {NAME} AS name, \
+             distinct_id, ai_model AS model, ai_provider AS provider, ai_cost AS cost, \
+             ai_input_tokens AS input_tokens, ai_output_tokens AS output_tokens, \
+             ai_latency AS latency, ai_is_error AS is_error, \
+             multiIf(event = '$ai_feedback', {feedback}, event = '$ai_metric', \
+                 concat({metric}, ': ', trim(BOTH '\"' FROM JSONExtractRaw(properties, '$ai_metric_value'))), \
+                 '') AS text \
+         FROM events FINAL WHERE {condition} AND event = {{event:String}} \
+             AND ({{trace:String}} = '' OR ai_trace_id = {{trace:String}}) \
+         ORDER BY events.timestamp DESC, uuid LIMIT {more} OFFSET {offset}",
+        time = iso("events.timestamp"),
+        feedback = text("$ai_feedback_text"),
+        metric = text("$ai_metric_name"),
+        condition = Range::condition(filters.errors),
+        more = limit + 1,
+    );
+    let statement = range.statement(&context, sql).param("event", name);
+    let statement = statement.param("trace", filters.trace_id.unwrap_or_default());
+    let mut results: Vec<EventRow> = statement.rows().await.map_err(unreadable)?;
+    let has_more = results.len() > limit as usize;
+    results.truncate(limit as usize);
+    Ok(Json(EventPage { results, has_more }))
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct SessionFilters {
+    date_from: Option<String>,
+    date_to: Option<String>,
+    model: Option<String>,
+    /// Distinct id.
+    user: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+struct Session {
+    id: String,
+    distinct_id: String,
+    traces: u64,
+    generations: u64,
+    errors: u64,
+    cost: f64,
+    started_at: String,
+    last_seen: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct SessionPage {
+    results: Vec<Session>,
+    has_more: bool,
+}
+
+/// Traces with the same `$ai_session_id`, such as one conversation. Newest first.
+#[utoipa::path(get, path = "/api/projects/{team_id}/ai/sessions/", operation_id = "listAiSessions",
+    params(("team_id" = i64, Path), SessionFilters),
+    responses((status = 200, body = SessionPage), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 404, body = ErrorBody)))]
+async fn sessions(
+    State(context): State<Context>,
+    Path(team): Path<String>,
+    filters: Result<Query<SessionFilters>, QueryRejection>,
+    headers: HeaderMap,
+) -> Result<Json<SessionPage>, ApiError> {
+    let access = access(&context, &headers, &team).await?;
+    let filters = query(filters)?;
+    let (limit, offset) = place(filters.limit, filters.offset)?;
+    let range = Range::new(
+        &access,
+        &Filters {
+            date_from: filters.date_from,
+            date_to: filters.date_to,
+            model: filters.model,
+            user: filters.user,
+            errors: false,
+        },
+    )?;
+    // Often only one event of a trace has the session, so traces come first.
+    let sql = format!(
+        "SELECT session AS id, argMin(person, first) AS distinct_id, count() AS traces, \
+             sum(calls) AS generations, sum(failed) AS errors, sum(spent) AS cost, \
+             {started} AS started_at, {ended} AS last_seen \
+         FROM (SELECT anyIf(ai_session_id, ai_session_id != '') AS session, \
+                 argMin(distinct_id, timestamp) AS person, min(timestamp) AS first, \
+                 max(timestamp) AS last, countIf({CALLS}) AS calls, \
+                 countIf(ai_is_error) AS failed, sumIf(ifNull(ai_cost, 0), {CALLS}) AS spent \
+             FROM events FINAL WHERE {within} AND ai_trace_id != '' GROUP BY ai_trace_id \
+             HAVING session != '' AND ({{model:String}} = '' \
+                 OR countIf(ai_model = {{model:String}}) > 0)) \
+         GROUP BY session HAVING {{user:String}} = '' OR distinct_id = {{user:String}} \
+         ORDER BY max(last) DESC, id LIMIT {more} OFFSET {offset}",
+        started = iso("min(first)"),
+        ended = iso("max(last)"),
+        within = Range::within(),
+        more = limit + 1,
+    );
+    let mut results: Vec<Session> = range.rows(&context, sql).await?;
+    let has_more = results.len() > limit as usize;
+    results.truncate(limit as usize);
+    Ok(Json(SessionPage { results, has_more }))
 }
