@@ -597,7 +597,8 @@ their events and are made again`.
 
 After an update from a version without the table, or with an older form of it, and after a migration
 from PostHog, the server fills it in the background, day by day. Until that is done, queries read
-the events and are slower. To make all of it again: `docker compose exec app /analytics sessions
+the events and are slower. While a migration is open, from the first copy until `cutover --finish`,
+it does not begin. To make all of it again: `docker compose exec app /analytics sessions
 rebuild`.
 
 Measured with 30 million events in 60 days, ClickHouse with 2 CPUs and 2 GB, with the statements

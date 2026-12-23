@@ -415,6 +415,18 @@ It copies and compares once more and says:
 
 If it says `SOME CLIENTS STILL SEND TO THE OLD INSTANCE`, run the same command again a day later.
 
+**Web analytics is slow until now**, from the first `copy --events` on. Its numbers are right, but it reads all
+events instead of the table `sessions`, which the server makes only when the migration is finished. For 30 days
+and 15 million events a month, "Pages" took 46 seconds and "Channels" 87, and "Pages" can fail for lack of memory
+when much is asked at once. Seven days work.
+The server begins with the table within five minutes after `The migration is finished`, or later if it is still
+changing events, such as for merged persons. 30 million events took 4 minutes. This says `ready` when
+web analytics is fast:
+
+```bash
+docker exec "$NEW-clickhouse-1" clickhouse-client -q "SELECT if(count() > 0, 'ready', 'not yet') FROM analytics.sessions_ready"
+```
+
 ## 9. Do by hand what cannot be copied
 
 1. **Work through the list that `cutover --finish` prints**, with the names of what is meant. What each
@@ -558,6 +570,8 @@ again; so far it was much faster than the copy.
 - `check`, `copy` and `verify` without an option: seconds to a few minutes. They depend on the number of
   persons, not of events.
 - `cutover --finish`: the copies once more with only what is new, and `verify`. Some minutes.
+- The table for web analytics, by itself after `cutover --finish`: 4 minutes for 30 million events (measured),
+  so about 8 for 60 million. See [Decision 3](#decision-3-cutover).
 - `MIGRATE_COPY_MB_PER_SECOND=30` in `migrate.env` makes it about twice as fast, and the old instance
   slower.
 
