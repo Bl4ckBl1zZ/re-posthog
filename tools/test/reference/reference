@@ -198,6 +198,20 @@ start_services() {
   docker update --restart=no "${ids[@]}" >/dev/null
 }
 
+# The worker drops what waits for it when it stops, such as the caches of new flags.
+let_worker_finish() {
+  local waiting turn
+  for turn in {1..30}; do
+    # shellcheck disable=SC2016  # expanded in the container
+    waiting=$(compose exec -T redis7 sh -c 'for q in $(redis-cli --scan --type list); do redis-cli llen "$q"; done; redis-cli hlen unacked' \
+      </dev/null 2>/dev/null | awk '{ n += $1 } END { print n + 0 }') || return 0
+    ((waiting)) || return 0
+    ((turn % 10)) || say "$waiting tasks still wait for the worker"
+    sleep 2
+  done
+  say "WARNING the worker stops with $waiting tasks waiting"
+}
+
 # Other services for the same data. First stops, then starts, so that both never add up.
 change_stage() {
   local service ids unneeded=()
@@ -205,6 +219,7 @@ change_stage() {
     [[ " ${services[*]} " == *" $service "* ]] || unneeded+=("$service")
   done < <(compose ps -a --format '{{.Service}}')
   if ((${#unneeded[@]})); then
+    if [[ " ${unneeded[*]} " == *" worker "* ]]; then let_worker_finish; fi
     mapfile -t ids < <(compose ps -aq "${unneeded[@]}")
     warn_killed "${ids[@]}"
     docker update --restart=no "${ids[@]}" >/dev/null

@@ -34,6 +34,9 @@ making cohorts and asking, and `small.yaml` has lower limits for them, 6.9 GB in
 most. `tests/differential/record` goes through the stages and keeps every part, so it can
 go on after a stop. Recordings of flags, saved insights or replay need all services.
 
+`tests/reference/session` does a recording, the move of a whole PostHog and the mirror test
+in one start, and goes on after a stop. `test_session.sh` checks its order with stand-ins.
+
 `tools/test/reference/on-vm` runs the reference on a rented VM.
 
 `prepare` migrates the databases, signs up, and keeps that empty installation. If

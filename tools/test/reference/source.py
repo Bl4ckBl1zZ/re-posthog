@@ -93,6 +93,15 @@ def only_definitions(side, ns):
                 for name, query in definitions.insights(ns).items()}
     missing("/insights/", "name", insights)
     missing("/annotations/", "content", {"Release — v1 🚀": {"date_marker": "2026-11-10T12:00:00Z", "scope": "project"}})
+    # The worker that calculates it may be stopped after this.
+    deadline = time.monotonic() + 300
+    while True:
+        state = side.api("GET", f"/cohorts/{cohort}/")
+        if state["last_calculation"] and not state["is_calculating"]:
+            break
+        if time.monotonic() > deadline:
+            raise SystemExit(f"the cohort was not calculated in 5 minutes: {state.get('last_error_message')}")
+        time.sleep(1)
     print(f"{len(flags)} flags and {len(insights)} insights are there")
 
 

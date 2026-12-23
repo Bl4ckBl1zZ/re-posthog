@@ -32,7 +32,8 @@ case "\$1 \$2" in
   "rm -f") rm -f $T/up ;;
   compose\ *) case "\$*" in
     *" up -d"*) echo c1 >$T/up ;;
-    *" ps -a --format {{.Service}}") printf '%s\n' web capture clickhouse ;;
+    *" ps -a --format {{.Service}}") printf '%s\n' web capture clickhouse worker ;;
+    *" exec -T redis7 "*) echo 2 >>$T/polls; if [[ \$(wc -l <$T/polls) -lt 3 ]]; then echo 1; else echo 0; fi ;;
     *" ps -q" | *" ps -aq "*) echo c1 ;;
   esac ;;
 esac
@@ -151,7 +152,8 @@ go; wait "$pid"
 check "a run in stages" test $? = 0
 check "  starts only what the first needs" grep -qE 'small.yaml up .* capture ' "$T/docker.log"
 check "  and no replay" test -z "$(grep 'replay' "$T/docker.log")"
-check "  stops what the next does not need" grep -qE ' stop -t 30 capture$' "$T/docker.log"
+check "  stops what the next does not need" grep -qE ' stop -t 30 capture worker$' "$T/docker.log"
+check "  when the worker has nothing left to do" test "$(wc -l <"$T/polls")" = 3
 check "  then starts the rest" grep -qE 'small.yaml up .* web proxy personhog-replica personhog-router$' "$T/docker.log"
 check "  and stops all" stopped
 bash "$R" stage ask >/dev/null 2>&1
