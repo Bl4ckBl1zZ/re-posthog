@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Run a lane's command on a boat.dev VM instead of a local slot.
-#   boat-run <lane> <worktree> -- <cmd...>
-#                        on a free VM, one where the lane was built before if
-#                        possible, or on a new one
-#   boat-run --start [--vms N]   make sure there are N VMs, 1 if not given
+#   boat-run [--size small|default|large] <lane> <worktree> -- <cmd...>
+#                        on a free VM of that size, one where the lane was built
+#                        before if possible, or on a new one. Without a size: large
+#   boat-run [--size S] --start [--vms N]   make sure there are N VMs, 1 if not given
 #   boat-run --status    the VMs, their jobs and end times, who waits, the hours used
 #   boat-run --stop      delete the idle VMs
 #   boat-run --stop --all   delete all; refused while a job runs or waits
+#   boat-run --watch     deletes VMs that nobody needs; every call starts one if none runs
 # Runs inside the distro `rewrite`, needs no slot. See docs/dev-machine.md.
 source "$(dirname "$(readlink -f "$0")")/lib.sh"
 here=$(dirname "$(readlink -f "$0")")
@@ -15,9 +16,17 @@ BOAT=/mnt/c/Users/user/.ascii/bin/boat.exe
 WINTAR=/mnt/c/Windows/System32/tar.exe
 GIT="/mnt/c/Program Files/Git/cmd/git.exe"
 # The user allowed any size and number on 2026-12-23, if none runs idle, and 300 hours
-# for the whole job. 295 leaves room for what is billed late; a large VM uses two in an
-# hour.
-TYPE=large RATE=2 MAX_VMS=24 MAX_HOURS=295 start=1
+# for the whole job. 295 leaves room for what is billed late.
+# MAX_VMS is for the large ones, and as many again for the others together: one number
+# for all would let those that cost most keep out those that cost least.
+MAX_VMS=24 MAX_HOURS=295 start=1
+# What an hour costs, in the seconds that boat.dev counts: 2 CPUs and 4 GB, 4 and 8, 8 and 16.
+declare -A HOUR=([small]=1800 [default]=3600 [large]=7200)
+SIZE=large
+# A job deletes its VM when none waits for one. --watch finds the VMs that are left all
+# the same: it looks this often, deletes what has no job for IDLE seconds, and goes on
+# for WATCH_ON seconds without any VM.
+IDLE=45 WATCH_EVERY=30 WATCH_ON=600
 # Set while the hours are used up: a job would extend the time of its VM past the limit.
 closed=
 MIN_PLAN_HOURS=300   # never start a VM below this
@@ -29,15 +38,25 @@ JOB_LIMIT=$((TTL + 60))   # no VM lives longer than this after a job starts
 # One place for every caller, whatever REWRITE_STATE says: the lock and the hours
 # only work if all share them. A test replaces the directory and `boat` together.
 DIR=/home/dev/state/boat
-if [[ -n ${BOAT_RUN_TEST:-} ]]; then DIR=$BOAT_RUN_TEST BOAT=$BOAT_RUN_TEST/boat JOB_LIMIT=${BOAT_RUN_TEST_LIMIT:-$JOB_LIMIT} TYPE=default MIN_LEFT=1200 RATE=1 MAX_VMS=3 MAX_HOURS=40 start= closed=; fi
+if [[ -n ${BOAT_RUN_TEST:-} ]]; then DIR=$BOAT_RUN_TEST BOAT=$BOAT_RUN_TEST/boat JOB_LIMIT=${BOAT_RUN_TEST_LIMIT:-$JOB_LIMIT} MIN_LEFT=1200 HOUR[large]=3600 MAX_VMS=3 MAX_HOURS=40 WATCH_EVERY=${BOAT_RUN_TEST_WATCH:-} WATCH_ON=4 IDLE=${BOAT_RUN_TEST_IDLE:-keep} start="" closed=""; fi
 # "<id> <seconds>", or "<id> -" while its use still grows, or while a VM is being
-# created "pending-<time>-<random> 3600". The VM's name has the same time and number.
+# created "pending-<time>-<random> <seconds>". The VM's name has the same time and
+# number. The seconds are those of boat.dev: an hour of a large VM has 7200.
 LEDGER=$DIR/vms-v2
 # $DIR/<id>/ has a VM's lock, holder, the lanes built there and what is being sent.
 # Fd 6, admin.lock: held to list, choose, create, extend and delete VMs, so every
 # decision sees the ones before it. A VM's lock is only tried under it.
-# Fd 8: the lock of the VM in use, for the whole job. Fd 9, queue.lock: first in line.
-# All locks end with their process.
+# Fd 8: the lock of the VM in use, for the whole job. Fd 9: first in line for a size.
+# Fd 5, watch.lock: the one --watch. All locks end with their process.
+#
+# Versions from before the sizes may still wait or run, and must not notice this one.
+# They take every VM with the label job=rewrite for a large one, end if they see one
+# there that the ledger does not have, and count `waiters` and `queue.lock` as theirs.
+# So only large VMs have that label, that queue and those waiters. The others have
+# their own, and share admin.lock, the ledger and `first`.
+label_of() { if [[ $1 == large ]]; then echo rewrite; else echo rewrite-sized; fi; }
+queue_of() { if [[ $1 == large ]]; then echo "$DIR/queue.lock"; else echo "$DIR/queue-$1.lock"; fi; }
+waiters_of() { if [[ $1 == large ]]; then echo "$DIR/waiters"; else echo "$DIR/waiters-$1"; fi; }
 
 say() { echo "boat-run: $*" >&2; }
 fail() { say "$*"; exit 3; }
@@ -59,41 +78,48 @@ fi
 # Never made again here: an empty ledger would forget the hours used.
 [[ -f $LEDGER ]] || fail "the list of our VMs is missing: $LEDGER. Tell the orchestrator"
 
-# list_vms sets VMS, the ids, STATE and LEFT (seconds) of each, BY_NAME and PENDING,
-# the number of creations that may still give a VM. Everything below acts on these
-# only, so only on VMs that have the label job=rewrite and that this script made.
+# list_vms sets VMS, the ids, STATE, LEFT (seconds) and KIND (size) of each, MINE, the
+# ids of size SIZE, PLACES, how many count for the same limit as those, BY_NAME and PENDING, the number of creations that may still give a
+# VM. Everything below acts on these only, so only on VMs that have one of our two
+# labels and that this script made.
 # If boat.dev gives no list it fails and leaves them empty, never old.
-declare -A STATE LEFT BY_NAME ROOM SKIP=()   # SKIP: why this call does not use a VM
-VMS=() PENDING=0 failures=0
+declare -A STATE LEFT KIND BY_NAME ROOM SKIP=()   # SKIP: why this call does not use a VM
+VMS=() MINE=() PLACES=0 PENDING=0 failures=0
 list_vms() {
-  local answer json id state ends name nonce now
-  VMS=() STATE=() LEFT=() BY_NAME=() PENDING=0
-  if ! answer=$(boat list --all --label job=rewrite) ||
-    ! json=$(jq -ce '[.sandboxes[] | select(.labels.job == "rewrite")]' <<<"$answer"); then
-    failures=$((failures + 1))
-    say "cannot list VMs: ${answer:0:200}"
-    return 1
-  fi
+  local answer json='' label id state ends kind name nonce now
+  VMS=() MINE=() PLACES=0 STATE=() LEFT=() KIND=() BY_NAME=() PENDING=0
+  for label in rewrite rewrite-sized; do
+    if ! answer=$(boat list --all --label "job=$label") ||
+      ! json+=$(jq -ce --arg label "$label" '[.sandboxes[] | select(.labels.job == $label)]' <<<"$answer"); then
+      failures=$((failures + 1))
+      say "cannot list VMs: ${answer:0:200}"
+      return 1
+    fi
+  done
   failures=0
   now=$(date +%s)
-  while read -r id state ends name; do
+  while read -r id state ends kind name; do
     # A creation that ended before its id was known.
     if [[ $name =~ ^rewrite-([0-9]+-[0-9]+)$ ]]; then
       sed -i "s/^pending-${BASH_REMATCH[1]} .*/$id -/" "$LEDGER"
       BY_NAME[$name]=$id
     fi
     grep -q "^$id " "$LEDGER" ||
-      fail "VM $id has the label job=rewrite but is not in $LEDGER: not ours. Not touching it, tell the orchestrator"
+      fail "VM $id has our label but is not in $LEDGER: not ours. Not touching it, tell the orchestrator"
     VMS+=("$id")
     STATE[$id]=$state
+    [[ -n ${HOUR[$kind]:-} ]] || fail "VM $id has the unknown size '$kind'. Tell the orchestrator"
+    KIND[$id]=$kind
+    if [[ $kind == "$SIZE" ]]; then MINE+=("$id"); fi
+    if [[ $(label_of "$kind") == "$(label_of "$SIZE")" ]]; then PLACES=$((PLACES + 1)); fi
     LEFT[$id]=$(($(date -d "$ends" +%s 2>/dev/null || echo 0) - now))
-  done < <(jq -r '.[] | "\(.id) \(.state) \(.archiveAfter) \(.name)"' <<<"$json")
+  done < <(jq -r '.[] | "\(.id) \(.state) \(.archiveAfter) \(.type // "large") \(.name)"' <<<"$json")
   # A creation that never showed a VM until that VM's time would be over. It may
   # have run unseen, so its hour stays counted.
   while IFS=- read -r _ nonce _; do
     if ((now > nonce + TTL + 300)); then sed -i "s/^pending-$nonce-/lost-$nonce-/" "$LEDGER"; else PENDING=$((PENDING + 1)); fi
   done < <(grep '^pending-' "$LEDGER")
-  ((${#VMS[@]} <= MAX_VMS)) || fail "${#VMS[@]} VMs have the label job=rewrite, there must be $MAX_VMS at most. Tell the orchestrator"
+  ((PLACES <= MAX_VMS)) || fail "$PLACES VMs have the label job=$(label_of "$SIZE"), there must be $MAX_VMS at most. Tell the orchestrator"
 }
 # Running, not over, and not found bad by this call.
 usable() {
@@ -130,10 +156,10 @@ holder() { cat "$DIR/$1/holder" 2>/dev/null || true; }
 describe() { tr '\n' ' ' <<<"$who since $(date +%T): $what" | cut -c1-160; }
 set_holder() { describe >"$DIR/$VM/holder"; }
 
-# The jobs that wait, from files named by pid. Forgets those of dead processes.
+# waiters <size>: the jobs that wait, from files named by pid. Forgets those of dead processes.
 waiters() {
   local file start text
-  for file in "$DIR"/waiters/*; do
+  for file in "$(waiters_of "$1")"/*; do
     if ! read -r start text 2>/dev/null <"$file"; then continue; fi
     if [[ $(pid_start "${file##*/}") == "$start" ]]; then echo "$text"; else rm -f "${file:?}"; fi
   done
@@ -142,12 +168,22 @@ waiters() {
 # Seconds used by all our VMs, also deleted ones. Needs the admin lock and list_vms.
 used_seconds() {
   local line lines id seconds running total=0
+  local -A now=()
   mapfile -t lines <"$LEDGER" || fail "cannot read $LEDGER"
+  # All at once: others wait for the lock, and one answer takes a second.
+  while read -r id line; do now[$id]=$line; done < <(
+    for line in "${lines[@]}"; do
+      if [[ $line == *' -' ]]; then
+        id=${line% -}
+        { line=$(boat usage "$id" | jq -r '"\(.seconds | floor) \(.running)"') && echo "$id $line"; } &
+      fi
+    done
+    wait)
   for line in "${lines[@]}"; do
     read -r id seconds <<<"$line"
     if [[ $seconds == - ]]; then
-      read -r seconds running < <(boat usage "$id" | jq -r '"\(.seconds | floor) \(.running)"') ||
-        fail "cannot read the hours of $id"
+      [[ -n ${now[$id]:-} ]] || fail "cannot read the hours of $id"
+      read -r seconds running <<<"${now[$id]}"
       # Its time was over and it is gone: this number is final.
       if [[ $running == false && -z ${STATE[$id]:-} && $seconds =~ ^[0-9]+$ ]]; then
         sed -i "s/^$id -\$/$id $seconds/" "$LEDGER"
@@ -164,12 +200,13 @@ hours() { awk -v s="$1" 'BEGIN { printf "%.2f", s / 3600 }'; }
 # fit in our limit next to what is used and what the other VMs may still use, and
 # the plan must have enough left. Sets limits.
 limits_allow() {
-  local id used ahead=0
+  local id used ahead=0 hour=${HOUR[$SIZE]}
+  if [[ -n ${1:-} ]]; then hour=${HOUR[${KIND[$1]}]}; fi
   used=$(used_seconds) || exit
   for id in "${VMS[@]}"; do
-    if [[ $id != "${1:-}" ]] && ((${LEFT[$id]} > 0)); then ahead=$((ahead + RATE * ${LEFT[$id]})); fi
+    if [[ $id != "${1:-}" ]] && ((${LEFT[$id]} > 0)); then ahead=$((ahead + ${HOUR[${KIND[$id]}]} * ${LEFT[$id]} / 3600)); fi
   done
-  if ((used + ahead + RATE * TTL > MAX_HOURS * 3600)); then
+  if ((used + ahead + hour * TTL / 3600 > MAX_HOURS * 3600)); then
     say "$(hours "$used") of $MAX_HOURS VM hours used and $(hours "$ahead") promised to running VMs, one more hour does not fit. Ask the orchestrator"
     return 1
   fi
@@ -237,18 +274,18 @@ not_sent() {
 # Create a VM, set VM and take its lock. Needs the admin lock and list_vms.
 create_vm() {
   local id nonce cancelled=
-  ((${#VMS[@]} + PENDING < MAX_VMS)) || { say "there are $MAX_VMS VMs already, or being created"; return 1; }
+  ((PLACES + PENDING < MAX_VMS)) || { say "there are $MAX_VMS VMs already, or being created"; return 1; }
   limits_allow || return 1
   jq -e '.canStart and .nextStartDollars == 0' <<<"$limits" >/dev/null ||
     { say "a start is not possible or would cost extra, not starting"; return 1; }
   # In the ledger before it exists, so it counts whatever happens to this process.
   # A signal is handled when the creation is over.
   nonce=$(date +%s)-$RANDOM$RANDOM
-  echo "pending-$nonce $((RATE * TTL))" >>"$LEDGER" || { say "cannot write to $LEDGER, not starting"; return 1; }
+  echo "pending-$nonce $((HOUR[$SIZE] * TTL / 3600))" >>"$LEDGER" || { say "cannot write to $LEDGER, not starting"; return 1; }
   trap 'cancelled=1' INT TERM HUP
   # Fixed on purpose. --no-snapshots: when its time is over nothing is kept.
   (trap '' INT TERM HUP
-    boat new --type "$TYPE" --no-env --ttl "$TTL" --name "rewrite-$nonce" --label job=rewrite \
+    boat new --type "$SIZE" --no-env --ttl "$TTL" --name "rewrite-$nonce" --label "job=$(label_of "$SIZE")" \
       --inbound boat-only --no-snapshots) >/dev/null || say "boat new failed, looking for its VM"
   # Also when it failed: the VM may be there. This replaces the pending line.
   list_vms || true
@@ -256,7 +293,7 @@ create_vm() {
   [[ -z $cancelled ]] || exit 130
   id=${BY_NAME[rewrite-$nonce]:-}
   [[ -n $id ]] || { say "no new VM is listed. It counts as one until it shows up, or for an hour"; return 1; }
-  say "created VM $id for $((TTL / 60)) minutes"
+  say "created the $SIZE VM $id for up to $((TTL / 60)) minutes"
   usable "$id" || { say "VM $id is '${STATE[$id]}'. Remove it with: boat-run --stop"; return 1; }
   lock_vm "$id" || return 1
   VM=$id
@@ -291,7 +328,7 @@ start_vms() {
   }
   admin
   list_vms || exit 3
-  for id in "${VMS[@]}"; do
+  for id in "${MINE[@]}"; do
     usable "$id" || { say "VM $id is '${STATE[$id]}', not running. Remove it with: boat-run --stop"; continue; }
     free=
     if lock_vm "$id"; then free=1; fi
@@ -319,14 +356,14 @@ acquire() {
   admin
   # Do not ask boat.dev every second: only when a VM is free, or after 30 s.
   if ((SECONDS < next_list)); then
-    for id in "${VMS[@]}"; do
+    for id in "${MINE[@]}"; do
       if [[ ! -d $DIR/$id ]]; then free=1; elif usable "$id" && lock_vm "$id"; then free=1; exec 8>&-; fi
     done
     if ((!free)); then exec 6>&-; return 1; fi
   fi
   list_vms || { not_now; return 1; }
   next_list=$((SECONDS + 30)) free=0
-  for id in "${VMS[@]}"; do
+  for id in "${MINE[@]}"; do
     usable "$id" || continue
     if grep -qsx "$LANE" "$DIR/$id/lanes"; then built+=("$id"); else other+=("$id"); fi
   done
@@ -356,23 +393,25 @@ acquire() {
     for id in "${busy[@]}"; do too_full "$id" || true; done
   fi
   # When it cannot create one, it waits like the others.
-  if [[ -z $VM && -n $start ]] && ((!free && ${#VMS[@]} + PENDING < MAX_VMS)); then
+  if [[ -z $VM && -n $start ]] && ((!free && PLACES + PENDING < MAX_VMS)); then
     if ! create_vm; then
       if ((failures)); then not_now; return 1; fi
       start=
     fi
   fi
   if [[ -n $VM ]]; then set_holder; exec 6>&-; return 0; fi
-  for id in "${VMS[@]}"; do
+  for id in "${MINE[@]}"; do
     if usable "$id"; then exec 6>&-; return 1; fi
   done
-  for id in "${VMS[@]}"; do
+  # Small and default ones share their places. One of them ends some day.
+  if [[ -n $start && -z ${SKIP[*]:-} ]] && ((PLACES + PENDING >= MAX_VMS)); then exec 6>&-; return 1; fi
+  for id in "${MINE[@]}"; do
     if [[ ${SKIP[$id]:-} == "too full" ]]; then full=$((full + 1)); continue; fi
     say "VM $id cannot be used: ${SKIP[$id]:-${STATE[$id]}}"
   done
-  ((full == 0 || full < ${#VMS[@]})) ||
+  ((full == 0 || full < ${#MINE[@]})) ||
     fail "every VM is too full for a job. Use a local slot, or create another VM with boat-run --start if there are fewer than $MAX_VMS. The orchestrator can delete idle ones, with all build folders there: boat-run --stop"
-  fail "there is no VM for this job (deleted, bad, or its time was over). Create one with: boat-run --start. Remove bad ones with: boat-run --stop"
+  fail "there is no $SIZE VM for this job (deleted, bad, or its time was over). Create one with: boat-run --start. Remove bad ones with: boat-run --stop"
 }
 # boat.dev gave no list: let others try, and come back after 2, 4, 6 and 8 s.
 not_now() {
@@ -391,7 +430,7 @@ goes_first() { [[ -e $DIR/first ]] && grep -qw -- "$1" "$DIR/first"; }
 first_waits() {
   local f line lane
   [[ -s $DIR/first ]] || return 1
-  for f in "$DIR"/waiters/*; do
+  for f in "$WAITERS"/*; do
     line=$(head -1 "$f" 2>/dev/null) || continue
     read -r _ lane _ <<<"$line"
     if kill -0 "${f##*/}" 2>/dev/null && goes_first "${lane%%:*}"; then return 0; fi
@@ -400,18 +439,18 @@ first_waits() {
 }
 # Wait in line for a VM.
 get_vm() {
-  mkdir -p "$DIR/waiters"
-  echo "$(pid_start $$) $(describe)" >"$DIR/waiters/$$"
+  mkdir -p "$WAITERS"
+  echo "$(pid_start $$) $(describe)" >"$WAITERS/$$"
   front=
-  exec 9>>"$DIR/queue.lock"
+  exec 9>>"$(queue_of "$SIZE")"
   if goes_first "$LANE"; then front=1; elif ! first_waits && flock -n 9; then front=1; fi
   if ! acquire; then
-    ((failures)) || say "all VMs are busy, waiting. See: boat-run --status"
+    ((failures)) || say "all $SIZE VMs are busy, waiting. See: boat-run --status"
     if [[ -z $front ]]; then flock 9; front=1 next_list=0; fi
     until { goes_first "$LANE" || ! first_waits; } && acquire; do sleep 1; done
   fi
   exec 9>&-
-  rm -f "$DIR/waiters/$$"
+  rm -f "$WAITERS/$$"
 }
 
 # Refuse what looks like a credential, unless git tracks it.
@@ -464,13 +503,40 @@ if [[ ${1:-} != in-scope ]]; then
   exec 9>&-
   full() { (($(df -m --output=avail / | tail -n 1) < full)); }
   rm -f /run/boat-job.full
-  while sleep 1 && kill -0 $$; do
-    if full; then touch /run/boat-job.full; break; fi
-  done >/dev/null 2>&1 &
+  # Also what the machine is used for, databases included, once a second: the part of
+  # all cores, how often all were busy, and the most memory and disk in MB.
+  cpu() { awk "/^cpu /{print \$2+\$3+\$4+\$5+\$6+\$7+\$8+\$9, \$5+\$6}" /proc/stat; }
+  used() { awk "/^MemTotal/{t=\$2} /^MemAvailable/{a=\$2} END{printf \"%d\", (t-a)/1024}" /proc/meminfo; }
+  disk() { df -m --output=used / | tail -n 1 | tr -d " "; }
+  rm -f /run/boat-job.used
+  (
+    n=0 busy=0 mem=0 most=0
+    read -r all0 idle0 < <(cpu)
+    all=$all0 idle=$idle0
+    while sleep 1 && kill -0 $$; do
+      if full; then touch /run/boat-job.full; break; fi
+      read -r all1 idle1 < <(cpu)
+      n=$((n + 1))
+      if (((idle1 - idle) * 10 <= all1 - all)); then busy=$((busy + 1)); fi
+      all=$all1 idle=$idle1
+      now=$(used); if ((now > mem)); then mem=$now; fi
+      now=$(disk); if ((now > most)); then most=$now; fi
+      echo "$n $busy $((all - all0)) $((idle - idle0)) $mem $most" >/run/boat-job.used.new
+      mv -f /run/boat-job.used.new /run/boat-job.used
+    done
+  ) >/dev/null 2>&1 &
   watcher=$!
+  killed=$(awk "/^oom_kill /{print \$2}" /proc/vmstat)
   code=0
   systemd-run --quiet --scope --collect --unit=boat-job bash "$0" in-scope </dev/null || code=$?
   kill "$watcher" 2>/dev/null || true
+  killed=$(($(awk "/^oom_kill /{print \$2}" /proc/vmstat) - killed))
+  if read -r n busy all idle mem most 2>/dev/null </run/boat-job.used && ((all > 0)); then
+    cores=$(nproc)
+    tenths=$(((all - idle) * cores * 10 / all))
+    echo "boat-run: used $((tenths / 10)).$((tenths % 10)) of $cores cores on average, all of them $((busy * 100 / n)) % of the time; at most $mem of $(free -m | awk "/^Mem/{print \$2}") MB of memory, $((most / 1024)) GB of disk" >&2
+  fi
+  if ((killed > 0)); then echo "boat-run: $killed processes were KILLED FOR LACK OF MEMORY" >&2; fi
   if [[ -e /run/boat-job.full ]] || full 2>/dev/null; then
     echo "boat-run: the disk of the VM was full during this job, less than 1 GB free. That is not a fault of your code: do not trust this result, run it again" >&2
     if ((code)); then code=3; fi
@@ -502,9 +568,65 @@ echo "boat-run: started" >&2
 sudo -H -u dev env -i HOME=/home/dev USER=dev LANG=C.UTF-8 TERM=dumb bash -c "$exports
 cd \"\$LANE_DIR/src\" && exec $cmd"'
 
-usage="usage: boat-run [--start] <lane> <worktree> -- <cmd...> | --start [--vms N] | --status | --stop [--all]"
+# delete_vm <id>: needs the admin lock, its lock and a list.
+delete_vm() {
+  local seconds kind=${KIND[$1]}
+  seconds=$(boat usage "$1" | jq -e '.seconds | floor') || fail "cannot read the hours of $1"
+  boat delete --yes "$1" >/dev/null || fail "could not delete $1"
+  list_vms || fail "cannot check that $1 is gone. Check with --status"
+  [[ -z ${STATE[$1]:-} ]] || fail "$1 is still listed as '${STATE[$1]}'. Check again with --status"
+  sed -i "s/^$1 -\$/$1 $seconds/" "$LEDGER"
+  rm -rf "${DIR:?}/${1:?}"
+  say "deleted the $kind VM $1 after $(hours "$seconds") VM hours"
+}
+
+# watch: one for all callers. Deletes a VM that has had no job for a while, if none
+# waits for one of its size. Also those of jobs that were killed, and of old versions.
+# Ends when there was no VM for a while, or another version was installed: old versions
+# start none, so it is there for the VMs that they make.
+watch() {
+  local id now ids release=$here seen
+  seen=$(date +%s)
+  declare -A since=()
+  exec 5>>"$DIR/watch.lock"
+  flock -n 5 || exit 0
+  while sleep "$WATCH_EVERY"; do
+    [[ -n ${BOAT_RUN_TEST:-} || $(readlink -f /opt/rewrite/dev) == "$release" ]] || exit 0
+    admin
+    if ! list_vms; then exec 6>&-; continue; fi
+    ids=("${VMS[@]}")
+    now=$(date +%s)
+    for id in "${ids[@]}"; do
+      if ! lock_vm "$id"; then unset "since[$id]"; continue; fi
+      since[$id]=${since[$id]:-$now}
+      # A job between two looks.
+      if [[ -e $DIR/$id/holder ]] && (($(stat -c %Y "$DIR/$id/holder") > ${since[$id]})); then since[$id]=$now; fi
+      if ((now - ${since[$id]} >= IDLE)) && [[ -z $(waiters "${KIND[$id]}") ]]; then
+        # In a process of its own: a VM that cannot be deleted is no reason to stop.
+        ( delete_vm "$id" ) || true
+      fi
+      exec 8>&-
+    done
+    list_vms || { exec 6>&-; continue; }
+    if ((${#VMS[@]} + PENDING)); then seen=$now; elif ((now - seen >= WATCH_ON)); then exit 0; fi
+    exec 6>&-
+  done
+}
+start_watch() {
+  [[ -n $WATCH_EVERY ]] || return 0
+  setsid "$here/boat-run" --watch </dev/null >>"$DIR/watch.log" 2>&1 5>&- 6>&- 8>&- 9>&- &
+}
+
+usage="usage: boat-run [--size small|default|large] [--start] <lane> <worktree> -- <cmd...> | [--size S] --start [--vms N] | --status | --stop [--all]"
 mode=run all='' vms=1
+if [[ ${1:-} == --size ]]; then
+  SIZE=${2:-}
+  [[ -n $SIZE && -n ${HOUR[$SIZE]:-} ]] || die "--size wants small, default or large"
+  shift 2
+fi
+WAITERS=$(waiters_of "$SIZE")
 case ${1:-} in
+  --watch) mode=watch; shift ;;
   --status) mode=status; shift ;;
   --stop)
     mode=stop; shift
@@ -513,11 +635,13 @@ case ${1:-} in
     start=1; shift
     if [[ ${1:-} == --vms ]]; then
       mode=start vms=${2:-}
+      # shellcheck disable=SC2015
       [[ $vms =~ ^[1-9][0-9]?$ ]] && ((vms <= MAX_VMS)) || die "--vms wants a number from 1 to $MAX_VMS"
       shift 2
     elif (($# == 0)); then mode=start; fi ;;
 esac
 [[ $mode == run || $# == 0 ]] || die "$usage"
+if [[ $mode == watch ]]; then watch; exit; fi
 
 if [[ $mode == status ]]; then
   admin
@@ -536,10 +660,12 @@ if [[ $mode == status ]]; then
       room="$((${ROOM[$id]} / 1024)) GB"
       ((${ROOM[$id]} >= MIN_ROOM)) || room+=" (too full)"
     fi
-    echo "vm: $id  state: ${STATE[$id]}  minutes left: $((${LEFT[$id]} / 60))  free: $room  job: ${jobs[$id]}"
+    echo "vm: $id  size: ${KIND[$id]}  state: ${STATE[$id]}  minutes left: $((${LEFT[$id]} / 60))  free: $room  job: ${jobs[$id]}"
   done
   ((PENDING == 0)) || echo "being created, or lost while being created: $PENDING"
-  waiters | sed 's/^/waits: /'
+  for size in large default small; do
+    waiters "$size" | if [[ $size == large ]]; then sed 's/^/waits: /'; else sed "s/^/waits ($size): /"; fi
+  done
   [[ -n $used ]] || exit 3
   echo "VM hours used by this script: $(hours "$used") of $MAX_HOURS"
   exit
@@ -548,7 +674,7 @@ fi
 if [[ $mode == stop ]]; then
   admin
   list_vms || exit 3
-  waiting=$(waiters)
+  waiting=$(for size in large default small; do waiters "$size"; done)
   if [[ -n $all ]]; then
     [[ -z $waiting ]] || fail "a job waits, deleting nothing: $waiting"
     for id in "${VMS[@]}"; do
@@ -558,24 +684,22 @@ if [[ $mode == stop ]]; then
   fi
   ((${#VMS[@]})) || say "there is no VM"
   read_room "${VMS[@]}"   # full ones are of no use to the waiting jobs
-  for id in "${VMS[@]}"; do
+  ids=("${VMS[@]}")
+  for id in "${ids[@]}"; do
     if ! lock_vm "$id"; then say "keeping $id, a job runs: $(holder "$id")"; continue; fi
+    waiting=$(waiters "${KIND[$id]}")
     if [[ -n $waiting ]] && usable "$id" && ! too_full "$id"; then say "keeping $id, a job waits: $waiting"; continue; fi
-    seconds=$(boat usage "$id" | jq -e '.seconds | floor') || fail "cannot read the hours of $id"
-    boat delete --yes "$id" >/dev/null || fail "could not delete $id"
-    list_vms || fail "cannot check that $id is gone. Check with --status"
-    [[ -z ${STATE[$id]:-} ]] || fail "$id is still listed as '${STATE[$id]}'. Check again with --status"
-    sed -i "s/^$id -\$/$id $seconds/" "$LEDGER"
-    rm -rf "${DIR:?}/${id:?}"
-    say "deleted $id after $(hours "$seconds") VM hours"
+    delete_vm "$id"
   done
   exit 0
 fi
 
 if [[ $mode == start ]]; then
   who=setup what=
-  start_vms "$vms"
-  exit
+  code=0
+  start_vms "$vms" || code=$?
+  start_watch
+  exit "$code"
 fi
 
 [[ $# -ge 3 ]] || die "$usage"
@@ -591,6 +715,7 @@ check_names
 who=$spec what=$*
 
 began=$SECONDS
+start_watch
 get_vm
 until prepare_vm ${start:+--start}; do
   SKIP[$VM]="not ready"
@@ -622,5 +747,14 @@ cancel() {
 trap cancel INT TERM HUP
 code=0
 wait "$child" || code=$?
-say "exit $code; waited ${waited}s for a VM, sent the source in ${sent}s, ran $((SECONDS - began - waited - sent))s, on $VM"
+ran=$((SECONDS - began - waited - sent))
+# For the question what a kind of job costs: when, lane, size, seconds of the VM, exit code.
+echo "$(date +%FT%T) $LANE $SIZE $((sent + ran)) $code" >>"$DIR/jobs.log" || true
+say "exit $code; $SIZE VM; waited ${waited}s for a VM, sent the source in ${sent}s, ran ${ran}s, on $VM"
+# The VM is billed until it is gone, also when nobody uses it.
+if [[ $IDLE != keep && -z $(waiters "$SIZE") ]]; then
+  admin
+  if [[ -z $(waiters "$SIZE") ]] && list_vms && [[ -n ${STATE[$VM]:-} ]]; then ( delete_vm "$VM" ) || true; fi
+  exec 6>&-
+fi
 exit "$code"

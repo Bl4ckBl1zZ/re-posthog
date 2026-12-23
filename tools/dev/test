@@ -444,7 +444,7 @@ case $1 in
   list)
     n=$(cat "$B/bad-list" 2>/dev/null || echo 0)
     if ((n > 0)); then echo $((n - 1)) >"$B/bad-list"; echo '{"error":"try later"}'; exit 1; fi
-    cat "$B"/up/* 2>/dev/null | jq -s '{sandboxes: .}' ;;
+    cat "$B"/up/* 2>/dev/null | jq -s --arg job "${4#job=}" '{sandboxes: map(select(.labels.job == $job))}' ;;
   usage)
     running=false
     if [[ -e $B/up/$2 ]]; then running=true; fi
@@ -455,11 +455,13 @@ case $1 in
     n=$(grep -c '^new' "$B/log")
     if ((n > 1)) && grep -q '^bx_new ' "$B/vms-v2"; then id=bx_new$n; fi
     sleep 0.3
-    "$B/up.sh" "$id" 3600 idle "$(sed 's/.* --name \([^ ]*\).*/\1/' <<<"$*")"
+    "$B/up.sh" "$id" 3600 idle "$3" "$(sed 's/.* --label \([^ ]*\).*/\1/' <<<"$*")" "$(sed 's/.* --name \([^ ]*\).*/\1/' <<<"$*")"
     if [[ -e $B/slow-new ]]; then sleep 2; fi
     if [[ -e $B/cut-new ]]; then exit 1; fi
     echo "{\"event\":\"created\",\"id\":\"$id\"}" ;;
-  extend) "$B/up.sh" "$2" 3600 ;;
+  extend)
+    was=$(cat "$B/up/$2")
+    "$B/up.sh" "$2" 3600 idle "$(jq -r .type <<<"$was")" "$(jq -r .labels.job <<<"$was")" ;;
   delete) rm -- "${B:?}/up/${3:?}" ;;
   exec)
     if [[ -e $B/dead-$2 ]]; then exit 1; fi
@@ -506,7 +508,7 @@ esac
 END
   cat >"$B/up.sh" <<END
 #!/usr/bin/env bash
-# up.sh <id> <seconds left> [state] [name]: list this VM, and make its files.
+# up.sh <id> <seconds left> [state] [size] [job=label] [name]: list this VM, and make its files.
 if [[ ! -d $B/vm-\$1 ]]; then
   mkdir -p "$B/vm-\$1/bin"
   cat >"$B/vm-\$1/bin/dev" <<DEV
@@ -519,7 +521,7 @@ DEV
   chmod 755 "$B/vm-\$1/bin/dev"
   echo 50000 >"$B/room-\$1"
 fi
-echo "{\"id\":\"\$1\",\"name\":\"\${4:-other}\",\"state\":\"\${3:-idle}\",\"labels\":{\"job\":\"rewrite\"},\"archiveAfter\":\"\$(date -u -d "+\$2 seconds" +%FT%TZ)\"}" >"$B/new-\$1"
+echo "{\"id\":\"\$1\",\"name\":\"\${6:-other}\",\"state\":\"\${3:-idle}\",\"type\":\"\${4:-large}\",\"labels\":{\"job\":\"\$(sed s/job=// <<<"\${5:-rewrite}")\"},\"archiveAfter\":\"\$(date -u -d "+\$2 seconds" +%FT%TZ)\"}" >"$B/new-\$1"
 mv "$B/new-\$1" "$B/up/\$1"
 END
   echo "-zz-test-$run_id" >"$B/unit"
@@ -706,7 +708,7 @@ t_boat_choice() {
   hold() { "$here/boat-run" "$2" "$tree" -- bash -c "touch $B/on-$1; for _ in {1..600}; do [[ -e $B/go-$1 ]] && break; sleep 0.1; done" >"$B/hold-$1" 2>&1; }
   # shellcheck disable=SC2317
   waits_shown() { grep -q '^waits: zz-one:21900 ' <<<"$(boat_run --status)"; }
-  equal "boat-run: no VM is exit 3 without --start" "$(boat_code zz-t:21900 "$tree" -- true) $(grep -c 'there is no VM' "$B/out")" "3 1"
+  equal "boat-run: no VM is exit 3 without --start" "$(boat_code zz-t:21900 "$tree" -- true) $(grep -c 'there is no large VM' "$B/out")" "3 1"
   boat_vm bx_a; boat_vm bx_b
   equal "boat-run: takes a free VM" "$(on zz-one:21900 true)" bx_a
   hold 1 zz-two:21800 & pid=$!
@@ -739,6 +741,71 @@ t_boat_choice() {
   equal "boat-run: --stop --all" "$(boat_code --stop --all) $(find "$B/up" -type f | wc -l)" "0 0"
   equal "boat-run: all hours are recorded" "$(sort "$B/vms-v2" | xargs)" "bx_a 60 bx_b 60 bx_new 60"
   equal "dev boat-run" "$("$here/dev" boat-run --status | head -1)" "vm: none"
+  boat_clean
+}
+
+# VMs of different sizes, and versions from before them.
+t_boat_sizes() {
+  local B tree pid
+  boat_repo boatsz
+  fake_boat boatsizes
+  # shellcheck disable=SC2317
+  listed() { jq -r '"\(.type) \(.labels.job)"' "$B"/up/* | sort | xargs; }
+  # shellcheck disable=SC2317
+  up_is() { [[ $(ls "$B/up") == "$1" ]]; }
+  # shellcheck disable=SC2317
+  small_waits() { grep -q '^waits (small): zz-u:21800 ' <<<"$(boat_run --status)"; }
+  equal "boat-run: --size wants a size" "$(boat_code --size huge zz-t:21900 "$tree" -- true)" 2
+  boat_vm bx_a
+  equal "boat-run: a small job does not take a large VM" "$(boat_code --size small zz-t:21900 "$tree" -- true) $(grep -c 'no small VM' "$B/out")" "3 1"
+  equal "boat-run: --size small --start creates a small one, with a label of its own" \
+    "$(boat_code --size small --start zz-t:21900 "$tree" -- true) $(listed)" "0 large rewrite small rewrite-sized"
+  equal "boat-run: then small jobs run there" "$(boat_code --size small zz-t:21900 "$tree" -- true) $(grep -c 'small VM.* on bx_new$' "$B/out")" "0 1"
+  equal "boat-run: and others do not" "$(boat_code zz-t:21900 "$tree" -- true) $(grep -c 'on bx_a$' "$B/out")" "0 1"
+  equal "boat-run: --status names the size" "$(boat_run --status | grep -o 'vm: .* size: [a-z]*' | sort | xargs)" "vm: bx_a size: large vm: bx_new size: small"
+  equal "boat-run: writes down what jobs took" "$(cut -d' ' -f2,3,5 "$B/jobs.log" | tail -2 | xargs)" "zz-t small 0 zz-t large 0"
+  boat_run --stop --all 2>/dev/null
+
+  # 39 h 15 min used, of 40: half an hour of a small one fits, an hour does not.
+  echo "bx_old 141300" >"$B/vms-v2"; echo 0 >"$B/seconds"; : >"$B/log"
+  equal "boat-run: the hours are those of the size" "$(boat_code --start) $(boat_code --size small --start) $(listed)" "3 0 small rewrite-sized"
+  boat_run --stop --all 2>/dev/null
+
+  # Three large ones, the most there may be, keep no small one out, and the other way round.
+  echo "bx_old 0" >"$B/vms-v2"
+  boat_vm bx_1; boat_vm bx_2; boat_vm bx_3
+  equal "boat-run: each kind has places of its own" "$(boat_code --size small --start --vms 3) $(boat_code --size default --start) $(listed)" \
+    "0 3 large rewrite large rewrite large rewrite small rewrite-sized small rewrite-sized small rewrite-sized"
+  boat_run --stop --all 2>/dev/null
+  boat_clean
+
+  # A job that waits for a small VM is none that waits for a large one.
+  echo "bx_old 0" >"$B/vms-v2"
+  boat_vm bx_b
+  "$B/up.sh" bx_s 3600 idle small rewrite-sized; touch "$B/vm-bx_s/ready"; echo "bx_s -" >>"$B/vms-v2"
+  "$here/boat-run" --size small zz-t:21900 "$tree" -- bash -c "touch $B/on; for _ in {1..300}; do [[ -e $B/go ]] && break; sleep 0.1; done" >/dev/null 2>&1 & pid=$!
+  until_true 15 test -e "$B/on" || fail "boat-run: setup"
+  "$here/boat-run" --size small zz-u:21800 "$tree" -- true >/dev/null 2>&1 &
+  until_true 15 small_waits || fail "boat-run: setup, waiter"
+  equal "boat-run: a job for a large VM passes one that waits for a small one" "$(boat_code zz-t:21900 "$tree" -- true)" 0
+  equal "boat-run: old versions see no small VM and no one who waits for it" \
+    "$("$B/boat" --no-update --json list --all --label job=rewrite | jq -r '.sandboxes[].id') $(find "$B/waiters" -type f | wc -l)" "bx_b 0"
+
+  # Idle ones go: the large one after its 3 s, the small one when nobody uses it or waits.
+  BOAT_RUN_TEST_WATCH=0.5 BOAT_RUN_TEST_IDLE=3 "$here/boat-run" --watch 2>>"$B/watched" &
+  check "boat-run: --watch deletes an idle VM, and none that is used or wanted" until_true 20 up_is bx_s
+  touch "$B/go"; wait "$pid"
+  check "boat-run: and that one after its last job" until_true 20 up_is ""
+  # shellcheck disable=SC2317
+  hours_are() { [[ $(sort "$B/vms-v2" | xargs) == "$1" ]]; }
+  check "boat-run: with its hours" until_true 10 hours_are "bx_b 0 bx_old 0 bx_s 0"
+  sed 's/^/watch: /' "$B/watched" >&2
+  check "boat-run: then it ends" until_true 10 flock -n "$B/watch.lock" true
+  # A job deletes its own VM if nobody waits for it.
+  equal "boat-run: a job without a successor deletes its VM, whatever its code" \
+    "$(BOAT_RUN_TEST_IDLE=3 boat_code --start zz-t:21900 "$tree" -- bash -c 'sleep 3; exit 7') $(find "$B/up" -type f | wc -l)" "7 0"
+  equal "boat-run: and says what it used" \
+    "$(grep -Ec 'used [0-9.]+ of [0-9]+ cores on average, all of them [0-9]+ % of the time; at most [0-9]+ of [0-9]+ MB of memory, [0-9]+ GB of disk$' "$B/out")" 1
   boat_clean
 }
 
@@ -1055,7 +1122,7 @@ t_boat_hidden() {
 }
 
 # Each can be run alone too: dev test boat_choice
-t_boat() { t_boat_limits & t_boat_jobs & t_boat_cancel & t_boat_choice & t_boat_parallel & t_boat_dead & t_boat_pending & t_boat_flaky & t_boat_disk & t_boat_first & t_boat_room & t_boat_hidden & wait; }
+t_boat() { t_boat_limits & t_boat_jobs & t_boat_cancel & t_boat_choice & t_boat_sizes & t_boat_parallel & t_boat_dead & t_boat_pending & t_boat_flaky & t_boat_disk & t_boat_first & t_boat_room & t_boat_hidden & wait; }
 
 t_static() {
   local out
