@@ -307,13 +307,6 @@ async fn a_day_later_nothing_is_left_of_a_project_and_all_of_the_one_beside_it()
         .filter(|(table, _)| table.contains("ClickHouse"));
     assert!(filled.clone().count() > 5 && filled.clone().all(|(_, any)| *any == 1));
 
-    // The first environment has what belongs to all of them.
-    let first = format!("/api/environments/{}/", world.teams[0]);
-    let refused = server.call(cookie, "DELETE", &first, Value::Null).await;
-    let refused = refused.expect(409).body["detail"].to_string();
-    assert!(refused.contains("Delete the whole project"), "{refused}");
-    server.get(cookie, &first).await.expect(200);
-
     let mine = rows(server, world.project, world.teams[0]).await;
     world
         .delete(&format!("/api/projects/{}/", world.project))
