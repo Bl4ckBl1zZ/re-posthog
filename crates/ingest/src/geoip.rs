@@ -1,5 +1,6 @@
 //! Places of addresses, from a database file in MaxMind's format.
 
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use app_core::geoip::GeoIp;
 use app_core::persons::Properties;
-use maxminddb::{MaxMindDbError, Reader};
+use maxminddb::{MaxMindDbError, Reader, WithinOptions};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -72,6 +73,22 @@ impl MaxMind {
             });
         }
     }
+}
+
+/// Names of the `$geoip_*` properties that this file has for at least one of many addresses.
+/// None: it cannot be read.
+pub fn names_in(path: &Path) -> Option<BTreeSet<String>> {
+    // More than enough: city databases have places in the first few hundred.
+    const LOOK_AT: usize = 20_000;
+    let reader = Reader::open_readfile(path).ok()?;
+    let networks = reader.networks(WithinOptions::default()).ok()?;
+    let mut names = BTreeSet::new();
+    for network in networks.take(LOOK_AT) {
+        let place = network.ok()?.decode::<Place>().ok()?;
+        let properties = place.map(properties_of).unwrap_or_default();
+        names.extend(properties.into_iter().map(|(name, _)| name));
+    }
+    Some(names)
 }
 
 impl Inner {
@@ -160,9 +177,10 @@ struct Location {
 fn find(reader: &Reader<Vec<u8>>, ip: IpAddr) -> Result<Properties, MaxMindDbError> {
     // An IPv4 address that came in over an IPv6 socket.
     let place = reader.lookup(ip.to_canonical())?.decode::<Place>()?;
-    let Some(place) = place else {
-        return Ok(Properties::new());
-    };
+    Ok(place.map(properties_of).unwrap_or_default())
+}
+
+fn properties_of(place: Place) -> Properties {
     let mut properties = Properties::new();
     let mut add = |name: &str, value: Option<Value>| {
         if let Some(value) = value {
@@ -183,7 +201,7 @@ fn find(reader: &Reader<Vec<u8>>, ip: IpAddr) -> Result<Properties, MaxMindDbErr
         add(&format!("subdivision_{n}_code"), subdivision.iso_code);
         add(&format!("subdivision_{n}_name"), subdivision.names.en);
     }
-    Ok(properties)
+    properties
 }
 
 #[cfg(test)]
@@ -313,6 +331,9 @@ mod tests {
         );
         assert!(geoip.properties(ip("198.51.100.1")).is_empty());
         assert!(geoip.properties(ip("2001:db8::1")).is_empty());
+        let names: BTreeSet<String> = expected.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(names_in(&path), Some(names));
+        assert_eq!(names_in(&directory.path().join("none.mmdb")), None);
     }
 
     #[test]

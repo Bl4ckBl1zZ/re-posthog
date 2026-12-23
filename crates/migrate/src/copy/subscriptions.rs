@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::paused;
 use super::row::Old;
-use super::tables::{AUTHOR, Cx, DASHBOARD, INSIGHT, Spec, TEAM, one, side};
+use super::tables::{AUTHOR, Cx, DASHBOARD, ERASED, INSIGHT, Spec, TEAM, one, side};
 use super::write::{PLAIN, Row, Target};
 use crate::progress::Severity::{Info, Warning};
 
@@ -80,6 +80,13 @@ fn subscription(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         }
         return Vec::new();
     }
+    let (to, had_erased) = cx.env.without_erased(old.any_text(&["target_value"]));
+    if !is_slack(old) && had_erased {
+        cx.notes.add(Warning, "", ERASED, &id);
+        if to.is_empty() {
+            return Vec::new();
+        }
+    }
     let channel = paused::channel(old.any_text(&["target_value"]));
     let mut note = None;
     if is_slack(old) {
@@ -113,7 +120,7 @@ fn subscription(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "dashboard_export_insights": chosen,
         "title": old.text("title"),
         "target_type": old.get("target_type"),
-        "target_value": if is_slack(old) { channel } else { old.any_text(&["target_value"]) },
+        "target_value": if is_slack(old) { channel } else { &to },
         "frequency": old.get("frequency"),
         "interval": old.number("interval").unwrap_or(1),
         "count": old.get("count"),
@@ -129,8 +136,10 @@ fn subscription(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     }))
 }
 
-fn waiting(_: &mut Cx<'_>, old: &Old) -> Vec<Row> {
-    if !is_on(old) || unfit(old).is_some() || is_slack(old) {
+fn waiting(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
+    let (to, had_erased) = cx.env.without_erased(old.any_text(&["target_value"]));
+    let is_nobody = had_erased && to.is_empty();
+    if !is_on(old) || unfit(old).is_some() || is_slack(old) || is_nobody {
         return Vec::new();
     }
     paused::row("subscriptions", &old.id("id"))

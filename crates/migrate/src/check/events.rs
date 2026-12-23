@@ -202,12 +202,77 @@ pub async fn events(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
     let deleted = sum(|m| m.deleted);
     section.skip("events", "marked as deleted at the source", deleted);
     strangers(ctx, section, &months).await?;
+    places(ctx, section, table).await?;
     duplicates(ctx, section, table, sum(|m| m.rows)).await?;
     invalid_json(ctx, section, table, &months).await
 }
 
 fn month_name(month: u32) -> String {
     format!("{:04}-{:02}", month / 100, month % 100)
+}
+
+/// Whether new events will know as much about their place as those of the source do.
+async fn places(ctx: &Ctx<'_>, section: &mut Section, events: &ChTable) -> Result<(), CheckError> {
+    const NAMES: [(&str, &str); 3] = [
+        ("country", "$geoip_country_code"),
+        ("city", "$geoip_city_name"),
+        ("region code", "$geoip_subdivision_1_code"),
+    ];
+    #[derive(Deserialize)]
+    struct Row {
+        found: Vec<i64>,
+    }
+    let counts = NAMES.map(|(_, name)| format!("toInt64(countIf(JSONHas(properties, '{name}')))"));
+    let sql = format!(
+        "SELECT [{}] AS found FROM (SELECT properties FROM {} \
+         WHERE timestamp > now() - INTERVAL 30 DAY LIMIT 100000)",
+        counts.join(", "),
+        events.path()
+    );
+    let row = answer(
+        section,
+        "places of new events",
+        ctx.ch(sql).one::<Row>().await,
+    )?;
+    let Some(row) = row else { return Ok(()) };
+    let there: Vec<_> = { NAMES.iter().zip(&row.found) }
+        .filter(|(_, count)| **count > 0)
+        .map(|(name, _)| *name)
+        .collect();
+    let titles = |list: &[(&str, &str)]| {
+        let list: Vec<&str> = list.iter().map(|(title, _)| *title).collect();
+        if list.is_empty() {
+            "nothing".to_owned()
+        } else {
+            list.join(", ")
+        }
+    };
+    section.fact("new events at the source have", titles(&there));
+    let Some(target) = &ctx.config.target else {
+        return Ok(());
+    };
+    let file = target.geoip_database.as_deref();
+    let here = file.and_then(app_ingest::names_in).unwrap_or_default();
+    let known: Vec<_> = { NAMES.iter().copied() }
+        .filter(|(_, name)| here.contains(*name))
+        .collect();
+    section.fact("the location file here has", titles(&known));
+    let missing: Vec<_> = { there.into_iter() }
+        .filter(|name| !known.contains(name))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let reason = if known.is_empty() {
+        "that new events have at the source will be missing here, since there is no location file \
+         that can be read. Set GEOIP_DATABASE before the clients send here: docs/install.md, \
+         Countries and cities"
+    } else {
+        "that new events have at the source will be missing here: the location file does not have \
+         it. That of the old instance does: docs/move-runbook.md, step 2"
+    };
+    section.warn("events", &titles(&missing), reason, 1);
+    Ok(())
 }
 
 /// Events of environments that Postgres does not know. Nobody can see them at the

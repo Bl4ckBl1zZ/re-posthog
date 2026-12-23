@@ -824,7 +824,19 @@ fn organisation(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     }))
 }
 
-fn user(_: &mut Cx<'_>, old: &Old) -> Vec<Row> {
+/// Whose account was deleted here does not come back.
+pub const ERASED: &str = "have the address of somebody who has deleted their account here. That address was not \
+                      copied. Delete them at the source too";
+
+fn user(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
+    // One that was copied before is known to be deleted.
+    let is_known = old
+        .number("id")
+        .is_some_and(|id| cx.env.known_users.contains(&id));
+    if !is_known && cx.env.is_erased(old.any_text(&["email"])) {
+        cx.notes.add(Warning, "", ERASED, old.id("id"));
+        return Vec::new();
+    }
     let names = [old.any_text(&["first_name"]), old.any_text(&["last_name"])];
     let password = old.text("password").filter(|text| !text.starts_with('!'));
     // Null: from before addresses were checked.
@@ -980,6 +992,10 @@ fn invite(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     let Some(created) = old.moment("created_at") else {
         return Vec::new();
     };
+    if cx.env.is_erased(old.any_text(&["target_email"])) {
+        cx.notes.add(Warning, "", ERASED, id);
+        return Vec::new();
+    }
     let expires = created + Duration::days(3);
     let (Some(email), true) = (old.text("target_email"), expires > cx.env.now) else {
         cx.notes

@@ -4,6 +4,9 @@
 The old one is only read. `analytics migrate --help` lists the settings and the logins that
 the tool needs. What is read from where: [compat/migration](compat/migration).
 
+**To do it, follow [move-runbook.md](move-runbook.md)**: every command from the preparation to the end,
+for a PostHog under Dokploy. This page explains what the steps do.
+
 ## In order
 
 1. **`migrate check`** says what would be lost, change or stop the migration. Solve each
@@ -125,6 +128,10 @@ Do not start from zero. The copies know what they have brought.
 | Secrets of destinations and batch exports that were entered here | They stay |
 
 ### What is remembered of deleted people
+
+Whoever deletes their account here stays away: a later copy leaves out users, invitations and recipients of
+subscriptions and e-mails with their address, and names them, so that you delete them at the old instance too. For
+that a hash of the address is kept, as below. If the person makes an account here again, the address is copied again.
 
 When somebody deletes a person here with their events, this instance keeps a hash of each of the
 person's distinct ids for a while. Without it, a later copy would bring the events back from the old

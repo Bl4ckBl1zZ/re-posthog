@@ -771,3 +771,70 @@ async fn the_way_back(fixture: &Fixture) {
     let late = "SELECT exported_until > now() - interval '1 hour' AS late FROM batch_exports";
     assert_eq!(rows(fixture, late).await, json!([{"late": true}]));
 }
+
+/// Who has deleted their account here does not come back with a later copy, whatever still
+/// holds the address at the source.
+#[tokio::test]
+async fn deleted_accounts_stay_away() {
+    let mut fixture = Fixture::new("copy_erased").await;
+    let files = tempfile::tempdir().unwrap();
+    fixture.set("DATA_DIR", files.path().to_str().unwrap());
+    fixture.sql(&TABLES.replace("SEALED", &sealed("{}"))).await;
+    step(&fixture, "check").await;
+    accept(&fixture).await;
+    step(&fixture, "copy").await;
+
+    // The second one is remembered by the server, and has been deleted at the source too.
+    change(&fixture, "DELETE FROM users WHERE id = 2").await;
+    let key = fixture.get("SECRET_KEY");
+    let secrets = app_core::secrets::Secrets::new(key).unwrap();
+    let mut db = fixture.target.acquire().await.unwrap();
+    let left = ["Left@example.test".to_owned()];
+    app_core::migration::remember_accounts(&mut db, &secrets, &left)
+        .await
+        .unwrap();
+    fixture
+        .sql(
+            r#"INSERT INTO posthog_organizationinvite VALUES
+                 ('00000000-0000-4000-8000-000000000312', '00000000-0000-4000-8000-00000000000a', 'MEMBER@example.test', 1, '[]', now()),
+                 ('00000000-0000-4000-8000-000000000313', '00000000-0000-4000-8000-00000000000a', 'left@example.test', 1, '[]', now()),
+                 ('00000000-0000-4000-8000-000000000314', '00000000-0000-4000-8000-00000000000a', 'other@example.test', 1, '[]', now());
+               UPDATE posthog_subscription SET target_value = 'a@example.test, member@example.test' WHERE id = 1;
+               UPDATE posthog_subscription SET target_value = 'left@example.test' WHERE id = 3;
+               INSERT INTO posthog_hogfunction VALUES
+                 ('00000000-0000-4000-8000-000000000948', 1, 'Mail', '', 'destination', 'template-email', true, false, '',
+                  '{"email": {"value": {"to": {"email": "member@example.test"}, "subject": "x", "text": "y"}}}',
+                  NULL, '{}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1)"#,
+        )
+        .await;
+    for _ in 0..2 {
+        let found = step(&fixture, "copy").await;
+        for entity in ["users", "organization_invites", "subscriptions"] {
+            let start = format!("warning {entity} []");
+            has(&found, &start, "has deleted their account here");
+        }
+        has(&found, "warning destinations [", "went only to somebody");
+        let sql = "SELECT (SELECT array_agg(id ORDER BY id) FROM users) AS users, \
+                   (SELECT array_agg(email) FROM organization_invites) AS invites, \
+                   (SELECT array_agg(id || ' ' || target_value ORDER BY id) FROM subscriptions \
+                    WHERE target_type = 'email') AS subscriptions, \
+                   (SELECT inputs->>'to' FROM destinations WHERE name = 'Mail') AS mail, \
+                   (SELECT count(*) FROM migration_paused WHERE id LIKE '%948') AS waits";
+        let expected = json!([{"users": [1, 3, 4], "invites": ["other@example.test"],
+            "subscriptions": ["1 a@example.test"], "mail": "", "waits": 0}]);
+        assert_eq!(rows(&fixture, sql).await, expected);
+        // Gone at the source too: only the hash is left to know it by.
+        fixture
+            .sql(
+                "DELETE FROM posthog_organizationmembership WHERE user_id = 2; \
+                 DELETE FROM posthog_user WHERE id = 2",
+            )
+            .await;
+    }
+    // Somebody who comes back is no longer deleted.
+    let again = "INSERT INTO users (email, name) VALUES ('left@example.test', '')";
+    change(&fixture, again).await;
+    step(&fixture, "copy").await;
+    let invites = "SELECT count(*) FROM organization_invites";
+    assert_eq!(rows(&fixture, invites).await, json!([{"count": 2}]));
+}

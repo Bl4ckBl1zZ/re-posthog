@@ -644,6 +644,8 @@ pub async fn delete_me(
         let kind = "OrganizationMembership";
         record_in_organization(&mut own.db, id, user, kind, user, "left", json!({})).await?;
     }
+    let gone = std::slice::from_ref(&account);
+    app_core::migration::remember_accounts(&mut own.db, &accounts.secrets, gone).await?;
     sqlx::query("DELETE FROM users WHERE id = $1")
         .bind(user)
         .execute(&mut *own.db)

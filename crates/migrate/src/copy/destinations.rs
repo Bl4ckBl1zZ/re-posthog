@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use super::alerts::is_channel;
 use super::paused;
 use super::row::Old;
-use super::tables::{AUTHOR, Cx, Spec, TEAM, is_blank, one, side};
+use super::tables::{AUTHOR, Cx, ERASED, Spec, TEAM, is_blank, one, side};
 use super::write::{PLAIN, Row, Target};
 use crate::crypto::{KeyRing, Opened};
 use crate::progress::Severity::{Blocker, Info, Warning};
@@ -117,6 +117,11 @@ const UNKNOWN: Problem = Problem {
               They stay switched off: open them and correct it",
     todo: "Something in its texts or filters does not exist here. Correct it, send a test, then \
            switch it on.",
+};
+const NOBODY: Problem = Problem {
+    finding: "went only to somebody who has deleted their account here. They stay switched off",
+    todo: "It went only to somebody who has deleted their account. Enter another address, then \
+           switch it on, or delete it.",
 };
 const SIGNED: Problem = Problem {
     finding: "are signed in a way that the new instance does not have. They stay switched off, \
@@ -440,7 +445,7 @@ fn destination(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         Ok(inputs) => inputs,
         Err(reason) => return left(Blocker, reason),
     };
-    let Some(made) = convert(old, &inputs) else {
+    let Some(mut made) = convert(old, &inputs) else {
         let reason = "send to a service for which the new instance has no template. Not copied: \
                       make them again as a webhook or an HTTP request";
         left(severity, reason);
@@ -449,6 +454,17 @@ fn destination(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         }
         return Vec::new();
     };
+    let to = made.inputs.get("to").and_then(Value::as_str);
+    let to = to.map(|to| cx.env.without_erased(to));
+    if made.template == "email"
+        && let Some((to, true)) = to
+    {
+        left(Warning, ERASED);
+        if to.is_empty() {
+            made.problem = made.problem.or(Some(NOBODY));
+        }
+        made.inputs.insert("to".to_owned(), json!(to));
+    }
     if let Some(problem) = made.problem {
         left(severity, problem.finding);
     } else if old.is("enabled") {
@@ -512,7 +528,13 @@ fn waiting(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     }
     let made = opened(&cx.env.field_keys, old).ok();
     let made = made.and_then(|inputs| convert(old, &inputs));
-    if made.is_none_or(|made| made.problem.is_some()) {
+    let is_unfit = made.is_none_or(|made| {
+        let to = made.inputs.get("to").and_then(Value::as_str);
+        let left = to.map(|to| cx.env.without_erased(to));
+        made.problem.is_some()
+            || made.template == "email" && left.is_some_and(|(to, had)| had && to.is_empty())
+    });
+    if is_unfit {
         return Vec::new();
     }
     paused::row("destinations", &old.id("id"))

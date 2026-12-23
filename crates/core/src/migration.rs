@@ -4,6 +4,9 @@
 use chrono::{DateTime, Utc};
 use sqlx::{AssertSqlSafe, PgConnection, PgExecutor, PgPool};
 
+use crate::ids::TeamId;
+use crate::secrets::Secrets;
+
 /// In a transaction, nobody can open it until that ends.
 pub async fn is_open(db: impl PgExecutor<'_>) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT open_since IS NOT NULL FROM migration_state FOR SHARE")
@@ -50,6 +53,47 @@ pub async fn remembers_deletes(db: impl PgExecutor<'_>) -> Result<bool, sqlx::Er
     )
     .fetch_one(db)
     .await
+}
+
+/// Addresses of deleted accounts are in `erased_distinct_ids` too, with this number, which no
+/// environment has.
+const ACCOUNTS: TeamId = TeamId(0);
+
+/// Upper and lower case do not count.
+pub fn account_hash(secrets: &Secrets, email: &str) -> [u8; 32] {
+    secrets.erased_id_hash(ACCOUNTS, &email.trim().to_lowercase())
+}
+
+/// While a copy can bring them back, the addresses of accounts that were deleted here are
+/// remembered. In the transaction that deletes them.
+pub async fn remember_accounts(
+    db: &mut PgConnection,
+    secrets: &Secrets,
+    emails: &[String],
+) -> Result<(), sqlx::Error> {
+    if emails.is_empty() || !remembers_deletes(&mut *db).await? {
+        return Ok(());
+    }
+    let hashes = emails.iter().map(|email| account_hash(secrets, email));
+    let hashes: Vec<Vec<u8>> = hashes.map(Vec::from).collect();
+    sqlx::query(
+        "INSERT INTO erased_distinct_ids (team_id, id_hash, erased_at) \
+         SELECT DISTINCT $1, id_hash, now() FROM unnest($2::bytea[]) AS id_hash \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(ACCOUNTS)
+    .bind(hashes)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Hashes of the addresses of accounts that were deleted here.
+pub async fn erased_accounts(db: &PgPool) -> Result<Vec<Vec<u8>>, sqlx::Error> {
+    sqlx::query_scalar("SELECT id_hash FROM erased_distinct_ids WHERE team_id = $1")
+        .bind(ACCOUNTS)
+        .fetch_all(db)
+        .await
 }
 
 /// Empties `erased_distinct_ids` once no way back is prepared for any more. `now`: the operator

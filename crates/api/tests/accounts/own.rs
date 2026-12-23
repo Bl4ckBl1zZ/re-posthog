@@ -482,9 +482,16 @@ async fn somebody_always_manages_the_server() {
     };
     assert!(make("nobody@example.com".into()).await.is_err());
     make(other.email.to_uppercase()).await.unwrap();
+    sqlx::query("UPDATE migration_state SET open_since = now()")
+        .execute(&server.pool)
+        .await
+        .unwrap();
     server
         .call(&ada, "DELETE", ME, password())
         .await
         .expect(204);
+    // A copy must not bring the address back.
+    let gone = app_core::migration::erased_accounts(&server.pool).await;
+    assert_eq!(gone.unwrap().len(), 1);
     drop_schema(server, schema).await;
 }

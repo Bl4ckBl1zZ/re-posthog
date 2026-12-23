@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use app_core::migration;
 use app_core::secrets::Secrets;
 use chrono::{DateTime, Utc};
 
@@ -12,6 +13,7 @@ use crate::check::Ctx;
 use crate::check::accounts::default_mode;
 use crate::convert::OldForms;
 use crate::crypto::KeyRing;
+use crate::progress::TargetProgress;
 
 pub struct Team {
     pub project: i64,
@@ -49,6 +51,10 @@ pub struct Env {
     pub old_flags: OldForms,
     /// Number and model name.
     pub content_types: BTreeMap<i64, String>,
+    /// Hashes of the addresses of accounts that were deleted here, and that nobody has again.
+    pub erased: BTreeSet<Vec<u8>>,
+    /// Users that an earlier copy has brought.
+    pub known_users: BTreeSet<i64>,
 }
 
 /// A whole table that is small in every PostHog. Larger answers are an error.
@@ -74,10 +80,58 @@ fn names(rows: &[Old], name: &str) -> BTreeMap<String, String> {
     list.collect()
 }
 
+/// Users that were copied, and the hashes of addresses that must not come back. Somebody can
+/// have deleted an account here that still exists at the source, with another address.
+async fn erased(
+    ctx: &Ctx<'_>,
+    target: &TargetProgress,
+    secrets: &Secrets,
+) -> Result<(BTreeSet<i64>, BTreeSet<Vec<u8>>), CopyError> {
+    let copied: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT (c.key::jsonb->>'id')::bigint, u.id IS NULL FROM migration_copied c \
+         LEFT JOIN users u ON u.id = (c.key::jsonb->>'id')::bigint \
+         WHERE c.source = $1 AND c.entity = 'users'",
+    )
+    .bind(target.source())
+    .fetch_all(target.pool())
+    .await?;
+    let gone: Vec<i64> = { copied.iter() }
+        .filter(|(_, is_gone)| *is_gone)
+        .map(|(id, _)| *id)
+        .collect();
+    let mut emails = Vec::new();
+    if !gone.is_empty() {
+        let sql = "SELECT email::text FROM posthog_user WHERE id = ANY($1)";
+        let rows: Vec<(String,)> = ctx.pg("posthog_user", sql).bind(gone).all().await?;
+        emails.extend(rows.into_iter().map(|(email,)| email));
+    }
+    let mut db = target.pool().acquire().await?;
+    migration::remember_accounts(&mut db, secrets, &emails).await?;
+    drop(db);
+    let mut erased: BTreeSet<Vec<u8>> = { migration::erased_accounts(target.pool()).await? }
+        .into_iter()
+        .collect();
+    if !erased.is_empty() {
+        // They have made an account again.
+        let here: Vec<String> = sqlx::query_scalar("SELECT email FROM users")
+            .fetch_all(target.pool())
+            .await?;
+        for email in here {
+            erased.remove(migration::account_hash(secrets, &email).as_slice());
+        }
+    }
+    Ok((copied.into_iter().map(|(id, _)| id).collect(), erased))
+}
+
 impl Env {
-    pub async fn read(ctx: &Ctx<'_>, secret_key: &str) -> Result<Self, CopyError> {
+    pub async fn read(
+        ctx: &Ctx<'_>,
+        target: &TargetProgress,
+        secret_key: &str,
+    ) -> Result<Self, CopyError> {
         let secrets = Secrets::new(secret_key)
             .map_err(|_| CopyError::Stop("SECRET_KEY cannot be used".into()))?;
+        let (known_users, erased) = erased(ctx, target, &secrets).await?;
         let access = access::read(ctx).await?;
         let project = if ctx.schema.has("posthog_team", "project_id") {
             "project_id"
@@ -149,7 +203,25 @@ impl Env {
                 .iter()
                 .filter_map(|row| Some((row.number("id")?, row.text("model")?.to_owned())))
                 .collect(),
+            erased,
+            known_users,
         })
+    }
+
+    /// Whether this is the address of an account that was deleted here.
+    pub fn is_erased(&self, email: &str) -> bool {
+        let hash = migration::account_hash(&self.secrets, email);
+        self.erased.contains(hash.as_slice())
+    }
+
+    /// Addresses with commas between them, without those of deleted accounts. The second one
+    /// says if there were any.
+    pub fn without_erased(&self, list: &str) -> (String, bool) {
+        let all: Vec<&str> = list.split(',').collect();
+        let left: Vec<&str> = { all.iter().copied() }
+            .filter(|email| !self.is_erased(email))
+            .collect();
+        (left.join(",").trim().to_owned(), left.len() < all.len())
     }
 
     pub fn environments(&self, project: i64) -> usize {

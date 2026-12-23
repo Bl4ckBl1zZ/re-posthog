@@ -812,6 +812,20 @@ pub async fn sign_in(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
     section.fact("users", users.len());
     let active = users.iter().filter(|user| user.2).count();
     section.fact("active users", active);
+    let mut managers = None;
+    if ctx.schema.has("posthog_user", "is_staff") {
+        let count = ctx.count("posthog_user", "is_staff AND is_active").await?;
+        section.fact(
+            "active users who manage the whole server (staff)",
+            count.rows,
+        );
+        managers = Some(count.rows);
+    }
+    if managers == Some(0) {
+        let reason = "nobody who is active manages the whole server at the source (is_staff), so nobody \
+                      will here. Name somebody after the copy: `analytics make-admin <email>`";
+        section.warn("users", "staff", reason, 1);
+    }
     let twins: Vec<i64> = users
         .iter()
         .filter(|user| user.3)
@@ -861,22 +875,6 @@ pub async fn sign_in(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
     }];
     look(ctx, section, &list).await?;
 
-    let host = |url: &Option<String>| {
-        let rest = url.as_deref()?.split_once("://")?.1;
-        let host = rest.split(['/', ':']).next()?;
-        Some(host.to_ascii_lowercase())
-    };
-    let old_host = host(&ctx.config.source_site_url);
-    let new_host = host(
-        &ctx.config
-            .target
-            .as_ref()
-            .map(|target| target.public_url.clone()),
-    );
-    let same_host = match (&old_host, &new_host) {
-        (Some(old), Some(new)) => Some(old == new),
-        _ => None,
-    };
     let mut passkeys: BTreeSet<i64> = BTreeSet::new();
     if ctx.has_table("posthog_webauthncredential") {
         let verified = column(ctx, "posthog_webauthncredential", "verified", "true");
@@ -886,19 +884,14 @@ pub async fn sign_in(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
         let rows: Vec<(i64,)> = ctx.pg("posthog_webauthncredential", sql).all().await?;
         passkeys.extend(rows.into_iter().map(|row| row.0));
         section.fact("users with a passkey", passkeys.len());
-        match same_host {
-            Some(true) => {}
-            Some(false) => {
-                let reason =
-                    "passkeys do not work under another host name; these users must add a new one";
-                section.warn("users", "", reason, Found::of(&passkeys));
-            }
-            None => {
-                let reason = "passkeys work only if the host name stays the same. Set PUBLIC_URL \
-                              and the source's SITE_URL to check it";
-                section.warn("users", "", reason, Found::of(&passkeys));
-            }
-        }
+        // The others are in the finding about users without a password.
+        let others = users.iter().filter(|user| {
+            let password = Password::of(&user.1);
+            user.2 && !matches!(password, Password::Unusable | Password::Unknown)
+        });
+        let others = others.map(|user| user.0).filter(|id| passkeys.contains(id));
+        let reason = "have a passkey. The new instance has none: they sign in with their password";
+        section.warn("users", "passkeys", reason, Found::of(others));
     }
     let mut social: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
     if ctx.has_table("social_auth_usersocialauth") {
@@ -931,7 +924,7 @@ pub async fn sign_in(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
     api_keys(ctx, section).await
 }
 
-/// Active users whose only way in is one that the new instance does not have yet.
+/// Active users whose only way in is one that the new instance does not have.
 fn without_password(
     section: &mut Section,
     users: &[(i64, String, bool, bool)],
@@ -973,7 +966,7 @@ fn without_password(
     let columns = ["signs in today with", "users", "ids"];
     section.table("Active users without a password", &columns, rows.collect());
     let reason = "have no password that works at the new instance, and it has no social login, \
-                  SAML or passkeys yet. They choose a password with 'Forgot password?' if the new \
+                  SAML or passkeys: they are locked out until they set one. They choose a password with 'Forgot password?' if the new \
                   instance can send mail. Without mail an administrator makes a link for each: at \
                   Members and invites, or with `analytics reset-password <email>`";
     let item = format!("users {}", ids(&locked));

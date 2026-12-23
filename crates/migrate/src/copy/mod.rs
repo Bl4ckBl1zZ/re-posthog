@@ -207,7 +207,7 @@ pub async fn run(
     let ours = config.target.as_ref();
     let ours = ours.ok_or_else(|| CopyError::Stop("there is no target".into()))?;
     let secret = ours.secret_key.0.clone();
-    let env = Env::read(&ctx, &secret).await?;
+    let env = Env::read(&ctx, target, &secret).await?;
     let id = UnitId::new(STEP, RUN);
     let old = target.unit(&id).await?;
     let old = old.filter(|unit| unit.completed_at.is_none());

@@ -1010,3 +1010,26 @@ async fn what_the_conversion_makes_of_everything() {
     let notes = table(&report, "insights", "Notes of the conversion");
     assert!(!notes.is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn says_what_new_events_will_not_know_of_their_place() {
+    let fixture = Fixture::new("places").await;
+    expect_none(
+        &fixture.check().await,
+        &["warning events", "at the source will be missing here"],
+    );
+    clickhouse(
+        &fixture.name,
+        "INSERT INTO sharded_events (uuid, event, properties, timestamp, team_id, distinct_id) \
+         SELECT generateUUIDv4(), 'x', '{\"$geoip_country_code\": \"XX\", \
+             \"$geoip_subdivision_1_code\": \"A\"}', now() - INTERVAL 1 DAY, 1, 'p'",
+    );
+    let mut fixture = fixture;
+    // Another setting, so that no answer of the first check is used.
+    fixture.set("MIGRATE_SOURCE_NAME", "places");
+    let report = fixture.check().await;
+    expect(
+        &report,
+        &["warning events [country, region code]", "no location file"],
+    );
+}
