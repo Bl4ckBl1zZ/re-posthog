@@ -125,8 +125,11 @@ function FilterRow({ teamId, types, filter: stored, onChange }: FilterRowProps) 
   // A saved filter can have an operator that no longer fits the property. Keep it.
   if (!operators.includes(filter.operator)) operators = [filter.operator, ...operators]
   return (
-    <div className="grid min-w-0 flex-1 gap-1.5 sm:justify-start sm:grid-cols-[minmax(8rem,14rem)_auto_minmax(8rem,24rem)]">
-      <KeyPicker teamId={teamId} types={types} filter={filter} onPick={onChange} />
+    // Wraps by itself: the same editor is as wide as a page, or in the narrow settings of an insight.
+    <div className="flex min-w-0 flex-1 flex-wrap gap-1.5">
+      <div className="max-w-56 min-w-0 flex-[1_1_8rem]">
+        <KeyPicker teamId={teamId} types={types} filter={filter} onPick={onChange} />
+      </div>
       <Select
         aria-label="Condition"
         options={operators.map((value) => ({ value, label: OPERATORS[value].label }))}
@@ -140,14 +143,16 @@ function FilterRow({ teamId, types, filter: stored, onChange }: FilterRowProps) 
         }
       />
       {filter.type !== 'cohort' && (
-        <ValueEditor
-          // Boxes keep half-typed text. Another property or kind of value starts empty.
-          key={`${filter.type} ${filter.key} ${OPERATORS[filter.operator].input}`}
-          teamId={teamId}
-          filter={filter}
-          kind={kind}
-          onChange={(value) => onChange({ ...filter, value })}
-        />
+        <div className="max-w-96 min-w-0 flex-[2_1_8rem] empty:hidden">
+          <ValueEditor
+            // Boxes keep half-typed text. Another property or kind of value starts empty.
+            key={`${filter.type} ${filter.key} ${OPERATORS[filter.operator].input}`}
+            teamId={teamId}
+            filter={filter}
+            kind={kind}
+            onChange={(value) => onChange({ ...filter, value })}
+          />
+        </div>
       )}
     </div>
   )

@@ -62,18 +62,20 @@ for (const filled of [true, false]) {
 
 type Made = { id: number; short_id: string };
 
-/** Makes something with the API key of the test user. */
-async function make(data: Data, what: string, body: unknown): Promise<Made> {
+/** Sends something with the API key of the test user. */
+async function ask<Answer = { results: unknown }>(data: Data, what: string, body: unknown): Promise<Answer> {
   const answer = await fetch(`${data.api.url}/api/projects/${data.team.id}/${what}/`, {
     method: "POST",
     headers: { authorization: `Bearer ${data.accounts.apiKey}`, "content-type": "application/json" },
     body: JSON.stringify(body),
   });
   if (!answer.ok) throw new Error(`${what} answered ${answer.status}: ${await answer.text()}`);
-  return (await answer.json()) as Made;
+  return (await answer.json()) as Answer;
 }
 
-test("one of everything", async ({ data, look }) => {
+const make = (data: Data, what: string, body: unknown) => ask<Made>(data, what, body);
+
+test("one of everything", async ({ page, data, look }) => {
   test.setTimeout(240_000);
   await data.shop();
   const project = `/project/${data.team.id}`;
@@ -88,6 +90,11 @@ test("one of everything", async ({ data, look }) => {
   await make(data, `dashboards/${dashboard.id}/create_text_tile`, { body: "**Shop** numbers of the last week" });
   for (const [, { id }] of made) await make(data, `dashboards/${dashboard.id}/add_insight`, { insight_id: id });
   const pro = { type: "person", key: "plan", value: ["pro"], operator: "exact" };
+  // Persons come to ClickHouse a moment after their events, and a cohort has who is there when it is calculated.
+  await expect(async () => {
+    const found = await ask(data, "query", { query: { kind: "HogQLQuery", query: "SELECT count() FROM persons WHERE properties.plan = 'pro'" } });
+    expect(found.results).toEqual([[10]]);
+  }).toPass({ timeout: 30_000 });
   const cohort = await make(data, "cohorts", {
     name: "Paying customers",
     filters: { properties: { type: "OR", values: [{ type: "AND", values: [pro] }] } },
@@ -106,6 +113,8 @@ test("one of everything", async ({ data, look }) => {
   await look("insight-new", `${project}/insights/new`);
   await look("flag", `${project}/feature_flags/${flag.id}`);
   await look("flag-edit", `${project}/feature_flags/${flag.id}/edit`);
+  await page.goto(`${project}/cohorts/${cohort.id}`);
+  await expect(page.getByText(/^10 persons/)).toBeVisible({ timeout: 30_000 });
   await look("cohort", `${project}/cohorts/${cohort.id}`);
   await look("action", `${project}/actions/${action.id}`);
   for (const list of ["insights", "dashboard", "cohorts", "actions", "feature_flags", "annotations", "home"]) {

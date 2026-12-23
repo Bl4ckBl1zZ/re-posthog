@@ -69,7 +69,7 @@ export function InsightsPage() {
       id: 'tags',
       header: 'Tags',
       belowOnPhone: true,
-      cell: ({ tags }) => (
+      cell: ({ tags }) => tags.length > 0 && (
         <span className="flex flex-wrap gap-1">
           {tags.map((tag) => (
             <button key={tag} type="button" aria-label={`Only with the tag ${tag}`} onClick={() => set({ tag })} className="rounded-sm">
