@@ -22,7 +22,7 @@ const REQUEST_BYTES: usize = 8 * 1024;
 
 /// Most requests use less than this, also compressed ones: a decoder counts as 64 or
 /// 96 KiB. The last eighth of the budget is only for them.
-const TINY_BYTES: usize = 128 * 1024;
+pub const TINY_BYTES: usize = 128 * 1024;
 
 /// A request that uses more memory than this is a large one.
 const SMALL_BYTES: usize = 1024 * 1024;
@@ -41,6 +41,8 @@ pub struct Settings {
     /// Memory that all requests together may use for bodies, decoded or not, and for
     /// records that are not stored yet. Over it, requests get 503.
     pub in_flight_bytes: usize,
+    /// Another budget than one of that size.
+    pub budget: Option<Arc<Budget>>,
     /// 16 permits for unpacking and parsing large or wrapped bodies. A request takes 4
     /// or more, by the memory that it will probably need.
     pub decoding: Arc<Semaphore>,
@@ -51,10 +53,30 @@ pub struct Settings {
     pub clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
 }
 
+impl Settings {
+    /// With the budget that the whole server has.
+    pub fn shared() -> Self {
+        Self::with(crate::arriving::shared())
+    }
+
+    /// With a part of that, so that these requests never keep events out.
+    pub fn part(bytes: usize) -> Self {
+        Self::with(crate::arriving::part(bytes))
+    }
+
+    fn with(budget: Arc<Budget>) -> Self {
+        Self {
+            budget: Some(budget),
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             in_flight_bytes: 256 * 1024 * 1024,
+            budget: None,
             decoding: Arc::new(Semaphore::new(TURNS as usize)),
             idle_timeout: Duration::from_secs(30),
             body_timeout: Duration::from_secs(120),
@@ -72,7 +94,10 @@ pub struct Intake {
 impl Intake {
     pub fn new(settings: Settings) -> Self {
         Self {
-            budget: Arc::new(Budget::new(settings.in_flight_bytes)),
+            budget: settings
+                .budget
+                .clone()
+                .unwrap_or_else(|| Arc::new(Budget::new(settings.in_flight_bytes))),
             settings,
         }
     }
@@ -101,6 +126,8 @@ pub struct Budget {
     /// Sizes of the bodies with a [`Place`].
     expected: AtomicUsize,
     max: usize,
+    /// All that is used here is used there too.
+    whole: Option<Arc<Budget>>,
 }
 
 impl Budget {
@@ -109,6 +136,16 @@ impl Budget {
             used: AtomicUsize::new(0),
             expected: AtomicUsize::new(0),
             max,
+            whole: None,
+        }
+    }
+
+    /// Up to `max` of `whole`, and only while that has a quarter left for others. Tiny
+    /// requests can use half of that quarter.
+    pub fn part(whole: Arc<Self>, max: usize) -> Self {
+        Self {
+            whole: Some(whole),
+            ..Self::new(max)
         }
     }
 
@@ -134,16 +171,54 @@ impl Budget {
 
     /// Whether requests that hardly make progress should make room.
     pub fn is_tight(&self) -> bool {
-        self.used.load(Ordering::Relaxed) > self.max / 2
+        self.uses_more_than(self.max / 2) || self.whole.as_ref().is_some_and(|all| all.is_tight())
+    }
+
+    /// Whether requests will be refused soon.
+    pub fn is_full(&self) -> bool {
+        let is_full = self.uses_more_than(self.max / 8 * 5);
+        is_full || self.whole.as_ref().is_some_and(|all| all.is_full())
+    }
+
+    fn uses_more_than(&self, bytes: usize) -> bool {
+        self.used.load(Ordering::Relaxed) > bytes
+    }
+
+    fn take(&self, bytes: usize, limit: usize) -> Result<(), Refused> {
+        add(&self.used, bytes, limit)?;
+        // What may use all of a part is a tiny request, and gets a little more of the whole.
+        let of_whole = |whole: &Self| match limit == self.max {
+            true => whole.max - whole.max / 8,
+            false => whole.large(),
+        };
+        if let Some(whole) = &self.whole
+            && let Err(refused) = add(&whole.used, bytes, of_whole(whole))
+        {
+            self.used.fetch_sub(bytes, Ordering::Relaxed);
+            return Err(refused);
+        }
+        Ok(())
+    }
+
+    fn give_back(&self, bytes: usize) {
+        self.used.fetch_sub(bytes, Ordering::Relaxed);
+        if let Some(whole) = &self.whole {
+            whole.used.fetch_sub(bytes, Ordering::Relaxed);
+        }
+    }
+
+    /// For a request that has nothing yet.
+    pub fn open(self: &Arc<Self>) -> Hold {
+        Hold {
+            budget: Arc::clone(self),
+            request: Arc::default(),
+            bytes: 0,
+        }
     }
 
     /// The first hold of a request.
     pub fn hold(self: &Arc<Self>, bytes: usize) -> Result<Hold, Refused> {
-        let mut hold = Hold {
-            budget: Arc::clone(self),
-            request: Arc::default(),
-            bytes: 0,
-        };
+        let mut hold = self.open();
         hold.grow(bytes)?;
         Ok(hold)
     }
@@ -199,7 +274,7 @@ impl Hold {
             total if total <= SMALL_BYTES => max - max / 8,
             _ => large,
         };
-        let result = add(&self.budget.used, bytes, limit);
+        let result = self.budget.take(bytes, limit);
         match result {
             Ok(()) => self.bytes += bytes,
             Err(_) => _ = self.request.fetch_sub(bytes, Ordering::Relaxed),
@@ -209,7 +284,7 @@ impl Hold {
 
     pub fn shrink_to(&mut self, bytes: usize) {
         let less = self.bytes.saturating_sub(bytes);
-        self.budget.used.fetch_sub(less, Ordering::Relaxed);
+        self.budget.give_back(less);
         self.request.fetch_sub(less, Ordering::Relaxed);
         self.bytes -= less;
     }
@@ -254,6 +329,26 @@ mod tests {
         budget.hold(2 * MIB).unwrap();
         drop((large, second));
         assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn parts_leave_room_for_events() {
+        let whole = Arc::new(Budget::new(16 * MIB));
+        let parts: Vec<_> = (0..3)
+            .map(|_| Arc::new(Budget::part(whole.clone(), 6 * MIB)))
+            .collect();
+        let mut holds = vec![];
+        for part in &parts {
+            while let Ok(hold) = part.hold(MIB / 4) {
+                holds.push(hold);
+            }
+        }
+        assert_eq!(whole.used(), 12 * MIB, "not 15");
+        holds.push(parts[2].hold(MIB / 8).expect("a tiny one gets in"));
+        assert!(parts.iter().all(|part| part.is_full()));
+        whole.hold(MIB).unwrap();
+        drop(holds);
+        assert_eq!((whole.used(), parts[0].used()), (0, 0));
     }
 
     #[test]

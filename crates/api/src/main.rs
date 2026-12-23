@@ -68,7 +68,7 @@ async fn run() -> anyhow::Result<()> {
 
 async fn serve() -> anyhow::Result<()> {
     let config = Config::from_env()?;
-    let listener = tokio::net::TcpListener::bind(&config.listen)
+    let listener = app_api::connections::listen(&config.listen)
         .await
         .with_context(|| format!("cannot listen on {}", config.listen))?;
     tracing::info!(

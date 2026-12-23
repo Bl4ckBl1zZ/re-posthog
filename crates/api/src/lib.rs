@@ -1,13 +1,15 @@
 //! HTTP server, OpenAPI document and the embedded web app.
 
 use app_core::context::Context;
-use axum::{Json, Router, http::header, routing::get};
+use axum::{Extension, Json, Router, http::header, routing::get};
+use connections::Shared;
 use serde::Serialize;
 use utoipa::{OpenApi, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub mod accounts;
 mod addresses;
+pub mod connections;
 pub mod disk;
 mod instance;
 pub mod selftest;
@@ -104,7 +106,10 @@ pub fn plain_router(context: Option<Context>) -> Router {
     let kind = [(header::CONTENT_TYPE, "application/json")];
     router
         .route("/_health/", get(health))
-        .route("/api/openapi.json", get(move || async move { (kind, doc) }))
+        .route(
+            "/api/openapi.json",
+            get(move || async move { (Extension(Shared), kind, doc) }),
+        )
         .layer(axum::middleware::from_fn(accounts::check_large))
         .layer(axum::middleware::from_fn(accounts::remember_peer))
 }

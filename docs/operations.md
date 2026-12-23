@@ -341,6 +341,58 @@ as it takes if they are of a newer version of the server.
 - The token of a project is public, as it is in your pages. With it, anybody can send events and invent persons and names of
   events, but read nothing except flags, surveys and settings of the SDK. As in PostHog, there is no limit on events.
 
+## Large and slow requests
+All that is still on its way to the app shares 192 MB: events, recordings, logs, flags and the API. For events, recordings
+and logs that also covers what a body becomes, until it is on the disk. Flags and the API get at most 64 MB of it together,
+logs 96 MB, and events always have a quarter that no other kind can take.
+- **Normally** a body may pause for 30 s and take 120 s. A recording of 1 MB arrives at 9 KB/s, one of 5 MB at 44 KB/s.
+  posthog-js itself gives up after 60 s.
+- **When half of it is used**, a body must bring 10 KB in 5 s (2 KB/s).
+- **When five eighths are used**, it must not pause for 2 s either.
+- A body of up to 64 KB, such as events that a page sends when it is left, has 10 s before both, and is not refused for the
+  share of its address.
+- **While half is used**, one public address gets at most a quarter of all.
+- Very large uploads take turns: 3 of 24 MB can arrive at the same moment, or 50 of 1 MB. Others get 503 and come later.
+- What has to go gets 503 with `Retry-After`, or 408 on `/i/v1/`. SDKs send it again, see
+  [client-behaviour.md](compat/sdk/client-behaviour.md). A small request waits up to 4 s for room before that.
+- The head of a request can have 32 KB, then the answer is 431.
+
+**Connections** share 128 MB: 16 KB for one that nobody uses, so about 8,000 of them, and more while a request or an answer
+is on its way. When there is no room for a new one, others close: first those of addresses that have more than half of what
+each could have, or over a sixteenth of the room, then idle ones, then those whose request does not come, then the slowest.
+Such an address gets a new connection only in place of one that it has, and none if it has over 640 KB, which no browser
+reaches. The same happens when the kernel has over 96 MB for the connections, such as answers that nobody takes. With a
+proxy in front (`TRUSTED_PROXIES` over 0) no address goes first, since all connections come from the proxy. The app speaks
+HTTP/1.1 only. Its buffers for a connection are small: without a proxy, a client 100 ms away sends at most about 1.3 MB/s,
+and gets half of that. A recording of 20 MB then takes 16 s. With a proxy on the same machine this does not matter.
+
+During such an attack from many addresses, a browser that connects directly can lose something too: with several new
+connections at once, the last one can close the first before its request has come, and the rest of a large answer can be cut
+off for a slow client. With a proxy in front, the first cannot happen.
+
+With 64 MB for flags that were read, and about 100 MB when nobody asks, all of this is at most about 480 MB of the 768.
+
+`TRUSTED_PROXIES` has to be right for the share of an address. Without it all clients come from the proxy. A private address
+has no share. If it is a public one, such as that of Cloudflare, all clients together count as one, and large requests are
+refused earlier while memory is short. An IPv6 address counts together with its /64. People behind one public address, as in
+an office, share what it gets: one of them who uses it up is in the way of the others, but only while there is no room.
+
+**The memory of Traefik** is not part of this. It takes heads of up to 1 MB for each connection before the app sees anything.
+From version 3.8 it can be told to take less, in its own file: in Dokploy *Traefik File System*, `traefik.yml`, then restart
+Traefik. This is for all sites behind it, so another site that needs larger heads decides the number:
+
+    entryPoints:
+      websecure:
+        http:
+          maxHeaderBytes: 32768
+        transport:
+          respondingTimeouts:
+            readTimeout: 120s
+
+Add the same to `web`, and keep what is already there. Older versions do not start with a setting that they do not know;
+`docker exec dokploy-traefik traefik version` shows yours. `readTimeout` is for the whole request: a shorter one breaks large
+uploads of phones.
+
 ## Events that cannot be read
 If a disk loses data, some events that wait on it can become unreadable. The server first reads out every event that is
 still whole, before and after the damage, and stores it as usual. Only the rest is kept, as files in `DATA_DIR`:

@@ -36,10 +36,7 @@ const MAX_SPANS: usize = 1000;
 const MAX_AI_SPANS: usize = 100;
 
 pub fn routes() -> OpenApiRouter<Context> {
-    let uploads = Arc::new(Uploads::new(app_capture::Settings {
-        in_flight_bytes: IN_FLIGHT,
-        ..app_capture::Settings::default()
-    }));
+    let uploads = Arc::new(Uploads::new(app_capture::Settings::part(IN_FLIGHT)));
     let mut router = OpenApiRouter::new();
     for path in ["/i/v0/ai/otel", "/i/v0/ai/otel/", "/i/v0/ai/otel/v1/traces"] {
         let uploads = Arc::clone(&uploads);

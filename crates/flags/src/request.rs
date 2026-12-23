@@ -30,7 +30,7 @@ const MAX_VALUES: usize = 100_000;
 /// Requests that need less than this are never refused for the memory of others.
 const SMALL: usize = 256 * 1024;
 /// In KB, for the others together.
-static MEMORY: Semaphore = Semaphore::const_new(128 * 1024);
+static MEMORY: Semaphore = Semaphore::const_new(64 * 1024);
 
 type Groups<T> = HashMap<String, T>;
 
@@ -449,7 +449,7 @@ mod tests {
         // Commas in a text are none.
         let large = request(10, 1_500_000).unwrap();
         let places: Vec<_> = std::iter::from_fn(|| large.place().ok()).collect();
-        assert!((10..30).contains(&places.len()), "{}", places.len());
+        assert!((5..15).contains(&places.len()), "{}", places.len());
         assert!(request(10, 10).unwrap().place().is_ok());
         drop(places);
         assert!(large.place().unwrap().is_some());

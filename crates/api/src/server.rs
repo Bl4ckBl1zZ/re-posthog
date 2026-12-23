@@ -6,9 +6,8 @@
 use std::borrow::Cow;
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::pin::{Pin, pin};
+use std::pin::pin;
 use std::sync::Arc;
-use std::task::{Context as Task, Poll, ready};
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
@@ -23,6 +22,7 @@ use app_jobs::PgQueue;
 use app_persons::PgPersons;
 use app_query::engine::Engine;
 use app_query::execute::Database;
+use axum::body::Body;
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::IntoResponse as _;
@@ -32,7 +32,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
 use hyper_util::server::graceful::GracefulShutdown;
-use tokio::io::{AsyncRead, Interest, ReadBuf};
+use tokio::io::Interest;
 use tokio::net::tcp::OwnedReadHalf;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -43,6 +43,7 @@ use tower_http::compression::CompressionLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::accounts::{self, Accounts};
+use crate::connections::{self, Connection, Incoming, Outgoing, Room};
 use crate::disk::{self, Disk, Opened, Owner, ServerLog};
 
 /// Time for the background work to finish at shutdown. Compose gives 40 seconds in all.
@@ -162,6 +163,9 @@ pub async fn run_with(
     });
     let (tell, waiting) = watch::channel(Some("the databases are not ready yet".to_owned()));
     let router = router(context.clone(), accounts, waiting, log.clone()).layer(Extension(log));
+    // Each proxy adds an address, and the connections are those of the last one.
+    let is_behind_proxy = context.config.trusted_proxies > 0;
+    let room = Arc::new(Room::new(connections::ROOM, is_behind_proxy));
     let mut work = tokio::spawn(background(
         context,
         disk.clone(),
@@ -174,7 +178,7 @@ pub async fn run_with(
     let closing = CancellationToken::new();
     let mut broken = false;
     let ended = {
-        let mut http = pin!(serve(listener, router, closing.clone()));
+        let mut http = pin!(serve(listener, router, room, closing.clone()));
         let mut early = None;
         tokio::select! {
             // It only ends when told to.
@@ -248,6 +252,7 @@ fn router(
     crate::router(Some(context))
         .route("/_ready", get(ready))
         .layer(Extension(accounts))
+        .layer(axum::middleware::map_response(connections::note_size))
         .layer(CompressionLayer::new())
         .layer(set(header::CONTENT_SECURITY_POLICY, CONTENT_POLICY))
         .layer(set(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
@@ -274,15 +279,18 @@ async fn is_ready(context: &Context, waiting: &Waiting) -> Result<(), Cow<'stati
 /// `axum::serve` cannot set `half_close`. Without it hyper drops the request of a
 /// browser that leaves the page while it sends its last events. For requests that only
 /// read, [`connection`] looks itself whether the client has gone.
-async fn serve(listener: TcpListener, router: Router, stop: CancellationToken) {
+async fn serve(listener: TcpListener, router: Router, room: Arc<Room>, stop: CancellationToken) {
     let mut builder = auto::Builder::new(TokioExecutor::new());
     builder
         .http1()
         .half_close(true)
         .timer(TokioTimer::new())
-        .header_read_timeout(HEADER_TIME);
-    builder.http2().timer(TokioTimer::new());
+        .header_read_timeout(HEADER_TIME)
+        .max_buf_size(connections::AHEAD);
+    // Nobody in front speaks HTTP/2 without TLS, and strangers could make it buffer much.
+    let builder = builder.http1_only();
     let graceful = GracefulShutdown::new();
+    let watching = tokio::spawn(room.clone().watch());
     loop {
         let accepted = tokio::select! {
             () = stop.cancelled() => break,
@@ -297,16 +305,32 @@ async fn serve(listener: TcpListener, router: Router, stop: CancellationToken) {
                 continue;
             }
         };
+        let guard = tokio::select! {
+            () = stop.cancelled() => break,
+            guard = room.enter(Some(peer.ip())) => guard,
+        };
+        let Some(guard) = guard else {
+            continue;
+        };
         let _ = stream.set_nodelay(true);
         let (read, write) = stream.into_split();
         let read = Arc::new(read);
-        let service = connection(router.clone(), peer, read.clone());
-        let stream = TokioIo::new(tokio::io::join(Incoming(read), write));
+        let open = guard.0.clone();
+        let service = connection(router.clone(), peer, read.clone(), open.clone());
+        let write = Outgoing::new(write, open.clone());
+        let (client, room) = (read.clone(), room.clone());
+        let read = Incoming {
+            read,
+            connection: open,
+        };
+        let stream = TokioIo::new(tokio::io::join(read, write));
         let connection = builder.serve_connection_with_upgrades(stream, service);
         let connection = graceful.watch(connection.into_owned());
         tokio::spawn(async move {
             // Clients that went away. Nothing to do about them.
             let _ = connection.await;
+            room.leave(&guard.0, client.as_ref().as_ref());
+            drop((client, guard));
         });
     }
     drop(listener);
@@ -316,12 +340,14 @@ async fn serve(listener: TcpListener, router: Router, stop: CancellationToken) {
     {
         tracing::warn!("closed the remaining connections");
     }
+    watching.abort();
 }
 
 fn connection(
     router: Router,
     peer: SocketAddr,
     client: Arc<OwnedReadHalf>,
+    open: Arc<Connection>,
 ) -> impl hyper::service::Service<
     Request<hyper::body::Incoming>,
     Response = axum::response::Response,
@@ -334,9 +360,13 @@ fn connection(
         let path = request.uri().path();
         let only_reads = path.starts_with("/api/")
             && (request.method() == Method::GET || path.contains("/query"));
-        let (router, client) = (router.clone(), client.clone());
+        let (router, client, open) = (router.clone(), client.clone(), open.clone());
+        let request = request.map(|body| open.begin(Body::new(body)));
         async move {
-            let answer = router.oneshot(request);
+            let answer = async {
+                let answer = router.oneshot(request).await?;
+                Ok(open.answer(answer))
+            };
             if !only_reads {
                 return answer.await;
             }
@@ -360,30 +390,6 @@ async fn gone(client: &TcpStream) {
         }
         // It has sent its next request already.
         tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-}
-
-/// What a client sends. Others can look at the connection at the same time.
-struct Incoming(Arc<OwnedReadHalf>);
-
-impl AsyncRead for Incoming {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        task: &mut Task<'_>,
-        buffer: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        let stream: &TcpStream = self.0.as_ref().as_ref();
-        loop {
-            ready!(stream.poll_read_ready(task))?;
-            match stream.try_read(buffer.initialize_unfilled()) {
-                Ok(count) => {
-                    buffer.advance(count);
-                    return Poll::Ready(Ok(()));
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(error) => return Poll::Ready(Err(error)),
-            }
-        }
     }
 }
 
@@ -538,10 +544,109 @@ async fn migrate(context: &Context, tell: &watch::Sender<Option<String>>) {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, reason = "tests may panic")]
 mod tests {
-    use super::*;
+    use axum::routing::post;
+    use futures::StreamExt as _;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    use super::*;
+
+    async fn start(router: Router, size: usize) -> (SocketAddr, Arc<Room>, CancellationToken) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (room, stop) = (Arc::new(Room::new(size, false)), CancellationToken::new());
+        tokio::spawn(serve(listener, router, room.clone(), stop.clone()));
+        (address, room, stop)
+    }
+
+    async fn ask(address: SocketAddr, request: &str) -> (TcpStream, String) {
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = vec![0; 4096];
+        let count = stream.read(&mut answer).await.unwrap_or(0);
+        let text = String::from_utf8_lossy(&answer[..count]).into_owned();
+        (stream, text)
+    }
+
+    /// It has sent everything, so it is not slow, however long this server takes.
+    #[tokio::test]
+    async fn a_request_that_waits_for_us_is_not_closed_for_others() {
+        let handler = async |body: Body| {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            axum::body::to_bytes(body, 100).await.unwrap()
+        };
+        // For the request with its body, and a few more.
+        let (address, _room, stop) =
+            start(Router::new().route("/", post(handler)), 200 * 1024).await;
+        let request = "POST / HTTP/1.1\r\nhost: a\r\ncontent-length: 5\r\n\r\nhello";
+        let first = tokio::spawn(async move { ask(address, request).await.1 });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut others = vec![];
+        for _ in 0..60 {
+            others.push(TcpStream::connect(address).await.unwrap());
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        let answer = first.await.unwrap();
+        assert!(
+            answer.starts_with("HTTP/1.1 200") && answer.ends_with("hello"),
+            "{answer}"
+        );
+        let mut byte = [0];
+        let first = tokio::time::timeout(Duration::from_secs(1), others[0].read(&mut byte)).await;
+        assert!(matches!(first, Ok(Ok(0) | Err(_))), "the oldest made room");
+        stop.cancel();
+    }
+
+    /// An SDK drops its events after a 400, and sends them again if there is no answer.
+    #[tokio::test]
+    async fn who_is_closed_for_others_gets_no_answer() {
+        let handler = async |body: Body| match axum::body::to_bytes(body, 1 << 20).await {
+            Ok(_) => StatusCode::OK,
+            Err(_) => StatusCode::BAD_REQUEST,
+        };
+        let (address, _room, stop) =
+            start(Router::new().route("/", post(handler)), 200 * 1024).await;
+        let request = "POST / HTTP/1.1\r\nhost: a\r\ncontent-length: 500000\r\n\r\nhello";
+        let slow = tokio::spawn(async move { ask(address, request).await.1 });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let mut others = vec![];
+        for _ in 0..12 {
+            others.push(TcpStream::connect(address).await.unwrap());
+        }
+        let answer = tokio::time::timeout(Duration::from_secs(5), slow).await;
+        assert_eq!(answer.expect("it is closed").unwrap(), "");
+        stop.cancel();
+    }
+
+    #[tokio::test]
+    async fn connections_rest_after_any_answer() {
+        let streamed = async || {
+            let parts = futures::stream::iter(["ab", "cd"]).map(Ok::<_, std::io::Error>);
+            ([(header::CONTENT_LENGTH, "4")], Body::from_stream(parts))
+        };
+        let router = Router::new()
+            .route("/text", get(async || "text"))
+            .route("/streamed", get(streamed))
+            .route("/none", get(async || StatusCode::NO_CONTENT));
+        let (address, room, stop) = start(router, 1 << 20).await;
+        let mut open = vec![];
+        for (method, path) in [
+            ("HEAD", "/text"),
+            ("GET", "/text"),
+            ("HEAD", "/streamed"),
+            ("GET", "/streamed"),
+            ("GET", "/none"),
+            ("GET", "/unknown"),
+        ] {
+            let request = format!("{method} {path} HTTP/1.1\r\nhost: a\r\n\r\n");
+            let (stream, answer) = ask(address, &request).await;
+            assert!(answer.starts_with("HTTP/1.1 "), "{answer}");
+            open.push(stream);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(room.idle(), open.len(), "{method} {path}");
+        }
+        stop.cancel();
+    }
 
     /// SDKs can send events with GET, and a page that closes does not wait for the answer.
     #[tokio::test]
@@ -553,10 +658,7 @@ mod tests {
         let router = Router::new()
             .route("/e/", get(slow))
             .route("/api/slow", get(slow));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let stop = CancellationToken::new();
-        let server = tokio::spawn(serve(listener, router, stop.clone()));
+        let (address, _room, stop) = start(router, 1 << 20).await;
         for (path, status) in [("/e/?data=x", "200"), ("/api/slow", "408")] {
             let mut client = TcpStream::connect(address).await.unwrap();
             let request = format!("GET {path} HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n");
@@ -568,6 +670,5 @@ mod tests {
             assert!(answer.starts_with(&start), "{path}: {answer}");
         }
         stop.cancel();
-        server.await.unwrap();
     }
 }

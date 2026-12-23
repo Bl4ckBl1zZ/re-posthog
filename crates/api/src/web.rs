@@ -1,9 +1,11 @@
 //! Serves the embedded web app.
 
+use axum::Extension;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use rust_embed::RustEmbed;
 
+use crate::connections::Shared;
 use crate::server::CONTENT_POLICY;
 
 #[derive(RustEmbed)]
@@ -59,7 +61,7 @@ pub async fn serve(method: Method, uri: Uri, headers: HeaderMap) -> Response {
                     // The SDK loads them with `crossorigin`, from every site.
                     (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
                 ];
-                (headers, file.data).into_response()
+                (Extension(Shared), headers, file.data).into_response()
             }
             None => StatusCode::NOT_FOUND.into_response(),
         };
@@ -75,7 +77,7 @@ pub async fn serve(method: Method, uri: Uri, headers: HeaderMap) -> Response {
             (header::CONTENT_TYPE, mime),
             (header::CACHE_CONTROL, cache.into()),
         ];
-        return (headers, file.data).into_response();
+        return (Extension(Shared), headers, file.data).into_response();
     }
     let accept = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok());
     let is_page = is_page(path, accept.unwrap_or_default());

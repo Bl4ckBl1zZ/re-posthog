@@ -25,6 +25,7 @@ dateparser.workspace = true
 flate2.workspace = true
 form_urlencoded.workspace = true
 futures.workspace = true
+http-body.workspace = true
 jiff.workspace = true
 multer.workspace = true
 rand.workspace = true

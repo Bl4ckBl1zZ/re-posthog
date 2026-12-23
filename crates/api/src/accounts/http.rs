@@ -1,12 +1,10 @@
 //! Parts that the handlers share: input, cookies, origin check, lists.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::task::Poll;
 use std::time::Duration;
 
+use app_capture::{Arriving, Counted};
 use app_core::client::ClientAddress;
 use app_core::error::{ApiError, ErrorBody};
 use axum::Json;
@@ -17,11 +15,9 @@ use axum::extract::{
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use http_body::{Frame, SizeHint};
 use http_body_util::Limited;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
-use tower_http::timeout::TimeoutBody;
 use utoipa::{IntoParams, ToSchema};
 
 use super::Accounts;
@@ -72,11 +68,14 @@ pub async fn remember_peer(mut request: Request, next: Next) -> Response {
 
 /// The largest body from someone who is not signed in and has no key.
 const STRANGER: usize = 64 * 1024;
-/// Between two parts of a body. The endpoints for events have limits of their own.
+/// Between two parts of a body.
 const PAUSE: Duration = Duration::from_secs(60);
+/// First parts of the paths for events, logs and the like, which limit bodies themselves.
+const INTAKE: [&str; 8] = ["batch", "capture", "e", "engage", "i", "s", "track", "v1"];
 
 /// Handlers read the body before they ask who sent it, and a list of numbers takes 30 times
-/// the memory of its text. So the sender of a large one has to be known first.
+/// the memory of its text. So the sender of a large one has to be known first. All bodies
+/// count against one budget while they arrive, see `app_capture::arriving`.
 pub async fn check_large(mut request: Request, next: Next) -> Response {
     let path = request.uri().path();
     let is_ours = path.starts_with("/api/") || path.trim_end_matches('/') == "/mcp";
@@ -101,24 +100,33 @@ pub async fn check_large(mut request: Request, next: Next) -> Response {
             request = request.map(limited);
         }
     }
-    let path = request.uri().path();
-    let is_read_whole = is_ours || path.starts_with("/flags") || path.starts_with("/decide");
-    // Some handlers ask whether there is a body, which this wrapper does not tell.
-    if is_read_whole && !HttpBody::is_end_stream(request.body()) {
-        request = request.map(|body| axum::body::Body::new(TimeoutBody::new(PAUSE, body)));
-    }
     if HttpBody::is_end_stream(request.body()) {
         return next.run(request).await;
     }
-    let is_read = Arc::new(AtomicBool::new(false));
-    let watched = is_read.clone();
-    request = request.map(|inner| axum::body::Body::new(Watched { inner, watched }));
-    let response = next.run(request).await;
-    if is_read.load(Ordering::Relaxed) {
-        response
+    let first = request.uri().path().split('/').nth(1).unwrap_or_default();
+    let counted = if is_file {
+        Counted::Never(PAUSE)
+    } else if INTAKE.contains(&first) {
+        Counted::Elsewhere
     } else {
-        hang_up(response)
+        Counted::Here(PAUSE)
+    };
+    let address = request.extensions().get::<ClientAddress>();
+    let address = address.map(|address| address.network());
+    let (parts, body) = request.into_parts();
+    let (body, outcome) = Arriving::body(body, address, counted);
+    let response = next.run(Request::from_parts(parts, body)).await;
+    if outcome.is_read() {
+        return response;
     }
+    if !outcome.is_refused() || matches!(counted, Counted::Elsewhere) {
+        return hang_up(response);
+    }
+    let detail = "The server is busy, or the request came too slowly. Try again.";
+    let mut response = ApiError::Unavailable(detail.into()).into_response();
+    let seconds = HeaderValue::from_static("5");
+    response.headers_mut().insert(header::RETRY_AFTER, seconds);
+    hang_up(response)
 }
 
 /// The connection ends after an answer to a body that was not read. Without this header, a
@@ -127,36 +135,6 @@ fn hang_up(mut response: Response) -> Response {
     let close = HeaderValue::from_static("close");
     response.headers_mut().insert(header::CONNECTION, close);
     response
-}
-
-/// Remembers that a body was read to its end.
-struct Watched {
-    inner: axum::body::Body,
-    watched: Arc<AtomicBool>,
-}
-
-impl HttpBody for Watched {
-    type Data = axum::body::Bytes;
-    type Error = axum::Error;
-
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        context: &mut std::task::Context<'_>,
-    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-        let frame = Pin::new(&mut self.inner).poll_frame(context);
-        if matches!(frame, Poll::Ready(None)) || self.inner.is_end_stream() {
-            self.watched.store(true, Ordering::Relaxed);
-        }
-        frame
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.inner.is_end_stream()
-    }
-
-    fn size_hint(&self) -> SizeHint {
-        self.inner.size_hint()
-    }
 }
 
 /// Each trusted proxy adds one address at the end. What is in front of those
