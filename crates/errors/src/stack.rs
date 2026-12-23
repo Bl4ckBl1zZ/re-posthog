@@ -12,6 +12,17 @@ use crate::symbols::{JavaPlace, ProgramPlace, demangled};
 
 const MAX_TYPE: usize = 255;
 const MAX_VALUE: usize = 10_000;
+/// Exceptions of one event, and frames of all of them. A frame can be two bytes long, and is
+/// some hundred when it is stored.
+const MAX_EXCEPTIONS: usize = 100;
+const MAX_FRAMES: usize = 2000;
+/// Names and paths from maps, which many frames can share. In bytes.
+pub const MAX_NAME: usize = 4096;
+/// Lines of code that an SDK sent, before a line and after it.
+const MAX_LINES: usize = 50;
+/// Of the address of a script, and of the id of a program, in bytes.
+const MAX_URL: usize = 2048;
+const MAX_IMAGE_ID: usize = 200;
 /// Of a line of code, in characters.
 const MAX_LINE: usize = 300;
 /// Longer lines are the work of a bundler.
@@ -87,6 +98,25 @@ pub struct Frame {
     pub context: Option<Context>,
 }
 
+impl Frame {
+    /// Without the code around it, more or less.
+    pub fn size(&self) -> usize {
+        let texts = [&self.source, &self.module, &self.resolved_name];
+        let texts = texts.into_iter().flatten().map(String::len);
+        size_of::<Self>() + self.mangled_name.len() + texts.sum::<usize>()
+    }
+
+    pub fn context_size(&self) -> usize {
+        let lines = self.context.iter().flat_map(|context| {
+            let around = context.before.iter().chain(&context.after);
+            around.chain([&context.line])
+        });
+        lines
+            .map(|line| line.line.len() + size_of::<Line>())
+            .sum::<usize>()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Context {
     pub before: Vec<Line>,
@@ -111,18 +141,27 @@ impl Line {
     }
 }
 
-/// Reads `$exception_list`. The error says what is wrong with it, without values.
-pub fn parse(list: &Value) -> Result<Vec<Exception>, &'static str> {
+/// Reads `$exception_list`, and says whether it was so long that a part is missing. The error
+/// says what is wrong with it, without values.
+pub fn parse(list: &Value) -> Result<(Vec<Exception>, bool), &'static str> {
     let Some(list) = list.as_array() else {
         return Err("$exception_list is not a list");
     };
     if list.is_empty() {
         return Err("$exception_list is empty");
     }
-    list.iter().map(exception).collect()
+    let mut left = MAX_FRAMES;
+    let mut is_cut = list.len() > MAX_EXCEPTIONS;
+    let list = list.iter().take(MAX_EXCEPTIONS);
+    let list = list.map(|one| exception(one, &mut left, &mut is_cut));
+    Ok((list.collect::<Result<_, _>>()?, is_cut))
 }
 
-fn exception(value: &Value) -> Result<Exception, &'static str> {
+fn exception(
+    value: &Value,
+    left: &mut usize,
+    is_cut: &mut bool,
+) -> Result<Exception, &'static str> {
     let Some(value) = value.as_object() else {
         return Err("an exception is not an object");
     };
@@ -141,18 +180,31 @@ fn exception(value: &Value) -> Result<Exception, &'static str> {
         mechanism: given("mechanism"),
         module: given("module"),
         thread_id: given("thread_id"),
-        stack: value.get("stacktrace").and_then(stack),
+        stack: value
+            .get("stacktrace")
+            .and_then(|value| stack(value, left, is_cut)),
     })
 }
 
-fn stack(value: &Value) -> Option<Stack> {
+fn stack(value: &Value, left: &mut usize, is_cut: &mut bool) -> Option<Stack> {
     let frames = value.get("frames")?.as_array()?;
+    // Of a long one both ends: some SDKs send the place of the error first, others last.
+    let (first, last) = match frames.len() > *left {
+        true => {
+            *is_cut = true;
+            let (first, rest) = frames.split_at(*left / 2);
+            (first, &rest[rest.len() - (*left - *left / 2)..])
+        }
+        false => (&frames[..], &[][..]),
+    };
+    let frames = first.iter().chain(last);
+    *left -= first.len() + last.len();
     if value["type"] == "resolved" {
-        let frames = frames.iter().map(Frame::deserialize);
+        let frames = frames.map(Frame::deserialize);
         let frames = frames.collect::<Result<_, _>>().ok()?;
         return Some(Stack::Resolved { frames });
     }
-    let mut frames: Vec<Value> = frames.iter().filter(|f| f.is_object()).cloned().collect();
+    let mut frames: Vec<Value> = frames.filter(|f| f.is_object()).cloned().collect();
     // Python SDKs before 3.8.0 did not say what they are.
     let python = ["abs_path", "context_line", "module", "pre_context"];
     for frame in &mut frames {
@@ -168,6 +220,11 @@ pub fn clean(text: &str) -> String {
     static GAP: LazyLock<Regex> = LazyLock::new(|| regex(r"\s{50,}"));
     let text = text.replace('\0', "\u{fffd}");
     GAP.replace_all(&text, "<ws trimmed>").into_owned()
+}
+
+/// A name or path from a map.
+pub fn brief(text: &str) -> String {
+    clean(&text[..text.floor_char_boundary(MAX_NAME)])
 }
 
 pub fn shortened(text: &str, bytes: usize) -> String {
@@ -305,8 +362,11 @@ impl Images {
     pub fn read(value: &Value) -> Self {
         let all = value.as_array().into_iter().flatten().take(MAX_IMAGES);
         let all = all.filter_map(|image| {
+            // All frames of the program say it when there are no symbols.
+            let id = image.get("debug_id")?.as_str()?;
+            (id.len() <= MAX_IMAGE_ID).then_some(())?;
             Some(Image {
-                id: image.get("debug_id")?.as_str()?.replace('\0', "\u{fffd}"),
+                id: id.replace('\0', "\u{fffd}"),
                 start: address(image.get("image_addr")?.as_str()?)?,
                 size: image.get("image_size").and_then(Value::as_u64),
             })
@@ -640,6 +700,7 @@ impl<'a> RawFrame<'a> {
     pub fn program_frames(&self, places: Vec<ProgramPlace>) -> Vec<Frame> {
         let id = self.id();
         let id = id.trim_end_matches('0');
+        let base = first_of_several(self.plain());
         let frames = places.into_iter().enumerate().map(|(n, place)| {
             let path = place.path.as_deref();
             let name = match self.text("lang") {
@@ -662,7 +723,8 @@ impl<'a> RawFrame<'a> {
                 resolved_name: Some(name.unwrap_or(place.name)),
                 resolved: true,
                 context: place.context,
-                ..self.plain()
+                junk_drawer: base.junk_drawer.clone().filter(|_| n == 0),
+                ..base.clone()
             }
         });
         frames.collect()
@@ -738,6 +800,7 @@ impl<'a> RawFrame<'a> {
         };
         let id = self.id();
         let id = id.trim_end_matches('0');
+        let base = first_of_several(self.unnamed(""));
         let frames = places.into_iter().enumerate().map(|(n, place)| Frame {
             raw_id: format!("{id}{n}"),
             line: Some(place.line),
@@ -748,7 +811,8 @@ impl<'a> RawFrame<'a> {
             resolved_name: Some(place.method),
             resolved: true,
             resolve_failure: None,
-            ..self.unnamed("")
+            junk_drawer: base.junk_drawer.clone().filter(|_| n == 0),
+            ..base.clone()
         });
         frames.collect()
     }
@@ -797,10 +861,11 @@ impl<'a> RawFrame<'a> {
             let lines = lines.into_iter().flatten().filter_map(Value::as_str);
             lines.collect::<Vec<_>>()
         };
-        let before = lines("pre_context");
+        let mut before = lines("pre_context");
+        before.drain(..before.len().saturating_sub(MAX_LINES));
         let first = number.saturating_sub(u32::try_from(before.len()).unwrap_or(0));
         let numbered = |lines: Vec<&str>, first: u32| -> Vec<Line> {
-            let lines = (first..).zip(lines);
+            let lines = (first..).zip(lines).take(MAX_LINES);
             lines
                 .map(|(number, line)| Line::new(number, line))
                 .collect()
@@ -837,6 +902,13 @@ impl<'a> RawFrame<'a> {
     }
 }
 
+/// What the frames share when functions were put into each other.
+fn first_of_several(mut frame: Frame) -> Frame {
+    frame.mangled_name = brief(&frame.mangled_name);
+    frame.module = frame.module.as_deref().map(brief);
+    frame
+}
+
 /// What a source map says about a place. Numbers from 1.
 #[derive(Debug, Clone)]
 pub struct Place {
@@ -850,7 +922,8 @@ pub struct Place {
 
 /// Without the line and column that some browsers put at the end.
 fn script_url(text: &str) -> Option<String> {
-    if !text.starts_with("http://") && !text.starts_with("https://") {
+    let is_url = text.starts_with("http://") || text.starts_with("https://");
+    if !is_url || text.len() > MAX_URL {
         return None;
     }
     let mut text = text;
@@ -1132,7 +1205,7 @@ mod tests {
     fn old_sdks_sent_another_order() {
         let list = json!([{"type": "Cause"}, {"type": "Outer"}]);
         let order = |lib: &str, version: Option<&str>| {
-            let mut list = parse(&list).unwrap();
+            let (mut list, _) = parse(&list).unwrap();
             super::order(&mut list, Some(lib), version);
             list[0].kind.clone()
         };
@@ -1148,8 +1221,8 @@ mod tests {
         assert!(parse(&json!([])).is_err());
         assert!(parse(&json!([{"value": "no type"}])).is_err());
         let odd = parse(&json!([{"type": "E", "value": {"a": 1}, "stacktrace": {"frames": 5}}]));
-        assert_eq!(odd.unwrap()[0].value, r#"{"a":1}"#);
-        let long = parse(&json!([{"type": "🦔".repeat(100)}])).unwrap();
+        assert_eq!(odd.unwrap().0[0].value, r#"{"a":1}"#);
+        let (long, _) = parse(&json!([{"type": "🦔".repeat(100)}])).unwrap();
         assert!(long[0].kind.len() <= MAX_TYPE);
     }
 

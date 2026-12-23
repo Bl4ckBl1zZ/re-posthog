@@ -60,11 +60,14 @@ impl Limits {
         self
     }
 
-    fn settings(&self) -> [(&'static str, u64); 24] {
+    fn settings(&self) -> [(&'static str, u64); 25] {
         [
             ("max_execution_time", self.timeout.as_secs().max(1)),
             ("max_memory_usage", self.memory_bytes),
             ("max_threads", self.threads.into()),
+            // Otherwise a server of 2 GB gives a query one thread, and a CPU has nothing to
+            // do. The limits here are what protects the memory.
+            ("max_threads_min_free_memory_per_thread", 0),
             ("priority", self.priority.into()),
             ("max_rows_to_read", self.read_rows),
             ("max_result_bytes", self.result_bytes),
@@ -126,6 +129,8 @@ pub enum RunError {
 }
 
 const TOO_SLOW: &str = "The query took too long. Use a shorter time range or fewer columns.";
+const JOINED_BY_CONSTANT: &str =
+    "The `ON` of a join must compare a column of each table, not a fixed value.";
 const TOO_LARGE: &str = "The result is too large. Use a lower limit or fewer columns.";
 
 #[derive(Deserialize)]
@@ -334,6 +339,9 @@ fn statement<'a>(
     for (name, value) in limits.settings() {
         statement = statement.setting(name, value);
     }
+    if query.finds_null {
+        statement = statement.setting("transform_null_in", 1);
+    }
     statement
         .setting("result_overflow_mode", "throw")
         .setting("read_overflow_mode", "throw")
@@ -467,6 +475,7 @@ fn explain(error: clickhouse::Error, query: &Compiled) -> RunError {
             "A column is neither in `GROUP BY` nor inside an aggregate function.".into(),
         ),
         153 => RunError::Query("A number is divided by zero.".into()),
+        403 => RunError::Query(JOINED_BY_CONSTANT.into()),
         427 => RunError::Query("A regular expression is not valid.".into()),
         6 | 26 | 27 | 32 | 38 | 41 | 72 | 117 | 376 | 675 | 676 => {
             RunError::Query("A text cannot be read as a number, date or id.".into())

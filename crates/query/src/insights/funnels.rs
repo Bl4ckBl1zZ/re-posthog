@@ -115,6 +115,30 @@ pub(super) struct Plan {
     /// The breakdown gives a text and not a list of texts. Then those without the step of
     /// the breakdown have the empty text, as in PostHog.
     is_plain: bool,
+    packing: Option<Packing>,
+}
+
+/// The time of an event and its bits as one number, which takes half the memory in
+/// ClickHouse and half the text on the way here: the microseconds since `base`, and
+/// after them `bits` bits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Packing {
+    base: i64,
+    bits: usize,
+}
+
+impl Packing {
+    /// `None` if the numbers do not fit, as with many steps over many years.
+    fn new(base: i64, end: i64, bits: usize) -> Option<Self> {
+        let longest = u64::try_from(end.saturating_sub(base)).unwrap_or(0);
+        let used = (u64::BITS - longest.leading_zeros()) as usize + bits;
+        (used < 63).then_some(Self { base, bits })
+    }
+
+    fn unpack(self, packed: i64) -> (i64, u64) {
+        let bits = packed & ((1 << self.bits) - 1);
+        (self.base + (packed >> self.bits), bits as u64)
+    }
 }
 
 /// What is needed besides the numbers.
@@ -145,7 +169,8 @@ type Found = (i64, u64, Vec<String>);
 type Line = BTreeMap<usize, (u64, u64)>;
 
 /// One actor: their id if it is needed, the time, the bits and the texts of each event,
-/// and the breakdown value of the first or last one. ClickHouse keeps lists of numbers in
+/// and the breakdown value of the first or last one. With a [`Packing`], the times have the
+/// bits in them and the second list is empty. ClickHouse keeps lists of numbers in
 /// much less memory than lists of tuples. Without texts, that list is empty.
 #[derive(Deserialize)]
 struct Row(String, Vec<i64>, Vec<u64>, Vec<Vec<String>>, Vec<String>);
@@ -345,6 +370,10 @@ impl Plan {
             .map_err(|error| RunError::Other(app_core::clickhouse::Error::Result(error)))?;
         let Row(id, times, bits, texts, value) = row;
         let texts = texts.into_iter().chain(iter::repeat(vec![]));
+        let (times, bits) = match self.packing {
+            Some(packing) => times.into_iter().map(|one| packing.unpack(one)).unzip(),
+            None => (times, bits),
+        };
         let events = times.into_iter().zip(bits).zip(texts);
         let mut events: Vec<Found> = events
             .map(|((time, bits), texts)| (time, bits, texts))
@@ -637,6 +666,7 @@ impl FunnelsQuery {
             starts: vec![],
             has_sessions: false,
             is_plain: false,
+            packing: None,
         })
     }
 
@@ -644,6 +674,21 @@ impl FunnelsQuery {
         let mut plan = self.plan(width(by))?;
         plan.is_plain = by.is_some_and(|by| !by.breakdown.is_multiple);
         Ok(plan)
+    }
+
+    /// How many bits an event has: one for each step, and one for each step after the first
+    /// if there are exclusions.
+    fn bits(&self) -> usize {
+        let steps = self.series.len();
+        match self.exclusions().is_empty() {
+            true => steps,
+            false => 2 * steps - 1,
+        }
+    }
+
+    fn packing(&self, range: &Range) -> Option<Packing> {
+        let (base, end) = (range.start(), range.end());
+        Packing::new(base.timestamp_micros(), end.timestamp_micros(), self.bits())
     }
 
     fn check_exclusions(&self, order: StepOrder, last: i64) -> Result<(), ApiError> {
@@ -903,10 +948,7 @@ impl Insight<'_> {
                 false => or(own),
             });
         }
-        let has_exclusions = !query.exclusions().is_empty();
-        if !has_exclusions {
-            bits.truncate(query.series.len());
-        }
+        bits.truncate(query.bits());
         let mask = bits.iter().enumerate().map(|(bit, condition)| {
             call("if", [condition.clone(), (1i64 << bit).into(), 0i64.into()])
         });
@@ -957,10 +999,21 @@ impl Insight<'_> {
             false => own,
         };
         let list = |of: Expr| call("groupArray", [of]);
+        let mask = mask.unwrap_or_else(|| 0i64.into());
+        let micros = call("toUnixTimestamp64Micro", [time()]);
+        let (times, bits) = match plan.packing {
+            Some(Packing { base, bits }) => {
+                let since = arithmetic(ArithmeticOp::Sub, micros, base);
+                let moved = arithmetic(ArithmeticOp::Mul, since, 1i64 << bits);
+                let packed = arithmetic(ArithmeticOp::Add, moved, mask);
+                (list(packed), array([]))
+            }
+            None => (list(micros), list(mask)),
+        };
         let columns = [
             id.named("actor"),
-            list(call("toUnixTimestamp64Micro", [time()])).named("times"),
-            list(mask.unwrap_or_else(|| 0i64.into())).named("bits"),
+            times.named("times"),
+            bits.named("bits"),
             own.map_or_else(|| array([]), list).named("texts"),
             one.named("value"),
         ];
@@ -984,6 +1037,7 @@ impl Insight<'_> {
             let start = |bucket: &Bucket| range.moment(bucket.start).timestamp_micros();
             plan.starts = buckets.iter().map(start).collect();
         }
+        plan.packing = query.packing(range);
         let everyone = [Part { cohort: None }];
         let parts = by.map_or(&everyone[..], |by| &by.parts);
         let mut jobs = vec![];
@@ -1057,6 +1111,7 @@ impl Insight<'_> {
         let range = if point.is_previous() { previous } else { range };
         let mut plan = query.plan_by(by.as_ref())?;
         plan.has_sessions = only.is_some();
+        plan.packing = query.packing(&range);
         let pick = if plan.show == Show::Trend {
             let day = json!(point.funnel_trends_entrance_period_start);
             let start = self.point_start(&day, &range)?;
@@ -1373,6 +1428,20 @@ mod tests {
         assert_eq!(times.kept.len(), SAMPLE);
         let middle = times.median().unwrap_or_default();
         assert!((middle - 50_000.0).abs() < 2_500.0, "{middle}");
+    }
+
+    #[test]
+    fn packed_events() {
+        let day = 86_400_000_000;
+        let base = 1_750_000_000_000_000;
+        let packing = Packing::new(base, base + 180 * day, 18).unwrap();
+        for (time, bits) in [(0, 0), (1, 1), (180 * day, (1 << 18) - 1)] {
+            let packed = time * (1 << 18) + bits;
+            assert_eq!(packing.unpack(packed), (base + time, bits as u64));
+        }
+        // 180 days are 44 bits, and one more than the sign stays free.
+        assert_eq!(Packing::new(base, base + 180 * day, 19), None);
+        assert!(Packing::new(base, base - 1, 62).is_some());
     }
 
     #[test]

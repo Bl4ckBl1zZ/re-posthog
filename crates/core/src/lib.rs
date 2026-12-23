@@ -17,6 +17,7 @@ pub mod geoip;
 pub mod http;
 pub mod ids;
 pub mod jobs;
+pub mod json;
 pub mod live;
 pub mod log;
 pub mod mail;

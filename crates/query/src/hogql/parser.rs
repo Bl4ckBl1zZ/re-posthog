@@ -8,6 +8,8 @@ use super::error::{Error, Result, Span};
 use super::lexer::{Spanned, Token, tokenize};
 use super::stack::with_stack;
 
+const GAP: &str = "If this is a gap of a template, put your value in its place.";
+
 /// Longer queries are refused.
 pub const MAX_LENGTH: usize = 200_000;
 /// Every pass over the tree is recursive, so its depth is limited. Lists,
@@ -156,6 +158,7 @@ fn numbers(mut args: Vec<Expr>, span: Span) -> Result<TableSource> {
 }
 
 struct Parser {
+    text: String,
     tokens: Vec<Spanned>,
     at: usize,
     /// Calls that are open now.
@@ -187,6 +190,7 @@ impl Parser {
             return Err(Error::new(message, Span::new(0, text.len())));
         }
         Ok(Self {
+            text: text.to_owned(),
             tokens: tokenize(text)?,
             at: 0,
             depth: 0,
@@ -297,6 +301,8 @@ impl Parser {
             Token::Symbol("|") => error.suggest("Write `OR`, or `||` to join strings."),
             Token::Symbol("!") => error.suggest("Write `NOT`."),
             Token::Symbol("#") => error.suggest("Comments start with `--`."),
+            // `<name>`, `%(name)s` and `{{name}}`.
+            Token::Symbol("<" | "%" | "{") => error.suggest(GAP),
             Token::Word(word) if is_reserved(word) => {
                 error.suggest(format!("If `{word}` is a column, put it in backticks."))
             }
@@ -1102,6 +1108,13 @@ impl Parser {
         }
         let mut expr = self.primary()?;
         loop {
+            // `* . 1` would be written as `*.1`, which is something else.
+            let has_more = [".", "?.", "[", "::"]
+                .iter()
+                .any(|next| self.is_symbol(next));
+            if matches!(expr.kind, ExprKind::Asterisk { .. }) && has_more {
+                return Err(self.unexpected("the end of the column after `*`"));
+            }
             let kind = if self.symbol(".") || self.symbol("?.") {
                 match self.advance() {
                     // `properties?.['a']`
@@ -1347,6 +1360,7 @@ impl Parser {
     /// `<a href={properties.$current_url}>Open</a>`. As in PostHog, it becomes a list with
     /// the names and values, which the web app draws: `('__hx_tag', 'a', 'href', ...)`.
     fn tag(&mut self) -> Result<ExprKind> {
+        let opened = self.span();
         self.expect("<")?;
         let name = self.name("the name of a tag")?;
         let mut parts: Vec<Expr> = vec!["__hx_tag".into(), name.as_str().into()];
@@ -1355,7 +1369,8 @@ impl Parser {
                 self.expect(">")?;
                 return Ok(ExprKind::Tuple(parts));
             }
-            parts.push(self.name("an attribute, `>` or `/>`")?.into());
+            let attribute = self.name("an attribute, `>` or `/>`");
+            parts.push(attribute.map_err(|error| error.suggest(GAP))?.into());
             parts.push(match self.symbol("=") {
                 false => true.into(),
                 true => match self.peek().clone() {
@@ -1369,6 +1384,7 @@ impl Parser {
         }
         let mut children = vec![];
         loop {
+            children.extend(self.tag_text().map(Expr::from));
             if self.is_symbol("<") && self.is_symbol_at(1, "/") {
                 self.at += 2;
                 if self.name("the name of the tag")? != name {
@@ -1386,15 +1402,16 @@ impl Parser {
                     Expr { kind, span }
                 }
                 Token::Symbol("{") => self.braces()?,
-                Token::End => return Err(self.unexpected(&format!("`</{name}>`"))),
-                _ => self.tag_text().into(),
+                _ => {
+                    let message = format!("The tag `<{name}>` is not closed.");
+                    return Err(Error::new(message, opened).suggest(GAP));
+                }
             });
         }
-        parts.push("children".into());
-        parts.push(match children.len() {
-            1 => children.remove(0),
-            _ => ExprKind::Tuple(children).into(),
-        });
+        if !children.is_empty() {
+            parts.push("children".into());
+            parts.push(ExprKind::Tuple(children).into());
+        }
         Ok(ExprKind::Tuple(parts))
     }
 
@@ -1405,25 +1422,15 @@ impl Parser {
         Ok(expr)
     }
 
-    /// The words between two tags, with single spaces.
-    fn tag_text(&mut self) -> String {
-        let mut out = String::new();
-        let mut end = None;
+    /// The text between two tags as it was written. `None` if it only breaks the line.
+    fn tag_text(&mut self) -> Option<String> {
+        let start = self.tokens[self.at.saturating_sub(1)].span.end;
         while !matches!(self.peek(), Token::Symbol("<" | "{") | Token::End) {
-            let span = self.span();
-            if end.is_some_and(|end| end < span.start) {
-                out.push(' ');
-            }
-            end = Some(span.end);
-            match self.advance() {
-                Token::Word(text) | Token::Number(text) => out.push_str(&text),
-                Token::String(text) => out.push_str(&format!("'{text}'")),
-                Token::Quoted(text) => out.push_str(&format!("\"{text}\"")),
-                Token::Symbol(text) => out.push_str(text),
-                Token::End => {}
-            }
+            self.advance();
         }
-        out
+        let text = self.text.get(start..self.span().start).unwrap_or_default();
+        let is_break = text.contains('\n') && text.trim().is_empty();
+        (!text.is_empty() && !is_break).then(|| text.to_owned())
     }
 
     /// `f'https://example.com/{properties.id}'`

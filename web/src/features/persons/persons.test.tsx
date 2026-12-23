@@ -153,6 +153,10 @@ test('groups by type, with a page for each', async () => {
   expect(world.requests.find(({ method }) => method === 'POST')?.query).toBe('?group_type_index=0&group_key=globex%2Feu')
   await user.click(await screen.findByRole('tab', { name: 'People' }))
   expect((await screen.findByRole('link', { name: /ada@example.com/ })).getAttribute('href')).toBe(`/project/1/persons/${ADA}`)
+  const asked = () => world.requests.filter(({ body }) => JSON.stringify(body ?? '').includes('properties.email, properties.name')).length
+  const before = asked()
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(asked()).toBe(before + 1))
   await router.navigate({ href: '/project/1/groups/0/unknown' })
   expect(await screen.findByText('This group does not exist')).toBeTruthy()
 })

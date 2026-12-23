@@ -137,6 +137,11 @@ function GroupPeople({ index, group, name }: { index: number; group: string; nam
           },
         },
   )
+  const refresh = () => {
+    run.refresh()
+    // An e-mail address can arrive a moment after the event.
+    names.refresh()
+  }
   const nameOf = new Map(names.data?.results.map(([id, email, own]) => [id, email || own]))
   const columns: Column<PersonRow>[] = [
     { id: 'name', header: 'Person', cell: ([person, id]) => <span className="font-medium wrap-anywhere">{nameOf.get(person) || id}</span> },
@@ -145,7 +150,7 @@ function GroupPeople({ index, group, name }: { index: number; group: string; nam
   ]
   return (
     <div className="rounded-lg border border-line bg-surface">
-      <QueryView run={run}>
+      <QueryView run={{ ...run, refresh }}>
         {({ results }) => (
           <DataTable
             label={`People of ${name}`}

@@ -1,6 +1,6 @@
 // The web analytics pages on the real server, with visits whose numbers are known.
 import type { Page } from "@playwright/test";
-import { expect, test, type Data, type NewEvent } from "../fixtures.ts";
+import { expect, sessionId, test, type Data, type NewEvent } from "../fixtures.ts";
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -12,19 +12,21 @@ async function visits(data: Data) {
   const now = Date.now();
   const google = { $referrer: "https://www.google.com/", $referring_domain: "www.google.com", $browser: "Chrome", $device_type: "Desktop", $geoip_country_code: "DE" };
   const direct = { $referrer: "$direct", $referring_domain: "$direct", $browser: "Safari", $device_type: "Mobile", $geoip_country_code: "US" };
+  const first = DAY + 5 * MINUTE;
+  /** How long ago each session began. */
+  const starts = [9 * DAY, first, 2 * DAY, MINUTE];
   const event = (name: string, person: string, session: number, ago: number, path: string, more: object = {}): NewEvent => ({
     event: name,
     distinct_id: person,
     timestamp: new Date(now - ago),
     properties: {
-      $session_id: `0197c5a0-0000-7000-8000-00000000000${session}`,
+      $session_id: sessionId(now - starts[session], session),
       $current_url: `https://shop.example.test${path}`,
       $host: "shop.example.test",
       $pathname: path,
       ...more,
     },
   });
-  const first = DAY + 5 * MINUTE;
   await data.capture([
     event("$pageview", "ann", 0, 9 * DAY, "/", google),
     event("$pageview", "ann", 1, first, "/", google),

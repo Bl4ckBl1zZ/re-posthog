@@ -207,6 +207,7 @@ const PERSONS: &[ColumnInfo] = &[
         Base::Bool,
         "Whether the person was identified",
     ),
+    hidden("last_seen_at", Base::UtcTime, "Time of the last event"),
 ];
 
 const GROUPS: &[ColumnInfo] = &[
@@ -219,6 +220,8 @@ const GROUPS: &[ColumnInfo] = &[
 const COHORT_PEOPLE: &[ColumnInfo] = &[
     column("person_id", Base::Uuid, "Member of the cohort"),
     column("cohort_id", Base::Int, "Id of the cohort"),
+    hidden("sign", Base::Int, "Always 1"),
+    hidden("version", Base::Int, "Which calculation of the cohort"),
 ];
 
 const SESSIONS: &[ColumnInfo] = &[
@@ -312,6 +315,11 @@ const REPLAYS: &[ColumnInfo] = &[
     hidden("max_last_timestamp", Base::UtcTime, "Same as end_time"),
     hidden("_timestamp", Base::UtcTime, "Same as end_time"),
     hidden("is_deleted", Base::Int, "Always 0"),
+    hidden(
+        "person_id",
+        Base::Uuid,
+        "Who used the distinct id, by the events",
+    ),
     column("first_url", Base::String, "First URL"),
     column("click_count", Base::Int, "Number of clicks"),
     column("keypress_count", Base::Int, "Number of key presses"),
@@ -460,6 +468,8 @@ pub(crate) struct Shared<'a> {
     pub labels: Vec<(Name, String)>,
     /// See [`super::Compiled::reads_whole_json`].
     pub whole_json: bool,
+    /// See [`super::Compiled::finds_null`].
+    pub finds_null: bool,
 }
 
 impl Shared<'_> {
@@ -653,6 +663,10 @@ pub(crate) struct TableUse {
     /// read.
     more: BTreeSet<&'static str>,
     overrides: bool,
+    /// Recordings: who used the distinct id, which only events know.
+    owner: bool,
+    /// Persons: when their last event was.
+    last_seen: bool,
     person: Option<Box<TableUse>>,
     groups: [Option<Box<TableUse>>; 5],
     session: Option<Box<TableUse>>,
@@ -666,6 +680,7 @@ pub(crate) struct TableUse {
 const ROW: Name = Name::Fixed("r");
 const OVERRIDE: Name = Name::Fixed("o");
 const PERSON: Name = Name::Fixed("p");
+const OWNER: Name = Name::Fixed("own");
 const SESSION: Name = Name::Fixed("s");
 const GROUP: [Name; 5] = [
     Name::Fixed("g0"),
@@ -699,6 +714,8 @@ impl TableUse {
             known: HashMap::new(),
             more: BTreeSet::new(),
             overrides: false,
+            owner: false,
+            last_seen: false,
             person: None,
             groups: Default::default(),
             session: None,
@@ -720,7 +737,7 @@ impl TableUse {
         let own = self.view.columns().iter().any(|column| column.name == name);
         let joined =
             ["person", "session", "poe", "pdi"].contains(&name) || group_index(name, env).is_some();
-        let replay = self.view == View::Replays && ["person", "person_id"].contains(&name);
+        let replay = self.view == View::Replays && name == "person";
         let first = self.view == View::Persons && FIRST_VISIT.contains(&name);
         let joined = self.view == View::Events && joined;
         own || replay || first || joined || name == "team_id"
@@ -836,6 +853,9 @@ impl TableUse {
         let error = Error::new(format!("Table `{table}` has no column `{name}`."), span);
         if name.starts_with('$') && self.view == View::Events {
             return error.suggest(format!("Did you mean `properties.{name}`?"));
+        }
+        if let Some(instead) = in_its_place(self.view, name) {
+            return error.suggest(instead);
         }
         error.did_you_mean(name, self.names(env))
     }
@@ -1030,10 +1050,11 @@ impl TableUse {
             }
         }
         if self.view == View::Replays && ["person", "person_id"].contains(&first) {
-            let message = "Recordings do not know the person.";
-            return Err(Error::new(message, span).suggest(
-                "Join `events` on its `$session_id`, which has `person_id` and `person`.",
-            ));
+            return self.person_of_recording(
+                shared,
+                if first == "person" { rest } else { path },
+                span,
+            );
         }
         if first == "team_id" && rest.is_empty() {
             // Only ever the own one, so a condition with another finds nothing.
@@ -1060,6 +1081,11 @@ impl TableUse {
                 _ => self.unknown(first, span, env),
             });
         };
+        if self.view == View::Persons && first == "last_seen_at" && rest.is_empty() {
+            self.last_seen = true;
+            let seen = Sql::Column(OWNER, Name::Fixed("seen"));
+            return Ok((seen, Type::nullable(Base::UtcTime)));
+        }
         if info.base == Base::Json {
             let owner = match self.view {
                 View::Persons => Some(PropertyOwner::Person),
@@ -1084,6 +1110,8 @@ impl TableUse {
                 "id" => row("id"),
                 "person_id" => row("person_id"),
                 "cohort_id" => row("cohort_id"),
+                "sign" => Sql::Int(1),
+                "version" => row("version"),
                 _ => row("created_at"),
             },
             View::Groups(_) => match first {
@@ -1316,6 +1344,34 @@ impl TableUse {
         merged_person()
     }
 
+    /// The person of a recording, as in PostHog: whose distinct id it has. If it has several,
+    /// the last one. Without events nobody is known.
+    fn person_of_recording(
+        &mut self,
+        shared: &mut Shared,
+        path: &[Key],
+        span: Span,
+    ) -> Result<(Sql, Type)> {
+        let last = |value| func("argMax", [value, row("first_timestamp")]);
+        self.owner = true;
+        match path {
+            [] => Err(Error::new("`person` is not a column.", span)
+                .suggest("Use `person_id` or `person.properties`.")),
+            [Key::Name(name)] if name == "id" || name == "person_id" => {
+                let owner = Sql::Column(OWNER, Name::Fixed("person_id"));
+                Ok((last(owner), Type::nullable(Base::Uuid)))
+            }
+            _ => {
+                let person = || Box::new(TableUse::new(View::Persons, PERSON));
+                let person = self.person.get_or_insert_with(person);
+                let (sql, kind) = person.column(shared, path, span)?;
+                let nobody = func("isNull", [Sql::Column(OWNER, Name::Fixed("person_id"))]);
+                let sql = func("if", [nobody, Sql::Null, sql]);
+                Ok((last(sql), Type::nullable(kind.base)))
+            }
+        }
+    }
+
     fn person_column(
         &mut self,
         shared: &mut Shared,
@@ -1429,6 +1485,24 @@ impl TableUse {
             }
             View::Persons => {
                 select.from = Some(scan(Table::Persons));
+                if self.last_seen {
+                    let seen = func("max", [func("toNullable", [row("timestamp")])]);
+                    let events = Select {
+                        columns: vec![
+                            (merged_person(), Name::Fixed("key")),
+                            (seen, Name::Fixed("seen")),
+                        ],
+                        from: Some(scan(Table::Events)),
+                        joins: vec![overrides(scan(Table::PersonOverrides))],
+                        group_by: vec![merged_person()],
+                        ..Select::default()
+                    };
+                    select.joins.push(Join {
+                        kind: "LEFT",
+                        source: Source::Query(Box::new(query(events)), OWNER),
+                        on: Some(equals(Sql::Column(OWNER, Name::Fixed("key")), row("id"))),
+                    });
+                }
                 filters.push(live());
                 self.columns.push(key("id"));
             }
@@ -1536,6 +1610,41 @@ impl TableUse {
                 select.from = Some(scan(Table::ReplayBlocks));
                 filters.push(live());
                 filters.push(infix(">", row("expires_at"), func("now", [])));
+                if self.owner {
+                    // The bounds are some days wider than what is asked for.
+                    let mut near = vec![func("notEmpty", [row("distinct_id")])];
+                    let bounds = self.bounds.iter().cloned();
+                    near.extend(bounds.map(|(op, limit)| infix(op, row("timestamp"), limit)));
+                    let person = func("toNullable", [merged_person()]);
+                    let owner = Select {
+                        columns: vec![
+                            (row("distinct_id"), Name::Fixed("key")),
+                            (
+                                func("argMax", [person, row("timestamp")]),
+                                Name::Fixed("person_id"),
+                            ),
+                        ],
+                        from: Some(scan(Table::Events)),
+                        joins: vec![overrides(scan(Table::PersonOverrides))],
+                        filter: all(near),
+                        group_by: vec![row("distinct_id")],
+                        ..Select::default()
+                    };
+                    let key = |table| Sql::Column(table, Name::Fixed("key"));
+                    select.joins.push(Join {
+                        kind: "LEFT",
+                        source: Source::Query(Box::new(query(owner)), OWNER),
+                        on: Some(equals(key(OWNER), row("distinct_id"))),
+                    });
+                    if let Some(person) = self.person.take() {
+                        let id = Sql::Column(OWNER, Name::Fixed("person_id"));
+                        select.joins.push(Join {
+                            kind: "LEFT",
+                            source: person.finish(env),
+                            on: Some(equals(key(PERSON), id)),
+                        });
+                    }
+                }
                 let bounds = self.bounds.into_iter();
                 filters.extend(bounds.map(|(op, limit)| infix(op, row("first_timestamp"), limit)));
                 select.group_by = vec![row("session_id")];
@@ -1577,6 +1686,34 @@ fn overrides(scan: Source) -> Join {
         source: Source::Query(Box::new(query(overrides)), OVERRIDE),
         on: Some(equals(id, row("distinct_id"))),
     }
+}
+
+/// What to write for a column that people expect.
+pub(crate) fn in_its_place(view: View, name: &str) -> Option<String> {
+    let time = match view {
+        View::Events => "timestamp",
+        View::Sessions => "$start_timestamp",
+        View::Replays => "start_time",
+        _ => "created_at",
+    };
+    let dollar = format!("${name}");
+    Some(match (view, name) {
+        (_, "project_id" | "organization_id") => "A query only sees its own project.".into(),
+        (_, "day" | "date") => format!("Write `toDate({time})`."),
+        (_, "month") => format!("Write `toStartOfMonth({time})`."),
+        (_, "week") => format!("Write `toStartOfWeek({time})`."),
+        (_, "hour") => format!("Write `toStartOfHour({time})`."),
+        (View::Events, "id") => "The id of an event is `uuid`.".into(),
+        (View::Events, "country") => "Write `properties.$geoip_country_code`.".into(),
+        (View::Events, _) if PROPERTY_COLUMNS.iter().any(|(known, _)| *known == dollar) => {
+            format!("Write `properties.{dollar}`.")
+        }
+        (View::Persons, "distinct_id") => "`person_distinct_ids` has them.".into(),
+        (View::Groups(_), "group_type_index") => "It is called `index`.".into(),
+        (View::Groups(_), "group_key") => "It is called `key`.".into(),
+        (View::Groups(_), "group_properties") => "It is called `properties`.".into(),
+        _ => return None,
+    })
 }
 
 /// Members of a cohort, for `person_id IN COHORT 1`.

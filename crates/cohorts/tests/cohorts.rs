@@ -262,6 +262,13 @@ impl Api {
 
     /// The names of the members, from the endpoint and from a query.
     async fn members(&self, id: &Value) -> Vec<&'static str> {
+        let cohort = self.get(&format!("cohorts/{id}")).await;
+        assert_eq!(cohort["last_error_message"], Value::Null);
+        self.kept(id).await
+    }
+
+    /// The same for a cohort whose last calculation may have failed.
+    async fn kept(&self, id: &Value) -> Vec<&'static str> {
         let page = self.get(&format!("cohorts/{id}/persons?limit=1000")).await;
         let listed: Vec<Uuid> = page["results"]
             .as_array()
@@ -270,7 +277,6 @@ impl Api {
             .map(|person| person["id"].as_str().unwrap().parse().unwrap())
             .collect();
         let cohort = self.get(&format!("cohorts/{id}")).await;
-        assert_eq!(cohort["last_error_message"], Value::Null);
         assert_eq!(cohort["is_calculating"], false);
         assert_eq!(cohort["count"], listed.len(), "{cohort}");
         assert_eq!(page["count"], listed.len());
@@ -1009,4 +1015,170 @@ async fn many_persons_behind_a_number() {
         let people = api.context.query.people(api.team.id, &query).await.unwrap();
         assert_eq!((people.ids.len(), people.are_distinct_ids), (12_000, false));
     }
+}
+
+/// Postgres holds numbers and depths that serde does not. Copied data and SQL can bring them.
+#[tokio::test]
+async fn extreme_json_only_stops_its_own_cohort() {
+    let api = Api::new().await;
+    let project = api.team.project_id;
+    let store = async |id: &Value, filters: String| {
+        sqlx::query("UPDATE cohorts SET filters = $2::jsonb WHERE id = $1")
+            .bind(id.as_i64())
+            .bind(filters)
+            .execute(&api.context.postgres)
+            .await
+            .unwrap();
+    };
+    let again = async |id: &Value| {
+        let path = format!("cohorts/{id}/recalculate");
+        api.ok("POST", &path, json!({})).await;
+        api.work().await;
+        api.get(&format!("cohorts/{id}")).await
+    };
+    let good = api.dynamic("Good", "AND", json!([plan("pro")])).await;
+    let extreme = api.dynamic("Extreme", "AND", json!([plan("pro")])).await;
+    let deep = api.dynamic("Deep", "AND", json!([plan("pro")])).await;
+    let uses = json!([{"type": "cohort", "key": "id", "value": deep}]);
+    let uses = api.dynamic("Uses deep", "AND", uses).await;
+    api.work().await;
+    let everybody_pro = ["ann", "cat", "dan"];
+    assert_eq!(api.members(&deep).await, everybody_pro);
+
+    let levels = "[".repeat(200) + &"]".repeat(200);
+    store(&deep, format!(r#"{{"properties": {levels}}}"#)).await;
+    sqlx::query(
+        "INSERT INTO actions (project_id, name, steps) VALUES
+             ($1, 'Huge', '[{\"event\": \"buy\", \"x\": 1e400}]'), ($1, 'Deep', $2::jsonb)",
+    )
+    .bind(project)
+    .bind(&levels)
+    .execute(&api.context.postgres)
+    .await
+    .unwrap();
+
+    // Properties as large as they can be. Larger numbers are null once they are stored.
+    let rich = json!({"plan": "rich", "score": f64::MAX, "low": f64::MIN, "id": u64::MAX});
+    let id = Uuid::new_v4();
+    let row = json!({"team_id": api.team.id, "id": id, "properties": rich.to_string(),
+        "is_identified": true, "created_at": "2024-01-01 00:00:00", "version": 1, "is_deleted": 0});
+    api.insert("persons", row).await;
+    let odd = Uuid::new_v4();
+    let row = json!({"team_id": api.team.id, "id": odd,
+        "properties": r#"{"plan":"odd","score":1e400}"#, "is_identified": true,
+        "created_at": "2024-01-01 00:00:00", "version": 1, "is_deleted": 0});
+    api.insert("persons", row).await;
+    let time = (Utc::now() - Duration::days(1)).format("%Y-%m-%d %H:%M:%S");
+    for (person, amount) in [(id, "1.7e308"), (odd, "-1e999")] {
+        let row = json!({"team_id": api.team.id, "uuid": Uuid::new_v4(), "event": "pay",
+            "distinct_id": "x", "timestamp": time.to_string(), "created_at": time.to_string(),
+            "person_id": person, "person_mode": "full", "version": 1,
+            "properties": format!(r#"{{"amount":{amount}}}"#)});
+        api.insert("events", row).await;
+    }
+
+    sqlx::query(
+        "INSERT INTO property_definitions (project_id, type, name, property_type)
+         VALUES ($1, 2, 'score', 'Numeric'), ($1, 1, 'amount', 'Numeric')",
+    )
+    .bind(project)
+    .execute(&api.context.postgres)
+    .await
+    .unwrap();
+    let score = |operator: &str, value: &str| {
+        format!(
+            r#"{{"type": "person", "key": "score", "operator": "{operator}", "value": {value}}}"#
+        )
+    };
+    let paid = |operator: &str, value: &str| {
+        format!(
+            r#"{{"type": "behavioral", "value": "performed_event", "event_type": "events",
+                "key": "pay", "time_value": 30, "time_interval": "day", "event_filters": [
+                {{"type": "event", "key": "amount", "operator": "{operator}", "value": {value}}}]}}"#
+        )
+    };
+    let only = |criterion: String| {
+        format!(r#"{{"properties": {{"type": "AND", "values": [{criterion}]}}}}"#)
+    };
+    // The largest numbers work.
+    for (criterion, count) in [
+        (score("gt", "1e308"), 1),
+        (score("lt", "1.7976931348623157e308"), 0),
+        (score("lte", "1.7976931348623157e308"), 1),
+        (paid("gt", "1.6e308"), 1),
+        (paid("lt", "-1.7e308"), 0),
+    ] {
+        store(&extreme, only(criterion.clone())).await;
+        let shown = again(&extreme).await;
+        assert_eq!(shown["last_error_message"], Value::Null, "{criterion}");
+        assert_eq!(shown["count"], count, "{criterion}");
+    }
+    // Larger ones are an error of this cohort, as at PostHog, and nobody comes or goes.
+    store(&extreme, only(plan("pro").to_string())).await;
+    assert_eq!(again(&extreme).await["count"], 3);
+    let nines = "9".repeat(401);
+    for criterion in [
+        score("lt", "1e400"),
+        score("gt", "-1e400"),
+        score("exact", "[1e400, 5]"),
+        paid("lt", &nines),
+    ] {
+        store(&extreme, only(criterion.clone())).await;
+        let shown = again(&extreme).await;
+        let error = shown["last_error_message"].as_str().unwrap();
+        assert!(error.contains("too large"), "{criterion}: {error}");
+        assert_eq!(shown["count"], 3, "{criterion}");
+        assert_eq!(api.kept(&extreme).await, everybody_pro);
+        // Saving what the page shows must not make it work.
+        let path = format!("cohorts/{extreme}");
+        let renamed = json!({"name": "Extreme 2", "filters": shown["filters"]});
+        api.ok("PATCH", &path, renamed).await;
+        assert!(again(&extreme).await["last_error_message"].is_string());
+        let mut changed = shown["filters"].clone();
+        changed["properties"]["type"] = json!("OR");
+        let refused = api
+            .refused("PATCH", &path, json!({"filters": changed}))
+            .await;
+        assert!(refused.contains("too large"), "{refused}");
+    }
+
+    // Only the ones that need it fail. They keep their members.
+    for id in [&deep, &uses] {
+        let shown = again(id).await;
+        let error = shown["last_error_message"].as_str().unwrap();
+        assert!(error.contains("nested too deeply"), "{error}");
+        assert_eq!(shown["errors_calculating"], 1);
+        assert_eq!(shown["count"], 3);
+        assert_eq!(api.kept(id).await, everybody_pro);
+    }
+    let fine = again(&good).await;
+    assert_eq!(fine["last_error_message"], Value::Null);
+    assert_eq!(api.members(&good).await, everybody_pro);
+    assert_eq!(api.get("cohorts").await["count"], 4);
+    assert_eq!(api.get("actions").await["count"], 2);
+    // Every query of the project needs the actions.
+    let any = json!({"steps": [{"event": "buy"}]});
+    assert!(api.ok("POST", "actions/preview", any).await["count"].as_i64() > Some(0));
+
+    let postgres = &api.context.postgres;
+    sqlx::query("INSERT INTO feature_flags (team_id, key, filters) VALUES ($1, 'needs', $2)")
+        .bind(api.team.id)
+        .bind(json!({"groups": [{"properties": [{"type": "cohort", "key": "id", "value": uses}]}]}))
+        .execute(postgres)
+        .await
+        .unwrap();
+    let persons = &*api.context.persons;
+    let found = app_cohorts::health::broken(postgres, persons, api.team.id).await;
+    let found: Vec<_> = { found.unwrap().into_iter() }
+        .map(|cohort| (json!(cohort.id), cohort.flags, cohort.was_broken))
+        .collect();
+    let needs = vec!["needs".to_owned()];
+    assert_eq!(
+        found,
+        [
+            (extreme, vec![], true),
+            (deep, needs.clone(), false),
+            (uses, needs, false)
+        ]
+    );
 }

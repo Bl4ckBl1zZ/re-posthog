@@ -68,11 +68,19 @@ impl Old {
     /// JSON text of a row. Postgres keeps numbers above 1e308, which we cannot: they become
     /// text, and the second value is true.
     pub fn read(text: &str) -> Option<(Self, bool)> {
-        if let Ok(row) = serde_json::from_str(text) {
-            return Some((Self(row), false));
+        match app_core::json::read(text)? {
+            (Value::Object(row), huge) => Some((Self(row), huge)),
+            _ => None,
         }
-        let row = serde_json::from_str(&without_huge_numbers(text)).ok()?;
-        Some((Self(row), true))
+    }
+
+    /// The same, but these numbers stay numbers when the row is written. For what must give
+    /// the same results as at the source, where they make a flag or a cohort fail.
+    pub fn read_exact(text: &str) -> Option<(Self, bool)> {
+        match app_core::json::read_exact(text)? {
+            (Value::Object(row), huge) => Some((Self(row), huge)),
+            _ => None,
+        }
     }
 
     /// The same for a row with properties in this field, which are read as [`Sent`].
@@ -143,43 +151,6 @@ pub fn plain(value: &Value) -> String {
     value
         .as_str()
         .map_or_else(|| value.to_string(), str::to_owned)
-}
-
-fn without_huge_numbers(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let (mut in_text, mut escaped) = (false, false);
-    let mut number = String::new();
-    let end = |number: &mut String, out: &mut String| {
-        let huge = number.parse::<f64>().is_ok_and(f64::is_infinite);
-        if huge {
-            out.push('"');
-        }
-        out.push_str(number);
-        if huge {
-            out.push('"');
-        }
-        number.clear();
-    };
-    for c in text.chars() {
-        if in_text {
-            out.push(c);
-            match c {
-                _ if escaped => escaped = false,
-                '\\' => escaped = true,
-                '"' => in_text = false,
-                _ => {}
-            }
-        } else if c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E') {
-            // The `e` in `true` ends up here too, and is written as it was.
-            number.push(c);
-        } else {
-            end(&mut number, &mut out);
-            in_text = c == '"';
-            out.push(c);
-        }
-    }
-    end(&mut number, &mut out);
-    out
 }
 
 #[cfg(test)]

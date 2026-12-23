@@ -38,6 +38,8 @@ All of `person`, `person_metadata` (`created_at`), `cohort`, and `behavioral` wi
 Different from PostHog:
 - Only negative criteria are allowed: "did not buy" is everybody else.
 - Persons without a profile are never members.
+- The API refuses a number above 1e308 in a criterion. PostHog saves it, and then fails to calculate the cohort.
+  One that was copied is kept, and fails here too: it gets no members, and a flag that uses it fails as a whole.
 - `restarted_performing_event` looks at `event_filters`; PostHog ignores them there.
 - New criteria cannot name a deleted cohort or action. Those that are there already, such as after a move, match
   nobody, as in PostHog, and the cohort shows a warning.

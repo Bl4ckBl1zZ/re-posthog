@@ -679,6 +679,7 @@ dependencies = [
  "anyhow",
  "app-alerts",
  "app-capture",
+ "app-cohorts",
  "app-core",
  "app-destinations",
  "app-errors",

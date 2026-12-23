@@ -33,8 +33,15 @@ try {
   await Stack.clean();
 }
 // All that comes back from a VM is the output.
-for (const file of code === 0 ? [] : globSync(join(directory, "traces/*/error-context.md"))) {
-  console.log(`\n${file}\n${readFileSync(file, "utf8").slice(0, 5000)}`);
+if (code !== 0) {
+  for (const file of globSync(join(directory, "traces/*/error-context.md"))) {
+    const text = readFileSync(file, "utf8");
+    // The error is in the output already. Of the page, the menu says nothing.
+    const start = Math.max(text.indexOf("- main"), 0);
+    console.log(`\n${file}\n${text.slice(start, start + 4000).split("\n# Test source")[0]}`);
+  }
+  const log = readFileSync(join(directory, "app.log"), "utf8").replace(/\x1b\[[0-9;]*m/g, "");
+  console.log(`\napp.log, warnings and errors:\n${log.split("\n").filter((line) => /\b(WARN|ERROR)\b|panicked/.test(line)).slice(0, 80).join("\n")}`);
 }
 const pictures = join(directory, "screenshots");
 if (existsSync(pictures)) {

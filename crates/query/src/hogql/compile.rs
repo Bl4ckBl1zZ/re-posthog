@@ -59,6 +59,8 @@ pub struct Compiled {
     /// Generated names and what they stand for, to translate messages.
     pub(crate) labels: Vec<(Name, String)>,
     whole_json: bool,
+    /// A missing value is found in a subquery that has one, as in PostHog.
+    pub(crate) finds_null: bool,
 }
 
 impl Compiled {
@@ -90,6 +92,7 @@ fn compile_here(query: &ast::Query, env: &Environment, options: &Options) -> Res
             made: 0,
             labels: vec![],
             whole_json: false,
+            finds_null: false,
         },
         scopes: vec![],
         withs: vec![],
@@ -105,6 +108,7 @@ fn compile_here(query: &ast::Query, env: &Environment, options: &Options) -> Res
         params,
         labels,
         whole_json,
+        finds_null,
         ..
     } = compiler.shared;
     let (sql, params) = Writer::write(&statement, &params).ok_or_else(|| too_large(query.span))?;
@@ -115,6 +119,7 @@ fn compile_here(query: &ast::Query, env: &Environment, options: &Options) -> Res
         limit,
         labels,
         whole_json,
+        finds_null,
     })
 }
 
@@ -687,17 +692,20 @@ impl Compiler<'_> {
                         return Err(Error::new(message, table.span)
                             .suggest(format!("Write `WITH {text} AS (SELECT ...)`.")));
                     }
-                    None if macros::AI_EVENTS.contains(&text.as_str()) => {
-                        let (query, outputs) = self.query(&macros::ai_events()?, false)?;
+                    None if macros::AI_EVENTS.contains(&text.as_str())
+                        || macros::DISTINCT_IDS.contains(&text.as_str()) =>
+                    {
+                        let made = match macros::AI_EVENTS.contains(&text.as_str()) {
+                            true => macros::ai_events()?,
+                            false => macros::distinct_ids()?,
+                        };
+                        let (query, outputs) = self.query(&made, false)?;
                         let binding = Binding::Query(label, name, Columns::new(outputs));
                         (Source::Query(Box::new(query), name), binding)
                     }
                     None => {
                         // PostHog's tables before duplicates are left out.
-                        let raw = || match text.strip_prefix("raw_") {
-                            Some("cohort_people") | None => None,
-                            Some(name) => super::schema::table(name),
-                        };
+                        let raw = || text.strip_prefix("raw_").and_then(super::schema::table);
                         let Some(view) = super::schema::table(text).or_else(raw) else {
                             return Err(self.unknown_table(text, table.span));
                         };
@@ -717,11 +725,6 @@ impl Compiler<'_> {
 
     fn unknown_table(&self, name: &str, span: Span) -> Error {
         let error = Error::new(format!("There is no table `{name}`."), span);
-        if name.ends_with("person_distinct_ids") {
-            return error.suggest(
-                "Write `(SELECT DISTINCT distinct_id, person_id FROM events)` in its place.",
-            );
-        }
         if name.starts_with("system.") {
             return error.suggest(
                 "PostHog has its own objects there, such as flags. Here only the API has them.",
@@ -734,7 +737,13 @@ impl Compiler<'_> {
             .into_iter()
             .flat_map(|scope| &scope.bindings);
         let known = TABLES.iter().map(|(name, ..)| *name).chain(withs);
-        error.did_you_mean(name, known.chain(bindings.filter_map(Binding::alias)))
+        match super::error::closest(name, known.chain(bindings.filter_map(Binding::alias))) {
+            Some(close) => error.suggest(format!("Did you mean `{close}`?")),
+            None => {
+                let names = TABLES.map(|(name, ..)| format!("`{name}`"));
+                error.suggest(format!("There are {}.", names.join(", ")))
+            }
+        }
     }
 
     fn join(&mut self, join: &ast::Join) -> Result<(&'static str, Option<Sql>)> {
@@ -915,6 +924,7 @@ impl Compiler<'_> {
                 made: 0,
                 labels: vec![],
                 whole_json: false,
+                finds_null: false,
             };
             let mut table = TableUse::new(table.view, table.name);
             let path = [Key::Name(name.to_owned())];
@@ -924,6 +934,13 @@ impl Compiler<'_> {
         }
         if scope.bindings.is_empty() {
             return error.suggest("Add `FROM events`, or use single quotes for text.");
+        }
+        let instead = scope.bindings.iter().find_map(|binding| match binding {
+            Binding::Table(_, table) => in_its_place(table.view, name),
+            Binding::Query(..) => None,
+        });
+        if let Some(instead) = instead {
+            return error.suggest(instead);
         }
         let mut known: Vec<&str> = scope.aliases.keys().map(String::as_str).collect();
         for binding in &scope.bindings {
@@ -1077,8 +1094,14 @@ impl Compiler<'_> {
             }
             ExprKind::Call(call) => self.call(call, span),
             ExprKind::Arithmetic { op, left, right } => {
-                let left = self.expr(left)?;
-                let right = self.expr(right)?;
+                let (left_expr, right_expr) = (left, right);
+                let mut left = self.expr(left)?;
+                let mut right = self.expr(right)?;
+                if right.kind.base == Base::Interval {
+                    left = self.moved_time(left, left_expr)?;
+                } else if left.kind.base == Base::Interval {
+                    right = self.moved_time(right, right_expr)?;
+                }
                 Ok(arithmetic(*op, left, right))
             }
             ExprKind::Compare { op, left, right } => self.compare(*op, left, right),
@@ -1732,8 +1755,11 @@ impl Compiler<'_> {
                 self.expr(right)?.sql
             }
         };
-        // Rows without a value are not in the list.
+        // Rows without a value are not in a list, and are in a subquery that has such rows.
         let kind = left.kind;
+        if kind.nullable && items.is_none() {
+            self.shared.finds_null = true;
+        }
         let operator = if op == CompareOp::In { "IN" } else { "NOT IN" };
         let sql = infix(operator, left.sql, list);
         let sql = match kind.nullable && !self.scope().in_join {
@@ -1852,7 +1878,26 @@ impl Compiler<'_> {
         Ok(out)
     }
 
+    /// ClickHouse's own message for these has no place.
+    fn number_expected(&self, call: &ast::Call) -> Result<()> {
+        let (at, instead) = match call.name.as_str() {
+            name if name.starts_with("toInterval") => (0, "Write a number, such as `7`."),
+            "toStartOfWeek" => (1, "Write `1` for weeks that begin on Monday, or nothing."),
+            _ => return Ok(()),
+        };
+        let Some(arg) = call.args.get(at) else {
+            return Ok(());
+        };
+        match text(arg) {
+            Some(Constant::String(given)) if given.trim().parse::<f64>().is_err() => {
+                Err(Error::new("This is not a number.", arg.span).suggest(instead))
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn call(&mut self, call: &ast::Call, span: Span) -> Result<Typed> {
+        self.number_expected(call)?;
         if call.name == "argMinMerge"
             && let Some(made) = macros::expand(call, span)?
         {
@@ -2526,6 +2571,22 @@ impl Compiler<'_> {
             _ => None,
         };
         Ok(constant.map(|constant| self.constant(&constant)))
+    }
+
+    /// `'2024-01-31' - INTERVAL 7 DAY`: a constant that is a time is read as one, as in
+    /// comparisons.
+    fn moved_time(&mut self, value: Typed, expr: &Expr) -> Result<Typed> {
+        if value.kind.base != Base::String {
+            return Ok(value);
+        }
+        let error = Error::new("An interval can only be added to a time.", expr.span);
+        let Some(Constant::String(text)) = text(expr) else {
+            return Err(error.suggest("This is a text: put `toDateTime(...)` around it."));
+        };
+        match parse_time(&text, self.shared.env.timezone) {
+            Some(time) => Ok(self.constant(&Constant::DateTime(time))),
+            None => Err(error.suggest("Write a time such as `'2024-01-31 12:00:00'`.")),
+        }
     }
 
     /// The time zone for functions that take one: their last argument, or the team's.

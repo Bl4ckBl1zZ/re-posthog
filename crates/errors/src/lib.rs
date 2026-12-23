@@ -5,6 +5,7 @@
 //! ClickHouse.
 
 mod api;
+mod attempts;
 mod fetch;
 mod fingerprint;
 mod jobs;

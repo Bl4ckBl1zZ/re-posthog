@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use crate::fetch::{Fetcher, Room};
 use crate::reader;
-use crate::stack::{self, Line, Place, ScriptRef, clean, hex};
+use crate::stack::{self, Line, MAX_NAME, Place, ScriptRef, brief, hex};
 
 /// Of the script and its map together. Working on one needs several times as much.
 const MAX_UNPACKED: usize = 80 << 20;
@@ -42,12 +42,12 @@ const MAX_WAIT: u64 = 60_000;
 const MAX_HELD: usize = 96 << 20;
 /// For maps that were read, in bytes.
 const LEAST_CACHE: u64 = 32 << 20;
-/// Of a function, in bytes.
-const MAX_NAME: usize = 4096;
 /// Places of one frame. Usually there are one to five.
 const MAX_PLACES: usize = 100;
-/// More or less, of a place in a map that was read.
+/// More or less, of a place in a map that was read. One byte can make one.
 const TOKEN: usize = 32;
+/// Of a Hermes map.
+const MAX_TOKENS: usize = 8 << 20;
 /// After the key of a file: what the reader made of it, so that it is read once.
 pub(crate) const QUICK: &str = ".quick";
 /// Of `posthog-cli`: name, version, kind, compression.
@@ -171,7 +171,7 @@ impl Quick {
     /// they were not in the first version, 2.
     pub const PROGRAM: u8 = 4;
     /// The JSON says nothing.
-    const PROGUARD: u8 = 3;
+    pub const PROGUARD: u8 = 3;
 
     /// Writes all but the data.
     pub fn start(out: &mut impl Write, kind: u8, json: &[u8]) -> std::io::Result<()> {
@@ -190,11 +190,25 @@ impl Quick {
         first.read_to_end(&mut json).ok()?;
         let mut data = vec![];
         from.read_to_end(&mut data).ok()?;
+        Self::map(kind, &json, data)
+    }
+
+    /// Like `read`, but without a copy of the data.
+    fn take(mut all: Vec<u8>) -> Option<Map> {
+        let (start, rest) = all.split_first_chunk::<9>()?;
+        let [kind, length @ ..] = *start;
+        let length = usize::try_from(u64::from_le_bytes(length)).ok()?;
+        let json = rest.get(..length)?.to_vec();
+        all.drain(..9 + length);
+        Self::map(kind, &json, all)
+    }
+
+    fn map(kind: u8, json: &[u8], data: Vec<u8>) -> Option<Map> {
         let starts = Starts::default();
         match kind {
             Self::SCRIPT => {
                 SourceMapCache::parse(&data).ok()?;
-                let ignored = serde_json::from_slice(&json).ok()?;
+                let ignored = serde_json::from_slice(json).ok()?;
                 Some(Map::Script {
                     data,
                     ignored,
@@ -203,7 +217,7 @@ impl Quick {
             }
             Self::PROGRAM => {
                 SymCache::parse(&data).ok()?;
-                let sources = serde_json::from_slice(&json).ok()?;
+                let sources = serde_json::from_slice(json).ok()?;
                 Some(Map::Program {
                     data,
                     sources,
@@ -259,7 +273,7 @@ pub(crate) fn rust_name(name: &str) -> Option<String> {
 /// A name that anybody can send. Those of C++ stay as they are: reading one of 100 bytes can
 /// take days, so only the reader does it.
 pub fn demangled(name: &str) -> String {
-    clean(rust_name(name).as_deref().unwrap_or(name))
+    brief(rust_name(name).as_deref().unwrap_or(name))
 }
 
 /// Between the name of a function and the one with all that it takes, in the symbols of a
@@ -297,28 +311,22 @@ impl Map {
         const WRONG: &str = "The uploaded file cannot be read";
         if is_program(&packed) {
             let answer = reader::read(Quick::PROGRAM, packed.to_vec()).await?;
-            return Quick::read(&answer[..]).ok_or("The symbols cannot be read");
+            return Quick::take(answer).ok_or("The symbols cannot be read");
         }
         // A panic in a parser is one bad file, not the end of ingestion.
         let plain =
             tokio::task::spawn_blocking(move || -> Result<Result<_, Self>, &'static str> {
                 Ok(match unpack(&packed, MAX_UNPACKED)? {
                     (HERMES_MAP, plain) => Err(Self::hermes(&plain)?),
-                    (PROGUARD, plain) => Err(Self::proguard(&plain)?),
-                    (_, plain) => Ok((ignored(&script_and_map(&plain)?.1), plain)),
+                    (PROGUARD, plain) => Ok((Quick::PROGUARD, plain)),
+                    (_, plain) => Ok((Quick::SCRIPT, plain)),
                 })
             });
-        let (ignored, plain) = match plain.await.unwrap_or(Err(WRONG))? {
-            Ok(script) => script,
+        let (kind, plain) = match plain.await.unwrap_or(Err(WRONG))? {
+            Ok(file) => file,
             Err(map) => return Ok(map),
         };
-        let data = reader::read(Quick::SCRIPT, plain).await?;
-        SourceMapCache::parse(&data).map_err(|_| "The source map cannot be read")?;
-        Ok(Self::Script {
-            data,
-            ignored,
-            starts: Starts::default(),
-        })
+        Quick::take(reader::read(kind, plain).await?).ok_or(WRONG)
     }
 
     /// What was made of a file, to be stored. Hermes maps have no such form.
@@ -365,6 +373,11 @@ impl Map {
             x_hermes_function_offsets: Option<serde::de::IgnoredAny>,
         }
         const WRONG: &str = "The Hermes source map cannot be read";
+        // Commas and semicolons are between its places.
+        let places = text.iter().filter(|byte| matches!(byte, b',' | b';'));
+        if places.count() > MAX_TOKENS {
+            return Err("The Hermes source map has too many places");
+        }
         let map = match sourcemap::decode_slice(text).map_err(|_| WRONG)? {
             sourcemap::DecodedMap::Hermes(map) => HermesMap::WithNames(Box::new(map)),
             sourcemap::DecodedMap::Regular(map)
@@ -386,19 +399,6 @@ impl Map {
         })
     }
 
-    fn proguard(text: &[u8]) -> Result<Self, &'static str> {
-        const WRONG: &str = "The ProGuard mapping cannot be read";
-        let mapping = proguard::ProguardMapping::new(text);
-        if !mapping.is_valid() {
-            return Err(WRONG);
-        }
-        let mut data = vec![];
-        proguard::ProguardCache::write(&mapping, &mut data).map_err(|_| WRONG)?;
-        proguard::ProguardCache::parse(&data).map_err(|_| WRONG)?;
-        data.shrink_to_fit();
-        Ok(Self::Proguard { data })
-    }
-
     /// Of a position in the code that Hermes made. It counts from 0.
     pub fn find_in_hermes(&self, position: u32) -> Option<Place> {
         let Self::Hermes { map, starts, .. } = self else {
@@ -416,8 +416,8 @@ impl Map {
         Some(Place {
             line: line.saturating_add(1),
             column: token.get_src_col().saturating_add(1),
-            source: token.get_source().map(clean),
-            function: function.map(clean),
+            source: token.get_source().map(brief),
+            function: function.map(brief),
             context: source.and_then(|source| starts.around(source, line as usize)),
             is_ignored: false,
         })
@@ -443,9 +443,9 @@ impl Map {
             None => proguard::StackFrame::new(class, method, line),
         };
         let places = cache.remap_frame(&frame).map(|place| JavaPlace {
-            class: clean(place.class()),
-            method: clean(place.method()),
-            file: place.file().map(clean),
+            class: brief(place.class()),
+            method: brief(place.method()),
+            file: place.file().map(brief),
             line: u32::try_from(place.line()).unwrap_or(0),
         });
         places.take(MAX_PLACES).collect()
@@ -456,7 +456,7 @@ impl Map {
             return None;
         };
         let cache = proguard::ProguardCache::parse(data).ok()?;
-        cache.remap_class(class).map(clean)
+        cache.remap_class(class).map(brief)
     }
 
     /// By an address from the start of the program. The function that was called first comes
@@ -480,11 +480,11 @@ impl Map {
             let source = path.as_deref().and_then(|path| source_of(sources, path));
             let line = (found.line() as usize).saturating_sub(1);
             ProgramPlace {
-                name: clean(name),
-                full_name: clean(full_name),
+                name: brief(name),
+                full_name: brief(full_name),
                 line: found.line(),
                 context: source.and_then(|source| starts.around(source, line)),
-                path: path.as_deref().map(clean),
+                path: path.as_deref().map(brief),
             }
         });
         let mut places: Vec<_> = places.collect();
@@ -506,7 +506,7 @@ impl Map {
         let position = SourcePosition::new(line.saturating_sub(1), column.saturating_sub(1));
         let found = cache.lookup(position)?;
         let function = match found.scope() {
-            ScopeLookupResult::NamedScope(name) => Some(clean(name)),
+            ScopeLookupResult::NamedScope(name) => Some(brief(name)),
             ScopeLookupResult::AnonymousScope => Some("<anonymous>".to_owned()),
             ScopeLookupResult::Unknown => None,
         };
@@ -517,8 +517,9 @@ impl Map {
         Some(Place {
             line: found.line() + 1,
             column: found.column() + 1,
-            is_ignored: name.is_some_and(|name| ignored.contains(name)),
-            source: name.map(clean),
+            // Looking for a name takes longer the longer it is.
+            is_ignored: !ignored.is_empty() && name.is_some_and(|name| ignored.contains(name)),
+            source: name.map(brief),
             function,
             context,
         })
@@ -539,7 +540,9 @@ fn source_of<'a>(sources: &'a HashMap<String, String>, path: &str) -> Option<&'a
     all.next().is_none().then_some(found.1)
 }
 
-fn ignored(map: &str) -> HashSet<String> {
+/// The sources of a map that are not of the app. Only for the reader: the names can take
+/// many times the memory of the map.
+pub(crate) fn ignored(map: &str) -> HashSet<String> {
     let mut ignored = HashSet::new();
     if (map.contains("\"ignoreList\"") || map.contains("\"x_google_ignoreList\""))
         && let Ok(list) = serde_json::from_str::<Ignored>(map)
@@ -736,7 +739,7 @@ impl Symbols {
             }
         }
         // Only what has no uploaded map.
-        let mut wanted: Vec<String> = vec![];
+        let mut wanted = HashSet::new();
         for script in scripts {
             let has_chunk = script
                 .chunk_id
@@ -745,9 +748,8 @@ impl Symbols {
             if let Some(url) = &script.url
                 && !has_chunk
                 && !maps.contains_key(url)
-                && !wanted.contains(url)
             {
-                wanted.push(url.clone());
+                wanted.insert(url.clone());
             }
         }
         let waited = self.waited.get_with(team, Arc::default);

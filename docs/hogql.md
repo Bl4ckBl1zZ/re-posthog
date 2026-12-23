@@ -147,8 +147,11 @@ All of these give an error that says so, with its position:
 - `raw_events`, `raw_persons`, `raw_groups`, `raw_sessions` and `raw_session_replay_events` are the
   same as without `raw_`: duplicates are left out, and a recording is one row. `argMinMerge` of
   `first_url` and `snapshot_source` works, other `Merge` functions do not. `FINAL` is allowed and does nothing.
-- These tables do not exist: `person_distinct_ids`, `raw_person_distinct_ids`, `raw_cohort_people`,
-  `log_entries`, `heatmaps`, `query_log`, `system.*`, and those of the data warehouse.
+- `person_distinct_ids` is made from the events: ids that never had one are missing. It reads all events,
+  so a query on `events` is faster if a time is enough.
+- `person` and `person_id` of a recording are whose distinct id it has, found in the events from 3 days before to
+  3 days after the range. Filter by time.
+- These tables do not exist: `log_entries`, `heatmaps`, `query_log`, `system.*`, and those of the data warehouse.
 - The revenue columns of sessions do not exist.
 - The property filter `element` has `text`, `href`, `tag_name` and `selector`. Selectors can have tags,
   classes, ids, attributes, `:nth-child(2)`, `:nth-of-type(2)`, `>`, spaces and commas.
@@ -180,18 +183,22 @@ All of these give an error that says so, with its position:
 ### How much of PostHog's SQL runs
 
 There are 367 queries on events, persons, groups, sessions and recordings in PostHog's source: in its
-documentation, templates, examples and tests, without `ee/`. `tests/differential/sql_questions.json` has them,
-adapted to the events of a test, so that the numbers can be compared with PostHog's (`tests/differential/README.md`).
-295 run as they were written, and in the adapted form all do that were questions at all. The other 72:
+documentation, templates, examples and tests, without `ee/`. On 2026-12-23 the real PostHog and we were asked them on
+the same 10,000 events, adapted to these events (`tests/differential/sql_questions.json`). All 324 that both
+answer have the same rows, except for one cause in [differences.md](differences.md): `person.id` of people without
+a profile. Two more list the same with other parts of a second or another order of JSON keys. Recordings, bots and
+AI events were hardly tested by this: the events have none.
+
+295 of the 367 run as they were written. Of the other 72, 68 were also asked as written: PostHog answers 10 of
+them, and so do we.
 
 | Why | How many | |
 |---|---|---|
-| Only gaps, escapes, or several queries in one text | 27 | Run when they are filled in |
-| Made-up columns or tables in a test of PostHog's web app | 18 | Not a query for PostHog either |
-| SQL for ClickHouse itself, or half a query | 9 | Not a query for PostHog either |
-| Needed something that is there now: `issue_id`, `$virt_...` as columns, `posthog.ai_events`, `argMinMerge` of a recording | 8 | |
-| `system.*`: tables of PostHog's own database, such as flags, issues and accounts | 7 | An error with the position |
-| `raw_cohort_people` with a version, `raw_person_distinct_ids`, `person` of a recording | 3 | An error that says what to write |
+| Only gaps, escapes, or several queries in one text | 27 | Run when they are filled in, one at a time |
+| Made-up columns or tables in a test of PostHog's web app | 18 | An error that says what to write |
+| SQL for ClickHouse itself, or half a query | 9 | An error with the place |
+| Needed something that is there now: `issue_id`, `$virt_...` as columns, `posthog.ai_events`, `argMinMerge` and `person` of a recording, `raw_cohort_people`, `last_seen_at` of persons | 11 | |
+| `system.*`: tables of PostHog's own database, such as flags, issues and accounts | 7 | An error: the API has them |
 
 What people save is in `crates/query/tests/saved_insights.txt`, which a test runs.
 

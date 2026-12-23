@@ -79,6 +79,18 @@ pub(crate) fn ai_events() -> Result<Query> {
     query_template(&text, &[])
 }
 
+/// PostHog's tables of who has which distinct id. Here the events say it, so ids without an
+/// event are missing.
+pub(crate) const DISTINCT_IDS: [&str; 2] = ["person_distinct_ids", "raw_person_distinct_ids"];
+
+pub(crate) fn distinct_ids() -> Result<Query> {
+    query_template(
+        "SELECT distinct_id, argMax(person_id, timestamp) AS person_id, 0 AS is_deleted, \
+         1 AS version FROM events GROUP BY distinct_id",
+        &[],
+    )
+}
+
 type Made = std::result::Result<Expr, &'static str>;
 
 fn tag<const N: usize>(name: &str, attributes: [(&str, Expr); N]) -> Expr {

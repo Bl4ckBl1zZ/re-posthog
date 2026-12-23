@@ -37,6 +37,8 @@ mod products;
 pub mod recordings;
 mod secrets;
 
+pub use product::{HUGE_COHORT, HUGE_FLAG, named_with_flags};
+
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use serde::Serialize;

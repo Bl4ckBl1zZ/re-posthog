@@ -1,0 +1,14 @@
+{
+ "183a person-utils-ts": {
+  "from": "products/persons/frontend/person-utils.ts",
+  "sql": "SELECT\n    p.properties.email AS email,\n    arraySort(groupArray(d.distinct_id)) AS ids\nFROM person_distinct_ids d\nJOIN persons p ON p.id = d.person_id\nWHERE d.distinct_id LIKE 'u~%' AND p.properties.run = 'u~'\nGROUP BY email\nORDER BY email\nLIMIT 1000"
+ },
+ "208a models-cohorts-md-j2": {
+  "from": "products/posthog_ai/skills/querying-posthog-data/references/models-cohorts.md.j2",
+  "sql": "SELECT\n    count(DISTINCT person_id) AS people\nFROM raw_cohort_people\nWHERE cohort_id = {payers}\nLIMIT 1000"
+ },
+ "251b scheduled-precheck-md": {
+  "from": "products/signals/skills/authoring-scouts/references/scheduled-precheck.md",
+  "sql": "SELECT\n    event,\n    count() AS events\nFROM events\nWHERE properties.run = 'u~' AND timestamp >= '2026-10-30' - INTERVAL 7 DAY AND timestamp < '2026-10-29 12:00:00' + INTERVAL 1 DAY\nGROUP BY event\nORDER BY event\nLIMIT 1000"
+ }
+}

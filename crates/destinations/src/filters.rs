@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
+use app_core::json::Document;
 use app_core::teams::Team;
 use app_flags::matching::{PropertyFilter, Settings};
 use chrono::Utc;
@@ -330,7 +331,7 @@ pub async fn for_team(
     let ids: Vec<i64> = named.iter().filter_map(|it| whole(it.get("id")?)).collect();
     let mut actions = HashMap::new();
     if !ids.is_empty() {
-        let rows: Vec<(i64, Value)> = sqlx::query_as(
+        let rows: Vec<(i64, Document)> = sqlx::query_as(
             "SELECT id, steps FROM actions
              WHERE project_id = $1 AND id = ANY($2) AND deleted_at IS NULL",
         )
@@ -339,7 +340,7 @@ pub async fn for_team(
         .fetch_all(&context.postgres)
         .await
         .map_err(|error| FilterError::Database(error.into()))?;
-        actions.extend(rows);
+        actions.extend(rows.into_iter().map(|(id, steps)| (id, steps.value)));
     }
     let filter = Filter::parse(filters, &actions, &team.test_account_filters);
     let filter = filter.map_err(FilterError::Wrong)?;

@@ -8,6 +8,7 @@ use app_core::auth::{Scope, TeamAccess};
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::ProjectId;
+use app_core::json::Document;
 use app_core::query::{Freshness, QueryRequest, QueryResponse};
 use app_core::teams::Team;
 use app_query::engine::{Target, target};
@@ -105,7 +106,7 @@ async fn actions(
     project: ProjectId,
     ids: &[i64],
 ) -> Result<HashMap<i64, Value>, ApiError> {
-    let rows: Vec<(i64, Value)> = sqlx::query_as(
+    let rows: Vec<(i64, Document)> = sqlx::query_as(
         "SELECT id, steps FROM actions \
          WHERE project_id = $1 AND id = ANY($2) AND deleted_at IS NULL",
     )
@@ -113,7 +114,8 @@ async fn actions(
     .bind(ids)
     .fetch_all(&context.postgres)
     .await?;
-    Ok(rows.into_iter().collect())
+    let rows = rows.into_iter();
+    Ok(rows.map(|(id, steps)| (id, steps.value)).collect())
 }
 
 impl Subject {

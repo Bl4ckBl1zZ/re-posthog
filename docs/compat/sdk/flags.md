@@ -249,7 +249,9 @@ Source: `flags/feature_flag_list.rs:159`, `handler/flags.rs:475`, `python_reads_
 
 A disabled flag of version 1 is false whatever its filters are, and flags that depend on it are evaluated. A disabled one of
 another version is left out without an error, with its dependents. A cohort that serde cannot hold makes the flags that use
-it fail; a cohort whose filters are null has no members. `hasFeatureFlags` counts all enabled flags, also those that cannot
+it, also through another cohort, fail as a whole (`internal_error`), whatever their other conditions say. In PostHog all flags
+that need stored data then fail with them, and `/flags/definitions` answers 503 for the whole environment; here the others go on,
+and `/flags/definitions` leaves out the flags that use it. A cohort whose filters are null has no members. `hasFeatureFlags` counts all enabled flags, also those that cannot
 be read (`products/feature_flags/backend/facade/flags.py:32`).
 
 ### Differences of this server
