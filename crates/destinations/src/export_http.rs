@@ -74,6 +74,10 @@ struct ExportView {
     exclude_events: Vec<String>,
     enabled: bool,
     disabled_reason: Option<String>,
+    /// Why one that was moved from PostHog is off, and what to check.
+    moved_note: Option<String>,
+    /// It was moved without its access key, so somebody has to enter one.
+    needs_key: bool,
     exported_until: DateTime<Utc>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -94,6 +98,8 @@ fn view(row: Export, last_run: Option<ExportRun>) -> ExportView {
         exclude_events: row.exclude_events,
         enabled: row.enabled,
         disabled_reason: row.disabled_reason,
+        moved_note: row.moved_note,
+        needs_key: row.credentials.is_empty(),
         exported_until: row.exported_until,
         created_at: row.created_at,
         updated_at: row.updated_at,
@@ -291,6 +297,9 @@ fn apply(
     if let Some(enabled) = input.enabled {
         export.enabled = enabled;
         export.disabled_reason = None;
+        if enabled {
+            export.moved_note = None;
+        }
     }
     let given = |text: Option<String>| text.filter(|text| !text.trim().is_empty());
     let credentials = match (given(input.access_key_id), given(input.secret_access_key)) {
@@ -331,6 +340,7 @@ fn blank(team: TeamId) -> Export {
         exclude_events: vec![],
         enabled: true,
         disabled_reason: None,
+        moved_note: None,
         exported_until: now,
         created_at: now,
         updated_at: now,
@@ -456,7 +466,7 @@ async fn update(
         "UPDATE batch_exports SET name = $2, interval = $3, format = $4, bucket = $5, region = $6,
              endpoint = $7, prefix = $8, credentials = $9, include_events = $10,
              exclude_events = $11, enabled = $12, disabled_reason = $13, exported_until = $14,
-             updated_at = now()
+             moved_note = $15, updated_at = now()
          WHERE id = $1",
     )
     .bind(id)
@@ -473,6 +483,7 @@ async fn update(
     .bind(export.enabled)
     .bind(export.disabled_reason)
     .bind(export.exported_until)
+    .bind(export.moved_note)
     .execute(&mut *transaction)
     .await?;
     log(

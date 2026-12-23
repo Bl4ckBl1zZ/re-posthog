@@ -6,6 +6,7 @@ import { useMutation } from '@/api/mutation'
 import { useTeamId } from '@/app/session'
 import { Button, IconButton } from '@/components/button'
 import { ConfirmDialog } from '@/components/dialog'
+import { MovedNote, SlackAddress } from '@/components/moved-note'
 import { ErrorState, LoadingState } from '@/components/states'
 import { Switch } from '@/components/switch'
 import { TimeAgo } from '@/components/time'
@@ -50,6 +51,19 @@ function Details({ subscription, onDeleted }: { subscription: Subscription; onDe
     onSuccess: refresh,
     onError: failed,
   })
+  const finish = useMutation({
+    mutationFn: (target_value: string) =>
+      updateSubscription(teamId, subscription.id, {
+        target_type: 'slack',
+        target_value,
+        enabled: true,
+        send_test_now: false,
+      }),
+    onSuccess: async () => {
+      await refresh()
+      toast.success('Subscription switched on')
+    },
+  })
   const test = useMutation({
     mutationFn: () => testSubscription(teamId, subscription.id),
     onSuccess: async () => {
@@ -69,6 +83,23 @@ function Details({ subscription, onDeleted }: { subscription: Subscription; onDe
   const sent = deliveries.data?.results
   return (
     <div className="flex flex-col gap-6">
+      {subscription.moved_note !== null && (
+        <MovedNote
+          note={subscription.moved_note}
+          {...(!subscription.needs_address && { start: () => change.mutate(true) })}
+          pending={change.isPending}
+        >
+          {subscription.needs_address && (
+            <SlackAddress
+              channel={subscription.target_value}
+              action="Save and switch on"
+              save={finish.mutate}
+              pending={finish.isPending}
+              error={finish.error}
+            />
+          )}
+        </MovedNote>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" loading={test.isPending} disabled={!subscription.enabled} onClick={() => test.mutate()}>
           Send one now
@@ -97,7 +128,7 @@ function Details({ subscription, onDeleted }: { subscription: Subscription; onDe
         label="On"
         hint="Nothing is sent while it is off."
         checked={subscription.enabled}
-        disabled={change.isPending}
+        disabled={change.isPending || subscription.needs_address}
         onChange={change.mutate}
       />
       <section>

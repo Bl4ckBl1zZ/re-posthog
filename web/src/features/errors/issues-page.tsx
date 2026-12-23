@@ -1,10 +1,11 @@
-import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
 import { Bug, GitMerge } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { useCurrentProject } from '@/app/session'
+import { Badge } from '@/components/badge'
 import { Button, LinkButton } from '@/components/button'
 import { Sparkline } from '@/charts'
 import { ConfirmDialog } from '@/components/dialog'
@@ -29,6 +30,7 @@ import {
   SEVERITIES,
   type Status,
   STATUSES,
+  tagsQuery,
 } from './api'
 import { AssigneeMenu, ErrorPages, SEVERITY_LABELS, SeverityBadge, STATUS_LABELS, StatusBadge, useAssignees } from './parts'
 import type { ListSearch } from './routes'
@@ -55,6 +57,7 @@ export function IssuesPage() {
   const [text, setText] = useState(search.search ?? '')
   const settled = useSettled(text.trim(), 400)
   const [picked, setPicked] = useState(NONE)
+  const tags = useQuery(tagsQuery(team.id)).data ?? []
   const change = (next: ListSearch) => {
     setPicked(NONE)
     void navigate({ search: (before) => ({ ...before, ...next }), replace: true })
@@ -72,6 +75,7 @@ export function IssuesPage() {
       ...scopeOf(search),
       status: status === 'all' ? null : status,
       severity: search.severity ?? null,
+      tag: search.tag ?? null,
       assignee: search.assignee === undefined ? null : Number(search.assignee),
       search: search.search ?? '',
       order_by: order,
@@ -131,6 +135,9 @@ export function IssuesPage() {
           <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted">
             {issue.severity && <SeverityBadge severity={issue.severity} />}
             {status === 'all' && <StatusBadge status={issue.status} />}
+            {issue.tags.map((tag) => (
+              <Badge key={tag}>{tag}</Badge>
+            ))}
             {issue.source && <span className="font-mono wrap-anywhere">{issue.source}</span>}
             {issue.library && <span>{issue.library}</span>}
           </p>
@@ -160,7 +167,7 @@ export function IssuesPage() {
       cell: ({ assignee }) => <span className={assignee ? undefined : 'text-muted'}>{nameOf(assignee)}</span>,
     },
   ]
-  const isFiltered = [search.search, search.filters, search.assignee, search.severity].some((one) => one !== undefined)
+  const isFiltered = [search.search, search.filters, search.assignee, search.severity, search.tag].some((one) => one !== undefined)
 
   return (
     <>
@@ -184,6 +191,21 @@ export function IssuesPage() {
           value={search.severity ?? ''}
           onChange={(severity) => change({ severity: severity || undefined })}
         />
+        {(tags.length > 0 || search.tag !== undefined) && (
+          <Select
+            inline
+            aria-label="Tag"
+            options={[
+              { value: '', label: 'Any tag' },
+              ...[...new Set([...tags, ...(search.tag === undefined ? [] : [search.tag])])].map((tag) => ({
+                value: tag,
+                label: tag,
+              })),
+            ]}
+            value={search.tag ?? ''}
+            onChange={(tag) => change({ tag: tag || undefined })}
+          />
+        )}
         <Select
           inline
           aria-label="Assignee"

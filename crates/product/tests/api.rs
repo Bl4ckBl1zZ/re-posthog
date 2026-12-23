@@ -740,6 +740,32 @@ async fn several_dashboards_are_deleted() {
     assert_eq!(api.call("GET", &gone, Value::Null).await.0, 404);
     let there = format!("insights/{}/", kept["id"]);
     assert_eq!(api.call("GET", &there, Value::Null).await.0, 200);
+    // For a day they are in a list of their own, and come back with their insights.
+    let recent = api.ok("GET", "dashboards/?deleted=true", Value::Null).await;
+    assert_eq!(names(&recent), ["Second", "First"]);
+    assert!(recent["results"][0]["deleted_at"].is_string());
+    api.ok("DELETE", &there, Value::Null).await;
+    let path = format!("dashboards/{first}/");
+    let back = api.ok("PATCH", &path, json!({"deleted": false})).await;
+    let tiles = back["tiles"].as_array().unwrap();
+    // One was deleted by itself, and that has nothing to do with the dashboard.
+    assert_eq!(tiles.len(), 1);
+    assert_eq!(tiles[0]["insight"]["name"], "Only here");
+    assert_eq!(api.call("GET", &gone, Value::Null).await.0, 200);
+    assert_eq!(api.call("GET", &there, Value::Null).await.0, 404);
+    api.ok("PATCH", &there, json!({"deleted": false})).await;
+    // An insight that two had goes with the last of them, and comes back with any.
+    let fourth = board("Fourth", vec![&insight]).await;
+    let ids = json!({"ids": [first, fourth], "delete_insights": true});
+    api.ok("POST", "dashboards/bulk_delete/", ids).await;
+    assert_eq!(api.call("GET", &gone, Value::Null).await.0, 404);
+    let back = api.ok("PATCH", &path, json!({"deleted": false})).await;
+    assert_eq!(back["tiles"].as_array().unwrap().len(), 2);
+    let old = "UPDATE dashboards SET deleted_at = now() - interval '25 hours' WHERE id = $1";
+    let old = sqlx::query(old).bind(second.as_i64());
+    old.execute(&api.context.postgres).await.unwrap();
+    let recent = api.ok("GET", "dashboards/?deleted=true", Value::Null).await;
+    assert_eq!(names(&recent), ["Fourth"]);
     let many: Vec<i64> = (1..=101).collect();
     for bad in [json!({}), json!({"ids": []}), json!({"ids": many})] {
         let status = api.call("POST", "dashboards/bulk_delete/", bad).await.0;

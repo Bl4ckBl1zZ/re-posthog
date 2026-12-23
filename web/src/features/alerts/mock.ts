@@ -30,6 +30,7 @@ const alert = (id: string, name: string, change: Partial<Alert> = {}): Alert => 
   last_notified_at: null,
   next_check_at: ago(-1200),
   snoozed_until: null,
+  moved_note: null,
   checks: [],
   ...change,
 })
@@ -83,6 +84,8 @@ const weekly: Subscription = {
   summary: 'sent every week on monday',
   next_delivery_date: ago(-4000),
   enabled: true,
+  moved_note: null,
+  needs_address: false,
   created_by: robin,
   created_at: ago(90_000),
 }
@@ -121,6 +124,7 @@ export const mock: MockFeature = (world) => {
   const change = (item: Alert, body: Partial<AlertInput> & { snoozed_until?: string | null }) => {
     const { insight, subscribed_users, snoozed_until, ...rest } = body
     Object.assign(item, rest)
+    if (rest.enabled) item.moved_note = null
     if (insight !== undefined) {
       item.insight = { ...item.insight, id: insight }
     }
@@ -140,7 +144,9 @@ export const mock: MockFeature = (world) => {
     if (rest.target_type === 'slack' && !rest.target_value?.startsWith('https://')) {
       throw fail(400, 'invalid_input', 'The address must start with https:// or http://.', 'target_value')
     }
+    if (rest.target_value !== undefined) item.needs_address = false
     Object.assign(item, rest)
+    if (rest.enabled) item.moved_note = null
     if (insight !== undefined) Object.assign(item, { insight, dashboard: null, resource_type: 'insight', resource_name: 'Page views' })
     if (dashboard !== undefined) {
       Object.assign(item, { dashboard, insight: null, resource_type: 'dashboard', resource_name: 'Marketing' })
@@ -165,8 +171,8 @@ export const mock: MockFeature = (world) => {
     'POST /api/projects/:team/alerts/:id/destinations/': ({ params, body }) => {
       const list = state.destinations.get(params.id ?? '') ?? []
       const { host } = new URL(String(body.webhook_url))
-      const item = { id: `w${list.length}`, type: body.type as Destination['type'], webhook_url: `https://${host}` }
-      state.destinations.set(params.id ?? '', [...list, item])
+      const item = { id: `w${list.length}`, type: body.type as Destination['type'], webhook_url: `https://${host}`, needs_address: false }
+      state.destinations.set(params.id ?? '', [...list.filter(({ id }) => id !== body.replaces), item])
       return item
     },
     'POST /api/projects/:team/alerts/:id/destinations/delete/': ({ params, body }) => {

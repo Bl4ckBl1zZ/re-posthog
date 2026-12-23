@@ -156,11 +156,12 @@ impl Database {
         }
     }
 
-    /// The table `sessions` has every event with a session.
+    /// The table `sessions` has every event with a session, and none of them is being made
+    /// again.
     pub(crate) async fn has_sessions(&self) -> bool {
-        let ready = self
-            .control
-            .statement("SELECT 1 FROM sessions_ready LIMIT 1");
+        let ready = self.control.statement(
+            "SELECT 1 FROM sessions_ready WHERE NOT EXISTS (SELECT 1 FROM sessions_changed) LIMIT 1",
+        );
         let ready = ready.timeout(Duration::from_secs(5)).execute().await;
         ready.is_ok_and(|rows| !rows.is_empty())
     }

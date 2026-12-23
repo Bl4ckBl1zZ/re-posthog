@@ -39,6 +39,7 @@ pub const SPECS: &[Spec] = &[
                 "last_notified_at",
                 "last_checked_at",
                 "snoozed_until",
+                "moved_note",
             ],
             ..PLAIN
         },
@@ -77,29 +78,39 @@ pub const SPECS: &[Spec] = &[
 ];
 
 /// Why an alert cannot work here as it is.
-fn problem(old: &Old) -> Option<&'static str> {
+fn problem(old: &Old) -> Option<(&'static str, &'static str)> {
     if old.text("owner") == Some("platform") {
-        return Some(
+        return Some((
             "were moved to another part of PostHog, and their settings here may be old. They stay \
              switched off: compare them, then switch them on",
-        );
+            "Its settings may be old, since PostHog had moved it. Compare them with the old \
+             instance, then switch it on.",
+        ));
     }
     let detector = given(old.get("detector_config"));
     if detector.is_some_and(|detector| !app_alerts::knows_detector(detector)) {
-        return Some(
+        return Some((
             "look for unusual values in a way that the new instance does not have. They stay \
              switched off until somebody chooses another one",
-        );
+            "It looked for unusual values in a way that does not exist here. Choose another one, \
+             then switch it on.",
+        ));
     }
     None
 }
 
 fn alert(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     let id = old.id("id");
-    if let Some(reason) = problem(old) {
+    let mut note = None;
+    if let Some((reason, todo)) = problem(old) {
         cx.notes.add(Warning, "", reason, &id);
+        note = Some(todo);
+        if old.is("enabled") {
+            cx.todo(old, old.any_text(&["name"]), "", todo);
+        }
     } else if old.is("enabled") {
         cx.notes.add(Info, "", paused::NOTE, &id);
+        note = Some(paused::REASON);
     }
     if old.is("investigation_agent_enabled") {
         let reason = "are looked into by AI, which the new instance does not do";
@@ -131,6 +142,7 @@ fn alert(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "schedule_start_time": old.text("schedule_start_time"),
         "skip_weekend": old.is("skip_weekend"),
         "enabled": false,
+        "moved_note": note,
         "state": old.text("state").unwrap_or("Not firing"),
         "snoozed_until": old.get("snoozed_until"),
         "last_notified_at": old.get("last_notified_at"),
@@ -156,6 +168,9 @@ fn subscriber(_: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "user_id": old.get("user_id"),
     }))
 }
+
+const SLACK: &str =
+    "Open the alert and enter the address of an incoming webhook for this channel in Slack.";
 
 /// The events of insight alerts. Others, such as the end of one, have no message here.
 const FIRES: [&str; 2] = ["$insight_alert_firing", "$insight_alert_incident_opened"];
@@ -202,20 +217,36 @@ fn channel(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     };
     let (kind, field) = match old.any_text(&["template_id"]) {
         "template-webhook" => ("webhook", "url"),
+        "template-slack" => ("slack", ""),
         "template-discord" => ("discord", "webhookUrl"),
         "template-microsoft-teams" => ("teams", "webhookUrl"),
-        "template-slack" => {
-            return left(
-                "use an app that is connected to the old instance. Add the address of an incoming \
-                 webhook to the alert instead",
-            );
-        }
         _ => return left("use a service that alerts here do not have. Not copied"),
     };
     let inputs: Map<String, Value> = match opened(&cx.env.field_keys, old) {
         Ok(inputs) => inputs,
         Err(reason) => return left(reason),
     };
+    if kind == "slack" {
+        left(
+            "post through an app that is connected to the old instance. They are at the alert, and \
+             get nothing until somebody enters the address of an incoming webhook",
+        );
+        let channel = inputs
+            .get("channel")
+            .and_then(|input| input["value"].as_str());
+        let channel = paused::channel(channel.unwrap_or_default());
+        cx.todo(old, old.any_text(&["name"]), channel, SLACK);
+        return one(json!({
+            "id": id,
+            "alert_id": alert,
+            "type": kind,
+            "sealed_url": null,
+            // Until there is an address.
+            "host": channel,
+            "created_by": old.get("created_by_id"),
+            "created_at": old.time(&["created_at"]),
+        }));
+    }
     let address = inputs.get(field).and_then(|input| input["value"].as_str());
     // One that is made of the event cannot be used.
     let address = address.filter(|address| !address.contains('{'));

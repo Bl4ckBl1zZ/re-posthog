@@ -6532,6 +6532,15 @@
             }
           },
           {
+            "name": "deleted",
+            "in": "query",
+            "description": "Those that were deleted in the last 24 hours, the last one first, instead of the others.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "order",
             "in": "query",
             "description": "`name`, `created_at`, `last_accessed_at` or `pinned`, with `-` for the reverse.",
@@ -9254,7 +9263,9 @@
               "enum": [
                 "grouping_rules",
                 "suppression_rules",
-                "assignment_rules"
+                "assignment_rules",
+                "severity_rules",
+                "tag_rules"
               ]
             }
           }
@@ -9323,7 +9334,9 @@
               "enum": [
                 "grouping_rules",
                 "suppression_rules",
-                "assignment_rules"
+                "assignment_rules",
+                "severity_rules",
+                "tag_rules"
               ]
             }
           }
@@ -9413,7 +9426,9 @@
               "enum": [
                 "grouping_rules",
                 "suppression_rules",
-                "assignment_rules"
+                "assignment_rules",
+                "severity_rules",
+                "tag_rules"
               ]
             }
           }
@@ -9503,7 +9518,9 @@
               "enum": [
                 "grouping_rules",
                 "suppression_rules",
-                "assignment_rules"
+                "assignment_rules",
+                "severity_rules",
+                "tag_rules"
               ]
             }
           },
@@ -9573,7 +9590,9 @@
               "enum": [
                 "grouping_rules",
                 "suppression_rules",
-                "assignment_rules"
+                "assignment_rules",
+                "severity_rules",
+                "tag_rules"
               ]
             }
           },
@@ -10346,6 +10365,64 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Download"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/error_tracking/tags": {
+      "get": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Lists the tags that issues have or that rules give.",
+        "operationId": "listErrorTags",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagList"
                 }
               }
             }
@@ -24169,6 +24246,13 @@
             ],
             "format": "double"
           },
+          "moved_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why an alert that was moved from PostHog is off, and what to do."
+          },
           "name": {
             "type": "string"
           },
@@ -24229,7 +24313,8 @@
           "hears_firing",
           "message_customized",
           "hog_function_ids",
-          "webhook_url"
+          "webhook_url",
+          "needs_address"
         ],
         "properties": {
           "enabled": {
@@ -24252,13 +24337,17 @@
           "message_customized": {
             "type": "boolean"
           },
+          "needs_address": {
+            "type": "boolean",
+            "description": "It was moved from PostHog and gets nothing until somebody enters an address: add a new\none that `replaces` it."
+          },
           "type": {
             "type": "string",
             "description": "`slack`, `discord`, `teams` or `webhook`."
           },
           "webhook_url": {
             "type": "string",
-            "description": "Only the scheme and the host."
+            "description": "Only the scheme and the host. Without an address, the channel at PostHog."
           }
         }
       },
@@ -24987,7 +25076,7 @@
       },
       "BulkChange": {
         "type": "object",
-        "description": "One of `status`, `severity` and `assignee`, as `action` says.",
+        "description": "One of `status`, `severity`, `assignee` and `tag`, as `action` says.",
         "required": [
           "action",
           "ids"
@@ -24995,7 +25084,7 @@
         "properties": {
           "action": {
             "type": "string",
-            "description": "`set_status`, `set_severity` or `assign`"
+            "description": "`set_status`, `set_severity`, `assign`, `add_tag` or `remove_tag`"
           },
           "assignee": {
             "oneOf": [
@@ -25033,6 +25122,12 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "tag": {
+            "type": [
+              "string",
+              "null"
             ]
           }
         }
@@ -26265,6 +26360,13 @@
           "last_day": {
             "$ref": "#/components/schemas/DeliveryCounts"
           },
+          "moved_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why one that was moved from PostHog is off, and what to do."
+          },
           "name": {
             "type": "string"
           },
@@ -26857,6 +26959,24 @@
             "type": "number",
             "format": "double",
             "description": "Of suppression: the part that is dropped, from 0 to 1."
+          },
+          "severity": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Severity",
+                "description": "Of severity rules."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tag": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Of tag rules."
           }
         }
       },
@@ -27947,6 +28067,7 @@
           "include_events",
           "exclude_events",
           "enabled",
+          "needs_key",
           "exported_until",
           "created_at",
           "updated_at"
@@ -28012,8 +28133,19 @@
               }
             ]
           },
+          "moved_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why one that was moved from PostHog is off, and what to check."
+          },
           "name": {
             "type": "string"
+          },
+          "needs_key": {
+            "type": "boolean",
+            "description": "It was moved without its access key, so somebody has to enter one."
           },
           "prefix": {
             "type": "string"
@@ -29110,7 +29242,8 @@
           "name",
           "description",
           "status",
-          "first_seen"
+          "first_seen",
+          "tags"
         ],
         "properties": {
           "assignee": {
@@ -29157,6 +29290,12 @@
           },
           "status": {
             "$ref": "#/components/schemas/Status"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -29628,6 +29767,14 @@
                 "type": "null"
               }
             ],
+            "default": null
+          },
+          "tag": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "None: all of them.",
             "default": null
           }
         }
@@ -30243,6 +30390,14 @@
           "webhook_url"
         ],
         "properties": {
+          "replaces": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Another one of this alert, which goes away."
+          },
           "type": {
             "type": "string",
             "description": "`slack`, `discord`, `teams` or `webhook`."
@@ -30560,7 +30715,8 @@
           "first_seen",
           "occurrences",
           "users",
-          "sessions"
+          "sessions",
+          "severity"
         ]
       },
       "Organization": {
@@ -30956,6 +31112,13 @@
                     "null"
                   ],
                   "format": "double"
+                },
+                "moved_note": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why an alert that was moved from PostHog is off, and what to do."
                 },
                 "name": {
                   "type": "string"
@@ -32794,7 +32957,8 @@
                 "summary",
                 "enabled",
                 "deleted",
-                "created_at"
+                "created_at",
+                "needs_address"
               ],
               "properties": {
                 "bysetpos": {
@@ -32880,6 +33044,17 @@
                 "interval": {
                   "type": "integer",
                   "format": "int32"
+                },
+                "moved_note": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why a subscription that was moved from PostHog is off, and what to do."
+                },
+                "needs_address": {
+                  "type": "boolean",
+                  "description": "`target_value` is the channel at PostHog, and nothing is sent until somebody enters the\naddress of an incoming webhook for it."
                 },
                 "next_delivery_date": {
                   "type": [
@@ -33415,9 +33590,17 @@
         "type": "object",
         "description": "Persons by what was asked for. Unknown ones are missing.",
         "required": [
-          "results"
+          "results",
+          "left_out"
         ],
         "properties": {
+          "left_out": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "These exist, but the answer would be too large with them. Ask for them alone."
+          },
           "results": {
             "type": "object",
             "additionalProperties": {
@@ -34954,6 +35137,22 @@
               "null"
             ],
             "format": "double"
+          },
+          "severity": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Severity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tag": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -36073,7 +36272,8 @@
           "summary",
           "enabled",
           "deleted",
-          "created_at"
+          "created_at",
+          "needs_address"
         ],
         "properties": {
           "bysetpos": {
@@ -36159,6 +36359,17 @@
           "interval": {
             "type": "integer",
             "format": "int32"
+          },
+          "moved_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why a subscription that was moved from PostHog is off, and what to do."
+          },
+          "needs_address": {
+            "type": "boolean",
+            "description": "`target_value` is the channel at PostHog, and nothing is sent until somebody enters the\naddress of an incoming webhook for it."
           },
           "next_delivery_date": {
             "type": [
@@ -37142,6 +37353,20 @@
           "remove",
           "set"
         ]
+      },
+      "TagList": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
       },
       "Tagged": {
         "type": "object",

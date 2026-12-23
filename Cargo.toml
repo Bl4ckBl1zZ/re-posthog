@@ -96,6 +96,7 @@ regex-syntax = { version = "=0.8.11", default-features = false }
 proguard = "=5.9.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["http2", "json", "query", "rustls", "stream"] }
 rust-embed = { version = "8.14.0", features = ["deterministic-timestamps", "mime-guess"] }
+rustc-demangle = "0.1.28"
 rustix = { version = "1.1.7", features = ["fs", "process"] }
 scrypt = "0.12.0"
 semver = "1.0.28"
@@ -109,7 +110,10 @@ snap = "1.1.2"
 sqlx = { version = "0.9.1", default-features = false, features = ["chrono", "json", "macros", "migrate", "postgres", "runtime-tokio", "tls-rustls-ring-webpki", "uuid"] }
 subtle = "2.6.1"
 sourcemap = "9.3.2"
-symbolic = { version = "13.9", default-features = false, features = ["sourcemapcache"] }
+symbolic = { version = "13.9", default-features = false, features = ["debuginfo", "sourcemapcache", "symcache"] }
+# Without Swift, which needs a compiler for C++. PostHog leaves these names as they are too.
+# Without `msvc`: what it writes has no limit, and a short name can ask for gigabytes.
+symbolic-demangle = { version = "13.9", default-features = false, features = ["cpp"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tikv-jemallocator = "0.6"
@@ -124,6 +128,7 @@ utoipa = { version = "6.0.0", features = ["axum_extras", "chrono", "uuid"] }
 utoipa-axum = "0.3.0"
 uuid = { version = "1.29.3", features = ["serde", "v4", "v5", "v7"] }
 wiremock = "0.6.5"
+zip = { version = "7.4", default-features = false, features = ["deflate"] }
 zstd = "0.14.5"
 
 # Password hashes are slow on purpose. Without this, tests wait ten times as long.

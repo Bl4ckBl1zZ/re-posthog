@@ -24,10 +24,18 @@ use uuid::Uuid;
 
 use crate::text::{
     clean, clean_all, clean_time, is_illegal, is_long, is_volatile, size_all, size_of, trim,
+    weight_of,
 };
 
-/// Copies of properties that the results of one call may hold.
-const MAX_COPIES: usize = 64 * 1024 * 1024;
+/// Properties that the results of one call may hold, as JSON text.
+const MAX_SHOWN: usize = 64 * 1024 * 1024;
+/// The same in memory, where many short values need much more than their text.
+const MAX_SHOWN_WEIGHT: usize = 128 * 1024 * 1024;
+/// Persons that need less memory are shown even then: there can be only so many events.
+const SMALL_WEIGHT: usize = 8 * 1024;
+/// Properties of stored persons that are in memory at a time, as JSON text. More are
+/// changed one part after the other.
+pub(crate) const PART_BYTES: usize = 8 * 1024 * 1024;
 
 const CREATOR: &str = "$creator_event_uuid";
 
@@ -126,7 +134,8 @@ pub(crate) struct Work {
     pub(crate) transaction: Transaction<'static, Postgres>,
     pub(crate) steps: Steps,
     pub(crate) team: TeamId,
-    /// Of all rows that this transaction writes. Higher than any before.
+    /// Of all rows that this transaction writes, or this part of it. Higher than any
+    /// before.
     pub(crate) version: i64,
     pub(crate) now: DateTime<Utc>,
     opted_out: bool,
@@ -139,7 +148,11 @@ pub(crate) struct Work {
     by_uuid: HashMap<Uuid, usize>,
     by_id: HashMap<i64, usize>,
     ids: HashMap<String, DistinctId>,
-    copied_bytes: usize,
+    /// Of the properties in the results so far, as text and in memory.
+    shown_bytes: usize,
+    shown_weight: usize,
+    /// Persons whose results have no properties, because there were too many.
+    pub(crate) hidden: usize,
     /// Given back after the transaction.
     _turn: tokio::sync::OwnedMutexGuard<()>,
 }
@@ -157,6 +170,9 @@ pub(crate) struct History {
 fn lock_key(team: TeamId) -> i64 {
     (0x7065_7273 << 32) ^ team.0
 }
+
+/// A distinct id, the row of its person, and its version.
+type IdRow = (String, i64, i64);
 
 type PersonRow = (i64, Uuid, DateTime<Utc>, bool, i64, String);
 
@@ -266,7 +282,9 @@ impl Work {
             by_uuid: HashMap::new(),
             by_id: HashMap::new(),
             ids: HashMap::new(),
-            copied_bytes: 0,
+            shown_bytes: 0,
+            shown_weight: 0,
+            hidden: 0,
             _turn: turn,
         })
     }
@@ -283,8 +301,103 @@ impl Work {
         mut uuids: Vec<Uuid>,
         mut person_ids: Vec<i64>,
     ) -> Result<(), ApiError> {
+        let (rows, unknown) = self.find_ids(distinct_ids).await?;
+        person_ids.extend(rows.iter().map(|(_, person, _)| *person));
+        // A copied person can have the uuid of a distinct id that it does not have.
+        uuids.extend(unknown.iter().map(|id| person_uuid(self.team, id)));
+        self.load_rows(rows, uuids, person_ids).await
+    }
+
+    /// `needs` has the distinct ids of each change. Loads the persons of as many of the
+    /// first ones as fit into `most` bytes, and at least of one. Returns how many.
+    pub(crate) async fn load_first(
+        &mut self,
+        needs: &[Vec<&str>],
+        most: usize,
+    ) -> Result<usize, ApiError> {
+        let ids = needs.iter().flatten().map(|id| (*id).to_owned()).collect();
+        let (mut rows, unknown) = self.find_ids(ids).await?;
+        let mut uuids: Vec<_> = unknown
+            .iter()
+            .map(|id| person_uuid(self.team, id))
+            .collect();
+        let mut person_ids: Vec<_> = rows.iter().map(|(_, person, _)| *person).collect();
+        person_ids.sort_unstable();
+        person_ids.dedup();
+        let mut first = needs.len();
+        if first > 1 && person_ids.len() + uuids.len() > 1 {
+            // Not the size on the disk: some text needs a hundred times less there.
+            self.steps.next(&mut self.transaction).await;
+            let sizes: Vec<(i64, Uuid, i64)> = sqlx::query_as(
+                "SELECT id, uuid, octet_length(properties::text)::bigint FROM persons
+                 WHERE team_id = $1 AND id = ANY($2)
+                 UNION ALL
+                 SELECT id, uuid, octet_length(properties::text)::bigint FROM persons
+                 WHERE team_id = $1 AND uuid = ANY($3) AND id <> ALL($2)",
+            )
+            .bind(self.team)
+            .bind(&person_ids)
+            .bind(&uuids)
+            .fetch_all(&mut *self.transaction)
+            .await?;
+            let all: i64 = sizes.iter().map(|(_, _, size)| *size).sum();
+            if all as usize > most {
+                let by_uuid: HashMap<_, _> = sizes.iter().map(|size| (size.1, size.0)).collect();
+                let size_of: HashMap<_, _> = sizes.iter().map(|size| (size.0, size.2)).collect();
+                let owners: HashMap<_, _> =
+                    rows.iter().map(|row| (row.0.as_str(), row.1)).collect();
+                let mut seen = HashSet::new();
+                let mut total = 0;
+                first = 0;
+                for ids in needs {
+                    for id in ids {
+                        let copied = || by_uuid.get(&person_uuid(self.team, id)).copied();
+                        let person = owners.get(id).copied().or_else(copied);
+                        let new = person.filter(|person| seen.insert(*person));
+                        let size = new.and_then(|person| size_of.get(&person));
+                        total += size.map_or(0, |size| *size as usize);
+                    }
+                    if first > 0 && total > most {
+                        break;
+                    }
+                    first += 1;
+                }
+                let chosen: HashSet<_> = needs[..first].iter().flatten().copied().collect();
+                rows.retain(|(id, _, _)| chosen.contains(id.as_str()));
+                person_ids = rows.iter().map(|(_, person, _)| *person).collect();
+                let unknown = unknown.iter().filter(|id| chosen.contains(id.as_str()));
+                uuids = unknown.map(|id| person_uuid(self.team, id)).collect();
+            }
+        }
+        self.load_rows(rows, uuids, person_ids).await?;
+        Ok(first)
+    }
+
+    /// Forgets what is saved, to go on with other persons. They get a higher version: the
+    /// same person can be changed again.
+    pub(crate) async fn next_part(&mut self) -> Result<(), ApiError> {
+        self.persons.clear();
+        self.by_uuid.clear();
+        self.by_id.clear();
+        self.ids.clear();
+        self.steps.next(&mut self.transaction).await;
+        self.version = sqlx::query_scalar(
+            "UPDATE person_versions SET last_version = last_version + 1 WHERE team_id = $1
+             RETURNING last_version",
+        )
+        .bind(self.team)
+        .fetch_one(&mut *self.transaction)
+        .await?;
+        Ok(())
+    }
+
+    /// The rows of these distinct ids, and those that have none.
+    async fn find_ids(
+        &mut self,
+        distinct_ids: HashSet<String>,
+    ) -> Result<(Vec<IdRow>, HashSet<String>), ApiError> {
         let mut unknown = distinct_ids;
-        let mut rows: Vec<(String, i64, i64)> = vec![];
+        let mut rows: Vec<IdRow> = vec![];
         if !unknown.is_empty() {
             self.steps.next(&mut self.transaction).await;
             let ids: Vec<_> = unknown.iter().collect();
@@ -297,14 +410,20 @@ impl Work {
             .fetch_all(&mut *self.transaction)
             .await?;
         }
-        for (distinct_id, person, _) in &rows {
+        for (distinct_id, _, _) in &rows {
             unknown.remove(distinct_id);
-            person_ids.push(*person);
         }
+        Ok((rows, unknown))
+    }
+
+    async fn load_rows(
+        &mut self,
+        rows: Vec<IdRow>,
+        uuids: Vec<Uuid>,
+        mut person_ids: Vec<i64>,
+    ) -> Result<(), ApiError> {
         person_ids.sort_unstable();
         person_ids.dedup();
-        // A copied person can have the uuid of a distinct id that it does not have.
-        uuids.extend(unknown.iter().map(|id| person_uuid(self.team, id)));
         if person_ids.is_empty() && uuids.is_empty() {
             return Ok(());
         }
@@ -523,11 +642,21 @@ impl Work {
     }
 
     fn show(&mut self, person: usize) -> PersonResult {
-        let is_full = self.copied_bytes > MAX_COPIES;
+        let is_full = self.shown_bytes > MAX_SHOWN || self.shown_weight > MAX_SHOWN_WEIGHT;
         let person = &mut self.persons[person];
         let properties = match &person.shown {
-            Some(shown) if is_full => shown.clone(),
-            _ => person.properties.clone(),
+            Some(shown) if is_full || Arc::ptr_eq(shown, &person.properties) => shown.clone(),
+            _ => {
+                let weight = weight_of(&person.properties);
+                if is_full && weight > SMALL_WEIGHT {
+                    self.hidden += 1;
+                    Arc::default()
+                } else {
+                    self.shown_bytes += person.size;
+                    self.shown_weight += weight;
+                    person.properties.clone()
+                }
+            }
         };
         person.shown = Some(properties.clone());
         PersonResult {
@@ -564,11 +693,7 @@ impl Work {
 
     /// For changing. Copies them if a result has them.
     fn properties(&mut self, person: usize) -> &mut Properties {
-        let person = &mut self.persons[person];
-        if Arc::strong_count(&person.properties) > 1 {
-            self.copied_bytes += person.size;
-        }
-        Arc::make_mut(&mut person.properties)
+        Arc::make_mut(&mut self.persons[person].properties)
     }
 
     /// Returns true if the properties would be too large. Then none is changed.

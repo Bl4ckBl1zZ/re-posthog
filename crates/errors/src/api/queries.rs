@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::issues::{Issue, IssueRow, Severity, Status, find};
+use super::issues::{COLUMNS, Issue, IssueRow, Severity, Status, find};
 use super::{Body, READ, page, read_body};
 
 /// More are not counted: the ones with the most events are.
@@ -43,6 +43,8 @@ pub enum Order {
     Occurrences,
     Users,
     Sessions,
+    /// From critical to low, and then those without one.
+    Severity,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
@@ -53,6 +55,8 @@ pub struct ListQuery {
     status: Option<Status>,
     /// None: all of them.
     severity: Option<Severity>,
+    /// None: all of them.
+    tag: Option<String>,
     /// Id of a person.
     assignee: Option<i64>,
     /// Part of the name or description.
@@ -276,6 +280,7 @@ pub async fn list(
     let team = context.auth.team(&headers, team, READ).await?.team;
     let query = read_body(body)?;
     super::check_text("search", &query.search, 400)?;
+    super::check_text("tag", query.tag.as_deref().unwrap_or_default(), 400)?;
     let span = Span::read(&team, &query.date_range)?;
     let exceptions = Exceptions {
         context: &context,
@@ -320,22 +325,26 @@ pub async fn list(
         .replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_");
-    let rows: Vec<IssueRow> = sqlx::query_as(
-        "SELECT id, name, description, status, severity, assignee_id, first_seen, resolved_at \
-         FROM error_issues WHERE team_id = $1 AND id = ANY($2) \
-             AND ($3::text IS NULL OR status = $3) \
-             AND ($4::bigint IS NULL OR assignee_id = $4) \
-             AND ($5 = '' OR name ILIKE '%' || $5 || '%' OR description ILIKE '%' || $5 || '%') \
-             AND ($6::text IS NULL OR severity = $6)",
-    )
-    .bind(team.id)
-    .bind(ids)
-    .bind(query.status.map(Status::name))
-    .bind(query.assignee)
-    .bind(search)
-    .bind(query.severity.map(Severity::name))
-    .fetch_all(&context.postgres)
-    .await?;
+    let sql = format!(
+        "SELECT {COLUMNS} FROM error_issues i WHERE i.team_id = $1 AND i.id = ANY($2) \
+             AND ($3::text IS NULL OR i.status = $3) \
+             AND ($4::bigint IS NULL OR i.assignee_id = $4) \
+             AND ($5 = '' OR i.name ILIKE '%' || $5 || '%' \
+                 OR i.description ILIKE '%' || $5 || '%') \
+             AND ($6::text IS NULL OR i.severity = $6) \
+             AND ($7::text IS NULL OR EXISTS (SELECT FROM error_issue_tags t \
+                 WHERE t.issue_id = i.id AND t.name = $7 AND NOT t.is_removed))"
+    );
+    let rows: Vec<IssueRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(team.id)
+        .bind(ids)
+        .bind(query.status.map(Status::name))
+        .bind(query.assignee)
+        .bind(search)
+        .bind(query.severity.map(Severity::name))
+        .bind(query.tag)
+        .fetch_all(&context.postgres)
+        .await?;
     let mut found: Vec<ListedIssue> = rows
         .into_iter()
         .filter_map(|row| {
@@ -355,10 +364,12 @@ pub async fn list(
         Order::Occurrences => one.aggregations.occurrences as i64,
         Order::Users => one.aggregations.users as i64,
         Order::Sessions => one.aggregations.sessions as i64,
+        Order::Severity => one.issue.severity.map_or(0, |severity| severity as i64 + 1),
     };
-    found.sort_by_key(|one| match query.ascending {
-        true => (key(one), one.issue.id),
-        false => (-key(one), one.issue.id),
+    // Of those that are equal the newest is first, in both directions.
+    found.sort_by_key(|one| {
+        let key = if query.ascending { key(one) } else { -key(one) };
+        (key, -one.last_seen.timestamp_micros(), one.issue.id)
     });
     let count = found.len();
     let (limit, offset) = page(query.limit, query.offset);

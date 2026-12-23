@@ -34,6 +34,20 @@ describe('reading', () => {
     ])
   })
 
+  test('a page cannot ask for the address of the recording', async () => {
+    const attributes = { referrerpolicy: 'unsafe-url', srcdoc: '<img referrerpolicy=unsafe-url>', src: 'x', name: 'a' }
+    const node = { tagName: 'meta', attributes: { name: ' Referrer', content: 'unsafe-url' }, childNodes: [{ attributes }] }
+    const changed = { source: 0, attributes: [{ id: 1, attributes: { referrerPolicy: 'unsafe-url' } }] }
+    const lines = [
+      ['a', { type: 2, timestamp: 1, data: { node } }],
+      ['a', { type: 3, timestamp: 2, data: changed }],
+      ['a', { type: 2, timestamp: 3, cv: '2024-10', data: latin({ node }) }],
+    ]
+    const { items } = await readSnapshots(lines.map((line) => JSON.stringify(line)).join('\n'))
+    const page = { node: { tagName: 'meta', attributes: { content: 'unsafe-url' }, childNodes: [{ attributes: { src: 'x', name: 'a' } }] } }
+    expect(items.map(({ event }) => event.data)).toEqual([page, { source: 0, attributes: [{ id: 1, attributes: {} }] }, page])
+  })
+
   test('mobile screens become pages', async () => {
     const box = { id: 101, type: 'div', x: 1, y: 2, width: 30, height: 40, style: { color: 'red;x:y' }, childWireframes: [{ id: 102, type: 'text', text: 'Hi', width: 9, height: 9 }] }
     const lines = [

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use app_core::blob::BlobStore;
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::jobs::JobError;
@@ -396,7 +397,7 @@ async fn fill_postgres(context: &Context, tenant: &Tenant) {
 
 /// Three rows for each team in every table of ClickHouse, all in the same parts, and
 /// recordings that are in the same file.
-async fn fill_clickhouse(context: &Context, teams: &[i64]) {
+async fn fill_clickhouse(context: &Context, teams: &[i64], file: &str) {
     #[derive(serde::Deserialize)]
     struct Column {
         name: String,
@@ -414,7 +415,7 @@ async fn fill_clickhouse(context: &Context, teams: &[i64]) {
         let mut values = vec!["team".to_owned()];
         for Column { name, r#type } in columns {
             let value = match (name.as_str(), r#type.as_str()) {
-                ("location", _) => format!("'{SHARED}'"),
+                ("location", _) => format!("'{file}'"),
                 ("offset", _) => format!("(indexOf([{list}], team) * 3 + number) * 100"),
                 ("length", _) => "100".into(),
                 ("expires_at", _) => "now() + INTERVAL 9 DAY".into(),
@@ -519,12 +520,35 @@ async fn content(context: &Context, tenant: &Tenant) -> BTreeMap<String, (i64, S
     found
 }
 
-const SHARED: &str = "replay/shared-by-all";
-
 /// Ids that begin with those of the deleted project, as 1, 10, 11 and 100, and projects
 /// whose id is the one of its environment. In every table, in the same parts and files.
 #[tokio::test]
 async fn neighbours_with_similar_ids_keep_everything() {
+    let directory = tempfile::tempdir().unwrap();
+    let blobs = app_replay::blob::DiskBlobs::open(directory.path()).unwrap();
+    delete_one_after_the_other(std::sync::Arc::new(blobs)).await;
+}
+
+#[tokio::test]
+#[ignore = "needs crates/replay/tools/s3.sh"]
+async fn neighbours_with_similar_ids_keep_everything_in_s3() {
+    let hidden = || app_core::config::Hidden("any".to_owned());
+    let blobs = app_replay::blob::S3Blobs::new(&app_core::config::S3 {
+        bucket: "replay-test".into(),
+        region: "us-east-1".into(),
+        endpoint: Some("http://127.0.0.1:22710".into()),
+        access_key_id: hidden(),
+        secret_access_key: hidden(),
+    });
+    let blobs = blobs.unwrap();
+    // What an earlier run left.
+    for key in blobs.list("", "", 1000).await.unwrap() {
+        blobs.delete(&key).await.unwrap();
+    }
+    delete_one_after_the_other(std::sync::Arc::new(blobs)).await;
+}
+
+async fn delete_one_after_the_other(blobs: std::sync::Arc<dyn BlobStore>) {
     // Its own tables: a server that another test runs works on all that it finds.
     let mut context = context();
     let schema = format!("t_{}", uuid::Uuid::new_v4().simple());
@@ -534,9 +558,7 @@ async fn neighbours_with_similar_ids_keep_everything() {
     let options: sqlx::postgres::PgConnectOptions = context.config.database_url.0.parse().unwrap();
     context.postgres = sqlx::PgPool::connect_lazy_with(options.options([("search_path", &schema)]));
     seed(&context).await;
-    let directory = tempfile::tempdir().unwrap();
-    let blobs = app_replay::blob::DiskBlobs::open(directory.path()).unwrap();
-    context.blobs = std::sync::Arc::new(blobs);
+    context.blobs = blobs;
     // A hundred times this still fits into an integer.
     let one = 2_000_000 + i64::from(uuid::Uuid::new_v4().as_fields().0 % 9_000_000) * 2;
     let (ten, eleven, hundred) = (one * 10, one * 10 + 1, one * 100);
@@ -589,7 +611,19 @@ async fn neighbours_with_similar_ids_keep_everything() {
         fill_postgres(&context, tenant).await;
     }
     let all: Vec<i64> = tenants.iter().flat_map(|one| one.teams.clone()).collect();
-    fill_clickhouse(&context, &all).await;
+    let file = format!("replay/shared-{one}");
+    fill_clickhouse(&context, &all, &file).await;
+    // Three blocks of 100 bytes for each team, in the order of `all`, from 300 on.
+    let place = |team: i64| {
+        let index = all.iter().position(|other| *other == team).unwrap();
+        (index + 1) * 300..(index + 2) * 300
+    };
+    let mut recorded = vec![0_u8; 300];
+    for index in 1..=all.len() {
+        recorded.extend([index as u8; 300]);
+    }
+    let whole = recorded.clone();
+    context.blobs.put(&file, recorded.into()).await.unwrap();
 
     // One after the other goes, and each time the others stay as they are.
     for (index, gone) in tenants.iter().enumerate() {
@@ -623,24 +657,41 @@ async fn neighbours_with_similar_ids_keep_everything() {
                 other.project, gone.project
             );
         }
-        // Of the shared file of recordings only its own parts, which are 100 bytes each.
-        let first = 3 * all.iter().position(|team| *team == gone.teams[0]).unwrap() as i64 + 3;
-        let ranges: Vec<(i64, i64)> = sqlx::query_as(
-            "SELECT range_start, range_end FROM recording_removed_ranges
-             WHERE location = $2 AND range_end > $1",
+        // The file of recordings that they share is erased a day later, by another job.
+        sqlx::query(
+            "UPDATE recording_files SET removed_at = removed_at - interval '8 days',
+                 changed_at = changed_at - interval '8 days'",
         )
-        .bind(first * 100)
-        .bind(SHARED)
-        .fetch_all(&context.postgres)
+        .execute(&context.postgres)
         .await
         .unwrap();
-        let end = (first + 3 * gone.teams.len() as i64) * 100;
-        assert!(!ranges.is_empty());
-        for (from, to) in ranges {
-            assert!(
-                from >= first * 100 && to <= end,
-                "{from} to {to} of {first} to {end}"
+        let jobs = app_replay::jobs();
+        let erase = jobs.iter().find(|job| job.kind() == "replay.erase");
+        let stop = CancellationToken::new();
+        erase
+            .unwrap()
+            .run(&context, Value::Null, stop)
+            .await
+            .unwrap();
+        let others: Vec<i64> = tenants[index + 1..]
+            .iter()
+            .flat_map(|other| other.teams.clone())
+            .collect();
+        if others.is_empty() {
+            assert!(context.blobs.size(&file).await.is_err(), "nobody needs it");
+            continue;
+        }
+        let size = context.blobs.size(&file).await.unwrap();
+        let now = context.blobs.get(&file, 0..size).await.unwrap();
+        for team in &others {
+            assert_eq!(
+                now[place(*team)],
+                whole[place(*team)],
+                "recordings of {team}"
             );
+        }
+        for team in &gone.teams {
+            assert!(now[place(*team)].iter().all(|byte| *byte == 0), "{team}");
         }
     }
     let drop = format!("DROP SCHEMA {schema} CASCADE");

@@ -21,7 +21,8 @@ const uuidOf = (name: string) =>
 
 export async function seedLarge(stack: Stack, accounts: Accounts, size: Size) {
   const [team] = accounts.teams;
-  const step = 100_000;
+  // More in one transaction can be too much for the memory of Postgres.
+  const step = 25_000;
   for (let from = 1; from <= size.persons; from += step) {
     const to = Math.min(size.persons, from + step - 1);
     await stack.sql(`
@@ -85,6 +86,6 @@ export async function seedLarge(stack: Stack, accounts: Accounts, size: Size) {
         concat('0197c5a0-0000-7000-8000-', leftPad(toString(n), 12, '0')) AS session, false, toUnixTimestamp64Micro(at)
       FROM (SELECT number, 1 + toUInt64(pow(cityHash64(number) % 1000000007 / 1000000007, 2) * ${size.persons - 1}) AS n,
           n % 2 = 0 AND number % 3 = 0 AS is_anonymous FROM numbers(${from}, ${Math.min(part, size.events - from)}))
-      SETTINGS max_partitions_per_insert_block = 0, max_threads = 3, max_block_size = 16384, min_insert_block_size_rows = 200000, min_insert_block_size_bytes = 100000000`);
+      SETTINGS max_partitions_per_insert_block = 0, max_threads = 3, max_block_size = 16384, min_insert_block_size_rows = 40000, min_insert_block_size_bytes = 20000000`);
   }
 }

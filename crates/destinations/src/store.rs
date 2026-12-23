@@ -20,6 +20,8 @@ pub struct Destination {
     pub filters: Value,
     pub enabled: bool,
     pub disabled_reason: Option<String>,
+    /// Why one that was moved from PostHog is off, and what to do.
+    pub moved_note: Option<String>,
     pub failures: i32,
     pub failing_since: Option<DateTime<Utc>>,
     /// The other side asked for it.
@@ -29,7 +31,7 @@ pub struct Destination {
 }
 
 pub const COLUMNS: &str = "id, team_id, name, description, template_id, inputs, secret_inputs, \
-    filters, enabled, disabled_reason, failures, failing_since, paused_until, created_at, updated_at";
+    filters, enabled, disabled_reason, moved_note, failures, failing_since, paused_until, created_at, updated_at";
 
 fn purpose(id: Uuid) -> String {
     format!("destination:{id}")

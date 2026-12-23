@@ -163,7 +163,8 @@ pub trait PersonStore: Send + Sync {
     /// event uuid, or else the person as it is now.
     ///
     /// Properties are per event, but one call holds at most about 64 MB of them. After
-    /// that, the remaining events of a person can share its last properties.
+    /// that, the remaining events of a person can share its last properties, and those of
+    /// other persons with many properties have none.
     ///
     /// A merge also moves `flag_hash_key_overrides` and `static_cohort_members` in
     /// the same transaction. Where both persons have a row, the target's stays, except

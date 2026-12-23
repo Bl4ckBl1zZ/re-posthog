@@ -28,8 +28,11 @@ pub struct AlertDestination {
     hears_firing: bool,
     message_customized: bool,
     hog_function_ids: Vec<Uuid>,
-    /// Only the scheme and the host.
+    /// Only the scheme and the host. Without an address, the channel at PostHog.
     webhook_url: String,
+    /// It was moved from PostHog and gets nothing until somebody enters an address: add a new
+    /// one that `replaces` it.
+    needs_address: bool,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -37,6 +40,9 @@ pub struct NewAlertDestination {
     /// `slack`, `discord`, `teams` or `webhook`.
     r#type: String,
     webhook_url: String,
+    /// Another one of this alert, which goes away.
+    #[serde(default)]
+    replaces: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -71,7 +77,8 @@ pub async fn list(
     find(&context, &access.team, id).await?;
     let found = sqlx::query_as(
         "SELECT id, type, true AS enabled, true AS hears_firing, false AS message_customized,
-             '{}'::uuid[] AS hog_function_ids, 'https://' || host AS webhook_url
+             '{}'::uuid[] AS hog_function_ids, sealed_url IS NULL AS needs_address,
+             CASE WHEN sealed_url IS NULL THEN host ELSE 'https://' || host END AS webhook_url
          FROM alert_destinations WHERE alert_id = $1 ORDER BY created_at, id",
     )
     .bind(id)
@@ -98,6 +105,17 @@ pub async fn create(
         return Err(ApiError::invalid("type", detail));
     }
     let (sealed, host) = seal(&context, "webhook_url", &new.webhook_url)?;
+    if let Some(old) = new.replaces {
+        let gone = sqlx::query("DELETE FROM alert_destinations WHERE alert_id = $1 AND id = $2")
+            .bind(id)
+            .bind(old)
+            .execute(&mut *db)
+            .await?;
+        if gone.rows_affected() == 0 {
+            let detail = "This alert has no such destination.";
+            return Err(ApiError::invalid("replaces", detail));
+        }
+    }
     let count = "SELECT count(*) FROM alert_destinations WHERE alert_id = $1";
     let count: i64 = sqlx::query_scalar(count)
         .bind(id)

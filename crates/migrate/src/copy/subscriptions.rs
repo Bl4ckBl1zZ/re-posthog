@@ -20,7 +20,7 @@ pub const SPECS: &[Spec] = &[
             entity: "subscriptions",
             table: "subscriptions",
             refs: &[TEAM, INSIGHT, DASHBOARD, AUTHOR],
-            quiet: &["next_delivery_date"],
+            quiet: &["next_delivery_date", "moved_note"],
             ..PLAIN
         },
     },
@@ -37,6 +37,15 @@ fn is_on(old: &Old) -> bool {
     !old.is("deleted") && old.get("enabled").as_bool() != Some(false)
 }
 
+fn is_slack(old: &Old) -> bool {
+    old.text("target_type") == Some("slack")
+}
+
+const SLACK: &str =
+    "Enter the address of an incoming webhook for its channel in Slack, then switch it on.";
+const AGAIN: &str = "Not copied, since the new instance does not have reports of this kind. Make another one for an \
+                     insight or a dashboard.";
+
 /// Why it cannot be here.
 fn unfit(old: &Old) -> Option<&'static str> {
     let has = |name: &str| old.number(name).is_some();
@@ -45,7 +54,7 @@ fn unfit(old: &Old) -> Option<&'static str> {
             "are reports written by AI, which the new instance does not have. They were not copied",
         );
     }
-    if old.text("target_type") != Some("email") {
+    if ![Some("email"), Some("slack")].contains(&old.text("target_type")) {
         return Some(
             "go to a channel through an app that is connected to the old instance. They were not \
              copied: make them again with the address of an incoming webhook",
@@ -66,10 +75,24 @@ fn subscription(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     let id = old.id("id");
     if let Some(reason) = unfit(old) {
         cx.notes.add(Warning, "", reason, &id);
+        if is_on(old) {
+            cx.todo(old, old.any_text(&["title"]), "", AGAIN);
+        }
         return Vec::new();
     }
-    if is_on(old) {
+    let channel = paused::channel(old.any_text(&["target_value"]));
+    let mut note = None;
+    if is_slack(old) {
+        let reason = "go to a channel through an app that is connected to the old instance. They \
+                      stay switched off until somebody enters the address of an incoming webhook";
+        cx.notes.add(Warning, "", reason, &id);
+        note = Some(format!("It went to {channel} in Slack. {SLACK}"));
+        if is_on(old) {
+            cx.todo(old, old.any_text(&["title"]), channel, SLACK);
+        }
+    } else if is_on(old) {
         cx.notes.add(Info, "", paused::NOTE, &id);
+        note = Some(paused::REASON.to_owned());
     }
     if old.is("summary_enabled") {
         let reason = "have a summary written by AI, which the new instance leaves out";
@@ -89,8 +112,8 @@ fn subscription(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "dashboard_id": old.get("dashboard_id"),
         "dashboard_export_insights": chosen,
         "title": old.text("title"),
-        "target_type": "email",
-        "target_value": old.any_text(&["target_value"]),
+        "target_type": old.get("target_type"),
+        "target_value": if is_slack(old) { channel } else { old.any_text(&["target_value"]) },
         "frequency": old.get("frequency"),
         "interval": old.number("interval").unwrap_or(1),
         "count": old.get("count"),
@@ -100,13 +123,14 @@ fn subscription(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "until_date": old.get("until_date"),
         "next_delivery_date": old.get("next_delivery_date"),
         "enabled": false,
+        "moved_note": note,
         "created_by": old.get("created_by_id"),
         "created_at": old.time(&["created_at"]),
     }))
 }
 
 fn waiting(_: &mut Cx<'_>, old: &Old) -> Vec<Row> {
-    if !is_on(old) || unfit(old).is_some() {
+    if !is_on(old) || unfit(old).is_some() || is_slack(old) {
         return Vec::new();
     }
     paused::row("subscriptions", &old.id("id"))

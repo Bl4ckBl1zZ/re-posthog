@@ -19,10 +19,15 @@ pub const SPECS: &[Spec] = &[Spec {
         table: "batch_exports",
         refs: &[TEAM, AUTHOR],
         // Sealed with a new nonce each time, and the time of the copy.
-        quiet: &["credentials", "exported_until", "updated_at"],
+        quiet: &["credentials", "exported_until", "updated_at", "moved_note"],
         ..PLAIN
     },
 }];
+
+const CHECK: &str =
+    "Check the bucket, the folder, the format and the access key, test it, then switch it on.";
+const ELSEWHERE: &str =
+    "Not copied: exports here only write events to S3, or to a store that works like it.";
 
 /// The folders in front of the first one that has the date or something else in it.
 fn folder(prefix: &str) -> String {
@@ -56,10 +61,16 @@ fn export(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     if !["S3", "AwsS3", "S3Compatible"].contains(&item) {
         let reason = "export to a place that the new instance does not have. Not copied";
         note(severity, reason);
+        if !old.is("paused") {
+            cx.todo(old, old.any_text(&["name"]), item, ELSEWHERE);
+        }
         return Vec::new();
     }
     if !["", "events"].contains(&old.any_text(&["model"])) {
         note(severity, "export something else than events. Not copied");
+        if !old.is("paused") {
+            cx.todo(old, old.any_text(&["name"]), "", ELSEWHERE);
+        }
         return Vec::new();
     }
     let config = match config {
@@ -94,6 +105,7 @@ fn export(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
             "only export some events by their properties. Here they export all of them",
         );
     }
+    let has_key = !credentials.is_empty();
     let interval = match old.any_text(&["interval"]) {
         "day" => "day",
         "week" => {
@@ -113,6 +125,19 @@ fn export(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
             .cloned()
             .collect::<Vec<Value>>()
     };
+    let note_here = format!(
+        "{} {}",
+        if has_key {
+            "The old instance may still write into this bucket."
+        } else {
+            "Its access key was not stored with it: enter one, and the address if it is not Amazon."
+        },
+        "Its files here have other names and columns than those of PostHog. Check the folder and \
+         the format, test it, then switch it on. It goes on where the move began."
+    );
+    if !old.is("paused") {
+        cx.todo(old, old.any_text(&["name"]), &word("bucket_name"), CHECK);
+    }
     let region = Some(word("region")).filter(|region| !region.is_empty());
     one(json!({
         "id": id,
@@ -128,7 +153,7 @@ fn export(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "include_events": names("include_events"),
         "exclude_events": names("exclude_events"),
         "enabled": false,
-        "disabled_reason": "Copied from PostHog. Check the bucket and the folder, then switch it on",
+        "moved_note": note_here,
         // The old instance has exported what came before.
         "exported_until": cx.env.now,
         "created_by": old.get("last_modified_by_id"),

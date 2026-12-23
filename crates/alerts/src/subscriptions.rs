@@ -51,13 +51,14 @@ pub struct Record {
     pub next_delivery_date: Option<DateTime<Utc>>,
     pub enabled: bool,
     pub deleted: bool,
+    pub moved_note: Option<String>,
 }
 
 macro_rules! columns {
     () => {
         "id, team_id, insight_id, dashboard_id, dashboard_export_insights, title, target_type, \
          target_value, sealed_url, frequency, interval, count, byweekday, bysetpos, start_date, \
-         until_date, next_delivery_date, enabled, deleted"
+         until_date, next_delivery_date, enabled, deleted, moved_note"
     };
 }
 pub(crate) use columns;
@@ -167,6 +168,11 @@ pub struct Subscription {
     created_by: Option<Value>,
     created_at: DateTime<Utc>,
     integration_id: Option<i64>,
+    /// Why a subscription that was moved from PostHog is off, and what to do.
+    moved_note: Option<String>,
+    /// `target_value` is the channel at PostHog, and nothing is sent until somebody enters the
+    /// address of an incoming webhook for it.
+    needs_address: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -182,6 +188,7 @@ struct Shown {
 impl From<Shown> for Subscription {
     fn from(shown: Shown) -> Self {
         let record = shown.record;
+        let needs_address = record.target_type == "slack" && record.sealed_url.is_none();
         Self {
             summary: record.rule("").summary(),
             id: record.id,
@@ -210,6 +217,8 @@ impl From<Shown> for Subscription {
             created_by: shown.created_by_user,
             created_at: shown.created_at,
             integration_id: None,
+            needs_address,
+            moved_note: record.moved_note,
         }
     }
 }
@@ -340,6 +349,14 @@ async fn apply(
     if let Some(enabled) = input.enabled {
         record.enabled = enabled;
     }
+    if record.enabled && record.target_type == "slack" && record.sealed_url.is_none() {
+        let channel = &record.target_value;
+        let detail = format!("Enter the address of an incoming webhook for {channel} first.");
+        return Err(ApiError::invalid("target_value", detail));
+    }
+    if record.enabled {
+        record.moved_note = None;
+    }
     if let Some(deleted) = input.deleted {
         record.deleted = deleted;
     }
@@ -460,7 +477,7 @@ async fn store(db: &mut PgConnection, record: &Record) -> Result<(), ApiError> {
              dashboard_export_insights = $4, title = $5, target_type = $6, target_value = $7,
              sealed_url = $8, frequency = $9, interval = $10, count = $11, byweekday = $12,
              bysetpos = $13, start_date = $14, until_date = $15, next_delivery_date = $16,
-             enabled = $17, deleted = $18
+             enabled = $17, deleted = $18, moved_note = $19
          WHERE id = $1",
     )
     .bind(record.id)
@@ -481,6 +498,7 @@ async fn store(db: &mut PgConnection, record: &Record) -> Result<(), ApiError> {
     .bind(record.next_delivery_date)
     .bind(record.enabled)
     .bind(record.deleted)
+    .bind(&record.moved_note)
     .execute(db)
     .await?;
     Ok(())
@@ -606,6 +624,7 @@ pub async fn create(
         next_delivery_date: None,
         enabled: true,
         deleted: false,
+        moved_note: None,
     };
     apply(&context, &access, &mut record, input).await?;
     record.next_delivery_date = Some(next(&record, &access.team.timezone)?);

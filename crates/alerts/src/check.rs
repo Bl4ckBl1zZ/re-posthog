@@ -125,7 +125,7 @@ pub async fn recipients(
         .collect();
     let destinations: Vec<(Uuid, String, String, String)> = sqlx::query_as(
         "SELECT id, type, host, sealed_url FROM alert_destinations
-         WHERE alert_id = $1 ORDER BY created_at, id",
+         WHERE alert_id = $1 AND sealed_url IS NOT NULL ORDER BY created_at, id",
     )
     .bind(alert)
     .fetch_all(pool)

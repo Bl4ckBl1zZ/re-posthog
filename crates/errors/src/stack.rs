@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha512};
 
-use crate::symbols::JavaPlace;
+use crate::symbols::{JavaPlace, ProgramPlace, demangled};
 
 const MAX_TYPE: usize = 255;
 const MAX_VALUE: usize = 10_000;
@@ -272,11 +272,80 @@ pub struct ScriptRef {
 pub enum Kind {
     Java,
     Hermes,
+    /// Of Apple, or native code.
+    Program,
     Other,
 }
 
-/// A frame as the SDK sent it.
-pub struct RawFrame<'a>(pub &'a Value);
+const MAX_IMAGES: usize = 5000;
+
+/// The programs and libraries that were in memory, from `$debug_images`. Addresses are
+/// different each time, but not from the start of an image.
+#[derive(Debug, Default)]
+pub struct Images(Vec<Image>);
+
+#[derive(Debug)]
+struct Image {
+    id: String,
+    start: u64,
+    size: Option<u64>,
+}
+
+fn address(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let digits = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"));
+    u64::from_str_radix(digits.unwrap_or(text), 16).ok()
+}
+
+impl Images {
+    pub const fn none() -> Self {
+        Self(vec![])
+    }
+
+    pub fn read(value: &Value) -> Self {
+        let all = value.as_array().into_iter().flatten().take(MAX_IMAGES);
+        let all = all.filter_map(|image| {
+            Some(Image {
+                id: image.get("debug_id")?.as_str()?.replace('\0', "\u{fffd}"),
+                start: address(image.get("image_addr")?.as_str()?)?,
+                size: image.get("image_size").and_then(Value::as_u64),
+            })
+        });
+        let mut all: Vec<_> = all.collect();
+        all.sort_by_key(|image| image.start);
+        Self(all)
+    }
+
+    /// The image with this address, and how far it is from its start.
+    fn find(&self, address: u64, start: Option<u64>) -> Option<(&str, u64)> {
+        let last = |at: u64| {
+            let end = self.0.partition_point(|image| image.start <= at);
+            self.0[..end].last()
+        };
+        let named = start.and_then(|start| last(start).filter(|image| image.start == start));
+        let around = || {
+            let end = |image: &Image| image.start.saturating_add(image.size.unwrap_or(0));
+            last(address).filter(|image| address < end(image))
+        };
+        let image = named.or_else(around)?;
+        Some((&image.id, address.checked_sub(image.start)?))
+    }
+}
+
+/// Where a frame of a program is.
+pub enum Spot<'a> {
+    /// The SDK has said all that there is.
+    AsSent,
+    Unknown(&'static str),
+    At {
+        image: &'a str,
+        address: u64,
+    },
+}
+
+/// A frame as the SDK sent it, and the images of its event.
+#[derive(Clone, Copy)]
+pub struct RawFrame<'a>(pub &'a Value, pub &'a Images);
 
 impl<'a> RawFrame<'a> {
     fn text(&self, key: &str) -> Option<&'a str> {
@@ -295,6 +364,7 @@ impl<'a> RawFrame<'a> {
         match self.platform() {
             "java" => Kind::Java,
             "hermes" => Kind::Hermes,
+            "apple" | "native" | "rust" => Kind::Program,
             _ => Kind::Other,
         }
     }
@@ -328,6 +398,46 @@ impl<'a> RawFrame<'a> {
             .unwrap_or(otherwise)
     }
 
+    pub fn spot(&self) -> Spot<'a> {
+        let is_apple = self.platform() == "apple";
+        if !is_apple && self.flag("inline", false) {
+            return Spot::AsSent;
+        }
+        let at = match self.text("instruction_addr") {
+            None if is_apple => return Spot::Unknown("The frame has no address"),
+            None => return Spot::AsSent,
+            Some(text) => address(text),
+        };
+        let Some(at) = at else {
+            return Spot::Unknown("The address of the frame is not valid");
+        };
+        let start = self.text("image_addr").and_then(address);
+        match self.1.find(at, start) {
+            // Addresses are where the function goes on afterwards, except in Dart.
+            Some((image, at)) => Spot::At {
+                image,
+                address: match !is_apple && self.text("lang") == Some("dart") {
+                    true => at,
+                    false => at.saturating_sub(1),
+                },
+            },
+            None => Spot::Unknown("The event does not say of which program the frame is"),
+        }
+    }
+
+    /// The SDK took this function out of the one of `lead`, into which it was put.
+    pub fn is_inside(&self, lead: &Self) -> bool {
+        let same = |key: &str| self.text(key) == lead.text(key);
+        [self, lead]
+            .iter()
+            .all(|one| ["native", "rust"].contains(&one.platform()))
+            && self.flag("inline", false)
+            && !lead.flag("inline", false)
+            && self.text("instruction_addr").is_some()
+            && same("instruction_addr")
+            && same("image_addr")
+    }
+
     pub fn is_browser(&self) -> bool {
         ["web:javascript", "javascript"].contains(&self.platform())
     }
@@ -341,6 +451,14 @@ impl<'a> RawFrame<'a> {
         let mut frame = self.0.clone();
         if let Some(frame) = frame.as_object_mut() {
             frame.remove("code_variables");
+            if let Kind::Program = self.kind()
+                && let Spot::At { image, address } = self.spot()
+            {
+                for key in ["instruction_addr", "symbol_addr", "image_addr"] {
+                    frame.remove(key);
+                }
+                frame.insert("at".to_owned(), json!([image, address]));
+            }
         }
         hex(&Sha512::digest(frame.to_string()))[..64].to_owned() + "/0"
     }
@@ -350,6 +468,10 @@ impl<'a> RawFrame<'a> {
         let mobile = match self.kind() {
             Kind::Java => Some(self.map_id()),
             Kind::Hermes => Some(self.chunk_id()),
+            Kind::Program => Some(match self.spot() {
+                Spot::At { image, .. } => Some(image),
+                _ => None,
+            }),
             Kind::Other => None,
         };
         if let Some(name) = mobile {
@@ -421,19 +543,16 @@ impl<'a> RawFrame<'a> {
                 frame.resolved = self.flag("resolved", false);
                 frame.column = self.number("colno");
             }
-            // Their names are only known with symbols that are not supported yet.
             "apple" | "native" | "rust" => {
                 frame.column = self.number("colno");
-                let has_name = self.text("function").is_some_and(|name| !name.is_empty());
-                if !has_name {
-                    frame.resolved = false;
+                frame.resolved = self.text("function").is_some();
+                if !frame.resolved {
+                    frame.mangled_name = String::new();
                     frame.resolved_name = None;
-                    frame.resolve_failure = Some("Symbols of this kind are not supported".into());
                 }
-                if !has_name && let Some(address) = self.text("instruction_addr") {
-                    frame.mangled_name = clean(address);
-                }
-                frame.source = frame.source.or_else(|| self.text("package").map(clean));
+                frame.in_app = self.is_own(self.text("filename"));
+                frame.lang = self.language_of(self.text("filename"));
+                frame.context = None;
                 frame.junk_drawer = self.junk();
             }
             "hermes" if self.chunk_id().is_none() => {
@@ -495,6 +614,99 @@ impl<'a> RawFrame<'a> {
             junk_drawer: self.junk(),
             ..Frame::default()
         }
+    }
+
+    /// A frame of a program that has no symbols, such as one of the system. `is_late`: its
+    /// name stays as it came.
+    pub fn unknown(&self, failure: &str, is_late: bool) -> Frame {
+        let name = self.text("function").filter(|name| !name.is_empty());
+        let start = |module: &str| match self.text("image_addr") {
+            // The grouping leaves out the address, which is another one each time.
+            Some(start) => format!("{module} +{start}"),
+            None => module.to_owned(),
+        };
+        let source = self.text("filename").map(str::to_owned);
+        let source = source.or_else(|| self.text("module").map(start));
+        Frame {
+            mangled_name: name.map(clean).unwrap_or_default(),
+            resolved_name: name.map(if is_late { clean } else { demangled }),
+            source: source.as_deref().map(clean),
+            resolved: false,
+            resolve_failure: Some(failure.to_owned()),
+            ..self.plain()
+        }
+    }
+
+    pub fn program_frames(&self, places: Vec<ProgramPlace>) -> Vec<Frame> {
+        let id = self.id();
+        let id = id.trim_end_matches('0');
+        let frames = places.into_iter().enumerate().map(|(n, place)| {
+            let path = place.path.as_deref();
+            let name = match self.text("lang") {
+                // Go adds how a function is called. The SDK does not.
+                Some("go") => [".abi0", ".abiinternal"]
+                    .iter()
+                    .find_map(|end| place.name.strip_suffix(end))
+                    .filter(|name| self.text("function") == Some(name))
+                    .map(str::to_owned),
+                _ => None,
+            };
+            Frame {
+                raw_id: format!("{id}{n}"),
+                line: (place.line > 0).then_some(place.line),
+                column: None,
+                in_app: self.is_own(path),
+                lang: self.language_of(path),
+                source: path.map(|path| file_name(path).to_owned()),
+                mangled_name: place.full_name,
+                resolved_name: Some(name.unwrap_or(place.name)),
+                resolved: true,
+                context: place.context,
+                ..self.plain()
+            }
+        });
+        frames.collect()
+    }
+
+    /// Whether a frame of a program is of the app and not of the system or a library.
+    fn is_own(&self, path: Option<&str>) -> bool {
+        static LIBRARY: LazyLock<Regex> = LazyLock::new(|| {
+            regex(
+                r"[/.]cargo/(registry/src|git/checkouts)/|/registry/src/index\.crates\.io-|/rustc/[0-9a-fA-F]{7,}(/|$)|/rustlib/src/rust/library/|^library/(std|core|alloc|proc_macro|test)/src/",
+            )
+        });
+        let path = path.unwrap_or_default().replace('\\', "/");
+        let is_library = match self.platform() {
+            "apple" => {
+                let module = self.text("module").unwrap_or_default();
+                let mut system = APPLE_MODULES.split_whitespace();
+                system.any(|name| module.starts_with(name))
+                    || path == "<compiler-generated>"
+                    || path.contains("/kotlin/androidx/compose/")
+                    || path.contains("/kotlin/org/jetbrains/compose/")
+            }
+            _ => LIBRARY.is_match(&path),
+        };
+        self.flag("in_app", true) && !is_library
+    }
+
+    fn language_of(&self, path: Option<&str>) -> String {
+        let end = path.and_then(|path| path.rsplit('.').next());
+        let is_apple = self.platform() == "apple";
+        match end {
+            Some("swift") => "swift",
+            Some("m") => "objectivec",
+            Some("mm") if is_apple => "objectivecpp",
+            Some("kt" | "kts") if is_apple => "kotlin",
+            Some("c" | "h") => "c",
+            Some("cpp" | "cc" | "cxx") => "cpp",
+            Some("hpp" | "hh" | "hxx") if !is_apple => "cpp",
+            Some("rs") if !is_apple => "rust",
+            Some("go") if !is_apple => "go",
+            _ if is_apple => "swift",
+            _ => self.text("lang").unwrap_or("native"),
+        }
+        .to_owned()
     }
 
     pub fn hermes_frame(&self, place: Place) -> Frame {
@@ -651,6 +863,10 @@ fn script_url(text: &str) -> Option<String> {
     reqwest::Url::parse(text).ok().map(String::from)
 }
 
+pub fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
 fn url_path(url: &str) -> Option<String> {
     Some(reqwest::Url::parse(url).ok()?.path().to_owned())
 }
@@ -727,12 +943,80 @@ const PYTHON_MODULES: &str = "abc aifc argparse array ast asyncio atexit audioop
     uuid venv warnings wave weakref webbrowser winreg winsound wsgiref xdrlib xml xmlrpc zipapp \
     zipfile zipimport zlib zoneinfo";
 
+/// The first part of the names of what comes with iOS and macOS.
+const APPLE_MODULES: &str = "Foundation UIKit CoreFoundation SwiftUI Combine CoreGraphics \
+    QuartzCore Security CFNetwork CoreData CoreLocation AVFoundation Metal AppKit WebKit IOKit \
+    GraphicsServices UpdateCycle UIFoundation FrontBoardServices BackBoardServices \
+    SpringBoardServices BaseBoard AttributeGraph libsystem_ libdispatch libswift libobjc libxpc \
+    libdyld";
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const NONE: &Images = &Images(vec![]);
+
     fn frame(value: Value) -> Frame {
-        RawFrame(&value).plain()
+        RawFrame(&value, NONE).plain()
+    }
+
+    #[test]
+    fn frames_of_programs_without_symbols() {
+        let images = json!([{"debug_id": "ONE", "image_addr": "0x1000", "image_size": 256},
+            {"debug_id": "TWO", "image_addr": "0X2000"}, {"debug_id": 1}, null]);
+        let images = Images::read(&images);
+        let at = |frame: Value| match RawFrame(&frame, &images).spot() {
+            Spot::At { image, address } => format!("{image} {address:x}"),
+            Spot::Unknown(reason) => reason.to_owned(),
+            Spot::AsSent => "as sent".to_owned(),
+        };
+        let apple = |address: &str| json!({"platform": "apple", "instruction_addr": address});
+        assert_eq!(at(apple("0x1011")), "ONE 10");
+        assert_eq!(at(apple("0x1000")), "ONE 0");
+        assert!(at(apple("0x1100")).contains("of which program"));
+        assert!(at(apple("x")).contains("not valid"));
+        assert!(at(json!({"platform": "apple"})).contains("no address"));
+        let native = |more: Value| {
+            let mut frame = json!({"platform": "native", "instruction_addr": "2011",
+                "image_addr": "0x2000"});
+            frame
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            frame
+        };
+        assert_eq!(at(native(json!({}))), "TWO 10");
+        assert_eq!(at(native(json!({"lang": "dart"}))), "TWO 11");
+        assert_eq!(at(native(json!({"inline": true}))), "as sent");
+        assert_eq!(
+            at(json!({"platform": "native", "function": "f"})),
+            "as sent"
+        );
+        assert_eq!(
+            at(native(json!({"instruction_addr": "1fff"}))),
+            at(apple("0x1100"))
+        );
+
+        // The same place in the next run of the app.
+        let moved = Images::read(&json!([{"debug_id": "TWO", "image_addr": "0x9000"}]));
+        let next = native(json!({"instruction_addr": "0x9011", "image_addr": "0x9000"}));
+        assert_eq!(
+            RawFrame(&native(json!({})), &images).id(),
+            RawFrame(&next, &moved).id()
+        );
+
+        let system = json!({"platform": "apple", "module": "UIKitCore", "in_app": true,
+            "image_addr": "0x19000000", "instruction_addr": "0x19000100"});
+        let system = RawFrame(&system, NONE).unknown("none", false);
+        assert_eq!(system.source.as_deref(), Some("UIKitCore +0x19000000"));
+        assert_eq!((&*system.mangled_name, &*system.lang), ("", "swift"));
+        assert!(!system.in_app && !system.resolved && system.resolved_name.is_none());
+        let named = json!({"platform": "native", "function": "_ZN4shop4cartEv",
+            "filename": "/home/a/.cargo/registry/src/x/shop.rs"});
+        let named = RawFrame(&named, NONE).unknown("none", false);
+        assert_eq!(named.resolved_name.as_deref(), Some("shop::cart()"));
+        assert!(!named.in_app);
+        assert_eq!(named.lang, "rust");
     }
 
     #[test]
@@ -740,7 +1024,7 @@ mod tests {
         let python = |path: &str, module: &str| {
             let frame = json!({"platform": "python", "filename": "x.py", "function": "f",
                 "abs_path": path, "module": module, "in_app": true});
-            super::RawFrame(&frame).plain().in_app
+            super::RawFrame(&frame, NONE).plain().in_app
         };
         assert!(python("/srv/app/x.py", "app.x"));
         assert!(python("/srv/app/socket.py", "socket"));
@@ -785,7 +1069,7 @@ mod tests {
             assert!(frame.in_app && frame.resolved, "{platform}");
             let mut library = common(platform);
             library["in_app"] = false.into();
-            assert!(!super::RawFrame(&library).plain().in_app);
+            assert!(!super::RawFrame(&library, NONE).plain().in_app);
         }
         // PHP has frames without anything.
         let empty = frame(json!({"platform": "php", "in_app": false}));
@@ -818,11 +1102,11 @@ mod tests {
                 file: None,
                 line: 3,
             };
-            super::RawFrame(&raw).java_frames(vec![place.clone(), place])
+            super::RawFrame(&raw, NONE).java_frames(vec![place.clone(), place])
         };
         let frames = java("com.shop.Cart");
         assert!(frames[0].in_app && frames[0].resolved);
-        assert_eq!(frames[0].raw_id, super::RawFrame(&raw).id());
+        assert_eq!(frames[0].raw_id, super::RawFrame(&raw, NONE).id());
         assert!(frames[1].raw_id.ends_with("/1"));
         assert!(!java("com.shopping.Cart")[0].in_app);
     }

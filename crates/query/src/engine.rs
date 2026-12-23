@@ -228,8 +228,9 @@ pub struct Engine {
     has_sessions: std::sync::Mutex<Option<(Instant, bool)>>,
 }
 
-/// How long the answer to that is used. Whoever empties the table waits for longer.
-const SESSIONS_ASKED: Duration = Duration::from_secs(30);
+/// How long the answer to that is used. `QUERIES_ASK_AGAIN` in
+/// `crates/persons/src/sessions.rs` is longer.
+const SESSIONS_ASKED: Duration = Duration::from_secs(2);
 
 impl Engine {
     /// `cache_bytes` is for all kept results together.

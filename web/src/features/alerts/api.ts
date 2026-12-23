@@ -92,6 +92,8 @@ export interface Alert extends Omit<AlertInput, 'insight' | 'subscribed_users'> 
   snoozed_until: string | null
   checks: AlertCheck[]
   checks_total?: number
+  /** Why one that was moved from PostHog is off, and what to do. */
+  moved_note: string | null
 }
 
 export const DESTINATIONS = [
@@ -107,6 +109,8 @@ export interface Destination {
   type: DestinationType
   /** Without the path, which is a secret. */
   webhook_url: string
+  /** It came from PostHog, `webhook_url` is the channel there, and it gets nothing without an address. */
+  needs_address: boolean
 }
 
 const alertPath = (teamId: number, id: string, rest = '') => projectPath(teamId, `alerts/${encodeURIComponent(id)}/${rest}`)
@@ -134,7 +138,11 @@ export const destinationsQuery = (teamId: number, id: string) =>
     queryKey: [...alertsKey(teamId), 'destinations', id],
     queryFn: ({ signal }) => request<Destination[]>('GET', alertPath(teamId, id, 'destinations/'), { signal }),
   })
-export const addDestination = (teamId: number, id: string, body: { type: DestinationType; webhook_url: string }) =>
+export const addDestination = (
+  teamId: number,
+  id: string,
+  body: { type: DestinationType; webhook_url: string; replaces?: string },
+) =>
   request<unknown>('POST', alertPath(teamId, id, 'destinations/'), { body })
 export const removeDestination = (teamId: number, id: string, destination: string) =>
   request<unknown>('POST', alertPath(teamId, id, 'destinations/delete/'), { body: { destination_ids: [destination] } })
@@ -176,6 +184,10 @@ export interface Subscription extends Omit<SubscriptionInput, 'insight' | 'dashb
   /** Such as `sent every week on monday`. */
   summary: string
   next_delivery_date: string | null
+  /** Why one that was moved from PostHog is off, and what to do. */
+  moved_note: string | null
+  /** `target_value` is the channel at PostHog, and nothing can be sent without an address. */
+  needs_address: boolean
   created_by: Person | null
   created_at: string
 }

@@ -59,6 +59,10 @@ struct Options {
     /// Exceptions of server SDKs, for each event. They are counted, not in the ledger.
     #[arg(long, default_value_t = 0.0)]
     errors_per_event: f64,
+    /// An exception, an AI event in parts, a log and a span, for each event. The report has
+    /// the ids of those that were acknowledged.
+    #[arg(long, default_value_t = 0.0)]
+    others_per_event: f64,
     /// Flags are asked for these users in turn, so that each one is checked.
     #[arg(long, default_value_t = 400)]
     flag_users: u64,
@@ -117,6 +121,8 @@ enum Outcome {
     },
     /// An exception was acknowledged.
     Error,
+    /// One of `OTHERS` was acknowledged.
+    Other(&'static str, Uuid),
 }
 
 /// Counts per second since the start.
@@ -271,6 +277,7 @@ async fn send(shared: &Arc<Shared>, schedule: &[Segment]) -> Offered {
     let snapshot = snapshot_text(options.seed);
     let mut pairs = (0.0, 0u64);
     let mut errors = 0.0;
+    let mut others = (0.0, 0u64);
     let mut tick = tokio::time::interval(Duration::from_millis(5));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
     // Size and kind of the next request, fixed before it is due.
@@ -333,6 +340,17 @@ async fn send(shared: &Arc<Shared>, schedule: &[Segment]) -> Offered {
                 spawn(shared, move |shared| async move {
                     send_error(&shared, number).await;
                 });
+            }
+            others.0 += size as f64 * options.others_per_event;
+            while others.0 >= 1.0 {
+                others.0 -= 1.0;
+                let number = others.1;
+                others.1 += 1;
+                for kind in OTHERS {
+                    spawn(shared, move |shared| async move {
+                        send_other(&shared, kind, number).await;
+                    });
+                }
             }
             replays += size as f64 * options.replay_per_event;
             while replays >= 1.0 {
@@ -708,6 +726,84 @@ async fn send_error(shared: &Shared, number: u64) {
     }
 }
 
+const OTHERS: [&str; 4] = ["exception", "ai", "log", "span"];
+
+/// Until it is acknowledged. Each has its id where the check finds it.
+async fn send_other(shared: &Shared, kind: &'static str, number: u64) {
+    let options = &shared.options;
+    let now = Utc::now();
+    let seed = options.seed ^ 0x07e5 ^ (kind.len() as u64) << 32;
+    let uuid = event_uuid(seed, number, now.timestamp_millis() as u64);
+    let user = format!("lt-other-{}", number % 50);
+    let nanos = |ms: i64| ((now.timestamp_millis() + ms) * 1_000_000).to_string();
+    let resource = json!({"attributes": [
+        {"key": "service.name", "value": {"stringValue": options.run}}]});
+    let json_type = "application/json";
+    let (path, content_type, body) = match kind {
+        "exception" => {
+            let body = json!({"api_key": options.token, "batch": [{
+                "event": "$exception", "distinct_id": user, "uuid": uuid, "timestamp": iso(now),
+                "properties": {"lt_others": options.run, "$exception_list": [
+                    {"type": format!("Other{}", number % 10), "value": "it broke"}]},
+            }]});
+            ("/batch/", json_type, body.to_string())
+        }
+        "ai" => {
+            let event = json!({"event": "$ai_generation", "distinct_id": user, "uuid": uuid,
+                "timestamp": iso(now)});
+            let properties = json!({"$ai_model": "m", "lt_others": options.run,
+                "$ai_input": "x".repeat(20_000)});
+            let part = |name: &str, json: Value| {
+                format!(
+                    "--b\r\ncontent-disposition: form-data; name=\"{name}\"\r\n\
+                     content-type: application/json\r\n\r\n{json}\r\n"
+                )
+            };
+            let body = part("event", event) + &part("event.properties", properties) + "--b--\r\n";
+            ("/i/v0/ai", "multipart/form-data; boundary=b", body)
+        }
+        "log" => {
+            let record = json!({"timeUnixNano": nanos(0), "severityText": "info",
+                "body": {"stringValue": uuid}});
+            let body = json!({"resourceLogs": [{"resource": resource,
+                "scopeLogs": [{"logRecords": [record]}]}]});
+            ("/i/v1/logs", json_type, body.to_string())
+        }
+        _ => {
+            let span = json!({"traceId": uuid.simple().to_string(), "spanId": "b7ad6b7169203331",
+                "name": uuid, "startTimeUnixNano": nanos(-5), "endTimeUnixNano": nanos(0)});
+            let body = json!({"resourceSpans": [{"resource": resource,
+                "scopeSpans": [{"spans": [span]}]}]});
+            ("/i/v1/traces", json_type, body.to_string())
+        }
+    };
+    let body = Bytes::from(body);
+    let work = async {
+        let mut attempt = 0;
+        loop {
+            let request = shared
+                .http
+                .post(format!("{}{path}", options.url))
+                .bearer_auth(&options.token)
+                .header("content-type", content_type);
+            let reply = shared.call(path, 0, request.body(body.clone())).await;
+            if reply.status == 200 {
+                return true;
+            }
+            attempt += 1;
+            if (400..500).contains(&reply.status) || !shared.back_off(attempt, &reply).await {
+                return false;
+            }
+        }
+    };
+    if tokio::time::timeout_at(shared.deadline, work)
+        .await
+        .unwrap_or(false)
+    {
+        shared.report(Outcome::Other(kind, uuid));
+    }
+}
+
 /// Every answer is compared with what the documented hash gives.
 async fn ask_flags(shared: &Shared, user: String) {
     let body = json!({"token": shared.options.token, "distinct_id": user}).to_string();
@@ -748,6 +844,7 @@ async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer)
     let mut seconds: Vec<Second> = Vec::new();
     let mut violations: BTreeMap<String, u64> = BTreeMap::new();
     let (mut flags, mut errors) = (0u64, 0u64);
+    let mut others: BTreeMap<&str, Vec<Uuid>> = BTreeMap::new();
     let mut flushed = Instant::now();
     while let Some(outcome) = inbox.recv().await {
         match outcome {
@@ -787,6 +884,7 @@ async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer)
             }
             Outcome::Flags { checked } => flags += u64::from(checked),
             Outcome::Error => errors += 1,
+            Outcome::Other(kind, uuid) => others.entry(kind).or_default().push(uuid),
         }
         if flushed.elapsed() > Duration::from_secs(1) {
             ledger.flush()?;
@@ -810,6 +908,7 @@ async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer)
         "acknowledged_pairs": counts[2][0],
         "flags_checked": flags,
         "acknowledged_errors": errors,
+        "acknowledged_others": others,
         "statuses": statuses,
         "latency_of_200": latency,
         "violation_count": violations.values().sum::<u64>(),

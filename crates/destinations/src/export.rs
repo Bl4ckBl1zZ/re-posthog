@@ -72,13 +72,15 @@ pub struct Export {
     pub exclude_events: Vec<String>,
     pub enabled: bool,
     pub disabled_reason: Option<String>,
+    /// Why one that was moved from PostHog is off, and what to check.
+    pub moved_note: Option<String>,
     pub exported_until: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
 pub const COLUMNS: &str = "id, team_id, name, interval, format, bucket, region, endpoint, prefix, \
-    credentials, include_events, exclude_events, enabled, disabled_reason, exported_until, \
+    credentials, include_events, exclude_events, enabled, disabled_reason, moved_note, exported_until, \
     created_at, updated_at";
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -66,6 +66,22 @@ async function decode(event: RawEvent & { cv?: unknown }): Promise<RawEvent> {
   return { ...event, data }
 }
 
+/**
+ * A recorded page can ask browsers to tell other servers which address loads its pictures. Here that is
+ * the address of the recording, and for a shared one its secret. `srcdoc` is a page of its own.
+ */
+function dropReferrers(value: unknown) {
+  if (Array.isArray(value)) return value.forEach(dropReferrers)
+  if (typeof value !== 'object' || value === null) return
+  const fields = value as Fields
+  for (const [key, inner] of Object.entries(fields)) {
+    const name = key.toLowerCase()
+    const isReferrer = name === 'name' && typeof inner === 'string' && inner.trim().toLowerCase() === 'referrer'
+    if (name === 'referrerpolicy' || name === 'srcdoc' || isReferrer) delete fields[key]
+    else dropReferrers(inner)
+  }
+}
+
 const pause = () => new Promise((resolve) => setTimeout(resolve))
 
 /** Reads the lines of the server. The page stays usable while it does. */
@@ -82,7 +98,9 @@ export async function readSnapshots(lines: string): Promise<{ items: Item[]; dam
     try {
       const [windowId, event] = JSON.parse(line) as [string, RawEvent]
       if (typeof event.timestamp !== 'number') throw new Error('No time.')
-      items.push({ windowId, event: toDom(await decode(event)) })
+      const readable = toDom(await decode(event))
+      if (readable.type === TYPE.Full || readable.type === TYPE.Incremental) dropReferrers(readable.data)
+      items.push({ windowId, event: readable })
     } catch {
       damaged += 1
     }

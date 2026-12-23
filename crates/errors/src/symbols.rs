@@ -1,8 +1,8 @@
 //! Source maps: uploaded by `posthog-cli`, or loaded from where the script is. And what
-//! apps for phones have in their place.
+//! apps for phones and compiled programs have in their place.
 
 use std::collections::{HashMap, HashSet, hash_map::Entry};
-use std::io::{Read as _, Write as _};
+use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -16,7 +16,10 @@ use futures::StreamExt as _;
 use serde::Deserialize;
 use sha2::{Digest, Sha512};
 use sqlx::Row as _;
+use symbolic::common::Name;
 use symbolic::sourcemapcache::{ScopeLookupResult, SourceMapCache, SourcePosition};
+use symbolic::symcache::SymCache;
+use symbolic_demangle::{Demangle as _, DemangleOptions};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
@@ -33,10 +36,16 @@ const FETCH_TIME: Duration = Duration::from_secs(10);
 const FETCHES: usize = 8;
 /// How long a server that did not answer is left alone.
 const REST: Duration = Duration::from_secs(10 * 60);
-/// For the scripts of one project in that time, in milliseconds. All projects wait for them.
+/// For the maps from the web of one project in that time, in milliseconds. All projects wait
+/// for them, and strangers can name as many as they like. Uploads have no such limit, as each
+/// is read once.
 const MAX_WAIT: u64 = 60_000;
 /// When the maps of a batch take more memory than this, the rest is left out.
 const MAX_HELD: usize = 96 << 20;
+/// For maps that were read, in bytes.
+const LEAST_CACHE: u64 = 32 << 20;
+/// Of a function, in bytes.
+const MAX_NAME: usize = 4096;
 /// Places of one frame. Usually there are one to five.
 const MAX_PLACES: usize = 100;
 /// More or less, of a place in a map that was read.
@@ -48,6 +57,9 @@ const MAGIC: &[u8] = b"posthog_error_tracking";
 const SOURCE_AND_MAP: u32 = 2;
 pub(crate) const HERMES_MAP: u32 = 3;
 pub(crate) const PROGUARD: u32 = 4;
+/// Archives with a program for Apple or Linux.
+pub(crate) const DSYM: u32 = 5;
+pub(crate) const ELF: u32 = 6;
 const DAMAGED: &str = "The uploaded file is damaged";
 
 pub fn new_key() -> String {
@@ -73,8 +85,15 @@ pub(crate) fn pack_as(kind: u32, plain: &[u8]) -> std::io::Result<Vec<u8>> {
     Ok(packed)
 }
 
+/// Whether it has a program, which only the reader may unpack.
+fn is_program(file: &[u8]) -> bool {
+    let kind = file.strip_prefix(MAGIC).and_then(|rest| rest.get(4..8));
+    file.starts_with(b"PK")
+        || kind.is_some_and(|kind| [DSYM, ELF].iter().any(|k| k.to_le_bytes() == kind))
+}
+
 /// The kind and what is in it.
-fn unpack(data: &[u8]) -> Result<(u32, Vec<u8>), &'static str> {
+pub(crate) fn unpack(data: &[u8], most: usize) -> Result<(u32, Vec<u8>), &'static str> {
     let data = data
         .strip_prefix(MAGIC)
         .ok_or("The uploaded file is not from posthog-cli")?;
@@ -83,7 +102,7 @@ fn unpack(data: &[u8]) -> Result<(u32, Vec<u8>), &'static str> {
         Some(u32::from_le_bytes(bytes.try_into().ok()?))
     };
     let (version, kind) = (number(0).ok_or(DAMAGED)?, number(4).ok_or(DAMAGED)?);
-    if ![SOURCE_AND_MAP, HERMES_MAP, PROGUARD].contains(&kind) {
+    if ![SOURCE_AND_MAP, HERMES_MAP, PROGUARD, DSYM, ELF].contains(&kind) {
         return Err("Symbols of this kind are not supported");
     }
     let (is_packed, data) = match version {
@@ -94,12 +113,12 @@ fn unpack(data: &[u8]) -> Result<(u32, Vec<u8>), &'static str> {
     let mut plain = vec![];
     if is_packed {
         let decoder = zstd::Decoder::with_buffer(data).map_err(|_| DAMAGED)?;
-        let mut decoder = decoder.take(MAX_UNPACKED as u64 + 1);
+        let mut decoder = decoder.take(most as u64 + 1);
         decoder.read_to_end(&mut plain).map_err(|_| DAMAGED)?;
     } else {
         plain.extend_from_slice(data);
     }
-    if plain.len() > MAX_UNPACKED {
+    if plain.len() > most {
         return Err("The source map is too large");
     }
     Ok((kind, plain))
@@ -134,6 +153,120 @@ pub enum Map {
     },
     /// Of Android.
     Proguard { data: Vec<u8> },
+    /// Of iOS, macOS and native code.
+    Program {
+        data: Vec<u8>,
+        /// By their paths at the time of building.
+        sources: HashMap<String, String>,
+        starts: Starts,
+    },
+}
+
+/// What the reader made of a file, as it is stored: the kind, some JSON, and the data of
+/// `symbolic`.
+pub(crate) struct Quick;
+
+impl Quick {
+    /// The JSON is the names of the sources that are not of the app.
+    pub const SCRIPT: u8 = 1;
+    /// The JSON is the sources by their paths.
+    pub const PROGRAM: u8 = 2;
+    /// The JSON says nothing.
+    const PROGUARD: u8 = 3;
+
+    /// Writes all but the data.
+    pub fn start(out: &mut impl Write, kind: u8, json: &[u8]) -> std::io::Result<()> {
+        out.write_all(&[kind])?;
+        out.write_all(&(json.len() as u64).to_le_bytes())?;
+        out.write_all(json)
+    }
+
+    /// None if it is cut off, or another version made it.
+    pub fn read(mut from: impl Read) -> Option<Map> {
+        let mut start = [0; 9];
+        from.read_exact(&mut start).ok()?;
+        let [kind, length @ ..] = start;
+        let mut json = vec![];
+        let mut first = from.by_ref().take(u64::from_le_bytes(length));
+        first.read_to_end(&mut json).ok()?;
+        let mut data = vec![];
+        from.read_to_end(&mut data).ok()?;
+        let starts = Starts::default();
+        match kind {
+            Self::SCRIPT => {
+                SourceMapCache::parse(&data).ok()?;
+                let ignored = serde_json::from_slice(&json).ok()?;
+                Some(Map::Script {
+                    data,
+                    ignored,
+                    starts,
+                })
+            }
+            Self::PROGRAM => {
+                SymCache::parse(&data).ok()?;
+                let sources = serde_json::from_slice(&json).ok()?;
+                Some(Map::Program {
+                    data,
+                    sources,
+                    starts,
+                })
+            }
+            Self::PROGUARD => {
+                proguard::ProguardCache::parse(&data).ok()?;
+                Some(Map::Proguard { data })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Where in the source an address of a program is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProgramPlace {
+    /// Without what it takes and gives back.
+    pub name: String,
+    pub full_name: String,
+    pub path: Option<String>,
+    /// 0: unknown.
+    pub line: u32,
+    pub context: Option<stack::Context>,
+}
+
+/// A text that refuses to get longer than [`MAX_NAME`].
+struct Short(String);
+
+impl std::fmt::Write for Short {
+    fn write_str(&mut self, part: &str) -> std::fmt::Result {
+        if self.0.len() + part.len() > MAX_NAME {
+            return Err(std::fmt::Error);
+        }
+        self.0.push_str(part);
+        Ok(())
+    }
+}
+
+/// The name of a function in C++ or Rust as it was written. Names can refer to their own
+/// parts, so that 200 bytes become a million. Such ones stay as they are.
+fn demangle(name: &Name<'_>, options: DemangleOptions) -> String {
+    let text = name.as_str();
+    if text.len() > MAX_NAME {
+        return clean(text);
+    }
+    let found = match rustc_demangle::try_demangle(text) {
+        Ok(rust) => {
+            let mut short = Short(String::new());
+            let written = std::fmt::write(&mut short, format_args!("{rust:#}"));
+            written.is_ok().then_some(short.0)
+        }
+        // Has the same limit.
+        Err(_) => name.demangle(options),
+    };
+    clean(found.as_deref().unwrap_or(text))
+}
+
+/// A name from outside.
+pub fn demangled(name: &str) -> String {
+    demangle(&Name::from(name), DemangleOptions::complete())
 }
 
 pub enum HermesMap {
@@ -165,10 +298,14 @@ struct Ignored {
 impl Map {
     pub async fn read(packed: Bytes) -> Result<Self, &'static str> {
         const WRONG: &str = "The uploaded file cannot be read";
+        if is_program(&packed) {
+            let answer = reader::read(Quick::PROGRAM, packed.to_vec()).await?;
+            return Quick::read(&answer[..]).ok_or("The symbols cannot be read");
+        }
         // A panic in a parser is one bad file, not the end of ingestion.
         let plain =
             tokio::task::spawn_blocking(move || -> Result<Result<_, Self>, &'static str> {
-                Ok(match unpack(&packed)? {
+                Ok(match unpack(&packed, MAX_UNPACKED)? {
                     (HERMES_MAP, plain) => Err(Self::hermes(&plain)?),
                     (PROGUARD, plain) => Err(Self::proguard(&plain)?),
                     (_, plain) => Ok((ignored(&script_and_map(&plain)?.1), plain)),
@@ -178,47 +315,39 @@ impl Map {
             Ok(script) => script,
             Err(map) => return Ok(map),
         };
+        let data = reader::read(Quick::SCRIPT, plain).await?;
+        SourceMapCache::parse(&data).map_err(|_| "The source map cannot be read")?;
         Ok(Self::Script {
-            data: reader::read(plain).await?,
+            data,
             ignored,
             starts: Starts::default(),
         })
     }
 
-    /// What the reader made of a script, to be stored.
+    /// What was made of a file, to be stored. Hermes maps have no such form.
     fn pack_quick(&self) -> Option<std::io::Result<Vec<u8>>> {
-        let Self::Script { data, ignored, .. } = self else {
-            return None;
-        };
-        let pack = || {
-            let ignored = serde_json::to_vec(ignored)?;
+        let pack = |kind, json: serde_json::Result<Vec<u8>>, data: &[u8]| {
             let mut packed = zstd::Encoder::new(vec![], 1)?;
-            packed.write_all(&(ignored.len() as u64).to_le_bytes())?;
-            packed.write_all(&ignored)?;
+            Quick::start(&mut packed, kind, &json?)?;
             packed.write_all(data)?;
             packed.finish()
         };
-        Some(pack())
+        match self {
+            Self::Script { data, ignored, .. } => {
+                Some(pack(Quick::SCRIPT, serde_json::to_vec(ignored), data))
+            }
+            Self::Program { data, sources, .. } => {
+                Some(pack(Quick::PROGRAM, serde_json::to_vec(sources), data))
+            }
+            Self::Proguard { data } => Some(pack(Quick::PROGUARD, Ok(b"null".to_vec()), data)),
+            Self::Hermes { .. } => None,
+        }
     }
 
     /// None if another version of the reader made it.
     fn read_quick(packed: &[u8]) -> Option<Self> {
         let plain = zstd::Decoder::with_buffer(packed).ok()?;
-        let mut plain = plain.take((MAX_UNPACKED as u64 + reader::MAX_ANSWER) * 2);
-        let mut length = [0; 8];
-        plain.read_exact(&mut length).ok()?;
-        let mut ignored = vec![];
-        let mut names = plain.by_ref().take(u64::from_le_bytes(length));
-        names.read_to_end(&mut ignored).ok()?;
-        let ignored = serde_json::from_slice(&ignored).ok()?;
-        let mut data = vec![];
-        plain.read_to_end(&mut data).ok()?;
-        SourceMapCache::parse(&data).ok()?;
-        Some(Self::Script {
-            data,
-            ignored,
-            starts: Starts::default(),
-        })
+        Quick::read(plain.take((MAX_UNPACKED as u64 + reader::MAX_ANSWER) * 2))
     }
 
     /// The memory that it takes, more or less.
@@ -226,6 +355,10 @@ impl Map {
         match self {
             Self::Script { data, .. } | Self::Proguard { data } => data.len(),
             Self::Hermes { size, .. } => *size,
+            Self::Program { data, sources, .. } => {
+                let sources = sources.iter().map(|(path, text)| path.len() + text.len());
+                data.len() + sources.sum::<usize>()
+            }
         }
     }
 
@@ -329,6 +462,38 @@ impl Map {
         cache.remap_class(class).map(clean)
     }
 
+    /// By an address from the start of the program. The function that was called first comes
+    /// first, if several were put into one.
+    pub fn find_in_program(&self, address: u64) -> Vec<ProgramPlace> {
+        let Self::Program {
+            data,
+            sources,
+            starts,
+        } = self
+        else {
+            return vec![];
+        };
+        let Ok(cache) = SymCache::parse(data) else {
+            return vec![];
+        };
+        let places = cache.lookup(address).take(MAX_PLACES).map(|found| {
+            let name = found.function().name_for_demangling();
+            let path = found.file().map(|file| file.full_path());
+            let source = path.as_deref().and_then(|path| source_of(sources, path));
+            let line = (found.line() as usize).saturating_sub(1);
+            ProgramPlace {
+                name: demangle(&name, DemangleOptions::name_only()),
+                full_name: demangle(&name, DemangleOptions::complete()),
+                line: found.line(),
+                context: source.and_then(|source| starts.around(source, line)),
+                path: path.as_deref().map(clean),
+            }
+        });
+        let mut places: Vec<_> = places.collect();
+        places.reverse();
+        places
+    }
+
     /// Of a place in the script. Numbers from 1.
     pub fn find(&self, line: u32, column: u32) -> Option<Place> {
         let Self::Script {
@@ -360,6 +525,20 @@ impl Map {
             context,
         })
     }
+}
+
+/// Swift writes some paths without their first part. Then the name of the file is enough, if
+/// only one has it.
+fn source_of<'a>(sources: &'a HashMap<String, String>, path: &str) -> Option<&'a str> {
+    if let Some(source) = sources.get(path) {
+        return Some(source);
+    }
+    let name = stack::file_name(path);
+    let mut all = sources
+        .iter()
+        .filter(|(path, _)| stack::file_name(path) == name);
+    let found = all.next()?;
+    all.next().is_none().then_some(found.1)
 }
 
 fn ignored(map: &str) -> HashSet<String> {
@@ -485,17 +664,22 @@ pub struct Symbols {
     fetcher: Fetcher,
     /// Addresses that did not answer in time.
     late: moka::sync::Cache<(TeamId, String), ()>,
-    /// How long events waited for scripts, by whether these come from the web. Strangers
-    /// can use up only that part.
-    waited: moka::sync::Cache<(TeamId, bool), Arc<AtomicU64>>,
+    /// How long events waited for what comes from the web.
+    waited: moka::sync::Cache<TeamId, Arc<AtomicU64>>,
 }
 
 impl Symbols {
     pub fn new(context: Context) -> Self {
+        let room = (context.config.cache_bytes / 8).max(LEAST_CACHE);
         let maps = moka::future::Cache::builder()
-            .max_capacity(context.config.cache_bytes / 8)
-            .weigher(|key: &String, map: &Loaded| {
+            .max_capacity(room)
+            .weigher(move |key: &String, map: &Loaded| {
                 let size = map.as_ref().map_or(0, |map| map.size()) + key.len() + 200;
+                let size = match map.as_deref() {
+                    // One of any size may stay, as reading it again takes seconds.
+                    Ok(Map::Hermes { .. }) => (size as u64).min(room),
+                    _ => size as u64,
+                };
                 u32::try_from(size).unwrap_or(u32::MAX)
             })
             .time_to_idle(Duration::from_secs(30 * 60))
@@ -534,15 +718,16 @@ impl Symbols {
         // Uploads first, as anybody can name scripts.
         known.sort_by(|(a, x), (b, y)| (x.is_fetched, x.size, a).cmp(&(y.is_fetched, y.size, b)));
         for (name, known) in &known {
-            if let (Some(key), true) = (&known.file_key, known.is_ready) {
+            let failure = known.failure.clone().filter(|_| !known.is_due);
+            if let (Some(key), true, None) = (&known.file_key, known.is_ready, &failure) {
                 let map = match held > MAX_HELD {
                     true => Err(missing("Too many large source maps at once")),
                     false => self.map(team, key, known).await?,
                 };
                 held += map.as_ref().map_or(0, |map| map.size());
                 maps.insert(name.clone(), map);
-            } else if let Some(reason) = known.failure.clone().filter(|_| !known.is_due) {
-                let may_be_plain = true;
+            } else if let Some(reason) = failure {
+                let may_be_plain = known.is_fetched;
                 maps.insert(
                     name.clone(),
                     Err(Missing {
@@ -567,7 +752,7 @@ impl Symbols {
                 wanted.push(url.clone());
             }
         }
-        let waited = self.waited.get_with((team, true), Arc::default);
+        let waited = self.waited.get_with(team, Arc::default);
         wanted.retain(|url| !self.late.contains_key(&(team, url.clone())));
         if wanted.is_empty() || waited.load(Ordering::Relaxed) > MAX_WAIT {
             return Ok(maps);
@@ -618,7 +803,7 @@ impl Symbols {
         let rows = sqlx::query(
             "SELECT ref, file_key, size, content_hash IS NOT NULL AS is_ready, failure_reason, \
                  is_fetched, \
-                 is_fetched AND updated_at < now() - interval '1 day' AS is_due, \
+                 updated_at < now() - interval '1 day' AS is_due, \
                  last_used < now() - interval '1 day' AS is_old \
              FROM error_symbol_sets WHERE team_id = $1 AND ref = ANY($2)",
         )
@@ -660,18 +845,25 @@ impl Symbols {
         if let Some(map) = self.maps.get(key).await {
             return Ok(map);
         }
-        if let Some(map) = self.quick(key).await? {
-            let map = Ok(Arc::new(map));
-            self.maps.insert(key.to_owned(), map.clone()).await;
-            return Ok(map);
-        }
-        let waited = self.waited.get_with((team, known.is_fetched), Arc::default);
-        if waited.load(Ordering::Relaxed) > MAX_WAIT {
+        let waited = self.waited.get_with(team, Arc::default);
+        if known.is_fetched && waited.load(Ordering::Relaxed) > MAX_WAIT {
             return Ok(Err(missing("Reading the source maps took too long")));
         }
         let start = tokio::time::Instant::now();
-        let size = known.size.max(0) as u64;
-        let data = self.context.blobs.get(key, 0..size).await;
+        let map = self.stored(key, known.size).await?;
+        if known.is_fetched {
+            let taken = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+            waited.fetch_add(taken, Ordering::Relaxed);
+        }
+        self.maps.insert(key.to_owned(), map.clone()).await;
+        Ok(map)
+    }
+
+    async fn stored(&self, key: &str, size: i64) -> Result<Loaded, ApiError> {
+        if let Some(map) = self.quick(key).await? {
+            return Ok(Ok(Arc::new(map)));
+        }
+        let data = self.context.blobs.get(key, 0..size.max(0) as u64).await;
         let data = match data {
             Ok(data) => data,
             Err(BlobError::NotFound | BlobError::InvalidKey) => {
@@ -683,9 +875,17 @@ impl Symbols {
         if let Ok(map) = &map {
             self.keep_quick(key, map).await;
         }
-        let taken = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        waited.fetch_add(taken, Ordering::Relaxed);
-        self.maps.insert(key.to_owned(), map.clone()).await;
+        // One that fails can take a minute for which all projects wait. It is tried again
+        // after a day, as there may be more memory then.
+        let failure = map.as_ref().err().map(|missing| &missing.reason);
+        sqlx::query(
+            "UPDATE error_symbol_sets SET failure_reason = $2, updated_at = now() \
+             WHERE file_key = $1 AND (failure_reason IS NOT NULL OR $2 IS NOT NULL)",
+        )
+        .bind(key)
+        .bind(failure)
+        .execute(&self.context.postgres)
+        .await?;
         Ok(map)
     }
 
@@ -855,7 +1055,10 @@ mod tests {
         // Packed 100 MB of zeros.
         let bomb = pack("", &"0".repeat(100 << 20)).unwrap();
         assert!(bomb.len() < 100_000);
-        assert_eq!(unpack(&bomb).unwrap_err(), "The source map is too large");
+        assert_eq!(
+            unpack(&bomb, MAX_UNPACKED).unwrap_err(),
+            "The source map is too large"
+        );
     }
 
     #[tokio::test]
@@ -869,8 +1072,20 @@ mod tests {
         for end in 0..packed.len() {
             assert!(Map::read_quick(&packed[..end]).is_none(), "{end}");
         }
-        let other = zstd::encode_all(&b"\x02\0\0\0\0\0\0\0[]another version"[..], 1).unwrap();
+        let other = zstd::encode_all(&b"\x01\x02\0\0\0\0\0\0\0[]another version"[..], 1).unwrap();
         assert!(Map::read_quick(&other).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_mapping_of_android_is_kept() {
+        let text = "com.shop.Cart -> a.b:\n    1:1:void pay():7:7 -> c\n";
+        let packed = pack_as(PROGUARD, text.as_bytes()).unwrap();
+        let map = Map::read(packed.into()).await.unwrap();
+        let packed = map.pack_quick().unwrap().unwrap();
+        let again = Map::read_quick(&packed).unwrap();
+        let places = again.find_in_java("a.b", "c", 1, None);
+        assert_eq!(places, map.find_in_java("a.b", "c", 1, None));
+        assert_eq!((&*places[0].class, places[0].line), ("com.shop.Cart", 7));
     }
 
     /// Each of these numbers once took a copy of the name.

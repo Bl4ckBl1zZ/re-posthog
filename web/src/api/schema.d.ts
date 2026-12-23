@@ -2125,6 +2125,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/error_tracking/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the tags that issues have or that rules give. */
+        get: operations["listErrorTags"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/event_definitions": {
         parameters: {
             query?: never;
@@ -4934,6 +4951,8 @@ export interface components {
             last_notified_at?: string | null;
             /** Format: double */
             last_value?: number | null;
+            /** @description Why an alert that was moved from PostHog is off, and what to do. */
+            moved_note?: string | null;
             name: string;
             /** Format: date-time */
             next_check_at?: string | null;
@@ -4955,9 +4974,14 @@ export interface components {
             /** Format: uuid */
             id: string;
             message_customized: boolean;
+            /**
+             * @description It was moved from PostHog and gets nothing until somebody enters an address: add a new
+             *     one that `replaces` it.
+             */
+            needs_address: boolean;
             /** @description `slack`, `discord`, `teams` or `webhook`. */
             type: string;
-            /** @description Only the scheme and the host. */
+            /** @description Only the scheme and the host. Without an address, the channel at PostHog. */
             webhook_url: string;
         };
         AlertDestinationId: {
@@ -5215,14 +5239,15 @@ export interface components {
             /** Format: int64 */
             value: number;
         };
-        /** @description One of `status`, `severity` and `assignee`, as `action` says. */
+        /** @description One of `status`, `severity`, `assignee` and `tag`, as `action` says. */
         BulkChange: {
-            /** @description `set_status`, `set_severity` or `assign` */
+            /** @description `set_status`, `set_severity`, `assign`, `add_tag` or `remove_tag` */
             action: string;
             assignee?: components["schemas"]["Assignee"] | null;
             ids: string[];
             severity?: components["schemas"]["Severity"] | null;
             status?: components["schemas"]["Status"] | null;
+            tag?: string | null;
         };
         BulkDelete: {
             /** @description 1 to 1000. */
@@ -5651,6 +5676,8 @@ export interface components {
             /** @description Secret ones that are set are `{"secret": true}`. */
             inputs: Record<string, never>;
             last_day: components["schemas"]["DeliveryCounts"];
+            /** @description Why one that was moved from PostHog is off, and what to do. */
+            moved_note?: string | null;
             name: string;
             template_id: string;
             /** Format: date-time */
@@ -5862,6 +5889,9 @@ export interface components {
              * @description Of suppression: the part that is dropped, from 0 to 1.
              */
             sampling_rate: number;
+            severity?: components["schemas"]["Severity"] | null;
+            /** @description Of tag rules. */
+            tag?: string | null;
         };
         ErrorUse: {
             /** Format: int64 */
@@ -6244,7 +6274,11 @@ export interface components {
             /** @description `hour` or `day`, in UTC. */
             interval: string;
             last_run?: components["schemas"]["ExportRun"] | null;
+            /** @description Why one that was moved from PostHog is off, and what to check. */
+            moved_note?: string | null;
             name: string;
+            /** @description It was moved without its access key, so somebody has to enter one. */
+            needs_key: boolean;
             prefix: string;
             region: string;
             /** Format: date-time */
@@ -6589,6 +6623,7 @@ export interface components {
             resolved_at?: string | null;
             severity?: components["schemas"]["Severity"] | null;
             status: components["schemas"]["Status"];
+            tags: string[];
         };
         /** @description What is missing stays as it is. */
         IssueChange: {
@@ -6765,6 +6800,11 @@ export interface components {
             severity: components["schemas"]["Severity"] | null;
             /** @default null */
             status: components["schemas"]["Status"] | null;
+            /**
+             * @description None: all of them.
+             * @default null
+             */
+            tag: string | null;
         };
         ListedIssue: components["schemas"]["Issue"] & {
             aggregations: components["schemas"]["Numbers"];
@@ -6975,6 +7015,11 @@ export interface components {
             chunk_ids_to_upload: string[];
         };
         NewAlertDestination: {
+            /**
+             * Format: uuid
+             * @description Another one of this alert, which goes away.
+             */
+            replaces?: string | null;
             /** @description `slack`, `discord`, `teams` or `webhook`. */
             type: string;
             webhook_url: string;
@@ -7092,7 +7137,7 @@ export interface components {
             volume_buckets: components["schemas"]["Bucket"][];
         };
         /** @enum {string} */
-        Order: "last_seen" | "first_seen" | "occurrences" | "users" | "sessions";
+        Order: "last_seen" | "first_seen" | "occurrences" | "users" | "sessions" | "severity";
         Organization: {
             /** @description Without it no link works for people without an account. Pages of surveys do. */
             allow_publicly_shared_resources: boolean;
@@ -7213,6 +7258,8 @@ export interface components {
                 last_notified_at?: string | null;
                 /** Format: double */
                 last_value?: number | null;
+                /** @description Why an alert that was moved from PostHog is off, and what to do. */
+                moved_note?: string | null;
                 name: string;
                 /** Format: date-time */
                 next_check_at?: string | null;
@@ -7788,6 +7835,13 @@ export interface components {
                 integration_id?: number | null;
                 /** Format: int32 */
                 interval: number;
+                /** @description Why a subscription that was moved from PostHog is off, and what to do. */
+                moved_note?: string | null;
+                /**
+                 * @description `target_value` is the channel at PostHog, and nothing is sent until somebody enters the
+                 *     address of an incoming webhook for it.
+                 */
+                needs_address: boolean;
                 /**
                  * Format: date-time
                  * @description Null if there is no other one.
@@ -7953,6 +8007,8 @@ export interface components {
         };
         /** @description Persons by what was asked for. Unknown ones are missing. */
         PersonsByKey: {
+            /** @description These exist, but the answer would be too large with them. Ask for them alone. */
+            left_out: string[];
             results: {
                 [key: string]: components["schemas"]["Person"];
             };
@@ -8465,6 +8521,8 @@ export interface components {
             filters?: Record<string, never> | null;
             /** Format: double */
             sampling_rate?: number | null;
+            severity?: components["schemas"]["Severity"] | null;
+            tag?: string | null;
         };
         RuleList: {
             results: components["schemas"]["ErrorRule"][];
@@ -8849,6 +8907,13 @@ export interface components {
             integration_id?: number | null;
             /** Format: int32 */
             interval: number;
+            /** @description Why a subscription that was moved from PostHog is off, and what to do. */
+            moved_note?: string | null;
+            /**
+             * @description `target_value` is the channel at PostHog, and nothing is sent until somebody enters the
+             *     address of an incoming webhook for it.
+             */
+            needs_address: boolean;
             /**
              * Format: date-time
              * @description Null if there is no other one.
@@ -9212,6 +9277,9 @@ export interface components {
         };
         /** @enum {string} */
         TagAction: "add" | "remove" | "set";
+        TagList: {
+            results: string[];
+        };
         Tagged: {
             /** Format: int64 */
             id: number;
@@ -13935,6 +14003,8 @@ export interface operations {
                 pinned?: boolean;
                 /** @description Id of a user. */
                 created_by?: number;
+                /** @description Those that were deleted in the last 24 hours, the last one first, instead of the others. */
+                deleted?: boolean;
                 /** @description `name`, `created_at`, `last_accessed_at` or `pinned`, with `-` for the reverse. */
                 order?: string;
             };
@@ -15706,7 +15776,7 @@ export interface operations {
             header?: never;
             path: {
                 team_id: number;
-                kind: "grouping_rules" | "suppression_rules" | "assignment_rules";
+                kind: "grouping_rules" | "suppression_rules" | "assignment_rules" | "severity_rules" | "tag_rules";
             };
             cookie?: never;
         };
@@ -15752,7 +15822,7 @@ export interface operations {
             header?: never;
             path: {
                 team_id: number;
-                kind: "grouping_rules" | "suppression_rules" | "assignment_rules";
+                kind: "grouping_rules" | "suppression_rules" | "assignment_rules" | "severity_rules" | "tag_rules";
             };
             cookie?: never;
         };
@@ -15810,7 +15880,7 @@ export interface operations {
             header?: never;
             path: {
                 team_id: number;
-                kind: "grouping_rules" | "suppression_rules" | "assignment_rules";
+                kind: "grouping_rules" | "suppression_rules" | "assignment_rules" | "severity_rules" | "tag_rules";
             };
             cookie?: never;
         };
@@ -15868,7 +15938,7 @@ export interface operations {
             header?: never;
             path: {
                 team_id: number;
-                kind: "grouping_rules" | "suppression_rules" | "assignment_rules";
+                kind: "grouping_rules" | "suppression_rules" | "assignment_rules" | "severity_rules" | "tag_rules";
                 id: string;
             };
             cookie?: never;
@@ -15913,7 +15983,7 @@ export interface operations {
             header?: never;
             path: {
                 team_id: number;
-                kind: "grouping_rules" | "suppression_rules" | "assignment_rules";
+                kind: "grouping_rules" | "suppression_rules" | "assignment_rules" | "severity_rules" | "tag_rules";
                 id: string;
             };
             cookie?: never;
@@ -16457,6 +16527,51 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Download"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listErrorTags: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TagList"];
                 };
             };
             401: {

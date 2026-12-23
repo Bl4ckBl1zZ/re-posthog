@@ -25,6 +25,7 @@ moka = { workspace = true, features = ["sync"] }
 proguard.workspace = true
 regex.workspace = true
 reqwest.workspace = true
+rustc-demangle.workspace = true
 rustix.workspace = true
 semver.workspace = true
 serde.workspace = true
@@ -33,12 +34,14 @@ sha2.workspace = true
 sourcemap.workspace = true
 sqlx.workspace = true
 symbolic.workspace = true
+symbolic-demangle.workspace = true
 tokio-util.workspace = true
 tokio = { workspace = true, features = ["process"] }
 tracing.workspace = true
 utoipa-axum.workspace = true
 utoipa.workspace = true
 uuid.workspace = true
+zip.workspace = true
 zstd.workspace = true
 
 [dev-dependencies]

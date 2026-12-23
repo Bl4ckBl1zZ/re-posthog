@@ -64,10 +64,6 @@ const LEFT: &[(&str, &str)] = &[
         "links between flags and dashboards",
     ),
     (
-        "posthog_errortrackingstackframe",
-        "source lines next to old errors",
-    ),
-    (
         "posthog_errortrackingissuefingerprint",
         "fingerprints of an older version",
     ),
@@ -75,15 +71,6 @@ const LEFT: &[(&str, &str)] = &[
     (
         "posthog_errortrackingbypassrule",
         "rules of error tracking that let events pass",
-    ),
-    (
-        "posthog_errortrackingseverityrule",
-        "rules for the severity of issues",
-    ),
-    ("posthog_errortrackingissuetag", "tags of issues"),
-    (
-        "posthog_errortrackingissuetagrule",
-        "rules for tags of issues",
     ),
     (
         "posthog_errortrackingissuecohort",

@@ -51,6 +51,7 @@ const destination = (more: Partial<Destination>): Destination => ({
   filters: { events: [{ id: 'signed_up', name: 'signed_up', type: 'events' }] },
   enabled: true,
   disabled_reason: null,
+  moved_note: null,
   failures: 0,
   failing_since: null,
   created_at: ago(5000),
@@ -125,6 +126,8 @@ export const destinations = mockState(() => ({
       exclude_events: [],
       enabled: true,
       disabled_reason: null,
+      moved_note: null,
+      needs_key: false,
       exported_until: '2026-12-22T00:00:00Z',
       created_at: ago(9000),
       updated_at: ago(9000),
@@ -183,6 +186,7 @@ export const mock: MockFeature = (world) => {
       if (change.inputs) checkUrl(change.inputs)
       Object.assign(item, change, change.inputs && { inputs: hide(item.template_id, change.inputs) })
       if (change.enabled !== undefined) item.disabled_reason = null
+      if (change.enabled) item.moved_note = null
       return item
     },
     'DELETE /api/projects/:team/destinations/:id': ({ params }) => {
@@ -201,7 +205,7 @@ export const mock: MockFeature = (world) => {
     'GET /api/projects/:team/batch_exports': () => state.exports,
     'POST /api/projects/:team/batch_exports': ({ body }) => {
       const { access_key_id: _id, secret_access_key: _key, ...rest } = body
-      const base = { enabled: true, disabled_reason: null, last_run: null, exported_until: ago(0) }
+      const base = { enabled: true, disabled_reason: null, moved_note: null, needs_key: false, last_run: null, exported_until: ago(0) }
       const times = { created_at: ago(0), updated_at: ago(0) }
       const item = { ...base, ...times, ...rest, id: `x${state.exports.length}` } as unknown as BatchExport
       state.exports.push(item)
@@ -212,7 +216,7 @@ export const mock: MockFeature = (world) => {
     'GET /api/projects/:team/batch_exports/:id': ({ params }) => find(state.exports, params['id']),
     'PATCH /api/projects/:team/batch_exports/:id': ({ params, body }) => {
       const { access_key_id: _id, secret_access_key: _key, ...rest } = body
-      return Object.assign(find(state.exports, params['id']), rest)
+      return Object.assign(find(state.exports, params['id']), rest, rest['enabled'] === true && { moved_note: null })
     },
     'DELETE /api/projects/:team/batch_exports/:id': ({ params }) => {
       state.exports.splice(state.exports.indexOf(find(state.exports, params['id'])), 1)
