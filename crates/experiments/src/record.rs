@@ -295,12 +295,10 @@ pub async fn show(
             link
         });
         let saved_metrics: Vec<Value> = saved.collect();
-        let metrics = [&one.metrics, &one.metrics_secondary];
-        let mut metrics = metrics.into_iter().filter_map(Value::as_array).flatten();
-        let is_legacy = metrics.any(crate::metric::is_legacy)
-            || saved_metrics
-                .iter()
-                .any(|link| crate::metric::is_legacy(&link["query"]));
+        let own = [&one.metrics, &one.metrics_secondary];
+        let own = own.into_iter().filter_map(Value::as_array).flatten();
+        let shared = saved_metrics.iter().map(|link| &link["query"]);
+        let is_legacy = own.chain(shared).any(crate::metric::is_legacy);
         let status = match one.state() {
             State::Draft => "draft",
             State::Running if !flag.active => "paused",
