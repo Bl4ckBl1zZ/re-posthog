@@ -421,6 +421,12 @@ new events per second for a minute, and queries over all properties of all event
 
 No event was refused, lost or doubled.
 
+Over 90 million events in ClickHouse alone (2 CPUs, 2 GB, `insight-speed pressure`), on a slow machine: no
+insert failed in any case, and the longest took 2.1 s. While one person had 20 such queries open, a
+small question of somebody else took 3 to 4 s. Three people with a slow query each take all
+places, so a fourth one waits until a query ends: 22 s there. If ClickHouse does refuse an insert,
+the app keeps the events in its log and sends them again until they are stored.
+
 ## Deletes that ClickHouse loses
 Found with ClickHouse 26.8.72.6: if several `DELETE FROM` or `ALTER TABLE ... UPDATE` for one
 table are sent at the same time, one can be lost. It returns without an error and

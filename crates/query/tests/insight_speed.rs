@@ -770,7 +770,6 @@ async fn pressure() {
         "phase", "inserts", "p50 ms", "most ms", "failed", "answers", "others ms", "gone ms"
     );
     let mut most = 0;
-    let mut waited = 0;
     let mut failed = 0;
     // How many people ask, how many queries each has open, and which ones.
     for (name, people, count, kind) in [
@@ -843,13 +842,14 @@ async fn pressure() {
         let moved = started_at(&context).await.abs_diff(started);
         assert!(moved < 3, "ClickHouse ended and began again");
         most = most.max(last);
-        waited = waited.max(others[others.len() / 2]);
+        // Three people have all places, so the next one waits for the end of a query.
+        let allowed = if people > 1 { 65_000 } else { 10_000 };
+        assert!(others[others.len() / 2] < allowed, "others are held up");
         failed += errors;
     }
     task.abort();
     assert_eq!(failed, 0, "events were not stored");
     assert!(most < 5000, "events had to wait");
-    assert!(waited < 10_000, "one person holds up the others");
 }
 
 fn request(query: Value, freshness: Freshness) -> QueryRequest {
