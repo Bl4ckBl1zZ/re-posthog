@@ -156,7 +156,7 @@ const lines = [
   "|---|---|---|---|",
   ...parts.map(({ name, usage: { services: s } }) => `| ${name} | ${round(s.clickhouse.cpuAverage)} % | ${round(s.postgres.cpuAverage)} % | ${round(s.app.cpuAverage)} % |`),
   "",
-  "| Events | Offered | Acknowledged | Visible | Missing / doubled / unknown | Seconds until all were visible after the load | Age of the newest visible event, median / p95 / highest | Longest waits for CPU |",
+  "| Events | Offered | Acknowledged | Visible | Missing / doubled / unknown | Seconds after the load until all events and recordings were visible | Age of the newest visible event, median / p95 / highest | Longest waits for CPU |",
   "|---|---|---|---|---|---|---|---|",
   ...loaded.map(({ name, load, checked, ages, usage }) => {
     const events = checked?.events;
