@@ -91,7 +91,6 @@ like that of any insight.
 - An alert is checked every 2 or 15 minutes. It cannot ask for "3 of the last 5 checks".
 
 - `trace_id` and `span_id` in SQL are upper-case hex, and not Base64.
-- An attribute that is missing is NULL in SQL, and not an empty text.
 - The message of the status of a span is kept.
 - Not there: metrics, intakes for Datadog, Vercel and Firehose, signed uploads, rules for
   retention by service, metrics from logs, and comparing the patterns of two times.
