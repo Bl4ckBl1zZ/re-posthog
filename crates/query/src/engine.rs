@@ -558,10 +558,17 @@ pub async fn load_target(
     )
     .bind(team.project_id)
     .fetch_all(postgres);
+    let issues = sqlx::query_as::<_, (String, String)>(
+        "SELECT id::text, into_id::text FROM error_merged_issues WHERE team_id = $1 \
+         ORDER BY id LIMIT 10000",
+    )
+    .bind(team.id)
+    .fetch_all(postgres);
     let groups = async { persons.group_types(team.project_id).await };
     let database =
-        async { futures::try_join!(properties, cohorts, actions).map_err(ApiError::from) };
-    let ((properties, cohorts, actions), group_types) = futures::try_join!(database, groups)?;
+        async { futures::try_join!(properties, cohorts, actions, issues).map_err(ApiError::from) };
+    let ((properties, cohorts, actions, issues), group_types) =
+        futures::try_join!(database, groups)?;
 
     let mut environment = Environment::new(team.id);
     // A wrong name cannot be saved, but it must not stop all queries either.
@@ -569,6 +576,7 @@ pub async fn load_target(
     environment.week_starts_monday = team.week_starts_monday;
     environment.person_properties_current = team.person_properties_current;
     environment.group_types = group_types;
+    environment.merged_issues = issues;
     environment.path_cleaning = path_cleaning(&team.path_cleaning_filters);
     environment.channel_rules = channel_rules(&team.settings["modifiers"]);
     environment.property_types = properties

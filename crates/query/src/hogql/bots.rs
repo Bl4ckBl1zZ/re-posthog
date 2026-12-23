@@ -48,6 +48,20 @@ static PARTS: LazyLock<[Vec<Sql>; 5]> = LazyLock::new(|| {
     })
 });
 
+/// Functions that say the same about any user agent. A second argument, the address, is not
+/// looked at.
+pub(crate) fn function(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "isLikelyBot" | "__preview_isBot" => "$virt_is_bot",
+        "getBotName" | "__preview_getBotName" => "$virt_bot_name",
+        "getBotOperator" | "__preview_getBotOperator" => "$virt_bot_operator",
+        "getBotType" | "__preview_getBotType" => "$virt_bot_type",
+        "getTrafficType" | "__preview_getTrafficType" => "$virt_traffic_type",
+        "getTrafficCategory" | "__preview_getTrafficCategory" => "$virt_traffic_category",
+        _ => return None,
+    })
+}
+
 /// The value of a property that is made from others, or `None` if it is a usual one.
 pub(crate) fn virtual_property(name: &str, agent: &Sql, lib: &Sql) -> Option<(Sql, Type)> {
     // Which part, and the texts for people and for events without a user agent.
@@ -57,6 +71,8 @@ pub(crate) fn virtual_property(name: &str, agent: &Sql, lib: &Sql) -> Option<(Sq
         "$virt_traffic_category" => Some((2, "regular", "no_user_agent")),
         "$virt_traffic_type" => Some((3, "Regular", "Automation")),
         "$virt_bot_operator" => Some((4, "", "")),
+        // Of `getBotType`.
+        "$virt_bot_type" => Some((2, "", "no_user_agent")),
         _ => return None,
     };
     let text = |value: &Sql| func("ifNull", [value.clone(), Sql::Text("")]);

@@ -51,6 +51,14 @@ stored as refused, and then not compared.
     COMPARE="--sections random --only trends" SNAPSHOT=seed4-10000-mixed cargo test -p app-tests --test differential -- --ignored --nocapture
     python3 tests/differential/wide.py "utc trends 45"      # shows the question
 
+`sql` asks the queries that PostHog's documentation and templates have (`sql_questions.json`, adapted to
+`mixed.py`), in a snapshot of its own. A project that has the traffic already can be asked without sending
+it again:
+
+    python3 -I tests/differential/sql_questions.py --to FILE -o sql.json.gz --parts FOLDER
+
+It compares rows, the names of columns, types and the number of rows. Floats may differ by 1 in 10^11.
+
 After a change to `traffic.py` or `definitions.py` the snapshots must be recorded
 again with the real PostHog.
 
@@ -88,6 +96,7 @@ are at exactly the events that the proxy broke.
 |---|---|
 | `traffic.py` | the generator; also prints the requests as JSON lines |
 | `definitions.py` | cohorts, flags, insights and HogQL |
+| `sql_questions.py`, `.json` | the section `sql` |
 | `collect.py` | sends, waits, reads back |
 | `check.py` | is one recording complete, compared with what was sent |
 | `compare.py` | finds and groups differences |
