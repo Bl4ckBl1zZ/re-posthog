@@ -652,8 +652,7 @@ impl<'a> Work<'a> {
         }
         if let Some(metrics) = &change.metrics_secondary {
             let metrics = metrics.clone().unwrap_or_else(|| json!([]));
-            next.metrics_secondary =
-                check_list(&metrics, &known, "metrics_secondary", &mut seen)?;
+            next.metrics_secondary = check_list(&metrics, &known, "metrics_secondary", &mut seen)?;
         }
         if change.metrics.is_some() || change.metrics_secondary.is_some() {
             let metrics = [&next.metrics, &next.metrics_secondary];
@@ -1447,7 +1446,12 @@ impl Work<'_> {
     pub async fn copy(&mut self, id: i64, copy: Copying, target: &Team) -> Result<i64> {
         let source = self.experiment(id).await?;
         let own = [&source.metrics, &source.metrics_secondary];
-        if own.into_iter().filter_map(Value::as_array).flatten().any(is_legacy) {
+        if own
+            .into_iter()
+            .filter_map(Value::as_array)
+            .flatten()
+            .any(is_legacy)
+        {
             let detail = "Experiments with metrics of an older version of PostHog cannot be \
                           copied. Replace or remove these metrics first.";
             return Err(ApiError::invalid("metrics", detail));

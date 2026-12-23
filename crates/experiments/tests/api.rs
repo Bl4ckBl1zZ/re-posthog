@@ -1383,12 +1383,14 @@ async fn results_day_by_day() {
     let path_of_shared = format!("experiment_saved_metrics/{}", shared["id"]);
     let mut query = shared["query"].clone();
     query["converted_from"] = before.clone();
-    api.ok("PATCH", &path_of_shared, json!({"query": query})).await;
+    api.ok("PATCH", &path_of_shared, json!({"query": query}))
+        .await;
     let renamed = api.ok("PATCH", &path_of_shared, named).await;
     assert_eq!(renamed["query"]["converted_from"], before);
     let same = api.ok("GET", &series(metric), Value::Null).await;
     assert_eq!(same["timeseries"], one["timeseries"]);
-    api.ok("PATCH", &path, json!({"metrics": made["metrics"]})).await;
+    api.ok("PATCH", &path, json!({"metrics": made["metrics"]}))
+        .await;
 
     // All days, when somebody asks for them. The first purchases are for 10 each.
     let ask = json!({"metric": {"uuid": metric}});
@@ -1720,17 +1722,29 @@ async fn metrics_of_older_versions() {
         .await
         .unwrap();
     let shown = api.ok("GET", &path, Value::Null).await;
-    assert_eq!((&shown["is_legacy"], &shown["metrics"]), (&json!(true), &old));
+    assert_eq!(
+        (&shown["is_legacy"], &shown["metrics"]),
+        (&json!(true), &old)
+    );
 
     // Beside them others can change, and each can be removed. But there are no new ones.
     let new = mean(event("buy"));
-    let more = api.ok("PATCH", &path, json!({"metrics": [trends, funnel, new]})).await;
+    let more = api
+        .ok("PATCH", &path, json!({"metrics": [trends, funnel, new], "allow_unknown_events": true}))
+        .await;
     assert_eq!(more["metrics"].as_array().unwrap().len(), 3);
     let less = api.ok("PATCH", &path, json!({"metrics": [funnel]})).await;
     assert_eq!(less["metrics"], json!([funnel]));
     let refused = json!({"metrics": [funnel, trends]});
-    api.refused("PATCH", &path, refused, "legacy metric kind").await;
-    api.refused("POST", &format!("{path}/duplicate/"), json!({}), "older version").await;
+    api.refused("PATCH", &path, refused, "legacy metric kind")
+        .await;
+    api.refused(
+        "POST",
+        &format!("{path}/duplicate/"),
+        json!({}),
+        "older version",
+    )
+    .await;
 
     api.ok("POST", &format!("{path}/launch"), Value::Null).await;
     let query = json!({"kind": "ExperimentQuery", "experiment_id": made["id"], "metric": funnel});
@@ -1747,10 +1761,12 @@ async fn metrics_of_older_versions() {
         .execute(&api.context.postgres)
         .await
         .unwrap();
-    let links = json!({"saved_metrics_ids": [{"id": shared["id"], "metadata": {"type": "primary"}}]});
+    let links =
+        json!({"saved_metrics_ids": [{"id": shared["id"], "metadata": {"type": "primary"}}]});
     assert_eq!(api.ok("PATCH", &path, links).await["is_legacy"], true);
     let replaced = format!("experiment_saved_metrics/{}", shared["id"]);
-    api.ok("PATCH", &replaced, json!({"query": mean(event("buy"))})).await;
+    api.ok("PATCH", &replaced, json!({"query": mean(event("buy"))}))
+        .await;
     let shown = api.ok("GET", &path, Value::Null).await;
     assert_eq!(shown["is_legacy"], false);
 }

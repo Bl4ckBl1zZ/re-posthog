@@ -470,7 +470,10 @@ pub const CONVERTED_FROM: &str = "converted_from";
 /// A kind of metric that PostHog had first, and calculates no more either.
 pub fn is_legacy(metric: &Value) -> bool {
     let kind = metric["kind"].as_str();
-    matches!(kind, Some("ExperimentTrendsQuery" | "ExperimentFunnelsQuery"))
+    matches!(
+        kind,
+        Some("ExperimentTrendsQuery" | "ExperimentFunnelsQuery")
+    )
 }
 
 /// The metric with what the experiment changes about a shared metric.
