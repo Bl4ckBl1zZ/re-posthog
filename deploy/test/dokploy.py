@@ -72,9 +72,7 @@ match sys.argv[1:]:
     case ["schedule", script]:
         schedule = do("schedule.create", name="backup", cronExpression="15 3 * * *", command="", shellType="bash",
                       scheduleType="dokploy-server", script=open(script).read())
-        do("schedule.runManually", scheduleId=schedule["scheduleId"])
-        done = ask("schedule.one", scheduleId=schedule["scheduleId"])["deployments"]
-        last = max(done, key=lambda deployment: deployment["createdAt"])
+        last = do("schedule.runManually", scheduleId=schedule["scheduleId"])
         print(open(last["logPath"]).read()[-3000:])
         if last["status"] != "done":
             sys.exit(f"the job is {last['status']}")
