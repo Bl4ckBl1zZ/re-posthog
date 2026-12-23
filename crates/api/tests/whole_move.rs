@@ -1,7 +1,8 @@
-//! The whole move from a PostHog with made-up data, as `docs/migration.md` tells it, in six
+//! The whole move from a PostHog with made-up data, as `docs/migration.md` tells it, in seven
 //! steps: `copy` (check and first copy), `mirror`, `history` (with changes there and a second
 //! copy), `ask` (verify with insights and flags over HTTP), `finish` (cutover, events
-//! after it) and `back` (whole_move/back.rs: clients that go back and come again). Prints the time and the memory of each command.
+//! after it), `back` (whole_move/back.rs: clients that go back and come again) and `issues`
+//! (tests/differential/moved_issues.py). Prints the time and the memory of each command.
 //!
 //! With `REFERENCE_CREDENTIALS` it moves the reference PostHog. Each step saves its result in
 //! `$LANE_DIR/whole_move` and is left out the next time, so it goes on after a stop:
@@ -115,7 +116,9 @@ const EXPECTED_DRY: Expected = &[
     ),
 ];
 
-const STEPS: [&str; 6] = ["copy", "mirror", "history", "ask", "finish", "back"];
+const STEPS: [&str; 7] = [
+    "copy", "mirror", "history", "ask", "finish", "back", "issues",
+];
 
 fn client(url: &str, database: &str, user: &str, password: &str) -> ClickHouse {
     ClickHouse::new(clickhouse::Config {
@@ -471,7 +474,8 @@ impl World {
             "history" => self.history().await,
             "ask" => self.ask().await,
             "finish" => self.finish().await,
-            _ => self.back().await,
+            "back" => self.back().await,
+            _ => self.issues().await,
         };
         let seconds = start.elapsed().as_secs();
         println!("STEP {name} done in {seconds} s: {more}");
@@ -668,16 +672,17 @@ impl World {
             let report: Value = serde_json::from_str(&out).unwrap();
             all.push(self.compared(&report, time.contains(&"--old-flags")));
         }
-        self.look(&server.url).await;
+        // Its findings do not stop the move: the later steps have to be seen too.
+        self.look(&server.url, "AFTER_MOVE").await;
         server.stop().await;
         json!(all)
     }
 
     /// Lets a program look at both servers, as a team does after the move:
     /// `AFTER_MOVE=<tests/reference/after-move>`. It gets a file for each server.
-    async fn look(&self, url: &str) {
-        let Ok(program) = std::env::var("AFTER_MOVE") else {
-            return;
+    async fn look(&self, url: &str, name: &str) -> bool {
+        let Ok(program) = std::env::var(name) else {
+            return true;
         };
         let old = std::env::var("REFERENCE_CREDENTIALS").unwrap();
         let read = std::fs::read(&old).unwrap();
@@ -690,8 +695,19 @@ impl World {
             let mut command = std::process::Command::new("bash");
             command.arg(program).arg(old).arg(new).status().unwrap()
         });
-        // Its findings do not stop the move: the later steps have to be seen too.
-        println!("LOOKED {}", run.await.unwrap());
+        let status = run.await.unwrap();
+        println!("LOOKED {name} {status}");
+        status.success()
+    }
+
+    /// New exceptions belong to the issues that were moved. `AFTER_ALL=<a script>`, as in
+    /// [`look`](Self::look). It is the last step, because it sends events that are only here.
+    async fn issues(&self) -> Value {
+        let server = self.server(false).await;
+        let is_fine = self.look(&server.url, "AFTER_ALL").await;
+        server.stop().await;
+        assert!(is_fine, "an error did not stay in its issue, see above");
+        json!({})
     }
 
     /// Prints what verify has compared, and wants that it was something.

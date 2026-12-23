@@ -59,8 +59,19 @@ it again:
 
 It compares rows, the names of columns, types and the number of rows. Floats may differ by 1 in 10^11,
 and JSON text may have its keys in another order: the last line says in how many questions.
-`sql_questions_next.json` collects questions for the next recording. Nothing reads it yet: changing
-`sql_questions.json` makes the present one useless.
+`sql_questions_next.json` has questions that came after it: changing `sql_questions.json` makes that
+recording useless. They are in the section `asked`.
+
+`--kind full` sends the traffic of `full.py`: calls of AI models, exceptions, bots, recordings. The sections
+for it, in `pages.py`, ask what these pages show: `ai`, `errors`, `bots`, `replays`, and `logs`
+(`logs_section.py`), which has a snapshot of its own because its times count from now. `asked` has questions
+to the traffic of `mixed.py` that came later: `g2_questions.json` and `sql_questions_next.json`. In these
+sections a column of SQL without a name may be called differently.
+
+    SNAPSHOT=seed5-6000-full cargo test -p app-tests --test differential -- --ignored --nocapture
+
+`dashboards.py OLD NEW` opens every dashboard at the old and the new server after a move and compares
+its tiles.
 
 After a change to `traffic.py` or `definitions.py` the snapshots must be recorded
 again with the real PostHog.
@@ -100,6 +111,8 @@ are at exactly the events that the proxy broke.
 | `traffic.py` | the generator; also prints the requests as JSON lines |
 | `definitions.py` | cohorts, flags, insights and HogQL |
 | `sql_questions.py`, `.json` | the section `sql` |
+| `full.py`, `pages.py`, `logs_section.py` | traffic and questions of the pages for AI, errors, bots, recordings, logs |
+| `dashboards.py` | every dashboard at two servers |
 | `collect.py` | sends, waits, reads back |
 | `check.py` | is one recording complete, compared with what was sent |
 | `compare.py` | finds and groups differences |

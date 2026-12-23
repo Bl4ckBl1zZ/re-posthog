@@ -56,6 +56,10 @@ all sets too, also the migration source.
 `/home/dev/reference/<set>.json` has the address, project token, personal API key
 and login. Everything in it is made up on this machine.
 
+`tests/reference/window` records the snapshots of `--kind full`, of `asked` and of logs in one start.
+`tests/reference/after-move` compares what a team sees after a move: the test `whole_move` calls it in its
+step `ask` if `AFTER_MOVE` has its path.
+
 ## Migration source
 
     wsl -d rewrite -e bash tools/test/reference/migration-source create --events 20000 --recordings 60

@@ -617,3 +617,368 @@ path = "sql/324b SKILL-md/types/4"
 a = "Nullable(Bool)"
 b = "Bool"
 reason = "Only the name of a type, the values are the same: checked by H1 in the recording."
+
+# The pages of AI, errors, bots and recordings.
+
+[[accept]]
+path = "ai/*/rows/*/isSupportTrace"
+a = "(missing)"
+b = false
+reason = "PostHog leaves it out if nobody of its support did it, we say false."
+
+[[accept]]
+path = "ai/*/rows/*/events/*/properties/$ai_event_bytes"
+b = "(missing)"
+reason = "The size of the event, which PostHog's intake writes down for its own bills. No page shows it."
+
+[[accept]]
+path = "ai/*/rows/*/events/*/properties/$ip"
+a = "10.210.1.1"
+b = "127.0.0.1"
+reason = "The address from which the test sent the event: another one for each server."
+
+[[accept]]
+path = "ai/one trace/rows/*/rows/*/isSupportTrace"
+a = "(missing)"
+b = false
+reason = "PostHog leaves it out if nobody of its support did it, we say false."
+
+[[accept]]
+path = "ai/one trace/rows/*/rows/*/events/*/properties/$ai_event_bytes"
+b = "(missing)"
+reason = "The size of the event, which PostHog's intake writes down for its own bills. No page shows it."
+
+[[accept]]
+path = "ai/one trace/rows/*/rows/*/events/*/properties/$ip"
+a = "10.210.1.1"
+b = "127.0.0.1"
+reason = "The address from which the test sent the event: another one for each server."
+
+[[accept]]
+path = "ai/one session/rows/*/rows/*/isSupportTrace"
+a = "(missing)"
+b = false
+reason = "PostHog leaves it out if nobody of its support did it, we say false."
+
+[[accept]]
+path = "ai/one session/rows/*/rows/*/events/*/properties/$ai_event_bytes"
+b = "(missing)"
+reason = "The size of the event, which PostHog's intake writes down for its own bills. No page shows it."
+
+[[accept]]
+path = "ai/one session/rows/*/rows/*/events/*/properties/$ip"
+a = "10.210.1.1"
+b = "127.0.0.1"
+reason = "The address from which the test sent the event: another one for each server."
+
+[[accept]]
+path = "ai/*/rows/*/events/*/properties/$ai_input"
+a = "(missing)"
+reason = "PostHog's list leaves long texts out, ours has them. For one trace both have them, and they are equal."
+
+[[accept]]
+path = "ai/*/rows/*/events/*/properties/$ai_output_choices"
+a = "(missing)"
+reason = "PostHog's list leaves long texts out, ours has them. For one trace both have them, and they are equal."
+
+[[accept]]
+path = "ai/*/rows/*/events/*/properties/$ai_tools"
+a = "(missing)"
+reason = "PostHog's list leaves long texts out, ours has them. For one trace both have them, and they are equal."
+
+[[accept]]
+path = "ai/*/rows/*/events/*/properties/$ai_input_state"
+a = "(missing)"
+reason = "PostHog's list leaves long texts out, ours has them. For one trace both have them, and they are equal."
+
+[[accept]]
+path = "ai/*/rows/*/events/*/properties/$ai_output_state"
+a = "(missing)"
+reason = "PostHog's list leaves long texts out, ours has them. For one trace both have them, and they are equal."
+
+[[accept]]
+path = "ai/*/rows/*/inputState"
+a = "(missing)"
+reason = "PostHog's list leaves long texts out, ours has them. For one trace both have them, and they are equal."
+
+[[accept]]
+path = "ai/*/rows/*/outputState"
+a = "(missing)"
+reason = "PostHog's list leaves long texts out, ours has them. For one trace both have them, and they are equal."
+
+[[accept]]
+path = "ai/one trace/rows/*/rows/*/errorCount"
+a = "(missing)"
+reason = "PostHog tells it in the list only, ours for one trace too. In the list both are equal."
+
+[[accept]]
+path = "ai/one trace/rows/*/rows/*/tools"
+a = "(missing)"
+reason = "PostHog tells it in the list only, ours for one trace too. In the list both are equal."
+
+[[accept]]
+path = "ai/one trace/rows/*/rows/*/requestCost"
+a = "(missing)"
+reason = "PostHog tells it in the list only, ours for one trace too. In the list both are equal."
+
+[[accept]]
+path = "ai/one trace/rows/*/rows/*/webSearchCost"
+a = "(missing)"
+reason = "PostHog tells it in the list only, ours for one trace too. In the list both are equal."
+
+[[accept]]
+path = "ai/list of a model/rows/0/events"
+reason = "PostHog's filtered list ends 10 minutes after the last event that the filter finds, and so it cuts this trace off: its span comes 6 hours later. Ours counts the whole trace, as both do without a filter."
+
+[[accept]]
+path = "ai/list of a model/rows/0/inputCost"
+reason = "PostHog's filtered list ends 10 minutes after the last event that the filter finds, and so it cuts this trace off: its span comes 6 hours later. Ours counts the whole trace, as both do without a filter."
+
+[[accept]]
+path = "ai/list of a model/rows/0/inputTokens"
+reason = "PostHog's filtered list ends 10 minutes after the last event that the filter finds, and so it cuts this trace off: its span comes 6 hours later. Ours counts the whole trace, as both do without a filter."
+
+[[accept]]
+path = "ai/list of a model/rows/0/outputCost"
+reason = "PostHog's filtered list ends 10 minutes after the last event that the filter finds, and so it cuts this trace off: its span comes 6 hours later. Ours counts the whole trace, as both do without a filter."
+
+[[accept]]
+path = "ai/list of a model/rows/0/outputTokens"
+reason = "PostHog's filtered list ends 10 minutes after the last event that the filter finds, and so it cuts this trace off: its span comes 6 hours later. Ours counts the whole trace, as both do without a filter."
+
+[[accept]]
+path = "ai/list of a model/rows/0/tools"
+reason = "PostHog's filtered list ends 10 minutes after the last event that the filter finds, and so it cuts this trace off: its span comes 6 hours later. Ours counts the whole trace, as both do without a filter."
+
+[[accept]]
+path = "ai/list of a model/rows/0/totalCost"
+reason = "PostHog's filtered list ends 10 minutes after the last event that the filter finds, and so it cuts this trace off: its span comes 6 hours later. Ours counts the whole trace, as both do without a filter."
+
+[[accept]]
+path = "ai/list of a model/rows/0/totalLatency"
+reason = "PostHog's filtered list ends 10 minutes after the last event that the filter finds, and so it cuts this trace off: its span comes 6 hours later. Ours counts the whole trace, as both do without a filter."
+
+[[accept]]
+path = "ai/list of a model/rows/0/traceName"
+reason = "PostHog's filtered list ends 10 minutes after the last event that the filter finds, and so it cuts this trace off: its span comes 6 hours later. Ours counts the whole trace, as both do without a filter."
+
+[[accept]]
+path = "ai/list of a model/rows/1/traceName"
+a = "call 1"
+b = "chat"
+reason = "PostHog's filtered list ends 10 minutes after the last event that the filter finds, and the event with the name of this trace comes later."
+
+[[accept]]
+path = "ai/sql cost by plan/rows/3/1"
+within = 1.1e-08
+reason = "The sum of floating point numbers in another order, just at the half of the 8th digit."
+
+[[accept]]
+path = "ai/sql texts/rows/*/1"
+null = true
+reason = "PostHog takes long texts out of the events and only gives them in its table of AI events. Ours has them in both."
+
+[[accept]]
+path = "ai/sql texts/rows/*/2"
+null = true
+reason = "PostHog takes long texts out of the events and only gives them in its table of AI events. Ours has them in both."
+
+[[accept]]
+path = "bots/*/resolved_date_range"
+a = "(missing)"
+b = { date_from = "2026-11-23T00:00:00+00:00", date_to = "2026-12-21T23:59:59.999999+00:00" }
+reason = "We also tell the period of web analytics, as both do for insights. PostHog leaves it out there."
+
+[[accept]]
+path = "events/*/properties/$ai_event_bytes"
+b = "(missing)"
+reason = "The size of the event, which PostHog's intake writes down for its own bills. No page shows it."
+
+[[accept]]
+path = "events/*/properties/$ai_input"
+a = "(missing)"
+reason = "PostHog takes long texts out of the events and only gives them in its table of AI events. Ours has them in both."
+
+[[accept]]
+path = "events/*/properties/$ai_output_choices"
+a = "(missing)"
+reason = "PostHog takes long texts out of the events and only gives them in its table of AI events. Ours has them in both."
+
+[[accept]]
+path = "events/*/properties/$ai_tools"
+a = "(missing)"
+reason = "PostHog takes long texts out of the events and only gives them in its table of AI events. Ours has them in both."
+
+[[accept]]
+path = "events/*/properties/$ai_input_state"
+a = "(missing)"
+reason = "PostHog takes long texts out of the events and only gives them in its table of AI events. Ours has them in both."
+
+[[accept]]
+path = "events/*/properties/$ai_output_state"
+a = "(missing)"
+reason = "PostHog takes long texts out of the events and only gives them in its table of AI events. Ours has them in both."
+
+[[accept]]
+path = "events/*/properties/$exception_list/*/id"
+reason = "Made by the server for each exception, by chance."
+
+[[accept]]
+path = "events/*/properties/$exception_fingerprint_record/*/id"
+reason = "Made by the server for each exception, by chance."
+
+[[accept]]
+path = "events/*/properties/$exception_list/*/stacktrace/frames/*/raw_id"
+reason = "The name under which a server keeps the code around a frame. Each side has its own way to make it, and only looks up its own."
+
+[[accept]]
+path = "events/*/properties/$exception_fingerprint_record/*/raw_id"
+reason = "The name under which a server keeps the code around a frame. Each side has its own way to make it, and only looks up its own."
+
+[[accept]]
+path = "events/*/properties/$exception_list/*/stacktrace/frames/*/junk_drawer/raw_frame/platform"
+a = "(missing)"
+b = "web:javascript"
+reason = "What came in, kept for people who look for the cause of a wrong name. PostHog leaves this field out of it."
+
+[[accept]]
+path = "events/*/properties/$exception_list/*/stacktrace/frames/*/junk_drawer/raw_frame/synthetic"
+a = false
+b = "(missing)"
+reason = "What came in, kept for people who look for the cause of a wrong name. PostHog adds this field."
+
+[[accept]]
+path = "events/*/properties/$exception_list/*/stacktrace/frames/*/resolve_failure"
+b = "The script could not be loaded"
+reason = "Why the script could not be loaded, in the words of each side."
+
+[[accept]]
+path = "persons/*/properties/$device_type"
+sent = true
+reason = "The same as $current_url: stored only together with another change."
+
+[[accept]]
+path = "persons/*/properties/$raw_user_agent"
+sent = true
+reason = "The same as $current_url: stored only together with another change."
+
+[[accept]]
+path = "persons/*/properties/$referrer"
+sent = true
+reason = "The same as $current_url: stored only together with another change."
+
+[[accept]]
+path = "persons/*/properties/$referring_domain"
+sent = true
+reason = "The same as $current_url: stored only together with another change."
+
+
+# Logs and traces.
+
+[[accept]]
+path = "logs/logs/earliest/rows/*/service_name"
+null = true
+reason = "PostHog has the service only among the attributes of the resource, ours also next to the time."
+
+[[accept]]
+path = "logs/logs/events/rows/*/service_name"
+null = true
+reason = "PostHog has the service only among the attributes of the resource, ours also next to the time."
+
+[[accept]]
+path = "logs/logs/newest/rows/*/service_name"
+null = true
+reason = "PostHog has the service only among the attributes of the resource, ours also next to the time."
+
+[[accept]]
+path = "logs/logs/filter not set"
+a = 5000
+b = 4000
+reason = "PostHog leaves out a filter whose value is null, and its own app sends the operator there. Ours needs no value: 1000 of 5000 have the attribute. Counted again by H1 from what was sent."
+
+[[accept]]
+path = "logs/logs/filter set"
+a = 5000
+b = 1000
+reason = "PostHog leaves out a filter whose value is null, and its own app sends the operator there. Ours needs no value: 1000 of 5000 have the attribute. Counted again by H1 from what was sent."
+
+[[accept]]
+path = "logs/logs/filter set but empty"
+a = 5000
+b = 715
+reason = "PostHog leaves out a filter whose value is null, and its own app sends the operator there. Ours needs no value: 715 of 5000 have the attribute. Counted again by H1 from what was sent."
+
+[[accept]]
+path = "logs/logs/one of two"
+a = 97
+b = 1417
+reason = "1417 logs have one of the two, 97 have both. PostHog combines filters of logs with AND also if the group says OR. Counted again by H1 from what was sent."
+
+[[accept]]
+path = "logs/logs/search 100%"
+a = 112
+b = 100
+reason = "100 logs have the text 100%. PostHog takes the sign % for any text, and finds twelve with only 100 too. Counted again by H1 from what was sent."
+
+[[accept]]
+path = "logs/logs/services/0/1"
+a = 2486
+b = 347
+reason = "PostHog counts all logs of a service there, although it was asked for those with the word `refused`: these are 347, 215 and 145. Counted again by H1 from what was sent."
+
+[[accept]]
+path = "logs/logs/services/1/1"
+a = 1450
+b = 215
+reason = "PostHog counts all logs of a service there, although it was asked for those with the word `refused`: these are 347, 215 and 145. Counted again by H1 from what was sent."
+
+[[accept]]
+path = "logs/logs/services/2/1"
+a = 1064
+b = 145
+reason = "PostHog counts all logs of a service there, although it was asked for those with the word `refused`: these are 347, 215 and 145. Counted again by H1 from what was sent."
+
+[[accept]]
+path = "logs/traces/one with a link/3/links"
+a = []
+b = [{ attributes = { why = "retry" }, span_id = "A100000000000190", trace_id = "0000ABC0000000000000000000000019" }]
+reason = "The link of this span was sent, and ours shows it. PostHog's page of a trace has none."
+
+# Later questions to the traffic of mixed.py.
+
+[[accept]]
+path = "asked/*/rows/*/average_conversion_time"
+within = 1e-6
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "asked/*/rows/*/median_conversion_time"
+within = 1e-6
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "asked/*/rows/*/*/median_conversion_time"
+within = 1e-6
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "asked/183a person-utils-ts/rows/*/1"
+more = true
+reason = "The events say who has which distinct id in our `person_distinct_ids`, so an id is missing that was only given in a merge and never sent an event. The 22 ids are the `shared` ones of mixed.py. docs/differences.md."
+
+# Again the pages of errors and recordings.
+
+[[accept]]
+path = "replays/sql each/rows/*/1"
+within = 1
+reason = "How often the clock went to the next second in between. The recordings are sent some minutes ago, at another part of a second each time."
+
+[[accept]]
+path = "replays/sql all/rows/0/6"
+within = 1
+reason = "How often the clock went to the next second in between. The recordings are sent some minutes ago, at another part of a second each time."
+
+[[accept]]
+path = "errors/*/rows/*/first_seen"
+a = "2026-12-10T00:32:30.082000+00:00"
+reason = "The issue `No socks left`. PostHog takes the time of the exception that was worked off first, and so do we. Several persons send this one at the same time, so it is another one in each run. All other issues begin with an exception that is sent alone."

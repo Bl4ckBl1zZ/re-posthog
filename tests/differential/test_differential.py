@@ -21,6 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+import ask_again
 import check
 import compare
 import dashboards
@@ -30,6 +31,8 @@ from collect import Gone, Run, Side, load, save, tidy
 from diff import judge, recognised
 from faulty_proxy import Proxy
 import full
+import logs_section
+import moved_issues
 import pages
 from traffic import DAY_MS, FULL, SAMPLE, Barrier, Traffic, iso, selected, traffic_of
 import wide
@@ -231,6 +234,44 @@ class PagesTest(unittest.TestCase):
         shown = self.make(True)
         shown.broad.ask = lambda _: {"results": [{"id": "t", "person": {"uuid": "p-1", "distinct_id": "v~b"}, "events": [{"id": "e", "properties": {"x": 1}}]}]}
         self.assertEqual(shown.traces({})["rows"], [{"id": "t", "who": "v~a", "events": [{"id": "e", "properties": {"x": 1}}]}])
+
+
+class AskAgainTest(unittest.TestCase):
+    def test_only_what_was_refused(self):
+        answers = {"a": {"refused": "x"}, "b": 1, "c": {"refused": "y"}}
+        ask = {"a": lambda: 7, "b": lambda: self.fail("it has an answer"), "c": lambda: {}["nothing"]}
+        self.assertEqual(ask_again.fill(answers, ask, log=lambda text: None), ["c"])
+        self.assertEqual((answers["a"], answers["b"]), (7, 1))
+        self.assertIn("KeyError", answers["c"]["refused"])
+
+    def test_it_knows_every_question_that_was_refused(self):
+        for name, section, known in (("seed5-6000-logs", "logs", logs_section.questions()), ("seed5-6000-full", "replays", pages.names("replays"))):
+            answers = load(HERE / "snapshots" / f"{name}.json.gz")[section]
+            self.assertLessEqual({one for one, answer in answers.items() if compare.is_refused(answer)}, set(known))
+
+
+class MovedIssuesTest(unittest.TestCase):
+    def test_another_issue_is_found(self):
+        old = {name: [f"issue {name}", "a" * 128] for name in moved_issues.kinds()}
+        self.assertEqual(list(moved_issues.problems(old, copy.deepcopy(old))), [])
+        new = {**old, "browser": ["another", "b" * 128]}
+        del new["chain"]
+        found = list(moved_issues.problems(old, new))
+        self.assertEqual(len(found), 2)
+        self.assertIn("nothing arrived at the new server", " ".join(found))
+        self.assertIn("another after", " ".join(found))
+
+    def test_the_two_batches_differ_only_where_it_must_not_matter(self):
+        (first, before), (second, after) = moved_issues.batch("before"), moved_issues.batch("after")
+        self.assertNotEqual(first, second)
+        lists = [{one["properties"]["kind of error"]: one["properties"]["$exception_list"] for one in events} for events in (before, after)]
+        self.assertEqual(lists[0]["no stack, words"], lists[1]["no stack, words"])
+        self.assertNotEqual(lists[0], lists[1])
+
+    def test_the_uploaded_file(self):
+        data = moved_issues.packed("a", "bc")
+        self.assertTrue(data.startswith(b"posthog_error_tracking\x02\0\0\0\x02\0\0\0\x01\x28\xb5\x2f\xfd"))
+        self.assertTrue(data.endswith(b"\x01" + bytes(7) + b"a\x02" + bytes(7) + b"bc"))
 
 
 class DashboardsTest(unittest.TestCase):
@@ -886,6 +927,51 @@ class WideTest(unittest.TestCase):
         self.assertIn("for x", " ".join(notes))
         self.assertTrue(compare.compare({**refused, "random": {"x": {"rows": [1]}}}, ours)[0], "only the list is missing")
         self.assertTrue(compare.compare(ours, {**ours, "people": {}})[0], "ours is missing")
+
+    def test_pages_in_another_form(self):
+        def differs(section, name, theirs, ours, rules=""):
+            meta = {"seed": 1, "events": 1, "namespace": "r~", "sections": [section]}
+            sides = [{"meta": meta, section: {name: answer}} for answer in (theirs, ours)]
+            kept = json.dumps(sides)
+            failures = compare.compare(*sides, compare.Accepted(rules))[0]
+            self.assertEqual(json.dumps(sides), kept, "the recording itself stays")
+            return bool(failures)
+
+        def asked(column, kind, value=1):
+            return {"columns": [column], "types": [kind], "rows": [[value]]}
+        for theirs, ours, wanted in (
+            (asked("countIf(equals(a, 1))", "Int64"), asked("countIf(a = 1)", "UInt64"), False),
+            (asked("countIf(equals(a, 1))", "Int64"), asked("countIf(a = 1)", "UInt64", 2), True),
+            (asked("one", "Nullable(String)"), asked("one", "String"), False),
+            (asked("one", "String"), asked("other", "String"), True),
+            (asked("one", "Bool"), asked("one", "String"), True),
+            (asked("one", "Float64"), asked("one", "Int64"), True),
+            (asked("f(a)", "String"), {**asked("f(a)", "String"), "columns": ["f(a)", "g(a)"]}, True),
+            (asked("one", "String", "2026-12-14T10:00:00+00:00"), asked("one", "String", "2026-12-14T10:00:00Z"), False),
+            (asked("one", "String", "2026-12-14T10:00:00+00:00"), asked("one", "String", "2026-12-14T11:00:00Z"), True),
+        ):
+            self.assertEqual(differs("asked", "x", theirs, ours), wanted, (theirs, ours))
+
+        none, many = compare.NOTHING, [[f"/{n}", 20 - n] for n in range(9)]
+        for theirs, ours, name, wanted in (
+            ([["a", 2], [none, 1]], [["a", 2]], "each issue", False),
+            ([["a", 2], [none, 1]], [["a", 3]], "each issue", True),
+            ([["a", 2], ["b", 1]], [["a", 2]], "each issue", True),
+            ([*many, ["x", 1]], [*many, ["y", 1]], "each issue", False),
+            ([*many, ["x", 1]], [*many[1:], ["y", 1]], "each issue", True),
+            ([["a", 2], [none, 1]], [["a", 2]], "sql kinds", True),
+        ):
+            self.assertEqual(differs("errors", name, {"rows": [{"$os": theirs}]}, {"rows": [{"$os": ours}]}), wanted, (theirs, ours))
+
+        def people(*names):
+            return {"columns": ["person"], "rows": [[{"id": "1", "is_unresolved": True} if name is None else {"id": name, "distinct_ids": [name]}] for name in names]}
+        self.assertFalse(differs("asked", "x", people("a", None, "b"), people("b", "a", None)))
+        self.assertTrue(differs("asked", "x", people("a", None, "b"), people("b", "a", "c")))
+        self.assertTrue(differs("asked", "x", people("a", "b"), people("b")))
+
+        rule = '[[accept]]\npath = "ai/x/rows/*/1"\nnull = true\nreason = "only for this test, long enough"\n'
+        self.assertFalse(differs("ai", "x", {"rows": [["a", None]]}, {"rows": [["a", "text"]]}, rule))
+        self.assertTrue(differs("ai", "x", {"rows": [["a", "other"]]}, {"rows": [["a", "text"]]}, rule))
 
     def test_an_order_without_numbers_is_seen(self):
         rows = [{"breakdown_value": "a", "values": 1}, {"breakdown_value": "b", "values": 2}]

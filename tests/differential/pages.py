@@ -205,14 +205,15 @@ def bot_sql(ns):
 
 def replay_sql(ns):
     # PostHog has one row for each recording only if a query names `session_id`: it groups by the
-    # columns that are asked for. Without it all recordings are one.
+    # columns that are asked for. Without it all recordings are one. It refuses `snapshot_source`,
+    # which the list below has.
     columns = ("session_id, distinct_id, start_time, end_time, click_count, keypress_count, mouse_activity_count, active_milliseconds, console_log_count,"
-               " console_warn_count, console_error_count, event_count, message_count, first_url, snapshot_source")
+               " console_warn_count, console_error_count, event_count, message_count, first_url")
     table = f"(SELECT {columns} FROM session_replay_events WHERE startsWith(distinct_id, '{ns}'))"
     seconds = "dateDiff('second', start_time, end_time)"
     return {
         "each": f"SELECT distinct_id, {seconds}, click_count, keypress_count, mouse_activity_count, active_milliseconds, console_log_count, console_warn_count,"
-                f" console_error_count, event_count, message_count, first_url, snapshot_source FROM {table} ORDER BY distinct_id",
+                f" console_error_count, event_count, message_count, first_url FROM {table} ORDER BY distinct_id",
         "all": f"SELECT count(), count(DISTINCT session_id), sum(click_count), sum(keypress_count), sum(mouse_activity_count), round(sum(active_milliseconds) / 1000, 3),"
                f" max({seconds}) FROM {table}",
         "active share": f"SELECT distinct_id, round(active_milliseconds / dateDiff('millisecond', start_time, end_time), 6) FROM {table} ORDER BY distinct_id",
@@ -349,8 +350,9 @@ class Pages:
                      "withAggregations": True, "limit": 100, **({"status": wanted["status"]} if "status" in wanted else {})}
             results = self.side.query(query, tries=2)["results"]
         else:
+            # PostHog's page ends as the last day begins, which moves all the bars. Ours has the last day too.
             results = self.side.api("POST", "/error_tracking/issues/query", {
-                "date_range": {"date_from": wanted["from"], "date_to": wanted["to"]}, "order_by": wanted["order"], "filters": wanted["filters"],
+                "date_range": {"date_from": wanted["from"], "date_to": wanted["to"] + "T00:00:00Z"}, "order_by": wanted["order"], "filters": wanted["filters"],
                 "filter_test_accounts": tests, "limit": 100, **({"status": wanted["status"]} if "status" in wanted else {})}, tries=2)["results"]
         rows, ids = [], {}
         for one in results:
