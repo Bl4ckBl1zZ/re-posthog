@@ -25,6 +25,7 @@ todo = "deny"
 
 [workspace.dependencies]
 app-ai = { path = "crates/ai" }
+app-api = { path = "crates/api" }
 app-capture = { path = "crates/capture" }
 app-cohorts = { path = "crates/cohorts" }
 app-core = { path = "crates/core" }

@@ -161,7 +161,7 @@ class Run:
                 "persons": lambda: self.persons(people),
                 "groups": self.groups,
                 "flags": self.flags,
-                "queries": lambda: self.queries(definitions.hogql(self.ns, self.cohort_ids)),
+                "queries": self.all_queries,
                 "insights": lambda: self.insights(definitions.insights(self.ns)),
                 "more": lambda: self.insights(definitions.more_insights(self.ns)),
                 "zone": self.zone,
@@ -459,6 +459,14 @@ class Run:
             time.sleep(2)
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
             return dict(zip([name for name, _ in asked], pool.map(lambda pair: ask(*pair), asked)))
+
+    def all_queries(self):
+        """Without cohorts, the other queries can still be compared."""
+        ids = attempt(lambda: self.cohort_ids)
+        if ids.keys() == {"error"}:
+            missing = definitions.query_names() - definitions.hogql(self.ns, {}).keys()
+            return {**self.queries(definitions.hogql(self.ns, {})), **dict.fromkeys(missing, ids)}
+        return self.queries(definitions.hogql(self.ns, ids))
 
     def queries(self, wanted):
         def ask(sql):
