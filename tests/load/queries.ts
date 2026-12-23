@@ -107,6 +107,10 @@ try {
   for (const service of SERVICES) {
     if (!(await stack.running(service))) problems.push(`${service} is not running any more`);
   }
+} catch (error) {
+  // Why a service ended is gone with its container.
+  console.log(await stack.state());
+  throw error;
 } finally {
   await Stack.clean();
 }

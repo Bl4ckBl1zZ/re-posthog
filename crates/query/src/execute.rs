@@ -47,8 +47,7 @@ impl Default for Limits {
     }
 }
 
-pub(crate) const TOO_MUCH_MEMORY: &str =
-    "The query needs too much memory. Use a shorter time range, or group by fewer values.";
+pub(crate) const TOO_MUCH_MEMORY: &str = "The query needs too much memory. Use a shorter time range, group by fewer values, or leave out very long texts.";
 
 /// For queries that read the whole JSON of the events, which is most of the table.
 const JSON_TIMEOUT: Duration = Duration::from_secs(180);
