@@ -103,7 +103,11 @@ pub fn range(team: &Team, query: &Value) -> Result<Range, ApiError> {
     };
     let given = &query["dateRange"];
     let read = |name: &str| -> Result<Option<DateTime<Utc>>, ApiError> {
-        let Some(text) = given[name].as_str().map(str::trim).filter(|text| !text.is_empty()) else {
+        let Some(text) = given[name]
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        else {
             return Ok(None);
         };
         if text == "all" {
@@ -126,7 +130,10 @@ pub fn range(team: &Team, query: &Value) -> Result<Range, ApiError> {
     let to = read("date_to")?.unwrap_or(clock.now);
     let from = from.unwrap_or(to - TimeDelta::hours(1));
     if from > to {
-        return Err(ApiError::invalid("dateRange", "The end is before the start."));
+        return Err(ApiError::invalid(
+            "dateRange",
+            "The end is before the start.",
+        ));
     }
     Ok(Range { from, to })
 }
@@ -269,7 +276,12 @@ impl Filter {
                 _ if fields.contains_key("key") => return self.leaf(table, group, except),
                 _ => return Ok(None),
             },
-            _ => return Err(ApiError::invalid("filterGroup", "This is not a group of filters.")),
+            _ => {
+                return Err(ApiError::invalid(
+                    "filterGroup",
+                    "This is not a group of filters.",
+                ));
+            }
         };
         let mut parts = vec![];
         for value in values {
@@ -278,7 +290,10 @@ impl Filter {
         Ok(match parts.len() {
             0 => None,
             1 => parts.pop(),
-            _ => Some(format!("({})", parts.join(if is_or { " OR " } else { " AND " }))),
+            _ => Some(format!(
+                "({})",
+                parts.join(if is_or { " OR " } else { " AND " })
+            )),
         })
     }
 
@@ -306,7 +321,10 @@ impl Filter {
                     return Ok(None);
                 }
                 let key = self.params.text(key);
-                (format!("attributes[{key}]"), format!("mapContains(attributes, {key})"))
+                (
+                    format!("attributes[{key}]"),
+                    format!("mapContains(attributes, {key})"),
+                )
             }
             (Table::Logs, "log_resource_attribute") | (Table::Spans, "span_resource_attribute") => {
                 if except == Some(&Facet::Resource(key.into())) {
@@ -321,7 +339,11 @@ impl Filter {
                     (_, "service_name") => "service_name",
                     (_, "trace_id" | "span_id") => {
                         values = values.iter().map(|id| hex(id)).collect();
-                        if key == "trace_id" { "trace_id" } else { "span_id" }
+                        if key == "trace_id" {
+                            "trace_id"
+                        } else {
+                            "span_id"
+                        }
                     }
                     (Table::Logs, "message" | "body") => "body",
                     (Table::Logs, "severity_level" | "severity_text" | "level") => "severity_text",
@@ -385,7 +407,11 @@ impl Filter {
                 any(parts.collect())
             }
             "starts_with" | "ends_with" => {
-                let function = if positive == "starts_with" { "startsWith" } else { "endsWith" };
+                let function = if positive == "starts_with" {
+                    "startsWith"
+                } else {
+                    "endsWith"
+                };
                 let parts = values.iter().map(|text| {
                     let text = self.params.text(text);
                     format!("{function}({column}, {text})")
@@ -402,8 +428,8 @@ impl Filter {
             "gt" | "gte" | "lt" | "lte" => {
                 let number = values[0].trim().parse::<f64>().ok();
                 let number = number.filter(|number| number.is_finite());
-                let number = number
-                    .ok_or_else(|| wrong(format!("\"{}\" is not a number.", values[0])))?;
+                let number =
+                    number.ok_or_else(|| wrong(format!("\"{}\" is not a number.", values[0])))?;
                 let number = self.params.number(number);
                 let sign = match positive {
                     "gt" => ">",
@@ -415,7 +441,11 @@ impl Filter {
             }
             _ => return Err(wrong(format!("\"{operator}\" does not work here."))),
         };
-        Ok(Some(if is_not { format!("NOT {condition}") } else { condition }))
+        Ok(Some(if is_not {
+            format!("NOT {condition}")
+        } else {
+            condition
+        }))
     }
 }
 
@@ -430,7 +460,14 @@ pub fn hex(id: &str) -> String {
 }
 
 fn kind_number(kind: &str) -> String {
-    let names = ["Unspecified", "Internal", "Server", "Client", "Producer", "Consumer"];
+    let names = [
+        "Unspecified",
+        "Internal",
+        "Server",
+        "Client",
+        "Producer",
+        "Consumer",
+    ];
     let number = names.iter().position(|name| *name == kind);
     number.map_or_else(|| kind.to_owned(), |number| number.to_string())
 }
@@ -447,9 +484,10 @@ pub fn strings(value: &Value, name: &str) -> Result<Vec<String>, ApiError> {
     let wrong = || ApiError::invalid(name, "This must be a list.");
     match value {
         Value::Null => Ok(vec![]),
-        Value::Array(values) if values.len() <= MAX_FILTERS => {
-            values.iter().map(|value| text(value).ok_or_else(wrong)).collect()
-        }
+        Value::Array(values) if values.len() <= MAX_FILTERS => values
+            .iter()
+            .map(|value| text(value).ok_or_else(wrong))
+            .collect(),
         _ => Err(wrong()),
     }
 }

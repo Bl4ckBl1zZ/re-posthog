@@ -40,8 +40,14 @@ pub(crate) async fn query(
 ) -> Result<Json<LogsPage>, ApiError> {
     let team = open(&context, &headers, &team, LOGS).await?;
     let query = search(sent)?;
-    if query["customColumns"].as_array().is_some_and(|columns| !columns.is_empty()) {
-        return Err(ApiError::invalid("customColumns", "Custom columns are not supported."));
+    if query["customColumns"]
+        .as_array()
+        .is_some_and(|columns| !columns.is_empty())
+    {
+        return Err(ApiError::invalid(
+            "customColumns",
+            "Custom columns are not supported.",
+        ));
     }
     let limit = limit(&query, 1000, MAX_LOGS)?;
     let range = range(&team, &query)?;
@@ -62,7 +68,9 @@ pub(crate) async fn query(
         let (time, id) = (filter.params.time(time), filter.params.uuid(id));
         let sign = if is_earliest { ">" } else { "<" };
         // The first condition finds the place in the index.
-        filter.push(format!("timestamp {sign}= {time} AND (timestamp, uuid) {sign} ({time}, {id})"));
+        filter.push(format!(
+            "timestamp {sign}= {time} AND (timestamp, uuid) {sign} ({time}, {id})"
+        ));
     }
     let checkpoint = checkpoint(&context, &team).await?;
     let with = |column: &str| match query["excludeAttributes"] == true {
@@ -135,7 +143,14 @@ pub(crate) async fn sparkline(
         false => ("severity_text", "severity"),
     };
     let by_bytes = query["sparklineRankBy"] == "bytes";
-    let bars = chart(&context, Table::Logs, filter, range, by, ("count()", by_bytes));
+    let bars = chart(
+        &context,
+        Table::Logs,
+        filter,
+        range,
+        by,
+        ("count()", by_bytes),
+    );
     Ok(Json(bars.await?))
 }
 

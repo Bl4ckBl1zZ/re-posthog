@@ -89,7 +89,11 @@ pub(crate) async fn query(
              LIMIT {} OFFSET {offset}",
             columns(&query, more),
             filter.sql(),
-            if by_duration { "duration_nano" } else { "timestamp" },
+            if by_duration {
+                "duration_nano"
+            } else {
+                "timestamp"
+            },
             limit + 1,
         );
         let mut results: Vec<Value> = rows(&context, sql, filter.params).await?;
@@ -122,7 +126,11 @@ pub(crate) async fn query(
              AS trace_duration FROM trace_spans WHERE {} GROUP BY trace_id {having} \
              ORDER BY {} {order}, trace_id {order} LIMIT {} OFFSET {offset}",
             traces.sql(),
-            if by_duration { "trace_duration" } else { "trace_start" },
+            if by_duration {
+                "trace_duration"
+            } else {
+                "trace_start"
+            },
             limit + 1,
         );
         let mut found: Vec<Value> = rows(&context, sql, traces.params).await?;

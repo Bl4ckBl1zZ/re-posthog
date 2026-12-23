@@ -398,16 +398,43 @@ fn choice<'de, D: Deserializer<'de>>(
 
 fn severity<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i32, D::Error> {
     const NAMES: [&str; 25] = [
-        "UNSPECIFIED", "TRACE", "TRACE2", "TRACE3", "TRACE4", "DEBUG", "DEBUG2", "DEBUG3",
-        "DEBUG4", "INFO", "INFO2", "INFO3", "INFO4", "WARN", "WARN2", "WARN3", "WARN4", "ERROR",
-        "ERROR2", "ERROR3", "ERROR4", "FATAL", "FATAL2", "FATAL3", "FATAL4",
+        "UNSPECIFIED",
+        "TRACE",
+        "TRACE2",
+        "TRACE3",
+        "TRACE4",
+        "DEBUG",
+        "DEBUG2",
+        "DEBUG3",
+        "DEBUG4",
+        "INFO",
+        "INFO2",
+        "INFO3",
+        "INFO4",
+        "WARN",
+        "WARN2",
+        "WARN3",
+        "WARN4",
+        "ERROR",
+        "ERROR2",
+        "ERROR3",
+        "ERROR4",
+        "FATAL",
+        "FATAL2",
+        "FATAL3",
+        "FATAL4",
     ];
     choice(deserializer, &NAMES, "SEVERITY_NUMBER_")
 }
 
 fn kind<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i32, D::Error> {
     const NAMES: [&str; 6] = [
-        "UNSPECIFIED", "INTERNAL", "SERVER", "CLIENT", "PRODUCER", "CONSUMER",
+        "UNSPECIFIED",
+        "INTERNAL",
+        "SERVER",
+        "CLIENT",
+        "PRODUCER",
+        "CONSUMER",
     ];
     choice(deserializer, &NAMES, "SPAN_KIND_")
 }

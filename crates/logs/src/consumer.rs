@@ -49,7 +49,10 @@ pub async fn run(context: &Context, settings: Settings) {
     loop {
         let step = async {
             if !registered {
-                context.log.register(STREAM, CONSUMER, Start::Oldest).await?;
+                context
+                    .log
+                    .register(STREAM, CONSUMER, Start::Oldest)
+                    .await?;
                 registered = true;
             }
             next_batch(context, settings, hurry).await
@@ -220,12 +223,7 @@ async fn keep_unreadable(
     Ok(())
 }
 
-async fn insert(
-    context: &Context,
-    table: &str,
-    rows: Vec<u8>,
-    token: &str,
-) -> anyhow::Result<()> {
+async fn insert(context: &Context, table: &str, rows: Vec<u8>, token: &str) -> anyhow::Result<()> {
     if rows.is_empty() {
         return Ok(());
     }

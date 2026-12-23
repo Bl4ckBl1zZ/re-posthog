@@ -123,16 +123,23 @@ impl Source {
 
 fn map(attributes: Vec<KeyValue>) -> Attributes {
     let text = |value: Option<AnyValue>| value.map_or_else(String::new, AnyValue::into_text);
-    let pairs = attributes.into_iter().map(|pair| (pair.key, text(pair.value)));
+    let pairs = attributes
+        .into_iter()
+        .map(|pair| (pair.key, text(pair.value)));
     pairs.collect()
 }
 
 fn scope(scope: Option<Scope>) -> String {
-    scope.map_or_else(String::new, |scope| format!("{}@{}", scope.name, scope.version))
+    scope.map_or_else(String::new, |scope| {
+        format!("{}@{}", scope.name, scope.version)
+    })
 }
 
 fn size(attributes: &Attributes) -> usize {
-    attributes.iter().map(|(key, value)| key.len() + value.len()).sum()
+    attributes
+        .iter()
+        .map(|(key, value)| key.len() + value.len())
+        .sum()
 }
 
 /// Upper-case hex as PostHog's API gives it. Zeros if the length is wrong.
@@ -283,7 +290,14 @@ impl Rows {
         let (severity_text, severity_number) =
             severity(log.severity_number, &log.severity_text, &body);
         let expires_at = expiry(time, target.logs_days);
-        self.suggest("log", target.team, &source.service, time, &attributes, expires_at);
+        self.suggest(
+            "log",
+            target.team,
+            &source.service,
+            time,
+            &attributes,
+            expires_at,
+        );
         let bytes = body.len() + size(&attributes) + size(&source.attributes);
         let row = LogRow {
             team_id: target.team,
@@ -322,12 +336,23 @@ impl Rows {
         let mut attributes = map(span.attributes);
         let time = head.time(span.start_time_unix_nano, &mut attributes);
         let (start, end) = (span.start_time_unix_nano, span.end_time_unix_nano);
-        let duration = if start == 0 { 0 } else { end.saturating_sub(start) };
+        let duration = if start == 0 {
+            0
+        } else {
+            end.saturating_sub(start)
+        };
         // Longer than a year is a broken clock.
         let duration = duration.min(366 * 86_400 * 1_000_000_000);
         let end = time + TimeDelta::nanoseconds(duration.cast_signed());
         let expires_at = expiry(time, target.traces_days);
-        self.suggest("span", target.team, &source.service, time, &attributes, expires_at);
+        self.suggest(
+            "span",
+            target.team,
+            &source.service,
+            time,
+            &attributes,
+            expires_at,
+        );
         let bytes = span.name.len() + size(&attributes) + size(&source.attributes);
         let events: Vec<Value> = span
             .events
@@ -345,7 +370,10 @@ impl Rows {
                     "attributes": map(link.attributes)})
             })
             .collect();
-        let (events, links) = (serde_json::to_string(&events)?, serde_json::to_string(&links)?);
+        let (events, links) = (
+            serde_json::to_string(&events)?,
+            serde_json::to_string(&links)?,
+        );
         let status = span.status.unwrap_or_default();
         let row = SpanRow {
             team_id: target.team,
@@ -424,7 +452,11 @@ impl Rows {
         if key.is_empty() || key.len() > MAX_SUGGESTED {
             return;
         }
-        let value = if value.len() > MAX_SUGGESTED { "" } else { value };
+        let value = if value.len() > MAX_SUGGESTED {
+            ""
+        } else {
+            value
+        };
         let suggestion = Suggestion {
             team,
             kind,
@@ -500,6 +532,12 @@ fn level_in(body: &str) -> Option<&'static str> {
         return None;
     }
     let body: Value = serde_json::from_str(body).ok()?;
-    let keys = ["level", "severity", "log.level", "config.log_level", "levelname"];
+    let keys = [
+        "level",
+        "severity",
+        "log.level",
+        "config.log_level",
+        "levelname",
+    ];
     keys.iter().find_map(|key| level(body.get(key)?.as_str()?))
 }

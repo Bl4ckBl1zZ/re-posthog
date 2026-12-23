@@ -43,7 +43,11 @@ pub fn routes() -> OpenApiRouter<Context> {
         .routes(routes!(logs::has_logs))
         .routes(routes!(read_settings, change_settings))
         .routes(routes!(views::list_logs, views::create_logs))
-        .routes(routes!(views::read_logs, views::change_logs, views::delete_logs))
+        .routes(routes!(
+            views::read_logs,
+            views::change_logs,
+            views::delete_logs
+        ))
         .routes(routes!(traces::query))
         .routes(routes!(traces::trace))
         .routes(routes!(traces::sparkline))
@@ -68,7 +72,10 @@ pub fn routes() -> OpenApiRouter<Context> {
         ("logs/values/", get(logs::values)),
         ("logs/has_logs/", get(logs::has_logs)),
         ("logs/settings/", get(read_settings).patch(change_settings)),
-        ("logs/views/", get(views::list_logs).post(views::create_logs)),
+        (
+            "logs/views/",
+            get(views::list_logs).post(views::create_logs),
+        ),
         (
             "logs/views/{short_id}/",
             get(views::read_logs)
@@ -79,12 +86,18 @@ pub fn routes() -> OpenApiRouter<Context> {
         ("tracing/spans/trace/{trace_id}/", post(traces::trace)),
         ("tracing/spans/sparkline/", post(traces::sparkline)),
         ("tracing/spans/count/", post(traces::count)),
-        ("tracing/spans/duration-histogram/", post(traces::duration_histogram)),
+        (
+            "tracing/spans/duration-histogram/",
+            post(traces::duration_histogram),
+        ),
         ("tracing/spans/service-names/", get(traces::service_names)),
         ("tracing/spans/attributes/", get(traces::attributes)),
         ("tracing/spans/values/", get(traces::values)),
         ("tracing/spans/has_spans/", get(traces::has_spans)),
-        ("tracing/views/", get(views::list_tracing).post(views::create_tracing)),
+        (
+            "tracing/views/",
+            get(views::list_tracing).post(views::create_tracing),
+        ),
         (
             "tracing/views/{short_id}/",
             get(views::read_tracing)
@@ -236,12 +249,18 @@ fn bars(range: Range, step: i64, found: Vec<Bar>, name: &str, by_bytes: bool) ->
     let kept: Vec<&str> = order.iter().take(SERIES).map(|(part, _)| *part).collect();
     let mut times: BTreeMap<i64, BTreeMap<&str, (u64, u64)>> = BTreeMap::new();
     let first = range.from.timestamp().div_euclid(step);
-    let last = (range.to.timestamp_micros() - 1).div_euclid(step * 1_000_000).max(first);
+    let last = (range.to.timestamp_micros() - 1)
+        .div_euclid(step * 1_000_000)
+        .max(first);
     for index in (first..=last).take(5000) {
         times.insert(index * step, BTreeMap::new());
     }
     for bar in &found {
-        let part = if kept.contains(&bar.part.as_str()) { &bar.part } else { OTHER };
+        let part = if kept.contains(&bar.part.as_str()) {
+            &bar.part
+        } else {
+            OTHER
+        };
         let sums = times.entry(bar.time).or_default().entry(part).or_default();
         sums.0 += bar.count;
         sums.1 += bar.bytes;
@@ -251,7 +270,9 @@ fn bars(range: Range, step: i64, found: Vec<Bar>, name: &str, by_bytes: bool) ->
         if parts.is_empty() {
             parts.insert("", (0, 0));
         }
-        let time = DateTime::from_timestamp(time, 0).unwrap_or_default().to_rfc3339();
+        let time = DateTime::from_timestamp(time, 0)
+            .unwrap_or_default()
+            .to_rfc3339();
         for (part, (count, bytes)) in parts {
             let part = if part.is_empty() { "(no value)" } else { part };
             let mut row = json!({"time": time, name: part, "count": count});
@@ -279,7 +300,11 @@ async fn chart(
         "SELECT intDiv(toUnixTimestamp(timestamp), {step}) * {step} AS time, \
          toString({column}) AS part, {count} AS count, {} AS bytes FROM {} WHERE {} \
          GROUP BY time, part LIMIT 200000",
-        if by_bytes { "sum(bytes)" } else { "toUInt64(0)" },
+        if by_bytes {
+            "sum(bytes)"
+        } else {
+            "toUInt64(0)"
+        },
         table.name(),
         filter.sql(),
     );
@@ -315,7 +340,9 @@ async fn has_any(context: &Context, team: &Team, table: Table) -> Result<bool, A
         table.name(),
         team.id
     );
-    Ok(!rows::<Count>(context, sql, Params::default()).await?.is_empty())
+    Ok(!rows::<Count>(context, sql, Params::default())
+        .await?
+        .is_empty())
 }
 
 /// PostHog sends lists and ranges as JSON in the address.
@@ -347,7 +374,10 @@ pub(crate) struct Suggest {
 impl Suggest {
     fn is_resource(&self) -> bool {
         let kind = self.attribute_type.as_deref().unwrap_or_default();
-        matches!(kind, "resource" | "span_resource" | "span_resource_attribute")
+        matches!(
+            kind,
+            "resource" | "span_resource" | "span_resource_attribute"
+        )
     }
 
     /// Where to look: hours, services and the kind of attribute.
@@ -384,7 +414,10 @@ impl Suggest {
 
     fn page(&self) -> (u32, u32) {
         let number = |text: &Option<String>| text.as_deref().and_then(|text| text.parse().ok());
-        (number(&self.limit).unwrap_or(100).clamp(1, 1000), number(&self.offset).unwrap_or(0))
+        (
+            number(&self.limit).unwrap_or(100).clamp(1, 1000),
+            number(&self.offset).unwrap_or(0),
+        )
     }
 }
 
@@ -481,7 +514,10 @@ async fn values_of(
     );
     let results = rows(context, sql, filter.params).await?;
     let refreshing = false;
-    Ok(Json(AttributeValues { results, refreshing }))
+    Ok(Json(AttributeValues {
+        results,
+        refreshing,
+    }))
 }
 
 #[derive(Serialize, ToSchema)]

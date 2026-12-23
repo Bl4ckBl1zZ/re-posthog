@@ -129,7 +129,9 @@ impl IntoResponse for Refusal {
 fn token(headers: &HeaderMap, query: &[(String, String)]) -> Result<String, Refusal> {
     let header = headers.get(header::AUTHORIZATION);
     let header = header.and_then(|value| value.to_str().ok()).map(|value| {
-        let bearer = value.get(..7).filter(|word| word.eq_ignore_ascii_case("bearer "));
+        let bearer = value
+            .get(..7)
+            .filter(|word| word.eq_ignore_ascii_case("bearer "));
         bearer.map_or(value, |_| &value[7..]).trim()
     });
     let query = || query.iter().find(|(name, _)| name == "token");
@@ -164,8 +166,9 @@ async fn receive(
 ) -> Result<Response, Refusal> {
     let (head, body) = request.into_parts();
     let query = head.uri.query();
-    let pairs: Vec<(String, String)> =
-        form_urlencoded::parse(query.unwrap_or_default().as_bytes()).into_owned().collect();
+    let pairs: Vec<(String, String)> = form_urlencoded::parse(query.unwrap_or_default().as_bytes())
+        .into_owned()
+        .collect();
     let token = token(&head.headers, &pairs)?;
     let max_age_days = max_age(&pairs)?;
     let team = context.teams.by_token(&token);
@@ -181,7 +184,9 @@ async fn receive(
 
     let record = move |body: &[u8]| {
         let row_bytes = rows::estimate(signal, body).map_err(|error| {
-            Refusal::bad(format!("This is not a valid OpenTelemetry request: {error}"))
+            Refusal::bad(format!(
+                "This is not a valid OpenTelemetry request: {error}"
+            ))
         })?;
         if row_bytes > MAX_ROW_BYTES {
             return Err(Refusal::too_large(MAX_ROW_BYTES));
@@ -204,7 +209,9 @@ async fn receive(
         })?;
         Ok(Some((record, row_bytes)))
     };
-    let read = shared.uploads.read(&head.headers, query, body, LIMITS, record);
+    let read = shared
+        .uploads
+        .read(&head.headers, query, body, LIMITS, record);
     let (record, _memory) = read.await?;
     if let Some((record, bytes)) = record? {
         if let Some(team) = &team

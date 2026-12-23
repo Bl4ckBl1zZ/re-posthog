@@ -74,9 +74,7 @@ impl Uploads {
         let done = store::compute(&self.0, need, move || {
             let text = match unpacked {
                 Unpacked::Now(text) => text,
-                Unpacked::Later { body, .. } => {
-                    body::decompress(encoding, &body, limits.decoded)?
-                }
+                Unpacked::Later { body, .. } => body::decompress(encoding, &body, limits.decoded)?,
             };
             let mut hold = text.hold().another();
             let more = text.as_slice().len() * limits.copies.saturating_sub(1);

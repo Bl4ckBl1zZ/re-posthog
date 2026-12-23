@@ -69,20 +69,21 @@ async fn send(context: &Context, path: &str, token: &str, body: impl Into<Body>)
     request(context, builder.body(body.into()).unwrap()).await.0
 }
 
+async fn stored_up_to(context: &Context, end: u64) {
+    loop {
+        let position = context.log.position(STREAM, CONSUMER).await;
+        if position.is_ok_and(|position| position.committed >= end) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+
 async fn drain(context: &Context) {
     let end = context.log.bounds(STREAM).await.unwrap().end;
-    let done = async {
-        loop {
-            let position = context.log.position(STREAM, CONSUMER).await;
-            if position.is_ok_and(|position| position.committed >= end) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
-    };
     let limited = tokio::time::timeout(Duration::from_secs(60), async {
         tokio::select! {
-            () = done => {}
+            () = stored_up_to(context, end) => {}
             () = consumer::run(context, FAST) => {}
         }
     });
@@ -95,7 +96,11 @@ impl Setup {
         let builder = Request::builder().method(method).uri(uri);
         let builder = builder.header(header::CONTENT_TYPE, "application/json");
         let builder = builder.header(header::AUTHORIZATION, auth);
-        request(&self.context, builder.body(body.to_string().into()).unwrap()).await
+        request(
+            &self.context,
+            builder.body(body.to_string().into()).unwrap(),
+        )
+        .await
     }
 
     async fn ok(&self, method: &str, path: &str, body: Value) -> Value {
@@ -107,9 +112,12 @@ impl Setup {
 
     /// Bodies of the logs that a query finds, the latest first.
     async fn found(&self, query: Value) -> Vec<String> {
-        let answer = self.ok("POST", "logs/query/", json!({"query": query})).await;
+        let answer = self
+            .ok("POST", "logs/query/", json!({"query": query}))
+            .await;
         let logs = answer["results"].as_array().unwrap().iter();
-        logs.map(|log| log["body"].as_str().unwrap().to_owned()).collect()
+        logs.map(|log| log["body"].as_str().unwrap().to_owned())
+            .collect()
     }
 
     async fn store(&self, path: &str, body: Value) {
@@ -155,20 +163,38 @@ fn filter(kind: &str, key: &str, operator: &str, value: Value) -> Value {
 async fn logs_are_found_with_every_filter() {
     let s = setup().await;
     let trace = "0af7651916cd43dd8448eb211c80319c";
-    let mut first = log(30, "ERROR", "Payment 100% failed", json!({"status": 500, "user": "ann"}));
+    let mut first = log(
+        30,
+        "ERROR",
+        "Payment 100% failed",
+        json!({"status": 500, "user": "ann"}),
+    );
     first["traceId"] = trace.into();
     first["spanId"] = "b7ad6b7169203331".into();
     let sent = logs(
         "shop",
         vec![
             first,
-            log(20, "warn", "slow answer", json!({"status": 200, "sessionId": "session-1"})),
-            log(10, "", r#"{"level":"debug","msg":"cache"}"#, json!({"ok": true})),
+            log(
+                20,
+                "warn",
+                "slow answer",
+                json!({"status": 200, "sessionId": "session-1"}),
+            ),
+            log(
+                10,
+                "",
+                r#"{"level":"debug","msg":"cache"}"#,
+                json!({"ok": true}),
+            ),
         ],
     );
     s.store("/i/v1/logs", sent).await;
-    s.store("/v1/logs/", logs("mail", vec![log(5, "info", "sent", json!({"user": "bob"}))]))
-        .await;
+    s.store(
+        "/v1/logs/",
+        logs("mail", vec![log(5, "info", "sent", json!({"user": "bob"}))]),
+    )
+    .await;
 
     let failed = "Payment 100% failed";
     let cache = r#"{"level":"debug","msg":"cache"}"#;
@@ -180,27 +206,83 @@ async fn logs_are_found_with_every_filter() {
     for (query, expected) in [
         (json!({"searchTerm": "PAYMENT 100%"}), vec![failed]),
         (json!({"searchTerm": "100_"}), vec![]),
-        (json!({"severityLevels": ["error", "debug"]}), vec![cache, failed]),
+        (
+            json!({"severityLevels": ["error", "debug"]}),
+            vec![cache, failed],
+        ),
         (json!({"serviceNames": ["mail"]}), vec!["sent"]),
         (json!({"sessionId": "session-1"}), vec!["slow answer"]),
         (json!({"sessionId": ""}), vec![]),
         (json!({"personId": "5"}), vec![]),
-        (json!({"dateRange": {"date_from": "-1h", "date_to": "-15s"}}), vec!["slow answer", failed]),
-        (json!({"dateRange": {"date_from": "-3h", "date_to": "-2h"}}), vec![]),
-        (filter("log_attribute", "user", "exact", json!(["ann", "eve"])), vec![failed]),
-        (filter("log_attribute", "user", "is_not", json!("ann")), vec!["sent", cache, "slow answer"]),
-        (filter("log_attribute", "user", "is_set", Value::Null), vec!["sent", failed]),
-        (filter("log_attribute", "user", "is_not_set", Value::Null), vec![cache, "slow answer"]),
-        (filter("log_attribute", "user", "exact", Value::Null), all.clone()),
-        (filter("log_attribute", "status", "gt", json!(400)), vec![failed]),
-        (filter("log_attribute", "status", "lte", json!("200")), vec!["slow answer"]),
-        (filter("log_attribute", "ok", "exact", json!(true)), vec![cache]),
-        (filter("log_attribute", "user", "starts_with", json!("a")), vec![failed]),
-        (filter("log_resource_attribute", "service.name", "icontains", json!("MA")), vec!["sent"]),
-        (filter("log", "message", "regex", json!("^s.*t$")), vec!["sent"]),
-        (filter("log", "message", "not_icontains", json!("e")), vec![]),
-        (filter("log", "severity_level", "is_not", json!(["info"])), vec![cache, "slow answer", failed]),
-        (filter("log", "trace_id", "exact", json!(trace)), vec![failed]),
+        (
+            json!({"dateRange": {"date_from": "-1h", "date_to": "-15s"}}),
+            vec!["slow answer", failed],
+        ),
+        (
+            json!({"dateRange": {"date_from": "-3h", "date_to": "-2h"}}),
+            vec![],
+        ),
+        (
+            filter("log_attribute", "user", "exact", json!(["ann", "eve"])),
+            vec![failed],
+        ),
+        (
+            filter("log_attribute", "user", "is_not", json!("ann")),
+            vec!["sent", cache, "slow answer"],
+        ),
+        (
+            filter("log_attribute", "user", "is_set", Value::Null),
+            vec!["sent", failed],
+        ),
+        (
+            filter("log_attribute", "user", "is_not_set", Value::Null),
+            vec![cache, "slow answer"],
+        ),
+        (
+            filter("log_attribute", "user", "exact", Value::Null),
+            all.clone(),
+        ),
+        (
+            filter("log_attribute", "status", "gt", json!(400)),
+            vec![failed],
+        ),
+        (
+            filter("log_attribute", "status", "lte", json!("200")),
+            vec!["slow answer"],
+        ),
+        (
+            filter("log_attribute", "ok", "exact", json!(true)),
+            vec![cache],
+        ),
+        (
+            filter("log_attribute", "user", "starts_with", json!("a")),
+            vec![failed],
+        ),
+        (
+            filter(
+                "log_resource_attribute",
+                "service.name",
+                "icontains",
+                json!("MA"),
+            ),
+            vec!["sent"],
+        ),
+        (
+            filter("log", "message", "regex", json!("^s.*t$")),
+            vec!["sent"],
+        ),
+        (
+            filter("log", "message", "not_icontains", json!("e")),
+            vec![],
+        ),
+        (
+            filter("log", "severity_level", "is_not", json!(["info"])),
+            vec![cache, "slow answer", failed],
+        ),
+        (
+            filter("log", "trace_id", "exact", json!(trace)),
+            vec![failed],
+        ),
         (
             json!({"filterGroup": {"type": "AND", "values": [{"type": "OR", "values": [
                 {"key": "user", "type": "log_attribute", "operator": "exact", "value": "bob"},
@@ -222,14 +304,21 @@ async fn logs_are_found_with_every_filter() {
 
     // One log has everything, in PostHog's form.
     let answer = s
-        .ok("POST", "logs/query", json!({"query": {"searchTerm": "payment"}}))
+        .ok(
+            "POST",
+            "logs/query",
+            json!({"query": {"searchTerm": "payment"}}),
+        )
         .await;
     let found = &answer["results"][0];
     assert_eq!(found["trace_id"], trace.to_ascii_uppercase());
     assert_eq!(found["span_id"], "B7AD6B7169203331");
     assert_eq!(found["attributes"], json!({"status": "500", "user": "ann"}));
     assert_eq!(found["resource_attributes"]["host"], "a1");
-    assert_eq!((&found["level"], &found["severity_number"]), (&"error".into(), &17.into()));
+    assert_eq!(
+        (&found["level"], &found["severity_number"]),
+        (&"error".into(), &17.into())
+    );
     assert_eq!(found["instrumentation_scope"], "app@2");
     assert!(found["timestamp"].as_str().unwrap().ends_with('Z'));
     assert!(found["resource_fingerprint"].is_string());
@@ -254,7 +343,12 @@ async fn logs_are_found_with_every_filter() {
     assert!(checkpoint.is_string(), "{found}");
     let live = json!({"liveLogsCheckpoint": Utc::now() + chrono::TimeDelta::hours(1)});
     assert!(s.found(live).await.is_empty());
-    assert_eq!(s.found(json!({"liveLogsCheckpoint": checkpoint})).await.len(), 4);
+    assert_eq!(
+        s.found(json!({"liveLogsCheckpoint": checkpoint}))
+            .await
+            .len(),
+        4
+    );
 
     // Numbers next to the filters and in the chart.
     let bars = s.ok("POST", "logs/sparkline/", json!({"query": {}})).await;
@@ -263,40 +357,70 @@ async fn logs_are_found_with_every_filter() {
         let bars = bars.filter(|bar| bar["severity"] == severity);
         bars.map(|bar| bar["count"].as_u64().unwrap()).sum()
     };
-    assert_eq!((sum("error"), sum("warn"), sum("debug"), sum("info")), (1, 1, 1, 1));
+    assert_eq!(
+        (sum("error"), sum("warn"), sum("debug"), sum("info")),
+        (1, 1, 1, 1)
+    );
     assert!(bars.as_array().unwrap().len() >= 50);
-    let count = s.ok("POST", "logs/count/", json!({"query": {"serviceNames": ["shop"]}})).await;
+    let count = s
+        .ok(
+            "POST",
+            "logs/count/",
+            json!({"query": {"serviceNames": ["shop"]}}),
+        )
+        .await;
     assert_eq!(count["count"], 3);
     let query = json!({"query": {"facetField": "service_name", "serviceNames": ["shop"]}});
     let facets = s.ok("POST", "logs/facet_values/", query).await;
     let expected = json!([{"value": "shop", "count": 3}, {"value": "mail", "count": 1}]);
     assert_eq!(facets["results"], expected);
-    let names = s.ok("GET", "logs/attributes/?search=user", Value::Null).await;
+    let names = s
+        .ok("GET", "logs/attributes/?search=user", Value::Null)
+        .await;
     assert_eq!(names["results"][0]["name"], "user");
     assert_eq!(names["results"][0]["propertyFilterType"], "log_attribute");
     let path = "logs/values/?key=service.name&attribute_type=resource&value=";
     let values = s.ok("GET", path, Value::Null).await;
-    assert_eq!(values["results"][0], json!({"id": "shop", "name": "shop", "count": 3}));
-    assert_eq!(s.ok("GET", "logs/has_logs/", Value::Null).await["hasLogs"], true);
+    assert_eq!(
+        values["results"][0],
+        json!({"id": "shop", "name": "shop", "count": 3})
+    );
+    assert_eq!(
+        s.ok("GET", "logs/has_logs/", Value::Null).await["hasLogs"],
+        true
+    );
 }
 
 #[tokio::test]
 async fn protobuf_with_gzip() {
     let s = setup().await;
-    let text = |text: &str| Some(AnyValue { value: Some(Any::Text(text.into())) });
+    let text = |text: &str| {
+        Some(AnyValue {
+            value: Some(Any::Text(text.into())),
+        })
+    };
     let record = |index: u32| LogRecord {
         time_unix_nano: nanos(1).parse().unwrap(),
         severity_number: 13,
         body: text(&format!("log {index:03}")),
-        attributes: vec![KeyValue { key: "n".into(), value: text(&index.to_string()) }],
+        attributes: vec![KeyValue {
+            key: "n".into(),
+            value: text(&index.to_string()),
+        }],
         ..LogRecord::default()
     };
     let sent = LogsRequest {
         resource_logs: vec![ResourceLogs {
             resource: Some(Resource {
-                attributes: vec![KeyValue { key: "service.name".into(), value: text("rust") }],
+                attributes: vec![KeyValue {
+                    key: "service.name".into(),
+                    value: text("rust"),
+                }],
             }),
-            scope_logs: vec![ScopeLogs { scope: None, log_records: (0..500).map(record).collect() }],
+            scope_logs: vec![ScopeLogs {
+                scope: None,
+                log_records: (0..500).map(record).collect(),
+            }],
         }],
     };
     let mut gzip = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
@@ -306,15 +430,34 @@ async fn protobuf_with_gzip() {
         .header(header::CONTENT_ENCODING, "gzip")
         .body(Body::from(gzip.finish().unwrap()))
         .unwrap();
-    let router = crate::routes().split_for_parts().0.with_state(s.context.clone());
+    let router = crate::routes()
+        .split_for_parts()
+        .0
+        .with_state(s.context.clone());
     let answer = router.oneshot(sent).await.unwrap();
     assert_eq!(answer.status(), StatusCode::OK);
-    assert_eq!(answer.headers()[header::CONTENT_TYPE], "application/x-protobuf");
-    assert!(answer.into_body().collect().await.unwrap().to_bytes().is_empty());
+    assert_eq!(
+        answer.headers()[header::CONTENT_TYPE],
+        "application/x-protobuf"
+    );
+    assert!(
+        answer
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .is_empty()
+    );
     drain(&s.context).await;
-    let found = s.found(json!({"severityLevels": ["warn"], "orderBy": "earliest"})).await;
+    let found = s
+        .found(json!({"severityLevels": ["warn"], "orderBy": "earliest"}))
+        .await;
     let expected: Vec<_> = (0..500).map(|index| format!("log {index:03}")).collect();
-    assert_eq!(found, expected, "all of them, in the order in which they were sent");
+    assert_eq!(
+        found, expected,
+        "all of them, in the order in which they were sent"
+    );
 }
 
 #[tokio::test]
@@ -330,7 +473,12 @@ async fn bad_uploads_are_refused() {
         (token, "/i/v1/logs", "{\"resourceLogs\": 5}", 400),
         (token, "/i/v1/logs", "{\"resourceLogs\": [", 400),
         (token, "/i/v1/logs", "plain text", 400),
-        (token, "/i/v1/traces", r#"{"resourceSpans":[{"scopeSpans":[{"spans":[{"traceId":"xyz"}]}]}]}"#, 400),
+        (
+            token,
+            "/i/v1/traces",
+            r#"{"resourceSpans":[{"scopeSpans":[{"spans":[{"traceId":"xyz"}]}]}]}"#,
+            400,
+        ),
         (token, "/i/v1/logs?backfill_days=1000", &good, 400),
         (token, "/i/v1/logs", "\u{1f}not gzip", 400),
     ] {
@@ -343,7 +491,10 @@ async fn bad_uploads_are_refused() {
     let mut bomb = logs("a", vec![json!({}); 30_000]);
     bomb["resourceLogs"][0]["resource"]["attributes"][0]["value"]["stringValue"] =
         "x".repeat(5000).into();
-    assert_eq!(send(&s.context, "/i/v1/logs", token, bomb.to_string()).await, 413);
+    assert_eq!(
+        send(&s.context, "/i/v1/logs", token, bomb.to_string()).await,
+        413
+    );
     assert_eq!(end().await, 0, "nothing of this is stored");
     // Nothing to store is fine.
     assert_eq!(send(&s.context, "/i/v1/logs", token, "{}").await, 200);
@@ -351,8 +502,11 @@ async fn bad_uploads_are_refused() {
     assert_eq!(end().await, 0);
 
     // The database only looks at a pattern when there is a row.
-    s.store("/i/v1/logs", logs("a", vec![log(1, "info", "x", json!({"a": "b"}))]))
-        .await;
+    s.store(
+        "/i/v1/logs",
+        logs("a", vec![log(1, "info", "x", json!({"a": "b"}))]),
+    )
+    .await;
     for query in [
         json!({"query": 5}),
         json!({"query": {"dateRange": {"date_from": "soon"}}}),
@@ -377,12 +531,26 @@ async fn bad_uploads_are_refused() {
 #[tokio::test]
 async fn nobody_else_sees_them() {
     let s = setup().await;
-    s.store("/i/v1/logs", logs("a", vec![log(1, "info", "mine", json!({}))])).await;
-    let theirs = logs("b", vec![log(1, "info", "theirs", json!({"key": "secret"}))]);
+    s.store(
+        "/i/v1/logs",
+        logs("a", vec![log(1, "info", "mine", json!({}))]),
+    )
+    .await;
+    let theirs = logs(
+        "b",
+        vec![log(1, "info", "theirs", json!({"key": "secret"}))],
+    );
     let token = s.other.api_token.clone();
-    assert_eq!(send(&s.context, "/i/v1/logs", &token, theirs.to_string()).await, 200);
-    let spans = json!({"resourceSpans": [{"scopeSpans": [{"spans": [span(1, 0, "theirs", 5, 5)]}]}]});
-    assert_eq!(send(&s.context, "/i/v1/traces", &token, spans.to_string()).await, 200);
+    assert_eq!(
+        send(&s.context, "/i/v1/logs", &token, theirs.to_string()).await,
+        200
+    );
+    let spans =
+        json!({"resourceSpans": [{"scopeSpans": [{"spans": [span(1, 0, "theirs", 5, 5)]}]}]});
+    assert_eq!(
+        send(&s.context, "/i/v1/traces", &token, spans.to_string()).await,
+        200
+    );
     drain(&s.context).await;
 
     assert_eq!(s.found(json!({})).await, ["mine"]);
@@ -415,9 +583,27 @@ async fn nobody_else_sees_them() {
         (&stranger, "POST", "tracing/spans/query/", json!({}), 404),
         (&stranger, "POST", &path, json!({}), 404),
         (&stranger, "POST", "tracing/spans/count/", json!({}), 404),
-        (&stranger, "POST", "tracing/spans/sparkline/", json!({}), 404),
-        (&stranger, "POST", "tracing/spans/duration-histogram/", json!({}), 404),
-        (&stranger, "GET", "tracing/spans/service-names/", json!({}), 404),
+        (
+            &stranger,
+            "POST",
+            "tracing/spans/sparkline/",
+            json!({}),
+            404,
+        ),
+        (
+            &stranger,
+            "POST",
+            "tracing/spans/duration-histogram/",
+            json!({}),
+            404,
+        ),
+        (
+            &stranger,
+            "GET",
+            "tracing/spans/service-names/",
+            json!({}),
+            404,
+        ),
         (&stranger, "GET", "tracing/spans/has_spans/", json!({}), 404),
         (&readonly, "POST", "logs/query/", json!({}), 200),
         (&readonly, "POST", "logs/views/", view.clone(), 403),
@@ -434,7 +620,13 @@ const TRACE: &str = "5b8efff798038103d269b633813fc60c";
 
 /// Times in milliseconds: how long after the start of the trace, and how long it took.
 fn span(id: u8, parent: u8, name: &str, start: i64, duration: i64) -> Value {
-    let hex = |id: u8| if id == 0 { String::new() } else { format!("{id:016x}") };
+    let hex = |id: u8| {
+        if id == 0 {
+            String::new()
+        } else {
+            format!("{id:016x}")
+        }
+    };
     let start = (Utc::now().timestamp() - 60) * 1_000_000_000 + start * 1_000_000;
     json!({"traceId": TRACE, "spanId": hex(id), "parentSpanId": hex(parent), "name": name,
         "kind": "SPAN_KIND_SERVER", "startTimeUnixNano": start.to_string(),
@@ -454,14 +646,23 @@ async fn traces_with_their_spans() {
     other["traceId"] = "ffffffffffffffffffffffffffffffff".into();
     let resource = json!({"attributes": fields(&json!({"service.name": "web"}))});
     // The two children overlap by 10 ms.
-    let spans = json!([span(1, 0, "GET /", 0, 100), span(2, 1, "render", 20, 20), failed, other]);
+    let spans = json!([
+        span(1, 0, "GET /", 0, 100),
+        span(2, 1, "render", 20, 20),
+        failed,
+        other
+    ]);
     let sent = json!({"resourceSpans": [{"resource": resource, "scopeSpans": [{"spans": spans}]}]});
     s.store("/i/v1/traces", sent).await;
 
     let list = async |query: Value| -> Vec<String> {
-        let answer = s.ok("POST", "tracing/spans/query/", json!({"query": query})).await;
+        let answer = s
+            .ok("POST", "tracing/spans/query/", json!({"query": query}))
+            .await;
         let spans = answer["results"].as_array().unwrap().iter();
-        spans.map(|span| span["name"].as_str().unwrap().to_owned()).collect()
+        spans
+            .map(|span| span["name"].as_str().unwrap().to_owned())
+            .collect()
     };
     let by_duration = json!({"orderBy": "duration"});
     assert_eq!(list(by_duration).await, ["GET /", "GET /other"]);
@@ -474,44 +675,93 @@ async fn traces_with_their_spans() {
     let mut database = filter("span_attribute", "db.system", "exact", json!("postgres"));
     database["flatSpans"] = true.into();
     assert_eq!(list(database).await, ["query"]);
-    assert_eq!(list(json!({"serviceNames": ["mail"]})).await, Vec::<String>::new());
-    let answer = s.ok("POST", "tracing/spans/query/", json!({"query": {"orderBy": "duration"}}));
+    assert_eq!(
+        list(json!({"serviceNames": ["mail"]})).await,
+        Vec::<String>::new()
+    );
+    let answer = s.ok(
+        "POST",
+        "tracing/spans/query/",
+        json!({"query": {"orderBy": "duration"}}),
+    );
     let answer = answer.await;
     let root = &answer["results"][0];
     assert_eq!(root["trace_duration"], 100_000_000);
-    assert_eq!((&root["trace_span_count"], &root["trace_error_count"]), (&3.into(), &1.into()));
+    assert_eq!(
+        (&root["trace_span_count"], &root["trace_error_count"]),
+        (&3.into(), &1.into())
+    );
     assert_eq!(root["matched_filter"], 1);
 
     // Pages of traces.
-    let page = s.ok("POST", "tracing/spans/query/", json!({"query": {"limit": 1}})).await;
+    let page = s
+        .ok(
+            "POST",
+            "tracing/spans/query/",
+            json!({"query": {"limit": 1}}),
+        )
+        .await;
     let next = json!({"query": {"limit": 1, "after": page["nextCursor"]}});
     let next = s.ok("POST", "tracing/spans/query/", next).await;
-    assert_eq!((&page["hasMore"], &next["hasMore"]), (&true.into(), &false.into()));
-    assert_ne!(page["results"][0]["trace_id"], next["results"][0]["trace_id"]);
+    assert_eq!(
+        (&page["hasMore"], &next["hasMore"]),
+        (&true.into(), &false.into())
+    );
+    assert_ne!(
+        page["results"][0]["trace_id"],
+        next["results"][0]["trace_id"]
+    );
 
-    let trace = s.ok("POST", &format!("tracing/spans/trace/{TRACE}/"), json!({})).await;
+    let trace = s
+        .ok("POST", &format!("tracing/spans/trace/{TRACE}/"), json!({}))
+        .await;
     let spans = trace["results"].as_array().unwrap();
-    let names: Vec<_> = spans.iter().map(|span| span["name"].as_str().unwrap()).collect();
+    let names: Vec<_> = spans
+        .iter()
+        .map(|span| span["name"].as_str().unwrap())
+        .collect();
     assert_eq!(names, ["GET /", "render", "query"]);
     assert_eq!(spans[0]["self_time_nano"], 40_000_000);
-    assert_eq!(spans[2]["events"][0]["attributes"]["exception.type"], "SqlError");
+    assert_eq!(
+        spans[2]["events"][0]["attributes"]["exception.type"],
+        "SqlError"
+    );
     assert_eq!(spans[2]["status_message"], "no such table");
-    assert_eq!((&trace["hasMore"], &trace["nextOffset"]), (&false.into(), &Value::Null));
+    assert_eq!(
+        (&trace["hasMore"], &trace["nextOffset"]),
+        (&false.into(), &Value::Null)
+    );
 
-    let count = s.ok("POST", "tracing/spans/count/", json!({"query": {}})).await;
+    let count = s
+        .ok("POST", "tracing/spans/count/", json!({"query": {}}))
+        .await;
     assert_eq!(count, json!({"count": 4, "traceCount": 2}));
-    let services = s.ok("GET", "tracing/spans/service-names/", Value::Null).await;
+    let services = s
+        .ok("GET", "tracing/spans/service-names/", Value::Null)
+        .await;
     assert_eq!(services["results"], json!([{"name": "web"}]));
     let names = s.ok("GET", "tracing/spans/attributes/", Value::Null).await;
     assert_eq!(names["results"][0]["name"], "db.system");
     let lengths = s
-        .ok("POST", "tracing/spans/duration-histogram/", json!({"query": {}}))
+        .ok(
+            "POST",
+            "tracing/spans/duration-histogram/",
+            json!({"query": {}}),
+        )
         .await;
     assert_eq!(lengths["results"].as_array().unwrap().len(), 2);
-    let bars = s.ok("POST", "tracing/spans/sparkline/", json!({"query": {}})).await;
+    let bars = s
+        .ok("POST", "tracing/spans/sparkline/", json!({"query": {}}))
+        .await;
     let bars = bars["results"].as_array().unwrap().iter();
-    assert_eq!(bars.map(|bar| bar["count"].as_u64().unwrap()).sum::<u64>(), 2);
-    assert_eq!(s.ok("GET", "tracing/spans/has_spans/", Value::Null).await["hasSpans"], true);
+    assert_eq!(
+        bars.map(|bar| bar["count"].as_u64().unwrap()).sum::<u64>(),
+        2
+    );
+    assert_eq!(
+        s.ok("GET", "tracing/spans/has_spans/", Value::Null).await["hasSpans"],
+        true
+    );
 }
 
 /// Polls `work` until it has waited `count` times. `false`: it was not done yet.
@@ -554,13 +804,24 @@ async fn a_crash_neither_loses_nor_repeats() {
         for upload in 0..3 {
             let record = |index| log(index, "info", "x", json!({"n": upload * 10 + index}));
             let body = logs("a", (0..5).map(record).collect()).to_string();
-            assert_eq!(send(&s.context, "/i/v1/logs", &s.team.api_token, body).await, 200);
+            assert_eq!(
+                send(&s.context, "/i/v1/logs", &s.team.api_token, body).await,
+                200
+            );
             let spans = json!([span(1, 0, "a", 0, 5), span(2, 1, "b", 0, 5)]);
             let body = json!({"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]});
             let body = body.to_string();
-            assert_eq!(send(&s.context, "/i/v1/traces", &s.team.api_token, body).await, 200);
+            assert_eq!(
+                send(&s.context, "/i/v1/traces", &s.team.api_token, body).await,
+                200
+            );
         }
-        poll_times(consumer::run(&s.context, FAST), count).await;
+        let end = s.context.log.bounds(STREAM).await.unwrap().end;
+        // It never ends by itself: with nothing left to do, it waits for new uploads.
+        tokio::select! {
+            _ = poll_times(consumer::run(&s.context, FAST), count) => {}
+            () = stored_up_to(&s.context, end) => {}
+        }
         s.context.log = Arc::new(MemoryLog::default());
         s.context.log = Arc::new(DiskLog::open(config()).await.unwrap());
         drain(&s.context).await;
@@ -580,14 +841,25 @@ async fn settings_retention_and_limit() {
     s.context.auth = Arc::new(FakeAuth(teams.clone()));
     s.context.teams = Arc::new(teams);
     let copied = s.ok("GET", "logs/settings/", Value::Null).await;
-    assert_eq!((&copied["retention_days"], &copied["traces_retention_days"]), (&30.into(), &14.into()));
+    assert_eq!(
+        (&copied["retention_days"], &copied["traces_retention_days"]),
+        (&30.into(), &14.into())
+    );
     let changed = json!({"retention_days": 3, "session_id_attribute_keys": ["sid"]});
     let changed = s.ok("PATCH", "logs/settings/", changed).await;
-    assert_eq!((&changed["retention_days"], &changed["traces_retention_days"]), (&3.into(), &14.into()));
+    assert_eq!(
+        (
+            &changed["retention_days"],
+            &changed["traces_retention_days"]
+        ),
+        (&3.into(), &14.into())
+    );
     let auth = format!("Test {}", s.team.id);
-    for wrong in [json!({"retention_days": 0}), json!({"daily_limit_mb": -1}),
-        json!({"session_id_attribute_keys": [""]})]
-    {
+    for wrong in [
+        json!({"retention_days": 0}),
+        json!({"daily_limit_mb": -1}),
+        json!({"session_id_attribute_keys": [""]}),
+    ] {
         let (status, _) = s.call(&auth, "PATCH", "logs/settings/", wrong).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
@@ -598,23 +870,39 @@ async fn settings_retention_and_limit() {
         log(5 * 86_400, "info", "expired", json!({})),
         log(100 * 86_400, "info", "wrong clock", json!({})),
     ];
-    s.store("/i/v1/logs?backfill_days=10", logs("a", records)).await;
+    s.store("/i/v1/logs?backfill_days=10", logs("a", records))
+        .await;
     let week = json!({"date_from": "-7d"});
     let found = s.found(json!({"dateRange": week})).await;
     assert_eq!(found, ["wrong clock", "old"]);
     let found = s.found(json!({"dateRange": week, "sessionId": "7"})).await;
     assert_eq!(found, ["old"]);
-    let kept = filter("log_attribute", "posthog.original_timestamp", "is_set", Value::Null);
+    let kept = filter(
+        "log_attribute",
+        "posthog.original_timestamp",
+        "is_set",
+        Value::Null,
+    );
     assert_eq!(s.found(kept).await, ["wrong clock"]);
 
-    let changed = s.ok("PATCH", "logs/settings/", json!({"daily_limit_mb": 0})).await;
+    let changed = s
+        .ok("PATCH", "logs/settings/", json!({"daily_limit_mb": 0}))
+        .await;
     assert_eq!(changed["daily_limit_mb"], 0);
     assert!(changed["used_today_bytes"].as_u64().unwrap() > 0);
     let body = logs("a", vec![log(1, "info", "more", json!({}))]).to_string();
     let token = s.team.api_token.clone();
-    assert_eq!(send(&s.context, "/i/v1/logs", &token, body.clone()).await, 429);
-    let changed = s.ok("PATCH", "logs/settings/", json!({"daily_limit_mb": null})).await;
-    assert_eq!((&changed["daily_limit_mb"], &changed["retention_days"]), (&Value::Null, &3.into()));
+    assert_eq!(
+        send(&s.context, "/i/v1/logs", &token, body.clone()).await,
+        429
+    );
+    let changed = s
+        .ok("PATCH", "logs/settings/", json!({"daily_limit_mb": null}))
+        .await;
+    assert_eq!(
+        (&changed["daily_limit_mb"], &changed["retention_days"]),
+        (&Value::Null, &3.into())
+    );
     assert_eq!(send(&s.context, "/i/v1/logs", &token, body).await, 200);
 }
 
@@ -635,14 +923,19 @@ async fn logs_of_a_person() {
     .fetch_one(&s.context.postgres)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO person_distinct_ids (team_id, distinct_id, person_id) VALUES ($1, 'ann', $2)")
-        .bind(s.team.id)
-        .bind(id)
-        .execute(&s.context.postgres)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO person_distinct_ids (team_id, distinct_id, person_id) VALUES ($1, 'ann', $2)",
+    )
+    .bind(s.team.id)
+    .bind(id)
+    .execute(&s.context.postgres)
+    .await
+    .unwrap();
     assert_eq!(s.found(json!({"personId": person})).await, ["hers"]);
-    assert_eq!(s.found(json!({"personId": uuid::Uuid::new_v4()})).await, Vec::<String>::new());
+    assert_eq!(
+        s.found(json!({"personId": uuid::Uuid::new_v4()})).await,
+        Vec::<String>::new()
+    );
 }
 
 #[tokio::test]
@@ -653,12 +946,20 @@ async fn views_are_saved() {
     let path = format!("logs/views/{}/", view["short_id"].as_str().unwrap());
     assert_eq!(view["created_by"]["id"], 1);
     let changed = s.ok("PATCH", &path, json!({"pinned": true})).await;
-    assert_eq!((&changed["name"], &changed["pinned"]), (&"Errors".into(), &true.into()));
+    assert_eq!(
+        (&changed["name"], &changed["pinned"]),
+        (&"Errors".into(), &true.into())
+    );
     assert_eq!(changed["filters"], view["filters"]);
-    assert_eq!(s.ok("GET", "logs/views/", Value::Null).await["results"][0], changed);
+    assert_eq!(
+        s.ok("GET", "logs/views/", Value::Null).await["results"][0],
+        changed
+    );
     assert_eq!(s.ok("GET", "tracing/views/", Value::Null).await["count"], 0);
     let auth = format!("Test {}", s.team.id);
-    let (status, _) = s.call(&auth, "POST", "logs/views/", json!({"name": " "})).await;
+    let (status, _) = s
+        .call(&auth, "POST", "logs/views/", json!({"name": " "}))
+        .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     s.ok("DELETE", &path, Value::Null).await;
     let (status, _) = s.call(&auth, "GET", &path, Value::Null).await;

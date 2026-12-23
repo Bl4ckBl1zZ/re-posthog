@@ -10,8 +10,15 @@ import { toTree, visible } from './tree'
 
 // Lists draw only what is visible, and here nothing has a size.
 beforeEach(() => {
-  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(2000)
-  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1000)
+  // Elements of happy-dom do not inherit from the global classes, but from others behind them.
+  const owner = (start: object, name: string): Record<string, unknown> => {
+    let found = start
+    while (!Object.hasOwn(found, name)) found = Object.getPrototypeOf(found) as object
+    return found as Record<string, unknown>
+  }
+  const element = document.createElement('div')
+  vi.spyOn(owner(element, 'offsetHeight'), 'offsetHeight', 'get').mockReturnValue(2000)
+  vi.spyOn(owner(element, 'offsetWidth'), 'offsetWidth', 'get').mockReturnValue(1000)
   // It would say that everything has the size 0.
   vi.spyOn(ResizeObserver.prototype, 'observe').mockImplementation(() => undefined)
   return () => vi.restoreAllMocks()

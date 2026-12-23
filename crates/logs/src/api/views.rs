@@ -69,7 +69,11 @@ impl ChangeView {
             let text = value.to_string();
             text.len() > MAX_FILTERS || text.contains("\\u0000")
         };
-        if self.filters.as_ref().is_some_and(|filters| !filters.is_object() || bad(filters)) {
+        if self
+            .filters
+            .as_ref()
+            .is_some_and(|filters| !filters.is_object() || bad(filters))
+        {
             return wrong("filters", "This must be an object, and not too large.");
         }
         let columns = self.columns.as_ref().and_then(Option::as_ref);
@@ -86,7 +90,9 @@ async fn list(context: &Context, team: &Team, product: &str) -> Result<Json<View
          WHERE view.team_id = $1 AND view.product = $2 \
          ORDER BY view.pinned DESC, view.created_at DESC LIMIT $3"
     );
-    let rows = sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(team.id).bind(product);
+    let rows = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(team.id)
+        .bind(product);
     let results: Vec<View> = rows.bind(MAX_VIEWS).fetch_all(&context.postgres).await?;
     Ok(Json(ViewPage {
         count: results.len(),
@@ -101,7 +107,9 @@ async fn read(context: &Context, team: &Team, product: &str, id: &str) -> Result
         "SELECT {COLUMNS} FROM logs_views view LEFT JOIN users ON users.id = view.created_by \
          WHERE view.team_id = $1 AND view.product = $2 AND view.short_id = $3"
     );
-    let row = sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(team.id).bind(product);
+    let row = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(team.id)
+        .bind(product);
     Ok(row.bind(id).fetch_one(&context.postgres).await?)
 }
 
@@ -112,9 +120,16 @@ async fn create(
     view: ChangeView,
 ) -> Result<(StatusCode, Json<View>), ApiError> {
     view.check()?;
-    let name = view.name.ok_or_else(|| ApiError::invalid("name", "Give it a name."))?;
+    let name = view
+        .name
+        .ok_or_else(|| ApiError::invalid("name", "Give it a name."))?;
     let team = &access.team;
-    let short_id: String = Uuid::new_v4().simple().to_string().chars().take(12).collect();
+    let short_id: String = Uuid::new_v4()
+        .simple()
+        .to_string()
+        .chars()
+        .take(12)
+        .collect();
     let added = sqlx::query(
         "INSERT INTO logs_views (team_id, product, short_id, name, filters, columns, pinned, \
          created_by) SELECT $1, $2, $3, $4, $5, $6, $7, $8 \
@@ -172,9 +187,8 @@ async fn delete(
     product: &str,
     id: &str,
 ) -> Result<StatusCode, ApiError> {
-    let deleted = sqlx::query(
-        "DELETE FROM logs_views WHERE team_id = $1 AND product = $2 AND short_id = $3",
-    );
+    let deleted =
+        sqlx::query("DELETE FROM logs_views WHERE team_id = $1 AND product = $2 AND short_id = $3");
     let deleted = deleted.bind(team.id).bind(product).bind(id);
     match deleted.execute(&context.postgres).await?.rows_affected() {
         0 => Err(ApiError::NotFound),

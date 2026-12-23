@@ -121,12 +121,22 @@ pub async fn change(
             return Err(ApiError::invalid(name, "Use 1 to 3650 days."));
         }
     }
-    if change.daily_limit_mb.flatten().is_some_and(|limit| !(0..=1 << 40).contains(&limit)) {
+    if change
+        .daily_limit_mb
+        .flatten()
+        .is_some_and(|limit| !(0..=1 << 40).contains(&limit))
+    {
         return Err(ApiError::invalid("daily_limit_mb", "This is not a size."));
     }
     for (name, keys) in [
-        ("distinct_id_attribute_keys", &change.distinct_id_attribute_keys),
-        ("session_id_attribute_keys", &change.session_id_attribute_keys),
+        (
+            "distinct_id_attribute_keys",
+            &change.distinct_id_attribute_keys,
+        ),
+        (
+            "session_id_attribute_keys",
+            &change.session_id_attribute_keys,
+        ),
     ] {
         let wrong = |key: &String| key.is_empty() || key.len() > 200 || key.contains('\0');
         let keys = keys.as_deref().unwrap_or_default();
@@ -241,7 +251,10 @@ async fn ask(context: &Context, team: &Team) -> anyhow::Result<(Option<u64>, u64
     let Some(limit) = limit.and_then(|limit| u64::try_from(limit).ok()) else {
         return Ok((None, 0));
     };
-    Ok((Some(limit.saturating_mul(1 << 20)), used_today(context, team.id).await?))
+    Ok((
+        Some(limit.saturating_mul(1 << 20)),
+        used_today(context, team.id).await?,
+    ))
 }
 
 /// Bytes of logs and spans that arrived today and are stored.

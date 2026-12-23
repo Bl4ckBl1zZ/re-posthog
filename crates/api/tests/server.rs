@@ -274,7 +274,10 @@ async fn events_go_in_and_come_out() {
     let logs = json!({"resourceLogs": [{"scopeLogs": [{"logRecords": [
         {"severityText": "error", "body": {"stringValue": "it broke"}}]}]}]});
     let request = http.post(format!("{url}/i/v1/logs")).bearer_auth(token);
-    assert_eq!(request.json(&logs).send().await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        request.json(&logs).send().await.unwrap().status(),
+        StatusCode::OK
+    );
     until("logs", async || {
         let answer = http
             .post(format!("{url}/api/projects/{team}/logs/query/"))
