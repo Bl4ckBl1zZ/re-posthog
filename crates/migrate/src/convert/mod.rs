@@ -34,7 +34,7 @@ use serde_json::Value;
 pub use action::convert_action;
 pub use cohort::{CohortRow, convert_cohort};
 pub use dashboard::{convert_dashboard_filters, convert_tile_overrides};
-pub use flag::{FlagRow, convert_flag};
+pub use flag::{FlagRow, OldForms, convert_flag};
 pub use insight::convert_insight;
 
 /// What the caller can do with [`Conversion::value`].

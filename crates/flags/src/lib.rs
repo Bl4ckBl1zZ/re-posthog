@@ -13,6 +13,7 @@ pub mod matching;
 pub mod model;
 mod people;
 pub mod record;
+mod repeat;
 pub mod request;
 pub mod response;
 mod schedule;

@@ -165,7 +165,18 @@ export interface ScheduledChange {
   executed_at: string | null
   failure_reason: string | null
   created_by: Person | null
+  /** False with an interval or a cron expression: paused. */
+  is_recurring: boolean
+  recurrence_interval: Interval | null
+  cron_expression: string | null
+  /** Of the cron expression. */
+  timezone: string | null
+  end_date: string | null
+  last_executed_at: string | null
 }
+export type Interval = 'daily' | 'weekly' | 'monthly' | 'yearly'
+export type NewScheduledChange = Pick<ScheduledChange, 'payload' | 'scheduled_at'> &
+  Partial<Pick<ScheduledChange, 'is_recurring' | 'recurrence_interval' | 'cron_expression' | 'end_date'>>
 const schedulePath = (teamId: number, rest = '') => projectPath(teamId, `scheduled_changes/${rest}`)
 export const scheduleKey = (teamId: number, id: number) => [...flagKey(teamId, id), 'schedule'] as const
 export const listSchedule = (teamId: number, id: number, signal: AbortSignal) =>
@@ -173,10 +184,12 @@ export const listSchedule = (teamId: number, id: number, signal: AbortSignal) =>
     query: { model_name: 'FeatureFlag', record_id: id, limit: 500 },
     signal,
   })
-export const createSchedule = (teamId: number, id: number, body: { payload: SchedulePayload; scheduled_at: string }) =>
+export const createSchedule = (teamId: number, id: number, body: NewScheduledChange) =>
   request<ScheduledChange>('POST', schedulePath(teamId), {
     body: { ...body, record_id: String(id), model_name: 'FeatureFlag' },
   })
+export const repeatSchedule = (teamId: number, id: number, is_recurring: boolean) =>
+  request<ScheduledChange>('PATCH', schedulePath(teamId, `${id}/`), { body: { is_recurring } })
 export const deleteSchedule = (teamId: number, id: number) =>
   request<undefined>('DELETE', schedulePath(teamId, `${id}/`))
 

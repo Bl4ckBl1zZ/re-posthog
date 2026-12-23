@@ -731,8 +731,11 @@ async fn copy_to(
     // means the same everywhere is copied.
     if request.copy_schedule {
         sqlx::query(
-            "INSERT INTO scheduled_flag_changes (flag_id, change, run_at, created_by) \
-             SELECT $2, change, run_at, $3 FROM scheduled_flag_changes \
+            "INSERT INTO scheduled_flag_changes (flag_id, change, run_at, created_by, \
+             is_recurring, recurrence_interval, cron_expression, timezone, end_date) \
+             SELECT $2, change, run_at, $3, \
+             is_recurring, recurrence_interval, cron_expression, timezone, end_date \
+             FROM scheduled_flag_changes \
              WHERE flag_id = $1 AND executed_at IS NULL \
              AND change ->> 'operation' IN ('update_status', 'update_variants')",
         )
