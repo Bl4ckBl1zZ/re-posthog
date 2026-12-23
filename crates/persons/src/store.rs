@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use app_core::error::ApiError;
 use app_core::ids::{ProjectId, TeamId};
+use app_core::json::weight;
 use app_core::persons::{
     GroupChange, ImportReport, ImportedPerson, MAX_PROPERTIES_BYTES, Person, PersonChange,
     PersonResult, PersonStore, Properties, Room,
@@ -15,13 +16,14 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use moka::future::Cache;
 use serde_json::json;
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
 
 use crate::results;
-use crate::text::{clean, clean_all, clean_time, is_illegal, is_long, size_all, size_of};
+use crate::text::{WEIGHT, clean, clean_all, clean_time, is_illegal, is_long, size_all, size_of};
 use crate::work::{
-    Outbox, PART_BYTES, PATIENT, Steps, Work, clean_change, clean_import, clickhouse_time,
+    Need, Outbox, PART_BYTES, PATIENT, Steps, TEXT_SIZE, Work, clean_change, clean_import,
+    clickhouse_time,
 };
 
 const GROUP_TYPES: usize = 5;
@@ -98,7 +100,10 @@ impl PersonStore for PgPersons {
         let mut results = Vec::with_capacity(changes.len());
         let mut parts = Parts::new(self.part_bytes);
         while let Some(part) = parts.load(&mut work, &needs).await? {
-            results.extend(changes[part].iter().map(|change| work.apply(change)));
+            results.extend(changes[part].iter().map(|change| match change.unread {
+                None => work.apply(change),
+                Some(_) => work.apply(&clean_change(change.read())),
+            }));
             work.save().await?;
         }
         let persons = work.room.hidden - room.hidden;
@@ -171,7 +176,6 @@ impl PersonStore for PgPersons {
     async fn apply_groups(&self, team: TeamId, changes: Vec<GroupChange>) -> Result<(), ApiError> {
         let changes = changes.into_iter().map(|change| GroupChange {
             key: clean(&change.key),
-            set: clean_all(change.set),
             timestamp: clean_time(change.timestamp),
             ..change
         });
@@ -196,8 +200,10 @@ impl PersonStore for PgPersons {
                 work.next_part().await?;
             }
             let (mut part, mut total) = (vec![], 0);
-            while let Some((key, _)) = left.peek() {
+            while let Some((key, changes)) = left.peek() {
                 total += sizes.get(key).copied().unwrap_or(0);
+                let unread = changes.iter().filter_map(|change| change.unread.as_ref());
+                total += unread.map(|unread| weight(unread) / WEIGHT).sum::<usize>();
                 if !part.is_empty() && total > self.part_bytes {
                     break;
                 }
@@ -209,7 +215,8 @@ impl PersonStore for PgPersons {
                 let group = groups
                     .entry(key)
                     .or_insert_with(|| Group::new(created_at, Properties::new()));
-                group.set(changes.into_iter().map(|change| change.set));
+                // What was clean already stays as it is.
+                group.set(changes.into_iter().map(|change| clean_all(change.read())));
             }
             save_groups(&mut work, groups).await?;
         }
@@ -307,12 +314,17 @@ impl PersonStore for PgPersons {
 }
 
 /// The distinct ids whose persons a change needs.
-fn needs(change: &PersonChange) -> Vec<&str> {
+fn needs(change: &PersonChange) -> Need<'_> {
     let source = change.merge.as_ref().filter(|_| change.process);
     let source = source.map(|merge| merge.source.as_str());
     let source = source.filter(|source| !is_illegal(source));
     let own = Some(change.distinct_id.as_str()).filter(|id| !is_long(id));
-    own.into_iter().chain(source).collect()
+    let adds = change.unread.as_ref();
+    let adds = adds.map_or(0, |unread| weight(&unread.set) + weight(&unread.set_once));
+    Need {
+        ids: own.into_iter().chain(source).collect(),
+        adds: adds / WEIGHT,
+    }
 }
 
 /// Goes through the changes of a call without having the properties of too many persons
@@ -338,7 +350,7 @@ impl Parts {
     async fn load(
         &mut self,
         work: &mut Work,
-        needs: &[Vec<&str>],
+        needs: &[Need<'_>],
     ) -> Result<Option<Range<usize>>, ApiError> {
         let start = self.done;
         if start == needs.len() {
@@ -442,16 +454,17 @@ async fn group_sizes(
         return Ok(HashMap::new());
     }
     work.steps.next(&mut work.transaction).await;
-    let sizes: Vec<(i16, String, i64)> = sqlx::query_as(
-        "SELECT type_index, group_key, octet_length(properties::text)::bigint FROM groups
+    let sizes = AssertSqlSafe(format!(
+        "SELECT type_index, group_key, {TEXT_SIZE} FROM groups
          WHERE team_id = $1 AND (type_index, group_key) IN
-             (SELECT * FROM unnest($2::smallint[], $3::text[]))",
-    )
-    .bind(work.team)
-    .bind(types)
-    .bind(keys)
-    .fetch_all(&mut *work.transaction)
-    .await?;
+             (SELECT * FROM unnest($2::smallint[], $3::text[]))"
+    ));
+    let sizes: Vec<(i16, String, i64)> = sqlx::query_as(sizes)
+        .bind(work.team)
+        .bind(types)
+        .bind(keys)
+        .fetch_all(&mut *work.transaction)
+        .await?;
     let sizes = sizes.into_iter();
     let sizes = sizes.map(|(index, key, size)| ((index as u8, key), size as usize));
     Ok(sizes.collect())
@@ -576,6 +589,10 @@ impl PgPersons {
             ..Steps::default()
         };
         store
+    }
+
+    pub(crate) fn steps_taken(&self) -> usize {
+        self.steps.taken.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Has the properties of about this many bytes in memory at a time.

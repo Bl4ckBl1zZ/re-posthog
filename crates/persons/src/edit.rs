@@ -100,6 +100,7 @@ pub(crate) async fn set_properties(
         set,
         set_once: Properties::new(),
         unset,
+        unread: None,
     };
     if work.update(person, &change, true) {
         let detail = format!("The person would have more than {MAX_PROPERTIES_BYTES} bytes.");
@@ -360,6 +361,7 @@ pub(crate) async fn merge(
             set: Properties::new(),
             set_once: Properties::new(),
             unset: vec![],
+            unread: None,
         });
     }
     work.save().await?;
@@ -386,6 +388,7 @@ pub(crate) async fn set_group(
         key: clean(key),
         set: clean_all(set),
         timestamp: work.now,
+        unread: None,
     };
     let place = (type_index, change.key.clone());
     let mut groups = load_groups(&mut work, std::iter::once(&place)).await?;

@@ -1,7 +1,7 @@
 //! What may be stored: text and numbers that Postgres can hold and give back
 //! unchanged, ids that can be merged, and the size of properties.
 
-use app_core::persons::{MAX_ID_CHARS, MAX_PROPERTIES_BYTES, Properties};
+use app_core::persons::{MAX_ID_CHARS, MAX_PROPERTIES_BYTES, Properties, weight};
 use chrono::{DateTime, Datelike, Utc};
 use serde_json::{Number, Value};
 
@@ -209,7 +209,16 @@ pub(crate) fn clean_time(time: DateTime<Utc>) -> DateTime<Utc> {
     time.unwrap_or_default()
 }
 
-/// Bytes of one property in JSON text. They add up, so a total can be kept current.
+/// Bytes of memory that count as one byte of text where persons are divided into parts.
+pub(crate) const WEIGHT: usize = 13;
+
+/// A value that takes more memory than this can count as more than its text.
+const HEAVY: usize = 64 << 10;
+/// From how many bytes of memory for each byte of text it does. Lists of ordinary objects take less.
+const MAX_WEIGHT: usize = 40;
+
+/// Bytes of one property in JSON text. They add up, so a total can be kept current. Values like
+/// `[{"":0},{"":0}]` count as longer, or a person of the largest size would take 60 MB of memory.
 pub(crate) fn size_of(key: &str, value: &Value) -> usize {
     struct Count(usize);
     impl std::io::Write for Count {
@@ -226,7 +235,10 @@ pub(crate) fn size_of(key: &str, value: &Value) -> usize {
     // Neither can fail: the writer does not, and the keys are text.
     let _ = serde_json::to_writer(&mut count, key);
     let _ = serde_json::to_writer(&mut count, value);
-    count.0
+    match weight(value) {
+        weight if weight > HEAVY => count.0.max(weight / MAX_WEIGHT),
+        _ => count.0,
+    }
 }
 
 pub(crate) fn size_all(properties: &Properties) -> usize {
@@ -330,6 +342,13 @@ mod tests {
         let properties = json!({"a\n": [1, "ü\u{1}"], "b": {"c": null}, "d": 1.25});
         let size = size_all(properties.as_object().unwrap());
         assert_eq!(size, properties.to_string().len());
+
+        // Also a long list of small objects, but not one that is made to take memory.
+        let list = json!({"list": vec![json!({"id": 123_456, "name": "a name", "n": 1}); 9_000]});
+        let size = size_all(list.as_object().unwrap());
+        assert_eq!(size, list.to_string().len());
+        let list = json!({"list": vec![json!({"": 0}); 40_000]});
+        assert!(size_all(list.as_object().unwrap()) > MAX_PROPERTIES_BYTES);
     }
 
     #[test]

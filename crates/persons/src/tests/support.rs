@@ -4,7 +4,9 @@ use std::sync::Arc;
 use app_core::auth::{Level, TeamAccess};
 use app_core::context::Context;
 use app_core::ids::TeamId;
-use app_core::persons::{Merge, MergeKind, PersonChange, PersonResult, PersonStore, Properties};
+use app_core::persons::{
+    Merge, MergeKind, PersonChange, PersonResult, PersonStore, Properties, Unread,
+};
 use app_core::teams::Team;
 use app_core::testing::{FakeAuth, FakeTeams, RecordedJobs, context_with, new_team, seed, teams};
 use chrono::{DateTime, Utc};
@@ -88,6 +90,15 @@ impl Setup {
     }
 
     /// Uuid and properties of the person now.
+    /// How many round trips this takes.
+    pub async fn steps_of(&self, changes: &[PersonChange]) -> usize {
+        let store = self.store.cut_at(usize::MAX);
+        let batch = Uuid::new_v4().to_string();
+        let done = store.apply(self.team(), &batch, changes.to_vec()).await;
+        done.unwrap();
+        store.steps_taken()
+    }
+
     pub async fn now(&self, distinct_id: &str) -> Option<(Uuid, Value)> {
         let person = self.store.person(self.team(), distinct_id).await.unwrap()?;
         Some((person.uuid, plain(&person.properties)))
@@ -192,6 +203,7 @@ pub fn change(distinct_id: &str, second: i64, set: Value) -> PersonChange {
         set: object(set),
         set_once: object(json!({})),
         unset: vec![],
+        unread: None,
     }
 }
 
@@ -210,5 +222,19 @@ pub fn merge(distinct_id: &str, second: i64, source: &str, kind: MergeKind) -> P
         }),
         identify: true,
         ..change(distinct_id, second, json!({}))
+    }
+}
+
+/// The same change as a large one comes: not read yet.
+pub fn unread(change: PersonChange) -> PersonChange {
+    let text = |properties: &Properties| serde_json::to_string(properties).unwrap();
+    PersonChange {
+        unread: Some(Unread {
+            set: text(&change.set),
+            set_once: text(&change.set_once),
+        }),
+        set: Properties::new(),
+        set_once: Properties::new(),
+        ..change
     }
 }

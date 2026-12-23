@@ -260,7 +260,7 @@ impl PersonStore for MemoryPersons {
         }
         let results = changes
             .into_iter()
-            .map(|change| (change.event_uuid, state.apply(team, change)));
+            .map(|change| (change.event_uuid, state.apply(team, change.read())));
         let results: Vec<_> = results.collect();
         state.batches.insert(team, (batch.into(), results.clone()));
         Ok(results.into_iter().map(|(_, result)| result).collect())
@@ -284,7 +284,7 @@ impl PersonStore for MemoryPersons {
         for change in changes {
             let key = (team, change.type_index, clean(&change.key));
             let mut group = state.groups.get(&key).cloned().unwrap_or_default();
-            group.extend(clean_all(change.set));
+            group.extend(clean_all(change.read()));
             if !too_long(&key.2) && !too_large(&group) {
                 state.groups.insert(key, group);
             }

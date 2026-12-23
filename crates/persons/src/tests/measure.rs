@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use app_core::persons::{MergeKind, PersonChange, PersonStore};
+use app_core::persons::{MergeKind, PersonChange, PersonStore, Unread};
 use serde_json::json;
 
 use super::support::{Setup, change, merge, personless};
@@ -166,6 +166,38 @@ async fn measure_reads() {
             .unwrap();
         assert_eq!(response.status(), 200);
         println!("persons{query}: {:?}", started.elapsed());
+    }
+    setup.finish().await;
+}
+
+/// What one request of 10 KB can hold once it is unpacked.
+#[tokio::test]
+#[ignore = "a measurement"]
+async fn measure_small_values() {
+    let setup = Setup::new().await;
+    let kinds = ["{\"\":0}", "{}", "[0]", "0"];
+    println!("value   persons         ms  extra MB");
+    for value in kinds {
+        for persons in [1, 8] {
+            let list = vec![value; (1 << 20) / (value.len() + 1)].join(",");
+            let changes = (0..8).map(|n| PersonChange {
+                unread: Some(Unread {
+                    set: format!("{{\"a\":[{list}]}}"),
+                    set_once: "{}".into(),
+                }),
+                ..change(&format!("{value}-{persons}-{}", n % persons), n as i64, json!({}))
+            });
+            let changes = changes.collect();
+            std::fs::write("/proc/self/clear_refs", "5").unwrap();
+            let before = memory("VmRSS");
+            let started = Instant::now();
+            let token = format!("{value}-{persons}");
+            let results = setup.store.apply(setup.team(), &token, changes).await;
+            assert_eq!(results.unwrap().len(), 8);
+            let time = started.elapsed().as_millis();
+            let extra = memory("VmHWM").saturating_sub(before);
+            println!("{value:7} {persons:7} {time:10} {extra:9}");
+        }
     }
     setup.finish().await;
 }

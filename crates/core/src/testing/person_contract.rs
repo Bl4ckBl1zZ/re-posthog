@@ -47,6 +47,7 @@ fn change(distinct_id: &str, second: i64, set: Value) -> PersonChange {
         set: object(set),
         set_once: object(json!({})),
         unset: vec![],
+        unread: None,
     }
 }
 
@@ -341,6 +342,7 @@ async fn groups(store: &dyn PersonStore, team: &Team, other: &Team) {
     assert_eq!(named, [("o\u{fffd}rg".into(), 0)]);
 
     let group = |set: Value| GroupChange {
+        unread: None,
         type_index: 0,
         key: "a\0cme".into(),
         set: object(set),

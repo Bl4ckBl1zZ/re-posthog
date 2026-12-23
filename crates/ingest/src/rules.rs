@@ -9,10 +9,13 @@ use std::collections::HashMap;
 use app_core::event::CapturedEvent;
 use app_core::event_filter::EventFilter;
 use app_core::geoip::GeoIp;
-use app_core::persons::{GroupChange, MAX_ID_CHARS, Merge, MergeKind, PersonChange, Properties};
+use app_core::json::weight;
+use app_core::persons::{
+    GroupChange, MAX_ID_CHARS, Merge, MergeKind, PersonChange, Properties, Unread,
+};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::value::RawValue;
 
 use crate::cookieless::Ids;
 use crate::elements::{cut, take_chain};
@@ -318,7 +321,8 @@ pub struct Built {
     pub session_id: String,
     /// Applied on top of the person's properties in the row, because an event shows
     /// what it sets, also if that was changed before it was stored.
-    pub set: Properties,
+    /// JSON, since those of a whole batch are held at once.
+    pub set: String,
     /// `None`: the event stays without a person, or only reads it.
     pub change: Option<PersonChange>,
     /// There was a change, which the caller has taken.
@@ -331,6 +335,10 @@ pub struct Built {
     /// What was wrong with the event, though it is stored. Names of warnings.
     pub notices: Vec<&'static str>,
 }
+
+/// Bytes in memory from which a change stays a text: see [`Unread`]. A batch has at most 10,000
+/// events, so what is read early has a limit too.
+const HEAVY: usize = 8 << 10;
 
 /// What [`build`] needs besides the event.
 pub struct Surroundings<'a> {
@@ -446,6 +454,7 @@ pub fn build<'a>(
         raw.map(text_of).unwrap_or_default()
     });
 
+    let set_json = set.to_json();
     let has_change = !event.skip_person_processing && !reads_person;
     let change = has_change.then(|| {
         let merge = process
@@ -457,8 +466,16 @@ pub fn build<'a>(
         let identify = merge.as_ref().is_some_and(|merge| {
             merge.source != distinct_id && is_id(&merge.source) && is_id(&distinct_id)
         });
-        let mut once = set_once.to_properties();
-        let set = set.to_properties();
+        let once_json = set_once.to_json();
+        let is_heavy = weight(&set_json) + weight(&once_json) > HEAVY;
+        let (set, mut once, unread) = match is_heavy {
+            false => (set.to_properties(), set_once.to_properties(), None),
+            true => {
+                let (set, set_once) = (set_json.clone(), once_json);
+                let unread = Some(Unread { set, set_once });
+                (Properties::new(), Properties::new(), unread)
+            }
+        };
         once.retain(|key, _| !set.contains_key(key));
         PersonChange {
             distinct_id: distinct_id.clone(),
@@ -474,6 +491,7 @@ pub fn build<'a>(
             set,
             set_once: once,
             unset,
+            unread,
         }
     });
     let mut notices = vec![];
@@ -500,7 +518,7 @@ pub fn build<'a>(
         properties: properties.to_json(),
         elements_chain,
         groups,
-        set: set.to_properties(),
+        set: set_json,
         has_person: change.is_some(),
         reads_person,
         person_opt_out: rules.person_processing_opt_out,
@@ -594,23 +612,17 @@ fn copy_to_person(
 
 /// `$unset` is a list of keys, or an object with them.
 fn unset_keys(properties: &Object<'_>) -> Vec<String> {
-    let value = properties
-        .get("$unset")
-        .and_then(|raw| serde_json::from_str(raw).ok());
-    match value {
-        Some(Value::Array(keys)) => {
-            let text = |key| {
-                if let Value::String(key) = key {
-                    Some(key)
-                } else {
-                    None
-                }
-            };
-            keys.into_iter().filter_map(text).collect()
-        }
-        Some(Value::Object(keys)) => keys.into_iter().map(|(key, _)| key).collect(),
-        _ => vec![],
+    let raw = properties.get("$unset").unwrap_or_default();
+    // Not as a `Value`, which can take a hundred times the memory of its text.
+    if raw.starts_with('[') {
+        let keys: Vec<&RawValue> = serde_json::from_str(raw).unwrap_or_default();
+        let texts = keys.iter().filter(|key| key.get().starts_with('"'));
+        return texts
+            .filter_map(|key| serde_json::from_str(key.get()).ok())
+            .collect();
     }
+    let keys = Object::parse(raw).unwrap_or_default();
+    keys.iter().map(|(key, _)| key.to_owned()).collect()
 }
 
 fn merge(event: &CapturedEvent, properties: &Object<'_>, distinct_id: &str) -> Option<Merge> {
@@ -685,10 +697,17 @@ fn add_groups(
         return None;
     }
     let (kind, key) = (given("$group_type")?, given("$group_key")?);
+    let set = object_in(properties, "$group_set");
+    let json = set.to_json();
+    let (set, unread) = match weight(&json) > HEAVY {
+        true => (Properties::new(), Some(json)),
+        false => (set.to_properties(), None),
+    };
     Some(GroupChange {
         type_index: index(&text_of(kind))?,
         key: text_of(key).replace('\0', "\u{fffd}"),
-        set: object_in(properties, "$group_set").to_properties(),
+        set,
+        unread,
         timestamp: event.timestamp,
     })
 }
@@ -715,8 +734,7 @@ mod tests {
 
     use super::*;
     use app_core::testing::FakeGeoIp;
-    use serde_json::json;
-    use serde_json::value::RawValue;
+    use serde_json::{Value, json};
     use uuid::Uuid;
 
     fn rules() -> Rules {
@@ -805,7 +823,10 @@ mod tests {
         assert!(change.process && change.merge.is_none() && !change.identify);
         assert_eq!(stored(&built)["$set"], set);
         assert_eq!(stored(&built)["$set_once"]["plan"], "free");
-        assert_eq!(built.set, change.set);
+        assert_eq!(
+            serde_json::from_str::<Properties>(&built.set).unwrap(),
+            change.set
+        );
     }
 
     #[test]
@@ -855,6 +876,34 @@ mod tests {
         }
     }
 
+    /// Eight events of 1 MB took more memory than the server has, again after each start.
+    #[test]
+    fn many_small_values_stay_a_text() {
+        let list = |n: usize| json!(vec![json!({"": 0}); n]);
+        let deep = (0..120).fold(json!(1), |inner, _| json!([inner]));
+        let set = json!({"a": list(100), "deep": deep, "$browser": "x"});
+        let once = json!({"b": list(3), "$browser": "not this one"});
+        let properties = json!({"$set": set, "$set_once": once, "$os": list(50)});
+        let built = built("$set", &properties);
+        let large = change(&built);
+        assert!(large.set.is_empty() && large.set_once.is_empty());
+        let read = large.read();
+        assert_eq!(read.set["a"], set["a"]);
+        assert_eq!(read.set["deep"], set["deep"]);
+        assert_eq!(read.set["$os"], list(50));
+        assert_eq!(read.set_once["b"], list(3));
+        assert_eq!(read.set_once["$initial_os"], list(50));
+        assert!(!read.set_once.contains_key("$browser"));
+        assert_eq!(stored(&built)["$set"], Value::from(read.set.clone()));
+        // Exactly what a small one gives.
+        assert_eq!(Object::parse(&built.set).unwrap().to_properties(), read.set);
+
+        let group = json!({"$group_type": "company", "$group_key": "a", "$group_set": set});
+        let group = self::built("$groupidentify", &group).group.unwrap();
+        assert!(group.set.is_empty());
+        assert_eq!(Value::from(group.read()), set);
+    }
+
     #[test]
     fn exceptions_only_read_the_person() {
         for profile in [json!(null), json!(false)] {
@@ -864,7 +913,7 @@ mod tests {
                     "$browser": "y", "$process_person_profile": profile}),
             );
             assert!(built.reads_person && !built.has_person && built.change.is_none());
-            assert!(built.set.is_empty(), "the event does not show them");
+            assert_eq!(built.set, "{}", "the event does not show them");
             let properties: Value = serde_json::from_str(&built.properties).unwrap();
             assert!(properties.get("$set").is_none() && properties.get("$set_once").is_none());
             assert_eq!(properties["$unset"], json!(["b"]));
@@ -946,7 +995,7 @@ mod tests {
         assert_eq!(built.groups, <[String; 5]>::default());
         let change = change(&built);
         assert!(!change.process && change.set.is_empty() && change.unset.is_empty());
-        assert!(built.set.is_empty());
+        assert_eq!(built.set, "{}");
     }
 
     #[test]

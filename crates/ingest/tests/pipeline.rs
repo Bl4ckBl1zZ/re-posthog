@@ -351,6 +351,105 @@ async fn a_batch_can_need_several_inserts() {
         .await;
 }
 
+/// Ten kilobytes once they are packed. They took 1.1 GB, again after each start, and nobody's
+/// events were stored any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn small_values_in_the_log_do_not_fill_the_memory() {
+    let peak = || {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let line = status.lines().find(|line| line.starts_with("VmHWM"));
+        let kilobytes = line.unwrap().split_whitespace().nth(1).unwrap();
+        kilobytes.parse::<usize>().unwrap() / 1024
+    };
+    let world = world(|_| {}).await;
+    let list = Value::from(vec![json!({"": 0}); 100_000]);
+    let events = (0..8).map(|n| {
+        let properties = match n % 4 {
+            0 => json!({"$set": {"a": list}}),
+            1 => json!({"$set_once": {"a": list}}),
+            2 => json!({"$unset": list}),
+            _ => json!({"$group_type": "company", "$group_key": "a", "$group_set": {"a": list}}),
+        };
+        let name = if n % 4 == 3 { "$groupidentify" } else { "$set" };
+        event(&world.team, name, &format!("user-{n}"), n, &properties)
+    });
+    let mut events: Vec<_> = events.collect();
+    drop(list);
+    let small = json!({"$set": {"b": 1}});
+    events.push(event(&world.team, "$set", "user-0", 8, &small));
+    append(&*world.context.log, &events).await;
+    std::fs::write("/proc/self/clear_refs", "5").unwrap();
+    let before = peak();
+    drain(&world.context, fast()).await;
+    let more = peak() - before;
+    println!("{more} MB");
+    assert!(more < 400, "{more} MB");
+    assert_eq!(stored(&world.context, &world.team).await.len(), 9);
+    let person = world.context.persons.person(world.team.id, "user-0").await;
+    let properties = person.unwrap().unwrap().properties;
+    assert_eq!(properties["b"], 1);
+    assert!(!properties.contains_key("a"), "over the limit of a person");
+}
+
+/// Changes that stay a text until their person is worked on, between others of the same person.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn large_changes_keep_their_order() {
+    let list = |n: i64| json!(vec![json!({"n": n}); 200]);
+    let one = async |point: Option<usize>| {
+        let world = world(|_| {}).await;
+        let event = |n, properties: Value| event(&world.team, "$set", "user", n, &properties);
+        let events = [
+            event(
+                0,
+                json!({"$set": {"a": 0, "b": 0}, "$set_once": {"first": list(0)}}),
+            ),
+            event(
+                1,
+                json!({"$set": {"a": list(1), "b": 1}, "$set_once": {"first": 1}}),
+            ),
+            event(2, json!({"$set": {"a": 2}, "$unset": ["b"]})),
+            event(3, json!({"$set": {"c": list(3)}, "$unset": ["a"]})),
+            event(4, json!({"$set": {"b": list(4)}})),
+        ];
+        append(&*world.context.log, &events).await;
+        if let Some(point) = point {
+            drain_until_crash(&world.context, fast(), point).await;
+        }
+        drain(&world.context, fast()).await;
+        let person = world.context.persons.person(world.team.id, "user").await;
+        // Without those that ingestion adds.
+        let own = |mut properties: Value| {
+            let fields = properties.as_object_mut().unwrap();
+            fields.retain(|key, _| !key.starts_with('$'));
+            properties
+        };
+        let now = own(person.unwrap().unwrap().properties.into());
+        let expected = json!({"b": list(4), "c": list(3), "first": list(0)});
+        assert_eq!(now, expected);
+        let rows = stored(&world.context, &world.team).await;
+        let shown: Vec<Value> = rows
+            .iter()
+            .map(|row| own(row.person_properties()))
+            .collect();
+        let first = list(0);
+        for (row, expected) in shown.iter().zip([
+            json!({"a": 0, "b": 0, "first": first}),
+            json!({"a": list(1), "b": 1, "first": first}),
+            json!({"a": 2, "first": first}),
+            json!({"c": list(3), "first": first}),
+            json!({"b": list(4), "c": list(3), "first": first}),
+        ]) {
+            assert_eq!(*row, expected);
+        }
+        assert_eq!(shown.len(), 5);
+    };
+    one(None).await;
+    let points = futures::stream::iter((2..50).step_by(3));
+    points
+        .for_each_concurrent(6, |point| one(Some(point)))
+        .await;
+}
+
 /// Everything is done twice, because the process always dies before the commit.
 #[tokio::test]
 async fn only_the_commit_is_missing() {

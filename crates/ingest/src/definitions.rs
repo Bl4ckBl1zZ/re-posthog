@@ -18,6 +18,9 @@ const MAX_NAME: usize = 200;
 /// An event with more is left out, so that one mistake does not flood the lists.
 const MAX_PROPERTIES: usize = 10_000;
 const MAX_SEEN: usize = 200_000;
+/// Names of a batch that can be new, or a stranger could fill the memory with them. Those that are
+/// left out are new again the next time they come.
+const MAX_NEW: usize = 50_000;
 /// Rows per statement.
 const CHUNK: usize = 5_000;
 
@@ -121,7 +124,7 @@ impl Definitions {
         let mut hasher = DefaultHasher::new();
         key.hash(&mut hasher);
         let hash = hasher.finish();
-        !self.seen.contains(&hash) && self.new.insert(hash)
+        !self.seen.contains(&hash) && self.new.len() < MAX_NEW && self.new.insert(hash)
     }
 
     /// Can be repeated. Projects that no longer exist are left out.
@@ -346,6 +349,26 @@ mod tests {
             .unwrap();
             assert_eq!(count, if table == "event_definitions" { 1 } else { 2 });
         }
+    }
+
+    /// A stranger can send ten thousand new names with each event.
+    #[test]
+    fn a_batch_has_a_limit_of_new_names() {
+        let mut definitions = Definitions::default();
+        for event in 0..20 {
+            let names: Vec<_> = (0..9_000).map(|n| format!("\"n{event}_{n}\":1")).collect();
+            let names = format!("{{{}}}", names.join(","));
+            let names = Object::parse(&names).unwrap();
+            definitions.add(ProjectId(1), "e", None, Utc::now(), &names);
+        }
+        assert_eq!(definitions.new.len(), MAX_NEW);
+        assert!(definitions.pairs.len() + definitions.properties.len() <= MAX_NEW);
+        // Those that were left out come again.
+        definitions.new.clear();
+        let last = Object::parse("{\"n19_8999\":1}").unwrap();
+        let before = definitions.pairs.len();
+        definitions.add(ProjectId(1), "e", None, Utc::now(), &last);
+        assert_eq!(definitions.pairs.len(), before + 1);
     }
 
     #[test]

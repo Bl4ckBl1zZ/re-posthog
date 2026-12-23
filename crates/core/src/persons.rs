@@ -1,14 +1,17 @@
 //! Persons and groups, as ingestion and flags see them.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::error::ApiError;
+use crate::event::read_properties;
 use crate::ids::{ProjectId, TeamId};
 
 pub type Properties = Map<String, Value>;
@@ -69,6 +72,66 @@ pub struct PersonChange {
     pub set: Properties,
     pub set_once: Properties,
     pub unset: Vec<String>,
+    /// If it is there, `set` and `set_once` are empty, and [`PersonChange::read`] gives them.
+    pub unread: Option<Unread>,
+}
+
+/// What an event sets, as JSON objects. Small values take up to a hundred times the memory of
+/// their text, and a batch can be full of them. So a large change stays a text until its person
+/// is worked on, one after the other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unread {
+    pub set: String,
+    pub set_once: String,
+}
+
+impl PersonChange {
+    /// The same change with everything read.
+    #[must_use]
+    pub fn read(&self) -> Self {
+        let Some(unread) = &self.unread else {
+            return self.clone();
+        };
+        let set = read_object(&unread.set);
+        let mut set_once = read_object(&unread.set_once);
+        set_once.retain(|key, _| !set.contains_key(key));
+        Self {
+            distinct_id: self.distinct_id.clone(),
+            merge: self.merge.clone(),
+            unset: self.unset.clone(),
+            set,
+            set_once,
+            unread: None,
+            ..*self
+        }
+    }
+}
+
+/// Never fails: see [`read_properties`].
+fn read_object(json: &str) -> Properties {
+    serde_json::from_str(json).unwrap_or_else(|_| {
+        // Only the values that need it are repaired.
+        let values: BTreeMap<String, Box<RawValue>> =
+            serde_json::from_str(json).unwrap_or_default();
+        let read = |(key, value): (String, Box<RawValue>)| {
+            let value = read_value(value.get());
+            (key, value)
+        };
+        values.into_iter().map(read).collect()
+    })
+}
+
+/// Reads one JSON value. Never fails: see [`read_properties`].
+#[must_use]
+pub fn read_value(json: &str) -> Value {
+    serde_json::from_str(json).unwrap_or_else(|_| {
+        let object = RawValue::from_string(format!("{{\"value\":{json}}}"));
+        let object = object.map(|object| read_properties(&object));
+        object
+            .unwrap_or_default()
+            .remove("value")
+            .unwrap_or_default()
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,17 +209,23 @@ impl Room {
     }
 }
 
+/// About how many bytes of memory a value takes.
+#[must_use]
+pub fn weight(value: &Value) -> usize {
+    size_of::<Value>()
+        + match value {
+            Value::String(text) => text.len(),
+            // Neither takes less, also with a single item.
+            Value::Array(items) if !items.is_empty() => {
+                items.iter().map(weight).sum::<usize>().max(128)
+            }
+            Value::Object(properties) if !properties.is_empty() => 640 + weight_of(properties),
+            _ => 0,
+        }
+}
+
 /// About how many bytes of memory the properties take.
 fn weight_of(properties: &Properties) -> usize {
-    fn weight(value: &Value) -> usize {
-        size_of::<Value>()
-            + match value {
-                Value::String(text) => text.len(),
-                Value::Array(items) => items.iter().map(weight).sum(),
-                Value::Object(properties) => weight_of(properties),
-                _ => 0,
-            }
-    }
     // The key with its own allocation, and a tree that is not full.
     let own = |key: &String| 48 + key.len();
     let weights = properties
@@ -177,10 +246,20 @@ pub struct Person {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroupChange {
+    /// If it is there, `set` is empty, and [`GroupChange::read`] gives it.
+    pub unread: Option<String>,
     pub type_index: u8,
     pub key: String,
     pub set: Properties,
     pub timestamp: DateTime<Utc>,
+}
+
+impl GroupChange {
+    /// What it sets, with everything read.
+    #[must_use]
+    pub fn read(self) -> Properties {
+        self.unread.map_or(self.set, |unread| read_object(&unread))
+    }
 }
 
 /// A person copied from PostHog.

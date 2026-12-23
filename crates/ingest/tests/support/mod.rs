@@ -255,6 +255,10 @@ impl Stored {
     pub fn properties(&self) -> Value {
         serde_json::from_str(&self.properties).unwrap()
     }
+
+    pub fn person_properties(&self) -> Value {
+        serde_json::from_str(&self.person_properties).unwrap()
+    }
 }
 
 /// All rows as they are, without collapsing equal keys.

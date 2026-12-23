@@ -158,6 +158,7 @@ async fn groups_and_their_types() {
         tokio::spawn(async move {
             for round in 0..20 {
                 let group = |key: usize| GroupChange {
+                    unread: None,
                     type_index: 0,
                     key: key.to_string(),
                     set: object(json!({format!("w{worker}_{round}"): 1})),

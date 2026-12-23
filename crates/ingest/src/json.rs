@@ -7,8 +7,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 
-use app_core::event::read_properties;
-use app_core::persons::Properties;
+use app_core::persons::{Properties, read_value};
 use serde::de::{Deserializer, MapAccess, Visitor};
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -111,21 +110,9 @@ impl<'a> Object<'a> {
     }
 
     pub fn to_properties(&self) -> Properties {
-        let parse = |(key, raw): (&str, &str)| (key.to_owned(), parse(raw));
+        let parse = |(key, raw): (&str, &str)| (key.to_owned(), read_value(raw));
         self.iter().map(parse).collect()
     }
-}
-
-/// Never fails, see [`read_properties`].
-fn parse(raw: &str) -> Value {
-    serde_json::from_str(raw).unwrap_or_else(|_| {
-        let object = RawValue::from_string(format!("{{\"value\":{raw}}}"));
-        let object = object.map(|object| read_properties(&object));
-        object
-            .unwrap_or_default()
-            .remove("value")
-            .unwrap_or_default()
-    })
 }
 
 struct Key<'a>(Cow<'a, str>);

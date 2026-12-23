@@ -48,6 +48,7 @@ async fn everything_arrives() {
         .apply(vec![far, merge("a", 1, "b", MergeKind::Safe)])
         .await;
     let group = GroupChange {
+        unread: None,
         type_index: 4,
         key: "acme \\ '".into(),
         set: object(json!({"seats": 5})),

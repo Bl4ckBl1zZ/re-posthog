@@ -303,14 +303,16 @@ impl Work {
         self.load_rows(rows, uuids, person_ids).await
     }
 
-    /// `needs` has the distinct ids of each change. Loads the persons of as many of the
-    /// first ones as fit into `most` bytes, and at least of one. Returns how many.
+    /// `needs` has the distinct ids of each change, and how much it can add to its person. Loads
+    /// the persons of as many of the first ones as fit into `most` bytes, and at least of one.
+    /// Returns how many.
     pub(crate) async fn load_first(
         &mut self,
-        needs: &[Vec<&str>],
+        needs: &[Need<'_>],
         most: usize,
     ) -> Result<usize, ApiError> {
-        let ids = needs.iter().flatten().map(|id| (*id).to_owned()).collect();
+        let ids = needs.iter().flat_map(|need| &need.ids);
+        let ids = ids.map(|id| (*id).to_owned()).collect();
         let (mut rows, unknown) = self.find_ids(ids).await?;
         let mut uuids: Vec<_> = unknown
             .iter()
@@ -323,20 +325,22 @@ impl Work {
         if first > 1 && person_ids.len() + uuids.len() > 1 {
             // Not the size on the disk: some text needs a hundred times less there.
             self.steps.next(&mut self.transaction).await;
-            let sizes: Vec<(i64, Uuid, i64)> = sqlx::query_as(
-                "SELECT id, uuid, octet_length(properties::text)::bigint FROM persons
+            let sizes = AssertSqlSafe(format!(
+                "SELECT id, uuid, {TEXT_SIZE} FROM persons
                  WHERE team_id = $1 AND id = ANY($2)
                  UNION ALL
-                 SELECT id, uuid, octet_length(properties::text)::bigint FROM persons
-                 WHERE team_id = $1 AND uuid = ANY($3) AND id <> ALL($2)",
-            )
-            .bind(self.team)
-            .bind(&person_ids)
-            .bind(&uuids)
-            .fetch_all(&mut *self.transaction)
-            .await?;
+                 SELECT id, uuid, {TEXT_SIZE} FROM persons
+                 WHERE team_id = $1 AND uuid = ANY($3) AND id <> ALL($2)"
+            ));
+            let sizes: Vec<(i64, Uuid, i64)> = sqlx::query_as(sizes)
+                .bind(self.team)
+                .bind(&person_ids)
+                .bind(&uuids)
+                .fetch_all(&mut *self.transaction)
+                .await?;
             let all: i64 = sizes.iter().map(|(_, _, size)| *size).sum();
-            if all as usize > most {
+            let added: usize = needs.iter().map(|need| need.adds).sum();
+            if all as usize + added > most {
                 let by_uuid: HashMap<_, _> = sizes.iter().map(|size| (size.1, size.0)).collect();
                 let size_of: HashMap<_, _> = sizes.iter().map(|size| (size.0, size.2)).collect();
                 let owners: HashMap<_, _> =
@@ -344,8 +348,9 @@ impl Work {
                 let mut seen = HashSet::new();
                 let mut total = 0;
                 first = 0;
-                for ids in needs {
-                    for id in ids {
+                for need in needs {
+                    total += need.adds;
+                    for id in &need.ids {
                         let copied = || by_uuid.get(&person_uuid(self.team, id)).copied();
                         let person = owners.get(id).copied().or_else(copied);
                         let new = person.filter(|person| seen.insert(*person));
@@ -357,7 +362,8 @@ impl Work {
                     }
                     first += 1;
                 }
-                let chosen: HashSet<_> = needs[..first].iter().flatten().copied().collect();
+                let chosen = needs[..first].iter().flat_map(|need| &need.ids);
+                let chosen: HashSet<_> = chosen.copied().collect();
                 rows.retain(|(id, _, _)| chosen.contains(id.as_str()));
                 person_ids = rows.iter().map(|(_, person, _)| *person).collect();
                 let unknown = unknown.iter().filter(|id| chosen.contains(id.as_str()));
@@ -1256,6 +1262,23 @@ impl Outbox {
         self.rows.push(row);
     }
 }
+
+/// What a change needs to be applied.
+pub(crate) struct Need<'a> {
+    /// The distinct ids of its persons.
+    pub ids: Vec<&'a str>,
+    /// Bytes that it can add to them, counted as in [`TEXT_SIZE`]. Only for large changes.
+    pub adds: usize,
+}
+
+/// About what the properties of a row take in memory, divided by [`WEIGHT`], and at least their
+/// text. They are not read for it.
+///
+/// [`WEIGHT`]: crate::text::WEIGHT
+pub(crate) const TEXT_SIZE: &str = "(SELECT octet_length(text)
+    + 49 * (octet_length(text) - octet_length(replace(text, '{', '')))
+    + 10 * (octet_length(text) - octet_length(replace(text, '[', '')))
+    FROM (SELECT properties::text) AS row (text))::bigint";
 
 pub(crate) fn clean_change(change: PersonChange) -> PersonChange {
     let mut merge = change.merge;

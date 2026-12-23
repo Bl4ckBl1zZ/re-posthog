@@ -802,6 +802,7 @@ async fn pages_have_a_size() {
     let persons = (0..30).map(|n| change(&n.to_string(), 0, set.clone()));
     setup.apply(persons.collect()).await;
     let groups = (0..30).map(|n| GroupChange {
+        unread: None,
         type_index: 0,
         key: format!("{n:02}"),
         set: object(set.clone()),
@@ -865,6 +866,7 @@ async fn every_write_has_a_higher_version() {
     setup.apply(vec![merge("a", 1, "b", MergeKind::Safe)]).await;
     setup.clock_goes_back().await;
     let group = |n: i64| GroupChange {
+        unread: None,
         type_index: 0,
         key: "g".into(),
         set: object(json!({"n": n})),

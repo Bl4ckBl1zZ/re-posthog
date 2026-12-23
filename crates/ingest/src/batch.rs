@@ -913,7 +913,10 @@ impl Consumer {
                 person_id: person.person_id,
                 person_created_at: person.created_at,
                 person_properties: match mode {
-                    PersonMode::Full => person_json.text(&person.properties, &built.set),
+                    PersonMode::Full => {
+                        let set = Object::parse(&built.set).unwrap_or_default();
+                        person_json.text(&person.properties, &set.to_properties())
+                    }
                     PersonMode::Propertyless | PersonMode::ForceUpgrade => "{}",
                 },
                 person_mode: mode,

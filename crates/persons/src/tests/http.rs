@@ -143,6 +143,7 @@ async fn access() {
     let project = setup.teams[0].project_id;
     setup.store.group_index(project, "company").await.unwrap();
     let group = GroupChange {
+        unread: None,
         type_index: 0,
         key: "acme".into(),
         set: object(json!({})),
@@ -684,6 +685,7 @@ async fn groups() {
         setup.store.group_index(project, name).await.unwrap();
     }
     let group = |type_index, key: &str, set| GroupChange {
+        unread: None,
         type_index,
         key: key.into(),
         set: object(set),
@@ -818,6 +820,7 @@ async fn group_properties_by_hand() {
     let api = Api::new().await;
     let setup = &api.setup;
     let group = GroupChange {
+        unread: None,
         type_index: 1,
         key: "acme".into(),
         set: object(json!({"name": "Acme", "size": 5})),

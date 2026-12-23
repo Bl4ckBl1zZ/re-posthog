@@ -10,9 +10,9 @@ use app_core::testing::check_person_store_contract;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::support::{Setup, at, change, merge, object, personless, plain};
+use super::support::{Setup, at, change, merge, object, personless, plain, unread};
 use crate::edit::{self, Selection};
-use crate::work::PART_BYTES;
+use crate::work::{Need, PART_BYTES};
 
 #[tokio::test]
 async fn keeps_the_contract() {
@@ -50,7 +50,11 @@ async fn a_batch_of_many_large_persons_does_not_fill_the_memory() {
     let setup = Setup::new().await;
     add_large_persons(&setup, 300).await;
     let ids: Vec<_> = (1..=300).map(|n| format!("p{n}")).collect();
-    let needs: Vec<Vec<&str>> = ids.iter().map(|id| vec![id.as_str()]).collect();
+    let need = |id| Need {
+        ids: vec![id],
+        adds: 0,
+    };
+    let needs: Vec<_> = ids.iter().map(|id| need(id.as_str())).collect();
     let mut work = setup.store.begin(setup.team()).await.unwrap();
     let loaded = work.load_first(&needs, PART_BYTES).await.unwrap();
     assert_eq!(loaded, PART_BYTES / 600_000);
@@ -148,6 +152,7 @@ async fn new_ids_of_large_persons_are_changed_in_parts() {
 async fn many_changes_of_a_large_group() {
     let setup = Setup::new().await;
     let group = |key: &str, set: Value| GroupChange {
+        unread: None,
         type_index: 0,
         key: key.into(),
         set: object(set),
@@ -726,6 +731,7 @@ async fn numbers_and_depth_that_jsonb_refuses() {
 async fn groups_are_written_once_and_only_if_they_change() {
     let setup = Setup::new().await;
     let group = |key: &str, set: Value| GroupChange {
+        unread: None,
         type_index: 1,
         key: key.into(),
         set: object(set),
@@ -751,5 +757,30 @@ async fn groups_are_written_once_and_only_if_they_change() {
     let same = vec![group("b", json!({"x": 2, "y": {"z": [1]}}))];
     setup.store.apply_groups(setup.team(), same).await.unwrap();
     assert_eq!(setup.outbox().await.len(), before);
+    setup.finish().await;
+}
+
+/// A batch can be full of small values that take a hundred times the memory of their text.
+#[tokio::test]
+async fn persons_with_large_changes_are_saved_in_parts() {
+    let setup = Setup::new().await;
+    // 60 KB of text and 7 MB in memory: less than a person can have.
+    let small = |n: usize| json!({"n": n, "list": vec![json!({"": 0}); 8_000]});
+    let large = |id: String, n: usize| unread(change(&id, 1, small(n)));
+    let changes: Vec<_> = (0..40).map(|n| large(format!("p{n}"), n)).collect();
+    let before = setup.steps_of(&changes[..1]).await;
+    let steps = setup.steps_of(&changes).await;
+    assert!(steps > 2 * before, "{steps} and {before} round trips");
+    for n in [0, 39] {
+        let (_, now) = setup.now(&format!("p{n}")).await.unwrap();
+        assert_eq!((&now["n"], &now["list"]), (&json!(n), &small(n)["list"]));
+    }
+    // More than a person can have, though the text is short enough. The rest of the event counts.
+    let list = vec![json!({"": 0}); 30_000];
+    let mut last = unread(change("p1", 2, json!({"n": 0, "more": list})));
+    last.identify = true;
+    let results = setup.apply(vec![last]).await;
+    assert!(results[0].too_large);
+    assert_eq!(setup.now("p1").await.unwrap().1["n"], 1);
     setup.finish().await;
 }

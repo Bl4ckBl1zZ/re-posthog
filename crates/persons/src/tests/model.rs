@@ -13,7 +13,7 @@ use proptest::test_runner::{Config, TestCaseError, TestRunner};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::support::{Setup, at, object};
+use super::support::{Setup, at, object, unread};
 use crate::edit::{self, Key, Selection, Split};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -100,6 +100,7 @@ impl Model {
     }
 
     fn apply(&mut self, team: TeamId, change: &PersonChange) -> Expected {
+        let change = &change.read();
         let second = change.timestamp.timestamp() - at(0).timestamp();
         if !change.process {
             let known = self.ids.get(&change.distinct_id).copied();
@@ -295,11 +296,12 @@ fn a_change() -> impl Strategy<Value = PersonChange> {
         (proptest::bool::weighted(0.2), any::<bool>()),
         (some_properties(), some_properties()),
         proptest::collection::vec(unset, 0..2),
-        any::<u128>(),
+        (any::<u128>(), any::<bool>()),
     )
         .prop_map(
-            |(id, second, process, merge, (identify, force), (set, set_once), unset, uuid)| {
-                PersonChange {
+            |(id, second, process, merge, (identify, force), (set, set_once), unset, last)| {
+                let (uuid, is_large) = last;
+                let change = PersonChange {
                     distinct_id: id,
                     event_uuid: Uuid::from_u128(uuid),
                     timestamp: at(second),
@@ -310,7 +312,9 @@ fn a_change() -> impl Strategy<Value = PersonChange> {
                     set,
                     set_once,
                     unset: unset.into_iter().map(str::to_owned).collect(),
-                }
+                    unread: None,
+                };
+                if is_large { unread(change) } else { change }
             },
         )
 }
