@@ -2371,6 +2371,18 @@ impl History {
 async fn logs_and_spans_are_copied_once_and_compared() {
     let history = History::new("history_logs").await;
     history.source(OLD_LOGS);
+    // Nobody has copied them: the end of the migration names them, and how many there are.
+    let open = history.fixture.run(&["cutover"]).await.out;
+    for text in [
+        "Not copied yet:\n- logs: about 12003, of 4 days\n",
+        "- logs: 1 more are older than the new project keeps them",
+        "- spans: about 1, of 1 day\n",
+        "`--finish` copies and compares them before it ends",
+    ] {
+        assert!(open.contains(text), "{text}: {open}");
+    }
+    assert!(!open.contains("Nothing is open"), "{open}");
+
     // Stopped after the first day that was stored.
     let run = history
         .fixture
@@ -2441,6 +2453,7 @@ async fn logs_and_spans_are_copied_once_and_compared() {
     // The end of the migration waits for the comparison.
     let open = history.fixture.run(&["cutover"]).await.out;
     assert!(open.contains("- logs: 1 of "), "{open}");
+    assert!(!open.contains("Not copied yet"), "{open}");
     let (code, report) = history.report(&["verify", "--logs"]).await;
     assert_eq!(code, 3, "{:#?}", findings(&report));
     let open = history.fixture.run(&["cutover"]).await.out;

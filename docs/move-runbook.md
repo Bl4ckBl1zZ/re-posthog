@@ -400,7 +400,9 @@ twice, **switch them off in PostHog first**: its alerts, subscriptions and desti
 ./analytics migrate cutover
 ```
 
-It must say `Nothing is open. Run it again with --finish`. Otherwise it lists what is open. Then:
+It must say `Nothing is open. Run it again with --finish`. Otherwise it lists what is open. Under `Not copied yet` it
+names logs and spans that nobody has copied, and how many. `--finish` would copy them, but then the end takes longer:
+do it before, with the commands that it names. Then:
 
 ```bash
 ./analytics migrate cutover --finish

@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 
 use crate::copy::paused::{self, Started};
 use crate::copy::{self, CopyError};
+use crate::history::Left;
 use crate::progress::{Progress as _, TargetProgress, Unit, UnitId, obstacles};
 use crate::verify;
 
@@ -14,7 +15,8 @@ pub const STEP: &str = "cutover";
 /// done, unless the operator leaves the history behind.
 pub const HISTORY: [&str; 2] = ["events", "recordings"];
 
-/// Logs and spans, which not every source has. The end of the migration copies them anyway.
+/// Logs and spans, which not every source has. The end of the migration copies them anyway,
+/// and [`not_copied`] says it before.
 const LOGS: &str = "logs";
 
 /// The unit of the work of `--finish`. Not done: it was interrupted.
@@ -86,6 +88,51 @@ pub async fn open(
         open.extend(outdated(target, returned, without_history).await?);
     }
     Ok(open)
+}
+
+/// Whether no copy of logs and spans has begun. No step asks for it, so somebody has to say it.
+pub async fn has_no_logs(target: &TargetProgress) -> Result<bool, CopyError> {
+    Ok(target.units(LOGS).await?.is_empty())
+}
+
+/// What `--finish` would copy for the first time. None: it is not known.
+pub fn not_copied(left: Option<&[Left]>) -> String {
+    const HOW: &str = "`--finish` copies and compares them before it ends, which can take long. \
+                       To do that now: `migrate copy --logs`, then `migrate verify --logs`.\n";
+    let mut out = String::from("Not copied yet:\n");
+    let Some(left) = left else {
+        out.push_str(
+            "- logs and spans, if there are any: the old instance could not be asked how many\n",
+        );
+        return out + HOW;
+    };
+    if left.is_empty() {
+        return String::new();
+    }
+    for one in left {
+        let Left {
+            what,
+            rows,
+            days,
+            too_old,
+            blockers,
+        } = one;
+        if *rows > 0 {
+            let s = if *days == 1 { "" } else { "s" };
+            let _ = writeln!(out, "- {what}: about {rows}, of {days} day{s}");
+        }
+        if *too_old > 0 {
+            let _ = writeln!(
+                out,
+                "- {what}: {too_old} more are older than the new project keeps them, and stay \
+                 behind. To bring them too, set a longer time in the settings of logs there first"
+            );
+        }
+        for blocker in blockers {
+            let _ = writeln!(out, "- this will stop the end: {blocker}");
+        }
+    }
+    out + HOW
 }
 
 /// Steps whose last end was before the clients went back to the old instance. It has got

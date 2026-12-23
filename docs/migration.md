@@ -20,7 +20,7 @@ for a PostHog under Dokploy. This page explains what the steps do.
 4. **`migrate copy --events`** and **`migrate copy --recordings`** bring the history,
    and **`migrate copy --logs`** logs and traces.
 5. **`migrate copy`** again, as often as you like, then **`migrate verify`**.
-6. **`migrate cutover`** lists what is still open. With `--finish` it copies and compares once
+6. **`migrate cutover`** lists what is still open, and logs that nobody has copied yet. With `--finish` it copies and compares once
    more, ends the migration, and prints how to go back: [below](#going-back-to-the-old-instance).
    After a change of DNS some clients send to the old instance for hours or days more. If there are
    any, it says so: run `migrate cutover --finish` once more when they have stopped, which brings
