@@ -1,6 +1,6 @@
 //! The tables that queries see, and how each of their columns is read.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use app_core::ids::TeamId;
 use chrono_tz::Tz;
@@ -332,6 +332,35 @@ pub(crate) fn json_value(shared: &mut Shared, json: Sql, path: &[Key]) -> Sql {
     func("JSONExtract", args)
 }
 
+/// Event properties that have a column of their own, which holds what [`json_value`]
+/// gives: see `migrations/clickhouse/0003_property_columns.sql`.
+pub(crate) const PROPERTY_COLUMNS: [(&str, &str); 24] = [
+    ("$current_url", "p_current_url"),
+    ("$pathname", "p_pathname"),
+    ("$host", "p_host"),
+    ("$referring_domain", "p_referring_domain"),
+    ("$browser", "p_browser"),
+    ("$os", "p_os"),
+    ("$device_type", "p_device_type"),
+    ("$lib", "p_lib"),
+    ("$screen_name", "p_screen_name"),
+    ("$geoip_country_code", "p_geoip_country_code"),
+    ("$geoip_subdivision_1_code", "p_geoip_subdivision_1_code"),
+    ("$geoip_city_name", "p_geoip_city_name"),
+    ("$browser_language", "p_browser_language"),
+    ("$timezone", "p_timezone"),
+    ("utm_source", "p_utm_source"),
+    ("utm_medium", "p_utm_medium"),
+    ("utm_campaign", "p_utm_campaign"),
+    ("utm_content", "p_utm_content"),
+    ("utm_term", "p_utm_term"),
+    ("$window_id", "p_window_id"),
+    ("$event_type", "p_event_type"),
+    ("$feature_flag", "p_feature_flag"),
+    ("$feature_flag_response", "p_feature_flag_response"),
+    ("gclid", "p_gclid"),
+];
+
 /// One place in a query where a table is used. Collects the columns that the query
 /// needs, and then becomes a subquery with only those.
 pub(crate) struct TableUse {
@@ -340,6 +369,8 @@ pub(crate) struct TableUse {
     columns: Vec<(Sql, Name)>,
     /// The same, by what is read.
     known: HashMap<String, Name>,
+    /// Those of [`PROPERTY_COLUMNS`] that are read.
+    more: BTreeSet<&'static str>,
     overrides: bool,
     person: Option<Box<TableUse>>,
     groups: [Option<Box<TableUse>>; 5],
@@ -379,6 +410,7 @@ impl TableUse {
             name,
             columns: vec![],
             known: HashMap::new(),
+            more: BTreeSet::new(),
             overrides: false,
             person: None,
             groups: Default::default(),
@@ -498,8 +530,19 @@ impl TableUse {
         own.chain(joined.filter(move |_| events))
     }
 
+    /// A property of the events that this table reads.
+    fn event_property(&mut self, shared: &mut Shared, path: &[Key]) -> Sql {
+        if let [Key::Name(name)] = path
+            && let Some((_, column)) = PROPERTY_COLUMNS.iter().find(|(known, _)| known == name)
+        {
+            self.more.insert(column);
+            return row(column);
+        }
+        json_value(shared, row("properties"), path)
+    }
+
     fn property(
-        &self,
+        &mut self,
         shared: &mut Shared,
         owner: Option<PropertyOwner>,
         json: Sql,
@@ -508,7 +551,10 @@ impl TableUse {
         if path.is_empty() {
             return (json, Type::new(Base::Json));
         }
-        let value = json_value(shared, json, path);
+        let value = match owner {
+            Some(PropertyOwner::Event) => self.event_property(shared, path),
+            _ => json_value(shared, json, path),
+        };
         let known = match path {
             [Key::Name(name)] => {
                 let types = &shared.env.property_types;
@@ -613,7 +659,7 @@ impl TableUse {
                 "key" => row("group_key"),
                 _ => row("created_at"),
             },
-            View::Sessions => session_column(shared, first),
+            View::Sessions => self.session_column(shared, first),
             View::Replays => replay_column(first),
         };
         let kind = match first {
@@ -640,7 +686,7 @@ impl TableUse {
             "person_mode" => func("toString", [row("person_mode")]),
             "$session_id" => row("session_id"),
             "$window_id" => {
-                let window = json_value(shared, row("properties"), &[Key::Name(name.to_owned())]);
+                let window = self.event_property(shared, &[Key::Name(name.to_owned())]);
                 func("ifNull", [window, Sql::Text("")])
             }
             "$group_0" => row("group_0"),
@@ -659,6 +705,59 @@ impl TableUse {
                 func("arrayDistinct", [elements(pattern)])
             }
             _ => row("timestamp"),
+        }
+    }
+
+    /// Sessions are not stored: every column is an aggregate of the events.
+    fn session_column(&mut self, shared: &mut Shared, name: &str) -> Sql {
+        let count = |event| func("countIf", [equals(row("event"), Sql::Text(event))]);
+        let duration = || {
+            func(
+                "dateDiff",
+                [Sql::Text("second"), session_start(), session_end()],
+            )
+        };
+        let mut property = |name: &str| self.event_property(shared, &[Key::Name(name.to_owned())]);
+        // Rows without the property are left out by these functions.
+        let first = |value| func("argMin", [value, row("timestamp")]);
+        let last = |value| func("argMax", [value, row("timestamp")]);
+        if let Some(name) = name.strip_prefix("$entry_") {
+            return match name {
+                "current_url" => first(property("$current_url")),
+                "pathname" => func("path", [first(property("$current_url"))]),
+                "hostname" => func("domain", [first(property("$current_url"))]),
+                "referring_domain" => first(property("$referring_domain")),
+                other => first(property(other)),
+            };
+        }
+        match name {
+            "session_id" | "id" => row("session_id"),
+            "distinct_id" => last(row("distinct_id")),
+            "$start_timestamp" => session_start(),
+            "$end_timestamp" => session_end(),
+            "$session_duration" | "duration" => duration(),
+            "$urls" => func("groupUniqArray", [property("$current_url")]),
+            "$num_uniq_urls" => func("uniqExact", [property("$current_url")]),
+            "$pageview_count" => count("$pageview"),
+            "$autocapture_count" => count("$autocapture"),
+            "$screen_count" => count("$screen"),
+            "$is_bounce" => {
+                let pages = infix("+", count("$pageview"), count("$screen"));
+                let stayed = Sql::Infix(
+                    "OR",
+                    vec![
+                        infix(">=", pages.clone(), Sql::Int(2)),
+                        infix(">", count("$autocapture"), Sql::Int(0)),
+                        infix(">=", duration(), Sql::Int(10)),
+                    ],
+                );
+                // Without a page, a session counts neither way.
+                let bounced = func("toBool", [func("not", [stayed])]);
+                func("if", [equals(pages, Sql::Int(0)), Sql::Null, bounced])
+            }
+            "$end_pathname" | "$exit_pathname" => func("path", [last(property("$current_url"))]),
+            "$end_hostname" => func("domain", [last(property("$current_url"))]),
+            _ => last(property("$current_url")),
         }
     }
 
@@ -722,8 +821,13 @@ impl TableUse {
     /// The subquery for this table.
     pub(crate) fn finish(mut self, env: &Environment) -> Source {
         let team = env.team;
+        let more: Vec<&str> = std::mem::take(&mut self.more).into_iter().collect();
         let scan = |table| {
             Source::Table(Scan {
+                more: match table {
+                    Table::Events => more.clone(),
+                    _ => vec![],
+                },
                 table,
                 team,
                 name: ROW,
@@ -835,6 +939,7 @@ pub(crate) fn cohort_members(env: &Environment, cohort: &Cohort) -> Query {
         columns: vec![(row("person_id"), Name::Fixed("person_id"))],
         from: Some(Source::Table(Scan {
             table: Table::CohortMembers,
+            more: vec![],
             team: env.team,
             name: ROW,
         })),
@@ -857,60 +962,6 @@ fn session_start() -> Sql {
 
 fn session_end() -> Sql {
     func("max", [row("timestamp")])
-}
-
-/// Sessions are not stored: every column is an aggregate of the events.
-fn session_column(shared: &mut Shared, name: &str) -> Sql {
-    let count = |event| func("countIf", [equals(row("event"), Sql::Text(event))]);
-    let duration = || {
-        func(
-            "dateDiff",
-            [Sql::Text("second"), session_start(), session_end()],
-        )
-    };
-    let mut property =
-        |name: &str| json_value(shared, row("properties"), &[Key::Name(name.to_owned())]);
-    // Rows without the property are left out by these functions.
-    let first = |value| func("argMin", [value, row("timestamp")]);
-    let last = |value| func("argMax", [value, row("timestamp")]);
-    if let Some(name) = name.strip_prefix("$entry_") {
-        return match name {
-            "current_url" => first(property("$current_url")),
-            "pathname" => func("path", [first(property("$current_url"))]),
-            "hostname" => func("domain", [first(property("$current_url"))]),
-            "referring_domain" => first(property("$referring_domain")),
-            other => first(property(other)),
-        };
-    }
-    match name {
-        "session_id" | "id" => row("session_id"),
-        "distinct_id" => last(row("distinct_id")),
-        "$start_timestamp" => session_start(),
-        "$end_timestamp" => session_end(),
-        "$session_duration" | "duration" => duration(),
-        "$urls" => func("groupUniqArray", [property("$current_url")]),
-        "$num_uniq_urls" => func("uniqExact", [property("$current_url")]),
-        "$pageview_count" => count("$pageview"),
-        "$autocapture_count" => count("$autocapture"),
-        "$screen_count" => count("$screen"),
-        "$is_bounce" => {
-            let pages = infix("+", count("$pageview"), count("$screen"));
-            let stayed = Sql::Infix(
-                "OR",
-                vec![
-                    infix(">=", pages.clone(), Sql::Int(2)),
-                    infix(">", count("$autocapture"), Sql::Int(0)),
-                    infix(">=", duration(), Sql::Int(10)),
-                ],
-            );
-            // Without a page, a session counts neither way.
-            let bounced = func("toBool", [func("not", [stayed])]);
-            func("if", [equals(pages, Sql::Int(0)), Sql::Null, bounced])
-        }
-        "$end_pathname" | "$exit_pathname" => func("path", [last(property("$current_url"))]),
-        "$end_hostname" => func("domain", [last(property("$current_url"))]),
-        _ => last(property("$current_url")),
-    }
 }
 
 fn replay_start() -> Sql {
@@ -946,5 +997,29 @@ fn replay_column(name: &str) -> Sql {
         "event_count" => sum("event_count"),
         "message_count" => func("count", []),
         _ => func("any", [row("snapshot_source")]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The migration must make the columns as queries expect them.
+    #[test]
+    fn property_columns_are_those_of_the_migration() {
+        let file = include_str!("../../../../migrations/clickhouse/0003_property_columns.sql");
+        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let made: Vec<String> = words(file)
+            .split("ADD COLUMN IF NOT EXISTS ")
+            .skip(1)
+            .map(|part| part.split(" CODEC").next().unwrap_or_default().to_owned())
+            .collect();
+        let expected = PROPERTY_COLUMNS.iter().map(|(name, column)| {
+            format!(
+                "{column} Nullable(String) MATERIALIZED \
+                 JSONExtract(properties, '{name}', 'Nullable(String)')"
+            )
+        });
+        assert_eq!(made, expected.collect::<Vec<_>>());
     }
 }

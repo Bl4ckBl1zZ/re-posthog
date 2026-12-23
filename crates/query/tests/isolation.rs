@@ -41,6 +41,12 @@ fn environment(team: TeamId) -> Environment {
 /// Every table is read through the filter on the team, and nothing else is read.
 fn assert_filtered(sql: &str, hogql: &str) {
     let mut rest = sql.to_owned();
+    // Columns made from `properties`.
+    while let Some(at) = rest.find("(SELECT *, p_") {
+        let start = at + "(SELECT *".len();
+        let end = rest[start + 2..].find([',', ' ']).unwrap() + start + 2;
+        rest.replace_range(start..end, "");
+    }
     for table in TABLES {
         rest = rest.replace(
             &format!("(SELECT * FROM {table} FINAL WHERE team_id = 1) AS "),

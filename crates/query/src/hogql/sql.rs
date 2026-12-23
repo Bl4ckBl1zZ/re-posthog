@@ -136,6 +136,8 @@ pub(crate) enum Source {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Scan {
     pub table: Table,
+    /// Columns that `*` leaves out since they are made from others.
+    pub more: Vec<&'static str>,
     pub team: TeamId,
     pub name: Name,
 }
@@ -531,10 +533,18 @@ impl<'a> Writer<'a> {
 
     fn source(&mut self, source: &Source) {
         match source {
-            Source::Table(Scan { table, team, name }) => {
+            Source::Table(Scan {
+                table,
+                more,
+                team,
+                name,
+            }) => {
                 let table = table.name();
+                self.put("(SELECT *");
+                more.iter()
+                    .for_each(|column| self.put(format_args!(", {column}")));
                 self.put(format_args!(
-                    "(SELECT * FROM {table} FINAL WHERE team_id = {team}) AS {name}"
+                    " FROM {table} FINAL WHERE team_id = {team}) AS {name}"
                 ));
             }
             Source::Query(query, name) => {

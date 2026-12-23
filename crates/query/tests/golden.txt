@@ -37,8 +37,8 @@ SELECT session_id, $session_duration FROM sessions WHERE $start_timestamp > '202
 => Text("2024-01-01 00:00:00.000000")
 
 SELECT session.$entry_pathname, count() FROM events WHERE timestamp > '2024-01-01' AND timestamp <= '2024-01-08' GROUP BY 1
-=> SELECT t0.c2 AS c3, count() AS c4 FROM (SELECT s.c1 AS c2, r.timestamp AS c5 FROM (SELECT * FROM events FINAL WHERE team_id = 7) AS r LEFT JOIN (SELECT path(argMin(JSONExtract(r.properties, {p0:String}, 'Nullable(String)'), r.timestamp)) AS c1, r.session_id AS key FROM (SELECT * FROM events FINAL WHERE team_id = 7) AS r WHERE (notEmpty(r.session_id) AND (r.timestamp >= ({p1:DateTime64(6, 'UTC')} - toIntervalDay(3))) AND (r.timestamp <= ({p2:DateTime64(6, 'UTC')} + toIntervalDay(3)))) GROUP BY r.session_id) AS s ON (s.key = r.session_id)) AS t0 WHERE ((t0.c5 > {p1:DateTime64(6, 'UTC')}) AND (t0.c5 <= {p2:DateTime64(6, 'UTC')})) GROUP BY c3 LIMIT 101
-=> Text("$current_url"), Text("2024-01-01 00:00:00.000000"), Text("2024-01-08 00:00:00.000000")
+=> SELECT t0.c2 AS c3, count() AS c4 FROM (SELECT s.c1 AS c2, r.timestamp AS c5 FROM (SELECT * FROM events FINAL WHERE team_id = 7) AS r LEFT JOIN (SELECT path(argMin(r.p_current_url, r.timestamp)) AS c1, r.session_id AS key FROM (SELECT *, p_current_url FROM events FINAL WHERE team_id = 7) AS r WHERE (notEmpty(r.session_id) AND (r.timestamp >= ({p0:DateTime64(6, 'UTC')} - toIntervalDay(3))) AND (r.timestamp <= ({p1:DateTime64(6, 'UTC')} + toIntervalDay(3)))) GROUP BY r.session_id) AS s ON (s.key = r.session_id)) AS t0 WHERE ((t0.c5 > {p0:DateTime64(6, 'UTC')}) AND (t0.c5 <= {p1:DateTime64(6, 'UTC')})) GROUP BY c3 LIMIT 101
+=> Text("2024-01-01 00:00:00.000000"), Text("2024-01-08 00:00:00.000000")
 
 SELECT session_id, click_count FROM session_replay_events ORDER BY start_time DESC
 => SELECT t0.c1 AS c2, t0.c3 AS c4 FROM (SELECT r.session_id AS c1, sum(r.click_count) AS c3, min(r.first_timestamp) AS c5, r.session_id AS key FROM (SELECT * FROM replay_blocks FINAL WHERE team_id = 7) AS r WHERE ((r.is_deleted = 0) AND (r.expires_at > now())) GROUP BY r.session_id) AS t0 ORDER BY t0.c5 DESC LIMIT 101

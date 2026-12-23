@@ -189,6 +189,112 @@ async fn events_and_properties() {
     ]).await;
 }
 
+/// Some properties have a column. The answers must be those from the JSON.
+#[tokio::test]
+async fn property_columns_say_the_same_as_the_json() {
+    let context = common::context().await;
+    let team = testing::new_team(&context).await.id;
+    let names = [
+        "$current_url",
+        "$pathname",
+        "$host",
+        "$referring_domain",
+        "$browser",
+        "$os",
+        "$device_type",
+        "$lib",
+        "$screen_name",
+        "$geoip_country_code",
+        "$geoip_subdivision_1_code",
+        "$geoip_city_name",
+        "$browser_language",
+        "$timezone",
+        "utm_source",
+        "utm_medium",
+        "utm_campaign",
+        "utm_content",
+        "utm_term",
+        "$window_id",
+        "$event_type",
+        "$feature_flag",
+        "$feature_flag_response",
+        "gclid",
+    ];
+    let values = [
+        r#"null"#,
+        r#""""#,
+        r#""a""#,
+        r#"" A b ""#,
+        r#""null""#,
+        "5",
+        "5.0",
+        "1e3",
+        "-0.10",
+        "12345678901234567890",
+        "true",
+        "false",
+        "[]",
+        r#"[1, "a", null]"#,
+        "{}",
+        r#"{"b": {"c": [1.50]}}"#,
+        r#""q\"uo\\te\n""#,
+        r#""\u00e9\u0000\ud83d\ude00""#,
+        r#""é😀""#,
+    ];
+    let mut rows = Vec::new();
+    for (index, value) in values.iter().enumerate() {
+        let all: Vec<String> = names
+            .iter()
+            .map(|name| format!("\"{name}\": {value}"))
+            .collect();
+        let mut row = event(
+            team,
+            "x",
+            &index.to_string(),
+            "2024-03-01 09:00:00",
+            json!({}),
+        );
+        row["properties"] = format!("{{{}}}", all.join(", ")).into();
+        rows.push(row);
+    }
+    let strange = [
+        "{}",
+        "",
+        "[]",
+        r#"{"utm_source": "a", "utm_source": "b"}"#,
+        r#"{"UTM_SOURCE": 1}"#,
+    ];
+    for (index, text) in strange.iter().enumerate() {
+        let mut row = event(
+            team,
+            "x",
+            &format!("s{index}"),
+            "2024-03-01 09:00:00",
+            json!({}),
+        );
+        row["properties"] = (*text).into();
+        rows.push(row);
+    }
+    insert(&context.clickhouse, "events", &rows).await;
+    let env = Environment::new(team);
+    for name in names {
+        let query = format!(
+            "SELECT properties.{name}, JSONExtract(properties, '{name}', 'Nullable(String)') FROM events ORDER BY distinct_id"
+        );
+        let parsed = app_query::hogql::parse_query(&query).unwrap();
+        let sql = app_query::hogql::compile(&parsed, &env, &Default::default())
+            .unwrap()
+            .sql;
+        assert!(sql.contains("(SELECT *, p_"), "{name} has no column: {sql}");
+        let found = common::run(&context, &env, &query).await.unwrap().rows;
+        assert_eq!(found.len(), values.len() + strange.len());
+        for row in &found {
+            assert_eq!(row[0], row[1], "{name}");
+        }
+        assert!(found.iter().filter(|row| !row[0].is_null()).count() >= values.len() - 1);
+    }
+}
+
 #[tokio::test]
 async fn persons_groups_cohorts() {
     let context = common::context().await;
