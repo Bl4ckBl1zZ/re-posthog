@@ -188,7 +188,18 @@ stored and tried again. It also does not show the log on disk being trimmed, whi
 
 ## The final build
 
-**OPEN.** Its commit, what differs from `1107cf16`, and what ran on it:
+Version 0.1.0 is commit `409ad064`, on the branch `release-v0.1.0`. This page is newer than the copy in that branch, which stays as it was at that moment.
+
+What differs from `1107cf16`:
+
+- The fixes of the [security review](#security-review) that are named there as fixed after `1107cf16`.
+- A chart that is split by a cohort and by all users names the event beside the cohort, as PostHog does (`d87b5f60`).
+- The scripts for install and move say more exactly when settings of the move can be deleted (`806a181e`).
+- The migrations are frozen. They are the same as in `1107cf16`.
+
+The parts that take in and store events (`crates/capture`, `crates/ingest`), the web app and the way in which the images are built did not change.
+
+**OPEN:** what ran on it:
 
 | Suite | Result |
 |---|---|
@@ -199,9 +210,9 @@ stored and tried again. It also does not show the log on disk being trimmed, whi
 | Attacks | **OPEN** |
 | The images, install, backup, restore, update | **OPEN** |
 
-**OPEN, to be confirmed on the final commit:** the part of the attack suite in which SDKs catch up will not be repeated. It needs a large
-machine. On `1107cf16` it passed with 8 CPUs, and failed twice with 4. After `1107cf16` the rules changed that decide which
-logs, spans and exceptions are stored (`eb456773`, `0cd70517`). The code that takes in and stores events is not meant to change, which is still to be checked.
+The part of the attack suite in which SDKs catch up is not repeated. It needs a large machine. On `1107cf16` it passed with 8 CPUs, and failed twice
+with 4. After that the rules changed that decide which logs, spans and exceptions are stored (`eb456773`, `0cd70517`), but not the parts that take
+in and store events.
 
 ## Memory and CPU
 
@@ -321,7 +332,6 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 - [ ] **OPEN** The end of the 6-hour run
 - [ ] **OPEN, a condition:** a first run on a real ARM server. The [early check](move-early-check.md) can give it, if that server is
       ARM. It shows that the program runs there, not yet the whole stack with its databases and proxy
-- [ ] **OPEN** Freeze the migrations, build both images once more, and test them: [The final build](#the-final-build)
-- [ ] **OPEN** The files for both architectures with their sizes and checksums, and the branch `release-v0.1.0`, which does not exist yet
+- [ ] **OPEN** The files for both architectures with their sizes and checksums, and their tests: [The final build](#the-final-build)
 - [ ] **OPEN** Clean-up: the rented machines and the saved one, containers, volumes and folders of the tests on the development
       machine, worktrees and branches. Volumes without a label of this project have an unknown owner and must stay
