@@ -6,11 +6,11 @@ test("the first visitor sets the server up", async ({ page, shot }) => {
   await expect(page).toHaveURL(/\/setup$/);
   await page.getByLabel("Your name").fill("Robin");
   await page.getByLabel("E-mail").fill("robin@example.test");
-  await page.getByLabel("Password", { exact: true }).fill("password");
+  await page.getByLabel("Password", { exact: true }).fill("short");
   await page.getByLabel("Organisation").fill("Northwind");
   await page.getByLabel("First project").fill("Web shop");
   await page.getByRole("button", { name: "Create account" }).click();
-  await expect(page.getByRole("alert").first()).toBeVisible();
+  await expect(page.getByLabel("Password", { exact: true })).toHaveAttribute("aria-invalid", "true");
   await page.getByLabel("Password", { exact: true }).fill("correct horse battery staple 42");
   await page.getByRole("button", { name: "Create account" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Install and token" })).toBeVisible();
