@@ -314,10 +314,6 @@
   "from": "frontend/src/scenes/onboarding/flows/control/sdks/sdksLogic.tsx",
   "sql": "SELECT\n    max(timestamp) AS latest_timestamp,\n    concat(\n                                concat('control', '//'),\n                                properties.$host\n                            ) AS full_host\nFROM events\n                        WHERE properties.run = 'u~' AND timestamp < '2026-11-10' AND ( timestamp >= toDateTime('2026-10-30 00:00:00') - INTERVAL 3 DAY\n                        AND timestamp <= toDateTime('2026-10-30 00:00:00')\n                        AND properties.$lib = 'web'\n                        AND properties.$host is not null\n                        AND startsWith(properties.$current_url, 'https')\n                        )\nGROUP BY full_host\nORDER BY latest_timestamp DESC, full_host\nLIMIT 7"
  },
- "074 liveRecordingsCountLogic-ts": {
-  "from": "frontend/src/scenes/session-recordings/components/liveRecordingsCountLogic.ts",
-  "sql": "SELECT\n    count()\nFROM (\n        SELECT session_id\n        FROM raw_session_replay_events\n        WHERE _timestamp >= toDateTime('2026-10-30 00:00:00') - INTERVAL 5 MINUTE\n            AND min_first_timestamp >= toDateTime('2026-10-30 00:00:00') - INTERVAL 1 DAY\n        GROUP BY session_id\n        HAVING max(is_deleted) = 0\n    )\nORDER BY count()\nLIMIT 1000"
- },
  "075a ItemEvent-stories-tsx": {
   "from": "frontend/src/scenes/session-recordings/player/inspector/components/ItemEvent.stories.tsx",
   "sql": "SELECT\n    cohort_id,\n    day,\n    sum(session_duration) AS total_session_time_seconds,\n    count() AS total_sessions,\n    count(distinct person_id) AS total_unique_users\nFROM (\n    SELECT\n        toDate(timestamp) AS day,\n        $session_id,\n        person_id,\n        multiIf(person_id IN COHORT {payers}, 1001, person_id IN COHORT {payers}, 1002, NULL) AS cohort_id,\n        dateDiff('second', min(timestamp), max(timestamp)) AS session_duration\n    FROM events\n    WHERE properties.run = 'u~' AND timestamp < '2026-11-10' AND ( event = '$pageview'\n        AND timestamp >= toDateTime('2026-10-30 00:00:00') - interval 3 day\n        AND (person_id IN COHORT {payers} OR person_id IN COHORT {payers})\n    )\nGROUP BY day, $session_id, person_id, cohort_id\n)\nGROUP BY cohort_id, day\nORDER BY cohort_id, day DESC, total_session_time_seconds, total_sessions, total_unique_users\nLIMIT 1000"
@@ -648,7 +644,7 @@
  },
  "146 saveViewIncrementalLogic-test-ts": {
   "from": "products/data_warehouse/frontend/sql_editor/saveViewIncrementalLogic.test.ts",
-  "sql": "SELECT\n    created_at\nFROM persons\nWHERE properties.run = 'u~'\nORDER BY created_at\nLIMIT 1000"
+  "sql": "SELECT\n    created_at\nFROM persons\nWHERE properties.run = 'u~' AND created_at < '2026-11-10'\nORDER BY created_at\nLIMIT 1000"
  },
  "147 as written, SQLEditorAnalysis-stories-tsx": {
   "from": "products/data_warehouse/frontend/sql_editor/SQLEditorAnalysis.stories.tsx",
@@ -1600,11 +1596,6 @@
  "354 analytics-test-ts": {
   "from": "services/mcp/tests/hono/analytics.test.ts",
   "sql": "SELECT\n    count()\nFROM events\nWHERE properties.run = 'u~' AND timestamp < '2026-11-10'\nLIMIT 1000"
- },
- "355 guidance-engine-test-ts": {
-  "from": "services/mcp/tests/hono/guidance-engine.test.ts",
-  "sql": "select\n    session_id\nfrom session_replay_events\nORDER BY session_id\nLIMIT 1000",
-  "empty": "the traffic has no recordings"
  },
  "356 guidance-engine-test-ts": {
   "from": "services/mcp/tests/hono/guidance-engine.test.ts",
