@@ -285,6 +285,7 @@ function PagedTable<Row>({
   rowLink,
   sort,
   onSortChange,
+  empty = <NoEvents />,
 }: {
   label: string
   columns: Column<Row>[]
@@ -293,6 +294,7 @@ function PagedTable<Row>({
   rowLink?: (row: Row) => ReturnType<typeof traceLink>
   sort?: Sort
   onSortChange?: (sort: Sort) => void
+  empty?: ReactNode
 }) {
   const [offset, setOffset] = useState(0)
   const list = useQuery(query(offset) as Parameters<typeof useQuery<Rows<Row>>>[0])
@@ -306,7 +308,7 @@ function PagedTable<Row>({
         rowKey={rowKey}
         error={list.error}
         onRetry={() => void list.refetch()}
-        empty={<NoEvents />}
+        empty={empty}
         {...(rowLink && { rowLink })}
         {...(sort && onSortChange && { sort, onSortChange })}
       />
@@ -452,6 +454,7 @@ function EventsTab({
       )}
       <PagedTable
         label={feedback ? 'Feedback' : 'Generations'}
+        {...(feedback && { empty: <EmptyState title="No feedback in this time">It comes from events with the name <code className="font-mono text-xs">$ai_feedback</code>.</EmptyState> })}
         columns={columns}
         query={(offset) => eventsQuery(teamId, { ...filters, offset, ...(feedback ? { event: '$ai_feedback' } : { errors }) })}
         rowKey={(row) => row.uuid}
@@ -463,7 +466,7 @@ function EventsTab({
 
 function SessionsTab({ teamId, filters, onPick }: { teamId: number; filters: Filters; onPick: (id: string) => void }) {
   const columns: Column<Session>[] = [
-    { id: 'id', header: 'Session', cell: (row) => <PickButton onClick={() => onPick(row.id)}>{row.id}</PickButton> },
+    { id: 'id', header: 'Session', cell: (row) => <PickButton onClick={() => onPick(row.id)}><span className="font-mono text-xs">{row.id}</span></PickButton> },
     { id: 'user', header: 'User', belowOnPhone: true, cell: (row) => <PersonName teamId={teamId} distinctId={row.distinct_id} /> },
     { id: 'traces', header: 'Traces', align: right, belowOnPhone: true, cell: (row) => formatNumber(row.traces) },
     { id: 'calls', header: 'Calls', align: right, belowOnPhone: true, cell: (row) => formatNumber(row.generations) },
@@ -471,12 +474,12 @@ function SessionsTab({ teamId, filters, onPick }: { teamId: number; filters: Fil
     { id: 'cost', header: 'Cost', align: right, cell: (row) => formatCost(row.cost) },
     { id: 'seen', header: 'Last seen', belowOnPhone: true, cell: (row) => <TimeAgo value={row.last_seen} /> },
   ]
-  return <PagedTable label="Sessions" columns={columns} query={(offset) => sessionsQuery(teamId, { ...filters, offset })} rowKey={(row) => row.id} />
+  return <PagedTable label="Sessions" columns={columns} query={(offset) => sessionsQuery(teamId, { ...filters, offset })} rowKey={(row) => row.id} empty={<EmptyState title="No sessions in this time">Calls belong to one when they have the property <code className="font-mono text-xs">$ai_session_id</code>.</EmptyState>} />
 }
 
 function PickButton({ children, onClick }: { children: ReactNode; onClick: () => void }) {
   return (
-    <button type="button" onClick={onClick} className="rounded-sm text-left font-mono text-xs text-accent wrap-anywhere hover:underline">
+    <button type="button" onClick={onClick} className="rounded-sm text-left text-accent wrap-anywhere hover:underline">
       {children}
     </button>
   )

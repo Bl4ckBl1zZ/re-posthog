@@ -4,6 +4,8 @@ import { Switch as BaseSwitch } from '@base-ui/react/switch'
 import { Check } from 'lucide-react'
 import type { ReactNode } from 'react'
 
+import { cx } from '@/lib/cx'
+
 interface ToggleProps {
   label: ReactNode
   hint?: ReactNode
@@ -52,19 +54,34 @@ export function Switch(props: ToggleProps) {
   )
 }
 
+const BOX =
+  'flex size-4 shrink-0 items-center justify-center rounded-sm border border-muted bg-surface data-checked:border-accent data-checked:bg-accent data-disabled:opacity-50'
+
+function Tick() {
+  return (
+    <BaseCheckbox.Indicator className="text-surface">
+      <Check size={12} strokeWidth={3} aria-hidden />
+    </BaseCheckbox.Indicator>
+  )
+}
+
+/** Picks a row of a list. `label` is for screen readers. In rows that are links, it lies above the link. */
+export function PickBox({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <BaseCheckbox.Root aria-label={label} checked={checked} onCheckedChange={(next) => onChange(next)} className={cx(BOX, 'relative z-1')}>
+      <Tick />
+    </BaseCheckbox.Root>
+  )
+}
+
 /** For choosing items, or agreeing to something in a form. */
 export function Checkbox(props: ToggleProps) {
   return (
     <Labelled
       {...props}
       control={
-        <BaseCheckbox.Root
-          {...toggleProps(props)}
-          className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-sm border border-muted bg-surface data-checked:border-accent data-checked:bg-accent data-disabled:opacity-50"
-        >
-          <BaseCheckbox.Indicator className="text-surface">
-            <Check size={12} strokeWidth={3} aria-hidden />
-          </BaseCheckbox.Indicator>
+        <BaseCheckbox.Root {...toggleProps(props)} className={cx(BOX, 'mt-0.5')}>
+          <Tick />
         </BaseCheckbox.Root>
       }
     />

@@ -75,7 +75,15 @@ export function InsightPage() {
   if (error && !data) {
     if (error instanceof ApiError && error.status === 404) {
       return (
-        <EmptyState isPage title="This insight does not exist">
+        <EmptyState
+          isPage
+          title="This insight does not exist"
+          action={
+            <LinkButton to="/project/$teamId/insights" params={{ teamId }}>
+              All insights
+            </LinkButton>
+          }
+        >
           It may have been deleted, or it belongs to another project.
         </EmptyState>
       )

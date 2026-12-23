@@ -132,6 +132,7 @@ function FilterRow({ teamId, types, filter: stored, onChange }: FilterRowProps) 
       </div>
       <Select
         aria-label="Condition"
+        inline
         options={operators.map((value) => ({ value, label: OPERATORS[value].label }))}
         value={filter.operator}
         onChange={(operator) =>

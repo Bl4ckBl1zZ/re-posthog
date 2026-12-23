@@ -13,6 +13,7 @@ import { Input } from '@/components/field'
 import { PageHeader } from '@/components/page'
 import { Select } from '@/components/select'
 import { EmptyState } from '@/components/states'
+import { PickBox } from '@/components/switch'
 import { type Column, DataTable } from '@/components/table'
 import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
@@ -105,13 +106,7 @@ export function IssuesPage() {
       hideHeader: true,
       width: '2rem',
       cell: ({ id, name }) => (
-        <input
-          type="checkbox"
-          aria-label={`Select ${name}`}
-          checked={picked.has(id)}
-          onChange={() => toggle(id)}
-          className="block size-4 accent-accent"
-        />
+        <PickBox label={`Select ${name}`} checked={picked.has(id)} onChange={() => toggle(id)} />
       ),
     },
     {

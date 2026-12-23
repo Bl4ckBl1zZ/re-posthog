@@ -51,7 +51,7 @@ const nameQuery = (teamId: number, id: string) =>
 export function PersonName({ teamId, distinctId }: { teamId: number; distinctId: string }) {
   const { data: name } = useQuery({ ...nameQuery(teamId, distinctId), enabled: distinctId !== '' })
   return name ? (
-    <span className="wrap-anywhere" title={distinctId}>
+    <span className="wrap-break-word" title={distinctId}>
       {name}
     </span>
   ) : (
