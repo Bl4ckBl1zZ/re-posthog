@@ -555,17 +555,23 @@ Coming here again later: [migration.md](migration.md#coming-here-again).
 
 ## How long it takes
 
-With the default speed limit of 15 MB in a second. *Measured* are 1 and 3 million events of about 2 KB on
-x86. **The rest is calculated from that**, and nothing was measured on ARM. `verify --events` is being measured
-again; so far it was much faster than the copy.
+With the default speed limit of 15 MB in a second. *Measured* are 1, 3 and 6 million events of about 2 KB on
+x86, with 2 CPUs and 2 GB for each ClickHouse. **The rest is calculated from that**, and nothing was measured on
+ARM. A slow server can need twice as long.
 
-| Events | `copy --events` |
-|---|---|
-| 1 million | 3 minutes (measured) |
-| 3 million | 9 minutes (measured) |
-| 10 million | about 30 minutes |
-| 60 million | about 3 hours |
-| N | N ÷ 5400 seconds. Larger events take longer: `to_read` of step 1, and a quarter more, ÷ 15 MB |
+| Events | `copy --events` | `verify --events` |
+|---|---|---|
+| 1 million | 3 minutes (measured) | 20 seconds |
+| 3 million | 9 minutes (measured) | 1 minute |
+| 6 million | 20 minutes (measured) | 2 minutes (measured) |
+| 10 million | about 35 minutes | about 4 minutes |
+| 60 million | about 3½ hours | about 20 minutes |
+| N | N ÷ 5000 seconds. Larger events take longer: `to_read` of step 1, and a quarter more, ÷ 15 MB | N ÷ 50,000 seconds |
+
+- Events above 1 MB, mostly prompts of AI: half a second more for each, in the copy and again in `verify`. 2,000 of
+  them on one day took 17 minutes each time.
+- **The copy gets much slower, even ten times, without saying why:** then the old ClickHouse most likely has no memory
+  left. The command waits, asks again and goes on. Nothing is lost, let it run.
 
 - `copy --recordings`: `to_read` of the recordings ÷ 15 MB, about 45 minutes for 40 GB. `verify
   --recordings` takes about as long again. The copy needs up to 512 MB of memory beside the server, and 1 GB of
@@ -575,8 +581,8 @@ again; so far it was much faster than the copy.
 - `cutover --finish`: the copies once more with only what is new, and `verify`. Some minutes.
 - The table for web analytics, by itself after `cutover --finish`: 4 minutes for 30 million events (measured),
   so about 8 for 60 million. See [Decision 3](#decision-3-cutover).
-- `MIGRATE_COPY_MB_PER_SECOND=30` in `migrate.env` makes it about twice as fast, and the old instance
-  slower.
+- A higher `MIGRATE_COPY_MB_PER_SECOND` in `migrate.env`, such as 30, makes the copy of events faster, at best 2 minutes
+  instead of 3.3 for each million, and the old instance slower.
 
 ## What stops you
 
