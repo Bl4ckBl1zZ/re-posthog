@@ -198,6 +198,14 @@ async fn command(environment: &[(String, String)], args: &[&str]) -> (u8, String
     for found in &findings {
         println!("  {found}");
     }
+    // Names from the schema of the source, and how many rows: what stays behind.
+    for section in report["sections"].as_array().into_iter().flatten() {
+        for table in section["tables"].as_array().into_iter().flatten() {
+            if table["title"] == "Postgres tables with rows outside our map" {
+                println!("  {}: {}", table["title"], table["rows"]);
+            }
+        }
+    }
     (code, out, findings)
 }
 
