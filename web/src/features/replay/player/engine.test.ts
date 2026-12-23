@@ -77,6 +77,12 @@ test('mobile keyboards, touches and screenshots', () => {
   const shot = { id: 40, type: 'screenshot', width: 9, height: 9, base64: 'data:image/webp;base64,AA\nBB' }
   const update = event(3, { source: 0, updates: [{ parentId: 0, wireframe: shot }] })
   expect(update).toMatchObject({ removes: [{ parentId: 5, id: 40 }], adds: [{ parentId: 5 }, { node: { attributes: { src: 'data:image/webp;base64,AABB' } } }] })
+  // Another window takes the place of the first. Android does not tell where that was.
+  const other = event(3, { source: 0, adds: [{ wireframe: { ...shot, id: 41 } }], removes: [{ id: 40 }] })
+  expect(other).toMatchObject({ removes: [{ parentId: 5, id: 40 }], adds: [{ parentId: 5, node: { id: 41 } }, {}] })
+  expect(event(3, { source: 0, removes: [{ id: 40 }] })).toEqual({ source: 0, adds: [], attributes: [], texts: [], removes: [{ parentId: 5, id: 40 }] })
+  const web = { source: 0, adds: [], attributes: [], texts: [], removes: [{ parentId: 7, id: 40 }] }
+  expect(event(3, web)).toBe(web)
   // A box that changed inside of a box that changed is there once.
   const child = { id: 51, type: 'div', width: 1, height: 1 }
   const both = fieldsOf(event(3, { source: 0, updates: [{ parentId: 5, wireframe: { ...child, id: 50, childWireframes: [child] } }, { parentId: 50, wireframe: child }] }))
