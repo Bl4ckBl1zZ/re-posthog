@@ -91,6 +91,10 @@ impl ClickHouse {
         Ok(Self { http, config })
     }
 
+    pub fn database(&self) -> &str {
+        &self.config.database
+    }
+
     pub fn statement(&self, sql: impl Into<String>) -> Statement<'_> {
         let query = vec![("database".into(), self.config.database.clone())];
         Statement {

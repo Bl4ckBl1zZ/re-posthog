@@ -392,7 +392,7 @@ async fn migrate(context: &Context, tell: &watch::Sender<Option<String>>) {
     loop {
         let result = async {
             schema::migrate_postgres(&context.postgres).await?;
-            schema::migrate_clickhouse(&context.clickhouse).await
+            schema::migrate_clickhouse(&context.postgres, &context.clickhouse).await
         };
         let Err(error) = result.await else { return };
         tell.send_replace(Some(error.public()));
