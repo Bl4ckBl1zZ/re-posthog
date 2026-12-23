@@ -212,14 +212,20 @@ test("the limits of its alerts are lines in a trend, on its page and on a dashbo
   await page.getByRole("switch", { name: "Show the limits of its alerts" }).click();
   expect((await (await asked).json()).results).toHaveLength(1);
   await expect.poll(async () => (await chart.screenshot({ animations: "disabled" })).equals(before)).toBe(false);
+  const lines = await chart.screenshot({ animations: "disabled" });
   await page.getByRole("switch", { name: "Show confidence bands" }).click();
+  await expect.poll(async () => (await chart.screenshot({ animations: "disabled" })).equals(lines)).toBe(false);
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
   await shot("insight-alert-lines");
 
+  await page.setViewportSize({ width: 1440, height: 900 });
   const again = page.waitForResponse((answer) => answer.url().includes(`/alerts/?insight=${insight.id}`));
   await page.goto(`/project/${data.team.id}/dashboard/${dashboard.id}`);
   await again;
   await expect(chart).toBeVisible();
-  await shot("dashboard-alert-lines");
+  // The tile finds its size a moment later. Then all of the chart is in it.
+  const over = () => page.getByRole("figure").first().evaluate((figure) => figure.querySelector("canvas")!.getBoundingClientRect().right - figure.getBoundingClientRect().right);
+  await expect.poll(over).toBeLessThanOrEqual(1);
+  await shot("dashboard-alert-lines", { phone: false });
 });

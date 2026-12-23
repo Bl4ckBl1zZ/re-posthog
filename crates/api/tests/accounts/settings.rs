@@ -385,7 +385,11 @@ async fn whether_new_insights_leave_out_test_users() {
         team["test_account_filters_default_checked"].clone()
     };
     assert_eq!(usual().await, false);
-    for (value, expected) in [(json!(true), true), (json!(false), false), (Value::Null, false)] {
+    for (value, expected) in [
+        (json!(true), true),
+        (json!(false), false),
+        (Value::Null, false),
+    ] {
         let change = json!({ "settings": { "test_account_filters_default_checked": value } });
         let changed = server.call(&admin.cookie, "PATCH", &path, change).await;
         changed.expect(200);

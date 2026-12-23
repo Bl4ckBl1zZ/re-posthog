@@ -7643,6 +7643,8 @@ export interface components {
                 organization: string;
                 /** Format: int64 */
                 project_id: number;
+                /** @description New insights and lists leave out internal and test users. */
+                test_account_filters_default_checked: boolean;
                 timezone: string;
                 /** Format: uuid */
                 uuid: string;
