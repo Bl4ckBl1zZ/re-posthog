@@ -1036,8 +1036,6 @@ async fn second_factor(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Check
     Ok(())
 }
 
-/// The new instance knows `enforce_2fa` too. It counts only a confirmed device for codes,
-/// and refuses everything of the organisation to a member without one.
 /// People whose second factor is a passkey, and who have no device for codes.
 async fn only_passkey(ctx: &Ctx<'_>, section: &mut Section) -> Result<BTreeSet<i64>, CheckError> {
     const PASSKEYS: &str = "posthog_webauthncredential";
@@ -1069,6 +1067,8 @@ async fn only_passkey(ctx: &Ctx<'_>, section: &mut Section) -> Result<BTreeSet<i
     Ok(users)
 }
 
+/// The new instance knows `enforce_2fa` too. It counts only a confirmed device for codes,
+/// and refuses everything of the organisation to a member without one.
 async fn must_have_second_factor(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     const TABLE: &str = "posthog_organization";
     if !ctx.schema.has(TABLE, "enforce_2fa") {
