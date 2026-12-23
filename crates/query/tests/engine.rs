@@ -485,6 +485,29 @@ async fn events_and_people_of_a_group() {
         json!([["elsewhere", "g1"], ["moved", "g1"]])
     );
     assert_eq!(ask(events, json!({"key": "nobody"})).await, json!([]));
+    // The version of an event that counts was at noon.
+    let mut early = of("again", "g3", "late", 3, 1);
+    let mut noon = of("again", "g3", "late", 3, 2);
+    noon["uuid"] = early["uuid"].clone();
+    early["timestamp"] = json!("2024-04-01 08:00:00");
+    noon["timestamp"] = json!("2024-04-01 12:00:00");
+    insert(&context.clickhouse, "events", &[early, noon]).await;
+    for (time, found) in [
+        ("timestamp < '2024-04-01 10:00:00'", json!([])),
+        ("timestamp > '2024-04-01 10:00:00'", json!([["again"]])),
+        (
+            "'2024-04-01 12:00:00' <= timestamp AND timestamp <= '2024-04-01 12:00:00'",
+            json!([["again"]]),
+        ),
+    ] {
+        for who in [
+            "$group_0 = {key}".to_owned(),
+            format!("person_id = '{}'", person(3)),
+        ] {
+            let query = format!("SELECT event FROM events WHERE {who} AND {time}");
+            assert_eq!(ask(&query, json!({"key": "late"})).await, found, "{query}");
+        }
+    }
     let names = "SELECT toString(id), properties.email, properties.name FROM persons
         WHERE id IN {ids} ORDER BY id LIMIT 500";
     assert_eq!(
