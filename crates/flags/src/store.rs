@@ -143,6 +143,18 @@ pub struct OldDefinitions {
     pub oldest: Duration,
 }
 
+impl OldDefinitions {
+    /// In the text format of Prometheus.
+    pub fn prometheus(self) -> String {
+        let seconds = self.oldest.as_secs();
+        format!(
+            "# TYPE flags_old_definitions_teams gauge\nflags_old_definitions_teams {}\n\
+             # TYPE flags_old_definitions_seconds gauge\nflags_old_definitions_seconds {seconds}\n",
+            self.teams
+        )
+    }
+}
+
 /// The one store of this process, so that a write is seen by the next request.
 pub fn store() -> &'static Store {
     static STORE: OnceLock<Store> = OnceLock::new();
@@ -727,6 +739,12 @@ mod tests {
         store.evaluated.report(TeamId(2), ago(20).unwrap());
         let old = store.old_definitions();
         assert_eq!((old.teams, old.oldest.as_secs()), (2, 70));
+        let text = old.prometheus();
+        assert!(text.contains("\nflags_old_definitions_teams 2\n"), "{text}");
+        assert!(
+            text.ends_with("\nflags_old_definitions_seconds 70\n"),
+            "{text}"
+        );
         // Once a minute, and not for every request.
         let first = lock(&store.evaluated.reported).unwrap();
         store.evaluated.report(TeamId(2), ago(20).unwrap());
