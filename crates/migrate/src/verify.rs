@@ -81,12 +81,12 @@ pub async fn run(
         say(title);
         let mut section = Section::new(id, title);
         match id {
-            "counts" => counts(&ctx, target, &mut section).await?,
-            "content" => rows::compare(&ctx, target, &mut section).await?,
-            "persons" => persons::compare(&ctx, target, &mut section).await?,
-            "groups" => groups::compare(&ctx, target, &mut section).await?,
-            "flags" => flags(&ctx, target, options, &mut section).await?,
-            "insights" => insights(&ctx, target, options, &mut section, say).await?,
+            "counts" => Box::pin(counts(&ctx, target, &mut section)).await?,
+            "content" => Box::pin(rows::compare(&ctx, target, &mut section)).await?,
+            "persons" => Box::pin(persons::compare(&ctx, target, &mut section)).await?,
+            "groups" => Box::pin(groups::compare(&ctx, target, &mut section)).await?,
+            "flags" => Box::pin(flags(&ctx, target, options, &mut section)).await?,
+            "insights" => Box::pin(insights(&ctx, target, options, &mut section, say)).await?,
             _ => sending(target, &mut section).await?,
         }
         let unit = Unit {

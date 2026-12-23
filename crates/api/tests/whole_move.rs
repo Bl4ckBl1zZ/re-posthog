@@ -230,8 +230,8 @@ impl World {
             &get("MIGRATE_SOURCE_CLICKHOUSE_USER"),
             &get("MIGRATE_SOURCE_CLICKHOUSE_PASSWORD"),
         );
-        let postgres = PgPool::connect(&get("MIGRATE_SOURCE_POSTGRES_URL"));
-        let postgres = postgres.await.unwrap();
+        let postgres = get("MIGRATE_SOURCE_POSTGRES_URL");
+        let postgres = PgPool::connect(&postgres).await.unwrap();
         let mut environment: Vec<(String, String)> = [
             ("PUBLIC_URL", "http://new.example.test".into()),
             ("DATA_DIR", dir.join("data").to_str().unwrap().to_owned()),
