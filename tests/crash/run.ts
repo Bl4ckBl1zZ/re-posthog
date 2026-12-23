@@ -368,10 +368,23 @@ console.log(`crash: ${(duration / 60).toFixed(1)} min, seed ${seed}, results in 
 /** Small writes with a sync of its own on the same disk of the machine, ten times a second: whether
  * the machine stood still when requests waited. When it began, ms for the write, ms that the timer was late. */
 const probed: [number, number, number][] = [];
+/** Once a second: when, MB that wait to be written and that are being written, and the share of the last
+ * second in which some program waited for the disk, in %. Linux writes what nobody synced after about 30 s. */
+const disk: [number, number, number, number][] = [];
+function lookAtDisk() {
+  const memory = readFileSync("/proc/meminfo", "utf8");
+  const mb = (name: string) => Number(memory.match(new RegExp(`^${name}: +(\\d+)`, "m"))?.[1] ?? 0) / 1024;
+  const waited = Number(readFileSync("/proc/pressure/io", "utf8").match(/^some .*total=(\d+)/m)?.[1] ?? 0);
+  const at = now();
+  if (diskBefore) disk.push([at, mb("Dirty"), mb("Writeback"), (waited - diskBefore[1]) / 10_000 / (at - diskBefore[0])]);
+  diskBefore = [at, waited];
+}
+let diskBefore: [number, number] | undefined;
 let probing = true;
 async function probe() {
   const file = await open(join(directory, "probe"), "w");
   while (probing) {
+    if (!diskBefore || now() - diskBefore[0] >= 1) lookAtDisk();
     const asked = performance.now();
     await sleep(100);
     const late = performance.now() - asked - 100;
@@ -471,7 +484,8 @@ for (const note of notes.filter((note) => note.mustAccept)) {
 /** What the machine did then: a stop that this shows too is not one of the server. */
 const machine = (from: number, to: number) => {
   const then = probed.filter(([at, wrote]) => at < to && at + wrote / 1000 > from);
-  return `${Math.round(Math.max(0, ...then.map(([, wrote]) => wrote)))} ms for a write of the test itself, its timer up to ${Math.round(Math.max(0, ...then.map(([, , late]) => late)))} ms late`;
+  const most = (index: 1 | 2 | 3) => Math.round(Math.max(0, ...disk.filter(([at]) => at > from - 1 && at < to + 1).map((one) => one[index])));
+  return `${Math.round(Math.max(0, ...then.map(([, wrote]) => wrote)))} ms for a write of the test itself, its timer up to ${Math.round(Math.max(0, ...then.map(([, , late]) => late)))} ms late, up to ${most(1)} MB waited to be written, ${most(2)} MB were being written, programs waited for the disk ${most(3)} % of a second`;
 };
 let longest = 0;
 for (const { what, alone } of notes) {
