@@ -4,6 +4,8 @@
 #   insight-speed fill      # about 10 minutes on 8 cores; EVENTS=5000000 for less
 #   insight-speed measure   # RANGES=7,30  ONLY=retention
 #   insight-speed load      # five people with dashboards while events come in
+#   insight-speed web       # web analytics; RANGES, ONLY, and MINUTES=5 to stop early
+#   insight-speed web-page  # all queries of its overview at once; RANGES, MINUTES
 #   insight-speed sql "SELECT 1"
 #   insight-speed clean
 set -euo pipefail
@@ -35,7 +37,7 @@ full() {
 # Funnels and paths are walked in Rust: a debug build would make them look slow.
 # Without the slow linking of a real release.
 export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-timed() { cargo test -q --release -p app-query --test insight_speed -- --ignored --exact --nocapture "$1"; }
+timed() { cargo test -q --release -p app-query --test "${2:-insight_speed}" -- --ignored --exact --nocapture "$1"; }
 image=$(grep -o 'clickhouse/clickhouse-server:[^ ]*' deploy/compose.yml | head -1)
 
 case ${1:-} in
@@ -66,8 +68,10 @@ fill)
   ;;
 measure) ready; full; timed measure ;;
 load) ready; full; timed load ;;
+web) ready; full; timed measure web_speed ;;
+web-page) ready; full; timed web_page web_speed ;;
 restart) config; size 2 2g ;;
 sql) sql "$2" ;;
 clean) docker rm -fv "$name"; rm -rf "$state" ;;
-*) sed -n 2,9p "$0"; exit 2 ;;
+*) sed -n 2,11p "$0"; exit 2 ;;
 esac
