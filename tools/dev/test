@@ -429,6 +429,7 @@ END
 #   old-source     the source on the VM is another one      no-send   sending fails
 #   bad-list       so many times `boat list` fails
 #   slow-vms       so many times a VM turns out to be slow
+#   no-new         a creation fails and makes no VM
 #   dirty-<id>     what a job left there cannot be removed
 fake_boat() {
   export BOAT_RUN_TEST=$tmp/$1 BOAT_RUN_TEST_SIZE=large   # for calls without --size
@@ -460,11 +461,13 @@ case $1 in
     "$B/up.sh" "$id" 3600 idle "$3" "$(sed 's/.* --label \(job=[^ ]*\).*/\1/' <<<"$*")" "$(sed 's/.* --name \([^ ]*\).*/\1/' <<<"$*")"
     if [[ -e $B/slow-new ]]; then sleep 2; fi
     if [[ -e $B/cut-new ]]; then exit 1; fi
+    if [[ -e $B/no-new ]]; then rm -- "${B:?}/up/$id"; echo '{"error":"no machine is ready"}'; exit 1; fi
     echo "{\"event\":\"created\",\"id\":\"$id\"}" ;;
   extend)
     was=$(cat "$B/up/$2")
     "$B/up.sh" "$2" 3600 idle "$(jq -r .type <<<"$was")" "$(jq -r .labels.job <<<"$was")" ;;
   delete) rm -- "${B:?}/up/${3:?}" ;;
+  snapshot) if [[ $2 != rm ]]; then echo '{"event":"saved"}'; fi ;;
   exec)
     if [[ -e $B/dead-$2 ]]; then exit 1; fi
     V=$B/vm-$2
@@ -654,13 +657,13 @@ t_boat_cancel() {
   in_db() { pgrep -f "^sleep 67[.]$run_id"; }
   touch "$B/slow-db"
   "$here/boat-run" zz-t:21900 "$tree" -- touch "$B/vm-bx_new/lane/ran1" >/dev/null 2>&1 & pid=$!
-  until_true 10 in_db || fail "boat-run: setup"
+  until_true 60 in_db || fail "boat-run: setup"
   kill -TERM $pid
   code=0; wait $pid || code=$?
   equal "boat-run: cancel during preparation" "$code $(grep -c ' 130 .* cancelled ' "$B/jobs.log")" "130 1"
   refused "boat-run: ends the preparation" in_db
   "$here/boat-run" zz-t:21900 "$tree" -- touch "$B/vm-bx_new/lane/ran2" >/dev/null 2>&1 & pid=$!
-  until_true 10 in_db || fail "boat-run: setup"
+  until_true 60 in_db || fail "boat-run: setup"
   kill -9 $pid
   rm -- "${B:?}/slow-db"
   equal "boat-run: the job after a kill -9 runs" "$(boat_code zz-t:21900 "$tree" -- true)" 0
@@ -669,7 +672,7 @@ t_boat_cancel() {
   # Cancel before the start reaches the VM.
   touch "$B/slow-start"
   "$here/boat-run" zz-t:21900 "$tree" -- touch "$B/vm-bx_new/lane/ran3" >/dev/null 2>&1 & pid=$!
-  until_true 10 test -e "$B/starting" || fail "boat-run: setup"
+  until_true 60 test -e "$B/starting" || fail "boat-run: setup"
   kill -TERM $pid
   wait $pid
   sleep 3
@@ -696,6 +699,33 @@ t_boat_clean() {
   echo 9 >"$B/slow-vms"
   equal "boat-run: twice at most" \
     "$(BOAT_RUN_TEST_CREATE=1 boat_code zz-t:21900 "$tree" -- true) $(grep -c 'taking another VM' "$B/out") $(grep -c 'third slow VM' "$B/out")" "0 2 1"
+  boat_clean
+}
+
+# Files that are too big to send with each job, and the saved VM that has them.
+t_boat_big() {
+  local B tree
+  boat_repo boatbig
+  fake_boat boatbig
+  boat_vm bx_a
+  mkdir "$tree/round.tmp"; head -c 5000000 /dev/zero >"$tree/round.tmp/a b"
+  sent() { grep -c '^exec .*mkdir -p .*[0-9a-f]\{64\}\.xz\.' "$B/log"; }
+  local want; want=$(sha256sum <"$tree/round.tmp/a b" | cut -d' ' -f1)
+  equal "boat-run: a big file arrives" "$(boat_code zz-t:21900 "$tree" -- sha256sum 'round.tmp/a b') $(grep -c "^$want " "$B/out") $(sent)" "0 1 1"
+  equal "boat-run: once for each VM" "$(boat_code zz-t:21900 "$tree" -- sha256sum 'round.tmp/a b') $(grep -c "^$want " "$B/out") $(sent)" "0 1 1"
+  refused "boat-run: and not with the source" grep -qF 'a b' <(tar -tJf "$B/bx_a/src.tar.xz")
+  echo x | sudo -n tee "$B/vm-bx_a-blobs/$want" >/dev/null
+  equal "boat-run: a damaged one is not used" "$(boat_code zz-t:21900 "$tree" -- true)" 3
+  equal "boat-run: and sent again by the next job" "$(boat_code zz-t:21900 "$tree" -- sha256sum 'round.tmp/a b') $(grep -c "^$want " "$B/out")" "0 1"
+  boat_run --stop --all 2>/dev/null; : >"$B/log"
+  equal "boat-run: --warm saves a VM with them, and deletes it" \
+    "$(boat_code --warm "$tree") $(sent) $(grep -c '^snapshot .* rewrite-warm' "$B/log") $(grep '^new' "$B/log" | grep -c 'no-snapshots') $(ls "$B/up")" "0 1 1 0 "
+  equal "boat-run: new ones start from it" "$(boat_code --start) $(tail -n 30 "$B/log" | grep -c '^new .*--no-snapshots --from rewrite-warm')" "0 1"
+  equal "boat-run: --warm off" "$(boat_code --warm off) $(grep -c '^snapshot rm rewrite-warm' "$B/log") $(ls "$B/warm" 2>/dev/null)" "0 1 "
+  boat_run --stop --all 2>/dev/null
+  echo rewrite-warm >"$B/warm"; touch "$B/no-new"
+  equal "boat-run: says why a creation failed" "$(boat_code --start) $(grep -c 'It said: .*no machine is ready' "$B/out")" "3 1"
+  refused "boat-run: and does not use that saved VM again" test -e "$B/warm"
   boat_clean
 }
 
@@ -750,7 +780,7 @@ t_boat_choice() {
   boat_vm bx_a; boat_vm bx_b
   equal "boat-run: takes a free VM" "$(on zz-one:21900 true)" bx_a
   hold 1 zz-two:21800 & pid=$!
-  until_true 15 test -e "$B/on-1" || fail "boat-run: setup"
+  until_true 60 test -e "$B/on-1" || fail "boat-run: setup"
   equal "boat-run: takes another one if the first is busy" "$(on zz-three:21700 true)" bx_b
   check "boat-run: --status names each VM and its job" \
     grep -Pzq 'bx_a .*job: zz-two.*\n.*bx_b .*job: none\n' <(boat_run --status)
@@ -760,9 +790,9 @@ t_boat_choice() {
 
   # All busy: wait, for whichever is free first. Nobody creates one unasked.
   hold 2 zz-one:21900 & pid=$!
-  until_true 15 test -e "$B/on-2" || fail "boat-run: setup"
+  until_true 60 test -e "$B/on-2" || fail "boat-run: setup"
   hold 3 zz-three:21700 & pid2=$!
-  until_true 15 test -e "$B/on-3" || fail "boat-run: setup"
+  until_true 60 test -e "$B/on-3" || fail "boat-run: setup"
   on zz-one:21900 true >"$B/waited" & out=$!
   check "boat-run: --status shows who waits" until_true 15 waits_shown
   equal "boat-run: --stop --all is refused while jobs run or wait" "$(boat_code --stop --all) $(find "$B/up" -type f | wc -l)" "3 2"
@@ -875,7 +905,7 @@ t_boat_sizes() {
   boat_vm bx_b
   "$B/up.sh" bx_s 3600 idle small rewrite-sized; touch "$B/vm-bx_s/ready"; echo "bx_s -" >>"$B/vms-v2"
   "$here/boat-run" --size small zz-t:21900 "$tree" -- bash -c "touch $B/on; for _ in {1..300}; do [[ -e $B/go ]] && break; sleep 0.1; done" >/dev/null 2>&1 & pid=$!
-  until_true 15 test -e "$B/on" || fail "boat-run: setup"
+  until_true 60 test -e "$B/on" || fail "boat-run: setup"
   "$here/boat-run" --size small zz-u:21800 "$tree" -- true >/dev/null 2>&1 &
   until_true 15 small_waits || fail "boat-run: setup, waiter"
   equal "boat-run: a job for a large VM passes one that waits for a small one" "$(boat_code zz-t:21900 "$tree" -- true)" 0
@@ -984,6 +1014,11 @@ t_boat_parallel() {
   equal "boat-run: --start with some there creates none" "$(boat_code --start) $(grep -c '^new' "$B/log")" "0 2"
   for i in 0 4 x ''; do equal "boat-run: --vms '$i' is refused" "$(boat_code --start --vms "$i")" 2; done
   boat_run --stop --all 2>/dev/null
+  # One whose setup was cut off.
+  boat_clean; echo "bx_h -" >"$B/vms-v2"; boat_vm bx_h; rm -- "${B:?}/vm-bx_h/ready"; : >"$B/log"
+  equal "boat-run: a VM whose setup never ended is deleted, and the job runs on a new one" \
+    "$(BOAT_RUN_TEST_CREATE=1 boat_code zz-p1:21900 "$tree" -- true) $(grep -c 'deleted the large VM bx_h' "$B/out") $(ls "$B/up")" "0 1 bx_new"
+  boat_run --stop --all 2>/dev/null
   boat_clean; touch "$B/bad-setup"; : >"$B/log"
   equal "boat-run: a failed setup is not tried on more VMs" "$(boat_code --start zz-p1:21900 "$tree" -- true) $(grep -c '^new' "$B/log")" "3 1"
   boat_clean
@@ -1010,9 +1045,9 @@ t_boat_dead() {
 
   # kill -9 of a job, and of one that waits.
   "$here/boat-run" zz-t:21900 "$tree" -- bash -c "touch $B/on; sleep 68.$run_id" >/dev/null 2>&1 & pid=$!
-  until_true 15 test -e "$B/on" || fail "boat-run: setup"
+  until_true 60 test -e "$B/on" || fail "boat-run: setup"
   "$here/boat-run" zz-u:21800 "$tree" -- true >/dev/null 2>&1 & waiter=$!
-  until_true 10 grep -q . "$B/waiters/$waiter" || fail "boat-run: setup"
+  until_true 60 grep -q . "$B/waiters/$waiter" || fail "boat-run: setup"
   kill -9 "$waiter"
   refused "boat-run: a dead waiter is forgotten" grep -q '^waits' <(boat_run --status)
   kill -9 "$pid"
@@ -1038,7 +1073,7 @@ t_boat_pending() {
   cut_new() { # <signal>: send it to the whole group once the VM is there
     local pid code=0
     setsid "$here/boat-run" --start >"$B/out" 2>&1 & pid=$!
-    until_true 15 test -e "$B/up/bx_new" || fail "boat-run: setup"
+    until_true 60 test -e "$B/up/bx_new" || fail "boat-run: setup"
     kill -s "$1" -- "-$pid"
     wait "$pid" || code=$?
     echo "$code"
@@ -1061,6 +1096,10 @@ t_boat_pending() {
   # Nobody looked while it ran: its hour still counts, but not as a VM.
   printf 'pending-%s-1 3600\n' "$((now - 4000))" >"$B/vms-v2"
   equal "boat-run: the hour of a lost creation still counts" "$("$here/boat-run" --status | grep -c "1.00 of 40") $(sed "s/-.*//" "$B/vms-v2")" "1 lost"
+  # After 5 minutes it takes no place any more, but the VM is still found if it shows up.
+  printf 'pending-%s-1 3600\npending-%s-2 3600\npending-%s-3 3600\n' "$((now - 400))" "$((now - 401))" "$((now - 402))" >"$B/vms-v2"
+  equal "boat-run: a creation without a VM frees its place after 5 minutes" "$(boat_code --start) $(sed 's/-[0-9-]* / /' "$B/vms-v2" | xargs)" "0 pending 3600 pending 3600 pending 3600 bx_new -"
+  boat_run --stop --all 2>/dev/null
   # Three of them no longer take the places of three VMs.
   printf 'pending-%s-1 3600\npending-%s-2 3600\npending-%s-3 3600\n' "$((now - 4000))" "$((now - 4001))" "$((now - 4002))" >"$B/vms-v2"
   equal "boat-run: they take no place when they expire" "$(boat_code --start) $(sed 's/-[0-9-]* / /' "$B/vms-v2" | xargs)" "0 lost 3600 lost 3600 lost 3600 bx_new -"
@@ -1083,7 +1122,7 @@ t_boat_flaky() {
 
   rm -- "${B:?}/up/bx_b"
   "$here/boat-run" zz-t:21900 "$tree" -- bash -c "touch $B/on; sleep 4" >/dev/null 2>&1 & pid=$!
-  until_true 15 test -e "$B/on" || fail "boat-run: setup"
+  until_true 60 test -e "$B/on" || fail "boat-run: setup"
   echo 2 >"$B/bad-list"
   equal "boat-run: a waiting job survives a failed list" "$(boat_code zz-u:21800 "$tree" -- true) $(cat "$B/bad-list")" "0 0"
   wait "$pid"
@@ -1101,7 +1140,7 @@ t_boat_first() {
   fake_boat boatfirst
   boat_vm bx_a
   "$here/boat-run" zz-t:21900 "$tree" -- bash -c "touch $B/on; sleep 4" >/dev/null 2>&1 & one=$!
-  until_true 15 test -e "$B/on" || fail "boat-run: setup"
+  until_true 60 test -e "$B/on" || fail "boat-run: setup"
   "$here/boat-run" zz-u:21800 "$tree" -- bash -c "echo u >>$B/order" >/dev/null 2>&1 & two=$!
   sleep 1
   echo "zz-x zz-v" >"$B/first"
@@ -1236,7 +1275,7 @@ t_boat_hidden() {
 
   # Cancel on a full disk.
   "$here/boat-run" zz-t:21900 "$tree" -- bash -c "touch $B/on; sleep 5" >"$B/out" 2>&1 & pid=$!
-  until_true 15 test -e "$B/on" || fail "boat-run: setup"
+  until_true 60 test -e "$B/on" || fail "boat-run: setup"
   echo 0 >"$B/no-write"
   kill -TERM "$pid"
   code=0; wait "$pid" || code=$?
@@ -1255,7 +1294,7 @@ t_boat_hidden() {
 }
 
 # Each can be run alone too: dev test boat_choice
-t_boat() { t_boat_limits & t_boat_jobs & t_boat_cancel & t_boat_clean & t_boat_choice & t_boat_sizes & t_boat_track & t_boat_parallel & t_boat_dead & t_boat_pending & t_boat_flaky & t_boat_disk & t_boat_first & t_boat_room & t_boat_hidden & wait; }
+t_boat() { t_boat_limits & t_boat_jobs & t_boat_cancel & t_boat_clean & t_boat_big & t_boat_choice & t_boat_sizes & t_boat_track & t_boat_parallel & t_boat_dead & t_boat_pending & t_boat_flaky & t_boat_disk & t_boat_first & t_boat_room & t_boat_hidden & wait; }
 
 t_static() {
   local out

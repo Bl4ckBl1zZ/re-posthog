@@ -138,6 +138,12 @@ Those were VMs with 4 CPUs. A new VM is ready after about 30 s, and the source i
 - If a VM's disk has under 1 GB free at any time during a job, the script says so,
   and a job that failed exits with 3 instead of its own code. Run it again.
 - A job runs only on the source that was just sent; the VM checks its sha256.
+- A file of more than 4 MB that git does not track, such as a built program, is sent once to each VM and kept there under its sha256.
+  All jobs share our line for sending, so many jobs with the same big file are slow. Before a round:
+  `boat-run --warm <worktree>` sends the big files of that worktree once and saves a VM with them, `rewrite-warm`, and new VMs start from it.
+  After the round `boat-run --warm off` deletes it, since it holds our program. There is only this one saved VM.
+- A VM whose setup did not end is deleted and gets no job. A creation that shows no VM takes a place for 5 minutes, its hour stays counted,
+  and the answer of boat is printed.
 - After a job, and again before the next one, `boat-clean` removes on the VM what the job left: processes, units,
   all containers, networks, volumes and loop disks. The shared databases are then made anew. Images, build folders and
   sccache stay. If something cannot be removed, or holds a port from 20000 to 29999, the VM is deleted

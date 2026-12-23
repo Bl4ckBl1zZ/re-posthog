@@ -9,6 +9,8 @@
 #                        day, and if a smaller VM would do
 #   boat-run --stop      delete the idle VMs
 #   boat-run --stop --all   delete all; refused while a job runs or waits
+#   boat-run --warm <worktree>   send the big files of that worktree once, and start new VMs with them
+#   boat-run --warm off  delete that saved VM. Do it when the round is over
 #   boat-run --watch     deletes VMs that nobody needs; every call starts one if none runs
 # Runs inside the distro `rewrite`, needs no slot. See docs/dev-machine.md.
 source "$(dirname "$(readlink -f "$0")")/lib.sh"
@@ -41,6 +43,8 @@ FULL=1024            # under this many free MB a disk is full
 MIN_ROOM=12288       # and this many free MB; a lane's folder takes 2 to 9 GB
 MOST_STEAL=20        # a VM whose host takes more than this % of its CPU time is changed for another
 slow_vms=0           # how many this job had
+fresh=               # the VM that this call created
+BIG=4000000          # a file of more bytes is sent once to each VM, not with the source of each job
 JOB_LIMIT=$((TTL + 60))   # no VM lives longer than this after a job starts
 # One place for every caller, whatever REWRITE_STATE says: the lock and the hours
 # only work if all share them. A test replaces the directory and `boat` together.
@@ -52,6 +56,9 @@ if [[ -n ${BOAT_RUN_TEST:-} ]]; then DIR=$BOAT_RUN_TEST BOAT=$BOAT_RUN_TEST/boat
 # created "pending-<time>-<random> <seconds>". The VM's name has the same time and
 # number. The seconds are those of boat.dev: an hour of a large VM has 7200.
 LEDGER=$DIR/vms-v2
+# The name of the saved VM that new ones start from, which has nothing but big files. Only
+# this one may be there at a time. It holds what we send, so it goes when the round is over.
+WARM=$DIR/warm
 # $DIR/<id>/ has a VM's lock, holder, the lanes built there and what is being sent.
 # Fd 6, admin.lock: held to list, choose, create, extend and delete VMs, so every
 # decision sees the ones before it. A VM's lock is only tried under it.
@@ -123,10 +130,11 @@ list_vms() {
     case $kind in large) LARGE=$((LARGE + 1)) ;; small) SMALL=$((SMALL + 1)) ;; esac
     LEFT[$id]=$(($(date -d "$ends" +%s 2>/dev/null || echo 0) - now))
   done < <(jq -r '.[] | "\(.id) \(.state) \(.archiveAfter) \(.type // "large") \(.name)"' <<<"$json")
-  # A creation that never showed a VM until that VM's time would be over. It may
-  # have run unseen, so its hour stays counted.
+  # A creation that shows no VM takes a place for 5 minutes. Its hour stays counted: until its
+  # time would be over the VM may still show up, and after that it may have run unseen.
   while IFS=- read -r _ nonce _; do
-    if ((now > nonce + TTL + 300)); then sed -i "s/^pending-$nonce-/lost-$nonce-/" "$LEDGER"; else PENDING=$((PENDING + 1)); fi
+    if ((now > nonce + TTL + 300)); then sed -i "s/^pending-$nonce-/lost-$nonce-/" "$LEDGER"
+    elif ((now <= nonce + 300)); then PENDING=$((PENDING + 1)); fi
   done < <(grep '^pending-' "$LEDGER")
   # Older versions made up to MOST large ones and as many others.
   ((LARGE <= MOST && ${#VMS[@]} - LARGE <= MOST)) ||
@@ -338,7 +346,7 @@ not_sent() {
 
 # Create a VM, set VM and take its lock. Needs the admin lock and list_vms.
 create_vm() {
-  local id nonce cancelled=
+  local id nonce answer cancelled='' from=()
   (($(places))) || { say "there are $((${#VMS[@]} + PENDING)) VMs already, or being created. $MAX_VMS is the limit, with $OWN of them only for small ones"; return 1; }
   limits_allow || return 1
   jq -e '.canStart and .nextStartDollars == 0' <<<"$limits" >/dev/null ||
@@ -350,20 +358,24 @@ create_vm() {
   trap 'cancelled=1' INT TERM HUP
   # Fixed on purpose. --no-snapshots: when its time is over nothing is kept.
   taken=$SECONDS
-  (trap '' INT TERM HUP
+  if [[ $mode == warm ]]; then :; elif [[ -s $WARM ]]; then from=(--no-snapshots --from "$(cat "$WARM")"); else from=(--no-snapshots); fi
+  answer=$(trap '' INT TERM HUP
     boat new --type "$SIZE" --no-env --ttl "$TTL" --name "rewrite-$nonce" --label "job=$(label_of "$SIZE")" \
       --label tracked=1 --label task=re-posthog \
-      --inbound boat-only --no-snapshots) >/dev/null || say "boat new failed, looking for its VM"
+      --inbound boat-only "${from[@]}") || say "boat new failed, looking for its VM. It said: $(tail -n 1 <<<"$answer" | cut -c1-300)"
   # Also when it failed: the VM may be there. This replaces the pending line.
   list_vms || true
   trap - INT TERM HUP
   [[ -z $cancelled ]] || exit 130
   id=${BY_NAME[rewrite-$nonce]:-}
-  [[ -n $id ]] || { say "no new VM is listed. It counts as one until it shows up, or for an hour"; return 1; }
+  [[ -n $id ]] || { say "no new VM is listed. It counts as one until it shows up, or for 5 minutes, and its hour counts as used"
+    # A saved VM that is gone may not keep all new ones away.
+    if [[ -n ${from[1]:-} ]]; then rm -f "$WARM"; fi
+    return 1; }
   say "created the $SIZE VM $id for up to $((TTL / 60)) minutes"
   usable "$id" || { say "VM $id is '${STATE[$id]}'. Remove it with: boat-run --stop"; return 1; }
   lock_vm "$id" || return 1
-  VM=$id
+  VM=$id fresh=$id
 }
 
 # clean_vm: remove what the job before left on VM, whatever way it ended, and start new
@@ -400,10 +412,13 @@ cd / && sudo -H -u dev env -i HOME=/home/dev USER=dev LANG=C.UTF-8 PATH=/usr/loc
   else
     say "VM $VM is not clean after the job before, deleting it"
   fi
-  # In a process of its own: if that fails, the job still goes to another VM.
-  ( admin; list_vms && delete_vm "$VM" ) || true
+  drop_vm
   return 1
 }
+
+# drop_vm: delete VM and hold nothing of it. In a process of its own: if that fails, the
+# job still goes to another VM.
+drop_vm() { ( admin; list_vms && delete_vm "$VM" ) || true; }
 
 # prepare_vm [--start]: check that VM answers and is set up, or set it up.
 prepare_vm() {
@@ -412,13 +427,17 @@ prepare_vm() {
   if ((!code)); then clean_vm; return; fi
   if ((code != 1)); then say "VM $VM does not answer"; return 1; fi
   if [[ ${1:-} != --start ]]; then say "VM $VM is not set up, run boat-run --start"; return 1; fi
+  # Its setup was cut off, or failed, and would fail again for each job that gets it.
+  if [[ $mode == run && $VM != "$fresh" ]]; then say "the setup of VM $VM never ended, deleting it"; drop_vm; return 1; fi
   # What boat-setup and a job use there, and nothing else that may lie around here.
   tar -C "$here" -cz boat-setup provision.sh dev lib.sh lane-env lane-db shared compose.yaml >"$DIR/$VM/tools.tgz" ||
     fail "cannot pack tools/dev"
   send "$DIR/$VM/tools.tgz" /tmp/tools.tgz || not_sent tools/dev
   vm_exec 'set -e; rm -rf /opt/rewrite/tools; mkdir -p /opt/rewrite/tools; cd /opt/rewrite/tools
-    tar --no-same-owner -xzf /tmp/tools.tgz; chmod -R a+rX,a+x .; exec ./boat-setup' 600 ||
+    tar --no-same-owner -xzf /tmp/tools.tgz; chmod -R a+rX,a+x .; exec ./boat-setup' 600 || {
+    if [[ $mode == run ]]; then drop_vm; fail "setup of $VM failed"; fi
     fail "setup of $VM failed. Fix it and repeat --start, or delete the VM with --stop"
+  }
   clean_vm
 }
 
@@ -574,6 +593,45 @@ check_names() {
   [[ -z $bad ]] || fail "not sending files named like credentials that git does not track. Ignore or remove them, or git add them if they are harmless: ${bad//$'\n'/, }"
 }
 
+# send_big: files of more than BIG bytes, each once to a VM. Our line is shared by all jobs,
+# so 11 of them with the same program took 10 minutes. The VM keeps them under their sha256
+# in /opt/rewrite-blobs, checked when a job takes them. Not in /opt/rewrite: boat swaps a restored folder while programs run. Packed once here, for all VMs.
+# Sets big, "<sha256> <path>" for each.
+send_big() {
+  local dir=$DIR/$VM path sum there blobs=$DIR/blobs
+  big=
+  mkdir -p "$blobs"
+  : >"$dir/files.big"
+  # Only files that git does not track, such as built programs. Asking the drive of Windows
+  # for the size of each file took over a minute on a busy PC.
+  while IFS= read -r -d '' path; do
+    path=${path#* }
+    [[ $path != *$'\n'* && ! -L $path ]] || continue
+    sum=$(sha256sum <"$path" | cut -d' ' -f1)
+    big+="$sum $path"$'\n'
+    printf '%s\0' "$path" >>"$dir/files.big"
+  done < <("$GIT" ls-files -z --others --exclude-standard | sort -zu | comm -z -12 - "$dir/files" | xargs -0 -r stat --printf '%s %n\0' -- 2>/dev/null | awk -v RS='\0' -v ORS='\0' -v big="$BIG" '$1 > big')
+  [[ -n $big ]] || return 0
+  sort -zu -o "$dir/files.big" "$dir/files.big"
+  comm -z -23 "$dir/files" "$dir/files.big" >"$dir/files.small"
+  mv "$dir/files.small" "$dir/files"
+  there=$(vm_exec 'mkdir -p /opt/rewrite-blobs; ls /opt/rewrite-blobs' 30) || return 1
+  while read -r sum path; do
+    if [[ -z $sum ]] || grep -qx "$sum" <<<"$there"; then continue; fi
+    # One job packs it, the others wait for that.
+    (
+      flock 7
+      [[ -e $blobs/$sum.xz ]] || { nice xz -T4 -6 -c -- "$path" >"$blobs/$sum.new" && mv "$blobs/$sum.new" "$blobs/$sum.xz"; }
+    ) 7>>"$blobs/lock" || return 1
+    touch "$blobs/$sum.xz"
+    send "$blobs/$sum.xz" "/tmp/$sum.xz" || return 1
+    vm_exec "set -eo pipefail; cd /opt/rewrite-blobs; xz -dc /tmp/$sum.xz >$sum.new; rm /tmp/$sum.xz
+      echo '$sum  $sum.new' | sha256sum -c --quiet; chmod 644 $sum.new; mv $sum.new $sum" || return 1
+    there+=$'\n'$sum
+  done <<<"$big"
+  find "$blobs" -name '*.xz' -mmin +600 -delete
+}
+
 # Send what git tracks or does not ignore, without .git, the rule of `boat push`.
 send_source() {
   local dir=$DIR/$VM
@@ -584,6 +642,8 @@ send_source() {
   "$GIT" ls-files -z --cached --others --exclude-standard | sort -zu |
     comm -z -23 - "$dir/files.gone" >"$dir/files"
   [[ -s $dir/files ]] || fail "git lists no files in $FROM"
+  send_big || not_sent "the big files"
+  if [[ $mode == warm ]]; then return; fi
   # Git lists a nested repository as a directory: -n and --no-recursion keep its
   # content out. The tar of Windows reads its own drive in 1 s instead of 6, but
   # fails on file names that are not ASCII.
@@ -686,6 +746,14 @@ echo "$sum  /tmp/src.tar.xz" | sha256sum -c --quiet >&2 ||
   { echo "boat-run: this is not the source that was sent, not running" >&2; exit 3; }
 chmod 644 /tmp/src.tar.xz
 as_dev tar -xJf /tmp/src.tar.xz -C "$new"
+while read -r one path; do
+  if [[ -z $one ]]; then continue; fi
+  echo "$one  /opt/rewrite-blobs/$one" | sha256sum -c --quiet >&2 ||
+    { rm -f "/opt/rewrite-blobs/$one"; echo "boat-run: a big file on the VM is damaged, not running. Run it again" >&2; exit 3; }
+  as_dev mkdir -p "$new/$(dirname "$path")"
+  # Not a link: on a VM that started from a saved one this folder is a disk of its own.
+  cp "/opt/rewrite-blobs/$one" "$new/$path"
+done <<<"$big"
 # Same options as tools/dev/sync.
 as_dev rsync -rl --checksum --delete-delay --chmod=D755,F755 --exclude=/.git --exclude=/target/ \
   --exclude=node_modules/ "$new/" "$LANE_DIR/src/"
@@ -707,6 +775,30 @@ delete_vm() {
   rm -rf "${DIR:?}/${1:?}"
   touch "$DIR/deleted"
   say "deleted the $kind VM $1 after $(hours "$seconds") VM hours"
+}
+
+# warm: a small VM with the big files of a worktree and nothing else, saved under one name.
+# It has no setup: a saved VM gives its files back one by one while programs already run, and
+# that is harmless for files that a job checks before it takes them.
+warm() {
+  local name=rewrite-warm
+  admin
+  list_vms || exit 3
+  create_vm || exit 3
+  set_holder
+  exec 6>&-
+  mkdir -p "$DIR/$VM"
+  ( send_source ) || { drop_vm; exit 3; }
+  timeout -k 5 600 "$BOAT" --no-update --json snapshot "$VM" "$name" --exact </dev/null | grep -q '"event":"saved"' ||
+    { say "could not save $VM"; drop_vm; exit 3; }
+  drop_vm
+  echo "$name" >"$WARM"
+  say "new VMs start from $name now. Delete it after the round: boat-run --warm off"
+}
+warm_off() {
+  rm -f "$WARM"
+  boat snapshot rm rewrite-warm >/dev/null || fail "could not delete rewrite-warm. Look with: boat snapshots"
+  say "deleted rewrite-warm"
 }
 
 # usage: jobs.log by lane and size. A job fits a smaller VM if that has room for the most
@@ -794,7 +886,7 @@ start_watch() {
   setsid "$here/boat-run" --watch </dev/null >>"$DIR/watch.log" 2>&1 5>&- 6>&- 8>&- 9>&- &
 }
 
-usage="usage: boat-run [--size small|default|large] [--start] <lane> <worktree> -- <cmd...> | [--size S] --start [--vms N] | --status | --usage [day] | --stop [--all]"
+usage="usage: boat-run [--size small|default|large] [--start] <lane> <worktree> -- <cmd...> | [--size S] --start [--vms N] | --status | --usage [day] | --warm <worktree>|off | --stop [--all]"
 mode=run all='' vms=1
 if [[ ${1:-} == --size ]]; then
   SIZE=${2:-}
@@ -808,6 +900,11 @@ case ${1:-} in
   --usage)
     mode=usage day=${2:-}; shift
     if [[ -n $day ]]; then shift; [[ $day =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "--usage wants a day such as 2026-12-23"; fi ;;
+  --warm)
+    mode=warm SIZE=small start=1; shift
+    [[ -n ${1:-} ]] || die "$usage"
+    if [[ $1 == off ]]; then warm_off; exit; fi
+    resolve_worktree "$1"; shift ;;
   --stop)
     mode=stop; shift
     if [[ ${1:-} == --all ]]; then all=1; shift; fi ;;
@@ -823,6 +920,7 @@ esac
 [[ $mode == run || $# == 0 ]] || die "$usage"
 if [[ $mode == watch ]]; then watch; exit; fi
 if [[ $mode == usage ]]; then usage "$day"; exit; fi
+if [[ $mode == warm ]]; then who=warm what=$FROM; warm; start_watch; exit; fi
 
 if [[ $mode == status ]]; then
   admin
@@ -910,7 +1008,7 @@ grep -qsx "$LANE" "$DIR/$VM/lanes" || echo "$LANE" >>"$DIR/$VM/lanes"
 sent=$((SECONDS - began - waited))
 num=$(date +%s%N)
 sum=$(sha256sum <"$DIR/$VM/src.tar.xz" | cut -d' ' -f1)
-printf -v head 'num=%s\nsum=%s\nfull=%s\nspec=%q\ncmd=%q\n' "$num" "$sum" "$FULL" "$spec" "$(printf '%q ' "$@")"
+printf -v head 'num=%s\nsum=%s\nfull=%s\nspec=%q\nbig=%q\ncmd=%q\n' "$num" "$sum" "$FULL" "$spec" "$big" "$(printf '%q ' "$@")"
 
 # write_down <exit code> <ended|cancelled>: a line in jobs.log: when, lane, size, seconds on
 # the VM without its setup, exit code; the seconds billed with it; cores used on average,
