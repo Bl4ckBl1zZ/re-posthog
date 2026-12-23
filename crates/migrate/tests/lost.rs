@@ -511,17 +511,25 @@ async fn clickhouse_tables_with_similar_names() {
         ),
     );
     let report = fixture.check().await;
-    let all = findings(&report).join("\n");
-    for name in ["events_archive", "person_notes", "logs_kept"] {
-        assert!(
-            all.contains(name) || report.to_string().contains(name),
-            "{name} is not named in\n{all}"
-        );
-        assert!(
-            section(&report, "schema").to_string().contains(name),
-            "{name}"
-        );
-    }
+    let rows = table(&report, "schema", "ClickHouse tables with rows").iter();
+    let mut left: Vec<&str> = rows
+        .filter(|row| row[3] == "nothing reads it")
+        .map(|row| row[0].as_str().unwrap())
+        .collect();
+    left.sort_unstable();
+    assert_eq!(
+        left,
+        [
+            "events_archive",
+            "fork_only_table",
+            "logs_kept",
+            "person_notes"
+        ]
+    );
+    expect(
+        &report,
+        &["warning tables [ClickHouse]", "nothing reads", "(4)"],
+    );
     expect(&report, &["blocker tables [events]", "holds rows itself"]);
 }
 
