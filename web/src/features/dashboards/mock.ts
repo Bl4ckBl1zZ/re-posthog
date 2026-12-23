@@ -191,6 +191,13 @@ export const mock: MockFeature = (world) => {
       tiles.forEach((tile) => changeTile(item, tile))
       return item
     },
+    'POST /api/projects/:team/dashboards/bulk_delete/': ({ body }) => {
+      const ids = body.ids as number[]
+      const deleted = ids.filter((id) => state.items.some((item) => item.id === id))
+      state.items = state.items.filter(({ id }) => !deleted.includes(id))
+      const skipped = ids.filter((id) => !deleted.includes(id)).map((id) => ({ id, reason: 'Dashboard not found' }))
+      return { deleted, skipped, skipped_insights: [] }
+    },
     'PATCH /api/projects/:team/dashboards/:id/move_tile/': ({ params, body }) =>
       transfer(find(params.id), find(String(body.to_dashboard)), (body.tile as { id: number }).id, false),
     'POST /api/projects/:team/dashboards/:id/copy_tile/': ({ params, body }) =>

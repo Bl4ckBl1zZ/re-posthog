@@ -57,7 +57,7 @@ import {
   updateDashboard,
   type VariableValues,
 } from './api'
-import { AddInsightDialog, ButtonDialog, DetailsDialog, DuplicateDialog, GroupDialog, PickDashboardDialog, TextDialog } from './dialogs'
+import { AddInsightDialog, ButtonDialog, DeleteDialog, DetailsDialog, DuplicateDialog, GroupDialog, PickDashboardDialog, TextDialog } from './dialogs'
 import { completeFilters, DatesPicker, FiltersPicker, VariablesBar } from './filter-bar'
 import { type GroupAction, GroupedGrid } from './grouped-grid'
 import { type Band, bandsOf, groupOf, showsTabs, stack } from './groups'
@@ -508,49 +508,12 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
       <DeleteDialog
         open={open?.what === 'delete'}
         onClose={close}
-        name={dashboard.name}
+        dashboards={[dashboard]}
         pending={remove.isPending}
         error={remove.error}
         onConfirm={remove.mutate}
       />
     </div>
-  )
-}
-
-interface DeleteDialogProps {
-  open: boolean
-  onClose: () => void
-  name: string
-  pending: boolean
-  error: Error | null
-  onConfirm: (withInsights: boolean) => void
-}
-
-function DeleteDialog({ open, onClose, name, pending, error, onConfirm }: DeleteDialogProps) {
-  const [withInsights, setWithInsights] = useState('no')
-  return (
-    <ConfirmDialog
-      open={open}
-      onOpenChange={(next) => !next && onClose()}
-      title={`Delete ${name || 'this dashboard'}?`}
-      confirmLabel="Delete dashboard"
-      pending={pending}
-      error={error}
-      onConfirm={() => onConfirm(withInsights === 'yes')}
-    >
-      <div className="flex flex-col gap-3">
-        <p>Links to it stop working, and its texts are gone.</p>
-        <Select
-          aria-label="Insights on it"
-          value={withInsights}
-          onChange={setWithInsights}
-          options={[
-            { value: 'no', label: 'Keep its insights' },
-            { value: 'yes', label: 'Delete insights that are only here' },
-          ]}
-        />
-      </div>
-    </ConfirmDialog>
   )
 }
 
