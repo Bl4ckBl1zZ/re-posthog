@@ -1,5 +1,4 @@
 import { join } from "node:path";
-import { availableParallelism } from "node:os";
 import { defineConfig, devices } from "@playwright/test";
 import { LONG, times } from "./times.ts";
 
@@ -14,8 +13,8 @@ export default defineConfig({
   testDir: "specs",
   outputDir: join(results, "traces"),
   fullyParallel: true,
-  // They wait more than they work.
-  workers: Number(process.env.E2E_WORKERS) || Math.min(8, Math.ceil(availableParallelism() * 1.5)),
+  // On a VM with 4 CPUs, 6 at once made tests run out of time on some days.
+  workers: Number(process.env.E2E_WORKERS) || 4,
   timeout: 30_000,
   // A test that passes only sometimes is a failure to look into.
   retries: 0,

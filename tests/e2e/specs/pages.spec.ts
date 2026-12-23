@@ -11,7 +11,7 @@ const VIEWS = [
   { name: "phone", width: 390, height: 844, colorScheme: "light" },
 ] as const;
 
-/** Opens the page in all views, at the same time, and takes pictures. What is wrong is told at the end of the test, all at once. */
+/** Opens the page in all views, one after the other, and takes pictures. What is wrong is told at the end of the test, all at once. */
 const test = base.extend<{ look: (name: string, path: string) => Promise<void> }>({
   look: async ({ page: own, context, shot }, use) => {
     let where = "";
@@ -34,7 +34,7 @@ const test = base.extend<{ look: (name: string, path: string) => Promise<void> }
     }
     await use(async (name, path) => {
       where = name;
-      await Promise.all(tabs.map(async ({ page, view: { name: view }, problems }) => {
+      for (const { page, view: { name: view }, problems } of tabs) {
         const open = async () => {
           await page.goto(path);
           await expect(page.getByRole("heading", { level: 1 }).first(), name).toBeVisible();
@@ -53,7 +53,7 @@ const test = base.extend<{ look: (name: string, path: string) => Promise<void> }
           problems.length = before;
           await open();
         }
-      }));
+      }
     });
     expect([ofTest, ...tabs.map(({ problems }) => problems)].flat()).toEqual([]);
   },
