@@ -25,7 +25,7 @@ is wrong, and so does the log:
 | `Postgres does not answer yet`, `ClickHouse does not answer yet` | Look at that service. The app tries again by itself |
 | `was updated by a newer version of this program` | Start the newer version again, or restore the backup from before the update |
 | `was not made by a release of this program` | `DATABASE_URL` or `CLICKHOUSE_DATABASE` names the wrong database. Use an empty one, or the right one |
-| `no events are accepted after an error of the disk` | The disk failed to store something, so nothing more is acknowledged; SDKs get 503 and send again. Look at the disk (`dmesg`), then restart the app: it checks the log when it opens it. Metric: `log_refuses_writes` |
+| `no events are accepted because of the disk` | The disk failed to store something. The app stops, Docker starts it again, and it checks the log. If the disk still does not work, or this happened 3 times in 10 minutes, the app stays up: the pages work, intake answers 503 so that SDKs send again, nothing is processed, and it tries again every 30 s. Look at the disk (`dmesg`). Metric: `log_refuses_writes` |
 | `refuses migration …, see the log` | The log has the error of the database. The app tries again every 15 s |
 
 If the log on disk gets full too, intake answers 503 until there is room. Keep the clock

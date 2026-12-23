@@ -11,7 +11,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
-use app_capture::disk_log::{self, DiskLog};
 use app_core::clickhouse::ClickHouse;
 use app_core::config::Config;
 use app_core::context::Context;
@@ -40,6 +39,7 @@ use tower_http::compression::CompressionLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::accounts::{self, Accounts};
+use crate::disk::{self, Disk, ServerLog};
 
 /// Time for open requests to finish at shutdown. Compose gives 40 seconds in all.
 const DRAIN: Duration = Duration::from_secs(5);
@@ -62,8 +62,8 @@ pub(crate) const CONTENT_POLICY: &str = "default-src 'self'; script-src 'self'; 
     worker-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; \
     form-action 'self'; frame-ancestors 'self'";
 
-/// What all modules share. Needs the log and the files, but no database yet.
-pub async fn context(config: Config) -> anyhow::Result<(Context, Arc<Accounts>, Arc<DiskLog>)> {
+/// What all modules share. Needs no database yet, and the log is not open.
+fn context(config: Config) -> anyhow::Result<(Context, Arc<Accounts>, Arc<ServerLog>)> {
     let config = Arc::new(config);
     let secrets = Secrets::new(&config.secret_key.0).context("SECRET_KEY")?;
     let postgres = sqlx::postgres::PgPoolOptions::new()
@@ -73,8 +73,7 @@ pub async fn context(config: Config) -> anyhow::Result<(Context, Arc<Accounts>, 
         .context("DATABASE_URL")?;
     let clickhouse = ClickHouse::new(config.clickhouse.clone())?;
     let clickhouse_read = ClickHouse::new(config.clickhouse_read.clone())?;
-    let log = disk_log::Config::new(config.data_dir.join("log"), config.log_max_bytes);
-    let log = Arc::new(DiskLog::open(log).await.context("the log in DATA_DIR")?);
+    let log = Arc::new(ServerLog::default());
     let accounts = Arc::new(Accounts::new(postgres.clone(), &config, secrets.clone())?);
     let persons = Arc::new(PgPersons::new(postgres.clone()));
     let database = Database {
@@ -93,7 +92,7 @@ pub async fn context(config: Config) -> anyhow::Result<(Context, Arc<Accounts>, 
         clickhouse,
         clickhouse_read,
         log: log.clone(),
-        blobs: app_replay::blob::open(&config)?,
+        blobs: app_replay::blob::open_later(&config)?,
         auth: accounts.clone(),
         teams: accounts.clone(),
         geoip: Arc::new(MaxMind::open(config.geoip_database.as_deref())),
@@ -114,11 +113,44 @@ pub async fn run(
     listener: TcpListener,
     stop: CancellationToken,
 ) -> anyhow::Result<()> {
-    let (context, accounts, log) = context(config).await?;
+    run_with(config, listener, stop, disk::RETRY).await
+}
+
+/// `retry` is the time between two attempts to use a disk that did not work.
+pub async fn run_with(
+    config: Config,
+    listener: TcpListener,
+    stop: CancellationToken,
+    retry: Duration,
+) -> anyhow::Result<()> {
+    let (context, accounts, log) = context(config)?;
+    let disk = Disk {
+        data: context.config.data_dir.clone(),
+        log_max_bytes: context.config.log_max_bytes,
+        log: log.clone(),
+        blobs: context.blobs.clone(),
+    };
+    let (opened, is_open) = watch::channel(disk.start().await);
+    tokio::spawn({
+        let (disk, stop) = (disk.clone(), stop.clone());
+        async move {
+            while !*opened.borrow() {
+                let wait = stop.run_until_cancelled(tokio::time::sleep(retry));
+                if wait.await.is_none() {
+                    return;
+                }
+                if disk.open().await {
+                    tracing::info!("the disk works again, so events are accepted");
+                    opened.send_replace(true);
+                }
+            }
+        }
+    });
     let (tell, waiting) = watch::channel(Some("the databases are not ready yet".to_owned()));
     let router = router(context.clone(), accounts, waiting, log.clone()).layer(Extension(log));
-    let mut work = tokio::spawn(background(context, tell, stop.clone()));
+    let mut work = tokio::spawn(background(context, tell, is_open, stop.clone()));
     let mut early = None;
+    let mut broken = false;
     {
         let mut http = pin!(serve(listener, router, stop.clone()));
         tokio::select! {
@@ -126,6 +158,16 @@ pub async fn run(
             ended = &mut work => {
                 stop.cancel();
                 early = Some(ended);
+                http.await;
+            }
+            why = disk.fails() => {
+                tracing::error!(
+                    "STOPPING BECAUSE OF THE DISK: {why}. Nothing that was acknowledged \
+                     depends on it. The next start checks what is stored. Look at the disk"
+                );
+                disk.note_end();
+                broken = true;
+                stop.cancel();
                 http.await;
             }
         }
@@ -137,10 +179,13 @@ pub async fn run(
             Err(_) => {
                 tracing::warn!("background work did not end in time");
                 work.abort();
-                return Ok(());
+                Ok(Ok(()))
             }
         },
     };
+    if broken {
+        bail!("the disk failed");
+    }
     ended.context("background work")?
 }
 
@@ -148,17 +193,16 @@ fn router(
     context: Context,
     accounts: Arc<Accounts>,
     waiting: Waiting,
-    log: Arc<DiskLog>,
+    log: Arc<ServerLog>,
 ) -> Router {
     let ready = {
         let context = context.clone();
         move || {
             let (context, waiting) = (context.clone(), waiting.clone());
-            let refuses = log.metrics().refuses_writes.is_some();
+            let refuses = log.refusal().is_some();
             async move {
                 if refuses {
-                    let what = "no events are accepted after an error of the disk, see the log. \
-                                Check the disk, then restart this program\n";
+                    let what = "no events are accepted because of the disk, see the log\n";
                     return (StatusCode::SERVICE_UNAVAILABLE, what.to_owned());
                 }
                 match is_ready(&context, &waiting).await {
@@ -281,6 +325,7 @@ where
 async fn background(
     context: Context,
     tell: watch::Sender<Option<String>>,
+    mut is_open: watch::Receiver<bool>,
     stop: CancellationToken,
 ) -> anyhow::Result<()> {
     let migrated = stop.run_until_cancelled(migrate(&context, &tell)).await;
@@ -288,6 +333,11 @@ async fn background(
         return Ok(());
     }
     tell.send_replace(None);
+    // The pages work without the log, but what reads it does not.
+    let opened = stop.run_until_cancelled(is_open.wait_for(|is_open| *is_open));
+    if !matches!(opened.await, Some(Ok(_))) {
+        return Ok(());
+    }
     tracing::info!("ready");
 
     let mut handlers = accounts::jobs();

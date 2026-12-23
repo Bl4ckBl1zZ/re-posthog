@@ -404,3 +404,77 @@ async fn a_newer_schema_stops_the_work_but_not_the_intake() {
     let drop = sqlx::AssertSqlSafe(format!("DROP DATABASE {name} WITH (FORCE)"));
     sqlx::raw_sql(drop).execute(&home).await.unwrap();
 }
+
+/// Status of a request that sends one event, and of `/_ready`.
+async fn accepts(url: &str) -> Option<(u16, u16)> {
+    let http = Client::new();
+    let event = json!({"event": "a", "distinct_id": "a", "uuid": uuid::Uuid::now_v7()});
+    let batch = json!({"api_key": "phc_nobody", "batch": [event]});
+    let sent = http.post(format!("{url}/batch/")).json(&batch).send().await;
+    let sent = sent.ok()?;
+    if sent.status() == 503 {
+        assert_eq!(sent.headers()["retry-after"], "30");
+    }
+    let ready = http.get(format!("{url}/_ready")).send().await.ok()?;
+    Some((sent.status().as_u16(), ready.status().as_u16()))
+}
+
+/// A disk that fails must not end the pages, nor may anything be acknowledged on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disk_that_fails_stops_the_intake_until_it_works() {
+    app_core::testing::seed(&app_core::testing::context()).await;
+    let data = tempfile::tempdir().unwrap();
+    let start = async || {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let stop = CancellationToken::new();
+        let retry = Duration::from_millis(500);
+        let run =
+            app_api::server::run_with(config(data.path(), &url), listener, stop.clone(), retry);
+        (url, stop, tokio::spawn(run))
+    };
+    // The log cannot be opened: its place is taken.
+    let log = data.path().join("log");
+    std::fs::write(&log, "no directory").unwrap();
+    let (url, _stop, server) = start().await;
+    until("refused", async || {
+        (accepts(&url).await? == (503, 503)).then_some(())
+    })
+    .await;
+    let page = Client::new().get(format!("{url}/_health")).send().await;
+    assert_eq!(page.unwrap().status(), 200);
+    std::fs::remove_file(&log).unwrap();
+    until("accepted", async || {
+        (accepts(&url).await? == (200, 200)).then_some(())
+    })
+    .await;
+
+    // It fails while it is in use, so the server ends with an error.
+    let fail = async |url: String, server: tokio::task::JoinHandle<anyhow::Result<()>>| {
+        std::fs::rename(&log, data.path().join("moved")).unwrap();
+        let _ = accepts(&url).await;
+        let ended = tokio::time::timeout(Duration::from_secs(40), server).await;
+        assert!(ended.unwrap().unwrap().is_err());
+        std::fs::rename(data.path().join("moved"), &log).unwrap();
+    };
+    fail(url, server).await;
+    for _ in 0..2 {
+        let (url, _stop, server) = start().await;
+        until("accepted", async || {
+            (accepts(&url).await? == (200, 200)).then_some(())
+        })
+        .await;
+        fail(url, server).await;
+    }
+    // Three times now, so it does not trust the disk at once, but it stays up.
+    let ends = std::fs::read_to_string(data.path().join("disk-errors")).unwrap();
+    assert_eq!(ends.lines().count(), 3);
+    let (url, stop, server) = start().await;
+    until("accepted", async || {
+        (accepts(&url).await? == (200, 200)).then_some(())
+    })
+    .await;
+    stop.cancel();
+    let ended = tokio::time::timeout(Duration::from_secs(40), server).await;
+    ended.unwrap().unwrap().unwrap();
+}

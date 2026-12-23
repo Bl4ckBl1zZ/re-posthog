@@ -294,6 +294,9 @@ enum Step {
     Crash(Option<u64>),
     /// The next restart loses power after this many calls, and starts again.
     CrashRecovery(u64),
+    /// At the next restart, this call of the first attempt fails. The kernel goes on
+    /// showing what it could not store.
+    FailedOpen(u64, Option<Op>),
     /// One block of a segment cannot be read for a while.
     Unreadable(usize, usize, u64),
     /// After this many calls.
@@ -363,12 +366,31 @@ fn steps() -> impl Strategy<Value = Case> {
         3 => (0..12_u64, op, fault).prop_map(|(n, op, f)| Step::Fault(n, op, f)),
         // The disk cannot store names, which the writer and the keeper both add.
         2 => (0..3_u64).prop_map(|n| Step::Fault(n, Some(Op::SyncDir), Fault::Eio)),
-        2 => (0..25_u64).prop_map(Step::CrashRecovery),
+        2 => (0..60_u64).prop_map(Step::CrashRecovery),
+        2 => failed_open().prop_map(|(n, op)| Step::FailedOpen(n, op)),
         1 => (0..2_usize, any::<usize>(), 0..3_u64)
             .prop_map(|(s, segment, block)| Step::Unreadable(s, segment, block)),
         2 => Just(Step::Check),
     ];
-    prop::collection::vec(step, 1..40).prop_map(Case)
+    let first = failed_open().prop_map(|(n, op)| Step::FailedOpen(n, op));
+    let first = prop::option::weighted(0.3, first);
+    let steps = prop::collection::vec(step, 1..40);
+    (first, steps).prop_map(|(first, steps)| Case(first.into_iter().chain(steps).collect()))
+}
+
+fn failed_open() -> impl Strategy<Value = (u64, Option<Op>)> {
+    prop_oneof![
+        3 => (0..12_u64).prop_map(|n| (n, Some(Op::SyncDir))),
+        1 => (0..12_u64).prop_map(|n| (n, Some(Op::Sync))),
+        1 => (0..60_u64).prop_map(|n| (n, None)),
+    ]
+}
+
+/// The process stops with an error, and is started again.
+fn fail_to_open(fs: &SimFs, config: &Config, (skip, op): (u64, Option<Op>)) {
+    fs.fail(skip, op, Fault::Eio);
+    drop(open(fs, config));
+    fs.clear_faults();
 }
 
 async fn run(steps: Vec<Step>, seed: u64) {
@@ -378,9 +400,16 @@ async fn run(steps: Vec<Step>, seed: u64) {
     let mut config = small();
     config.read_patience = Duration::from_secs(3600);
     let mut model = Model::default();
+    let mut steps = steps;
+    // The very first one can fail too.
+    if let Some(&Step::FailedOpen(skip, op)) = steps.first() {
+        fail_to_open(&fs, &config, (skip, op));
+        steps.remove(0);
+    }
     let mut open_log = Some(open(&fs, &config).unwrap());
     let mut faults = false;
     let mut crash_recovery = None;
+    let mut failed_open = None;
     for step in steps {
         // Whatever failed, a process can always be started again.
         let Some(log) = &open_log else {
@@ -423,6 +452,10 @@ async fn run(steps: Vec<Step>, seed: u64) {
             Step::Check => model.check(log).await,
             Step::CrashRecovery(calls) => {
                 crash_recovery = Some(calls);
+                Ok(())
+            }
+            Step::FailedOpen(calls, op) => {
+                failed_open = Some((calls, op));
                 Ok(())
             }
             Step::Unreadable(s, segment, block) => {
@@ -471,6 +504,9 @@ async fn run(steps: Vec<Step>, seed: u64) {
                 None => fs.clear_faults(),
             }
             faults = false;
+            if let Some(fault) = failed_open.take() {
+                fail_to_open(&fs, &config, fault);
+            }
             if let Some(calls) = crash_recovery.take() {
                 fs.fail(calls, None, Fault::PowerOff);
                 drop(open(&fs, &config));
@@ -535,6 +571,28 @@ fn a_failed_deletion_stops_the_writer() {
         Step::Crash(None),
     ];
     repeat(&steps, 0..3000);
+}
+
+/// Opening fails at any sync, and works at the next attempt although the kernel only
+/// shows what it could not store. What is acknowledged then must survive a power loss.
+#[test]
+fn a_failed_opening_leaves_nothing_that_only_looks_durable() {
+    for op in [Op::Sync, Op::SyncDir] {
+        for skip in 0..25 {
+            let steps = [
+                Step::FailedOpen(skip, Some(op)),
+                Step::Append(0, vec![vec![3000], vec![5]]),
+                Step::Append(1, vec![vec![5]]),
+                Step::Register(0, 0, false),
+                Step::FailedOpen(skip, Some(op)),
+                Step::Reopen,
+                Step::Append(0, vec![vec![5]]),
+                Step::Append(1, vec![vec![5]]),
+                Step::Crash(None),
+            ];
+            repeat(&steps, 0..4);
+        }
+    }
 }
 
 /// The answer to `Register` comes before a segment is deleted, and the power goes off

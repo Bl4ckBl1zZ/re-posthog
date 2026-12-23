@@ -7,6 +7,7 @@ use utoipa::{OpenApi, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub mod accounts;
+mod disk;
 mod instance;
 pub mod server;
 mod web;

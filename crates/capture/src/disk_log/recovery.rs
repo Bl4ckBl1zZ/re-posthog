@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex};
 use app_core::log::{Offset, Stream};
 use tokio::sync::watch;
 
-use super::fs::{Dir, File, Fs, read_full, read_or_zero, until_next_block, write_all};
+use super::fs::{
+    Dir, File, Fs, is_out_of_space, read_full, read_or_zero, until_next_block, write_all,
+};
 use super::metrics::Counters;
 use super::patience::Patience;
 use super::positions::{End, EndFile, PositionsFile, Stored};
@@ -54,6 +56,47 @@ pub(super) fn create_stream(fs: &dyn Fs, root: &Path, name: &str) -> io::Result<
     let root = fs.open_dir(root)?;
     root.rename(&temporary, name)?;
     root.sync()
+}
+
+/// Ending of a name while [`renew_names`] works on it.
+const AGAIN: &str = ".again";
+
+/// After a failed sync of a directory, the kernel goes on showing names that are not on
+/// the disk, and does not try to write them again: the next sync works, but proves
+/// nothing. A process that starts then cannot tell. So this changes the names that
+/// `matters` and puts them back. After the next sync, which the caller does, they are
+/// on the disk.
+///
+/// A crash can leave the other name. The next call puts it back first.
+pub(super) fn renew_names(
+    dir: &dyn Dir,
+    names: Vec<String>,
+    matters: impl Fn(&str) -> bool,
+) -> io::Result<()> {
+    let (left, mut names): (Vec<_>, Vec<_>) =
+        names.into_iter().partition(|name| name.ends_with(AGAIN));
+    for other in left {
+        let name = other.trim_end_matches(AGAIN).to_owned();
+        if names.contains(&name) {
+            let message = format!("both {name} and {other} exist in the log directory");
+            return Err(io::Error::new(ErrorKind::AlreadyExists, message));
+        }
+        dir.rename(&other, &name)?;
+        names.push(name);
+    }
+    for name in names.iter().filter(|name| matters(name)) {
+        let other = format!("{name}{AGAIN}");
+        match dir.rename(name, &other) {
+            // A full disk must not keep the log closed, and is no sign of a failed sync.
+            Err(error) if is_out_of_space(&error) => {
+                tracing::warn!(%error, "cannot renew the names of the log files");
+                return Ok(());
+            }
+            result => result?,
+        }
+        dir.rename(&other, name)?;
+    }
+    Ok(())
 }
 
 /// Opens a file that will be written. If a copy of the log shares it through a hard
@@ -116,6 +159,10 @@ pub(super) fn open_stream(
 ) -> io::Result<Opened> {
     let path = root.join(stream.name());
     let dir = fs.open_dir(&path)?;
+    let is_ours =
+        |name: &str| name == POSITIONS || name == END || parse_segment_name(name).is_some();
+    renew_names(&*dir, fs.list(&path)?.unwrap_or_default(), is_ours)?;
+    dir.sync()?;
     let mut files = Vec::new();
     for name in fs.list(&path)?.unwrap_or_default() {
         if let Some((base, marker)) = parse_segment_name(&name) {

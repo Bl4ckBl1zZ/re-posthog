@@ -31,15 +31,96 @@ pub struct DiskBlobs {
 #[derive(Default)]
 struct Names {
     failed: Mutex<Option<String>>,
+    /// Locked by everyone who uses the files. Alone, one may rename directories.
+    users: Mutex<Option<File>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Ending of a directory while its name is changed and put back.
+const AGAIN: &str = ".again";
+
+/// The kernel goes on showing a name that it could not store, and a later sync does not
+/// write it. Changing it does.
+fn renew_name(path: &Path) -> io::Result<()> {
+    let mut other = path.as_os_str().to_owned();
+    other.push(AGAIN);
+    fs::rename(path, &other)?;
+    fs::rename(&other, path)
+}
+
+/// All directories below this one. Files that are not in them safely were never
+/// reported as stored.
+fn renew_directories(directory: &Path) -> io::Result<()> {
+    let mut paths = vec![];
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            paths.push(entry.path());
+        }
+    }
+    for path in &mut paths {
+        // A crash left it.
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "again")
+        {
+            let name = path.with_extension("");
+            if name.exists() {
+                let message = format!("both {name:?} and {path:?} exist");
+                return Err(io::Error::new(ErrorKind::AlreadyExists, message));
+            }
+            fs::rename(&*path, &name)?;
+            *path = name;
+        }
+        renew_name(path)?;
+        renew_directories(path)?;
+    }
+    sync_directory(directory)
 }
 
 impl Names {
+    fn fail(&self, why: String) {
+        *lock(&self.failed) = Some(why);
+    }
+
+    fn work(&self) {
+        *lock(&self.failed) = None;
+    }
+
+    /// Makes sure that the names of all directories are on the disk.
+    fn renew(&self, root: &Path) -> io::Result<()> {
+        let mut users = lock(&self.users);
+        let file = match users.take() {
+            Some(file) => file,
+            None => File::open(root)?,
+        };
+        if file.try_lock().is_ok() {
+            if fs::read_dir(root)?.next().is_none() {
+                // May have been made just now, and may be where another disk begins.
+                let _ = renew_name(root);
+            }
+            renew_directories(root)?;
+        } else {
+            tracing::warn!("another program uses the files of recordings");
+            sync_directory(root)?;
+        }
+        if let Some(parent) = root.parent() {
+            sync_directory(parent)?;
+        }
+        file.lock_shared()?;
+        *users = Some(file);
+        Ok(())
+    }
+
     fn sync<'a>(
         &self,
         directories: impl Iterator<Item = &'a Path>,
         sync: impl Fn(&Path) -> io::Result<()>,
     ) -> io::Result<()> {
-        let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut failed = lock(&self.failed);
         if let Some(why) = &*failed {
             return Err(io::Error::other(why.clone()));
         }
@@ -60,10 +141,26 @@ impl Names {
 
 impl DiskBlobs {
     pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
-        let root = root.into();
-        fs::create_dir_all(&root)?;
+        let this = Self::later(root);
+        this.prepare()?;
+        Ok(this)
+    }
+
+    /// Stores nothing until `reopen`.
+    pub fn later(root: impl Into<PathBuf>) -> Self {
+        let names = Names::default();
+        names.fail("the store is not open yet".into());
+        Self {
+            root: root.into(),
+            names: Arc::new(names),
+        }
+    }
+
+    fn prepare(&self) -> io::Result<()> {
+        let root = &self.root;
+        fs::create_dir_all(root)?;
         // What a crash left. Another process may be writing newer ones.
-        for entry in fs::read_dir(&root)? {
+        for entry in fs::read_dir(root)? {
             let entry = entry?;
             if !entry.file_name().to_string_lossy().starts_with(UNFINISHED) {
                 continue;
@@ -74,12 +171,9 @@ impl DiskBlobs {
                 fs::remove_file(entry.path())?;
             }
         }
-        sync_directory(&root)?;
-        if let Some(parent) = root.parent() {
-            sync_directory(parent)?;
-        }
-        let names = Arc::default();
-        Ok(Self { root, names })
+        self.names.renew(root)?;
+        self.names.work();
+        Ok(())
     }
 
     /// Runs blocking work. If the caller goes away, the work still ends.
@@ -259,6 +353,17 @@ impl BlobStore for DiskBlobs {
         })
         .await
     }
+
+    fn failure(&self) -> Option<String> {
+        lock(&self.names.failed).clone()
+    }
+
+    async fn reopen(&self) -> Result<(), BlobError> {
+        let this = self.clone();
+        let result = tokio::task::spawn_blocking(move || this.prepare()).await;
+        let result = result.map_err(io::Error::other).flatten();
+        result.map_err(|error| BlobError::Storage(error.to_string()))
+    }
 }
 
 #[cfg(test)]
@@ -288,6 +393,23 @@ mod tests {
         assert!(blobs.clone().put("a/2", Bytes::from("y")).await.is_err());
         assert_eq!(blobs.get("a/1", 0..1).await.unwrap(), "x");
         open().put("a/2", Bytes::from("y")).await.unwrap();
+        assert!(blobs.failure().is_some());
+        blobs.reopen().await.unwrap();
+        assert_eq!(blobs.failure(), None);
+        blobs.put("a/3", Bytes::from("y")).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_crash_while_names_are_renewed_loses_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let open = || DiskBlobs::open(directory.path().join("blobs")).unwrap();
+        open().put("a/b/1", Bytes::from("x")).await.unwrap();
+        for part in ["a", "a/b"] {
+            let path = directory.path().join("blobs").join(part);
+            fs::rename(&path, format!("{}{AGAIN}", path.display())).unwrap();
+            assert_eq!(open().get("a/b/1", 0..1).await.unwrap(), "x");
+        }
+        assert_eq!(open().list("", "", 10).await.unwrap(), ["a/b/1"]);
     }
 
     #[tokio::test]

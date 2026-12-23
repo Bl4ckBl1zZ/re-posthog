@@ -28,19 +28,46 @@ pub fn write(path: &Path, parts: &[&[u8]]) -> std::io::Result<()> {
     file.sync_all()?;
     std::fs::rename(&new, path)?;
     sync(directory)?;
+    know(directory)
+}
+
+/// Makes the name of the directory itself durable, once for each process. Whoever made it
+/// may have failed to, and then the kernel goes on showing the name, but does not write it
+/// again unless it changes.
+fn know(directory: &Path) -> std::io::Result<()> {
     let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     let known = known.get_or_insert_default();
-    if !known.contains(directory) {
-        // Its own name, and that of the directory around it. Also if it exists: whoever
-        // made it may have failed before this.
-        for above in directory.ancestors().skip(1).take(2) {
-            if !above.as_os_str().is_empty() {
-                sync(above)?;
-            }
-        }
-        known.insert(directory.to_owned());
+    if known.contains(directory) {
+        return Ok(());
     }
+    let other = again(directory);
+    std::fs::rename(directory, &other)?;
+    std::fs::rename(&other, directory)?;
+    if let Some(above) = directory
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+    {
+        sync(above)?;
+    }
+    known.insert(directory.to_owned());
     Ok(())
+}
+
+/// What a directory is called while its name is changed and put back.
+fn again(directory: &Path) -> PathBuf {
+    let mut name = directory.as_os_str().to_owned();
+    name.push(".again");
+    name.into()
+}
+
+/// Creates a directory durably. The one around it has to be. Puts back what a crash left
+/// under another name.
+pub fn prepare(directory: &Path) -> std::io::Result<()> {
+    if !directory.exists() && again(directory).exists() {
+        std::fs::rename(again(directory), directory)?;
+    }
+    std::fs::create_dir_all(directory)?;
+    know(directory)
 }
 
 /// Makes the names in a directory durable.

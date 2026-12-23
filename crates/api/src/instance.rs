@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use app_capture::disk_log::{DiskLog, Level};
+use app_capture::disk_log::Level;
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use axum::extract::State;
@@ -18,6 +18,8 @@ use serde_json::Value;
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
+
+use crate::disk::ServerLog;
 
 /// The page must also work while a database does not.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -232,7 +234,7 @@ async fn databases(context: &Context) -> Databases {
         (status = 403, body = ErrorBody)))]
 async fn status(
     State(context): State<Context>,
-    log: Option<Extension<Arc<DiskLog>>>,
+    log: Option<Extension<Arc<ServerLog>>>,
     headers: HeaderMap,
 ) -> Result<Json<InstanceStatus>, ApiError> {
     context.auth.instance_admin(&headers, false).await?;
@@ -252,7 +254,8 @@ async fn status(
             },
         );
     }
-    let log = log.map(|Extension(log)| log.metrics());
+    let log_failure = log.as_ref().and_then(|log| log.refusal());
+    let log = log.and_then(|Extension(log)| log.metrics());
     let seconds = |time: Option<Duration>| time.map_or(0, |time| time.as_secs());
     let streams = log.iter().flat_map(|log| &log.streams);
     let streams = streams.map(|stream| LogStatus {
@@ -280,7 +283,7 @@ async fn status(
         postgres,
         clickhouse,
         log: streams.collect(),
-        log_failure: log.as_ref().and_then(|log| log.refuses_writes.clone()),
+        log_failure,
         ingestion,
         recordings: recordings.ok().map(|recordings| RecordingStatus {
             lag_records: recordings.lag_records,
@@ -361,10 +364,10 @@ impl Text {
     }
 }
 
-fn log_metrics(text: &mut Text, log: &DiskLog) {
-    let log = log.metrics();
-    let is_down = f64::from(u8::from(log.refuses_writes.is_some()));
+fn log_metrics(text: &mut Text, log: &ServerLog) {
+    let is_down = f64::from(u8::from(log.refusal().is_some()));
     text.add("log_refuses_writes", &[], is_down);
+    let Some(log) = log.metrics() else { return };
     type Read = fn(&app_capture::disk_log::StreamMetrics) -> f64;
     let numbers: [(&str, Read); 14] = [
         ("log_level", |s| f64::from(s.level as u8)),
@@ -455,7 +458,7 @@ fn ingest_metrics(text: &mut Text, metrics: &app_ingest::Metrics) {
 /// scope `*`, as `Authorization: Bearer <key>`.
 async fn metrics(
     State(context): State<Context>,
-    log: Option<Extension<Arc<DiskLog>>>,
+    log: Option<Extension<Arc<ServerLog>>>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
     if !headers.contains_key(header::AUTHORIZATION) {

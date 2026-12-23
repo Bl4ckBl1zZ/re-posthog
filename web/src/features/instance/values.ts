@@ -22,7 +22,7 @@ const LATE = 300
 /** What somebody has to look at. */
 export function warnings(status: InstanceStatus): string[] {
   const texts: string[] = []
-  if (status.log_failure) texts.push(`The log refuses new data until the server is started again: ${status.log_failure}`)
+  if (status.log_failure) texts.push(`No events are accepted: ${status.log_failure}`)
   for (const [part, reason] of Object.entries(status.ingestion.stopped)) texts.push(`${part} has stopped: ${reason}`)
   for (const { stream, level, problems } of status.log) {
     if (level === 'full') texts.push(`The log for ${stream} is full, so new data is refused.`)
