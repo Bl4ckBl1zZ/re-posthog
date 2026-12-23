@@ -48,7 +48,7 @@
     "eslint-plugin-react-hooks": "^7.1.1",
     "happy-dom": "^21.0.4",
     "openapi-typescript": "^7.13.0",
-    "posthog-js": "1.467.5",
+    "posthog-js": "1.467.3",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.77.0",
