@@ -65,11 +65,13 @@ pub fn check_room(held: Option<&Held>, body: &[u8]) -> Result<(), ApiError> {
         return Ok(());
     };
     let size = u32::try_from(weight.div_ceil(KIB)).unwrap_or(u32::MAX);
-    let place = held.room.try_acquire_many(size).map_err(|_| {
+    let mut place = held.place.lock().unwrap_or_else(PoisonError::into_inner);
+    // A layer and a handler can both weigh the same body, which needs its place only once.
+    *place = None;
+    *place = Some(held.room.try_acquire_many(size).map_err(|_| {
         let detail = "The server is busy. Try again in a moment.";
         ApiError::Unavailable(detail.into())
-    })?;
-    *held.place.lock().unwrap_or_else(PoisonError::into_inner) = Some(place);
+    })?);
     Ok(())
 }
 
@@ -311,5 +313,10 @@ mod tests {
         assert!(!fit(&Held::new(false)));
         drop(held);
         assert!(fit(&Held::new(false)));
+
+        // One that needs most of it can be weighed twice.
+        let (held, body) = (Held::new(false), small(200 << 10));
+        check_room(Some(&held), body.as_bytes()).unwrap();
+        check_room(Some(&held), body.as_bytes()).unwrap();
     }
 }
