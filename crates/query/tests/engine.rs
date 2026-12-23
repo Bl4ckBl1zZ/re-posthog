@@ -793,6 +793,31 @@ async fn previous_period_and_interval() {
     );
 }
 
+/// ClickHouse's own `ILIKE` and similar need minutes for this, whatever the limit is.
+#[tokio::test]
+async fn searching_in_long_texts_is_fast() {
+    let (_, engine, team) = setup(|_| {}).await;
+    let text = "repeat(repeat('a', 1000), 1000 + n % 2)";
+    let part = "repeat('a', 200) || 'B'";
+    for search in [
+        format!("{text} ILIKE '%' || {part} || '%'"),
+        format!("positionCaseInsensitive({text}, {part}) > 0"),
+        format!("positionCaseInsensitiveUTF8({text}, {part}) > 0"),
+        format!("countSubstringsCaseInsensitive({text}, {part}) > 0"),
+        format!("multiSearchAnyCaseInsensitive({text}, [{part}])"),
+    ] {
+        let query = format!("SELECT countIf({search}) FROM (SELECT arrayJoin(range(100)) AS n)");
+        let start = Instant::now();
+        let answer = engine.run(team.id, hogql(&query)).await.unwrap();
+        assert_eq!(answer.results, json!([[0]]), "{query}");
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "{query}: {:?}",
+            start.elapsed()
+        );
+    }
+}
+
 /// The statement is the same for both, but not the answer.
 #[tokio::test]
 async fn kept_results_fit_the_limit_and_the_time_zone() {

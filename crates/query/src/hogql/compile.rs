@@ -1459,8 +1459,9 @@ impl Compiler<'_> {
             CompareOp::GtEq => infix(">=", l, r),
             CompareOp::Like => infix("LIKE", l, r),
             CompareOp::NotLike => infix("NOT LIKE", l, r),
-            CompareOp::ILike => infix("ILIKE", l, r),
-            CompareOp::NotILike => infix("NOT ILIKE", l, r),
+            // `ILIKE` itself can take hours for long texts, and cannot be stopped then.
+            CompareOp::ILike => infix("LIKE", lower(l), lower(r)),
+            CompareOp::NotILike => infix("NOT LIKE", lower(l), lower(r)),
             CompareOp::Regex => func("match", [l, r]),
             CompareOp::NotRegex => func("not", [func("match", [l, r])]),
             CompareOp::IRegex => func("match", [l, ignore_case(r)]),
@@ -1923,6 +1924,8 @@ impl Compiler<'_> {
             "greaterOrEquals" => Some(CompareOp::GtEq),
             "in" => Some(CompareOp::In),
             "notIn" => Some(CompareOp::NotIn),
+            "ilike" => Some(CompareOp::ILike),
+            "notILike" => Some(CompareOp::NotILike),
             _ => None,
         };
         if let (Some(op), [left, right]) = (comparison, args) {
@@ -1991,23 +1994,34 @@ impl Compiler<'_> {
             };
             return Ok(Typed::new(day, Type::new(Base::Date)));
         }
-        if let Some(plain) = name
-            .strip_suffix("UTF8")
-            .unwrap_or(name)
-            .strip_suffix("CaseInsensitive")
-        {
+        if name.contains("CaseInsensitive") {
             // ClickHouse's own functions can take hours for long texts, and cannot be
             // stopped then.
-            let (lower, search) = match (name.ends_with("UTF8"), plain) {
-                (false, "position") => ("lower", "position"),
-                (true, "position") => ("lowerUTF8", "positionUTF8"),
-                (false, _) => ("lower", "countSubstrings"),
-                (true, _) => ("lowerUTF8", "countSubstrings"),
+            let (lower, search) = match name {
+                "positionCaseInsensitive" => ("lower", "position"),
+                "positionCaseInsensitiveUTF8" => ("lowerUTF8", "positionUTF8"),
+                "countSubstringsCaseInsensitive" => ("lower", "countSubstrings"),
+                "countSubstringsCaseInsensitiveUTF8" => ("lowerUTF8", "countSubstrings"),
+                "multiSearchAnyCaseInsensitive" => ("lower", "multiSearchAny"),
+                "multiSearchAnyCaseInsensitiveUTF8" => ("lowerUTF8", "multiSearchAny"),
+                "multiSearchFirstPositionCaseInsensitive" => ("lower", "multiSearchFirstPosition"),
+                "multiSearchFirstIndexCaseInsensitive" => ("lower", "multiSearchFirstIndex"),
+                "multiSearchAllPositionsCaseInsensitive" => ("lower", "multiSearchAllPositions"),
+                _ => ("lower", "hasToken"),
             };
+            let several = name.starts_with("multi");
             let args = args.into_iter().enumerate();
-            let args = args.map(|(index, arg)| match index {
-                0 | 1 => func(lower, [arg]),
-                _ => arg,
+            let args = args.map(|(index, arg)| match (index, arg) {
+                (1, Sql::Array(texts)) => {
+                    Sql::Array(texts.into_iter().map(|text| func(lower, [text])).collect())
+                }
+                (1, texts) if several => {
+                    let text = self.shared.name('x');
+                    let one = func(lower, [Sql::Name(text)]);
+                    func("arrayMap", [Sql::Lambda(vec![text], Box::new(one)), texts])
+                }
+                (0 | 1, arg) => func(lower, [arg]),
+                (_, arg) => arg,
             });
             return typed(func(search, args.collect::<Vec<_>>()));
         }
@@ -2373,6 +2387,10 @@ fn is_pattern(op: CompareOp) -> bool {
             | CompareOp::IRegex
             | CompareOp::NotIRegex
     )
+}
+
+fn lower(text: Sql) -> Sql {
+    func("lowerUTF8", [text])
 }
 
 fn ignore_case(pattern: Sql) -> Sql {

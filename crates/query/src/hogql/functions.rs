@@ -74,7 +74,7 @@ const SCALAR: &[(Returns, &str)] = &[
         length:1 lengthUTF8:1 position:2-3 positionUTF8:2-3
         locate:2-3 countSubstrings:2-3 
         port:1-2 multiMatchAnyIndex:2
-        multiSearchFirstPositionCaseInsensitive:2 multiSearchFirstIndexCaseInsensitive:2 intExp2:1 intExp10:1
+        intExp2:1 intExp10:1
         rowNumberInBlock:0 bitHammingDistance:2 countMatches:2 countMatchesCaseInsensitive:2 multiSearchFirstPosition:2 multiSearchFirstIndex:2
         ascii:1 indexOf:2 arrayCount:1- countEqual:2 arrayUniq:1- arrayFirstIndex:2-
         arrayLastIndex:2- toYear:1-2 toQuarter:1-2 toMonth:1-2 toDayOfYear:1-2 toDayOfMonth:1-2 toDayOfWeek:1-3
@@ -97,12 +97,12 @@ const SCALAR: &[(Returns, &str)] = &[
     "),
     (is(Base::Bool), "
         empty:1 notEmpty:1 startsWith:2 endsWith:2 match:2 multiMatchAny:2 multiSearchAny:2
-        multiSearchAnyUTF8:2 multiSearchAnyCaseInsensitive:2 multiSearchAnyCaseInsensitiveUTF8:2 hasToken:2
-        hasTokenCaseInsensitive:2 mapExists:2 mapContainsKeyLike:2 hasSubsequenceUTF8:2 hasSubsequenceCaseInsensitiveUTF8:2
+        multiSearchAnyUTF8:2 hasToken:2
+        mapExists:2 mapContainsKeyLike:2 hasSubsequenceUTF8:2 hasSubsequenceCaseInsensitiveUTF8:2
         hasSubsequence:2 hasSubsequenceCaseInsensitive:2 isValidUTF8:1
         has:2 hasAll:2 hasAny:2 hasSubstr:2 arrayExists:1- arrayAll:1- isValidJSON:1 JSONHas:1-
         JSONExtractBool:1- isIPv4String:1 isIPv6String:1 isIPAddressInRange:2 isNaN:1 isFinite:1
-        isInfinite:1 xor:2- like:2 ilike:2 notLike:2 notILike:2 mapContains:2 
+        isInfinite:1 xor:2- like:2 notLike:2 mapContains:2 
         simpleJSONHas:2 bitTestAll:2- bitTestAny:2-
     "),
     (is(Base::Array), "
@@ -115,7 +115,7 @@ const SCALAR: &[(Returns, &str)] = &[
         arrayPartialSort:2- arrayCumSum:1- arrayCumSumNonNegative:1- arrayRemove:2
         splitByChar:2-3 splitByString:2-3 splitByRegexp:2-3 splitByWhitespace:1-2 splitByNonAlpha:1-2
         alphaTokens:1-2 tokens:1 ngrams:2 extractAll:2 extractAllGroupsHorizontal:2 extractAllGroupsVertical:2
-        extractGroups:2 multiSearchAllPositions:2 multiSearchAllPositionsCaseInsensitive:2 extractAllGroups:2 L1Normalize:1
+        extractGroups:2 multiSearchAllPositions:2 extractAllGroups:2 L1Normalize:1
         L2Normalize:1 multiMatchAllIndices:2 timeSlots:2-3
         URLHierarchy:1 URLPathHierarchy:1 extractURLParameters:1 extractURLParameterNames:1
         JSONExtractKeys:1- JSONExtractArrayRaw:1- JSONExtractKeysAndValuesRaw:1- mapKeys:1 mapValues:1
@@ -161,8 +161,15 @@ const SPECIAL: &[(Returns, &str)] = &[
     (
         is(Base::Int),
         "positionCaseInsensitive:2-3 positionCaseInsensitiveUTF8:2-3
-        countSubstringsCaseInsensitive:2-3 countSubstringsCaseInsensitiveUTF8:2-3",
+        countSubstringsCaseInsensitive:2-3 countSubstringsCaseInsensitiveUTF8:2-3
+        multiSearchFirstPositionCaseInsensitive:2 multiSearchFirstIndexCaseInsensitive:2",
     ),
+    (
+        is(Base::Bool),
+        "multiSearchAnyCaseInsensitive:2 multiSearchAnyCaseInsensitiveUTF8:2
+        hasTokenCaseInsensitive:2 ilike:2 notILike:2",
+    ),
+    (is(Base::Array), "multiSearchAllPositionsCaseInsensitive:2"),
     (Maybe(Base::Int), "toInt:1 toIntOrZero:1 toIntOrDefault:1-2"),
     (
         Maybe(Base::Float),

@@ -312,6 +312,7 @@ async fn shapes_of_queries() {
         ("SELECT sortableSemver('1.10.0') > sortableSemver('1.9.0'), sortableSemver('v2.0.0-rc1')", "[[1,[2,0,0]]]"),
         ("SELECT windowFunnel(86400)(toDateTime(timestamp), event = '$pageview', event = 'purchase') AS l, distinct_id FROM events GROUP BY distinct_id ORDER BY distinct_id", r#"[[0,"anon"],[2,"u1"],[2,"u2"]]"#),
         ("SELECT split_part('a/b/c', '/', 2), split_part('a', '/', 2), split_part(NULL, '/', 1), port('http://example.com:81/'), positionCaseInsensitive('xAB', 'ab'), positionCaseInsensitiveUTF8('éÄb', 'äB'), countSubstringsCaseInsensitive('aAa', 'A'), mapExists((k, v) -> v > 1, map('a', 2))", r#"[["b","","",81,2,2,3,1]]"#),
+        ("SELECT 'ÄbC' ILIKE 'äB%', ilike('x', 'X'), notILike('a', '%B'), multiSearchAnyCaseInsensitive('xAb', ['AB', 'z']), multiSearchFirstIndexCaseInsensitive('xAb', arrayMap(x -> x, ['z', 'AB'])), hasTokenCaseInsensitive('a Bc', 'bC')", "[[1,1,1,1,2,1]]"),
         ("SELECT date_part('month', toDate('2024-02-03')), concat_ws('-', 'a', 'b'), every(x > 0), regexpExtract('a1b2', '([a-z])([0-9])', 2) FROM (SELECT arrayJoin([1, 2]) AS x)", r#"[[2,"a-b",1,"1"]]"#),
         ("SELECT accurateCast((1, 'a'), 'Tuple(n Int64, s String)'), JSONExtract('{\"a\": [1]}', 'a', ' Array( Int64 )')", r#"[[{"n":1,"s":"a"},[1]]]"#),
         ("SELECT x BETWEEN 2 AND 3, x NOT BETWEEN 2 AND 3, CASE x WHEN 1 THEN 'one' WHEN NULL THEN 'none' ELSE 'more' END FROM (SELECT arrayJoin([1, 3, NULL]) AS x)", r#"[[0,1,"one"],[1,0,"more"],[0,0,"none"]]"#),
