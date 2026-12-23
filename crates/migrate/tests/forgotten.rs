@@ -49,7 +49,9 @@ struct Ledger {
 }
 
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    // Without `..`: a path through `crates/migrate` would count as a part of this crate.
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    here.ancestors().nth(2).unwrap().to_owned()
 }
 
 fn ledger() -> Ledger {
@@ -362,6 +364,9 @@ const CHOSEN: &[&str] = &[
 #[test]
 fn no_key_of_a_stored_query_is_forgotten() {
     let (ledger, product) = (ledger(), product());
+    // The converter names these, and so do `check` and the page of the insight.
+    let path = root().join("web/src/features/insights/lost-looks.json");
+    let looks: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     let path = root().join("crates/migrate/src/convert/posthog-query-schema.json");
     let schema: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     let mut wrong = Vec::new();
@@ -372,16 +377,23 @@ fn no_key_of_a_stored_query_is_forgotten() {
     {
         wrong.push(format!("{name} is in the ledger and is not looked at"));
     }
+    for (name, own) in looks.as_object().unwrap() {
+        let all = keys(&schema["definitions"][name]["properties"]);
+        for key in keys(own).difference(&all) {
+            wrong.push(format!("{name}.{key} is a lost look and does not exist"));
+        }
+    }
     for name in CHOSEN {
         let all = keys(&schema["definitions"][name]["properties"]);
         let unused = all
             .iter()
             .filter(|key| !product.contains(*key) && !product.contains(&snake(key)));
-        let listed = ledger
+        let mut listed = ledger
             .queries
             .get(*name)
             .map(Places::names)
             .unwrap_or_default();
+        listed.extend(looks.get(*name).map(keys).unwrap_or_default());
         compare(name, &all, &unused.cloned().collect(), &listed, &mut wrong);
     }
     nothing(&wrong);

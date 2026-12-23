@@ -7,6 +7,7 @@ import { renderApp } from '@/testing/render'
 import { sent, type World } from '@/testing/world'
 
 import { LOSS_TEXT } from './loss'
+import { lostLooks } from './lost-looks'
 import { insights } from './mock'
 
 const lastQuery = (world: World) => sent(world, 'POST', '/api/environments/1/query/').at(-1)?.query as Record<string, unknown> | undefined
@@ -323,4 +324,26 @@ test('what goes with coming through a funnel', async () => {
   await user.click(screen.getByRole('tab', { name: 'Properties of people' }))
   expect(await screen.findByText('$browser: not set')).toBeTruthy()
   expect(asked('FunnelCorrelationQuery').at(-1)).toMatchObject({ funnelCorrelationType: 'properties' })
+})
+
+test('names the looks from PostHog that are not drawn', async () => {
+  renderApp('/project/1/insights/insight1', (world) => {
+    const { source } = insights(world).items[0]!.query as unknown as { source: { trendsFilter?: object } }
+    source.trendsFilter = { ...source.trendsFilter, annotationsStyle: 'lines', showConfidenceIntervals: false }
+  })
+  expect(await screen.findByText('One setting from PostHog without an effect here')).toBeTruthy()
+  expect(screen.getByText('how annotations are drawn')).toBeTruthy()
+})
+
+test('finds lost looks deep in a SQL insight, and none that look the same', () => {
+  const chart = (settings: object) => ({ kind: 'DataVisualizationNode', display: 'ActionsBar', source: { kind: 'HogQLQuery', query: 'SELECT 1' }, chartSettings: settings })
+  const axis = (settings: object) => ({ yAxis: [{ column: 'n', settings }] })
+  expect(lostLooks(chart(axis({ formatting: { suffix: '%' }, display: { label: 'Orders' } })))).toEqual([
+    'name of a column in a chart or table',
+    'numbers of a column: decimals, unit, form',
+  ])
+  expect(lostLooks(chart({ leftYAxisSettings: { scale: 'logarithmic' } }))).toEqual(['logarithmic axis'])
+  const same = { ...axis({ formatting: { suffix: '', style: 'none' }, display: { trendLine: false } }), legendPosition: 'right', goalLines: [] }
+  expect(lostLooks(chart(same))).toEqual([])
+  expect(lostLooks(null)).toEqual([])
 })

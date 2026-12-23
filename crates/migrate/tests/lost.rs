@@ -722,6 +722,46 @@ async fn a_block_one_byte_beyond_its_object_is_cut_short() {
     assert_eq!(third[1], 1, "{third}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn looks_that_are_lost_are_counted_by_kind() {
+    let fixture = Fixture::new("lost_looks").await;
+    let query = |filter: &str| {
+        format!(
+            r#"{{"kind": "InsightVizNode", "source": {{"kind": "TrendsQuery", "version": 4,
+            "series": [{{"kind": "EventsNode", "event": "a"}}], "trendsFilter": {filter}}}}}"#
+        )
+    };
+    let lines = query(r#"{"annotationsStyle": "lines", "showLabelsOnSeries": true}"#);
+    let markers = query(r#"{"annotationsStyle": "markers", "showLabelsOnSeries": true}"#);
+    fixture
+        .sql(&format!(
+            "INSERT INTO posthog_dashboarditem (id, team_id, short_id, query, saved, last_modified_at) VALUES \
+             (511, 1, 'lines', '{lines}', true, now()), (512, 1, 'markers', '{markers}', true, now()); \
+             CREATE TABLE posthog_quickfilter (id int PRIMARY KEY); \
+             CREATE TABLE posthog_quickfiltercontext (id int PRIMARY KEY, quick_filter_id int, context text); \
+             INSERT INTO posthog_quickfilter VALUES (1), (2); \
+             INSERT INTO posthog_quickfiltercontext VALUES (1, 1, 'dashboards'), (2, 2, 'logs-filters'), \
+             (3, 2, 'error-tracking-issue-filters')"
+        ))
+        .await;
+    let report = fixture.check().await;
+    let same = "Their results are the same";
+    expect(
+        &report,
+        &["warning insights [names on the lines]", same, "(2)"],
+    );
+    expect(
+        &report,
+        &["warning insights [how annotations are drawn]", same, "(1)"],
+    );
+    let looks = table(&report, "insights", "Lost looks and settings");
+    let drawn = looks
+        .iter()
+        .find(|row| row[2] == "TrendsFilter.annotationsStyle");
+    assert_eq!(drawn.unwrap()[4], "511");
+    expect(&report, &["quick filters of the lists of errors", "(1)"]);
+}
+
 // Questions that were answered wrongly.
 
 #[tokio::test(flavor = "multi_thread")]

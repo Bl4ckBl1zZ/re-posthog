@@ -757,33 +757,9 @@
   },
   "queries": {
     "ChartSettings": {
-      "lost": {
-        "annotationsScope": "which annotations a chart shows",
-        "barGap": "gap between bars",
-        "chartStyle": "look of lines and bars",
-        "colorBarsByCategory": "a colour for each bar",
-        "leftYAxisSettings": "scale, zero and grid of the left axis",
-        "legendPosition": "place of the legend",
-        "rightYAxisSettings": "scale, zero and grid of the right axis",
-        "scatter": "settings of a scatter chart",
-        "showAnnotations": "annotations turned off for a chart",
-        "showLastPointAsIncomplete": "last point drawn as not complete",
-        "showNullsAsZero": "no value drawn as 0",
-        "showPieTotal": "total in a pie",
-        "showTotalRow": "a row with the total",
-        "showXAxisBorder": "line of the axis",
-        "showXAxisTicks": "marks of the axis",
-        "showYAxisBorder": "line of the axis",
-        "stackBars100": "bars as parts of 100 %",
-        "valueLabelBackground": "look of the values on the chart",
-        "valueLabelBackgroundColor": "look of the values on the chart",
-        "valueLabelColor": "look of the values on the chart",
-        "valueLabelFontSize": "look of the values on the chart",
-        "valueLabelPosition": "look of the values on the chart",
-        "valueLabelRotation": "look of the values on the chart",
-        "xAxisDateFormat": "form of dates on the axis",
-        "xAxisTickRotation": "text of the axis turned",
-        "yAxisAtZero": "axis starts at zero"
+      "elsewhere": {
+        "leftYAxisSettings": "its own keys are named",
+        "rightYAxisSettings": "its own keys are named"
       }
     },
     "DashboardFilter": {
@@ -793,45 +769,18 @@
       }
     },
     "DataVisualizationNode": {
-      "lost": {
-        "tableSettings": "columns, colours by value and fixed columns of a table"
+      "elsewhere": {
+        "tableSettings": "its own keys are named"
       }
     },
     "FunnelsFilter": {
       "elsewhere": {
         "hiddenLegendBreakdowns": "the converter makes hidden results of it"
       },
-      "lost": {
-        "annotationsScope": "which annotations a chart shows",
-        "breakdownSorting": "order of the breakdown values",
-        "chartStyle": "look of lines and bars",
-        "legendPosition": "place of the legend",
-        "showAnnotations": "annotations turned off for a chart",
-        "showSummaryOnDashboards": "summary of a funnel on a dashboard"
-      },
       "own": [
         "customAggregationTarget",
         "useUdf"
       ]
-    },
-    "FunnelsQuery": {
-      "lost": {
-        "dataColorTheme": "colours of the insight"
-      }
-    },
-    "HeatmapSettings": {
-      "lost": {
-        "gradientPreset": "settings of a heatmap made with SQL",
-        "gradientScaleMode": "settings of a heatmap made with SQL",
-        "nullLabel": "settings of a heatmap made with SQL",
-        "nullValue": "settings of a heatmap made with SQL",
-        "sortColumn": "settings of a heatmap made with SQL",
-        "sortOrder": "settings of a heatmap made with SQL",
-        "valueColumn": "settings of a heatmap made with SQL",
-        "xAxisColumn": "settings of a heatmap made with SQL",
-        "xAxisSortOrder": "settings of a heatmap made with SQL",
-        "yAxisColumn": "settings of a heatmap made with SQL"
-      }
     },
     "InsightVizNode": {
       "own": [
@@ -848,88 +797,24 @@
         "vizSpecificOptions"
       ]
     },
-    "LifecycleFilter": {
-      "lost": {
-        "legendPosition": "place of the legend",
-        "showPercentagesOnSeries": "percentages on the bars"
-      }
-    },
     "LifecycleQuery": {
-      "lost": {
-        "dataColorTheme": "colours of the insight"
-      },
       "own": [
         "customAggregationTarget"
       ]
-    },
-    "PathsFilter": {
-      "lost": {
-        "showFullUrls": "whole addresses in paths"
-      }
-    },
-    "PathsQuery": {
-      "lost": {
-        "dataColorTheme": "colours of the insight"
-      }
     },
     "RetentionFilter": {
-      "lost": {
-        "chartStyle": "look of lines and bars",
-        "cohortLabelStartIndex": "first number of the columns",
-        "dashboardDisplay": "table, chart or both on a dashboard",
-        "selectedInterval": "the one period that the chart shows",
-        "showMeanLine": "line with the mean"
-      },
       "own": [
         "customAggregationTarget"
       ]
-    },
-    "RetentionQuery": {
-      "lost": {
-        "dataColorTheme": "colours of the insight"
-      }
     },
     "StickinessFilter": {
       "elsewhere": {
         "hiddenLegendIndexes": "the converter makes hidden results of it"
-      },
-      "lost": {
-        "chartStyle": "look of lines and bars",
-        "legendPosition": "place of the legend"
-      }
-    },
-    "StickinessQuery": {
-      "lost": {
-        "dataColorTheme": "colours of the insight"
-      }
-    },
-    "TableSettings": {
-      "lost": {
-        "conditionalFormatting": "colours of cells by their value",
-        "pinnedColumns": "columns that stay in view"
       }
     },
     "TrendsFilter": {
       "elsewhere": {
         "hiddenLegendIndexes": "the converter makes hidden results of it"
-      },
-      "lost": {
-        "annotationsScope": "which annotations a chart shows",
-        "annotationsStyle": "how annotations are drawn",
-        "chartStyle": "look of lines and bars",
-        "confidenceLevel": "width of the confidence interval",
-        "detailedResultsAggregationType": "total, average or median in the table",
-        "legendPosition": "place of the legend",
-        "metricChangeDecreaseColor": "colours of a single number",
-        "metricChangeIncreaseColor": "colours of a single number",
-        "metricColorByDirection": "colours of a single number",
-        "metricLineDecreaseColor": "colours of a single number",
-        "metricLineIncreaseColor": "colours of a single number",
-        "showAlertThresholdLines": "line of an alert on the chart",
-        "showAnnotations": "annotations turned off for a chart",
-        "showConfidenceIntervals": "confidence interval around a line",
-        "showLabelsOnSeries": "names on the lines",
-        "stackBreakdownValues": "breakdown values stacked in one bar"
       },
       "own": [
         "hideWeekends"
@@ -938,16 +823,6 @@
     "TrendsQuery": {
       "elsewhere": {
         "marketingAnalyticsCostFallback": "needs the data warehouse, which is named"
-      },
-      "lost": {
-        "dataColorTheme": "colours of the insight"
-      }
-    },
-    "YAxisSettings": {
-      "lost": {
-        "showGridLines": "grid",
-        "showTicks": "marks of the axis",
-        "startAtZero": "axis starts at zero"
       }
     }
   },

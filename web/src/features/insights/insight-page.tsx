@@ -31,6 +31,7 @@ import { DashboardsDialog, DetailsDialog, HistoryPanel } from './dialogs'
 import { QueryEditor, QueryToolbar } from './editor'
 import { InsightResult } from './insight-result'
 import { LOSS_TEXT, LossBanner } from './loss'
+import { LostLooks } from './lost-looks'
 import { PersonsPanel } from './persons-panel'
 import {
   defaultQuery,
@@ -253,6 +254,7 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
             </Button>
           </p>
         </LossBanner>
+        <LostLooks query={insight?.query} />
         {isInsightQuery(source) && <KindPicker query={source} onChange={change} />}
         <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[22rem_minmax(0,1fr)]">
           <div className="order-2 min-w-0 lg:order-1">

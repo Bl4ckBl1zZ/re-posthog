@@ -470,6 +470,14 @@ async fn dashboards(
             count,
         );
     }
+    if ctx.has_table("posthog_quickfiltercontext") {
+        let elsewhere = "id IN (SELECT quick_filter_id FROM posthog_quickfiltercontext \
+                         WHERE context IN ('error-tracking-issue-filters', 'logs-filters'))";
+        let count = ctx.found("posthog_quickfilter", elsewhere).await?;
+        let reason = "quick filters of the lists of errors and logs are kept but not shown. \
+                      Those lists have their own filters";
+        section.warn("dashboards", "", reason, count);
+    }
     const LINKS: &str = "posthog_sharingconfiguration";
     if ctx.has_table(LINKS) {
         section.fact("public links", ctx.count(LINKS, "enabled").await?);

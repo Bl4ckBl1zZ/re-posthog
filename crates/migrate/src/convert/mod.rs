@@ -25,7 +25,7 @@ mod nodes;
 mod properties;
 mod upgrade;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
 use serde::Serialize;
@@ -72,6 +72,15 @@ pub struct Note {
     pub message: String,
 }
 
+/// A setting that only changes how an insight is drawn, and that is not drawn here.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub struct LostLook {
+    /// In words, such as `place of the legend`.
+    pub what: &'static str,
+    /// In PostHog's schema, such as `TrendsFilter.legendPosition`.
+    pub key: String,
+}
+
 #[derive(Clone, PartialEq, Serialize)]
 pub struct Conversion {
     pub value: Value,
@@ -79,6 +88,8 @@ pub struct Conversion {
     pub notes: Vec<Note>,
     /// Those of the notes that change the result: why it is not `Ready`.
     pub lost: Vec<Note>,
+    /// Kept in `value`, without an effect here. The results are the same.
+    pub looks: BTreeSet<LostLook>,
 }
 
 /// Without `value`, which can hold customer data.
@@ -97,6 +108,7 @@ struct Notes {
     list: Vec<Note>,
     seen: HashSet<Note>,
     lost: Vec<Note>,
+    looks: BTreeSet<LostLook>,
     blocked: bool,
     failed: bool,
 }
@@ -156,6 +168,7 @@ impl Notes {
             outcome,
             notes: self.list,
             lost: self.lost,
+            looks: self.looks,
         }
     }
 }

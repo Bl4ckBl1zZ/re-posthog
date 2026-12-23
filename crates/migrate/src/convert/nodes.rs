@@ -5,15 +5,44 @@
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-use super::Notes;
 use super::fields::{free_key, is_blank, join, to_bool, to_int, to_number};
 use super::properties::{check_supported, clean_leaf, is_group};
+use super::{LostLook, Notes};
 
 static SCHEMA: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("posthog-query-schema.json")).unwrap_or_default()
 });
+
+/// Looks of insights that nothing here draws, by the object of the schema and its key:
+///
+/// - `what`: the words for it.
+/// - `same`: values that look the same as here, so nothing is lost.
+/// - `only_with`: another key of the same object without which PostHog does not use it.
+///
+/// The page of an insight reads the same file. Whoever builds one of them deletes its line.
+static LOST_LOOKS: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../web/src/features/insights/lost-looks.json"
+    ))
+    .unwrap_or_default()
+});
+
+fn lost_look(owner: &str, key: &str, object: &Map<String, Value>) -> Option<LostLook> {
+    let look: &'static Value = LOST_LOOKS.get(owner)?.get(key)?;
+    let value = object.get(key).filter(|value| !is_blank(value))?;
+    let is_same = look["same"]
+        .as_array()
+        .is_some_and(|same| same.contains(value));
+    let is_used = look["only_with"]
+        .as_str()
+        .is_none_or(|other| object.get(other) == Some(&Value::Bool(true)));
+    (!is_same && is_used).then(|| LostLook {
+        what: look["what"].as_str().unwrap_or_default(),
+        key: format!("{owner}.{key}"),
+    })
+}
 
 pub fn definition(name: &str) -> &'static Value {
     &SCHEMA["definitions"][name]
@@ -243,6 +272,8 @@ impl Walker<'_> {
                         self.bad(&join(path, key), "missing");
                     }
                 }
+                let looks = map.keys().filter_map(|key| lost_look(owner, key, map));
+                self.notes.looks.extend(looks);
                 let others = schema.get("additionalProperties");
                 let keys: Vec<_> = map.keys().cloned().collect();
                 for (i, (key, value)) in map.iter_mut().enumerate() {
