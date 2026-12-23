@@ -81,15 +81,24 @@ pub fn check_name(name: &str) -> Result<String, ApiError> {
     }
 }
 
-/// Adds to the activity log.
+/// Adds to the activity log, with the name that it has now. `detail` is an object.
 pub async fn log(
     db: &mut sqlx::PgConnection,
     access: &TeamAccess,
     scope: &str,
     id: Uuid,
     action: &str,
-    detail: Value,
+    mut detail: Value,
 ) -> Result<(), ApiError> {
+    // What is deleted here still has its row.
+    let name: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM destinations WHERE id = $1
+         UNION ALL SELECT name FROM batch_exports WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *db)
+    .await?;
+    detail["name"] = json!(name);
     let entry = activity::Entry {
         organization: access.team.organization_id,
         team: Some(access.team.id),

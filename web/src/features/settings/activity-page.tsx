@@ -24,6 +24,7 @@ const KINDS: Record<string, string> = {
   ProjectSecretAPIKey: 'server key',
   FeatureFlag: 'feature flag',
   AlertConfiguration: 'alert',
+  BatchExport: 'batch export',
   HogFunction: 'destination',
   SessionRecordingPlaylist: 'playlist',
   ErrorTrackingIssue: 'error',
