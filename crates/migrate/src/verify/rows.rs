@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use app_core::secrets::Secrets;
+use futures::StreamExt as _;
 use serde_json::{Value, json};
 
 use crate::check::Ctx;
@@ -51,6 +52,38 @@ const VITAL: &[(&str, &[&str])] = &[
         ],
     ),
     ("cohorts", &["project_id", "filters", "is_static"]),
+    // Clients read these.
+    (
+        "ai_prompts",
+        &[
+            "team_id",
+            "name",
+            "version",
+            "prompt",
+            "config",
+            "archived_at",
+        ],
+    ),
+    ("ai_prompt_labels", &["prompt_id"]),
+    ("early_access_features", &["team_id", "flag_id", "stage"]),
+    // These say where data goes.
+    (
+        "destinations",
+        &["team_id", "template_id", "inputs", "filters"],
+    ),
+    (
+        "batch_exports",
+        &[
+            "team_id",
+            "interval",
+            "format",
+            "bucket",
+            "endpoint",
+            "prefix",
+            "include_events",
+            "exclude_events",
+        ],
+    ),
 ];
 
 /// More changes than this are one finding.
@@ -99,7 +132,8 @@ pub async fn compare(
         section.info(entity, "", reason, Found::of(others));
     }
     section.table("Changed columns", &["what", "column", "rows"], table);
-    secrets(ctx, target, section).await
+    secrets(ctx, target, section).await?;
+    files(ctx, target, section).await
 }
 
 /// `5 filters (Ann, 2026-12-20 10:00 UTC)`, if the log says who has changed it last. Without a
@@ -161,13 +195,16 @@ async fn secrets(
     };
     let secrets = Secrets::new(&ours.secret_key.0)
         .map_err(|_| CopyError::Stop("SECRET_KEY cannot be used".into()))?;
-    let mut closed: BTreeMap<&str, Vec<i64>> = BTreeMap::new();
+    let mut closed: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     let sql = "SELECT user_id, encrypted_secret FROM totp_devices";
     let devices: Vec<(i64, Vec<u8>)> = sqlx::query_as(sql).fetch_all(target.pool()).await?;
     let mut count = devices.len();
     for (user, sealed) in devices {
         if secrets.open(&format!("totp:{user}"), &sealed).is_err() {
-            closed.entry("totp_devices").or_default().push(user);
+            closed
+                .entry("totp_devices")
+                .or_default()
+                .push(user.to_string());
         }
     }
     let sql = "SELECT id, filters->'payloads' FROM feature_flags \
@@ -181,7 +218,30 @@ async fn secrets(
             };
             count += 1;
             if secrets.open_text("flag_payload", sealed).is_err() {
-                closed.entry("feature_flags").or_default().push(flag);
+                closed
+                    .entry("feature_flags")
+                    .or_default()
+                    .push(flag.to_string());
+            }
+        }
+    }
+    for (table, column, purpose) in [
+        ("destinations", "secret_inputs", "destination:"),
+        ("batch_exports", "credentials", "batch_export:"),
+        ("alert_destinations", "sealed_url", app_alerts::URL_PURPOSE),
+    ] {
+        let sql = format!("SELECT id::text, {column} FROM {table} WHERE {column} IS NOT NULL");
+        let rows: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .fetch_all(target.pool())
+            .await?;
+        for (id, sealed) in rows {
+            count += 1;
+            let purpose = match purpose.ends_with(':') {
+                true => format!("{purpose}{id}"),
+                false => purpose.to_owned(),
+            };
+            if secrets.open_text(&purpose, &sealed).is_err() {
+                closed.entry(table).or_default().push(id);
             }
         }
     }
@@ -191,5 +251,52 @@ async fn secrets(
                       changed after the copy?";
         section.block(entity, "secret", reason, Found::of(ids));
     }
+    Ok(())
+}
+
+/// Every row that names a file must have it in the store of the new instance.
+async fn files(
+    ctx: &Ctx<'_>,
+    target: &TargetProgress,
+    section: &mut Section,
+) -> Result<(), CopyError> {
+    let Some(ours) = &ctx.config.target else {
+        return Ok(());
+    };
+    let blobs = app_replay::blob::open_later(ours).map_err(|_| {
+        CopyError::Stop("the store for files of the target cannot be opened".into())
+    })?;
+    let mut count = 0;
+    for (entity, sql) in [
+        (
+            "uploaded_media",
+            "SELECT id::text, location, NULL::bigint FROM uploaded_media",
+        ),
+        (
+            "error_symbol_sets",
+            "SELECT id::text, file_key, size FROM error_symbol_sets \
+             WHERE file_key IS NOT NULL AND content_hash IS NOT NULL",
+        ),
+    ] {
+        let rows: Vec<(String, String, Option<i64>)> =
+            sqlx::query_as(sql).fetch_all(target.pool()).await?;
+        count += rows.len();
+        let blobs = &blobs;
+        let bad = futures::stream::iter(rows)
+            .map(async |(id, key, size)| match blobs.size(&key).await {
+                Ok(there) => {
+                    let is_same = size.is_none_or(|size| u64::try_from(size) == Ok(there));
+                    (!is_same).then_some(id)
+                }
+                Err(_) => Some(id),
+            })
+            .buffer_unordered(16)
+            .filter_map(async |bad| bad)
+            .collect::<Vec<String>>()
+            .await;
+        let reason = "have no file in the store of the new instance, or a part of it";
+        section.block(entity, "file", reason, Found::of(bad));
+    }
+    section.fact("files looked for", count);
     Ok(())
 }

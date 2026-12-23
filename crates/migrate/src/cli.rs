@@ -250,7 +250,7 @@ pub async fn run(
         }
     };
     let redactor = config.redactor();
-    match execute(arguments.command, &config, out, &say, cancel).await {
+    match Box::pin(execute(arguments.command, &config, out, &say, cancel)).await {
         Ok(code) => code,
         Err(error) => {
             say(&redactor.clean(&format!("error: {error}")));
@@ -406,7 +406,7 @@ async fn work(
                 }
             };
             let source = connect(config, say, cancel).await?;
-            let report = check::run(config, &source, &*progress, fresh, say).await?;
+            let report = Box::pin(check::run(config, &source, &*progress, fresh, say)).await?;
             if let Some(path) = json {
                 std::fs::write(path, report.to_json())?;
             }
@@ -449,7 +449,7 @@ async fn work(
             let options = copy::Options {
                 many_deletes: allow_many_deletes,
             };
-            let report = copy::run(config, &source, &target, options, say).await?;
+            let report = Box::pin(copy::run(config, &source, &target, options, say)).await?;
             print(&report, format, out)
         }
         Command::Verify {
@@ -469,7 +469,7 @@ async fn work(
             };
             let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
             let source = connect(config, say, cancel).await?;
-            let report = verify::run(config, &source, &target, &options, say).await?;
+            let report = Box::pin(verify::run(config, &source, &target, &options, say)).await?;
             print(&report, format, out)
         }
         Command::Cutover {
@@ -488,11 +488,25 @@ async fn work(
                 if !without_history {
                     last_recordings(config, &source, &target, say, &cancel).await?;
                 }
-                copy::run(config, &source, &target, copy::Options::default(), say).await?;
+                Box::pin(copy::run(
+                    config,
+                    &source,
+                    &target,
+                    copy::Options::default(),
+                    say,
+                ))
+                .await?;
                 if !without_history {
                     last_events(config, &source, &target, say, &cancel).await?;
                 }
-                verify::run(config, &source, &target, &verify::Options::default(), say).await?;
+                Box::pin(verify::run(
+                    config,
+                    &source,
+                    &target,
+                    &verify::Options::default(),
+                    say,
+                ))
+                .await?;
                 // The last copy can have found something new.
                 open = cutover::open(&target, without_history).await?;
                 if open.is_empty() {

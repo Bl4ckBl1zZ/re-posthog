@@ -91,9 +91,16 @@ pub async fn copy(copy: &Copy<'_>) -> Result<(), CopyError> {
                 made.push(one);
                 continue;
             };
-            let file = match stored.get(&id) {
-                Some((old, key, size)) if *old == hash => Some((key.clone(), *size)),
-                _ => match read(copy, &place, LARGEST).await {
+            // The row can be there without its file.
+            let mut kept = None;
+            if let Some((_, key, size)) = stored.get(&id).filter(|(old, ..)| *old == hash) {
+                let there = blobs.size(key).await.ok();
+                let is_whole = there.is_some_and(|there| i64::try_from(there) == Ok(*size));
+                kept = is_whole.then(|| (key.clone(), *size));
+            }
+            let file = match kept {
+                Some(kept) => Some(kept),
+                None => match read(copy, &place, LARGEST).await {
                     Ok(Some(data)) => {
                         // The time in the name keeps the job that cleans up away from it.
                         let key = format!("symbolsets/{}", Uuid::now_v7());

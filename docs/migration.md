@@ -42,6 +42,7 @@ Events that the source has promised to delete, and still has, are left out of th
 - Every copied row: it is as it was written. A difference in keys, tokens, flags or cohorts
   stops the cutover until it is accepted, also if somebody has made it here on purpose. Other
   changes are listed. Sealed secrets must open with the current `SECRET_KEY`.
+- Every group. Those that differ are listed. Groups that are gone at the source stay here.
 - Every person: properties, distinct ids, and whether the person is identified.
 - Flags: results for 300 persons of each environment, with the rows of both sides. With
   `--old-flags` also those of the old server, for 50 persons. It gets no events from that.
