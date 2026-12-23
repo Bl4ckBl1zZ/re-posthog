@@ -21,6 +21,7 @@ const idle: QueryRun<number[]> = {
   data: undefined,
   error: null,
   isRunning: false,
+  waitsForLong: false,
   isOutdated: false,
   isCancelled: false,
   cancel: nothing,
@@ -38,6 +39,7 @@ const answer: QueryAnswer<number[]> = {
 const RUNS: [string, Partial<QueryRun<number[]>>][] = [
   ['Done', { data: answer }],
   ['Running', { isRunning: true }],
+  ['Waiting for a long one', { isRunning: true, waitsForLong: true }],
   ['The next is running', { data: answer, isRunning: true, isOutdated: true }],
   ['Stopped', { isCancelled: true }],
   ['Failed', { error: new Error('The server had a problem.') }],

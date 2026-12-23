@@ -96,6 +96,8 @@ impl Part {
         let owner = input.r#type.as_deref().unwrap_or("event");
         let raw = match owner {
             "person" => field(["person", "properties", &name]),
+            // 0 or 1, as a number.
+            "session" if name == "$is_bounce" => call("toInt", [field(["session", &name])]),
             "session" => field(["session", &name]),
             "group" => {
                 let index = input.group_type_index;
@@ -411,12 +413,5 @@ pub(crate) fn is_other(value: &Value) -> bool {
     match value {
         Value::Array(list) => list.iter().any(is_other),
         value => value.as_str() == Some(OTHER),
-    }
-}
-
-pub(crate) fn is_none(value: &Value) -> bool {
-    match value {
-        Value::Array(list) => list.iter().any(is_none),
-        value => value.as_str() == Some(NONE),
     }
 }

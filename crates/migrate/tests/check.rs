@@ -96,7 +96,7 @@ async fn finds_everything_in_the_fixtures() {
             &["warning insights [LifecycleQuery]", "(1)"],
             &["warning flags [2]", "oldest form"],
             &["warning flags [posthog_scheduledchange]", "(1)"],
-            &["warning products [AI]"],
+            &["info products [AI]", "all that it has here is copied"],
             &["warning organisations", "being deleted", "(1)"],
             &["warning events [environment 4]", "no longer exists", "(3)"],
             &["info events", "before 2010", "(2)"],

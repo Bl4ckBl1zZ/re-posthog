@@ -17,10 +17,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, any};
 use axum::{Extension, Router};
 use bytes::Bytes;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
-use sqlx::Row;
 use sqlx::types::Json as Stored;
+use sqlx::{PgPool, Row as _};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -31,7 +31,7 @@ use crate::model::Definitions;
 use crate::request::{self, FlagsRequest};
 use crate::response::{FlagsResponse, Shape};
 use crate::store::{self, Deadline, store, weak_etag};
-use crate::{PAYLOAD_PURPOSE, config, surveys};
+use crate::{PAYLOAD_PURPOSE, config, suppression, surveys};
 
 type Parameters = Query<HashMap<String, String>>;
 
@@ -202,13 +202,16 @@ async fn evaluate_flags(
 
     let request = FlagsRequest::decode(&headers, parameter("compression"), &body)?;
     let team = team_of(&context, request.token()?, deadline).await?;
-    let surveys = match with_config {
-        true => surveys::remote_config(&context, &team).await,
-        false => Value::Null,
+    let (surveys, suppressed) = match with_config {
+        true => tokio::join!(
+            surveys::remote_config(&context, &team),
+            suppression::rules(&context, &team, deadline),
+        ),
+        false => Default::default(),
     };
     let config = |has_flags| {
         with_config.then(|| {
-            let mut config = config::build(&team, has_flags, &headers);
+            let mut config = config::build(&team, has_flags, &suppressed, &headers);
             config.insert("surveys".into(), surveys.clone());
             config
         })
@@ -540,8 +543,12 @@ async fn array_config(
         Err(SdkError::UnknownToken) => return Ok(StatusCode::NOT_FOUND.into_response()),
         team => team?,
     };
-    let mut config = config::build(&team, has_flags(&context, &team, deadline).await, &headers);
-    let surveys = surveys::remote_config(&context, &team).await;
+    let (has_flags, suppressed, surveys) = tokio::join!(
+        has_flags(&context, &team, deadline),
+        suppression::rules(&context, &team, deadline),
+        surveys::remote_config(&context, &team),
+    );
+    let mut config = config::build(&team, has_flags, &suppressed, &headers);
     config.insert("surveys".into(), surveys);
     if !script {
         return Ok((cached, Value::Object(config).to_string()).into_response());
@@ -596,6 +603,46 @@ async fn surveys(
 }
 
 /// Early access features, and web experiments, of which there are none.
+/// Drafts and running experiments that change pages. They come from PostHog, where people
+/// make them with the toolbar. posthog-js applies them if `disable_web_experiments` is
+/// false; drafts are for its preview.
+async fn web_experiments(postgres: &PgPool, team: TeamId) -> Result<Vec<Value>, sqlx::Error> {
+    type Row = (i64, String, DateTime<Utc>, String, Value, Option<Value>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT e.id, e.name, e.created_at, f.key, f.filters, e.variants \
+         FROM experiments e JOIN feature_flags f ON f.id = e.feature_flag_id \
+         WHERE e.team_id = $1 AND e.type = 'web' AND e.deleted_at IS NULL AND NOT e.archived \
+         AND e.end_date IS NULL ORDER BY e.created_at DESC, e.id DESC",
+    )
+    .bind(team)
+    .fetch_all(postgres)
+    .await?;
+    let shown = rows
+        .into_iter()
+        .map(|(id, name, created_at, key, filters, changes)| {
+            let changes = changes.unwrap_or_default();
+            // The shares are those of the flag, which may have changed since.
+            let of_flag = filters["multivariate"]["variants"].as_array();
+            let variants = of_flag
+                .filter(|variants| !variants.is_empty())
+                .map(|variants| {
+                    let variants = variants.iter().filter_map(|variant| {
+                        let key = variant["key"].as_str()?;
+                        let mut shown = changes[key].as_object().cloned().unwrap_or_default();
+                        let share = variant["rollout_percentage"].clone();
+                        shown.insert("rollout_percentage".into(), share);
+                        Some((key.to_owned(), Value::Object(shown)))
+                    });
+                    Value::Object(variants.collect())
+                });
+            json!({
+                "id": id, "name": name, "created_at": created_at, "feature_flag_key": key,
+                "variants": variants.unwrap_or(changes),
+            })
+        });
+    Ok(shown.collect())
+}
+
 async fn sdk_list(
     State(context): State<Context>,
     Query(query): Parameters,
@@ -626,7 +673,9 @@ async fn sdk_list(
         team => team?,
     };
     if !uri.path().contains("early_access") {
-        return Ok(Json(json!({"experiments": []})).into_response());
+        let found = web_experiments(&context.postgres, team.id).await;
+        let experiments = found.map_err(|error| SdkError::unavailable(error.into()))?;
+        return Ok(Json(json!({"experiments": experiments})).into_response());
     }
     let address = format!("http://localhost/?{}", uri.query().unwrap_or_default());
     let address = address.parse::<reqwest::Url>().ok();

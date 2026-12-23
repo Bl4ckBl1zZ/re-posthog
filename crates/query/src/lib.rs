@@ -36,7 +36,8 @@ pub fn jobs() -> Vec<Arc<dyn JobHandler>> {
 }
 
 /// Background work, until `stop`.
-pub async fn run(_context: Context, stop: CancellationToken) -> anyhow::Result<()> {
+pub async fn run(context: Context, stop: CancellationToken) -> anyhow::Result<()> {
     stop.cancelled().await;
+    context.query.stop();
     Ok(())
 }

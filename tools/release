@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Builds and tests the images of a release on this machine, for both architectures.
+# Usage: tools/release [arm64|amd64 ...]            build and test, as analytics:<arch>
+#        tools/release --push <image>:<tag>         publish what was built: <tag>-arm64,
+#                                                   <tag>-amd64, and <tag> for both
+# Nothing is compiled under emulation. The builder may use 4 GB (BUILD_MEMORY) and
+# compiles 3 crates at once (BUILD_JOBS): one of them can take more than 1 GB, and
+# with too little memory for all of them the build takes hours. The first build takes about half an hour
+# per architecture, later ones reuse the dependencies. With the slots of this project:
+#   dev run --mem 4 <lane> <worktree> -- tools/release
+# Running the image of the other architecture needs qemu in binfmt_misc. Without it, that
+# image is built, but not started.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+builder=analytics-release
+# The memory is for one build.
+exec 9> "/tmp/$builder.lock"
+flock 9
+native=$(docker version -f '{{.Server.Arch}}')
+
+if [[ ${1:-} == --push ]]; then
+  image=$2
+  for arch in arm64 amd64; do
+    [[ $(docker image inspect -f '{{index .Config.Labels "tested"}}' "analytics:$arch-tested") == yes ]] || { echo "analytics:$arch was not tested here" >&2; exit 1; }
+    docker tag "analytics:$arch" "$image-$arch"
+    docker push "$image-$arch"
+  done
+  docker buildx imagetools create -t "$image" "$image-arm64" "$image-amd64"
+  exit
+fi
+
+if ! docker buildx inspect "$builder" > /dev/null 2>&1; then
+  # Docker Hub limits downloads. The digests in the Dockerfile protect against others.
+  config=$(mktemp)
+  printf '[registry."docker.io"]\n  mirrors = ["mirror.gcr.io"]\n' > "$config"
+  docker buildx create --name "$builder" --driver docker-container --buildkitd-config "$config" \
+    --driver-opt "memory=${BUILD_MEMORY:-4g},memory-swap=${BUILD_MEMORY:-4g}" > /dev/null
+  rm "$config"
+fi
+# A copy without .git, as in a slot, has the commit in a file.
+if [[ -s .commit ]]; then COMMIT=$(< .commit); fi
+commit=${COMMIT:-$(git describe --always --dirty --abbrev=40 --exclude '*' 2> /dev/null || echo unknown)}
+architectures=("$@")
+if ((!$#)); then architectures=("$native" "$([[ $native == amd64 ]] && echo arm64 || echo amd64)"); fi
+for arch in "${architectures[@]}"; do
+  echo "==> $arch of $commit"
+  started=$SECONDS
+  # File times in the image, so that the same sources give the same image.
+  SOURCE_DATE_EPOCH=315532800 docker buildx build --builder "$builder" --platform "linux/$arch" --load --provenance=false --progress plain \
+    --build-arg CARGO_BUILD_JOBS="${BUILD_JOBS:-3}" --build-arg COMMIT="$commit" --label "org.opencontainers.image.revision=$commit" \
+    --label org.opencontainers.image.source=https://github.com/Bl4ckBl1zZ/re-posthog -t "analytics:$arch" .
+  echo "==> built in $((SECONDS - started)) s"
+  if [[ $arch == "$native" ]] || docker run --rm --platform "linux/$arch" "analytics:$arch" openapi > /dev/null 2>&1; then
+    bash deploy/test/image.sh "analytics:$arch" "${SMOKE_PORT:-8000}"
+    printf 'FROM analytics:%s\nLABEL tested=yes\n' "$arch" | docker buildx build --builder default --platform "linux/$arch" -q -t "analytics:$arch-tested" - > /dev/null
+  else
+    echo "==> NOT TESTED: this machine cannot run $arch. tools/release --push refuses it."
+  fi
+done

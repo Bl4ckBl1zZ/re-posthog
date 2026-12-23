@@ -1,14 +1,13 @@
 import { useQueryRun } from '@/api/query'
 import { useCurrentProject } from '@/app/session'
 import { TimeSeriesChart, type TrendResult } from '@/charts'
-import { Banner } from '@/components/banner'
 import { Panel } from '@/components/page'
 import { QueryView } from '@/components/query-view'
 import { EmptyState } from '@/components/states'
 import { formatNumber } from '@/lib/format'
 
 import { type Experiment, type Exposures, exposureSpec } from './api'
-import { formatP } from './results'
+import { Findings } from './findings'
 
 const MULTIPLE = '$multiple'
 
@@ -26,12 +25,15 @@ export function ExposuresPanel({ experiment }: { experiment: Experiment }) {
 }
 
 function Chart({ exposures, computedAt, timezone }: { exposures: Exposures; computedAt: string; timezone: string }) {
-  const { timeseries, total_exposures: totals, sample_ratio_mismatch: mismatch } = exposures
+  const { timeseries, total_exposures: totals, health_findings: findings } = exposures
   if (Object.values(totals).every((count) => count === 0)) {
     return (
-      <EmptyState title="Nobody yet">
-        People appear here when your code asks for the flag and the SDK sends <code>$feature_flag_called</code>.
-      </EmptyState>
+      <>
+        <Findings findings={findings} />
+        <EmptyState title="Nobody yet">
+          People appear here when your code asks for the flag and the SDK sends <code>$feature_flag_called</code>.
+        </EmptyState>
+      </>
     )
   }
   const lines: TrendResult[] = timeseries
@@ -40,12 +42,7 @@ function Chart({ exposures, computedAt, timezone }: { exposures: Exposures; comp
   const several = totals[MULTIPLE] ?? 0
   return (
     <div className="flex flex-col gap-3">
-      {mismatch && mismatch.p_value < 0.001 && (
-        <Banner tone="warning">
-          The variants do not have the shares that the flag gives them (p = {formatP(mismatch.p_value)}). Results may be wrong:
-          check that every variant sends its events.
-        </Banner>
-      )}
+      <Findings findings={findings} />
       <ul className="flex flex-wrap gap-x-6 gap-y-1">
         {lines.map(({ label, count }) => (
           <li key={label}>

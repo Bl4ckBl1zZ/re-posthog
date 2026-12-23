@@ -37,3 +37,5 @@ BEGIN
   END LOOP;
 END $$;
 DROP SCHEMA hand CASCADE;
+-- What a new organisation has in PostHog. The database itself has no default for them.
+UPDATE posthog_organization SET members_can_use_personal_api_keys = true, allow_publicly_shared_resources = true;

@@ -23,7 +23,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import check
 import compare
-from broad import Broad
+from broad import Broad, point_of
 import collect
 from collect import Gone, Run, Side, load, save, tidy
 from diff import judge, recognised
@@ -615,12 +615,38 @@ class PartsTest(unittest.TestCase):
         self.assertEqual(broad.behind({"source": query, "funnelStep": -2, "funnelStepBreakdown": 5})["point"],
                          {"funnelStep": -2, "funnelStepBreakdown": "cohort payers"})
 
+    def test_people_of_the_previous_period_and_sessions(self):
+        rows = [{"compare_label": name, "order": 0, "days": days, "data": data} for name, days, data in (
+            ("current", ["2026-10-08", "2026-10-09"], [1, 2]), ("previous", ["2026-10-01", "2026-10-02"], [9, 3]))]
+        point = point_of({"kind": "TrendsQuery"}, rows)
+        self.assertEqual((point["compare"], point["day"]), ("previous", "2026-10-08"))
+        self.stop_at = 0
+        broad = Broad(self.make(), {"b": "7", "a": "7"})
+        broad.without_profile = {}
+        broad.ask = lambda _: {"results": [[{"session_id": "s1"}], [{"id": "7"}]]}
+        self.assertEqual(broad.behind({"source": {"kind": "FunnelsQuery"}})["people"], ["a", "s1"])
+
+    def test_only_some_questions(self):
+        self.stop_at = 0
+        broad = Broad(self.make(), {})
+        broad.only = {"b"}
+        broad.block = lambda block, _: (dict.fromkeys(block, 1), {})
+        self.assertEqual(broad.all("wide utc", {"a": {}, "b": {}})[0], {"b": 1})
+        self.assertEqual(broad.all("web utc", {"a": {}})[0], {})
+
     def test_parts_of_another_recording(self):
         self.stop_at = 0
         self.assertIsNone(self.make().run("load"))
         self.assertEqual(self.asked, [])
         with self.assertRaisesRegex(RuntimeError, "another users"):
             self.make(users=3).run()
+        run = self.make()
+        loaded = {"meta": {**run.identity(), "definitions": {}}, "sent_at": [], "missing": run.traffic.n}
+        run.count = lambda: 0
+        with self.assertRaisesRegex(RuntimeError, "another definitions"):
+            run.go_on_from(loaded)
+        with mock.patch.dict(os.environ, QUESTIONS="a"), self.assertRaisesRegex(RuntimeError, "has 0 of"):
+            run.go_on_from(loaded)
 
     def test_an_error_is_asked_again(self):
         parts = collect.Parts(self.folder)

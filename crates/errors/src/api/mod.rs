@@ -4,6 +4,7 @@ mod issues;
 mod queries;
 mod releases;
 mod rules;
+mod spikes;
 mod symbols;
 
 use app_core::activity::{self, Entry};
@@ -35,6 +36,7 @@ pub fn routes() -> OpenApiRouter<Context> {
         .routes(routes!(rules::list, rules::create))
         .routes(routes!(rules::update, rules::delete))
         .routes(routes!(rules::reorder))
+        .routes(routes!(spikes::get, spikes::update))
         .routes(routes!(releases::list, releases::create))
         .routes(routes!(releases::by_hash))
         .routes(routes!(symbols::list))

@@ -428,6 +428,7 @@ impl Consumer {
             let items = places.iter().map(|&at| app_errors::Item {
                 uuid: pending[at].captured.uuid,
                 timestamp: pending[at].built.timestamp,
+                is_historical: pending[at].captured.historical_migration,
                 properties: std::mem::take(&mut pending[at].built.properties),
             });
             let items: Vec<app_errors::Item> = items.collect();
@@ -723,7 +724,7 @@ impl Consumer {
         let mut rows = Rows::default();
         let mut insert = 0;
         let mut person_json = PersonJson::default();
-        let live = self.context.live.has_readers();
+        let watched = self.context.live.watched();
         let mut live_events = vec![];
         for (n, one) in pending.into_iter().enumerate() {
             let Pending {
@@ -807,15 +808,15 @@ impl Consumer {
                 session_id: &built.session_id,
                 historical_migration: captured.historical_migration,
             });
-            if live {
-                live_events.push(LiveEvent {
+            if watched.contains(&team) {
+                live_events.extend(self.context.live.hold(LiveEvent {
                     team_id: team,
                     uuid: captured.uuid,
                     event: built.event.into(),
                     distinct_id: built.distinct_id.into(),
                     timestamp: built.timestamp,
                     properties: built.properties.into(),
-                });
+                }));
             }
         }
         // A later attempt can have rows of another size, from another GeoIP database.

@@ -329,6 +329,15 @@ fn prepare(
     }
     let secret_keys = template.inputs.iter().filter(|input| input.secret);
     let secret_keys: Vec<&str> = secret_keys.map(|input| input.key).collect();
+    // The form sends all fields. Who makes one with the API and leaves some out gets what the
+    // form starts with, and not an empty message. Null is empty on purpose.
+    if old.is_none() {
+        for field in &template.inputs {
+            if !field.secret && !field.default.is_null() && !new.contains_key(field.key) {
+                new.insert(field.key.to_owned(), field.default.clone());
+            }
+        }
+    }
     // Unreadable secrets are the same as none.
     let kept = old.and_then(|old| old.secrets(&context.secrets).ok());
     let mut kept = kept.unwrap_or_default();

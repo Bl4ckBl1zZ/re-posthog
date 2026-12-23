@@ -14,12 +14,16 @@ use sqlx::types::Json;
 use uuid::Uuid;
 
 use crate::fingerprint::{self, Fingerprint};
+use crate::messages::{self, Change};
+use crate::releases::{self, Release, Wanted};
 use crate::rules::{self, Rule};
 use crate::stack::{self, Exception, Frame, RawFrame, Stack, clean, shortened};
 use crate::symbols::{Maps, Symbols, choose};
 
 pub const EVENT: &str = "$exception";
 const MAX_NAME: usize = 255;
+/// It is in every message about the issue. The whole text stays in the events.
+const MAX_DESCRIPTION: usize = 255;
 /// Frames in one statement.
 const FRAMES: usize = 500;
 /// Known frames, so that they are not written with every event.
@@ -29,6 +33,8 @@ const KNOWN_FRAMES: u64 = 50_000;
 pub struct Item {
     pub uuid: Uuid,
     pub timestamp: DateTime<Utc>,
+    /// Brought in later. Nobody gets a message about it.
+    pub is_historical: bool,
     /// JSON.
     pub properties: String,
 }
@@ -44,6 +50,7 @@ pub struct Processor {
 struct Work {
     uuid: Uuid,
     timestamp: DateTime<Utc>,
+    is_historical: bool,
     properties: BTreeMap<String, Box<RawValue>>,
     list: Vec<Exception>,
     /// From the best to the oldest.
@@ -140,6 +147,13 @@ impl Processor {
         let scripts: HashSet<_> = scripts.collect();
         let scripts: Vec<_> = scripts.into_iter().collect();
         let maps = self.symbols.load(team, &scripts).await?;
+        let wanted: Vec<Wanted> = works.iter().map(|work| work.release(&maps)).collect();
+        let found = releases::find(&self.context.postgres, team, &wanted).await?;
+        for (work, release) in works.iter_mut().zip(found) {
+            if let Some(release) = release {
+                work.set_release(&release);
+            }
+        }
         for (n, work) in works.iter_mut().enumerate() {
             if n % 20 == 19 {
                 tokio::task::yield_now().await;
@@ -202,14 +216,20 @@ impl Processor {
                 }
                 _ => continue,
             };
-            sqlx::query(
+            let mut transaction = self.context.postgres.begin().await?;
+            let opened = sqlx::query(
                 "UPDATE error_issues SET status = 'active', resolved_at = NULL \
                  WHERE id = $1 AND team_id = $2 AND status = 'resolved'",
             )
             .bind(id)
             .bind(team)
-            .execute(&self.context.postgres)
+            .execute(&mut *transaction)
             .await?;
+            if opened.rows_affected() == 1 && !work.is_historical {
+                let change = Change::Reopened(Some(work.timestamp));
+                messages::send(&self.context, &mut transaction, team, id, change).await?;
+            }
+            transaction.commit().await?;
             for issue in issues.values_mut().filter(|issue| issue.id == id) {
                 "active".clone_into(&mut issue.status);
             }
@@ -267,7 +287,7 @@ impl Processor {
         .bind(id)
         .bind(team)
         .bind(shortened(&clean(&name), MAX_NAME))
-        .bind(clean(&description))
+        .bind(shortened(&clean(&description), MAX_DESCRIPTION))
         .bind(assignee.or(work.assignee))
         .bind(first_seen)
         .execute(&mut *transaction)
@@ -288,6 +308,10 @@ impl Processor {
             let known = self.known_issues(team, &[fingerprint]).await?;
             let known = known.into_values().next();
             return known.ok_or_else(|| ApiError::Unavailable("The issue changes now.".into()));
+        }
+        if !work.is_historical {
+            let change = Change::Created(work.timestamp);
+            messages::send(&self.context, &mut transaction, team, id, change).await?;
         }
         transaction.commit().await?;
         Ok(Issue {
@@ -365,12 +389,53 @@ impl Work {
         Ok(Self {
             uuid: item.uuid,
             timestamp: item.timestamp,
+            is_historical: item.is_historical,
             properties,
             list,
             fingerprints: vec![],
             seen: Map::new(),
             assignee: None,
         })
+    }
+
+    /// Before the stacks are resolved.
+    fn release(&self, maps: &Maps) -> Wanted {
+        let text = |key: &str| read_text(&self.properties, key);
+        let id = text("$release_id").and_then(|id| id.parse().ok());
+        let build = match read(&self.properties, "$app_build") {
+            Some(Value::String(build)) => Some(build),
+            Some(Value::Number(build)) => Some(build.to_string()),
+            _ => None,
+        };
+        let hash = text("$app_namespace").and_then(|app| {
+            let version = text("$app_version");
+            releases::hash(&app, version.as_deref(), build.as_deref())
+        });
+        let raw = self.list.iter().filter_map(|one| match &one.stack {
+            Some(Stack::Raw { frames }) => Some(frames),
+            _ => None,
+        });
+        let scripts = raw.flatten().filter_map(|raw| RawFrame(raw).script());
+        let names = scripts.flat_map(|script| [script.chunk_id, script.url]);
+        let used = names
+            .flatten()
+            .filter(|name| matches!(maps.get(name), Some(Ok(_))));
+        let symbols: HashSet<String> = used.collect();
+        Wanted {
+            id,
+            hash,
+            symbols: symbols.into_iter().collect(),
+        }
+    }
+
+    fn set_release(&mut self, release: &Release) {
+        let (info, app) = release.properties();
+        self.properties
+            .insert("$exception_release".to_owned(), raw(&info));
+        for (key, value) in app {
+            let own = self.properties.entry(key.to_owned());
+            own.or_insert_with(|| raw(&value));
+        }
     }
 
     fn resolve(&mut self, maps: &Maps) {

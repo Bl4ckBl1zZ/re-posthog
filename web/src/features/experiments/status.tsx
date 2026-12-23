@@ -6,6 +6,7 @@ const STATUS = {
   draft: { label: 'Draft', tone: undefined },
   running: { label: 'Running', tone: 'success' },
   paused: { label: 'Paused', tone: 'warning' },
+  exposure_frozen: { label: 'Frozen', tone: 'info' },
   stopped: { label: 'Ended', tone: 'info' },
 } as const
 

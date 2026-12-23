@@ -472,20 +472,24 @@ const READ: &str = "\
       (SELECT sum(hashtextextended(concat(id, ':', xmin), 0)) \
        FROM cohorts WHERE project_id = $2), \
       (SELECT sum(hashtextextended(concat(type_index, ':', xmin), 0)) \
-       FROM group_types WHERE project_id = $2), $3::text) AS fingerprint) \
+       FROM group_types WHERE project_id = $2), \
+      (SELECT sum(DISTINCT hashtextextended(feature_flag_id::text, 0)) \
+       FROM experiments WHERE team_id = $1 AND deleted_at IS NULL), $3::text) AS fingerprint) \
     SELECT 0 AS kind, 0::bigint AS id, fingerprint AS key, '' AS name, false AS active, \
       false AS ensure_experience_continuity, 0 AS version, '' AS evaluation_runtime, \
       '' AS bucketing_identifier, '{}'::text[] AS evaluation_contexts, \
-      false AS has_encrypted_payloads, NULL::jsonb AS filters FROM state \
+      false AS has_encrypted_payloads, false AS has_experiment, NULL::jsonb AS filters \
+      FROM state \
     UNION ALL SELECT 1, id, key, name, active, ensure_experience_continuity, version, \
       evaluation_runtime, bucketing_identifier, evaluation_contexts, has_encrypted_payloads, \
-      filters FROM feature_flags \
+      EXISTS (SELECT FROM experiments e WHERE e.feature_flag_id = feature_flags.id \
+        AND e.deleted_at IS NULL), filters FROM feature_flags \
       WHERE team_id = $1 AND deleted_at IS NULL \
       AND (SELECT fingerprint FROM state) IS DISTINCT FROM $4 \
-    UNION ALL SELECT 2, id, '', '', is_static, false, 0, '', '', '{}', false, filters \
+    UNION ALL SELECT 2, id, '', '', is_static, false, 0, '', '', '{}', false, false, filters \
       FROM cohorts WHERE project_id = $2 AND deleted_at IS NULL \
       AND (SELECT fingerprint FROM state) IS DISTINCT FROM $4 \
-    UNION ALL SELECT 3, type_index, group_type, '', false, false, 0, '', '', '{}', false, NULL \
+    UNION ALL SELECT 3, type_index, group_type, '', false, false, 0, '', '', '{}', false, false, NULL \
       FROM group_types WHERE project_id = $2 \
       AND (SELECT fingerprint FROM state) IS DISTINCT FROM $4 \
     ORDER BY kind, key";
@@ -530,6 +534,7 @@ async fn read(
                 bucketing_identifier: row.try_get("bucketing_identifier")?,
                 evaluation_contexts: row.try_get("evaluation_contexts")?,
                 has_encrypted_payloads: row.try_get("has_encrypted_payloads")?,
+                has_experiment: row.try_get("has_experiment")?,
                 filters,
                 undecodable,
             }),

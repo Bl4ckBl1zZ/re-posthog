@@ -48,7 +48,10 @@ jobs:
           load: true
           tags: analytics:test
           # Shows the image on the page of the repository.
-          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          build-args: COMMIT=${{ github.sha }}
           provenance: false
           cache-from: type=gha,scope=image-${{ matrix.arch }}
           cache-to: type=gha,scope=image-${{ matrix.arch }},mode=max

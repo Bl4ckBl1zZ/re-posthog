@@ -132,6 +132,8 @@ pub(crate) struct Range {
     pub is_widened: bool,
     /// Monday is 1. `None` for all.
     pub days_of_week: Option<Vec<u32>>,
+    /// Only the first and the last interval count, not what is between them.
+    pub only_ends: bool,
 }
 
 /// One point on the axis of time.
@@ -231,6 +233,7 @@ impl Range {
             to,
             is_widened,
             days_of_week: None,
+            only_ends: false,
         };
         let mut days = input.days_of_week.clone().unwrap_or_default();
         days.sort_unstable();
@@ -387,14 +390,26 @@ impl Range {
             compare(CompareOp::GtEq, time.clone(), self.moment(self.first())),
             compare(CompareOp::LtEq, time.clone(), self.end()),
         ];
-        all.extend(self.weekdays(time));
+        all.extend(self.gaps(time));
         all
     }
 
-    pub fn weekdays(&self, time: &Expr) -> Option<Expr> {
-        let days = self.days_of_week.as_ref()?;
-        let days = days.iter().map(|day| i64::from(*day).into());
-        Some(is_in(call("toDayOfWeek", [time.clone()]), days))
+    /// The conditions that leave out parts of the range.
+    pub fn gaps(&self, time: &Expr) -> Vec<Expr> {
+        let mut all = vec![];
+        if let Some(days) = &self.days_of_week {
+            let days = days.iter().map(|day| i64::from(*day).into());
+            all.push(is_in(call("toDayOfWeek", [time.clone()]), days));
+        }
+        if self.only_ends {
+            let first_end = self.interval.shift(self.align(self.from), 1);
+            let last = self.align(self.to);
+            all.push(or([
+                compare(CompareOp::Lt, time.clone(), self.moment(first_end)),
+                compare(CompareOp::GtEq, time.clone(), self.moment(last)),
+            ]));
+        }
+        all
     }
 
     pub fn buckets(&self) -> Result<Vec<Bucket>, String> {

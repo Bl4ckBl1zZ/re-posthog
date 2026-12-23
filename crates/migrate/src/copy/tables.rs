@@ -11,7 +11,7 @@ use super::env::Env;
 use super::row::{Old, bytes, hex, plain, sha256};
 use super::write::{Gone, Need, Notes, PLAIN, Ref, Row, Target};
 use crate::convert::{
-    CohortRow, Conversion, FlagRow, Outcome, convert_action, convert_cohort,
+    CohortRow, Conversion, FlagRow, Outcome, cohort_columns, convert_action, convert_cohort,
     convert_dashboard_filters, convert_flag, convert_insight, convert_tile_overrides,
 };
 use crate::crypto::Opened;
@@ -1140,14 +1140,15 @@ fn cohort(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         query: given(old.get("query")),
         is_static,
     });
-    let filters = cx.converted(&old.id("id"), conversion);
+    let (filters, query) = cohort_columns(cx.converted(&old.id("id"), conversion));
     one(json!({
         "id": old.get("id"),
         "project_id": cx.project(old),
         "name": old.any_text(&["name"]),
         "description": old.any_text(&["description"]),
         "is_static": is_static,
-        "filters": or_empty(filters),
+        "filters": filters,
+        "query": query,
         "created_by": old.get("created_by_id"),
         "created_at": old.time(&["created_at"]),
         "updated_at": old.time(&["created_at"]),

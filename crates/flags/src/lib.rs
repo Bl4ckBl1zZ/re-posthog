@@ -19,6 +19,7 @@ pub mod response;
 mod schedule;
 mod sdk;
 pub mod store;
+mod suppression;
 pub mod surveys;
 
 use std::sync::Arc;

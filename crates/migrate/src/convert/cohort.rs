@@ -107,7 +107,22 @@ const BEHAVIORAL_KEYS: &[&str] = &[
     "explicit_datetime_to",
 ];
 
-/// The value is `{"filters": ..., "query": ...}` for the columns of the same name.
+/// The columns `filters` and `query` of ours from the value of [`convert_cohort`]. What could
+/// not be converted is kept whole in `filters`, where nothing can read it.
+pub fn cohort_columns(value: Value) -> (Value, Value) {
+    let or_empty = |value: Value| if value.is_null() { json!({}) } else { value };
+    match value {
+        Value::Object(mut row) if row.get("groups").is_none_or(is_blank) => {
+            let mut take = |name: &str| row.remove(name).unwrap_or(Value::Null);
+            let query = take("query");
+            (or_empty(take("filters")), query)
+        }
+        other => (or_empty(other), Value::Null),
+    }
+}
+
+/// The value is `{"filters": ..., "query": ...}` for the columns of the same name, see
+/// [`cohort_columns`].
 pub fn convert_cohort(row: CohortRow) -> Conversion {
     if [row.filters, row.groups, row.query]
         .into_iter()

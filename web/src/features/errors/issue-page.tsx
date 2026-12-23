@@ -255,6 +255,7 @@ function Body({ issue, scope }: { issue: IssueDetail; scope: Scope }) {
     },
     { id: 'page', header: 'Page', cell: ({ properties }) => <Text value={properties.$current_url} /> },
     { id: 'browser', header: 'Browser', cell: ({ properties }) => <Text value={properties.$browser} /> },
+    { id: 'release', header: 'Release', cell: ({ properties }) => <Text value={releaseOf(properties)} /> },
     {
       id: 'recording',
       header: 'Recording',
@@ -324,6 +325,13 @@ function Recording({ event }: { event: IssueEvent }) {
       Watch
     </Link>
   )
+}
+
+/** Name and version of the app, if the server found them. */
+function releaseOf({ $exception_release: release }: Record<string, unknown>): string | undefined {
+  if (typeof release !== 'object' || release === null) return undefined
+  const { project, version } = release as { project?: unknown; version?: unknown }
+  return [project, version].filter((part) => typeof part === 'string').join(' ')
 }
 
 type EventTab = 'stack' | 'properties'

@@ -167,13 +167,25 @@ const FIELDS: &[&str] = &[
     "median_conversion_time",
 ];
 
-/// A text for each value that is equal if both servers mean the same.
+/// PostHog subtracts seconds since 1970 as floats, which are 0.00000024 apart in our days. So
+/// a time between two events can be off by that, there and not here.
+const TIMES: &[&str] = &["average_conversion_time", "median_conversion_time"];
+const NEAR_SECONDS: f64 = 0.000_001;
+
+/// What people have sent, or can have: never shown.
+const NAMES: &[&str] = &["breakdown", "breakdown_value", "source", "target"];
+
+/// A text for each value that is equal if both servers mean the same. It only says of
+/// `TIMES` that they are there.
 fn plain(value: &Value) -> String {
     match value {
         Value::Object(fields) => {
             let mut parts: Vec<String> = { fields.iter() }
                 .filter(|(name, value)| FIELDS.contains(&name.as_str()) && !value.is_null())
-                .map(|(name, value)| format!("{name}:{}", plain(value)))
+                .map(|(name, value)| match value {
+                    Value::Number(_) if TIMES.contains(&name.as_str()) => format!("{name}:time"),
+                    _ => format!("{name}:{}", plain(value)),
+                })
                 .collect();
             parts.sort_unstable();
             format!("{{{}}}", parts.join(","))
@@ -192,14 +204,119 @@ fn plain(value: &Value) -> String {
     }
 }
 
-/// The rows or series without their order, which is open where numbers are equal.
-fn numbers(results: &Value) -> Vec<String> {
-    let mut parts: Vec<String> = match results {
-        Value::Array(list) => list.iter().map(plain).collect(),
-        other => vec![plain(other)],
+/// Whether there is anything in it but noughts, names and empty rows.
+fn has_numbers(results: &Value) -> bool {
+    const COUNTS: &[&str] = &[
+        "data",
+        "count",
+        "aggregated_value",
+        "values",
+        "value",
+        "bins",
+    ];
+    match results {
+        Value::Object(fields) => COUNTS
+            .iter()
+            .filter_map(|name| fields.get(*name))
+            .any(has_numbers),
+        Value::Array(list) => list.iter().any(has_numbers),
+        Value::Number(number) => number.as_f64() != Some(0.0),
+        Value::String(text) => !text.is_empty(),
+        _ => false,
+    }
+}
+
+fn is_same_time(there: &Value, here: &Value) -> bool {
+    let is_near = |(there, here): (f64, f64)| (there - here).abs() <= NEAR_SECONDS;
+    plain(there) == plain(here) || there.as_f64().zip(here.as_f64()).is_some_and(is_near)
+}
+
+/// Where two answers differ first, and what is there and here.
+type Difference = (String, Value, Value);
+
+/// Numbers that were counted as they are. Of all else only what it is.
+fn shown(value: &Value, is_counted: bool) -> Value {
+    match value {
+        Value::Number(_) if is_counted => value.clone(),
+        Value::Number(_) => json!("a number"),
+        Value::String(_) => json!("a text"),
+        Value::Array(_) => json!("a list"),
+        Value::Object(_) => json!("fields"),
+        Value::Null => json!("nothing"),
+        Value::Bool(_) => json!("yes or no"),
+    }
+}
+
+/// `is_counted`: in a field that holds numbers of an insight. Rows of SQL can hold anything.
+fn difference(there: &Value, here: &Value, at: &str, is_counted: bool) -> Option<Difference> {
+    match (there, here) {
+        (Value::Object(old), Value::Object(new)) => FIELDS.iter().find_map(|name| {
+            let old = old.get(*name).unwrap_or(&Value::Null);
+            let new = new.get(*name).unwrap_or(&Value::Null);
+            if TIMES.contains(name) && is_same_time(old, new) {
+                return None;
+            }
+            difference(old, new, &format!("{at}.{name}"), !NAMES.contains(name))
+        }),
+        (Value::Array(old), Value::Array(new)) if old.len() != new.len() => {
+            Some((format!("{at}.length"), json!(old.len()), json!(new.len())))
+        }
+        (Value::Array(old), Value::Array(new)) => { old.iter().zip(new).enumerate() }
+            .find_map(|(n, (old, new))| difference(old, new, &format!("{at}[{n}]"), is_counted)),
+        _ if plain(there) == plain(here) => None,
+        _ => Some((
+            at.to_owned(),
+            shown(there, is_counted),
+            shown(here, is_counted),
+        )),
+    }
+}
+
+/// The first difference of two answers. The order of rows or series does not count: it is
+/// open where numbers are equal.
+fn compare(there: &Value, here: &Value) -> Option<Difference> {
+    let (Value::Array(old), Value::Array(new)) = (there, here) else {
+        return difference(there, here, "results", false);
     };
-    parts.sort_unstable();
-    parts
+    if old.len() != new.len() {
+        return difference(there, here, "results", false);
+    }
+    let mut open: BTreeMap<String, Vec<&Value>> = BTreeMap::new();
+    for row in new {
+        open.entry(plain(row)).or_default().push(row);
+    }
+    let mut alone = Vec::new();
+    for (n, row) in old.iter().enumerate() {
+        let alike = open.get_mut(&plain(row));
+        let found = alike.and_then(|rows| {
+            let same = rows
+                .iter()
+                .position(|new| difference(row, new, "", false).is_none())?;
+            Some(rows.swap_remove(same))
+        });
+        if found.is_none() {
+            alone.push((n, row));
+        }
+    }
+    let (n, row) = *alone.first()?;
+    let left: Vec<&Value> = open.into_values().flatten().collect();
+    // The same series, if it is there.
+    let is_same = |new: &&&Value| {
+        let names = [
+            "breakdown",
+            "breakdown_value",
+            "compare_label",
+            "status",
+            "order",
+        ];
+        let names = names.iter().chain(&["source", "target"]);
+        row.is_object() && { names }.all(|name| plain(&row[*name]) == plain(&new[*name]))
+    };
+    let at = format!("results[{n}]");
+    let new = left.iter().find(is_same).or(left.first());
+    // It has found no partner, so it differs whatever is left.
+    new.and_then(|new| difference(row, new, &at, false))
+        .or_else(|| Some((at, json!("a row"), json!("no such row"))))
 }
 
 /// Saved insights: environment, number, kind and query of the new instance.
@@ -246,13 +363,14 @@ pub async fn insights(
     let period = period(options);
     section.fact("compared from", period.0.to_string());
     section.fact("compared to", period.1.to_string());
-    let mut kinds: BTreeMap<String, [i64; 3]> = BTreeMap::new();
+    let mut kinds: BTreeMap<String, [i64; 4]> = BTreeMap::new();
     let mut found: BTreeMap<&str, Vec<i64>> = BTreeMap::new();
+    let mut first = Vec::new();
     for (n, (team, id, kind, query)) in saved.into_iter().enumerate() {
         if n > 0 && n % 20 == 0 {
             say(&format!("{n} of {count} insights"));
         }
-        let row = kinds.entry(kind).or_default();
+        let row = kinds.entry(kind.clone()).or_default();
         row[0] += 1;
         let Some((ours, is_closed)) = closed(&query, period) else {
             found.entry("query").or_default().push(id);
@@ -271,10 +389,22 @@ pub async fn insights(
         let what = match (before, after) {
             (Answer::Yes(before), Answer::Yes(after)) => {
                 row[1] += 1;
-                if numbers(&before["results"]) == numbers(&after["results"]) {
+                let is_filled = has_numbers(&before["results"]) || has_numbers(&after["results"]);
+                row[3] += i64::from(is_filled);
+                let differs = compare(&before["results"], &after["results"]);
+                if differs.is_none() {
                     row[2] += 1;
+                    if is_filled {
+                        continue;
+                    }
+                    found.entry("empty").or_default().push(id);
                     continue;
                 }
+                first.extend(
+                    differs.map(|(at, there, here)| {
+                        vec![json!(id), json!(kind), json!(at), there, here]
+                    }),
+                );
                 if is_closed { "other" } else { "open" }
             }
             (Answer::Yes(_), _) => "fails",
@@ -283,12 +413,32 @@ pub async fn insights(
         };
         found.entry(what).or_default().push(id);
     }
+    let differ = [
+        ("other", "other numbers"),
+        ("fails", "works there, fails here"),
+        ("open", "other rows, without a closed time"),
+    ];
+    let differ = differ.into_iter().filter_map(|(what, text)| {
+        let list = found.get(what)?;
+        Some(vec![json!(text), json!(list)])
+    });
+    let differ: Vec<Vec<Value>> = differ.collect();
+    if !differ.is_empty() {
+        section.table("Insights that differ", &["how", "ids"], differ);
+    }
+    if !first.is_empty() {
+        let columns = ["insight", "kind", "where", "there", "here"];
+        section.table("First difference of an insight", &columns, first);
+    }
     let mut take = |what: &str| Found::of(found.remove(what).unwrap_or_default());
     let reason = "give other numbers than at the source for the same closed time. Is the history \
                   of events copied for it?";
     section.block(ENTITY, "", reason, take("other"));
     let reason = "work at the source and fail here";
     section.block(ENTITY, "", reason, take("fails"));
+    let reason = "are equal, but empty on both sides, which proves nothing. Compare a time that \
+                  has events for them, with --from and --to";
+    section.warn(ENTITY, "", reason, take("empty"));
     let reason = "with SQL that has no `{filters}` give other rows than at the source. They can \
                   ask for the time until now, so this can be right";
     section.warn(ENTITY, "", reason, take("open"));
@@ -298,10 +448,18 @@ pub async fn insights(
     section.warn(ENTITY, "", reason, take("there"));
     let reason = "were not compared: they have no query";
     section.info(ENTITY, "", reason, take("query"));
-    let rows = kinds.into_iter().map(|(kind, [all, compared, equal])| {
-        vec![json!(kind), json!(all), json!(compared), json!(equal)]
-    });
-    let columns = ["kind", "insights", "compared", "equal"];
+    let rows = kinds
+        .into_iter()
+        .map(|(kind, [all, compared, equal, filled])| {
+            vec![
+                json!(kind),
+                json!(all),
+                json!(compared),
+                json!(equal),
+                json!(filled),
+            ]
+        });
+    let columns = ["kind", "insights", "compared", "equal", "not empty"];
     section.table("Numbers of insights", &columns, rows.collect());
     Ok(())
 }
@@ -314,14 +472,20 @@ async fn cancellable(
     ctx.source.gate.run(async { Ok(answer.await) }).await
 }
 
-/// Results of flags at the old server: value and payload by key. None: no use.
+/// What the old server says about a flag, and why.
+pub struct OldFlag {
+    pub result: Value,
+    pub reason: String,
+}
+
+/// Results of flags at the old server by key. None: no use.
 pub async fn old_flags(
     ctx: &Ctx<'_>,
     old: &Server<'_>,
     token: &str,
     distinct_id: &str,
     groups: &Map<String, Value>,
-) -> Result<Option<BTreeMap<String, Value>>, CopyError> {
+) -> Result<Option<BTreeMap<String, OldFlag>>, CopyError> {
     // About five in a second at most.
     ctx.source.gate.wait().await?;
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -339,12 +503,15 @@ pub async fn old_flags(
     }
     let flags = answer["flags"].as_object();
     Ok(flags.map(|flags| {
-        let flags = flags.iter().map(|(key, flag)| {
+        // One that failed says off, which is no result.
+        let flags = flags.iter().filter(|(_, flag)| flag["failed"] != true);
+        let flags = flags.map(|(key, flag)| {
             let payload = &flag["metadata"]["payload"];
-            (
-                key.clone(),
-                result(flag["enabled"] == true, flag["variant"].as_str(), payload),
-            )
+            let known = OldFlag {
+                result: result(flag["enabled"] == true, flag["variant"].as_str(), payload),
+                reason: flag["reason"]["code"].as_str().unwrap_or("").to_owned(),
+            };
+            (key.clone(), known)
         });
         flags.collect()
     }))
@@ -363,6 +530,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn noughts_are_empty() {
+        for empty in [
+            json!([]),
+            json!([{"data": [0, 0.0], "count": 0, "label": "Signups", "breakdown_value": "a", "order": 1}]),
+            json!([[null, 0]]),
+        ] {
+            assert!(!has_numbers(&empty), "{empty}");
+        }
+        for full in [
+            json!([{"data": [0, 1]}]),
+            json!([{"values": [{"count": 2}]}]),
+            json!([[{"count": 3, "order": 0}]]),
+            json!([["a", 0]]),
+        ] {
+            assert!(has_numbers(&full), "{full}");
+        }
+    }
+
+    #[test]
     fn only_numbers_count() {
         let there = json!([
             {"data": [1, 2.0], "label": "Signups", "breakdown_value": "a", "action": {"id": 1}},
@@ -372,10 +558,66 @@ mod tests {
             {"data": [0.3, 0.0], "breakdown_value": "b", "filter": null},
             {"data": [1.0, 2], "label": "Other", "breakdown_value": "a"},
         ]);
-        assert_eq!(numbers(&there), numbers(&here));
+        assert_eq!(compare(&there, &here), None);
         let other = json!([{"data": [1, 3], "breakdown_value": "a"}, there[1].clone()]);
-        assert_ne!(numbers(&there), numbers(&other));
-        assert_ne!(numbers(&json!([["a", 1]])), numbers(&json!([["a", 2]])));
+        // The same series, though others stand in between.
+        let differs = compare(&there, &other);
+        assert_eq!(
+            differs,
+            Some(("results[0].data[1]".into(), json!(2.0), json!(3)))
+        );
+        // Rows of SQL and breakdowns can hold what people have sent.
+        let differs = compare(&json!([["a", 1]]), &json!([["a", 2]]));
+        let hidden = (json!("a number"), json!("a number"));
+        assert_eq!(differs, Some(("results[0][1]".into(), hidden.0, hidden.1)));
+        let of = |name: &str| json!([{"breakdown_value": [name], "count": 1}]);
+        let text = format!(
+            "{:?}",
+            compare(&of("ann@example.com"), &of("bob@example.com"))
+        );
+        assert!(text.contains("breakdown_value[0]") && !text.contains("example.com"));
+        let differs = compare(&json!([["a"], ["a"]]), &json!([["a"], ["b"]]));
+        assert!(differs.is_some(), "a row that is there twice");
+        assert_eq!(
+            compare(&json!([[1]]), &json!([[1], [2]])),
+            Some(("results.length".into(), json!(1), json!(2)))
+        );
+    }
+
+    #[test]
+    fn times_can_be_off_by_what_a_float_is() {
+        let funnel = |count: i64, median: Value| {
+            json!([
+                {"count": 469, "order": 0, "median_conversion_time": null},
+                {"count": count, "order": 1, "average_conversion_time": 10_629.965_5,
+                    "median_conversion_time": median},
+            ])
+        };
+        let there = funnel(443, json!(52.675_999_879_837_036));
+        assert_eq!(compare(&there, &funnel(443, json!(52.676))), None);
+        let at = |field: &str| format!("results[1].{field}");
+        let there = funnel(443, json!(52.677));
+        assert_eq!(
+            compare(&there, &funnel(443, json!(52.676))),
+            Some((at("median_conversion_time"), json!(52.677), json!(52.676)))
+        );
+        assert_eq!(
+            compare(&there, &funnel(442, json!(52.677))),
+            Some((at("count"), json!(443), json!(442)))
+        );
+        assert!(compare(&there, &funnel(443, Value::Null)).is_some());
+        // With a breakdown, and as the only answer of time to convert.
+        let one = |time: f64| json!({"bins": [[52, 1]], "average_conversion_time": time});
+        assert_eq!(compare(&one(52.676), &one(52.675_999_88)), None);
+        assert!(compare(&one(52.676), &one(52.677)).is_some());
+        let (a, b) = (json!([[one(52.676)]]), json!([[one(52.675_999_88)]]));
+        assert_eq!(compare(&a, &b), None);
+        // Nothing else gets this room.
+        let (a, b) = (
+            json!([{"count": 52.676}]),
+            json!([{"count": 52.675_999_88}]),
+        );
+        assert!(compare(&a, &b).is_some());
     }
 
     #[test]

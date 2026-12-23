@@ -1251,6 +1251,21 @@ async fn schema_of_the_editor() {
     assert_eq!(stranger, StatusCode::NOT_FOUND);
 }
 
+/// The unit tests of the queue have what it says while something waits.
+#[tokio::test]
+async fn what_a_query_waits_for() {
+    let (context, _, team) = setup(|_| {}).await;
+    let path = format!("/api/environments/{}/query/turn/?name=a-name", team.id);
+    let auth = format!("Test {} member readonly", team.id);
+    let (status, body) = get(&context, &path, Some(&auth)).await;
+    assert_eq!(status, StatusCode::OK);
+    let body = body.collect().await.unwrap().to_bytes();
+    assert_eq!(body, r#"{"waits":null}"#);
+    assert_eq!(get(&context, &path, None).await.0, StatusCode::UNAUTHORIZED);
+    let stranger = get(&context, &path, Some("Test 1")).await.0;
+    assert_eq!(stranger, StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn live_events_of_one_team() {
     let (context, _, team) = setup(|_| {}).await;
@@ -1258,15 +1273,19 @@ async fn live_events_of_one_team() {
     assert_eq!(get(&context, &path, None).await.0, StatusCode::UNAUTHORIZED);
     let stranger = get(&context, &path, Some("Test 1")).await.0;
     assert_eq!(stranger, StatusCode::NOT_FOUND);
-    assert!(!context.live.has_readers());
+    assert!(context.live.watched().is_empty());
 
     let auth = format!("Test {}", team.id);
     let filtered = format!("{path}?event=purchase&distinct_id=u1");
     let (status, mut all) = get(&context, &path, Some(&auth)).await;
     assert_eq!(status, StatusCode::OK);
     let (_, mut some) = get(&context, &filtered, Some(&auth)).await;
+    // Somebody looks at the other team at the same time.
+    let elsewhere = "/api/projects/1/live_events/";
+    let (status, mut other) = get(&context, elsewhere, Some("Test 1")).await;
+    assert_eq!(status, StatusCode::OK);
     let send = |team_id, event: &str, distinct_id: &str| {
-        context.live.send(LiveEvent {
+        let event = context.live.hold(LiveEvent {
             team_id,
             uuid: person(1),
             event: event.into(),
@@ -1274,8 +1293,11 @@ async fn live_events_of_one_team() {
             timestamp: "2024-03-01T09:00:00Z".parse().unwrap(),
             properties: r#"{"price":5}"#.into(),
         });
+        if let Some(event) = event {
+            context.live.send(event);
+        }
     };
-    send(TeamId(1), "purchase", "u1");
+    send(TeamId(1), "purchase", "of the other team");
     send(team.id, "purchase", "u2");
     send(team.id, "purchase", "u1");
     let next = async |body: &mut Body| {
@@ -1292,6 +1314,14 @@ async fn live_events_of_one_team() {
     assert_eq!(next(&mut all).await, first);
     assert_eq!(next(&mut all).await["distinct_id"], "u1");
     assert_eq!(next(&mut some).await["distinct_id"], "u1");
-    drop((all, some));
-    assert!(!context.live.has_readers());
+    assert_eq!(next(&mut other).await["distinct_id"], "of the other team");
+    for body in [&mut all, &mut some, &mut other] {
+        let more = tokio::time::timeout(Duration::from_millis(100), body.frame()).await;
+        assert!(
+            more.is_err(),
+            "an event of another team, or one that came twice"
+        );
+    }
+    drop((all, some, other));
+    assert!(context.live.watched().is_empty());
 }

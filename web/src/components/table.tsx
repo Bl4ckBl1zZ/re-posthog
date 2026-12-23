@@ -302,7 +302,7 @@ export function DataTable<Row>({
               )}
             >
               {position === 0 && rowLink ? (
-                <Link {...rowLink(row)} className="after:absolute after:inset-0 focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-accent">
+                <Link {...rowLink(row)} className="font-medium after:absolute after:inset-0 focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-accent">
                   {column.cell(row)}
                 </Link>
               ) : (

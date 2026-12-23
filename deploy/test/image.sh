@@ -17,6 +17,9 @@ others=$(grep -vxE '\.dockerenv|dev/console|etc/(hostname|hosts|mtab|resolv.conf
 [[ $others == 'analytics etc/ssl/certs/ca-certificates.crt ' ]] || fail "unexpected files: $others"
 [[ $(docker image inspect -f '{{.Config.User}}' "$image") == 65532:65532 ]] || fail 'runs as root'
 
+revision=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
+docker image inspect -f '{{json .Config.Env}}' "$image" | grep -qF "ANALYTICS_COMMIT=${revision:-unknown}\"" || fail 'the label and the server name different commits'
+
 # The same restrictions as in compose.yml.
 cat > "$work/run" <<END
 #!/bin/sh

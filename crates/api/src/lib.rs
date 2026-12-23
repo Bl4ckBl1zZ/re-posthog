@@ -19,10 +19,17 @@ struct ApiDoc;
 
 #[derive(Serialize, ToSchema)]
 struct Health {
+    /// Commit that the running server was built from, or `unknown`.
+    commit: String,
     /// Version of the running server.
     version: &'static str,
     /// Changes when the embedded web app changes.
     web_version: &'static str,
+}
+
+/// Set by the image, so that another commit does not compile everything again.
+pub fn commit() -> String {
+    std::env::var("ANALYTICS_COMMIT").unwrap_or_else(|_| "unknown".into())
 }
 
 /// Reports that the process is up. Does not check the databases.
@@ -30,6 +37,7 @@ struct Health {
     responses((status = 200, body = Health)))]
 async fn health() -> Json<Health> {
     Json(Health {
+        commit: commit(),
         version: env!("CARGO_PKG_VERSION"),
         web_version: web::VERSION,
     })

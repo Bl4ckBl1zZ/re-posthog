@@ -9,21 +9,21 @@ reviews, everything straight to master. Rules for agents: [docs/work/RULES.md](d
 Every area of v1, v2 and v3 is on master. All 1,371 server tests pass together at b61a3dd3
 (2026-12-23, 07:26). The user wants to hear "ready to replace PostHog" only after all of:
 
-| Before the switch-over | Who | State 2026-12-23, 07:30 |
+| Before the switch-over | Who | State 2026-12-23, 09:40 |
 |---|---|---|
 | Disk log: random model, 75 min | A1 | 3,444,000 cases, 0 failed (b74d19ab) |
 | 21 disturbances on the shipped settings | H2 | passed: 86,700 events, 867 recordings, none missing or doubled |
 | 10-minute outages: Postgres, ClickHouse, both | A1 | passed: 3 x 183,900 events, 0 missing, 0 doubled |
-| Clock jumps, random kills with more seeds | A1 | running |
-| Broken disk, wrong or missing log, full disk with real images | P1 | open; update, backup, restore, Dokploy pass |
-| Whole move and rollback with the real PostHog | G1, A3, H1 | dry run passes; needs a window with ~15 GB free |
-| Compare with the 4th snapshot (1,800 questions) | H1 | queued |
+| Clock jumps, random kills with more seeds | A1 | clocks 3 of 3; kills 3 of 5 (432,000 events, 0 missing, 0 doubled), 2 broke off and are repeated |
+| Broken disk, wrong or missing log, full disk with real images | P1 | passed on b74d19ab; local release build is open |
+| Whole move and rollback with the real PostHog | G1, A3, H1 | passed 09:39 with synthetic data: 20 of 20 insights and 800 flag results equal, cutover without an unexpected blocker, rollback command run (clients were not really pointed back) |
+| Compare with the 4th snapshot (1,800 questions) | H1 | 108 differ (154 before); 66 of them web analytics and experiments |
 | Browser tests on the stack of deploy/compose.yml | H2 | 55 of 55; experiments to be added |
 | Speed at 90 million events, 5 people with 20 tiles | N1, E1, N3, N5 | one command, over an hour; needs a VM or a quiet PC |
 | Resources: full length, 15 million events | D1 | script ready |
 | Soak, 6 hours | C2 | 3-minute trial |
 | Security review | N9 (all), C1 (routes), C2 (outgoing) | running |
-| Deleting whole projects | B1, C1 | tests queued |
+| Deleting whole projects | B1, C1 | on master; test of the whole way queued |
 | Logs: copy from PostHog, SQL, alerts | N8 | running |
 | Gaps of experiments, surveys, recordings pages | N2, N6, R1 | running |
 | docs/differences.md, currency rates to today | N7 | running |

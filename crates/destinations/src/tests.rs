@@ -503,6 +503,26 @@ async fn paths_work_with_and_without_a_slash() {
 }
 
 #[tokio::test]
+async fn what_is_left_out_is_as_in_an_empty_form() {
+    let world = World::new().await;
+    let new = json!({"name": "Hook", "template_id": "webhook",
+        "inputs": {"url": "https://a.example/x", "headers": null}});
+    let made = world.ok("POST", "destinations", new).await;
+    assert_eq!(made["inputs"]["method"], "POST");
+    assert_eq!(
+        made["inputs"]["body"],
+        json!({"event": "{event}", "person": "{person}"})
+    );
+    assert!(made["inputs"]["headers"].is_null(), "empty on purpose");
+
+    // A change says all of them, so nothing comes back.
+    let path = format!("destinations/{}", made["id"].as_str().unwrap());
+    let change = json!({"inputs": {"url": "https://a.example/x"}});
+    let changed = world.ok("PATCH", &path, change).await;
+    assert!(changed["inputs"]["body"].is_null());
+}
+
+#[tokio::test]
 async fn who_may_do_what() {
     let world = World::new().await;
     let server = MockServer::start().await;

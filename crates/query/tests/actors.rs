@@ -125,6 +125,9 @@ async fn persons_of_trends() {
     let (engine, target) = setup(&context).await;
     let browser = json!({"breakdownFilter": {"breakdown": "$browser", "breakdown_type": "event"}});
     let none = "$$_posthog_breakdown_null_$$";
+    let other = "$$_posthog_breakdown_other_$$";
+    let only_one = json!({"breakdownFilter":
+        {"breakdown": "$browser", "breakdown_type": "event", "breakdown_limit": 1}});
     let total = |own: Value| with(own, json!({"trendsFilter": {"display": "BoldNumber"}}));
     let compared = json!({"dateRange": {"date_from": "2024-03-02", "date_to": "2024-03-02"},
         "compareFilter": {"compare": true}});
@@ -152,6 +155,21 @@ async fn persons_of_trends() {
             browser.clone(),
             json!({"day": "2024-03-02", "breakdown": none}),
             "3=1",
+        ),
+        // Not those of Chrome, which has a line of its own.
+        (
+            only_one.clone(),
+            json!({"day": "2024-03-01", "breakdown": other}),
+            "2=1",
+        ),
+        (
+            with(
+                only_one,
+                json!({"series": [{"kind": "EventsNode", "event": "view"}, {"kind": "EventsNode", "event": "view"}],
+                    "trendsFilter": {"formula": "A + B"}}),
+            ),
+            json!({"day": "2024-03-01", "breakdown": other}),
+            "2=1",
         ),
         (
             compared,

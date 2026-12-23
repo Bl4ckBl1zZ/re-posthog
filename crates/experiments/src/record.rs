@@ -130,6 +130,14 @@ impl Experiment {
     }
 }
 
+/// Whether the flag only lets in people who take part already.
+pub fn is_frozen(filters: &Value) -> bool {
+    let groups = filters["groups"].as_array();
+    groups.is_some_and(|groups| {
+        !groups.is_empty() && groups.iter().all(|group| group["exposure_frozen"] == true)
+    })
+}
+
 /// Keys of the variants of a flag, in their order.
 pub fn variant_keys(filters: &Value) -> Vec<String> {
     let variants = filters["multivariate"]["variants"].as_array();
@@ -197,7 +205,7 @@ pub struct ExperimentView {
     pub id: i64,
     pub name: String,
     pub description: Option<String>,
-    /// `draft`, `running`, `paused` or `stopped`.
+    /// `draft`, `running`, `paused`, `exposure_frozen` or `stopped`.
     pub status: String,
     pub r#type: String,
     pub start_date: Option<DateTime<Utc>>,
@@ -244,6 +252,7 @@ pub struct ExperimentView {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     is_legacy: bool,
+    pub can_freeze_exposure: bool,
     pub user_access_level: String,
 }
 
@@ -288,6 +297,7 @@ pub async fn show(
         let status = match one.state() {
             State::Draft => "draft",
             State::Running if !flag.active => "paused",
+            State::Running if is_frozen(&flag.filters) => "exposure_frozen",
             State::Running => "running",
             State::Stopped => "stopped",
         };
@@ -329,10 +339,46 @@ pub async fn show(
             created_at: one.created_at,
             updated_at: one.updated_at,
             is_legacy: false,
+            can_freeze_exposure: status == "running"
+                && cannot_freeze(one.holdout_id, flag).is_none(),
             user_access_level: "editor".into(),
         });
     }
     Ok(views)
+}
+
+/// Why the flag cannot be closed for new people.
+pub fn cannot_freeze(holdout: Option<i64>, flag: &Flag) -> Option<&'static str> {
+    let is_empty = |value: &Value| match value {
+        Value::Null => true,
+        Value::Array(items) => items.is_empty(),
+        _ => false,
+    };
+    let filters = &flag.filters;
+    let groups = filters["groups"].as_array();
+    let for_groups = |filters: &Value| filters["aggregation_group_type_index"].is_number();
+    if flag.deleted {
+        Some("Experiment's feature flag has been deleted.")
+    } else if for_groups(filters) || groups.is_some_and(|groups| groups.iter().any(for_groups)) {
+        Some("Group-aggregated experiments cannot have their exposure frozen.")
+    } else if holdout.is_some()
+        || !filters["holdout"].is_null()
+        || !is_empty(&filters["holdout_groups"])
+    {
+        Some(
+            "Experiments in a holdout cannot have their exposure frozen: holdout assignment is \
+             evaluated before release conditions, so new users would keep entering the holdout.",
+        )
+    } else if !is_empty(&filters["super_groups"]) || filters["feature_enrollment"] == true {
+        Some(
+            "This experiment's feature flag has early access conditions, which are evaluated \
+             before release conditions, so freezing cannot stop new enrollment.",
+        )
+    } else if groups.is_none_or(Vec::is_empty) {
+        Some("Experiment's feature flag has no release conditions to freeze.")
+    } else {
+        None
+    }
 }
 
 /// Settings of the flag that were part of the experiment in earlier versions of PostHog.

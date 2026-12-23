@@ -799,3 +799,102 @@ async fn verify_asks_both_servers() {
     fixture.set("MIGRATE_SOURCE_API_URL", &new.uri());
     has(&verify(&fixture).await, "is not a PostHog");
 }
+
+/// What a cohort says is where the evaluator looks for it. The server that is asked knows
+/// the right answers from here and not from our code.
+#[tokio::test]
+async fn flags_on_a_copied_cohort_work() {
+    use wiremock::matchers::path;
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+    let mut fixture = Fixture::new("copy_cohorts").await;
+    let inside: Vec<String> =
+        sqlx::query_scalar("SELECT distinct_id FROM posthog_persondistinctid WHERE person_id = 1")
+            .fetch_all(&fixture.postgres)
+            .await
+            .unwrap();
+    assert!(!inside.is_empty());
+    fixture
+        .sql(
+            r#"UPDATE posthog_person SET properties = properties || '{"tier": "gold"}' WHERE id = 1;
+               INSERT INTO posthog_cohort (id, team_id, name, filters, groups, is_static, created_at, query) VALUES
+                 (30, 1, 'Gold', '{"properties": {"type": "OR", "values": [{"type": "AND", "values": [
+                   {"type": "person", "key": "tier", "value": ["gold"], "operator": "exact", "negation": false}]}]}}',
+                   '[]', false, '2025-01-01Z', NULL),
+                 (31, 1, 'From SQL', NULL, '[]', true, '2025-01-01Z',
+                   '{"kind": "HogQLQuery", "query": "SELECT person_id FROM events"}');
+               INSERT INTO posthog_featureflag (id, team_id, key, name, filters, active, deleted, created_at) VALUES
+                 (30, 1, 'gold', '', '{"groups": [{"properties": [{"key": "id", "type": "cohort", "value": 30}],
+                   "rollout_percentage": 100}]}', true, false, '2025-01-01Z')"#,
+        )
+        .await;
+    checked(&fixture).await;
+    copied(&fixture).await;
+    let sql = "SELECT filters->'properties'->'values'->0->'values'->0->>'key' AS key, \
+               filters ? 'filters' AS nested, query->>'kind' AS query FROM cohorts \
+               WHERE id IN (30, 31) ORDER BY id";
+    assert_eq!(
+        rows(&fixture, sql).await,
+        json!([{"key": "tier", "nested": false, "query": null},
+               {"key": null, "nested": false, "query": "HogQLQuery"}])
+    );
+
+    let (old, new) = (MockServer::start().await, MockServer::start().await);
+    for (server, preflight) in [
+        (&old, json!({"django": true})),
+        (&new, json!({"new": true})),
+    ] {
+        Mock::given(path("/_preflight/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(preflight))
+            .mount(server)
+            .await;
+    }
+    Mock::given(path("/flags/"))
+        .respond_with(move |request: &Request| {
+            let body: Value = request.body_json().unwrap();
+            let is_inside = inside.iter().any(|id| body["distinct_id"] == id.as_str());
+            ResponseTemplate::new(200).set_body_json(json!({
+                "errorsWhileComputingFlags": false,
+                "flags": {"gold": {"enabled": is_inside, "variant": null,
+                    "reason": {"code": "from the test"}, "metadata": {"payload": null}}}}))
+        })
+        .mount(&old)
+        .await;
+    fixture.set("MIGRATE_SOURCE_API_URL", &old.uri());
+    fixture.set("MIGRATE_SOURCE_API_KEY", "phx_fixture");
+    fixture.set("MIGRATE_TARGET_API_URL", &new.uri());
+    let args = ["verify", "--old-flags", "--format", "json"];
+    let about = |run: &Run| -> Vec<String> {
+        let found = common::findings(&run.report());
+        found
+            .into_iter()
+            .filter(|f| f.contains("[flag 30]"))
+            .collect()
+    };
+    let compared = |run: &Run| {
+        let report = run.report().to_string();
+        assert!(report.contains("results compared with it"), "{report}");
+    };
+    let run = fixture.run(&args).await;
+    compared(&run);
+    assert_eq!(about(&run), Vec::<String>::new());
+
+    // The old mistake: one level too deep.
+    let deep = "UPDATE cohorts SET filters = jsonb_build_object('filters', filters) WHERE id = 30";
+    change(&fixture, deep).await;
+    let run = fixture.run(&args).await;
+    let found = about(&run);
+    for text in ["cannot be evaluated here", "than the old server"] {
+        assert!(found.iter().any(|f| f.contains(text)), "{text}: {found:#?}");
+    }
+    // Who, and what both say.
+    let report = run.report();
+    let sections = report["sections"].as_array().unwrap().iter();
+    let mut tables = sections.flat_map(|section| section["tables"].as_array().unwrap());
+    let table = tables.find(|table| table["title"] == "Flags with another result");
+    let table = table.unwrap()["rows"].to_string();
+    assert!(
+        table.contains("\"gold\"") && table.contains("on, from the test"),
+        "{table}"
+    );
+}
