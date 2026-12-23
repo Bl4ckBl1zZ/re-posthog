@@ -33,6 +33,7 @@ mod retention;
 mod steps;
 mod stickiness;
 mod trends;
+mod walks;
 
 pub(crate) use nodes::{Node, id};
 pub(crate) use range::{DateInput, Interval, Range};

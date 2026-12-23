@@ -8,7 +8,7 @@
 | `TrendsQuery` | All maths, formulas, breakdowns, comparing, box plots, heat maps of the week, converted currencies. `CalendarHeatmapQuery` gives the heat map alone |
 | `FunnelsQuery` | Ordered, strict and unordered; exclusions, optional steps, breakdowns with all attributions, trend, time to convert, comparing |
 | `RetentionQuery` | Recurring, first time and first ever; cumulative; custom brackets; minimum occurrences; 24 hour windows; sum and average of a property; one breakdown, or several cohorts |
-| `PathsQuery` | Start and end, groupings, path cleaning, HogQL steps, limits of steps and edges |
+| `PathsQuery` | Start and end, groupings, path cleaning, HogQL steps, limits of steps and edges; before, after and between the steps of a funnel |
 | `LifecycleQuery` | By hour to year |
 | `StickinessQuery` | Cumulative, criteria, `intervalCount`, days of the week, comparing |
 | `ActorsQuery` | The persons or groups behind a cell of the ones above |
@@ -34,8 +34,8 @@ Days and weeks are those of the project: its time zone and its first day of the 
 
 ## Differences from PostHog
 
-- Data warehouse series, `samplingFactor` and paths of funnels do not work. Sampling is
-  ignored, the others are errors.
+- Data warehouse series are an error, and `samplingFactor` is ignored.
+- Persons behind paths of a funnel have no `matched_recordings`.
 - `matched_recordings` is only there for trends, funnels and paths, but not for funnels
   shown as a trend.
 - A `TwoDimensionalHeatmap` of trends has the data of a line, as in PostHog.
