@@ -45,7 +45,7 @@ These are others:
 4. **Transformations** and apps that change events when they arrive.
 5. **Destinations** for CRMs, ads and data stores, and batch exports to anything but S3.
 6. **CSV files** of persons, of cohort members and of the people behind a number.
-7. **Charts:** no confidence intervals, no lines at the limits of alerts, and no choice of single days of the week.
+7. **Charts:** no choice of single days of the week.
 8. **Accounts:** no SSO, no passkeys and no roles.
 9. **Summaries by AI** of answers, issues and recordings, and evaluations of AI calls.
 10. **SQL** on tables of PostHog itself, such as flags and accounts, and on those of a data warehouse.
@@ -91,7 +91,9 @@ These are others:
 | SQL functions that do not exist: `matchesInsight`, `embedText`, `languageCodeToName`, `explainCSPReport`, `tumble`, `hop`, edit distances, `geo*`, `h3*`, `bitmap*`; also `{% %}` templates, `$virt_revenue` and `$virt_mrr` | Not built, or they ignore the time limit | An error that names the function | [hogql.md](hogql.md#differences-from-posthog) |
 | A subquery in SQL cannot use columns of the query around it | Not built | An error | A join |
 | Insights cannot use tables of a data warehouse | No data warehouse | Such a series is an error | Send the data as events |
-| Charts: no confidence intervals, no lines at the limits of alerts, and no choice of single days of the week | Not built in the editor | Copied settings are kept. The days of the week still count in the numbers; the other two are not drawn | A goal line at the limit of the alert |
+| Charts: no choice of single days of the week | Not built in the editor | Copied settings are kept, and still count in the numbers | - |
+| Shared pages do not draw the limits of alerts | Visitors may not read alerts | The chart without the lines | A goal line at the limit |
+| "Leave them out of new insights and lists" (Settings, Filters) also counts for web analytics. In PostHog that page starts without it. The last choice of a person is not remembered, and AI observability cannot leave out test users at all | One rule for all pages | Fewer visitors than in PostHog, if the project has the setting and the filters | The switch on the page |
 | Funnels show what goes with success or failure | PostHog has taken this view away and gives SQL for it. Ours follows the rules of that SQL, but for people who entered more than once it takes the attempt that the funnel reports | One view more. What you leave out there is kept in your browser: PostHog's old setting (`correlation_config`) has no use any more and is not copied | - |
 | Paths of funnels do not name recordings | Not built | No link to a recording | Open the person |
 | No breakdown for a whole dashboard | Not built | Its filters are the time and properties | A breakdown in each insight |
