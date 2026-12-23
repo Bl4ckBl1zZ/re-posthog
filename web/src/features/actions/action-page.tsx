@@ -99,7 +99,12 @@ export function NewActionPage() {
       await queryClient.invalidateQueries({ queryKey: ['actions', teamId] })
       await queryClient.invalidateQueries({ queryKey: ['choices', teamId] })
       toast.success('Action saved')
-      await navigate({ to: '/project/$teamId/actions/$actionId', params: { teamId, actionId: String(action.id) } })
+      void navigate({
+        to: '/project/$teamId/actions/$actionId',
+        params: { teamId, actionId: String(action.id) },
+        // The form is saved, but its guard does not know yet.
+        ignoreBlocker: true,
+      })
     },
   })
   return (

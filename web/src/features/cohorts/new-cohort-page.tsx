@@ -40,7 +40,12 @@ export function NewCohortPage() {
     onSuccess: async (cohort) => {
       await queryClient.invalidateQueries({ queryKey: ['cohorts', teamId, 'list'] })
       toast.success('Cohort saved')
-      await navigate({ to: '/project/$teamId/cohorts/$cohortId', params: { teamId, cohortId: String(cohort.id) } })
+      void navigate({
+        to: '/project/$teamId/cohorts/$cohortId',
+        params: { teamId, cohortId: String(cohort.id) },
+        // The form is saved, but its guard does not know yet.
+        ignoreBlocker: true,
+      })
     },
   })
   const tooLarge = csvProblem(file)
