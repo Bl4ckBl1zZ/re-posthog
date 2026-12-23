@@ -651,6 +651,7 @@ class WideTest(unittest.TestCase):
             self.assertTrue(failures(other), other)
         self.assertTrue(failures(["a", "b"], "y"), "a question without a rule")
         self.assertEqual(compare.fingerprint([{"n": 0.1 + 0.2, "m": 1}]), compare.fingerprint([{"m": 1.0, "n": 0.3}]))
+        self.assertEqual(compare.fingerprint([66195.50225]), compare.fingerprint([66195.50224999999]))
         self.assertNotEqual(compare.fingerprint([1]), compare.fingerprint([1.0001]))
         rule = rule.replace('ours = "{}"', 'more = true\nours = ["0", "{}"]')
         self.assertEqual(failures(["a", "b"]), [])

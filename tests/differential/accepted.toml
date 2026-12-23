@@ -527,3 +527,13 @@ path = "random/new york trends 26/resolved_compare_date_range/date_to"
 a = "2026-10-31T00:00:00-04:00"
 b = "2026-10-30T23:59:59.999999-04:00"
 reason = "A total compared by hour, see the rows of the same question."
+
+[[accept]]
+path = "random/new york funnels 32/rows"
+ours = "32e5da4b7b042c2d"
+reason = "PostHog orders and cuts the values of a funnel by the numbers of the steps only (`ORDER BY step_3 DESC, ...` in funnel.py). Which of several values with equal numbers comes first or falls into \"Other\" is chance there. Every number of steps is the same."
+
+[[accept]]
+path = "people/new york trends 10/people"
+ours = "491372580a4b089e"
+reason = "PostHog lists everybody behind \"Other\", also those of the values with a line of their own (a TODO in its breakdown.py). We list those of the values without one. Counted again by H1 from the events, person by person."

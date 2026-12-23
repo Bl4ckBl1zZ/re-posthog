@@ -182,7 +182,8 @@ def fingerprint(value):
             return {key: plain(inner) for key, inner in one.items()}
         if isinstance(one, list):
             return [plain(inner) for inner in one]
-        return f"{one:.9g}" if is_number(one) else one
+        # First without the noise of floating point, or 1.00000000499999 and 1.000000005 are two.
+        return f"{float(f'{one:.13g}'):.9g}" if is_number(one) else one
 
     return hashlib.sha256(json.dumps(plain(value), sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 
