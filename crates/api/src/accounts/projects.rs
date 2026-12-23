@@ -816,7 +816,9 @@ impl UpdateEnvironment {
                 ));
             }
             let is_web = |url: &String| {
-                let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
+                let rest = url
+                    .strip_prefix("https://")
+                    .or_else(|| url.strip_prefix("http://"));
                 rest.is_some_and(|rest| !rest.is_empty() && !rest.contains(' '))
             };
             if !urls.iter().all(is_web) {
