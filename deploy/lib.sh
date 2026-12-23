@@ -108,7 +108,7 @@ wait_ready() {
       ! docker logs --since 10s "$(container app)" 2>&1 | grep -q 'Postgres does not answer, so nobody knows'; then
       refused=${refused:-$SECONDS}
       if ((SECONDS > refused + 45)); then
-        warn "THE APP ACCEPTS NO EVENTS: its disk fails, or its log is missing or another one. See docs/operations.md. It says:"
+        warn "THE APP ACCEPTS NO EVENTS: its disk fails, or its log is missing, too old or another one. See docs/operations.md. It says:"
         docker logs "$(container app)" 2>&1 | grep -E 'NO EVENTS ARE ACCEPTED|the disk failed' | tail -1 >&2 || true
         break
       fi
