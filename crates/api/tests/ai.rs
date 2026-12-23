@@ -307,6 +307,53 @@ async fn the_tools(ann: &Person, key: &str, trace: &str) {
     refused("llma-prompt-get", got, "404").await;
 }
 
+/// The tools for errors, from the SDK's event on.
+async fn the_error_tools(ann: &Person, key: &str) {
+    let ask = async |name: &str, arguments: Value| {
+        let (text, failed) = ann.tool(key, name, arguments).await;
+        assert!(!failed, "{name}: {text}");
+        serde_json::from_str::<Value>(&text).unwrap_or_else(|_| Value::from(text))
+    };
+    let failures = ["TypeError", "RangeError"].map(|kind| {
+        json!({"event": "$exception", "distinct_id": "someone", "uuid": Uuid::now_v7(),
+            "properties": {"$exception_list": [{"type": kind, "value": "x is not there"}]}})
+    });
+    let sent = json!({"api_key": ann.token, "batch": failures});
+    let request = ann.http.post(format!("{}/batch/", ann.url)).json(&sent);
+    assert_eq!(request.send().await.unwrap().status(), 200);
+    let list = until("the issues", async || {
+        let list = json!({"orderBy": "last_seen", "dateRange": {"date_from": "-1d"}});
+        let list = ask("query-error-tracking-issues-list", list).await;
+        let list = list["results"].as_array().unwrap().clone();
+        (list.len() == 2).then_some(list)
+    })
+    .await;
+    let (one, other) = (&list[0]["id"], &list[1]["id"]);
+    let issue = ask("query-error-tracking-issue", json!({"issueId": one})).await;
+    assert_eq!(&issue["id"], one, "{issue}");
+    let events = json!({"issueId": one, "limit": 5});
+    let events = ask("query-error-tracking-issue-events", events).await;
+    assert!(events.to_string().contains("x is not there"), "{events}");
+    ask(
+        "error-tracking-issues-merge-create",
+        json!({"id": one, "ids": [other]}),
+    )
+    .await;
+    let done = json!({"id": one, "status": "resolved"});
+    let done = ask("error-tracking-issues-partial-update", done).await;
+    assert_eq!(done["status"], "resolved", "{done}");
+    ask(
+        "error-tracking-issues-assign-partial-update",
+        json!({"id": one}),
+    )
+    .await;
+    for (status, count) in [("active", 0), ("all", 1)] {
+        let list = json!({"status": status, "order_direction": "ASC"});
+        let list = ask("query-error-tracking-issues-list", list).await;
+        assert_eq!(list["results"].as_array().unwrap().len(), count, "{list}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn from_the_sdk_to_the_assistant() {
     let data = tempfile::tempdir().unwrap();
@@ -397,6 +444,7 @@ async fn from_the_sdk_to_the_assistant() {
     assert!(failed && error.starts_with("400"), "{error}");
 
     the_tools(&ann, &all, trace).await;
+    the_error_tools(&ann, &all).await;
 
     // Only what the key may do.
     let flags = ann.key(&["feature_flag:read"]).await;

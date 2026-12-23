@@ -35,6 +35,8 @@ pub(super) enum Does {
     /// `{id}` is that of the flag with this `key`.
     Flag,
     Costs,
+    /// PostHog's defaults for a list of issues.
+    Errors,
     Schema,
 }
 
@@ -975,29 +977,77 @@ pub(super) static TOOLS: &[Tool] = &[
             (
                 "status",
                 "string",
-                "active, resolved or suppressed. All if left out",
+                "active, resolved, suppressed or all. active if left out",
             ),
             (
                 "orderBy>order_by",
                 "string",
-                "last_seen, first_seen, occurrences, users or sessions",
+                "occurrences (if left out), last_seen, first_seen, users or sessions",
+            ),
+            (
+                "orderDirection>direction",
+                "string",
+                "ASC or DESC (if left out)",
             ),
             (
                 "dateRange>date_range",
                 "object",
                 "{\"date_from\":\"-7d\"}",
             ),
-            LIMIT,
+            (
+                "filterGroup>filters",
+                "array",
+                "Filters of the events, as properties in query-trends",
+            ),
+            (
+                "filterTestAccounts>filter_test_accounts",
+                "boolean",
+                "Leaves out internal and test users. true if left out",
+            ),
+            (
+                "assignee",
+                "object",
+                "{\"type\":\"user\",\"id\":1}",
+            ),
+            ("limit", "integer", "Most rows. 10 if left out"),
             OFFSET,
         ],
-    ),
+    )
+    .does(Does::Errors),
     tool(
         "query-error-tracking-issue",
         "error_tracking:read",
         GET,
         "/api/projects/{project_id}/error_tracking/issues/{issueId}/",
-        "One issue of error tracking.",
+        "One issue of error tracking with its fingerprints.",
         &[("issueId*", "string", "Id of the issue")],
+    ),
+    tool(
+        "query-error-tracking-issue-events",
+        "error_tracking:read",
+        POST,
+        "/api/projects/{project_id}/error_tracking/issues/{issueId}/events/",
+        "Events of an issue with their stack traces, the newest first.",
+        &[
+            ("issueId*", "string", "Id of the issue"),
+            (
+                "dateRange>date_range",
+                "object",
+                "{\"date_from\":\"-7d\"}",
+            ),
+            (
+                "filterGroup>filters",
+                "array",
+                "Filters of the events, as properties in query-trends",
+            ),
+            (
+                "filterTestAccounts>filter_test_accounts",
+                "boolean",
+                "Leaves out internal and test users",
+            ),
+            LIMIT,
+            OFFSET,
+        ],
     ),
     tool(
         "error-tracking-issues-partial-update",
@@ -1013,12 +1063,42 @@ pub(super) static TOOLS: &[Tool] = &[
         ],
     ),
     tool(
+        "error-tracking-issues-assign-partial-update",
+        "error_tracking:write",
+        PATCH,
+        "/api/projects/{project_id}/error_tracking/issues/{id}/assign/",
+        "Gives an issue to a person of the team.",
+        &[
+            ISSUE,
+            (
+                "assignee",
+                "object",
+                "{\"type\":\"user\",\"id\":1}. Nobody if left out",
+            ),
+        ],
+    ),
+    tool(
         "error-tracking-issues-merge-create",
         "error_tracking:write",
         POST,
         "/api/projects/{project_id}/error_tracking/issues/{id}/merge/",
         "Puts other issues into this one.",
         &[ISSUE, ("ids*", "array", "Ids of the others")],
+    ),
+    tool(
+        "error-tracking-issues-split-create",
+        "error_tracking:write",
+        POST,
+        "/api/projects/{project_id}/error_tracking/issues/{id}/split/",
+        "Makes issues of their own from fingerprints of this one.",
+        &[
+            ISSUE,
+            (
+                "fingerprints*",
+                "array",
+                "Texts, from query-error-tracking-issue",
+            ),
+        ],
     ),
     // People
     tool(

@@ -235,6 +235,26 @@ async fn run(caller: &Caller, key: &Key, tool: &Tool, arguments: &Value) -> Resu
             let from = format!("-{}d", days.unwrap_or(6));
             arguments.insert("date_from".into(), from.into());
         }
+        Does::Errors => {
+            let defaults = [
+                ("status", json!("active")),
+                ("order_by", json!("occurrences")),
+                ("filter_test_accounts", json!(true)),
+                ("limit", json!(10)),
+            ];
+            for (name, value) in defaults {
+                arguments.entry(name).or_insert(value);
+            }
+            if arguments["status"] == "all" {
+                arguments.remove("status");
+            }
+            let direction = arguments.remove("direction");
+            let is_up = direction.is_some_and(|direction| direction == "asc");
+            arguments.insert("ascending".into(), is_up.into());
+            if let Some(user) = arguments.get_mut("assignee").filter(|one| one.is_object()) {
+                *user = user["id"].take();
+            }
+        }
         Does::Flag => {
             let wanted = plain(&arguments.remove("key").unwrap_or_default());
             let list = format!("feature_flags/?key={}", encoded(&wanted));
@@ -350,6 +370,16 @@ fn named(tool: &Tool, given: &Value) -> Result<Arguments, String> {
     for (given, sent, is_needed) in tool.names() {
         if is_needed && arguments.get(sent).is_none_or(Value::is_null) {
             return Err(format!("{} needs the argument `{given}`.", tool.name));
+        }
+    }
+    for one in arguments
+        .get_mut("fingerprints")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if one.is_object() {
+            *one = one["fingerprint"].take();
         }
     }
     if let Some(direction) = arguments.get_mut("direction") {
