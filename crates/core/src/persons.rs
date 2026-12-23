@@ -87,7 +87,7 @@ pub enum Unread {
         set_once: String,
         unset: String,
     },
-    /// Reading it alone would fill the memory, and no person can hold it. The person stays as it
+    /// Reading it alone could fill the memory, and it is too large for a person. That stays as it
     /// is, apart from merges, and the result says so.
     TooLarge,
 }

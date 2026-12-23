@@ -273,16 +273,21 @@ pub fn group_types(event: &CapturedEvent, properties: &Object<'_>, rules: &Rules
         return vec![];
     }
     let mut types = vec![];
-    if let Some(groups) = properties
-        .get("$groups")
-        .and_then(|raw| Object::parse(raw).ok())
-    {
-        types.extend(groups.iter().map(|(kind, _)| kind.to_owned()));
-    }
+    let groups = groups_in(properties);
+    types.extend(groups.iter().map(|(kind, _)| kind.to_owned()));
     if event.event == "$groupidentify" && is_truthy(properties.get("$group_type")) {
         types.extend(properties.get("$group_type").map(text_of));
     }
     types
+}
+
+/// The groups of the event. A project has five types at most, so nobody means it if there are tens
+/// of thousands. None of them counts then: their names alone could fill the memory.
+fn groups_in<'a>(properties: &'a Object<'_>) -> Object<'a> {
+    let raw = properties.get("$groups");
+    let raw = raw.filter(|raw| weight(raw) <= MAX_GROUPS);
+    let groups = raw.and_then(|raw| Object::parse(raw).ok());
+    groups.unwrap_or_default()
 }
 
 fn too_long(id: &str) -> bool {
@@ -340,9 +345,12 @@ pub struct Built {
 /// events, so what is read early has a limit too.
 const HEAVY: usize = 8 << 10;
 
-/// Bytes in memory from which a change is never read. More than the largest person takes, so it
-/// could not be stored. AI events can have 12 MB, which would become a gigabyte.
+/// Bytes in memory from which a change is never read. A person takes less, so almost none of them
+/// could be stored. AI events can have 12 MB, which would become a gigabyte.
 const TOO_LARGE: usize = 96 << 20;
+
+/// The same for the groups of one event.
+const MAX_GROUPS: usize = 8 << 20;
 
 /// What [`build`] needs besides the event.
 pub struct Surroundings<'a> {
@@ -365,8 +373,16 @@ pub fn build<'a>(
     let process = processes_person(event, &properties, rules);
     let profile = properties.get("$process_person_profile").map(str::to_owned);
     let mut distinct_id = event.distinct_id.replace('\0', "\u{fffd}");
-    let mut set = object_in(&properties, "$set");
-    let mut set_once = object_in(&properties, "$set_once");
+    // Not even their names are looked at then: a million of them take 400 MB.
+    let sent = ["$set", "$set_once", "$unset"].map(|key| properties.get(key).map_or(0, weight));
+    let is_too_large = sent.iter().sum::<usize>() > TOO_LARGE;
+    let (mut set, mut set_once) = match is_too_large {
+        true => (Object::default(), Object::default()),
+        false => (
+            object_in(&properties, "$set"),
+            object_in(&properties, "$set_once"),
+        ),
+    };
     let mut ip = event.ip.map(|ip| ip.to_string());
 
     if let Some(ids) = around.cookieless {
@@ -385,7 +401,10 @@ pub fn build<'a>(
         set.remove("$raw_user_agent");
         set_once.remove("$initial_raw_user_agent");
         for (key, object) in [("$set", &set), ("$set_once", &set_once)] {
-            if properties.contains(key) {
+            if is_too_large {
+                // Nobody has looked for what must not be stored.
+                properties.remove(key);
+            } else if properties.contains(key) {
                 properties.set_raw(key, object.to_json());
             }
         }
@@ -419,7 +438,7 @@ pub fn build<'a>(
     if changes_person {
         copy_to_person(&properties, &mut set, &mut set_once, is_server);
         for (key, object) in [("$set", &set), ("$set_once", &set_once)] {
-            if object.iter().next().is_some() {
+            if !is_too_large && object.iter().next().is_some() {
                 properties.set_raw(key, object.to_json());
             }
         }
@@ -457,7 +476,7 @@ pub fn build<'a>(
     let once_json = set_once.to_json();
     let unset_weight = properties.get("$unset").map_or(0, weight);
     let set_weight = weight(&set_json) + weight(&once_json) + unset_weight;
-    let is_too_large = set_weight > TOO_LARGE;
+    let is_too_large = is_too_large || set_weight > TOO_LARGE;
     let unset = if changes_person && !is_too_large {
         unset_keys(&properties)
     } else {
@@ -702,10 +721,16 @@ fn add_groups(
         return None;
     }
     let index = |kind: &str| types.get(kind).copied().flatten();
-    for (kind, key) in object_in(properties, "$groups").iter() {
-        if let Some(index) = index(kind) {
-            properties.set_raw(GROUP_KEYS[usize::from(index)], key.to_owned());
-        }
+    let known: Vec<_> = {
+        let groups = groups_in(properties);
+        let known = groups.iter().filter_map(|(kind, key)| {
+            let column = GROUP_KEYS[usize::from(index(kind)?)];
+            Some((column, key.to_owned()))
+        });
+        known.collect()
+    };
+    for (column, key) in known {
+        properties.set_raw(column, key);
     }
     let given = |key: &str| properties.get(key).filter(|raw| is_truthy(Some(raw)));
     if event.event != "$groupidentify" {

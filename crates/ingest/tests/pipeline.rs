@@ -437,6 +437,25 @@ async fn small_values_of_an_ai_event_do_not_fill_the_memory() {
     assert!(rows.iter().all(|row| row.person_properties()["b"] == 1));
 }
 
+/// The same with more than a million different names, which are looked up in a map.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_names_of_an_ai_event_do_not_fill_the_memory() {
+    let names: Vec<_> = (0..1_250_000).map(|n| format!("\"{n:x}\":0")).collect();
+    let names = names.join(",");
+    for place in ["$set", "$set_once", "$unset", "$groups", ""] {
+        println!("{place}");
+        let world = world(|_| {}).await;
+        let event = event(&world.team, "$ai_generation", "user", 0, &json!({}));
+        let properties = match place {
+            "" => format!("{{{names}}}"),
+            place => format!(r#"{{"{place}":{{{names}}}}}"#),
+        };
+        let peak = peak_of(&world, vec![with_text(event, properties)]).await;
+        assert!(peak < 450, "{place}: {peak} MB");
+        assert_eq!(stored(&world.context, &world.team).await.len(), 1);
+    }
+}
+
 /// Changes that stay a text until their person is worked on, between others of the same person.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn large_changes_keep_their_order() {
