@@ -277,6 +277,7 @@ async fn store_groups(
         was: known.get(&place(&key)).cloned().unwrap_or_default(),
         key,
         now,
+        wins: copy.returned,
     });
     let revised = stored(store.revise_groups(TeamId(team), revisions.collect()).await)?;
     for key in &revised.missing {
@@ -286,7 +287,7 @@ async fn store_groups(
     let both = { revised.conflicts.iter() }.filter(|key| known.contains_key(&place(key)));
     let both = both.count() as i64;
     if both > 0 {
-        notes.count(Info, "", gone::BOTH, both);
+        notes.count(Info, "", gone::both(copy), both);
     }
     sqlx::query(
         "INSERT INTO migration_groups (source, team_id, type_index, group_key, hashes) \

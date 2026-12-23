@@ -2,6 +2,8 @@
 
 Going back means: clients talk to the old instance again. The old one was only read by us, plus what the mirror sent through its public intake.
 
+What an operator does is in [docs/migration.md](../../migration.md#going-back-to-the-old-instance). Built: `migrate rollback` with `--start`, `--send-events` and `--list`, the hashes of deleted distinct ids for 30 days after the cutover, and the rules for a second move. Numbers of a rehearsal with clients are in 9.5.
+
 ## 9.1 What the old instance would lack
 
 | Data created after cutover | Mirror still on | Mirror off |

@@ -401,7 +401,174 @@ async fn verify_and_cutover() {
     )
     .await;
     let guide = fixture.run(&["rollback"]).await;
-    assert!(guide.out.contains("1 new flags"), "{}", guide.out);
+    assert!(guide.out.contains("1 new flags: later"), "{}", guide.out);
+}
+
+async fn accept_all(fixture: &Fixture) {
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM migration_findings")
+        .fetch_all(&fixture.target)
+        .await
+        .unwrap();
+    let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+    let mut args = vec!["accept"];
+    args.extend(ids.iter().map(String::as_str));
+    assert_eq!(fixture.run(&args).await.code, 0);
+}
+
+/// Accepts what the last copy has found, until the cutover is done.
+async fn cut_over(fixture: &Fixture) {
+    let mut said = String::new();
+    for _ in 0..3 {
+        accept_all(fixture).await;
+        let done = Box::pin(fixture.run(&["cutover", "--finish", "--without-history"])).await;
+        if done.code == 0 {
+            return;
+        }
+        said = format!("{} {}", done.said, done.out);
+    }
+    panic!("no cutover: {said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_cutover_after_a_way_back() {
+    let fixture = Fixture::new("copy_back").await;
+    checked(&fixture).await;
+    let early = fixture.run(&["rollback", "--start"]).await;
+    assert!(early.out.contains("There was no cutover"), "{}", early.out);
+    copied(&fixture).await;
+    fixture.run(&["verify"]).await;
+    cut_over(&fixture).await;
+
+    // Work at the new instance.
+    change(
+        &fixture,
+        "UPDATE dashboards SET name = 'Mine' WHERE id = 1; \
+         UPDATE feature_flags SET name = 'Mine' WHERE id IN (1, 3); \
+         INSERT INTO feature_flags (team_id, key) VALUES (1, 'only-here'); \
+         INSERT INTO users (email) VALUES ('new-here@example.test'); \
+         UPDATE users SET is_active = false WHERE id = 3; \
+         UPDATE organization_members SET level = 1 WHERE user_id = 3; \
+         DELETE FROM personal_api_keys WHERE id = 'key-390000'; \
+         UPDATE persons SET properties = properties || '{\"plan\": \"here\", \"own\": 1}' \
+             WHERE uuid = 'a6e21b41-7154-5e34-ae20-47017c663318'; \
+         DELETE FROM person_distinct_ids d USING persons p WHERE p.id = d.person_id \
+             AND p.team_id = d.team_id AND p.uuid = '00000000-0000-4000-8000-000000000402'; \
+         WITH gone AS (DELETE FROM persons WHERE uuid = '00000000-0000-4000-8000-000000000402' \
+             RETURNING team_id, uuid) \
+         INSERT INTO person_deletions (team_id, person_uuid, distinct_ids, requested_at, delete_events) \
+             SELECT team_id, uuid, '{}', now(), true FROM gone; \
+         INSERT INTO activity_log (organization_id, user_id, scope, item_id, action) VALUES \
+             ('00000000-0000-4000-8000-00000000000a', 2, 'PersonalAPIKey', 'key-390000', 'deleted'), \
+             ('00000000-0000-4000-8000-00000000000a', 1, 'User', '3', 'deactivated'), \
+             ('00000000-0000-4000-8000-00000000000a', 1, 'FeatureFlag', '1', 'updated')",
+    )
+    .await;
+    let guide = fixture.run(&["rollback"]).await;
+    for text in [
+        "1 new flags: only-here",
+        "1 new users: ",
+        "1 new deleted persons, who come back: 00000000-0000-4000-8000-000000000402",
+        "PersonalAPIKey deleted: key-390000 of user 2",
+        "User deactivated: 3",
+        "FeatureFlag updated: 1 (beta-ui)",
+    ] {
+        assert!(guide.out.contains(text), "{text}: {}", guide.out);
+    }
+    assert!(!guide.out.contains("@example.test"), "{}", guide.out);
+
+    let start = fixture.run(&["rollback", "--start"]).await;
+    let said = "The migration is open again";
+    assert!(start.out.contains(said), "{}", start.out);
+    let start = fixture.run(&["rollback", "--start"]).await;
+    assert!(start.out.contains("has begun already"), "{}", start.out);
+    // The results of the first time do not count.
+    accept_all(&fixture).await;
+    let old = fixture
+        .run(&["cutover", "--finish", "--without-history"])
+        .await;
+    assert_eq!(old.code, 4, "{}", old.out);
+    for step in ["copy", "verify"] {
+        let text = format!("`migrate {step}` has not run since");
+        assert!(old.out.contains(&text), "{}", old.out);
+    }
+
+    // Work at the old one, where the clients are again.
+    fixture
+        .sql(
+            "UPDATE posthog_dashboard SET name = 'Theirs' WHERE id = 1; \
+             UPDATE posthog_featureflag SET name = 'Theirs', active = false WHERE id = 1; \
+             UPDATE posthog_organizationmembership SET level = 15 WHERE user_id = 3; \
+             UPDATE posthog_person SET properties = '{\"plan\": \"there\"}', version = 9 WHERE id = 1",
+        )
+        .await;
+    let run = copied(&fixture).await;
+    let found = common::findings(&run.report());
+    for (start, text) in [
+        ("warning dashboards [Mine]", "its change counts"),
+        ("warning feature_flags [beta-ui]", "its change counts"),
+        ("warning organization_members", "The lower ones"),
+    ] {
+        let mut list = found.iter();
+        let is_there = list.any(|f| f.starts_with(start) && f.contains(text));
+        assert!(is_there, "{start}: {found:#?}");
+    }
+    let sql = "SELECT (SELECT name FROM dashboards WHERE id = 1) AS both, \
+               (SELECT name FROM feature_flags WHERE id = 1) AS flag, \
+               (SELECT active FROM feature_flags WHERE id = 1) AS active, \
+               (SELECT name FROM feature_flags WHERE id = 3) AS ours, \
+               (SELECT count(*) FROM feature_flags WHERE key = 'only-here') AS made, \
+               (SELECT is_active FROM users WHERE id = 3) AS locked_out, \
+               (SELECT level FROM organization_members WHERE user_id = 3) AS level, \
+               (SELECT count(*) FROM personal_api_keys WHERE id = 'key-390000') AS keys, \
+               (SELECT properties FROM persons WHERE \
+                   uuid = 'a6e21b41-7154-5e34-ae20-47017c663318') AS person, \
+               (SELECT count(*) FROM persons WHERE \
+                   uuid = '00000000-0000-4000-8000-000000000402') AS deleted";
+    let want = json!([{
+        "both": "Theirs", "flag": "Theirs", "active": false, "ours": "Mine", "made": 1,
+        "locked_out": false, "level": 1, "keys": 0, "deleted": 0,
+        "person": {"plan": "there", "own": 1},
+    }]);
+    assert_eq!(rows(&fixture, sql).await, want);
+    let kept = "SELECT entity, name, column_name, value FROM migration_replaced ORDER BY entity";
+    let kept = rows(&fixture, kept).await;
+    let row = |entity: &str, name: &str| json!({"entity": entity, "name": name, "column_name": "name", "value": "Mine"});
+    assert_eq!(
+        kept,
+        json!([row("dashboards", "Mine"), row("feature_flags", "beta-ui")])
+    );
+
+    // The same again says and keeps nothing more, and the second cutover works.
+    copied(&fixture).await;
+    let count = "SELECT count(*) FROM migration_replaced";
+    assert_eq!(rows(&fixture, count).await, json!([{"count": 2}]));
+    fixture.run(&["verify"]).await;
+    cut_over(&fixture).await;
+    assert!(!app_core::migration::is_open(&fixture.target).await.unwrap());
+    assert_eq!(rows(&fixture, sql).await, want);
+
+    // The way back is given up, and with it what is known of deleted people.
+    change(
+        &fixture,
+        "INSERT INTO erased_distinct_ids VALUES (1, '\\x01', now())",
+    )
+    .await;
+    let close = fixture.run(&["close"]).await;
+    assert_eq!(close.code, 0, "{}", close.said);
+    assert!(close.out.starts_with("1 hashes"), "{}", close.out);
+    let left = "SELECT count(*) FROM erased_distinct_ids";
+    assert_eq!(rows(&fixture, left).await, json!([{"count": 0}]));
+    let late = fixture.run(&["rollback", "--start"]).await;
+    assert!(
+        late.out.contains("1 persons were deleted here"),
+        "{}",
+        late.out
+    );
+    let refused = fixture.run(&["copy", "--events"]).await;
+    assert_eq!(refused.code, 1, "{}", refused.out);
+    let text = "--deleted-people-may-return";
+    assert!(refused.said.contains(text), "{}", refused.said);
+    assert_eq!(fixture.run(&["close"]).await.code, 2);
 }
 
 /// Tables that the fixtures do not have.

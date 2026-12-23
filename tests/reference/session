@@ -83,7 +83,7 @@ if [[ ${1:-} != inside ]]; then
     # The stage of the first step that is left.
     first=databases
     for next in definitions:prepare refused:ask ${QUESTIONS:+questions:ask} recordings:rehearsal schema:databases move-copy:databases move-mirror:ingest mirror:ingest \
-      move-history:databases move-ask:verify flags:verify move-finish:ingest; do
+      move-history:databases move-ask:verify flags:verify move-finish:ingest move-back:ingest; do
       if [[ ! -e $folder/${next%:*}.done ]]; then first=${next#*:}; break; fi
     done
   fi
@@ -116,5 +116,6 @@ if [[ -z ${MOVE:-} ]]; then moving=0; fi
 ((!moving)) || step move-ask verify move ask || true   # finish does not need it
 step flags verify python3 -I "$here/ask_flags.py" "$folder/flags.json" || true
 ((!moving)) || step move-finish ingest move finish || moving=0
+((!moving)) || step move-back ingest move back || moving=0
 begin "the end"
 exit "$failed"

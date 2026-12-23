@@ -187,14 +187,14 @@ pub(crate) async fn delete(
     Ok(count)
 }
 
-/// For the copy of a migration that is under way: it must not bring the events of these
-/// deleted persons back.
+/// For the copy of a migration that is under way, or comes after a rollback: it must not
+/// bring the events of these deleted persons back.
 async fn remember_erased(
     work: &mut Work,
     secrets: &Secrets,
     persons: &[Uuid],
 ) -> Result<(), ApiError> {
-    if !migration::is_open(&mut *work.transaction).await? {
+    if !migration::remembers_deletes(&mut *work.transaction).await? {
         return Ok(());
     }
     let ids: Vec<String> = sqlx::query_scalar(

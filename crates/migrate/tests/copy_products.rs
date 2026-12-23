@@ -566,4 +566,63 @@ async fn newer_products_arrive_and_wait_for_the_cutover() {
     Box::pin(experiments_and_surveys(&fixture, &found)).await;
     Box::pin(a_second_copy(&fixture, &key)).await;
     Box::pin(the_cutover(&fixture, &data, &key)).await;
+    Box::pin(the_way_back(&fixture)).await;
+}
+
+/// What the cutover has started stops with the way back, and starts with the next cutover.
+async fn the_way_back(fixture: &Fixture) {
+    let on = async || {
+        let all = format!(
+            "SELECT what || ' ' || right(id, 3) AS id FROM ({SENDS}) s WHERE enabled \
+             UNION ALL SELECT 'batch_exports ' || right(id::text, 3) FROM batch_exports \
+             WHERE enabled ORDER BY 1"
+        );
+        let all = rows(fixture, &all).await;
+        let all = all.as_array().unwrap().iter();
+        all.map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    // One was switched off by somebody, one on, and one was made here.
+    change(
+        fixture,
+        "UPDATE destinations SET enabled = false WHERE id::text LIKE '%937'; \
+         UPDATE batch_exports SET enabled = true, disabled_reason = NULL, \
+             exported_until = '2026-01-01Z'; \
+         INSERT INTO destinations (id, team_id, template_id, name) SELECT \
+             '00000000-0000-4000-8000-000000000999', team_id, template_id, 'Made here' \
+             FROM destinations LIMIT 1",
+    )
+    .await;
+    let start = fixture.run(&["rollback", "--start"]).await;
+    for text in [
+        "Switched off here: 1 alerts, 1 subscriptions, 1 destinations, 1 batch exports",
+        "1 destinations go on sending from here: Made here",
+    ] {
+        assert!(start.out.contains(text), "{text}: {}", start.out);
+    }
+    assert_eq!(on().await, ["destinations 999"]);
+    step(fixture, "copy").await;
+    assert_eq!(on().await, ["destinations 999"]);
+    step(fixture, "verify").await;
+    let args = ["cutover", "--finish", "--without-history"];
+    accept(fixture).await;
+    let mut done = Box::pin(fixture.run(&args)).await;
+    if done.code != 0 {
+        accept(fixture).await;
+        done = Box::pin(fixture.run(&args)).await;
+    }
+    assert_eq!(done.code, 0, "{} {}", done.said, done.out);
+    assert_eq!(
+        on().await,
+        [
+            "alerts 912",
+            "batch_exports 941",
+            "destinations 931",
+            "destinations 999",
+            "subscriptions 1"
+        ]
+    );
+    // The old instance has exported in between.
+    let late = "SELECT exported_until > now() - interval '1 hour' AS late FROM batch_exports";
+    assert_eq!(rows(fixture, late).await, json!([{"late": true}]));
 }

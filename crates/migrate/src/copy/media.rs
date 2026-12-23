@@ -55,6 +55,7 @@ pub async fn copy(copy: &Copy<'_>) -> Result<(), CopyError> {
     let writer = Writer {
         source: copy.target.source(),
         run: &copy.run,
+        returned: copy.returned,
     };
     while !copy.all_pages(&at) {
         let page = pages.page(&copy.ctx.source.postgres, at.after()).await?;

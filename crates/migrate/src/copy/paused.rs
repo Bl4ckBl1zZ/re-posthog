@@ -33,6 +33,8 @@ pub struct Started {
     pub alerts: usize,
     pub subscriptions: usize,
     pub destinations: usize,
+    /// Only those that a rollback has switched off. Other copied ones wait for somebody.
+    pub batch_exports: usize,
 }
 
 /// Ends the migration and starts what waited for it, both or neither. Can be repeated.
@@ -60,13 +62,89 @@ pub async fn start(pool: &PgPool) -> Result<Started, CopyError> {
     .bind(REASON)
     .execute(&mut *db)
     .await?;
+    // Until now the old instance has exported.
+    let batch_exports = sqlx::query(
+        "UPDATE batch_exports SET enabled = true, disabled_reason = NULL, updated_at = now(), \
+         exported_until = greatest(exported_until, now()) \
+         WHERE id = ANY($1::text[]::uuid[]) AND NOT enabled AND deleted_at IS NULL \
+         AND disabled_reason = $2",
+    )
+    .bind(of("batch_exports"))
+    .bind(REASON)
+    .execute(&mut *db)
+    .await?;
     app_core::migration::close(&mut db).await?;
     db.commit().await?;
     Ok(Started {
         alerts,
         subscriptions,
         destinations: usize::try_from(destinations.rows_affected()).unwrap_or(0),
+        batch_exports: usize::try_from(batch_exports.rows_affected()).unwrap_or(0),
     })
+}
+
+/// The way back: what [`start`] has switched on is switched off again, since the old instance
+/// sends it from now on, and the migration is open again. What somebody has switched off here
+/// since then stays off, also after another cutover. Returns that,
+/// or None if there was no cutover or this was done already.
+pub async fn stop(pool: &PgPool) -> Result<Option<Started>, CopyError> {
+    let mut db = pool.begin().await?;
+    if !app_core::migration::reopen(&mut *db).await? {
+        return Ok(None);
+    }
+    let started: Vec<(String, String)> = sqlx::query_as(
+        "SELECT what, id FROM migration_paused WHERE started_at IS NOT NULL FOR UPDATE",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    let of = |table: &str| {
+        let ids = started.iter().filter(|(what, _)| what == table);
+        ids.map(|(_, id)| id.clone()).collect::<Vec<_>>()
+    };
+    let alerts = app_alerts::stop_alerts(&mut db, &of("alerts")).await?;
+    let subscriptions = app_alerts::stop_subscriptions(&mut db, &of("subscriptions")).await?;
+    let destinations: Vec<String> = sqlx::query_scalar(
+        "UPDATE destinations SET enabled = false, disabled_reason = $2, updated_at = now() \
+         WHERE id = ANY($1::text[]::uuid[]) AND enabled AND deleted_at IS NULL \
+         RETURNING id::text",
+    )
+    .bind(of("destinations"))
+    .bind(REASON)
+    .fetch_all(&mut *db)
+    .await?;
+    for (what, ids) in [
+        ("alerts", &alerts),
+        ("subscriptions", &subscriptions),
+        ("destinations", &destinations),
+    ] {
+        sqlx::query(
+            "UPDATE migration_paused SET started_at = NULL WHERE what = $1 AND id = ANY($2)",
+        )
+        .bind(what)
+        .bind(ids)
+        .execute(&mut *db)
+        .await?;
+    }
+    // Somebody has switched them on here after looking at them. They are paused over there, and
+    // wait here like the others.
+    let batch_exports = sqlx::query(
+        "WITH off AS (UPDATE batch_exports b SET enabled = false, disabled_reason = $1, \
+             updated_at = now() WHERE enabled AND deleted_at IS NULL AND EXISTS (SELECT 1 FROM migration_copied c \
+             WHERE c.entity = 'batch_exports' AND c.key::jsonb->>'id' = b.id::text) RETURNING id) \
+         INSERT INTO migration_paused (what, id) SELECT 'batch_exports', id::text FROM off \
+         ON CONFLICT (what, id) DO UPDATE SET started_at = NULL",
+    )
+    .bind(REASON)
+    .execute(&mut *db)
+    .await?;
+    db.commit().await?;
+    let stopped = Started {
+        alerts: alerts.len(),
+        subscriptions: subscriptions.len(),
+        destinations: destinations.len(),
+        batch_exports: usize::try_from(batch_exports.rows_affected()).unwrap_or(0),
+    };
+    Ok(Some(stopped))
 }
 
 /// Rows that wait and are on already: somebody has switched them on here.
@@ -77,6 +155,8 @@ pub async fn early(pool: &PgPool) -> Result<Vec<(String, String)>, CopyError> {
          OR EXISTS (SELECT 1 FROM subscriptions t WHERE p.what = 'subscriptions' \
              AND t.id::text = p.id AND t.enabled AND NOT t.deleted) \
          OR EXISTS (SELECT 1 FROM destinations t WHERE p.what = 'destinations' \
+             AND t.id::text = p.id AND t.enabled AND t.deleted_at IS NULL) \
+         OR EXISTS (SELECT 1 FROM batch_exports t WHERE p.what = 'batch_exports' \
              AND t.id::text = p.id AND t.enabled AND t.deleted_at IS NULL)) ORDER BY 1, 2",
     );
     Ok(rows.fetch_all(pool).await?)

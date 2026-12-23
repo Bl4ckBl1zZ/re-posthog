@@ -187,6 +187,8 @@ pub struct Copy<'a> {
     env: Env,
     target: &'a TargetProgress,
     run: String,
+    /// The clients were back at the old instance after a cutover.
+    returned: bool,
     say: &'a Say,
 }
 
@@ -237,6 +239,9 @@ pub async fn run(
         env,
         target,
         run,
+        returned: app_core::migration::returned_at(target.pool())
+            .await?
+            .is_some(),
         say,
     };
     copy.everything().await?;
@@ -518,6 +523,7 @@ impl Copy<'_> {
             let writer = Writer {
                 source: self.target.source(),
                 run: &run,
+                returned: self.returned,
             };
             while !self.all_pages(&at) {
                 self.page(spec, &pages, source, &writer, &mut at).await?;
@@ -650,6 +656,7 @@ impl Copy<'_> {
         let writer = Writer {
             source: self.target.source(),
             run: &self.run,
+            returned: self.returned,
         };
         let of = |(id, project): (&i64, &Project)| {
             let rows = project.members.iter().map(|(user, is_admin)| {
