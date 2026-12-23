@@ -121,6 +121,8 @@ Fixed after `1107cf16`, so only in the final build:
 
 And without a rating known here:
 
+- Survey answers, AI traces and what the player of recordings shows have a limit for long texts. Lists cut an answer at 20,000 characters, and an export of a
+  survey is read in pages. Above the limit there is an error that says what to do (`7b5c74ca`).
 - The gate can no longer be open to the world by mistake, no passwords of PostHog stay behind after the move is closed, and the folder for
   the reports of the move is closed to others (`af70eacc`).
 - The counts in a report of the move have no ids in them, and somebody whose rights were narrowed keeps the narrower ones after
@@ -188,17 +190,16 @@ stored and tried again. It also does not show the log on disk being trimmed, whi
 
 ## The final build
 
-**OPEN:** the commit. One more fix comes, and version 0.1.0 will be the commit with it, on the branch `release-v0.1.0`. This page on `master` is newer than
-the copy in that branch.
+**Version 0.1.0 is commit `7b5c74ca`**, on the branch `release-v0.1.0`. This page on `master` is newer than the copy in that branch. Later fixes go into v0.1.1.
 
-What differs from `1107cf16` so far, without that fix:
+What differs from `1107cf16`:
 
 - The fixes of the [security review](#security-review) that are named there as fixed after `1107cf16`.
 - A chart that is split by a cohort and by all users names the event beside the cohort, as PostHog does (`d87b5f60`).
 - The scripts for install and move say more exactly when settings of the move can be deleted (`806a181e`).
 - The migrations are frozen. They are the same as in `1107cf16`.
 
-The parts that take in and store events (`crates/capture`, `crates/ingest`), the web app and the way in which the images are built did not change so far.
+The parts that take in and store events (`crates/capture`, `crates/ingest`), the web app and the way in which the images are built did not change.
 
 **OPEN:** what ran on it:
 
@@ -212,7 +213,7 @@ The parts that take in and store events (`crates/capture`, `crates/ingest`), the
 | The images, install, backup, restore, update | **OPEN** |
 
 The part of the attack suite in which SDKs catch up is not repeated. It needs a large machine. On `1107cf16` it passed with 8 CPUs, and failed twice
-with 4. After that the rules changed that decide which logs, spans and exceptions are stored (`eb456773`, `0cd70517`), but so far not the parts that take
+with 4. After that the rules changed that decide which logs, spans and exceptions are stored (`eb456773`, `0cd70517`), but not the parts that take
 in and store events.
 
 ## Memory and CPU
@@ -333,7 +334,6 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 - [ ] **OPEN** The end of the 6-hour run
 - [ ] **OPEN, a condition:** a first run on a real ARM server. The [early check](move-early-check.md) can give it, if that server is
       ARM. It shows that the program runs there, not yet the whole stack with its databases and proxy
-- [ ] **OPEN** The last fix and the final commit
 - [ ] **OPEN** The files for both architectures with their sizes and checksums, and their tests: [The final build](#the-final-build)
 - [ ] **OPEN** Clean-up: the rented machines and the saved one, containers, volumes and folders of the tests on the development
       machine, worktrees and branches. Volumes without a label of this project have an unknown owner and must stay
