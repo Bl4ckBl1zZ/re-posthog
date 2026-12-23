@@ -68,8 +68,8 @@ impl Formats {
             };
             let kept = match thing {
                 "insights" => {
-                    "are calculated without a part of them, so their numbers can be wrong. Each \
-                     place that shows them says so. See the table of lost parts below"
+                    "lose a part of them. Their numbers can be wrong, and each place that shows \
+                     them says so, or they will not show at all. See the table of lost parts below"
                 }
                 _ => {
                     "are kept, but the new instance cannot calculate them, so they will not show. \

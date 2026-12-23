@@ -437,7 +437,13 @@ fn old_breakdowns() {
     );
     assert_eq!(paths(&result, Lossy), ["breakdowns"]);
     let mixed = json!({"insight": "FUNNELS", "breakdowns": [{"property": "a"}, {"property": "b"}]});
-    assert_eq!(filters(mixed).outcome, KeptOnly);
+    let mixed = filters(mixed);
+    // Our funnels can do it, and PostHog's show nothing.
+    assert_eq!(mixed.outcome, Ready);
+    assert_eq!(
+        mixed.value["source"]["breakdownFilter"]["breakdowns"][1]["property"],
+        "b"
+    );
     let retention = json!({"insight": "RETENTION", "breakdown": "a"});
     assert_eq!(paths(&filters(retention), Lossy), ["breakdown"]);
 }
@@ -969,7 +975,7 @@ fn other_spellings_lose_nothing() {
     ] {
         let made = convert_insight(Some(&stored), None);
         assert_eq!(made.outcome, Ready, "{:?}", made.notes);
-        assert_eq!(made.value, expected);
+        assert_eq!(made.value["source"], expected);
     }
     let ready = |stored: Value| {
         let made = convert_insight(Some(&stored), None);
