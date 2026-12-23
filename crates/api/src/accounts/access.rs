@@ -492,6 +492,11 @@ impl Accounts {
         }
     }
 
+    /// Whether the session or the key counts, for whatever.
+    pub async fn check_known(&self, headers: &HeaderMap) -> Result<(), ApiError> {
+        self.principal(headers, false).await.map(|_| ())
+    }
+
     /// Any user, with a session or a personal key.
     pub async fn caller(&self, headers: &HeaderMap, scope: Scope) -> Result<Caller, ApiError> {
         match self.principal(headers, scope.write).await? {

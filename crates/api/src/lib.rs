@@ -102,5 +102,6 @@ pub fn plain_router(context: Option<Context>) -> Router {
     router
         .route("/_health/", get(health))
         .route("/api/openapi.json", get(move || async { Json(doc) }))
+        .layer(axum::middleware::from_fn(accounts::check_large))
         .layer(axum::middleware::from_fn(accounts::remember_peer))
 }
