@@ -9,6 +9,11 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 filter = "binary(whole_move)"
 slow-timeout = { period = "60s", terminate-after = 8 }
 
+# Each of 2,400 insights is saved and calculated three times, for two to three minutes.
+[[profile.default.overrides]]
+filter = "package(app-api) and test(stored_insights_survive)"
+slow-timeout = { period = "60s", terminate-after = 6 }
+
 [[profile.default.overrides]]
 filter = "package(app-capture) or package(app-logs) or package(app-api)"
 slow-timeout = { period = "60s", terminate-after = 3 }
