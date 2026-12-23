@@ -7,6 +7,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
+use crate::evaluate;
 use crate::matching::{FilterKind, Operator, Patterns, PropertyFilter};
 
 /// Deeper cohort trees fail, as in PostHog.
@@ -576,6 +577,8 @@ pub struct Definitions {
     pub static_cohorts: Vec<i64>,
     pub group_types: HashMap<String, i32>,
     pub group_names: HashMap<i32, String>,
+    /// The keys of all properties that a flag or a cohort looks at.
+    pub used_keys: HashSet<String>,
     /// Some enabled flags cannot be read. They are not in `flags`, and every answer
     /// says so, because SDKs then keep the last value.
     pub unreadable: bool,
@@ -715,7 +718,18 @@ impl Definitions {
             flag.unreadable_cohort = uses_one;
         }
         let is_static = cohorts.iter().filter(|(_, cohort)| cohort.is_static);
+        let mut filters: Vec<_> = sorted.iter().flat_map(Flag::properties).collect();
+        let roots = cohorts.values().filter_map(|cohort| cohort.root.as_ref());
+        roots.for_each(|root| root.filters(&mut filters));
+        let enrollments = sorted
+            .iter()
+            .filter(|flag| flag.filters.feature_enrollment.is_some());
+        let used_keys = { filters.iter() }
+            .flat_map(|filter| evaluate::sources(&filter.key))
+            .chain(enrollments.map(Flag::enrollment_key))
+            .collect();
         Self {
+            used_keys,
             by_id,
             static_cohorts: is_static.map(|(id, _)| *id).collect(),
             cohorts,

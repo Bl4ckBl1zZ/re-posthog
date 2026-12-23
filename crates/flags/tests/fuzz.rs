@@ -142,7 +142,7 @@ fn filters() -> impl Strategy<Value = Value> {
     });
     let more = (json(), any::<Option<bool>>(), 0.0..=100.0);
     (prop::collection::vec(condition, 0..4), more).prop_map(|(groups, (extra, exit, share))| {
-        json!({"groups": groups, "payloads": extra, "early_exit": exit,
+        json!({"groups": groups, "payloads": extra, "early_exit": exit, "feature_enrollment": exit,
                "holdout": {"id": 1, "exclusion_percentage": share / 10.0},
                "multivariate": {"variants": [{"key": "v", "rollout_percentage": share},
                                              {"key": "w", "rollout_percentage": 100.0 - share}]}})
@@ -183,6 +183,7 @@ proptest! {
         flags in prop::collection::vec(filters(), 1..5),
         cohort in prop::collection::vec(property(), 0..3),
         properties in prop::collection::btree_map("[a-c]", json(), 0..3),
+        stored in prop::collection::btree_map("[a-c]|[$]feature_enrollment/flag-[01]", json(), 0..5),
         group in json(),
     ) {
         let flags = flags.into_iter().enumerate().map(|(id, filters)| flag(id as i64, filters));
@@ -214,6 +215,22 @@ proptest! {
         for (_, outcome) in &result.flags {
             prop_assert!(!(outcome.failed && outcome.enabled), "a failed flag is not on");
         }
+        // The properties that no flag looks at are not read, and nobody notices.
+        let all = Stored {
+            person_properties: stored.clone().into_iter().collect(),
+            group_properties: [(0, stored.into_iter().collect())].into(),
+            ..Stored::default()
+        };
+        let used = |all: &Map<String, Value>| {
+            let used = all.clone().into_iter();
+            used.filter(|(key, _)| definitions.used_keys.contains(key)).collect::<Map<_, _>>()
+        };
+        let some = Stored {
+            person_properties: used(&all.person_properties),
+            group_properties: [(0, used(&all.group_properties[&0]))].into(),
+            ..Stored::default()
+        };
+        prop_assert_eq!(run(&all).flags, run(&some).flags);
         run(&Stored { properties_failed: true, ids_failed: true, ..Stored::default() });
     }
 
