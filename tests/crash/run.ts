@@ -4,6 +4,7 @@
 //
 // The seed fixes the order, the kinds and the waiting times. What the server is
 // doing at the moment of a kill still differs from run to run.
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
@@ -107,6 +108,31 @@ const restartApp = async () => {
   if (note) note.heldUntil = now();
 };
 
+/** Cuts while recordings are stored, with their stage and how long that takes. */
+const cuts: { stage: string; line: string }[] = [];
+let storeTakes = 0.3;
+const cutStore = (frozen: boolean) => async () => {
+  // Mostly within the time of a store, and sometimes a little later.
+  const delay = random() < 0.8 ? random() * storeTakes * 1.1 : random() * 3;
+  await during(frozen ? "power cut while recordings are stored" : "disks die while recordings are stored", false, async () => {
+    const cut = await stack.cutStore(frozen, delay);
+    if (cut.stored_after !== null) storeTakes = Math.max(0.05, (storeTakes + cut.stored_after) / 2);
+    else if (cut.after > storeTakes) storeTakes = cut.after * 1.3;
+    for (const service of ["postgres", "clickhouse"] as const) await stack.startService(service);
+    for (const service of ["postgres", "clickhouse"] as const) await stack.ready(service, 90);
+    const list = cut.files.map((file) => `location LIKE '%${file}%'`).join(" OR ");
+    const rows = list ? Number(await stack.clickhouse(`SELECT count() FROM analytics.replay_blocks WHERE ${list}`)) : 0;
+    const inside = cut.at_cut[1] !== null;
+    // The files can be those of the batch before then.
+    const stage = !inside ? "after the store" : cut.stored_after !== null ? "the next batch has begun" : !cut.files.length ? "before the file" : rows ? "file and rows, not the end" : "file, no rows";
+    const line = `${(cut.after * 1000).toFixed(0)} ms after its beginning, ${stage}; batch ${cut.batch[0]} to ${cut.batch[1]}, on the disk ${cut.durable[0]} to ${cut.durable[1] ?? "-"}` +
+      `; ${cut.files.length} files, ${rows} rows${cut.stored_after === null ? "" : `; it had taken ${(cut.stored_after * 1000).toFixed(0)} ms`}`;
+    cuts.push({ stage, line });
+    console.log(`           ${line}`);
+  });
+  await recover();
+};
+
 const ACTIONS: Record<string, () => Promise<void>> = {
   "kill-app": kill("app"),
   "kill-clickhouse": kill("clickhouse"),
@@ -136,6 +162,8 @@ const ACTIONS: Record<string, () => Promise<void>> = {
     await during("all disks die, then all is killed", false, () => stack.loseDisks());
     await recover();
   },
+  "power-cut-recordings": cutStore(true),
+  "disk-dies-recordings": cutStore(false),
   "power-cut-disk-full": async () => {
     await during("power cut with full disks", false, async () => {
       for (const service of SERVICES) await stack.fillDisk(service);
@@ -285,6 +313,27 @@ async function firstStart() {
 const others: Record<string, string> = {};
 
 /** Exceptions, AI events, logs and spans are there, and sessions are what the events say. */
+/** Plays every recording. Each upload has three events, and the same page in all of them. */
+async function play(load: LoadReport, key: string, team: number | string) {
+  const rows = (await stack.clickhouse("SELECT session_id, count(), uniqExact(block_id), sum(event_count) FROM analytics.replay_blocks GROUP BY session_id")).trim().split("\n");
+  const pages = new Set<string>();
+  let uploads = 0, wrong = 0, twice = 0;
+  for (const row of rows) {
+    const [session, count, blocks, events] = row.split("\t");
+    const answer = await fetch(`${stack.directUrl}/api/projects/${team}/session_recordings/${session}/snapshots`, { headers: { authorization: `Bearer ${key}` } });
+    const lines = (await answer.text()).split("\n").filter(Boolean).map((line) => JSON.parse(line)[1]);
+    const of = (type: number) => lines.filter((event) => event.type === type);
+    const ids = new Set(of(5).map((event) => event.data.payload.uuid));
+    for (const event of of(2)) pages.add(createHash("sha256").update(JSON.stringify(event.data)).digest("hex"));
+    const whole = [2, 4, 5].every((type) => of(type).length === ids.size) && lines.length === 3 * ids.size;
+    if (!answer.ok || !whole || ids.size !== Number(blocks) || Number(events) !== lines.length) wrong += 1;
+    if (count !== blocks) twice += 1;
+    uploads += ids.size;
+  }
+  others.played = `${rows.length} recordings with ${uploads} of ${load.acknowledged_replays} uploads, ${wrong} not whole, ${twice} with a block twice, ${pages.size} different page`;
+  if (uploads !== load.acknowledged_replays || wrong || pages.size !== 1) problems.push(`played ${others.played}`);
+}
+
 async function checkOthers(load: LoadReport, settle: number) {
   const run = `run-${seed}`;
   const ofEvents = (event: string) =>
@@ -334,7 +383,7 @@ async function checkOthers(load: LoadReport, settle: number) {
   if (events !== sessions) problems.push(`sessions and their pages are ${sessions}, but the events say ${events}`);
 }
 
-const DEFAULT = Object.keys(ACTIONS).filter((name) => name !== CLOCK && !name.endsWith("-gate"));
+const DEFAULT = Object.keys(ACTIONS).filter((name) => name !== CLOCK && !name.endsWith("-gate") && !name.endsWith("-recordings"));
 /** Mostly the app alone, at many moments: also between storing an event and the answer,
  * when the gate sends the request again. */
 const WITH_GATE = [
@@ -411,7 +460,8 @@ try {
   begin = Date.now();
   // Longer than SDKs try, so that the run shows what the server does with everything.
   // About 75 requests a second wait while the app has no disk space, up to two minutes.
-  const options = { attempts: 100_000, "max-delay-ms": quick ? 2000 : 5000, "max-open": 20_000, grace: 90, resend: 0.02, "others-per-event": standin ? 0 : 0.01, ...(scripts && { scripts }) };
+  const dense = NAMES.every((name) => name.endsWith("-recordings")) ? { "replay-per-event": 0.03 } : {};
+  const options = { ...dense, attempts: 100_000, "max-delay-ms": quick ? 2000 : 5000, "max-open": 20_000, grace: 90, resend: 0.02, "others-per-event": standin ? 0 : 0.01, ...(scripts && { scripts }) };
   const loading = generate(stack, team, directory, seed, [{ seconds: duration, from: RATE, to: RATE }], options);
   loading.catch(() => {});
   const looking = probe();
@@ -443,6 +493,7 @@ try {
   if (isUp) checked = await check(stack, accounts, team, directory, seed, quick && !asked ? 90 : 600, chosen.includes(CLOCK) ? 3 * DAY : 0);
   // The stand-in knows events and recordings only.
   if (isUp && !standin) await checkOthers(load, quick && !asked ? 90 : 600);
+  if (isUp && !standin) await play(load, accounts.apiKey, team.id);
   for (const service of stack.parts) writeFileSync(join(directory, `${service}.log`), await stack.logs(service, 5000));
 } finally {
   await Stack.clean();
@@ -537,6 +588,7 @@ const lines = [
   "",
   `Also there: ${Object.entries(others).map(([kind, text]) => `${kind} ${text}`).join(", ") || "not checked"}.`,
   "",
+  ...(cuts.length ? [`Cuts while recordings were stored: ${cuts.filter(({ stage }) => stage !== "after the store").length} of ${cuts.length}.`, ...cuts.map(({ line }) => `- ${line}`), ""] : []),
   "| From s | To s | What |",
   "|---|---|---|",
   ...notes.map((note) => `| ${note.from.toFixed(1)} | ${note.to.toFixed(1)} | ${note.what} |`),

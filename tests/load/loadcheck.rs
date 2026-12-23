@@ -198,8 +198,9 @@ async fn run() -> Result<bool> {
         "acknowledged": acknowledged,
         "sent": checker.events.len(),
         "seconds_until_visible": settled,
-        "events": checker.describe(&found),
-        "replays": checker.describe(&recordings),
+        "events": checker.describe(&found, |number| checker.events.get(number).map(|sent| sent.uuid)),
+        // A recording has many uploads, so its number says which one it is.
+        "replays": checker.describe(&recordings, |_| None),
         "compared": compared,
         "wrong_count": wrong.len(),
         "wrong": wrong.iter().take(LISTED).collect::<Vec<_>>(),
@@ -376,10 +377,10 @@ impl Checker {
         Ok(findings)
     }
 
-    fn describe(&self, findings: &Findings) -> Value {
-        let id = |number: &u64| {
-            let uuid = self.events.get(number).map(|sent| sent.uuid);
-            json!({"number": number, "uuid": uuid})
+    fn describe(&self, findings: &Findings, uuid: impl Fn(&u64) -> Option<Uuid>) -> Value {
+        let id = |number: &u64| match uuid(number) {
+            Some(uuid) => json!({"number": number, "uuid": uuid}),
+            None => json!({"number": number}),
         };
         json!({
             "visible": findings.visible,

@@ -148,6 +148,19 @@ const address = (last: number) => `10.211.${Math.floor(PORT / 100) % 256}.${last
 const addresses = { postgres: address(2), clickhouse: address(3), app: address(132), gate: address(133) };
 const inNetwork = { web: { app: addresses.app, gate: addresses.gate }, data: { postgres: addresses.postgres, clickhouse: addresses.clickhouse, app: address(4) } };
 
+/** Positions are where the store is, and the end of the batch that it has begun. */
+export interface StoreCut {
+  batch: [number, number | null];
+  at_cut: [number, number | null];
+  durable: [number, number | null];
+  /** Seconds after the beginning of the store. */
+  after: number;
+  /** If it had ended by then. */
+  stored_after: number | null;
+  /** Of recordings, made since the beginning of the store. */
+  files: string[];
+}
+
 export class Stack implements Running {
   /** Without a proxy in between, for load, or through the gate if there is one. */
   readonly directUrl: string;
@@ -358,6 +371,18 @@ export class Stack implements Running {
    * ext4 can then say that a sync has worked although its data is gone. */
   loseDisks = () => this.stopDisks(false);
 
+  /** One of the two, `delay` seconds after the app begins to store a batch of recordings.
+   * Says what was going on then, and what of it is on the disk. */
+  async cutStore(frozen: boolean, delay: number): Promise<StoreCut> {
+    const script = join(import.meta.dirname, "../../../tests/crash/cut_store.py");
+    const data = join(diskOf("app"), "data");
+    const positions = join(data, "log/replay/positions");
+    const groups = SERVICES.map((service) => this.paths[service] ?? "/none");
+    const cut = await run("sudo", ["python3", script, "cut", positions, join(data, "blobs/replay"), String(delay), frozen ? "1" : "0", ...groups, ...SERVICES.map(diskOf)]);
+    await this.renewDisks();
+    return { ...JSON.parse(cut), ...JSON.parse(await run("sudo", ["python3", script, "read", positions])) };
+  }
+
   private async stopDisks(frozen: boolean) {
     const stop = `import fcntl,os,struct,sys,time
 half=len(sys.argv)//2+1
@@ -373,6 +398,10 @@ for disk in disks: fcntl.ioctl(disk,0x8004587D,struct.pack("I",2))`;
     const groups = SERVICES.map((service) => this.paths[service] ?? "/none");
     if (frozen) await run("sudo", ["python3", "-c", stop, ...groups, ...SERVICES.map(diskOf)]);
     else await Promise.all(SERVICES.map((service) => run("sudo", ["python3", "-c", one, diskOf(service)])));
+    await this.renewDisks();
+  }
+
+  private async renewDisks() {
     await Promise.all(SERVICES.map((service) => this.kill(service).catch(() => "")));
     await unmount();
     await mountAll();

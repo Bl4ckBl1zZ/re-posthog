@@ -79,7 +79,9 @@ Before the load it cuts off the very first start again and again and compares th
 that an SDK sends again after a jump of days is then stored on both days, as in PostHog; the checker allows only that. `kill -9` alone cannot find a missing fsync, because the kernel still writes its
 cache. The power cut stops all programs at once, then the file systems without writing anything that was not fsynced, for all
 three services. `disk-dies` does the same while the programs still run: ext4 then sometimes says that a sync has worked
-although its data is gone (17 of 335 cuts), and the app must not confirm that. While
+although its data is gone (17 of 335 cuts), and the app must not confirm that. Recordings are stored 30 s after a start,
+so cuts at random moments hardly ever hit that. `--only power-cut-recordings` and `--only disk-dies-recordings` wait for
+the store of a batch and cut within it, say how many did, and play every recording at the end. While
 only a database is gone, the app must go on accepting events. Each of the three has a disk of its own.
 
 **SDK** compares three views: the calls of the application, what a recording proxy saw, and what queries show. The proxy
