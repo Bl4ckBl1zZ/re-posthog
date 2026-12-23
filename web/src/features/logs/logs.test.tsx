@@ -17,8 +17,8 @@ beforeEach(() => {
     return found as Record<string, unknown>
   }
   const element = document.createElement('div')
-  vi.spyOn(owner(element, 'offsetHeight'), 'offsetHeight', 'get').mockReturnValue(2000)
-  vi.spyOn(owner(element, 'offsetWidth'), 'offsetWidth', 'get').mockReturnValue(1000)
+  vi.spyOn(owner(element, 'clientHeight'), 'clientHeight', 'get').mockReturnValue(2000)
+  vi.spyOn(owner(element, 'clientWidth'), 'clientWidth', 'get').mockReturnValue(1000)
   // It would say that everything has the size 0.
   vi.spyOn(ResizeObserver.prototype, 'observe').mockImplementation(() => undefined)
   return () => vi.restoreAllMocks()
@@ -49,6 +49,8 @@ test('shows a log with its links and filters by an attribute', async () => {
   expect(within(panel).getByText(/"Payment failed"/)).toBeTruthy()
   expect(within(panel).getByRole('link', { name: TRACE_ID }).getAttribute('href')).toContain(`/traces/${TRACE_ID}`)
   expect(within(panel).getByRole('link', { name: 'Traces' }).getAttribute('href')).toContain('session=session-1')
+  expect(within(panel).getByRole('link', { name: 'ann' }).getAttribute('href')).toContain('/person/ann')
+  expect(within(panel).getByRole('link', { name: 'Recording' }).getAttribute('href')).toContain('/replay/session-1')
   await user.click(within(panel).getByRole('button', { name: 'Only payment.provider = stripe' }))
   await waitFor(() =>
     expect(router.state.location.search).toMatchObject({

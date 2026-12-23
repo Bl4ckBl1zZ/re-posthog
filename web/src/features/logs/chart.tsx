@@ -34,7 +34,7 @@ export function VolumeChart({
     for (const bar of bars) {
       const name = bar[by] ?? ''
       if (bar.count === 0) continue
-      const one = series.get(name) ?? { label: name, breakdown_value: name, data: days.map(() => 0), days, count: 0, order: order.indexOf(name) }
+      const one = series.get(name) ?? { label: name, data: days.map(() => 0), days, count: 0, order: order.indexOf(name) }
       one.data[index.get(bar.time)!]! += bar.count
       one.count += bar.count
       series.set(name, one)

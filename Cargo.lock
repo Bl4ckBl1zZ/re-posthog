@@ -608,7 +608,7 @@ dependencies = [
  "prost",
  "serde",
  "serde_json",
- "siphasher",
+ "siphasher 1.0.5",
  "sqlx",
  "tempfile",
  "tokio",

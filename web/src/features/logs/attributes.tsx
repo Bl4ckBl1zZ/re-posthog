@@ -61,6 +61,9 @@ export function SessionLinks({ teamId, session }: { teamId: number; session: str
   return (
     <>
       <span className="min-w-0 flex-1">{session}</span>
+      <Link to="/project/$teamId/replay/$sessionId" params={{ teamId, sessionId: session }} className={LINK}>
+        Recording
+      </Link>
       <Link to="/project/$teamId/logs" params={{ teamId }} search={{ session }} className={LINK}>
         Logs
       </Link>
