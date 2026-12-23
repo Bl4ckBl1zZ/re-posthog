@@ -387,7 +387,8 @@ pub(crate) async fn set_group(
         set: clean_all(set),
         timestamp: work.now,
     };
-    let mut groups = load_groups(&mut work, std::slice::from_ref(&change)).await?;
+    let place = (type_index, change.key.clone());
+    let mut groups = load_groups(&mut work, std::iter::once(&place)).await?;
     let group = groups.values_mut().next().ok_or(ApiError::NotFound)?;
     let names: Vec<_> = change.set.keys().cloned().collect();
     group.properties.extend(change.set);

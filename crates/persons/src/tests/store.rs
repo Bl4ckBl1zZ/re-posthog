@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use app_core::persons::{
     GroupChange, ImportedPerson, MAX_PROPERTIES_BYTES, MergeKind, MergeRefusal, PersonMode,
-    PersonStore, person_uuid,
+    PersonResult, PersonStore, person_uuid,
 };
 use app_core::testing::check_person_store_contract;
 use serde_json::{Value, json};
@@ -12,11 +12,133 @@ use uuid::Uuid;
 
 use super::support::{Setup, at, change, merge, object, personless, plain};
 use crate::edit::{self, Selection};
+use crate::work::PART_BYTES;
 
 #[tokio::test]
 async fn keeps_the_contract() {
     let setup = Setup::new().await;
     check_person_store_contract(&setup.store, &setup.teams).await;
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn keeps_the_contract_in_small_parts() {
+    let setup = Setup::new().await;
+    let store = setup.store.with_parts_of(1);
+    check_person_store_contract(&store, &setup.teams).await;
+    setup.finish().await;
+}
+
+/// Persons `p1`, `p2` and so on, whose properties need 600 KB as text.
+async fn add_large_persons(setup: &Setup, count: i32) {
+    for statement in [
+        "INSERT INTO persons (team_id, uuid, created_at, properties)
+         SELECT $1, gen_random_uuid(), now(), jsonb_build_object('id', 'p' || n,
+             'text', repeat('x', 600000)) FROM generate_series(1, $2) AS n",
+        "INSERT INTO person_distinct_ids (team_id, distinct_id, person_id, version)
+         SELECT $1, properties->>'id', id, 0 FROM persons WHERE team_id = $1 AND $2 > 0",
+    ] {
+        let insert = sqlx::query(statement).bind(setup.team()).bind(count);
+        insert.execute(&setup.context.postgres).await.unwrap();
+    }
+}
+
+/// Anyone with the public token can make such persons, and then send one small event for
+/// each of them.
+#[tokio::test]
+async fn a_batch_of_many_large_persons_does_not_fill_the_memory() {
+    let setup = Setup::new().await;
+    add_large_persons(&setup, 300).await;
+    let ids: Vec<_> = (1..=300).map(|n| format!("p{n}")).collect();
+    let needs: Vec<Vec<&str>> = ids.iter().map(|id| vec![id.as_str()]).collect();
+    let mut work = setup.store.begin(setup.team()).await.unwrap();
+    let loaded = work.load_first(&needs, PART_BYTES).await.unwrap();
+    assert_eq!(loaded, PART_BYTES / 600_000);
+    drop(work);
+
+    let mut changes: Vec<_> = ids
+        .iter()
+        .map(|id| change(id, 0, json!({"n": 1})))
+        .collect();
+    changes.push(change("small", 0, json!({"n": 1})));
+    changes.push(change("p300", 0, json!({"n": 2})));
+    let apply = || setup.store.apply(setup.team(), "large", changes.clone());
+    let results = apply().await.unwrap();
+    let shown = |result: &&PersonResult| result.properties.contains_key("text");
+    let shown = results.iter().filter(shown).count();
+    assert!((100..115).contains(&shown), "64 MB of them, not {shown}");
+    assert_eq!(
+        results[300].properties["n"], 1,
+        "a small one is always shown"
+    );
+    assert_eq!(apply().await.unwrap(), results, "the same again");
+    let changed = "SELECT count(*) FROM persons WHERE team_id = $1 AND properties ? 'n'";
+    assert_eq!(setup.number(changed).await, 301);
+    assert_eq!(setup.now("p300").await.unwrap().1["n"], 2);
+    setup.finish().await;
+}
+
+/// The ids get large persons only in the course of the batch.
+#[tokio::test]
+async fn new_ids_of_large_persons_are_changed_in_parts() {
+    let setup = Setup::new().await;
+    add_large_persons(&setup, 40).await;
+    let new = |n: i32| format!("new{n}");
+    let joins = (1..=40).map(|n| merge(&new(n), 0, &format!("p{n}"), MergeKind::Safe));
+    let mut changes: Vec<_> = joins.collect();
+    changes.extend((1..=40).map(|n| change(&new(n), 1, json!({"n": n}))));
+    let results = setup.apply(changes).await;
+    for n in 1..=40 {
+        let (joined, later) = (&results[n - 1], &results[n + 39]);
+        assert_eq!(joined.person_id, later.person_id);
+        assert_eq!(later.properties["n"], n);
+        assert_eq!(later.properties["id"], format!("p{n}"));
+    }
+    setup.finish().await;
+}
+
+/// Each change of a batch once measured and copied all properties of its group.
+#[tokio::test]
+async fn many_changes_of_a_large_group() {
+    let setup = Setup::new().await;
+    let group = |key: &str, set: Value| GroupChange {
+        type_index: 0,
+        key: key.into(),
+        set: object(set),
+        timestamp: at(0),
+    };
+    let many = (0..30_000).map(|n| (format!("key{n}"), json!(n)));
+    let large = Value::Object(many.collect());
+    let apply = async |store: &crate::PgPersons, changes| {
+        store.apply_groups(setup.team(), changes).await.unwrap();
+    };
+    apply(&setup.store, vec![group("g", large)]).await;
+    let mut changes: Vec<_> = (0..10_000).map(|n| group("g", json!({"n": n}))).collect();
+    changes.push(group("g", json!({"text": "x".repeat(600_000)})));
+    changes.push(group("g", json!({"key1": "last"})));
+    let started = std::time::Instant::now();
+    apply(&setup.store, changes).await;
+    let taken = started.elapsed();
+    assert!(taken < std::time::Duration::from_secs(8), "{taken:?}");
+    let now = setup.store.group_properties(setup.team(), 0, "g").await;
+    let now = now.unwrap().unwrap();
+    assert_eq!((&now["n"], &now["key1"]), (&json!(9_999), &json!("last")));
+    assert!(!now.contains_key("text"), "it would be too large");
+
+    // Several groups in parts of one each.
+    let parts = setup.store.with_parts_of(1);
+    let keys = ["a", "b", "c", "g"];
+    for n in 0..2 {
+        let changes = keys.iter().map(|key| group(key, json!({"part": n})));
+        apply(&parts, changes.collect()).await;
+    }
+    let rows = setup.latest("group", "group_key").await;
+    for key in keys {
+        let found = setup.store.group_properties(setup.team(), 0, key).await;
+        assert_eq!(found.unwrap().unwrap()["part"], 1);
+        let row = rows[key]["properties"].as_str().unwrap();
+        assert!(row.contains(r#""part":1"#), "{key}");
+    }
     setup.finish().await;
 }
 

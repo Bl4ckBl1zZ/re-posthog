@@ -67,6 +67,9 @@ struct Row {
     /// Rows for this page, also those that make it too large.
     #[sqlx(default)]
     found: i64,
+    /// In what was asked for, counted from 1.
+    #[sqlx(default)]
+    position: i64,
 }
 
 /// Made by an SDK, like a uuid: five parts of lower case letters and digits.
@@ -167,8 +170,8 @@ pub(crate) struct Filters {
     cursor: Option<i64>,
 }
 
-/// Persons that ClickHouse finds with property filters, newest first, and whether there
-/// are more.
+/// Persons that ClickHouse finds with property filters, newest first, and where the next
+/// page begins if there are more.
 async fn filtered(
     context: &Context,
     team: TeamId,
@@ -176,7 +179,7 @@ async fn filtered(
     term: &Option<String>,
     limit: i64,
     from: i64,
-) -> Result<(Vec<Row>, bool), ApiError> {
+) -> Result<(Vec<Row>, Option<i64>), ApiError> {
     let properties: Value = serde_json::from_str(properties)
         .map_err(|_| ApiError::invalid("properties", "Must be JSON."))?;
     // ClickHouse persons have no distinct ids.
@@ -214,13 +217,33 @@ async fn filtered(
     let mut ids: Vec<Uuid> = ids.collect();
     let has_more = ids.len() as i64 > limit;
     ids.truncate(limit as usize);
+    let rows = in_order(context, team, &ids).await?;
+    let is_cut = rows
+        .first()
+        .is_some_and(|row| row.found > rows.len() as i64);
+    let next = match rows.last() {
+        Some(last) if is_cut => Some(from + last.position),
+        _ => has_more.then_some(from + limit),
+    };
+    Ok((rows, next))
+}
+
+/// These persons, as many of the first ones as fit into an answer.
+async fn in_order(context: &Context, team: TeamId, uuids: &[Uuid]) -> Result<Vec<Row>, ApiError> {
     let rows = sqlx::query_as(
-        "SELECT id, uuid, created_at, is_identified, properties
-         FROM unnest($2::uuid[]) WITH ORDINALITY AS wanted (uuid, position)
-         JOIN persons USING (uuid) WHERE team_id = $1 ORDER BY position",
+        "SELECT * FROM (
+             SELECT *, count(*) OVER () AS found,
+                 sum(octet_length(properties::text)) OVER (ORDER BY position) AS total
+             FROM (
+                 SELECT id, uuid, created_at, is_identified, properties, position
+                 FROM unnest($2::uuid[]) WITH ORDINALITY AS wanted (uuid, position)
+                 JOIN persons USING (uuid) WHERE team_id = $1
+             ) AS found
+         ) AS page
+         WHERE total <= $3 OR total = octet_length(properties::text) ORDER BY position",
     );
-    let rows = rows.bind(team).bind(ids).fetch_all(&context.postgres);
-    Ok((rows.await?, has_more))
+    let rows = rows.bind(team).bind(uuids).bind(MAX_PAGE_BYTES);
+    Ok(rows.fetch_all(&context.postgres).await?)
 }
 
 /// Ways to search for a part of a name or address, each until its time is up. The index
@@ -368,16 +391,16 @@ pub(crate) async fn list(
     if let Some(properties) = properties {
         let term = term.or(email).or(distinct_id);
         let from = filters.cursor.unwrap_or(0).saturating_abs();
-        let (rows, has_more) = filtered(&context, team, &properties, &term, limit, from).await?;
+        let (rows, from) = filtered(&context, team, &properties, &term, limit, from).await?;
         let params = [
             ("search", term),
             ("properties", (!is_plain).then_some(properties)),
             ("limit", Some(limit.to_string())),
-            ("cursor", Some((-(from + limit)).to_string())),
+            ("cursor", from.map(|from| (-from).to_string())),
         ];
         let path = format!("/api/projects/{team}/persons");
         return Ok(Json(PersonPage {
-            next: has_more.then(|| next(&context, &path, &params)),
+            next: from.is_some().then(|| next(&context, &path, &params)),
             previous: None,
             results: with_ids(&context, team, rows, FEW_IDS).await?,
         }));
@@ -698,6 +721,8 @@ pub(crate) struct Uuids {
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct PersonsByKey {
     results: HashMap<String, PersonBody>,
+    /// These exist, but the answer would be too large with them. Ask for them alone.
+    left_out: Vec<String>,
 }
 
 /// The persons of many distinct ids.
@@ -726,12 +751,7 @@ pub(crate) async fn by_distinct_ids(
     .bind(ids)
     .fetch_all(&context.postgres)
     .await?;
-    let uuids = owners.iter().map(|(_, uuid)| *uuid).collect();
-    let persons = by_uuid(&context, team, uuids).await?;
-    let results = owners.into_iter();
-    let results = results.filter_map(|(id, uuid)| Some((id, persons.get(&uuid)?.clone())));
-    let results = results.collect();
-    Ok(Json(PersonsByKey { results }))
+    Ok(Json(by_key(&context, team, owners).await?))
 }
 
 /// Many persons at once.
@@ -751,25 +771,40 @@ pub(crate) async fn by_uuids(
     context.auth.team(&headers, team, READ).await?;
     let mut uuids = body(wanted)?.uuids;
     uuids.truncate(MAX_BATCH);
-    let persons = by_uuid(&context, team, uuids).await?.into_iter();
-    let results = persons.map(|(uuid, person)| (uuid.to_string(), person));
-    let results = results.collect();
-    Ok(Json(PersonsByKey { results }))
+    let known: Vec<Uuid> =
+        sqlx::query_scalar("SELECT uuid FROM persons WHERE team_id = $1 AND uuid = ANY($2)")
+            .bind(team)
+            .bind(uuids)
+            .fetch_all(&context.postgres)
+            .await?;
+    let wanted = known.into_iter().map(|uuid| (uuid.to_string(), uuid));
+    Ok(Json(by_key(&context, team, wanted.collect()).await?))
 }
 
-async fn by_uuid(
+async fn by_key(
     context: &Context,
     team: TeamId,
-    uuids: Vec<Uuid>,
-) -> Result<HashMap<Uuid, PersonBody>, ApiError> {
-    let rows = sqlx::query_as(
-        "SELECT id, uuid, created_at, is_identified, properties FROM persons
-         WHERE team_id = $1 AND uuid = ANY($2)",
-    );
-    let rows = rows.bind(team).bind(uuids).fetch_all(&context.postgres);
-    let persons = with_ids(context, team, rows.await?, FEW_IDS).await?;
-    let persons = persons.into_iter().map(|person| (person.uuid, person));
-    Ok(persons.collect())
+    wanted: Vec<(String, Uuid)>,
+) -> Result<PersonsByKey, ApiError> {
+    // One for each key, because the answer repeats a person that has several of them.
+    let uuids: Vec<_> = wanted.iter().map(|(_, uuid)| *uuid).collect();
+    let rows = in_order(context, team, &uuids).await?;
+    let positions: Vec<_> = rows.iter().map(|row| row.position).collect();
+    let persons = with_ids(context, team, rows, FEW_IDS).await?;
+    let mut persons: HashMap<_, _> = positions.into_iter().zip(persons).collect();
+    let mut answer = PersonsByKey {
+        results: HashMap::new(),
+        left_out: vec![],
+    };
+    for (position, (key, _)) in (1..).zip(wanted) {
+        match persons.remove(&position) {
+            Some(person) => {
+                answer.results.insert(key, person);
+            }
+            None => answer.left_out.push(key),
+        }
+    }
+    Ok(answer)
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
