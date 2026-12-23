@@ -424,7 +424,10 @@ changing events, such as for merged persons. 30 million events took 4 minutes. T
 web analytics is fast:
 
 ```bash
-docker exec "$NEW-clickhouse-1" clickhouse-client -q "SELECT if(count() > 0, 'ready', 'not yet') FROM analytics.sessions_ready"
+docker exec -i "$NEW-clickhouse-1" clickhouse-client <<'SQL'
+SELECT if((SELECT count() FROM analytics.sessions_ready) > 0
+    AND (SELECT count() FROM analytics.sessions_changed) = 0, 'ready', 'not yet');
+SQL
 ```
 
 ## 9. Do by hand what cannot be copied
