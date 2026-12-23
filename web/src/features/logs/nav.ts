@@ -3,8 +3,8 @@ import { ScrollText, Waypoints } from 'lucide-react'
 import type { FeatureNav } from '@/app/nav'
 
 export const nav: FeatureNav = {
-  section: 'Data',
-  order: 70,
+  section: 'Observe',
+  order: 40,
   items: [
     { label: 'Logs', to: '/project/$teamId/logs', icon: ScrollText, keywords: 'opentelemetry otel console search tail' },
     { label: 'Traces', to: '/project/$teamId/traces', icon: Waypoints, keywords: 'opentelemetry otel spans tracing latency' },
