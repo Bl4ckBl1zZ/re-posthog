@@ -72,14 +72,18 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--events", type=int, default=20_000)
     parser.add_argument("--recordings", type=int, default=60)
+    parser.add_argument("--only-recordings", type=int, help="add this many recordings to a PostHog that has other data")
     parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args()
     path = pathlib.Path(os.environ["REFERENCE_CREDENTIALS"])
     side = Side(json.loads(path.read_text()))
 
-    answers = Run(side, args.seed, args.events, "r~").run()
-    refuse_incomplete(answers, args)
-    side.api("POST", "/annotations/", {"content": "Release — v1 🚀", "date_marker": "2026-11-10T12:00:00Z", "scope": "project"})
+    if args.only_recordings is None:
+        answers = Run(side, args.seed, args.events, "r~").run()
+        refuse_incomplete(answers, args)
+        side.api("POST", "/annotations/", {"content": "Release — v1 🚀", "date_marker": "2026-11-10T12:00:00Z", "scope": "project"})
+    else:
+        answers, args.recordings = None, args.only_recordings
 
     rng = random.Random(f"{args.seed}:recordings")
     now = int(time.time() * 1000)
@@ -92,8 +96,10 @@ def main():
     # Blocks are written to object storage in intervals, the index row after them.
     deadline = time.monotonic() + 240
     while True:
-        stored = side.rows("SELECT count(DISTINCT session_id), sum(event_count) FROM raw_session_replay_events")[0]
-        if stored[0] >= len(sessions) and stored[1] >= sum(sessions.values()):
+        # There can be others.
+        ours = ", ".join(f"'{session}'" for session in sessions)
+        stored = side.rows(f"SELECT count(DISTINCT session_id), sum(event_count) FROM raw_session_replay_events WHERE session_id IN ({ours})")[0]
+        if stored[0] >= len(sessions) and (stored[1] or 0) >= sum(sessions.values()):
             break
         if time.monotonic() > deadline:
             raise SystemExit(f"only {stored} of {len(sessions)} recordings with {sum(sessions.values())} items were stored")
@@ -102,6 +108,9 @@ def main():
     listed = side.api("GET", f"/session_recordings/{session}/snapshots/?blob_v2=true")["sources"]
     if not listed:
         raise SystemExit("PostHog lists no blocks for a recording")
+    if answers is None:
+        print(f"{len(sessions)} recordings with {sum(sessions.values())} items")
+        return
     answers["recordings"] = sessions
     save(answers, path.with_suffix(".expected.json"))
     print(f"{answers['meta']['events']} events, {len(answers['persons'])} persons, {len(sessions)} recordings with {sum(sessions.values())} items")
