@@ -17,7 +17,7 @@ Every area of v1, v2 and v3 is on master. All 1,371 server tests pass together a
 | Clock jumps, random kills with more seeds | A1 | clocks 3 of 3; kills 3 of 5 (432,000 events, 0 missing, 0 doubled), 2 broke off and are repeated |
 | Broken disk, wrong or missing log, full disk with real images | P1 | passed on b74d19ab; local release build is open |
 | Whole move and rollback with the real PostHog | G1, A3, H1 | passed 09:39 with synthetic data: 20 of 20 insights and 800 flag results equal, cutover without an unexpected blocker, rollback command run (clients were not really pointed back) |
-| Compare with the 4th snapshot (1,800 questions) | H1 | 1 of 1,807 insight questions differs (154 this morning), E1's fix is queued; 1,331 plainly equal, 428 by a rule (60 of them really another answer, 50 of those recounted from raw events), 47 refused by PostHog. Events, persons, groups: 0 of 10,485 differ. SQL questions: next session |
+| Compare with the 4th snapshot (1,800 questions) | H1 | 1 of 1,807 insight questions differs (154 this morning), E1's fix is queued; 1,331 plainly equal, 428 by a rule (60 of them really another answer, 49 of those recounted from raw events), 47 refused by PostHog. Events, persons, groups: 0 of 10,485 differ. SQL questions: next session |
 | Browser tests on the stack of deploy/compose.yml | H2 | 55 of 55; experiments to be added |
 | Speed at 90 million events, 5 people with 20 tiles | N1, E1, N3, N5 | one command, over an hour; needs a VM or a quiet PC |
 | Resources: full length, 15 million events | D1 | script ready |
