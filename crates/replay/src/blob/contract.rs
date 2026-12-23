@@ -27,6 +27,10 @@ pub async fn check(store: &dyn BlobStore) {
     put("replay/d/big", b"small").await;
     assert_eq!(get("replay/d/big", 0..5).await.unwrap(), "small");
 
+    assert_eq!(store.size("replay/d/big").await.unwrap(), 5);
+    let missing = store.size("replay/d/none").await;
+    assert!(matches!(missing, Err(BlobError::NotFound)));
+
     // Ranges that do not fit are errors, never short data.
     #[expect(clippy::reversed_empty_ranges)]
     for range in [0..6, 5..6, 6..6, 100..200, 3..2] {

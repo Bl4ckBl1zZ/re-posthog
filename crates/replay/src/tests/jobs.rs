@@ -142,6 +142,45 @@ async fn the_hourly_job_catches_failed_deletions() {
     assert!(s.rows().await.is_empty());
 }
 
+/// ClickHouse was restored from a backup that is older than the deletion.
+#[tokio::test]
+async fn old_deletions_are_repeated() {
+    let s = setup().await;
+    let items = json!([click(now()), console(now(), "log", "x")]);
+    s.store(&[upload(&s.team, "a", &items), upload(&s.team, "b", &items)])
+        .await;
+    s.call(Method::DELETE, "/a", None).await;
+    let age = "UPDATE recording_deletions SET requested_at = now() - interval '90 days' \
+               WHERE team_id = $1";
+    let age = sqlx::query(age).bind(s.team.id);
+    age.execute(&s.context.postgres).await.unwrap();
+    run_expiry(&s, 0).await;
+    assert_eq!(
+        (sessions(&s).await, s.log_count().await),
+        (vec!["b".into()], 1)
+    );
+}
+
+/// The playlists are lost too, so nothing may expire.
+#[tokio::test]
+async fn nothing_expires_if_postgres_was_lost() {
+    let s = setup().await;
+    import(&s.context, vec![expiring(&s.team, "pinned", -5)])
+        .await
+        .unwrap();
+    let id = Uuid::new_v4().to_string();
+    s.context
+        .blobs
+        .put("replay-installation", id.into())
+        .await
+        .unwrap();
+    let stop = CancellationToken::new();
+    let teams = [s.team.id];
+    let expired = expire(&s.context, &stop, Utc::now(), Some(&teams)).await;
+    assert!(expired.is_err());
+    assert_eq!(sessions(&s).await, ["pinned"]);
+}
+
 /// More than the job reads at once.
 #[tokio::test]
 async fn many_recordings_expire_with_their_logs() {
@@ -190,15 +229,42 @@ async fn the_hourly_job_does_not_trust_a_jump_of_the_clock() {
         expiring(&s.team, "later", 900),
     ];
     import(&s.context, blocks).await.unwrap();
+    // A file without rows, first seen just before the clock jumped by 31 days.
+    let old = uuid::Timestamp::from_unix(uuid::NoContext, 1_700_000_000, 0);
+    let orphan = format!("replay/x/{}", Uuid::new_v7(old));
+    let put = s.context.blobs.put(&orphan, Bytes::from("x"));
+    put.await.unwrap();
+    let note = "INSERT INTO recording_files (location, unknown_since) \
+                VALUES ($1, now() - interval '31 days')";
+    let note = sqlx::query(note).bind(&orphan);
+    note.execute(&s.context.postgres).await.unwrap();
     let mut left = vec![];
-    for age in ["30 days", "1 hour"] {
-        let set = "UPDATE recording_storage SET expiry_clock = now() - $1::text::interval";
+    for age in ["31 days", "1 hour"] {
+        let set = "UPDATE recording_storage \
+                   SET expiry_clock = now() - $1::text::interval, clock_moved_at = NULL";
         let set = sqlx::query(set).bind(age);
         set.execute(&s.context.postgres).await.unwrap();
-        run_job(&s.context, "replay.expire", json!({})).await;
+        // Ten times, as if it failed.
+        for _ in 0..10 {
+            run_job(&s.context, "replay.expire", json!({})).await;
+        }
+        run_job(&s.context, "replay.clean_files", json!({})).await;
+        let clock = "SELECT extract(epoch FROM now() - expiry_clock)::bigint / 86400 \
+                     FROM recording_storage";
+        let behind: i64 = sqlx::query_scalar(clock)
+            .fetch_one(&s.context.postgres)
+            .await
+            .unwrap();
+        let has_orphan = s.files().await.contains(&orphan);
         let other = rows(&s.context, &s.other).await.len();
-        left.push((sessions(&s).await.join(" "), other));
+        left.push((sessions(&s).await.join(" "), other, behind, has_orphan));
     }
     empty.drop().await;
-    assert_eq!(left, [("later over".into(), 1), ("later".into(), 0)]);
+    assert_eq!(
+        left,
+        [
+            ("later over".into(), 1, 30, true),
+            ("later".into(), 0, 0, false)
+        ]
+    );
 }

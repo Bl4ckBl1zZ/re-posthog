@@ -13,7 +13,7 @@ use uuid::Uuid;
 pub use crate::rrweb::{ConsoleLog, Figures};
 use crate::steps;
 use crate::store::{
-    self, Block, BlockId, Compressor, Sessions, Write, is_session_id, stored_blocks,
+    self, Block, BlockId, Compressor, Part, Sessions, Write, is_session_id, stored_blocks,
 };
 
 /// A part of an old recording: some events of one window.
@@ -83,8 +83,7 @@ pub async fn import(context: &Context, blocks: Vec<OldBlock>) -> Result<ImportRe
     let deleted = deleted.map_err(anyhow::Error::from)?;
     let ids: Vec<BlockId> = blocks.iter().map(OldBlock::id).collect();
     let stored = stored_blocks(context, ids.iter().cloned()).await;
-    let stored = stored.map_err(anyhow::Error::from)?;
-    let mut existing: HashSet<BlockId> = stored.into_keys().collect();
+    let mut existing: HashSet<BlockId> = stored?.blocks.into_keys().collect();
     let mut report = ImportReport::default();
     let mut wanted = blocks;
     wanted.retain(|block| {
@@ -109,10 +108,12 @@ pub async fn import(context: &Context, blocks: Vec<OldBlock>) -> Result<ImportRe
 
 /// Where another import or an upload added the same block at the same time.
 async fn note_replaced_copies(context: &Context, ids: Vec<BlockId>) -> anyhow::Result<()> {
-    let stored = stored_blocks(context, ids).await?.into_values();
+    let stored = stored_blocks(context, ids).await?.blocks.into_values();
     let copies = stored.filter(|copies| copies.len() > 1).flatten();
+    // One of them may still be in use. That is looked up later.
     let replaced = copies.filter(|copy| copy.is_import);
-    store::note_replaced(context, replaced.map(|copy| (copy.location, 0)).collect()).await
+    let replaced = replaced.map(|copy| Part::new(copy.location, &copy.range));
+    Ok(store::note(context, replaced.collect()).await?)
 }
 
 impl OldBlock {

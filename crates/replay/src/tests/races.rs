@@ -144,6 +144,28 @@ async fn a_playlist_while_expiring() {
     .await;
 }
 
+/// Rows that arrive during a removal are not removed without a note of their file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_block_that_arrives_during_expiry() {
+    at_every_point(async |count| {
+        let s = warm_setup().await;
+        let over = || vec![expiring(&s.team, "s", -5)];
+        import(&s.context, over()).await.unwrap();
+        let now = Utc::now().timestamp();
+        let expire = || expire_recordings(&s.context, s.team.id, vec!["s".into()], now);
+        let late = async {
+            import(&s.context, over()).await.unwrap();
+        };
+        let (expired, middle) = in_the_middle(expire(), count, late).await;
+        expired.unwrap();
+        expire().await.unwrap();
+        s.erase(25).await;
+        assert!(s.files().await.is_empty(), "{count}");
+        middle
+    })
+    .await;
+}
+
 /// Uploads, copies, expiry and cleaning together. Everything that should stay is whole.
 #[tokio::test(flavor = "multi_thread")]
 async fn cleaning_while_writing() {

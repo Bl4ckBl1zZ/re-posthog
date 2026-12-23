@@ -35,6 +35,9 @@ pub trait BlobStore: Send + Sync {
 
     async fn get(&self, key: &str, range: Range<u64>) -> Result<Bytes, BlobError>;
 
+    /// In bytes.
+    async fn size(&self, key: &str) -> Result<u64, BlobError>;
+
     /// Deleting something that does not exist is fine.
     async fn delete(&self, key: &str) -> Result<(), BlobError>;
 

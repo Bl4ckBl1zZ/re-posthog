@@ -3,7 +3,7 @@
 //! One batch of the log becomes one file, with one block for each upload. See
 //! [`store`](crate::store) for what a crash can leave.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -21,7 +21,7 @@ use crate::files::UNREADABLE_PREFIX;
 use crate::metrics::{COUNTERS, add};
 use crate::rrweb::{self, Activity, Unusable};
 use crate::steps;
-use crate::store::{self, Block, BlockId, Compressor, Sessions, Write};
+use crate::store::{self, Block, BlockId, Compressor, Part, Sessions, Write};
 
 const STREAM: Stream = Stream::Replay;
 const CONSUMER: Consumer = Consumer::Ingest;
@@ -142,7 +142,15 @@ async fn process(
         anyhow::ensure!(batch.next > from, "the log ends before the batch");
     }
     let sessions = std::mem::take(&mut pending.sessions);
-    store::note_replaced(context, std::mem::take(&mut pending.replaced)).await?;
+    store::note(context, std::mem::take(&mut pending.replaced)).await?;
+    // ClickHouse would take the rows of a repaired batch for those that it has.
+    let token = pending.repaired_files.iter().fold(token, |token, file| {
+        uuid::Uuid::new_v5(
+            &uuid::Uuid::NAMESPACE_OID,
+            format!("{token} {file}").as_bytes(),
+        )
+        .to_string()
+    });
     let blocks = pending.finish();
     let count = blocks.len();
     let mut write = Write::new(blocks, Some(token));
@@ -166,8 +174,10 @@ async fn process(
 struct Pending {
     blocks: Vec<Block>,
     known: HashSet<BlockId>,
-    /// Files with imported blocks that this batch replaces, and how many of them.
-    replaced: BTreeMap<String, usize>,
+    /// Imported blocks that this batch replaces.
+    replaced: Vec<Part>,
+    /// Files that are gone, although rows point to them. Their blocks are written again.
+    repaired_files: BTreeSet<String>,
     /// By recording, with the index of the block.
     activity: HashMap<(TeamId, String), Vec<(Activity, usize)>>,
     sessions: Sessions,
@@ -275,12 +285,18 @@ impl Pending {
     ) -> anyhow::Result<()> {
         let ids = wanted.iter().map(|(team, upload)| block_id(team, upload));
         let stored = store::stored_blocks(context, ids).await?;
+        if !stored.missing_files.is_empty() {
+            let files = stored.missing_files.len();
+            tracing::warn!(files, "files of recordings are missing, writing them again");
+        }
+        self.repaired_files.extend(stored.missing_files);
         wanted.retain(|(team, upload)| {
-            let copies = stored.get(&block_id(team, upload));
+            let copies = stored.blocks.get(&block_id(team, upload));
             let is_live = copies.is_some_and(|copies| copies.iter().any(|copy| !copy.is_import));
             add(&COUNTERS.dropped_repeated, usize::from(is_live));
             for copy in copies.into_iter().flatten().filter(|_| !is_live) {
-                *self.replaced.entry(copy.location.clone()).or_default() += 1;
+                let part = Part::new(copy.location.clone(), &copy.range);
+                self.replaced.push(part);
             }
             !is_live
         });

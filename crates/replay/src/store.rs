@@ -9,9 +9,10 @@
 //! without a note is suspicious: see there.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::time::Duration;
 
-use app_core::clickhouse;
+use app_core::blob::BlobError;
 use app_core::context::Context;
 use app_core::ids::TeamId;
 use bytes::Bytes;
@@ -20,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zstd::zstd_safe::CParameter;
 
-use crate::files::Used;
+use crate::files::Ranges;
 use crate::metrics::{COUNTERS, add};
 use crate::rrweb::{ConsoleLog, Figures};
 use crate::steps;
@@ -32,6 +33,8 @@ const FILE_USABLE: Duration = Duration::from_secs(3600);
 
 /// Session ids have up to 70 characters, and parameters have to fit in a URL.
 pub const IDS_PER_QUERY: usize = 500;
+/// The same for names of files.
+pub const FILES_PER_QUERY: usize = 200;
 
 /// PostHog's rule for ids of recordings. Longer ones could make parameters too large,
 /// and then nothing would go on.
@@ -217,7 +220,7 @@ impl Write {
         // One block of rows, also if there are many.
         insert = insert.setting("input_format_parallel_parsing", 0);
         if self.token.is_none() {
-            insert = insert.setting("insert_deduplicate", 0);
+            insert = insert.setting("deduplicate_insert", "disable");
         }
         insert.insert(rows.into(), self.token.as_deref()).await?;
         Ok(())
@@ -319,30 +322,49 @@ pub struct BlockId {
     pub block_id: Uuid,
 }
 
-/// Which of the blocks are stored, where, and if they came from an import.
+/// A copy of a block. The same one can be in several files.
+pub struct Stored {
+    pub location: String,
+    /// In the file.
+    pub range: Range<u64>,
+    pub is_import: bool,
+}
+
+#[derive(Default)]
+pub struct Found {
+    pub blocks: BTreeMap<BlockId, Vec<Stored>>,
+    /// Files that are gone. Their blocks are left out, so that they are written again.
+    pub missing_files: BTreeSet<String>,
+}
+
+/// Which of the blocks are stored, and where.
 pub async fn stored_blocks(
     context: &Context,
     blocks: impl IntoIterator<Item = BlockId>,
-) -> Result<BTreeMap<BlockId, Vec<Stored>>, clickhouse::Error> {
+) -> anyhow::Result<Found> {
     #[derive(Deserialize)]
     struct Row {
         session_id: String,
         block_id: Uuid,
         location: String,
+        offset: u64,
+        length: u64,
         version: u64,
     }
     let mut teams: BTreeMap<TeamId, Vec<BlockId>> = BTreeMap::new();
     for block in blocks {
         teams.entry(block.team_id).or_default().push(block);
     }
-    let mut found: BTreeMap<BlockId, Vec<Stored>> = BTreeMap::new();
+    let mut found = Found::default();
+    let mut files = BTreeSet::new();
     for (team_id, blocks) in teams {
         // Two lists have to fit in one request.
         for blocks in blocks.chunks(IDS_PER_QUERY / 2) {
             let sessions: BTreeSet<_> = blocks.iter().map(|block| &block.session_id).collect();
             let ids = blocks.iter().map(|block| block.block_id.to_string());
             let rows = context.clickhouse.statement(
-                "SELECT DISTINCT session_id, block_id, location, version FROM replay_blocks \
+                "SELECT DISTINCT session_id, block_id, location, offset, length, version \
+                 FROM replay_blocks \
                  WHERE team_id = {team:Int64} AND session_id IN {sessions:Array(String)} \
                  AND block_id IN {ids:Array(UUID)}",
             );
@@ -352,13 +374,26 @@ pub async fn stored_blocks(
             let rows = rows.setting("output_format_json_quote_64bit_integers", 0);
             let rows: Vec<Row> = rows.param_array("ids", ids).rows().await?;
             for row in rows {
+                if files.insert(row.location.clone()) {
+                    match context.blobs.size(&row.location).await {
+                        Ok(_) => {}
+                        Err(BlobError::NotFound) => {
+                            found.missing_files.insert(row.location.clone());
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                if found.missing_files.contains(&row.location) {
+                    continue;
+                }
                 let id = BlockId {
                     team_id,
                     session_id: row.session_id,
                     block_id: row.block_id,
                 };
-                found.entry(id).or_default().push(Stored {
+                found.blocks.entry(id).or_default().push(Stored {
                     location: row.location,
+                    range: row.offset..row.offset + row.length,
                     is_import: row.version == 0,
                 });
             }
@@ -367,97 +402,94 @@ pub async fn stored_blocks(
     Ok(found)
 }
 
-pub struct Stored {
-    pub location: String,
-    pub is_import: bool,
+/// A part of a file.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+pub struct Part {
+    location: String,
+    offset: u64,
+    length: u64,
 }
 
-/// Selects rows of some files, without those that a later copy replaced.
-fn rows_in_files(columns: &str, locations: &str) -> String {
-    // The recordings keep `FINAL` from reading the whole table.
-    format!(
-        "SELECT {columns} FROM replay_blocks FINAL WHERE location IN {locations} \
-         AND (team_id, session_id) IN \
-         (SELECT team_id, session_id FROM replay_blocks WHERE location IN {locations})"
-    )
-}
-
-/// The parts of the files that rows point to.
-pub async fn used_ranges(context: &Context, locations: Vec<String>) -> anyhow::Result<Used> {
-    #[derive(Deserialize)]
-    struct Row {
-        location: String,
-        offset: usize,
-        length: usize,
+impl Part {
+    pub fn new(location: String, range: &Range<u64>) -> Self {
+        Self {
+            location,
+            offset: range.start,
+            length: range.end - range.start,
+        }
     }
-    let mut used = Used::new();
+}
+
+/// The parts of the files that rows point to, without rows that a later copy replaced.
+pub async fn used_ranges(context: &Context, locations: &[String]) -> anyhow::Result<Ranges> {
+    let mut used = Ranges::new();
     if locations.is_empty() {
         return Ok(used);
     }
-    let sql = rows_in_files("location, offset, length", "{locations:Array(String)}");
-    let rows = context.clickhouse.statement(sql);
+    // The recordings keep `FINAL` from reading the whole table.
+    let rows = context.clickhouse.statement(
+        "SELECT location, offset, length FROM replay_blocks FINAL \
+         WHERE location IN {locations:Array(String)} AND (team_id, session_id) IN \
+         (SELECT team_id, session_id FROM replay_blocks \
+         WHERE location IN {locations:Array(String)})",
+    );
     let rows = rows
         .param_array("locations", locations)
         .setting("output_format_json_quote_64bit_integers", 0)
         .timeout(Duration::from_secs(600));
-    for row in rows.rows::<Row>().await? {
-        let range = row.offset..row.offset + row.length;
-        used.entry(row.location).or_default().push(range);
+    for part in rows.rows::<Part>().await? {
+        let range = part.offset..part.offset + part.length;
+        used.entry(part.location).or_default().push(range);
     }
     Ok(used)
 }
 
-#[derive(Deserialize)]
-struct FileRow {
-    location: String,
-    rows_left: i64,
-}
-
-/// Remembers that something in these files is no longer needed.
-async fn note(context: &Context, files: Vec<FileRow>) -> sqlx::Result<()> {
-    let locations: Vec<&str> = files.iter().map(|file| file.location.as_str()).collect();
-    let rows_left: Vec<i64> = files.iter().map(|file| file.rows_left).collect();
-    // A file with missing rows stays one. In order, against deadlocks.
-    sqlx::query(
-        "INSERT INTO recording_files (location, reason, rows_left) \
-         SELECT location, 'removed', rows_left \
-         FROM unnest($1::text[], $2::bigint[]) AS new (location, rows_left) ORDER BY location \
-         ON CONFLICT (location) DO UPDATE SET changed_at = now(), rows_left = excluded.rows_left",
-    )
-    .bind(locations)
-    .bind(rows_left)
-    .execute(&context.postgres)
-    .await?;
-    Ok(())
-}
-
-/// Notes files in which blocks are replaced by a copy in another file, or will be: the
-/// number is that of the blocks to come.
-pub async fn note_replaced(
-    context: &Context,
-    files: BTreeMap<String, usize>,
-) -> anyhow::Result<()> {
-    if files.is_empty() {
+/// Remembers that these parts are no longer needed, once no row points to them.
+pub async fn note(context: &Context, mut parts: Vec<Part>) -> sqlx::Result<()> {
+    if parts.is_empty() {
         return Ok(());
     }
-    let _alone = lock_removal(context).await?;
-    let files: Vec<(String, usize)> = files.into_iter().collect();
-    for files in files.chunks(IDS_PER_QUERY / 2) {
-        let locations = files.iter().map(|(location, _)| location.clone()).collect();
-        let used = used_ranges(context, locations).await?;
-        let rows = files.iter().map(|(location, replaced)| FileRow {
-            location: location.clone(),
-            rows_left: used
-                .get(location)
-                .map_or(0, |used| used.len().saturating_sub(*replaced) as i64),
-        });
-        note(context, rows.collect()).await?;
+    // In order, against deadlocks.
+    parts.sort_unstable();
+    let (mut files, mut starts, mut ends) = (vec![], vec![], vec![]);
+    for part in parts {
+        let (start, end) = (part.offset as i64, (part.offset + part.length) as i64);
+        if files.last() == Some(&part.location) && ends.last().is_some_and(|last| start <= *last) {
+            if let Some(last) = ends.last_mut() {
+                *last = end.max(*last);
+            }
+            continue;
+        }
+        files.push(part.location);
+        starts.push(start);
+        ends.push(end);
     }
-    Ok(())
+    let mut transaction = context.postgres.begin().await?;
+    sqlx::query(
+        "INSERT INTO recording_files AS file (location, removed_at) \
+         SELECT DISTINCT location, now() FROM unnest($1::text[]) location ORDER BY location \
+         ON CONFLICT (location) DO UPDATE SET changed_at = now(), \
+         removed_at = coalesce(file.removed_at, now())",
+    )
+    .bind(&files)
+    .execute(&mut *transaction)
+    .await?;
+    sqlx::query(
+        "INSERT INTO recording_removed_ranges AS part (location, range_start, range_end) \
+         SELECT * FROM unnest($1::text[], $2::bigint[], $3::bigint[]) \
+         ON CONFLICT (location, range_start) \
+         DO UPDATE SET range_end = greatest(part.range_end, excluded.range_end)",
+    )
+    .bind(&files)
+    .bind(starts)
+    .bind(ends)
+    .execute(&mut *transaction)
+    .await?;
+    transaction.commit().await
 }
 
-/// Until the transaction ends, nobody else removes rows. Otherwise two at the same time
-/// would each count the rows of the other as left.
+/// Until the transaction ends, nobody else removes rows, so none are between their note
+/// and their deletion.
 pub async fn lock_removal(
     context: &Context,
 ) -> sqlx::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
@@ -516,23 +548,36 @@ pub async fn remove_rows(
             continue;
         }
         let alone = lock_removal(context).await?;
-        if tables.contains(&"replay_blocks") {
-            // Also files with a copy that another one replaced: it is not read any
-            // more, but the data is still there.
-            let locations = format!("(SELECT location FROM replay_blocks WHERE {condition})");
-            let left = rows_in_files(&format!("location, NOT ({condition}) AS stays"), &locations);
-            let files = statement(format!(
-                "SELECT location, toInt64(sum(stays)) AS rows_left FROM ({left} UNION ALL \
-                 SELECT location, 0 AS stays FROM replay_blocks WHERE {condition}) GROUP BY location"
-            ));
-            let files = files.timeout(Duration::from_secs(600)).rows().await?;
-            note(context, files).await?;
-        }
-        steps::reached("after the note").await;
+        // The logs first: expiry finds a recording by its blocks.
         for table in tables {
-            let delete = statement(format!("DELETE FROM {table} WHERE {condition}"));
-            let delete = delete.setting("lightweight_deletes_sync", 1);
-            delete.timeout(Duration::from_secs(600)).execute().await?;
+            let mut deletes = vec![];
+            if table == "replay_blocks" {
+                // Also copies that another one replaced: they are not read any more, but
+                // the data is still there.
+                let parts = statement(format!(
+                    "SELECT DISTINCT location, offset, length FROM {table} WHERE {condition}"
+                ));
+                let parts = parts.timeout(Duration::from_secs(600));
+                let parts: Vec<Part> = parts.rows().await?;
+                let files: BTreeSet<_> = parts.iter().map(|part| part.location.clone()).collect();
+                let files: Vec<String> = files.into_iter().collect();
+                note(context, parts).await?;
+                steps::reached("after the note").await;
+                // Only what was noted. Rows that arrived since then are in other files.
+                for files in files.chunks(FILES_PER_QUERY) {
+                    let delete = statement(format!(
+                        "DELETE FROM {table} WHERE {condition} \
+                         AND location IN {{locations:Array(String)}}"
+                    ));
+                    deletes.push(delete.param_array("locations", files));
+                }
+            } else {
+                deletes.push(statement(format!("DELETE FROM {table} WHERE {condition}")));
+            }
+            for delete in deletes {
+                let delete = delete.setting("lightweight_deletes_sync", 1);
+                delete.timeout(Duration::from_secs(600)).execute().await?;
+            }
         }
         alone.commit().await?;
     }

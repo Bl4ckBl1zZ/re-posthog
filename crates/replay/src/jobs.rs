@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
 
 use app_core::context::Context;
@@ -12,6 +12,7 @@ use serde_json::Value;
 use sqlx::PgConnection;
 use tokio_util::sync::CancellationToken;
 
+use crate::files::check_installation;
 use crate::metrics::{COUNTERS, add};
 use crate::store::{self, IDS_PER_QUERY, Sessions};
 
@@ -147,7 +148,7 @@ impl JobHandler for Expire {
         _payload: Value,
         stop: CancellationToken,
     ) -> Result<(), JobError> {
-        let now = move_clock(context, Utc::now()).await.map_err(retry)?;
+        let now = slow_clock(context, Utc::now()).await.map_err(retry)?;
         expire(context, &stop, now, None).await
     }
 }
@@ -159,6 +160,8 @@ pub async fn expire(
     now: DateTime<Utc>,
     only: Option<&[TeamId]>,
 ) -> Result<(), JobError> {
+    // If Postgres was lost, nobody knows which recordings are in playlists.
+    check_installation(context).await.map_err(retry)?;
     let now = now.timestamp();
     let filter = only.map_or("", |_| "AND toString(team_id) IN {only:Array(String)}");
     let (mut team, mut session) = (TeamId(i64::MIN), String::new());
@@ -201,22 +204,31 @@ pub async fn expire(
     repeat_deletions(context, stop, only).await
 }
 
-/// How far expiry moves on in a run, of which there is one each hour.
+/// How far the slow clock goes on at once, and how often it does.
 const CLOCK_STEP: TimeDelta = TimeDelta::hours(6);
+const CLOCK_PAUSE: TimeDelta = TimeDelta::minutes(50);
 
-/// If the clock of the server jumps far ahead, everything seems to be over. So expiry
-/// follows it slowly, which leaves days to notice. After a break, it catches up.
-async fn move_clock(context: &Context, now: DateTime<Utc>) -> sqlx::Result<DateTime<Utc>> {
+/// If the clock of the server jumps far ahead, everything seems to be over. So the jobs
+/// use one that follows it slowly, which leaves days to notice. After a break, it
+/// catches up. It does not matter how often the jobs run or fail.
+pub async fn slow_clock(context: &Context, now: DateTime<Utc>) -> sqlx::Result<DateTime<Utc>> {
     let mut transaction = context.postgres.begin().await?;
     let insert = sqlx::query("INSERT INTO recording_storage DEFAULT VALUES ON CONFLICT DO NOTHING");
     insert.execute(&mut *transaction).await?;
-    let clock = sqlx::query_scalar("SELECT expiry_clock FROM recording_storage FOR UPDATE");
-    let clock = next_clock(clock.fetch_one(&mut *transaction).await?, now);
-    sqlx::query("UPDATE recording_storage SET expiry_clock = $1")
-        .bind(clock)
-        .execute(&mut *transaction)
-        .await?;
+    let (clock, moved_at): (DateTime<Utc>, Option<DateTime<Utc>>) =
+        sqlx::query_as("SELECT expiry_clock, clock_moved_at FROM recording_storage FOR UPDATE")
+            .fetch_one(&mut *transaction)
+            .await?;
+    let next = next_clock(clock, moved_at, now);
+    if let Some(next) = next {
+        sqlx::query("UPDATE recording_storage SET expiry_clock = $1, clock_moved_at = $2")
+            .bind(next)
+            .bind(now)
+            .execute(&mut *transaction)
+            .await?;
+    }
     transaction.commit().await?;
+    let clock = next.unwrap_or(clock);
     if now - clock > TimeDelta::days(2) {
         let behind = (now - clock).num_hours();
         tracing::error!(
@@ -227,8 +239,18 @@ async fn move_clock(context: &Context, now: DateTime<Utc>) -> sqlx::Result<DateT
     Ok(clock)
 }
 
-fn next_clock(clock: DateTime<Utc>, now: DateTime<Utc>) -> DateTime<Utc> {
-    now.min(clock + CLOCK_STEP)
+/// `None`: it stays, as it went on a moment ago.
+fn next_clock(
+    clock: DateTime<Utc>,
+    moved_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let since = moved_at.map(|moved_at| now - moved_at);
+    if now >= clock && since.is_some_and(|since| (TimeDelta::zero()..CLOCK_PAUSE).contains(&since))
+    {
+        return None;
+    }
+    Some(now.min(clock + CLOCK_STEP))
 }
 
 pub async fn expire_recordings(
@@ -258,33 +280,64 @@ pub async fn expire_recordings(
     Ok(())
 }
 
-/// In case the job of a deletion failed too often.
+/// In case the job of a deletion failed too often, or ClickHouse was restored from a
+/// backup that still has the recordings. So all deletions, however old.
 async fn repeat_deletions(
     context: &Context,
     stop: &CancellationToken,
     only: Option<&[TeamId]>,
 ) -> Result<(), JobError> {
-    let rows: Vec<(TeamId, String)> = sqlx::query_as(
-        "SELECT team_id, session_id FROM recording_deletions \
-             WHERE requested_at > now() - interval '3 days' \
-             AND ($1::bigint[] IS NULL OR team_id = ANY($1))",
-    )
-    .bind(only)
-    .fetch_all(&context.postgres)
-    .await
-    .map_err(retry)?;
-    let mut teams: BTreeMap<TeamId, Vec<String>> = BTreeMap::new();
-    for (team, session) in rows {
-        teams.entry(team).or_default().push(session);
-    }
-    for (team, sessions) in teams {
-        for sessions in sessions.chunks(IDS_PER_QUERY) {
-            go_on(stop)?;
-            let removed = store::remove_rows(context, team, sessions, None);
+    let (mut team, mut session) = (TeamId(i64::MIN), String::new());
+    loop {
+        go_on(stop)?;
+        let deleted: Vec<(TeamId, String)> = sqlx::query_as(
+            "SELECT team_id, session_id FROM recording_deletions \
+             WHERE (team_id, session_id) > ($1, $2) \
+             AND ($3::bigint[] IS NULL OR team_id = ANY($3)) \
+             ORDER BY team_id, session_id LIMIT $4",
+        )
+        .bind(team)
+        .bind(&session)
+        .bind(only)
+        .bind(IDS_PER_QUERY as i64)
+        .fetch_all(&context.postgres)
+        .await
+        .map_err(retry)?;
+        let count = deleted.len();
+        let Some(last) = deleted.last().cloned() else {
+            return Ok(());
+        };
+        (team, session) = last;
+        // One query for many teams, as there is mostly nothing.
+        let teams: BTreeSet<String> = deleted.iter().map(|(team, _)| team.to_string()).collect();
+        let sessions: BTreeSet<&String> = deleted.iter().map(|(_, session)| session).collect();
+        let mut found = BTreeSet::new();
+        for table in ["replay_blocks", "replay_console_logs"] {
+            let rows = context.clickhouse.statement(format!(
+                "SELECT DISTINCT team_id, session_id FROM {table} \
+                 WHERE team_id IN arrayMap(id -> toInt64(id), {{teams:Array(String)}}) \
+                 AND session_id IN {{sessions:Array(String)}}"
+            ));
+            let rows = rows
+                .param_array("teams", &teams)
+                .param_array("sessions", &sessions)
+                .setting("output_format_json_quote_64bit_integers", 0)
+                .timeout(Duration::from_secs(600));
+            let rows: Vec<SessionRow> = rows.rows().await.map_err(retry)?;
+            found.extend(rows.into_iter().map(|row| (row.team_id, row.session_id)));
+        }
+        let mut teams: BTreeMap<TeamId, Vec<String>> = BTreeMap::new();
+        for (team, session) in deleted.into_iter().filter(|row| found.contains(row)) {
+            teams.entry(team).or_default().push(session);
+        }
+        for (team, sessions) in teams {
+            let removed = store::remove_rows(context, team, &sessions, None);
             removed.await.map_err(retry)?;
         }
+        if count < IDS_PER_QUERY {
+            return Ok(());
+        }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -295,10 +348,15 @@ mod tests {
     fn expiry_does_not_jump() {
         let start = DateTime::UNIX_EPOCH;
         let after = |hours| start + TimeDelta::hours(hours);
-        assert_eq!(next_clock(start, after(1)), after(1));
-        // A year ahead.
-        assert_eq!(next_clock(start, after(9000)), after(6));
+        let next =
+            |clock, moved_at, now| next_clock(after(clock), Some(after(moved_at)), after(now));
+        assert_eq!(next(0, 0, 1), Some(after(1)));
+        // A year ahead, and the job is tried again.
+        assert_eq!(next(0, 0, 9000), Some(after(6)));
+        assert_eq!(next(6, 9000, 9000), None);
+        assert_eq!(next(6, 9000, 9001), Some(after(12)));
         // The clock was put right again.
-        assert_eq!(next_clock(after(6), after(1)), after(1));
+        assert_eq!(next(6, 9000, 1), Some(after(1)));
+        assert_eq!(next_clock(start, None, after(1)), Some(after(1)));
     }
 }

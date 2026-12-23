@@ -187,6 +187,18 @@ impl BlobStore for DiskBlobs {
         self.run(key, move |root, key| get(root, key, &range)).await
     }
 
+    async fn size(&self, key: &str) -> Result<u64, BlobError> {
+        check_key(key)?;
+        let size = |root: &Path, key: &str| {
+            let metadata = fs::metadata(root.join(key))?;
+            if metadata.is_dir() {
+                return Err(ErrorKind::NotFound.into());
+            }
+            Ok(metadata.len())
+        };
+        self.run(key, size).await
+    }
+
     async fn delete(&self, key: &str) -> Result<(), BlobError> {
         check_key(key)?;
         self.run(key, delete).await

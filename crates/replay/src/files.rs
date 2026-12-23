@@ -1,12 +1,16 @@
 //! Removes data from files when it is no longer needed.
 //!
-//! - Rows were deleted on purpose: whoever did it noted the file in `recording_files`.
-//!   A day later, the hourly job [`Erase`] deletes the file, or writes it again under
-//!   the same key with zeros in place of what no row points to. Zeros at the end are
-//!   left out. So the data of a deleted or expired recording is gone within 7 days.
-//! - A file has no rows and no note: a crash left it, or the database was lost and the
-//!   files are the only copy. [`Clean`] notes when it first saw that, and deletes the
-//!   file only 30 days later. The metric `files_without_rows` tells how many there are.
+//! - Rows were deleted on purpose: whoever did it noted what they pointed to, in
+//!   `recording_files` and `recording_removed_ranges`. A day later, the hourly job
+//!   [`Erase`] deletes the file, or writes it again under the same key with zeros in
+//!   those places. Zeros at the end are left out. So the data of a deleted or expired
+//!   recording is gone within 7 days.
+//! - Data has no rows and no note: a crash left it, or the database was lost and the
+//!   files are the only copy. [`Clean`] looks for such files, and [`Erase`] finds such
+//!   parts. They go 30 days after someone first saw them. The metric
+//!   `files_without_rows` tells how many files there are.
+//!
+//! All times are those of the slow clock, see [`slow_clock`].
 //!
 //! Neither touches anything if the store belongs to another installation.
 //!
@@ -28,12 +32,13 @@ use bytes::Bytes;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Deserialize;
 use serde_json::Value;
+use sqlx::PgConnection;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::jobs::{go_on, retry};
+use crate::jobs::{go_on, retry, slow_clock};
 use crate::metrics::{COUNTERS, add};
-use crate::store::{self, FILE_PREFIX};
+use crate::store::{self, FILE_PREFIX, FILES_PER_QUERY};
 
 const INSTALLATION_KEY: &str = "replay-installation";
 
@@ -53,8 +58,6 @@ const URGENT: TimeDelta = TimeDelta::days(6);
 const BYTES_PER_RUN: usize = 2 << 30;
 
 const FILES_PER_LIST: usize = 10_000;
-/// Their names have to fit in a URL.
-const FILES_PER_QUERY: usize = 200;
 
 /// Fails if the store belongs to another installation. An unclaimed one becomes ours.
 pub async fn check_installation(context: &Context) -> anyhow::Result<()> {
@@ -111,7 +114,8 @@ impl JobHandler for Erase {
         _payload: Value,
         stop: CancellationToken,
     ) -> Result<(), JobError> {
-        erase(context, &stop, Utc::now(), Work::default()).await
+        let now = slow_clock(context, Utc::now()).await.map_err(retry)?;
+        erase(context, &stop, now, Work::default()).await
     }
 }
 
@@ -136,10 +140,20 @@ impl Default for Work {
 #[derive(sqlx::FromRow)]
 struct Note {
     location: String,
-    reason: String,
+    /// For the order.
     since: DateTime<Utc>,
     changed_at: DateTime<Utc>,
-    rows_left: i64,
+    /// Data without rows and without a note has waited long enough.
+    is_final: bool,
+}
+
+/// A file that is due.
+struct Due {
+    note: Note,
+    /// What rows point to.
+    used: Vec<Range<u64>>,
+    /// What deleted rows pointed to.
+    removed: Vec<Range<u64>>,
 }
 
 /// Can be repeated after it failed or was dropped. The oldest notes come first.
@@ -155,21 +169,22 @@ pub async fn erase(
     loop {
         go_on(stop)?;
         let files = due(context, now, &work, &after).await.map_err(retry)?;
-        let Some((last, _)) = files.last() else {
+        let Some(last) = files.last() else {
             break;
         };
-        after = (last.since, last.location.clone());
-        for (note, used) in files {
+        after = (last.note.since, last.note.location.clone());
+        for file in files {
             go_on(stop)?;
             if bytes >= work.bytes {
                 tracing::warn!("more recordings to erase than fit in one run");
                 return Ok(());
             }
-            match erase_file(context, now, &note, &used).await {
+            match erase_file(context, now, &file).await {
                 Ok(size) => bytes += size,
                 // One damaged file must not keep the others.
                 Err(error) => {
-                    tracing::error!(file = note.location, %error, "cannot erase recordings");
+                    let file = file.note.location;
+                    tracing::error!(file, %error, "cannot erase recordings");
                     failed += 1;
                 }
             }
@@ -181,19 +196,19 @@ pub async fn erase(
     Ok(())
 }
 
-/// Files that are due, with the ranges in use.
 async fn due(
     context: &Context,
     now: DateTime<Utc>,
     work: &Work,
     (since, location): &(DateTime<Utc>, String),
-) -> anyhow::Result<Vec<(Note, Vec<Range<usize>>)>> {
+) -> anyhow::Result<Vec<Due>> {
     // Until the end, so that no rows are between their note and their deletion.
     let _alone = store::lock_removal(context).await?;
     let notes: Vec<Note> = sqlx::query_as(
-        "SELECT location, reason, since, changed_at, rows_left FROM recording_files \
-         WHERE ((reason = 'removed' AND since <= $1 AND (changed_at <= $2 OR since <= $3)) \
-         OR (reason = 'unknown' AND rows_left > 0 AND since <= $4)) \
+        "SELECT * FROM (SELECT location, coalesce(removed_at, unknown_since) AS since, \
+         changed_at, removed_at, coalesce(is_partial AND unknown_since <= $4, false) AS is_final \
+         FROM recording_files) file \
+         WHERE ((removed_at <= $1 AND (changed_at <= $2 OR removed_at <= $3)) OR is_final) \
          AND (since, location) > ($5, $6) AND ($7::text[] IS NULL OR location = ANY($7)) \
          ORDER BY since, location LIMIT $8",
     )
@@ -207,64 +222,139 @@ async fn due(
     .bind(i64::try_from(work.files_per_query)?)
     .fetch_all(&context.postgres)
     .await?;
-    let locations = notes.iter().map(|note| note.location.clone()).collect();
-    let mut used = store::used_ranges(context, locations).await?;
-    let with_ranges = notes.into_iter().map(|note| {
-        let used = used.remove(&note.location).unwrap_or_default();
-        (note, used)
+    let locations: Vec<String> = notes.iter().map(|note| note.location.clone()).collect();
+    let mut used = store::used_ranges(context, &locations).await?;
+    let parts: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT location, range_start, range_end FROM recording_removed_ranges \
+         WHERE location = ANY($1)",
+    )
+    .bind(&locations)
+    .fetch_all(&context.postgres)
+    .await?;
+    let mut removed = Ranges::new();
+    for (location, start, end) in parts {
+        let range = start.unsigned_abs()..end.unsigned_abs();
+        removed.entry(location).or_default().push(range);
+    }
+    let files = notes.into_iter().map(|note| Due {
+        used: used.remove(&note.location).unwrap_or_default(),
+        removed: removed.remove(&note.location).unwrap_or_default(),
+        note,
     });
-    Ok(with_ranges.collect())
+    Ok(files.collect())
 }
 
 /// Returns how much it wrote.
-async fn erase_file(
-    context: &Context,
-    now: DateTime<Utc>,
-    note: &Note,
-    used: &[Range<usize>],
-) -> anyhow::Result<usize> {
-    // If rows were deleted in the meantime, the note stays for the next time.
-    if note.reason == "removed" && (used.len() as i64) < note.rows_left {
-        tracing::error!(file = note.location, "rows of recordings are missing");
-        sqlx::query(
-            "UPDATE recording_files SET reason = 'unknown', since = $3 \
-             WHERE location = $1 AND changed_at = $2",
-        )
-        .bind(&note.location)
-        .bind(note.changed_at)
-        .bind(now)
-        .execute(&context.postgres)
-        .await?;
-        return Ok(0);
+async fn erase_file(context: &Context, now: DateTime<Utc>, file: &Due) -> anyhow::Result<usize> {
+    let location = &file.note.location;
+    let size = match context.blobs.size(location).await {
+        Ok(size) => size,
+        // Nothing is left to erase. Playback reports what is missing.
+        Err(BlobError::NotFound) => {
+            forget(context, &file.note).await?;
+            return Ok(0);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    // Rows from a backup can point past the end of a file that was made shorter since.
+    let used = cut(&file.used, size);
+    let mut unknown = vec![];
+    if !file.note.is_final {
+        unknown = gaps(&[&used[..], &cut(&file.removed, size)[..]].concat(), size);
     }
-    let size = used.iter().map(|range| range.end).max().unwrap_or(0);
-    if size == 0 {
-        context.blobs.delete(&note.location).await?;
-        add(&COUNTERS.files_deleted, 1);
-    } else {
-        match context.blobs.get(&note.location, 0..size as u64).await {
-            Ok(old) => {
-                let new = keep_ranges(&old, used);
-                context.blobs.put(&note.location, new).await?;
+    let mut written = 0;
+    if !used.is_empty() || !unknown.is_empty() {
+        let old = context.blobs.get(location, 0..size).await?;
+        // Zeros are what an earlier run left.
+        unknown.retain(|range| old[indexes(range)].iter().any(|byte| *byte != 0));
+        let kept = [&used[..], &unknown[..]].concat();
+        if !kept.is_empty() {
+            let new = keep_ranges(&old, &kept);
+            if new != old {
+                written = new.len();
+                context.blobs.put(location, new).await?;
                 add(&COUNTERS.files_erased, 1);
             }
-            // Nothing is left to erase. Playback reports what is missing.
-            Err(BlobError::NotFound) => {}
-            Err(error) => return Err(error.into()),
         }
     }
-    sqlx::query("DELETE FROM recording_files WHERE location = $1 AND changed_at = $2")
-        .bind(&note.location)
-        .bind(note.changed_at)
-        .execute(&context.postgres)
-        .await?;
-    Ok(size)
+    if used.is_empty() && unknown.is_empty() {
+        context.blobs.delete(location).await?;
+        add(&COUNTERS.files_deleted, 1);
+    }
+    if unknown.is_empty() {
+        forget(context, &file.note).await?;
+    } else {
+        tracing::error!(file = location, "rows of recordings are missing");
+        // The wait goes on if it had begun.
+        let mut transaction = context.postgres.begin().await?;
+        let update = sqlx::query(
+            "UPDATE recording_files SET removed_at = NULL, is_partial = $3, \
+             unknown_since = coalesce(unknown_since, $4) \
+             WHERE location = $1 AND changed_at = $2",
+        );
+        let update = update.bind(location).bind(file.note.changed_at);
+        let update = update.bind(!used.is_empty()).bind(now);
+        if update.execute(&mut *transaction).await?.rows_affected() > 0 {
+            forget_ranges(&mut transaction, location).await?;
+        }
+        transaction.commit().await?;
+    }
+    Ok(written)
 }
 
-fn keep_ranges(old: &[u8], used: &[Range<usize>]) -> Bytes {
-    let mut new = vec![0; old.len()];
-    for range in used {
-        new[range.clone()].copy_from_slice(&old[range.clone()]);
+/// Everything is done. If rows were deleted in the meantime, the note stays for the next
+/// time.
+async fn forget(context: &Context, note: &Note) -> sqlx::Result<()> {
+    let mut transaction = context.postgres.begin().await?;
+    let delete = sqlx::query("DELETE FROM recording_files WHERE location = $1 AND changed_at = $2");
+    let delete = delete.bind(&note.location).bind(note.changed_at);
+    if delete.execute(&mut *transaction).await?.rows_affected() > 0 {
+        forget_ranges(&mut transaction, &note.location).await?;
+    }
+    transaction.commit().await
+}
+
+async fn forget_ranges(transaction: &mut PgConnection, location: &str) -> sqlx::Result<()> {
+    let delete = sqlx::query("DELETE FROM recording_removed_ranges WHERE location = $1");
+    delete.bind(location).execute(transaction).await?;
+    Ok(())
+}
+
+/// Ranges in files, by name.
+pub type Ranges = BTreeMap<String, Vec<Range<u64>>>;
+
+fn cut(ranges: &[Range<u64>], size: u64) -> Vec<Range<u64>> {
+    let ranges = ranges.iter().map(|range| range.start..range.end.min(size));
+    ranges.filter(|range| range.start < range.end).collect()
+}
+
+/// What is in none of the ranges.
+fn gaps(ranges: &[Range<u64>], size: u64) -> Vec<Range<u64>> {
+    let mut ranges = ranges.to_vec();
+    ranges.sort_unstable_by_key(|range| range.start);
+    let (mut gaps, mut at) = (vec![], 0);
+    for range in ranges {
+        if range.start > at {
+            gaps.push(at..range.start);
+        }
+        at = at.max(range.end);
+    }
+    if at < size {
+        gaps.push(at..size);
+    }
+    gaps
+}
+
+fn indexes(range: &Range<u64>) -> Range<usize> {
+    range.start as usize..range.end as usize
+}
+
+/// Zeros between the ranges, and nothing after them.
+fn keep_ranges(old: &[u8], kept: &[Range<u64>]) -> Bytes {
+    let end = kept.iter().map(|range| range.end).max().unwrap_or(0);
+    let mut new = vec![0; end as usize];
+    for range in kept.iter().map(indexes) {
+        new[range.clone()].copy_from_slice(&old[range]);
     }
     new.into()
 }
@@ -292,7 +382,8 @@ impl JobHandler for Clean {
         _payload: Value,
         stop: CancellationToken,
     ) -> Result<(), JobError> {
-        let unknown = clean(context, &stop, Utc::now(), FILES_PER_LIST).await?;
+        let now = slow_clock(context, Utc::now()).await.map_err(retry)?;
+        let unknown = clean(context, &stop, now, FILES_PER_LIST).await?;
         COUNTERS.files_without_rows.store(unknown as u64, Relaxed);
         if unknown > 0 {
             tracing::warn!(unknown, "files of recordings without rows");
@@ -371,16 +462,18 @@ async fn clean_page(
 
     // Someone restored the database. Not if some rows are still missing.
     sqlx::query(
-        "DELETE FROM recording_files \
-         WHERE reason = 'unknown' AND rows_left = 0 AND location = ANY($1)",
+        "WITH known AS (UPDATE recording_files SET unknown_since = NULL \
+         WHERE NOT is_partial AND removed_at IS NOT NULL AND location = ANY($1)) \
+         DELETE FROM recording_files \
+         WHERE NOT is_partial AND removed_at IS NULL AND location = ANY($1)",
     )
     .bind(&used)
     .execute(&context.postgres)
     .await
     .map_err(retry)?;
     sqlx::query(
-        "INSERT INTO recording_files (location, reason, since, changed_at) \
-         SELECT location, 'unknown', $2, $2 FROM unnest($1::text[]) location ORDER BY location \
+        "INSERT INTO recording_files (location, unknown_since) \
+         SELECT location, $2 FROM unnest($1::text[]) location ORDER BY location \
          ON CONFLICT DO NOTHING",
     )
     .bind(&unused)
@@ -389,8 +482,8 @@ async fn clean_page(
     .await
     .map_err(retry)?;
     let unknown: Vec<(String, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT location, since FROM recording_files \
-         WHERE reason = 'unknown' AND location = ANY($1)",
+        "SELECT location, unknown_since FROM recording_files \
+         WHERE unknown_since IS NOT NULL AND location = ANY($1)",
     )
     .bind(&unused)
     .fetch_all(&context.postgres)
@@ -405,7 +498,7 @@ async fn clean_page(
         go_on(stop)?;
         context.blobs.delete(&location).await.map_err(retry)?;
         add(&COUNTERS.files_deleted, 1);
-        sqlx::query("DELETE FROM recording_files WHERE location = $1")
+        sqlx::query("DELETE FROM recording_files WHERE location = $1 AND removed_at IS NULL")
             .bind(&location)
             .execute(&context.postgres)
             .await
@@ -413,6 +506,3 @@ async fn clean_page(
     }
     Ok(left)
 }
-
-/// Ranges in use, by file.
-pub type Used = BTreeMap<String, Vec<Range<usize>>>;
