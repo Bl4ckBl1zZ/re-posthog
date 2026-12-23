@@ -378,6 +378,7 @@ fn dated(mut query: Value, days: i64) -> Value {
 
 #[derive(Deserialize)]
 struct Cost {
+    cpu_ms: u64,
     memory: u64,
     bytes: u64,
     rows: u64,
@@ -385,7 +386,8 @@ struct Cost {
 
 /// ClickHouse writes the log only after it has given back the memory.
 async fn cost_since(context: &Context, since: &str) -> Cost {
-    let sql = "SELECT toUInt64(max(memory_usage)) AS memory, toUInt64(sum(read_bytes)) AS bytes, toUInt64(sum(read_rows)) AS rows \
+    let sql = "SELECT toUInt64(max(memory_usage)) AS memory, toUInt64(sum(read_bytes)) AS bytes, toUInt64(sum(read_rows)) AS rows, \
+        intDiv(sum(ProfileEvents['OSCPUVirtualTimeMicroseconds']), 1000) AS cpu_ms \
         FROM system.query_log WHERE event_date >= today() - 1 AND type != 'QueryStart' \
         AND query LIKE '%FORMAT JSONCompact%' AND query NOT LIKE '%system.query_log%' \
         AND event_time_microseconds >= {since:DateTime64(6, 'UTC')} \
@@ -400,6 +402,7 @@ async fn cost_since(context: &Context, since: &str) -> Cost {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     Cost {
+        cpu_ms: 0,
         memory: 0,
         bytes: 0,
         rows: 0,
@@ -431,8 +434,8 @@ async fn measure() {
     );
     let ranges = std::env::var("RANGES").unwrap_or_else(|_| "7,30,180".to_owned());
     println!(
-        "{:<28}{:>5}{:>8}{:>9}{:>9}{:>9}",
-        "insight", "days", "ms", "MB used", "GB read", "M rows"
+        "{:<28}{:>5}{:>8}{:>8}{:>9}{:>9}{:>9}",
+        "insight", "days", "ms", "CPU ms", "MB used", "GB read", "M rows"
     );
     for days in ranges.split(',').map(|days| days.parse().unwrap()) {
         for (name, query) in insights() {
@@ -461,7 +464,8 @@ async fn measure() {
                 Err(error) => format!("FAILED {error:?}"),
             };
             println!(
-                "{name:<28}{days:>5}{ms:>8}{:>9}{:>9.2}{:>9.1}  {note}",
+                "{name:<28}{days:>5}{ms:>8}{:>8}{:>9}{:>9.2}{:>9.1}  {note}",
+                cost.cpu_ms,
                 cost.memory / 1_000_000,
                 cost.bytes as f64 / 1e9,
                 cost.rows as f64 / 1e6,
@@ -510,28 +514,7 @@ async fn load() {
     let mut team = testing::new_team(&context).await;
     team.id = TEAM;
     let engine = Arc::new(common::engine_of(&context, &team));
-    let stop = tokio_util::sync::CancellationToken::new();
-    let intake = tokio::spawn({
-        let (context, stop) = (context.clone(), stop.clone());
-        async move {
-            let mut waits = vec![];
-            let mut clock = tokio::time::interval(Duration::from_secs(1));
-            while !stop.is_cancelled() {
-                clock.tick().await;
-                let now = Utc::now().format("%Y-%m-%d %H:%M:%S%.6f").to_string();
-                let rows: Vec<Value> = (0..100)
-                    .map(|n| {
-                        let who = format!("user-{n}");
-                        common::event(TEAM, "$pageview", &who, &now, json!({"$browser": "Chrome"}))
-                    })
-                    .collect();
-                let start = Instant::now();
-                common::insert(&context.clickhouse, "events", &rows).await;
-                waits.push(start.elapsed().as_millis());
-            }
-            waits
-        }
-    });
+    let (waits, intake) = intake(context.clone(), 100);
     let cached = Freshness::CacheAllowed;
     let phases = [
         ("one person", vec![30], cached),
@@ -572,8 +555,8 @@ async fn load() {
         answer.is_ok()
     );
     busy.await.unwrap();
-    stop.cancel();
-    let mut waits = intake.await.unwrap();
+    intake.abort();
+    let (mut waits, not_stored) = std::mem::take(&mut *waits.lock().unwrap());
     waits.sort_unstable();
     let at = |share: f64| waits[((waits.len() - 1) as f64 * share) as usize];
     println!(
@@ -585,6 +568,7 @@ async fn load() {
         at(1.0)
     );
     assert_eq!(failures, 0, "queries failed");
+    assert_eq!(not_stored, 0, "events were not stored");
     assert!(at(0.99) < 5000, "events had to wait");
 }
 
@@ -649,6 +633,157 @@ async fn long() {
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
     assert_eq!(failures, 0, "queries failed");
+}
+
+/// The milliseconds of each insert so far, and how many failed.
+type Waits = Arc<std::sync::Mutex<(Vec<u128>, usize)>>;
+
+/// Stores this many events each second, in one insert, as the app does it.
+fn intake(context: Arc<Context>, per_second: u64) -> (Waits, tokio::task::JoinHandle<()>) {
+    let waits = Waits::default();
+    let own = waits.clone();
+    let task = tokio::spawn(async move {
+        let mut clock = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            clock.tick().await;
+            let now = Utc::now().format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+            let rows = (0..per_second).map(|n| {
+                let who = format!("user-{n}");
+                let properties =
+                    json!({"$browser": "Chrome", "$current_url": "https://example.com/"});
+                common::event(TEAM, "$pageview", &who, &now, properties).to_string()
+            });
+            let rows = rows.collect::<Vec<_>>().join("\n");
+            let insert = context
+                .clickhouse
+                .statement("INSERT INTO events FORMAT JSONEachRow")
+                .setting("max_partitions_per_insert_block", 0)
+                .setting("date_time_input_format", "best_effort");
+            let start = Instant::now();
+            let done = insert.insert(rows.into(), None).await;
+            let mut waits = own.lock().unwrap();
+            waits.0.push(start.elapsed().as_millis());
+            waits.1 += usize::from(done.is_err());
+        }
+    });
+    (waits, task)
+}
+
+/// How many queries of people run in ClickHouse.
+async fn running(context: &Context) -> u64 {
+    let sql = "SELECT count() FROM system.processes WHERE query LIKE '%FORMAT JSONCompact%' \
+        AND query NOT LIKE '%system.processes%'";
+    let count = context.clickhouse.statement(sql).execute().await.unwrap();
+    String::from_utf8_lossy(&count).trim().parse().unwrap()
+}
+
+/// People ask for too much while 500 events come in every second. Prints what others and
+/// the events wait. `PER_SECOND` is for other numbers of events.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "slow"]
+async fn pressure() {
+    let context = Arc::new(common::context().await);
+    let mut team = testing::new_team(&context).await;
+    team.id = TEAM;
+    let engine = Arc::new(common::engine_of(&context, &team));
+    let ask = |user: i64, query: String| {
+        let engine = engine.clone();
+        tokio::spawn(async move {
+            let query = json!({"kind": "HogQLQuery", "query": query});
+            let start = Instant::now();
+            let user = Some(UserId(user));
+            let answer = engine
+                .run_for(TEAM, user, request(query, Freshness::Recalculate))
+                .await;
+            (
+                start.elapsed().as_millis(),
+                answer.map(|_| ()).map_err(|error| error.to_string()),
+            )
+        })
+    };
+    // Reads all properties. The number makes each query another one.
+    let slow = |n: usize| {
+        format!("SELECT max(length(replaceAll(toString(properties), 'a{n}', 'b'))) FROM events")
+    };
+    // One list of all ids, which cannot go to the disk.
+    let large = |n: usize| {
+        format!("SELECT length(groupUniqArray(concat(toString(uuid), 'a{n}'))) FROM events")
+    };
+    let (waits, task) = intake(context.clone(), number("PER_SECOND", 500));
+    println!(
+        "{:<28}{:>8}{:>8}{:>8}{:>9}{:>9}{:>14}{:>10}",
+        "phase", "inserts", "p50 ms", "most ms", "failed", "answers", "others ms", "gone ms"
+    );
+    let mut most = 0;
+    let mut waited = 0;
+    let mut failed = 0;
+    for (name, count, is_large) in [
+        ("nothing else", 0, false),
+        ("one expensive query", 1, false),
+        ("20 expensive queries", 20, false),
+        ("20 that need all memory", 20, true),
+    ] {
+        *waits.lock().unwrap() = Default::default();
+        let start = Instant::now();
+        let query = |n| if is_large { large(n) } else { slow(n) };
+        let asked: Vec<_> = (0..count).map(|n| ask(1, query(n))).collect();
+        // Someone else has small questions all the time.
+        let mut others = vec![];
+        for n in 0.. {
+            if start.elapsed() > Duration::from_secs(20) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let small = format!(
+                "SELECT count() + {n} FROM events WHERE timestamp > now() - toIntervalHour(1)"
+            );
+            let (ms, answer) = ask(2, small).await.unwrap();
+            answer.unwrap();
+            others.push(ms);
+        }
+        // The one with the many queries closes the page.
+        let mut answers = std::collections::BTreeMap::<String, usize>::new();
+        for one in asked {
+            if one.is_finished() {
+                let (_, answer) = one.await.unwrap();
+                *answers
+                    .entry(answer.err().unwrap_or("fine".into()))
+                    .or_default() += 1;
+            } else {
+                one.abort();
+            }
+        }
+        let left = Instant::now();
+        while running(&context).await > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert!(
+                left.elapsed() < Duration::from_secs(60),
+                "queries go on for nobody"
+            );
+        }
+        let gone = left.elapsed().as_millis();
+        let (mut inserts, errors) = std::mem::take(&mut *waits.lock().unwrap());
+        inserts.sort_unstable();
+        others.sort_unstable();
+        let last = inserts.last().copied().unwrap_or_default();
+        println!(
+            "{name:<28}{:>8}{:>8}{last:>8}{errors:>9}{:>9}{:>14}{gone:>10}",
+            inserts.len(),
+            inserts.get(inserts.len() / 2).copied().unwrap_or_default(),
+            answers.values().sum::<usize>(),
+            format!("{}-{}", others[others.len() / 2], others[others.len() - 1]),
+        );
+        for (answer, count) in answers {
+            println!("  {count} x {answer}");
+        }
+        most = most.max(last);
+        waited = waited.max(others[others.len() / 2]);
+        failed += errors;
+    }
+    task.abort();
+    assert_eq!(failed, 0, "events were not stored");
+    assert!(most < 5000, "events had to wait");
+    assert!(waited < 10_000, "one person holds up the others");
 }
 
 fn request(query: Value, freshness: Freshness) -> QueryRequest {
