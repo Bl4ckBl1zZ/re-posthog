@@ -236,6 +236,9 @@ class Run:
             return {"people": self.people(), "sent_at": [], "missing": self.traffic.events - self.count(), "meta": {
                 "run": str(uuid.uuid4()), "time": began, "commit": commit(), "from": self.side.base, "stored_twice": 0, **self.identity()}}
         self.refuse_old_events()
+        if "replays" in self.sections:
+            # Before the events: what takes recordings looks at the settings only now and then.
+            self.side.set_team(session_recording_opt_in=True, capture_console_log_opt_in=True)
         if "flags" in self.sections:
             attempt(lambda: self.flag_cohort)   # an error shows up in the section
         self.send()
@@ -294,7 +297,6 @@ class Run:
 
     def send_recordings(self, limit=240):
         """Once: they have times shortly before now. Then waits until they can be found."""
-        self.side.set_team(session_recording_opt_in=True)
         now, wanted = int(time.time() * 1000), 0
         for recording in self.traffic.recordings():
             for event in recording.requests(now)[1]:
@@ -641,7 +643,10 @@ class Run:
 
         def send():
             now = int(time.time() * 1000)
-            logs_section.send(self.side, now)
+            try:
+                logs_section.send(self.side, now)
+            except RuntimeError as error:   # its last part makes alerts, which no question needs
+                self.log(f"  not all of the logs section was sent: {error}")
             return now
 
         now, deadline = self.parts.get("logs sent", send), time.monotonic() + 240
