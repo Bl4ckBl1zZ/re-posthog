@@ -421,6 +421,17 @@ new events per second for a minute, and queries over all properties of all event
 
 No event was refused, lost or doubled.
 
+The same with the time of only 0.8 CPU, on another machine (`--cpus 0.8`). Here too, no event was refused, lost
+or doubled, but flags get slower. The disk was slow there, also without queries:
+
+| Open queries | `/e/` | `/flags/`, median | `/flags/` | Until all events are visible |
+|---|---|---|---|---|
+| none | 1143 | 0.7 | 60 | 0.4 s |
+| 1 | 1247 | 12 | 71 | 4.0 s |
+| 5 | 882 | 46 | 340 | 18.0 s |
+| 20 | 680 | 39 | 262 | 15.2 s |
+| 20 that each need more memory than there is | 312 | 25 | 101 | 4.6 s |
+
 Over 90 million events in ClickHouse alone (2 CPUs, 2 GB, `insight-speed pressure`), on a slow machine: no
 insert failed in any case, and the longest took 2.1 s. While one person had 20 such queries open, a
 small question of somebody else took 3 to 4 s. Three people with a slow query each take all
