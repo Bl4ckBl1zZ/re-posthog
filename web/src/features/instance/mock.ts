@@ -1,7 +1,7 @@
 import { fail, type MockFeature } from '@/testing/mock'
 import { mockState } from '@/testing/state'
 
-import type { InstanceStatus, Job } from './api'
+import type { Deletion, InstanceStatus, Job } from './api'
 
 const GB = 1024 ** 3
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
@@ -63,12 +63,29 @@ const job = (id: number, kind: string, change: Partial<Job> = {}): Job => ({
   ...change,
 })
 
+const deletion = (id: number, name: string, change: Partial<Deletion> = {}): Deletion => ({
+  id,
+  kind: 'project',
+  target: String(id),
+  name,
+  project_ids: [id],
+  team_ids: [id],
+  requested_by: 1,
+  requested_at: ago(60),
+  due_at: ago(-23 * 60),
+  state: 'waiting',
+  started_at: null,
+  finished_at: null,
+  ...change,
+})
+
 export const instance = mockState(() => ({
   status: status(),
   jobs: [
     job(41, 'alerts.send'),
     job(42, 'persons.erase', { state: 'ready', attempt: 0, last_error: null, finished_at: null }),
   ],
+  deletions: [deletion(72, 'Old shop'), deletion(71, 'First try', { state: 'done', finished_at: ago(20) })],
 }))
 
 export const mock: MockFeature = (world) => {
@@ -80,6 +97,13 @@ export const mock: MockFeature = (world) => {
   }
   return {
     'GET /api/instance/status': () => state.status,
+    'GET /api/instance/deletions': () => ({ results: state.deletions }),
+    'POST /api/instance/deletions/:id/cancel': ({ params }) => {
+      const found = state.deletions.find((item) => String(item.id) === params.id)
+      if (!found) throw fail(404, 'not_found', 'Not found.')
+      if (found.state !== 'waiting') throw fail(409, 'conflict', 'The data is already being deleted.')
+      return Object.assign(found, { state: 'cancelled', finished_at: ago(0) })
+    },
     'GET /api/instance/jobs/counts': () =>
       state.jobs.map(({ kind, state }) => ({ kind, state, jobs: 1, late_seconds: state === 'ready' ? 1800 : null })),
     'GET /api/instance/jobs': ({ query }) => ({

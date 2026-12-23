@@ -188,6 +188,10 @@ impl TeamDirectory for Accounts {
     async fn by_id(&self, id: TeamId) -> Result<Option<Arc<Team>>, ApiError> {
         self.directory.by_id(id).await
     }
+
+    async fn forget(&self, teams: &[TeamId]) {
+        self.directory.forget_ids(teams).await;
+    }
 }
 
 /// The address as browsers send it in `Origin`, or `None` if it has a path.

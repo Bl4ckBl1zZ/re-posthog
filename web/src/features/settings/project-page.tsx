@@ -181,7 +181,7 @@ function DeletePanel() {
   return (
     <Panel title="Delete project">
       <p className="mb-3 max-w-xl text-muted">
-        Deletes {project.name} with all its events, people, recordings, dashboards and flags. Nobody can bring it back.
+        Deletes {project.name} with all its events, people, recordings, dashboards and flags.
       </p>
       <Button variant="danger" onClick={() => setOpen(true)}>
         Delete project
@@ -196,7 +196,8 @@ function DeletePanel() {
         pending={remove.isPending}
         error={remove.error}
       >
-        All data of this project is deleted for everyone. This cannot be undone.
+        The project is gone for everyone at once, and events sent to it are lost. Its data is deleted after 24 hours. Until
+        then an administrator of the installation can bring it back, and after that nobody can.
       </ConfirmDialog>
     </Panel>
   )

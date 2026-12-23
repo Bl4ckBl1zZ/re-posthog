@@ -4,6 +4,7 @@ use app_core::activity::{Entry, record};
 use app_core::auth::{Level, Scope};
 use app_core::error::{ApiError, ErrorBody};
 use app_core::ids::{TeamId, UserId};
+use app_deletion::What;
 use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
@@ -102,7 +103,8 @@ impl Accounts {
             "SELECT t.id, t.uuid, t.project_id, p.organization_id AS organization, t.name,
                  t.api_token, t.timezone
              FROM teams t JOIN projects p ON p.id = t.project_id
-             WHERE p.id = ANY($1) ORDER BY p.id, t.id <> p.id, t.id",
+             WHERE p.id = ANY($1) AND t.deletion_requested_at IS NULL
+             ORDER BY p.id, t.id <> p.id, t.id",
         )
         .bind(ids)
         .fetch_all(&self.pool)
@@ -391,7 +393,8 @@ pub async fn update(
 }
 
 /// Deletes the project with its environments, settings and tokens. Needs an admin
-/// of the organisation. Captured events are not removed by this.
+/// of the organisation. All of it is gone at once, and its data is deleted after a day, in
+/// which an instance admin can bring it back.
 #[utoipa::path(delete, path = "/api/projects/{project}/", operation_id = "deleteProject",
     tag = "projects", params(("project" = String, Path, description = "Id, or `@current`")),
     responses((status = 204), (status = "4XX", body = ErrorBody)))]
@@ -413,11 +416,8 @@ pub async fn delete(
     let teams = accounts
         .team_tokens(&mut *db, Some(reach.project_id), None)
         .await?;
-    sqlx::query("DELETE FROM projects WHERE id = $1")
-        .bind(reach.project_id)
-        .execute(&mut *db)
-        .await?;
-    let item = reach.project_id;
+    let (item, user) = (reach.project_id, reach.caller.user_id);
+    app_deletion::request(&mut db, What::Project(item), Some(user)).await?;
     let entry = reach.record(&mut db, None, "Project", item, "deleted", json!({}));
     entry.await?;
     db.commit().await?;
@@ -1030,7 +1030,7 @@ pub async fn delete_environment(
         return Err(ApiError::Forbidden);
     }
     let others: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM teams WHERE project_id = $1 AND id <> $2")
+        sqlx::query_scalar("SELECT count(*) FROM live_teams WHERE project_id = $1 AND id <> $2")
             .bind(reach.project_id)
             .bind(id)
             .fetch_one(&mut *db)
@@ -1039,16 +1039,11 @@ pub async fn delete_environment(
         let detail = "This is the only environment. Delete the project instead.";
         return Err(ApiError::Conflict(detail.into()));
     }
-    let token: Option<String> =
-        sqlx::query_scalar("DELETE FROM teams WHERE id = $1 RETURNING api_token")
-            .bind(id)
-            .fetch_optional(&mut *db)
-            .await?;
-    let token = token.ok_or(ApiError::NotFound)?;
+    app_deletion::request(&mut db, What::Team(id), Some(reach.caller.user_id)).await?;
     let entry = reach.record(&mut db, Some(id), "Team", id, "deleted", json!({}));
     entry.await?;
     db.commit().await?;
-    accounts.directory.forget(id, &[&token]).await;
+    accounts.directory.forget_ids(&[TeamId(id)]).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

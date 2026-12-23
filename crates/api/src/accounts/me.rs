@@ -599,7 +599,8 @@ pub async fn two_factor_disable(
     let required: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM organization_members m
              JOIN organizations o ON o.id = m.organization_id
-             WHERE m.user_id = $1 AND o.enforce_2fa)",
+             WHERE m.user_id = $1 AND o.enforce_2fa
+                 AND o.deletion_requested_at IS NULL)",
     )
     .bind(user_id)
     .fetch_one(&mut *own.db)

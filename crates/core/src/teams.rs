@@ -40,4 +40,8 @@ pub trait TeamDirectory: Send + Sync {
     async fn by_token(&self, token: &str) -> Result<Option<Arc<Team>>, ApiError>;
 
     async fn by_id(&self, id: TeamId) -> Result<Option<Arc<Team>>, ApiError>;
+
+    /// After a change to these teams in this process, which then shows at once. Others
+    /// see it within seconds.
+    async fn forget(&self, _teams: &[TeamId]) {}
 }

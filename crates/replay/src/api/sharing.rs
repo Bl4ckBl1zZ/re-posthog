@@ -208,7 +208,8 @@ async fn open(postgres: &PgPool, token: &str) -> Result<(TeamId, String), ApiErr
     let link: Option<(TeamId, String, bool)> = sqlx::query_as(
         "SELECT team_id, recording_session_id, EXISTS (SELECT FROM shared_link_passwords password \
          WHERE password.token = link.token) FROM shared_links link WHERE token = $1 AND enabled \
-         AND recording_session_id IS NOT NULL AND (expires_at IS NULL OR expires_at > now())",
+         AND recording_session_id IS NOT NULL AND (expires_at IS NULL OR expires_at > now()) \
+         AND team_id IN (SELECT id FROM live_teams)",
     )
     .bind(token)
     .fetch_optional(postgres)

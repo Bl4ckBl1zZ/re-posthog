@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 mod access;
+mod deletion;
 mod endpoints;
 mod faults;
 mod keys;

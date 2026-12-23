@@ -3,6 +3,7 @@
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::http::Params;
+use app_core::ids::TeamId;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -49,6 +50,7 @@ pub(crate) async fn cancel(
     let mut transaction = context.postgres.begin().await?;
     let cancelled = request::cancel(&mut transaction, id).await?;
     transaction.commit().await?;
-    // The directory of teams must forget `cancelled.team_ids` here.
+    let teams: Vec<TeamId> = cancelled.team_ids.iter().copied().map(TeamId).collect();
+    context.teams.forget(&teams).await;
     Ok(Json(cancelled))
 }
