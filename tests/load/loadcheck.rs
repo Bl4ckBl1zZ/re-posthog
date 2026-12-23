@@ -562,7 +562,10 @@ impl Checker {
                  FROM events WHERE properties.lt_run = '{run}'"
             ))
             .await?;
-        let row = rows.first().context("no row")?;
+        let Some(row) = rows.first() else {
+            wrong.push("the count of the persons has no row".into());
+            return Ok(wrong);
+        };
         if row.iter().any(|count| *count != row[0]) {
             wrong.push(format!(
                 "ids, persons and both together are {row:?}, not all equal"
