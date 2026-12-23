@@ -14,6 +14,6 @@ for stage in load prepare ask; do
   echo "stage $stage"
   python3 -I "$here/diff.py" collect --to "$REFERENCE_CREDENTIALS" -o "$output" --parts "$folder" --stage "$stage" "$@"
   # What others need in the project, made while the worker runs.
-  if [[ $stage == prepare && -n ${WITH_PREPARE:-} ]]; then bash -c "$WITH_PREPARE"; fi
+  if [[ $stage == prepare && -n ${WITH_PREPARE:-} ]]; then bash -c "$WITH_PREPARE" || echo "== FAILED: $WITH_PREPARE"; fi
   touch "$folder/$stage.done"
 done

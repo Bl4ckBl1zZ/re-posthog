@@ -3,7 +3,7 @@
 # (crates/api/tests/whole_move.rs) and the mirror (crates/api/tests/rehearsal.rs).
 #   MOVE=<binary> MIRROR=<binary> bash tests/reference/session FOLDER [--fresh]
 # FOLDER, in the distro, keeps what is done. After a stop the same command goes on,
-# without --fresh. The binaries must be built before; without one, its steps are left out.
+# without --fresh. ONLY=recording ends after it, the others can follow another day. The binaries must be built before; without one, its steps are left out.
 # shellcheck disable=SC2317  # called through step
 set -euo pipefail
 here=$(dirname "$(readlink -f "$0")")
@@ -58,7 +58,8 @@ fi
 
 folder=$2
 now=
-export WITH_PREPARE="python3 -I '$repo/tools/test/reference/source.py' --only-definitions"
+definitions=(python3 -I "$repo/tools/test/reference/source.py" --only-definitions)
+export WITH_PREPARE="${definitions[*]@Q} && touch '$folder/definitions.done'"
 if [[ ! -e $folder/recorded.done ]]; then
   begin recording
   bash "$repo/tests/differential/record" "$folder" "$folder/answers.json.gz" --kind mixed --seed 4 --events 10000 --ns u~ \
@@ -67,6 +68,8 @@ if [[ ! -e $folder/recorded.done ]]; then
   [[ -e $folder/prepare.done && -s $folder/answers.json.gz ]] || exit 1
   touch "$folder/recorded.done"
 fi
+if [[ ${ONLY:-} == recording ]]; then exit "$failed"; fi
+step definitions prepare "${definitions[@]}" || true
 step recordings rehearsal python3 -I "$repo/tools/test/reference/source.py" --only-recordings 12 || true
 moving=1
 if [[ -z ${MOVE:-} ]]; then moving=0; fi

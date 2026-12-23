@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Each disk gets full in turn, under load, during backups and during restores. Then the
 # disk of the app breaks. Nothing that was accepted may be lost. Each part of the data
-# has a small disk of its own, a file that is mounted, so this needs sudo and 35 GB.
+# has a small disk of its own (not at the same time as dokploy-here.sh, which keeps them
+# busy), a file that is mounted, so this needs sudo and 20 GB.
 # Usage: [PARTS="load broken"] full-disk.sh <image> [load|backup|restore|broken]. Without
 # a part, all of them or those in PARTS, at the same time.
 if [[ -z ${2:-} ]]; then
@@ -15,6 +16,7 @@ fi
 source "$(dirname "$0")/lib.sh"
 image=$1 part=$2
 case $part in load) port=22496 ;; backup) port=22497 ;; restore) port=22498 ;; broken) port=22499 ;; *) echo "no part $part" >&2; exit 2 ;; esac
+if sudo dmsetup status "pack-full-$part-app" > /dev/null 2>&1; then echo "a test that was killed left its disks: dmsetup remove pack-full-$part-app" >&2; exit 2; fi
 begin "full-$part" "$port"
 FULL_DISKS=$(mktemp -d "${LANE_DIR:-/tmp}/full-disk.XXXXXX")
 export FULL_DISKS
@@ -49,7 +51,8 @@ disk_is() { # good | broken
   sudo dmsetup load "$BREAKS" --table "$table"
   sudo dmsetup resume "$BREAKS"
 }
-for disk in app:1500 postgres:1500 clickhouse:2500 backup:2500; do
+# The log leaves 5 GB of its disk free.
+for disk in app:9000 postgres:1500 clickhouse:2500 backup:2500; do
   name=${disk%:*}
   truncate -s "${disk#*:}M" "$FULL_DISKS/$name.img"
   mkfs.ext4 -q -m 0 "$FULL_DISKS/$name.img"
@@ -75,19 +78,21 @@ for name in ("app", "postgres", "clickhouse"):
 open(sys.argv[1], "w").write(text)
 END
 fill() { # disk
-  sudo dd if=/dev/zero of="$FULL_DISKS/$1/filler" bs=1M status=none 2> /dev/null || true
-  sudo dd if=/dev/zero of="$FULL_DISKS/$1/filler" bs=4K oflag=append conv=notrunc status=none 2> /dev/null || true
+  # Takes the space without writing it. The last bit with real data.
+  sudo fallocate -l "$(df -B1 --output=avail "$FULL_DISKS/$1" | tail -1)" "$FULL_DISKS/$1/filler" 2> /dev/null || true
+  sudo dd if=/dev/zero of="$FULL_DISKS/$1/filler.more" bs=4K status=none 2> /dev/null || true
   echo "$1 has $(df -B1 --output=avail "$FULL_DISKS/$1" | tail -1) bytes left" > "$FULL_NOTE"
 }
 export -f fill
-empty() { sudo rm -f "$FULL_DISKS"/*/filler "$FULL_NOTE"; }
+empty() { sudo rm -f "$FULL_DISKS"/*/filler "$FULL_DISKS"/*/filler.more "$FULL_NOTE"; }
 # Fills a disk when docker is called with these words, then goes on.
 fill_at() { # disk pattern
   # shellcheck disable=SC2016
   wrap_docker 'case "$*" in '"$2"') if [[ ! -e $FULL_NOTE ]]; then fill '"$1"'; fi;; esac'
 }
 ready() { [[ $(curl -s -m 10 -o /dev/null -w '%{http_code}' "$URL/_ready") == 200 ]]; }
-start_load() { client load "$WORK/sent-$1" 900 & loader=$!; sleep 2; }
+# With exec, so that `kill` stops Python itself.
+start_load() { (exec python3 "$ROOT/deploy/test/real.py" "$URL" "$WORK/session" load "$WORK/sent-$1" 900) & loader=$!; sleep 2; }
 recovered() { # what
   local _
   empty
@@ -150,13 +155,16 @@ part_backup() {
 part_restore() {
   for step in 'postgres *pg_restore*' 'clickhouse *"RESTORE DATABASE"*' 'app *prepare-files*' 'app *" log reset "*' \
     'postgres *"RENAME TO analytics_before"*' 'clickhouse *"RENAME DATABASE"*' 'app *switch-files*'; do
+    # A full disk makes the log drop what was processed long ago, so the backup must be new.
+    quietly analytics backup
+    good=$(last_backup)
     start_load restore
     fill_at "${step%% *}" "${step#* }"
-    if with_wrapped restore "$good" --keep-log --yes > "$WORK/out" 2>&1; then
+    if READY_TIMEOUT=70 with_wrapped restore "$good" --keep-log --yes > "$WORK/out" 2>&1; then
       echo "it got through: $step"
     else
       [[ -e $FULL_NOTE ]] || { cat "$WORK/out"; fail "it failed before the disk was full: $step"; }
-      grep -E '^error|space' "$WORK/out" | tail -2 | cut -c1-200
+      grep -E '^error|^warning|space' "$WORK/out" | tail -2 | cut -c1-200
       empty
       if [[ -e $DIR/.restore ]]; then
         for _ in {1..60}; do if pg 'SELECT 1' > /dev/null 2>&1; then break; fi; sleep 1; done
@@ -179,7 +187,7 @@ stays_up_broken() {
   sleep 40
   [[ $(restarts) == "$before" ]] || fail 'the app is started again and again'
   [[ $(docker inspect -f '{{.State.Health.Status}}' "$(service app)") == healthy ]] || fail 'the container is not healthy, so a proxy hides the pages'
-  [[ $(status "$URL/_ready") == 503 && $(status "$URL/login") == 200 ]] || fail 'the wrong answers'
+  [[ $(status "$URL/_ready") == 503 && $(status -H "Accept: text/html" "$URL/login") == 200 ]] || fail 'the wrong answers'
   [[ $(status -X POST -H 'content-type: application/json' -d '{"api_key":"phc_x","batch":[{"event":"a","distinct_id":"b"}]}' "$URL/batch/") == 503 ]] ||
     fail 'it accepts events'
 }

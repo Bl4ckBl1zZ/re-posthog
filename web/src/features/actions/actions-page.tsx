@@ -82,7 +82,7 @@ export function ActionsPage() {
     },
     {
       id: 'created_by',
-      header: 'Made by',
+      header: 'Created by',
       belowOnPhone: true,
       cell: (action) => action.created_by?.first_name || action.created_by?.email || '–',
       sortValue: (action) => action.created_by?.first_name ?? action.created_by?.email,

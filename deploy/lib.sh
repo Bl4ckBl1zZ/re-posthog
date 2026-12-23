@@ -96,13 +96,17 @@ http_answer() {
 
 # Waits until the app says that its databases are reachable and up to date.
 wait_ready() {
-  local deadline=$((SECONDS + $(setting READY_TIMEOUT 600))) answer='' status='' started='' refused='' restarts
+  local deadline=$((SECONDS + $(setting READY_TIMEOUT 600))) answer='' status='' started='' refused='' restarts told=$SECONDS
   # It also starts again on purpose, after an error of the disk.
   restarts=$(inspect "$(container app)" '{{.RestartCount}}')
   while ((SECONDS < deadline)); do
     answer=$(http_answer /_ready)
     status=${answer%%$'\n'*}
     if [[ $status == 200 ]]; then return 0; fi
+    if ((SECONDS >= told + 30)); then
+      warn "still waiting for the app (GET /_ready: ${answer//$'\n'/ })"
+      told=$SECONDS
+    fi
     # The disk failed, or the log is not the one of this database. Then it stays up,
     # and looks again every 30 seconds. Before its first start it only waits for Postgres.
     if [[ $answer == *'no events are accepted'* ]] &&
