@@ -21,13 +21,15 @@ services:
     depends_on: [postgres, clickhouse]
     environment:
       LISTEN: 0.0.0.0:8000
+      # Names of their own for the databases: a panel puts the app into a network
+      # with other stacks, where another `postgres` could answer.
       DATA_DIR: /data
       PUBLIC_URL: ${PUBLIC_URL:?run ./analytics install}
       SECRET_KEY: ${SECRET_KEY:?run ./analytics install}
       # Correct for one proxy and a port that only this host can reach.
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-1}
-      DATABASE_URL: postgres://analytics:${POSTGRES_PASSWORD}@postgres:5432/analytics
-      CLICKHOUSE_URL: http://clickhouse:8123
+      DATABASE_URL: postgres://analytics:${POSTGRES_PASSWORD}@analytics-postgres:5432/analytics
+      CLICKHOUSE_URL: http://analytics-clickhouse:8123
       CLICKHOUSE_DATABASE: analytics
       CLICKHOUSE_USER: analytics
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
@@ -88,7 +90,7 @@ services:
       - -cmax_wal_size=1GB
       # Error details can hold e-mail addresses.
       - -clog_error_verbosity=terse
-    networks: [data]
+    networks: { data: { aliases: [analytics-postgres] } }
     volumes: ["postgres-data:/var/lib/postgresql"]
     stop_grace_period: 60s
     healthcheck:
@@ -116,7 +118,7 @@ services:
     configs:
       - { source: clickhouse-server, target: /etc/clickhouse-server/config.d/analytics.xml }
       - { source: clickhouse-users, target: /etc/clickhouse-server/users.d/analytics.xml }
-    networks: [data]
+    networks: { data: { aliases: [analytics-clickhouse] } }
     volumes:
       - clickhouse-data:/var/lib/clickhouse
       - ${BACKUP_DIR:-./backups}/.clickhouse:/backups

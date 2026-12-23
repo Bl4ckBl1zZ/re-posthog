@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
-import { Copy, Ellipsis, History, LayoutDashboard, Pencil, Save, Star, Trash2 } from 'lucide-react'
+import { Copy, Ellipsis, History, LayoutDashboard, Pencil, Save, Share2, Star, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
@@ -18,6 +18,7 @@ import { Select } from '@/components/select'
 import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { toast } from '@/components/toast'
 import { UnsavedGuard } from '@/components/unsaved-guard'
+import { SharingDialog } from '@/features/dashboards/sharing-dialog'
 import { useSettled } from '@/lib/use-settled'
 
 import type { Actors } from './actors'
@@ -74,7 +75,7 @@ export function InsightPage() {
   return <InsightEditor key={shortId} insight={data} q={q} />
 }
 
-type Open = 'details' | 'copy' | 'dashboards' | 'history' | 'delete' | null
+type Open = 'details' | 'copy' | 'dashboards' | 'history' | 'share' | 'delete' | null
 
 interface InsightEditorProps {
   insight: Insight | null
@@ -200,6 +201,9 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
                   <MenuItem icon={<Copy size={14} aria-hidden />} onSelect={() => setOpen('copy')}>
                     {isDirty ? 'Save as a new insight' : 'Duplicate'}
                   </MenuItem>
+                  <MenuItem icon={<Share2 size={14} aria-hidden />} onSelect={() => setOpen('share')}>
+                    Share
+                  </MenuItem>
                   <MenuItem icon={<History size={14} aria-hidden />} onSelect={() => setOpen('history')}>
                     History
                   </MenuItem>
@@ -309,6 +313,12 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
             onSave={update.mutate}
             isSaving={update.isPending}
             error={update.error}
+          />
+          <SharingDialog
+            open={open === 'share'}
+            onClose={close}
+            of={{ kind: 'insights', id: insight.short_id }}
+            name={insight.name || 'insight'}
           />
           <HistoryPanel teamId={teamId} shortId={insight.short_id} open={open === 'history'} onClose={close} />
           <ConfirmDialog

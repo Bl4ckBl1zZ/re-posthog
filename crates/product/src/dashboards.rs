@@ -38,6 +38,11 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(one_history),
         routes!(move_tile),
         routes!(copy_tile),
+        routes!(add_insight),
+        routes!(create_text_tile),
+        routes!(update_text_tile),
+        routes!(delete_tile),
+        routes!(reorder_tiles),
         routes!(from_template),
     ] {
         router = add(router, endpoints);
@@ -731,7 +736,7 @@ async fn move_tile(
     Ok(Json(find(&context.postgres, access.owner, id).await?))
 }
 
-/// Copies the tile `tile_id` of the dashboard `from_dashboard_id` to this one.
+/// Copies the tile `tileId` of the dashboard `fromDashboardId` to this one.
 #[utoipa::path(post, path = "/api/projects/{team_id}/dashboards/{id}/copy_tile/",
     operation_id = "copyDashboardTile", tag = TAG,
     params(("team_id" = i64, Path), ("id" = i64, Path)), request_body = Object,
@@ -744,9 +749,218 @@ async fn copy_tile(
 ) -> Result<Json<Value>, ApiError> {
     let access = access(&context, &headers, team, WRITE).await?;
     let number = |key: &str| body.0.get(key).and_then(Value::as_i64);
-    let from = number("from_dashboard_id");
-    let from = from.ok_or_else(|| ApiError::invalid("from_dashboard_id", "Is needed."))?;
-    transfer(&context, &access, (from, number("tile_id"), id), false).await?;
+    // PostHog's names, and those of the web app.
+    let from = number("fromDashboardId").or(number("from_dashboard_id"));
+    let from = from.ok_or_else(|| ApiError::invalid("fromDashboardId", "Is needed."))?;
+    let tile = number("tileId").or(number("tile_id"));
+    transfer(&context, &access, (from, tile, id), false).await?;
+    Ok(Json(find(&context.postgres, access.owner, id).await?))
+}
+
+/// A change to one tile, through the same path as all others. `tile` has its id, unless it
+/// is new.
+async fn change_one(
+    context: &Context,
+    access: &Access,
+    id: i64,
+    tile: Value,
+) -> Result<(), ApiError> {
+    if let Some(tile) = tile.get("id") {
+        // Here, unlike in a list of changes, a tile that is not there is an error.
+        let found: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM dashboard_tiles t JOIN dashboards d ON d.id = t.dashboard_id
+             WHERE t.team_id = $1 AND d.id = $2 AND t.id = $3 AND d.deleted_at IS NULL)",
+        )
+        .bind(access.owner)
+        .bind(id)
+        .bind(tile.as_i64())
+        .fetch_one(&context.postgres)
+        .await?;
+        if !found {
+            return Err(ApiError::NotFound);
+        }
+    }
+    let body = Body(Map::from_iter([("tiles".to_owned(), json!([tile]))]));
+    change(context, access, id, &body).await
+}
+
+/// The tile with this id, or the newest one that fits.
+async fn one_tile(
+    context: &Context,
+    access: &Access,
+    id: i64,
+    fits: impl Fn(&Value) -> bool,
+) -> Result<Json<Value>, ApiError> {
+    let mut dashboard = find(&context.postgres, access.owner, id).await?;
+    let tiles = dashboard["tiles"].as_array_mut().map(std::mem::take);
+    let tiles = tiles.unwrap_or_default().into_iter().filter(fits);
+    let tile = tiles.max_by_key(|tile| tile["id"].as_i64());
+    tile.map(Json).ok_or(ApiError::NotFound)
+}
+
+fn needed(body: &Body, key: &str) -> Result<i64, ApiError> {
+    let value = body.0.get(key).and_then(Value::as_i64);
+    value.ok_or_else(|| ApiError::invalid(key, "A valid integer is required."))
+}
+
+fn text_body(body: &Body) -> Result<Option<String>, ApiError> {
+    let text = body.text("body", MAX_TEXT)?;
+    if text.as_deref().is_some_and(|text| text.trim().is_empty()) {
+        return Err(ApiError::invalid("body", "Text body cannot be empty"));
+    }
+    Ok(text)
+}
+
+/// The fields of a tile that a request for a text can have too.
+fn look(body: &Body, tile: &mut Value) {
+    for key in ["layouts", "color"] {
+        if let Some(value) = body.0.get(key) {
+            tile[key] = value.clone();
+        }
+    }
+}
+
+/// Puts the insight `insight_id` on the dashboard. One that is there already stays as it is.
+#[utoipa::path(post, path = "/api/projects/{team_id}/dashboards/{id}/add_insight/",
+    operation_id = "addInsightToDashboard", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = i64, Path)), request_body = Object,
+    responses((status = 200, body = Object), (status = 400, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+async fn add_insight(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, i64)>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<Value>, ApiError> {
+    let access = access(&context, &headers, team, WRITE).await?;
+    let insight = needed(&body, "insight_id")?;
+    let is_it = |tile: &Value| tile["insight"]["id"] == insight;
+    match one_tile(&context, &access, id, is_it).await {
+        Err(ApiError::NotFound) => {}
+        found => return found,
+    }
+    change_one(&context, &access, id, json!({"insight": insight})).await?;
+    one_tile(&context, &access, id, is_it).await
+}
+
+/// Adds the text in `body` as a tile.
+#[utoipa::path(post, path = "/api/projects/{team_id}/dashboards/{id}/create_text_tile/",
+    operation_id = "createDashboardText", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = i64, Path)), request_body = Object,
+    responses((status = 201, body = Object), (status = 400, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+async fn create_text_tile(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, i64)>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let access = access(&context, &headers, team, WRITE).await?;
+    let text = text_body(&body)?;
+    let text = text.ok_or_else(|| ApiError::invalid("body", "This field is required."))?;
+    let mut tile = json!({"text": {"body": text}});
+    look(&body, &mut tile);
+    change_one(&context, &access, id, tile).await?;
+    let made = one_tile(&context, &access, id, |tile| tile["text"]["body"] == *text).await?;
+    Ok((StatusCode::CREATED, made))
+}
+
+/// Changes the text tile `tile_id`: `body`, `layouts` and `color`, as far as given.
+#[utoipa::path(post, path = "/api/projects/{team_id}/dashboards/{id}/update_text_tile/",
+    operation_id = "updateDashboardText", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = i64, Path)), request_body = Object,
+    responses((status = 200, body = Object), (status = 400, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+async fn update_text_tile(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, i64)>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<Value>, ApiError> {
+    let access = access(&context, &headers, team, WRITE).await?;
+    let number = needed(&body, "tile_id")?;
+    let before = one_tile(&context, &access, id, |tile| tile["id"] == number).await?;
+    if before["text"].is_null() {
+        return Err(ApiError::invalid("tile_id", "Tile is not a text tile."));
+    }
+    let mut tile = json!({"id": number});
+    if let Some(text) = text_body(&body)? {
+        tile["text"] = json!({"body": text});
+    }
+    look(&body, &mut tile);
+    change_one(&context, &access, id, tile).await?;
+    one_tile(&context, &access, id, |tile| tile["id"] == number).await
+}
+
+/// Takes the tile `tile_id` off the dashboard. Its insight stays.
+#[utoipa::path(post, path = "/api/projects/{team_id}/dashboards/{id}/delete_tile/",
+    operation_id = "deleteDashboardTile", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = i64, Path)), request_body = Object,
+    responses((status = 204), (status = 400, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+async fn delete_tile(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, i64)>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<StatusCode, ApiError> {
+    let access = access(&context, &headers, team, WRITE).await?;
+    let tile = needed(&body, "tile_id")?;
+    change_one(&context, &access, id, json!({"id": tile, "deleted": true})).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Places the tiles in `tile_order` one after the other, from the top left. `layout` can give
+/// all the same size: `two_column`, `three_column` or `full_width`.
+#[utoipa::path(post, path = "/api/projects/{team_id}/dashboards/{id}/reorder_tiles/",
+    operation_id = "reorderDashboardTiles", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = i64, Path)), request_body = Object,
+    responses((status = 200, body = Object), (status = 400, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+async fn reorder_tiles(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, i64)>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<Value>, ApiError> {
+    let access = access(&context, &headers, team, WRITE).await?;
+    let order = body.ids("tile_order")?.filter(|order| !order.is_empty());
+    let order = order.ok_or_else(|| ApiError::invalid("tile_order", "A list of ids is needed."))?;
+    let size = match body.text("layout", 20)?.as_deref() {
+        None | Some("" | "preserve") => None,
+        Some("two_column") => Some((6, 5)),
+        Some("three_column") => Some((4, 5)),
+        Some("full_width") => Some((12, 5)),
+        Some(_) => return Err(ApiError::invalid("layout", "Not a valid choice.")),
+    };
+    let dashboard = find(&context.postgres, access.owner, id).await?;
+    let tiles = dashboard["tiles"].as_array().cloned().unwrap_or_default();
+    let mut changes: Vec<Value> = Vec::new();
+    let (mut x, mut y, mut row) = (0, 0, 0);
+    let rest = tiles.iter().filter_map(|tile| tile["id"].as_i64());
+    let rest = rest
+        .filter(|tile| !order.contains(tile))
+        .collect::<Vec<_>>();
+    for (place, number) in order.iter().chain(&rest).enumerate() {
+        if order[..place.min(order.len())].contains(number) {
+            let detail = "tile_order must contain unique tile IDs";
+            return Err(ApiError::invalid("tile_order", detail));
+        }
+        let tile = tiles.iter().find(|tile| tile["id"] == *number);
+        let mut layouts = tile.ok_or(ApiError::NotFound)?["layouts"].clone();
+        let old = |key: &str, max| layouts["sm"][key].as_i64().map(|size| size.clamp(1, max));
+        let own = (old("w", 12).unwrap_or(6), old("h", 50).unwrap_or(5));
+        // Those that are not in the list keep their size and come last.
+        let (w, h) = size.filter(|_| place < order.len()).unwrap_or(own);
+        if x + w > 12 {
+            (x, y, row) = (0, y + row, 0);
+        }
+        layouts["sm"] = json!({"x": x, "y": y, "w": w, "h": h});
+        changes.push(json!({"id": number, "layouts": layouts}));
+        (x, row) = (x + w, row.max(h));
+    }
+    let body = Body(Map::from_iter([("tiles".to_owned(), changes.into())]));
+    change(&context, &access, id, &body).await?;
     Ok(Json(find(&context.postgres, access.owner, id).await?))
 }
 

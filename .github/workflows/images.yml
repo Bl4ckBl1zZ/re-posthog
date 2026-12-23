@@ -1,22 +1,18 @@
-# Builds the image on a machine of each architecture and tests it. Only a version
-# tag pushes it. arm64 runners have worked in private repositories since January
-# 2026 and use the included minutes. Per architecture, a run takes about 10 minutes
-# when dependencies changed, and 30 seconds when nothing did. The script tests take
-# 2 to 3 minutes.
+# Builds the image on a machine of each architecture, tests it, and runs the script
+#   gh workflow run images.yml --ref <branch>
+# A version tag also publishes: `push` puts both tested images on ghcr.io as
+# <tag>-amd64 and <tag>-arm64, and <tag> as the list of both, from which Docker takes
+# the one that fits the server. It only runs if everything passed on both.
 name: Images
 on:
-  pull_request:
-    paths: [Dockerfile, .dockerignore, .github/workflows/images.yml, 'deploy/**', Cargo.lock]
+  workflow_dispatch:
   push:
     tags: ['v*']
-    # Fills the cache that pull requests and tags read.
-    branches: [master]
-    paths: [Dockerfile, .dockerignore, .github/workflows/images.yml, 'deploy/**', Cargo.lock]
 permissions:
   contents: read
 concurrency:
   group: images-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 env:
   IMAGE: ghcr.io/bl4ckbl1zz/re-posthog
   # File times in the image, so that the same sources give the same image. The time

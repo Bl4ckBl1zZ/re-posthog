@@ -105,12 +105,12 @@ function Unlock({ token, onOpen }: { token: string; onOpen: (pass: string | null
 type OpenObject = Extract<SharedObject, { password_required: false }>
 
 function Content({ token, pass, data, embedded }: { token: string; pass: string | null; data: OpenObject; embedded: boolean }) {
-  const { dashboard, insight, timezone, week_starts_monday, settings } = data
+  const { dashboard, insight, timezone, settings } = data
   const title = dashboard ? dashboard.name || 'Dashboard' : insight ? insightName(insight) : ''
   const description = dashboard?.description ?? insight?.description
   const tiles = dashboard?.tiles ?? []
   const byId = new Map(tiles.map((tile) => [tile.id, tile]))
-  const common = { token, pass, timezone, weekStart: week_starts_monday ? 1 : 0 } as const
+  const common = { token, pass, timezone }
   return (
     <>
       <title>{`${title} · Analytics`}</title>
@@ -157,10 +157,9 @@ interface SharedTileProps {
   color: string | null
   description?: string | undefined
   timezone: string
-  weekStart: 0 | 1
 }
 
-function SharedTile({ token, pass, tile, insight, color, description, timezone, weekStart }: SharedTileProps) {
+function SharedTile({ token, pass, tile, insight, color, description, timezone }: SharedTileProps) {
   const { ref, seen } = useWasSeen()
   const fresh = useQuery({ ...sharedTileQuery(token, pass, tile), enabled: seen })
   const stored = insight.last_refresh ? insight : null
@@ -191,7 +190,6 @@ function SharedTile({ token, pass, tile, insight, color, description, timezone, 
             name={name}
             height={height}
             timezone={timezone}
-            weekStart={weekStart}
           />
         )}
       </TileFrame>

@@ -65,7 +65,7 @@ const EVENT_NAME: Variable = {
 export const sqlData = mockState((world) => {
   const { variables } = dashboards(world)
   variables.push(EVENT_NAME)
-  return { insights: allInsights(world).items, variables: variables as Variable[] }
+  return { insights: allInsights(world).items, variables }
 })
 
 export const mock: MockFeature = (world) => {
