@@ -853,6 +853,10 @@ pub async fn two_factor_validate(
     if confirmed.rows_affected() == 0 {
         return Err(wrong_code("token"));
     }
+    sqlx::query("UPDATE users SET second_factor_due = false WHERE id = $1")
+        .bind(user_id)
+        .execute(&mut *own.db)
+        .await?;
     let backup_codes = accounts.replace_backup_codes(&mut own.db, user_id).await?;
     end_sessions(&mut own.db, user_id, Some(&session)).await?;
     own.record("User", user_id, "two_factor_enabled", json!({}))

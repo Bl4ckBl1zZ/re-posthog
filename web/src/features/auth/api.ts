@@ -30,6 +30,7 @@ export type Organization = OrganizationSummary &
     | 'members_can_use_personal_api_keys'
     | 'members_can_see_org_members'
     | 'allow_publicly_shared_resources'
+    | 'default_anonymize_ips'
     | 'allowed_domains'
     | 'created_at'
   > & { projects: ProjectSummary[]; teams: TeamSummary[] }
@@ -51,6 +52,8 @@ export type Me = Pick<
   can_create_organizations?: boolean
   /** Becomes the address when the link that was sent there is opened. */
   pending_email?: string | null
+  /** What this app keeps for the person. */
+  settings?: { theme?: string }
   /** The environment used last. */
   team?: TeamSummary | null
 }

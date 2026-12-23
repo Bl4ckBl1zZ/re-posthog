@@ -7,6 +7,7 @@ import { environmentQuery } from '@/features/settings/api'
 
 import { findRedirect } from './redirects'
 import { NotFound, NotFoundPage, RootLayout } from './root'
+import { adoptTheme } from './theme'
 
 /** The parents that features hang their routes on. The tree is put together in `router.tsx`. */
 
@@ -29,6 +30,7 @@ export const signedInRoute = createRoute({
   beforeLoad: async ({ context: { queryClient }, location }) => {
     try {
       const me = await queryClient.ensureQueryData(meQuery)
+      adoptTheme(me.settings?.theme)
       const mustSetUp =
         !me.organization && !me.organization_refusal && me.organizations.length > 0 && !me.is_2fa_enabled
       // A second factor needs a confirmed address, so its link has to work before.

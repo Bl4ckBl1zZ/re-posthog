@@ -58,7 +58,7 @@ export function AccountPage() {
         </Panel>
         <EmailPanel />
         {me.has_password && <PasswordPanel />}
-        <Panel title="Theme" description="Stored in this browser only.">
+        <Panel title="Theme" description="For this browser, and for others in which you have not chosen one.">
           <Select
             aria-label="Theme"
             inline

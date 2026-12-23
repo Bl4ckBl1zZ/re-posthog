@@ -89,9 +89,6 @@
       "elsewhere": {
         "recording_id": "the copy names those of a recording"
       },
-      "lost": {
-        "hidden_in_user_interface": "hidden ones are shown after the move. There is a column for it here"
-      },
       "own": [
         "creation_type",
         "apply_all",
@@ -162,9 +159,6 @@
       ]
     },
     "posthog_dashboarditem": {
-      "lost": {
-        "last_modified_by_id": "who has changed it last. There is a column for it here"
-      },
       "own": [
         "filters_hash",
         "query_metadata",
@@ -373,7 +367,6 @@
         "default_role_id": "check access: there are no roles"
       },
       "lost": {
-        "default_anonymize_ips": "new projects drop client addresses",
         "default_experiment_stats_method": "method of new experiments",
         "is_ai_data_processing_approved": "whether AI may see the data",
         "is_member_join_email_enabled": "mail to members when somebody joins",
@@ -502,9 +495,6 @@
       }
     },
     "posthog_sessionrecordingplaylist": {
-      "lost": {
-        "pinned": "pinned at the top of the list"
-      },
       "own": [
         "last_modified_at",
         "is_static",
@@ -577,10 +567,7 @@
       "lost": {
         "events_column_config": "columns of the list of events",
         "hedgehog_config": "the hedgehog",
-        "partial_notification_settings": "which mails somebody has turned off",
-        "passkeys_enabled_for_2fa": "a passkey as second factor: without a device for codes the password alone is enough here",
         "shortcut_position": "place of the shortcuts",
-        "theme_mode": "light or dark",
         "toolbar_mode": "toolbar on or off",
         "ui_configuration": "settings of the SQL editor and others"
       },
@@ -640,11 +627,6 @@
         "version"
       ]
     },
-    "annotations": {
-      "lost": {
-        "hidden": "hidden ones are shown after the move"
-      }
-    },
     "batch_exports": {
       "own": [
         "deleted_at",
@@ -689,9 +671,6 @@
       ]
     },
     "insights": {
-      "lost": {
-        "last_modified_by": "who has changed it last"
-      },
       "own": [
         "deleted_at"
       ]

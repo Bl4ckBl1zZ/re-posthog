@@ -234,12 +234,16 @@ pub async fn insert_project(
         }
     };
     let token = random_token(TOKEN_PREFIX);
-    sqlx::query("INSERT INTO teams (id, project_id, name, api_token) VALUES ($1, $1, $2, $3)")
-        .bind(id)
-        .bind(name)
-        .bind(&token)
-        .execute(&mut **db)
-        .await?;
+    sqlx::query(
+        "INSERT INTO teams (id, project_id, name, api_token, anonymize_ips)
+         SELECT $1, $1, $2, $3, default_anonymize_ips FROM organizations WHERE id = $4",
+    )
+    .bind(id)
+    .bind(name)
+    .bind(&token)
+    .bind(organization)
+    .execute(&mut **db)
+    .await?;
     let entry = Entry {
         organization,
         team: Some(TeamId(id)),
@@ -618,7 +622,10 @@ pub async fn create_environment(
     let token = random_token(TOKEN_PREFIX);
     let (mut db, reach) = accounts.change_project(reach, Hold::Changed).await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO teams (project_id, name, api_token) VALUES ($1, $2, $3) RETURNING id",
+        "INSERT INTO teams (project_id, name, api_token, anonymize_ips)
+         SELECT p.id, $2, $3, o.default_anonymize_ips
+         FROM projects p JOIN organizations o ON o.id = p.organization_id WHERE p.id = $1
+         RETURNING id",
     )
     .bind(reach.project_id)
     .bind(name)

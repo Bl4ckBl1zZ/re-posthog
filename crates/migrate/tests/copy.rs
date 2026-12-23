@@ -1408,3 +1408,77 @@ async fn widgets_keep_their_settings() {
         json!(wanted.collect::<Vec<_>>())
     );
 }
+
+/// What each person has chosen, and a passkey that must not become no second factor at all.
+#[tokio::test]
+async fn personal_settings_and_a_passkey_as_second_factor() {
+    let fixture = Fixture::new("copy_personal").await;
+    fixture
+        .sql(
+            "ALTER TABLE posthog_user ADD passkeys_enabled_for_2fa boolean, ADD theme_mode varchar(20), \
+               ADD partial_notification_settings jsonb; \
+             UPDATE posthog_user SET passkeys_enabled_for_2fa = true; \
+             UPDATE posthog_user SET theme_mode = 'dark', \
+               partial_notification_settings = '{\"plugin_disabled\": false}' WHERE id = 1; \
+             CREATE TABLE posthog_webauthncredential (id uuid PRIMARY KEY, user_id int, credential_id bytea, \
+               label varchar(200), public_key bytea, counter int, transports jsonb, verified boolean, created_at timestamptz); \
+             INSERT INTO posthog_webauthncredential SELECT gen_random_uuid(), n, decode('0' || n, 'hex'), 'Key', '\\xa501', 0, \
+               '[]', n < 3, now() FROM generate_series(1, 3) n; \
+             ALTER TABLE posthog_organization ADD default_anonymize_ips boolean NOT NULL DEFAULT true; \
+             ALTER TABLE posthog_annotation ADD hidden_in_user_interface boolean; \
+             UPDATE posthog_annotation SET hidden_in_user_interface = true WHERE id = 1; \
+             ALTER TABLE posthog_dashboarditem ADD last_modified_by_id int; \
+             UPDATE posthog_dashboarditem SET last_modified_by_id = 2, last_modified_at = '2025-05-05Z' WHERE id = 1",
+        )
+        .await;
+    let report = fixture.check().await;
+    let found = common::findings(&report);
+    let passkey = "warning users [users 2]";
+    let named = |line: &&String| line.starts_with(passkey) && line.contains("only second factor");
+    assert_eq!(found.iter().filter(named).count(), 1, "{found:#?}");
+    checked(&fixture).await;
+    let found = common::findings(&copied(&fixture).await.report());
+    let named = |line: &&String| line.contains("only second factor") && line.contains("(1)");
+    assert_eq!(found.iter().filter(named).count(), 1, "{found:#?}");
+
+    // 1 has an app for codes too, which works here. The app of 2 was never finished.
+    let users = "SELECT id, password_hash IS NOT NULL AS password, second_factor_due AS due, settings \
+                 FROM users WHERE id < 4 ORDER BY id";
+    let expected = json!([
+        {"id": 1, "password": true, "due": false,
+         "settings": {"theme": "dark", "posthog_notifications": {"plugin_disabled": false}}},
+        {"id": 2, "password": false, "due": true, "settings": {}},
+        {"id": 3, "password": false, "due": false, "settings": {}},
+    ]);
+    assert_eq!(rows(&fixture, users).await, expected);
+    let by_hand = "SELECT count(*) AS n FROM migration_todo WHERE entity = 'users' AND id = '2'";
+    assert_eq!(rows(&fixture, by_hand).await, json!([{"n": 1}]));
+    let organisations = "SELECT DISTINCT default_anonymize_ips AS drops FROM organizations";
+    assert_eq!(
+        rows(&fixture, organisations).await,
+        json!([{"drops": true}])
+    );
+    let hidden = "SELECT hidden FROM annotations WHERE id = 1";
+    assert_eq!(rows(&fixture, hidden).await, json!([{"hidden": true}]));
+    let author = "SELECT last_modified_by AS person, last_modified_at = '2025-05-05Z' AS same \
+                  FROM insights WHERE id = 1";
+    assert_eq!(
+        rows(&fixture, author).await,
+        json!([{"person": 2, "same": true}])
+    );
+
+    // They come in by a link, and the next copy does not take the new password away.
+    change(
+        &fixture,
+        "UPDATE users SET password_hash = 'new', second_factor_due = false, \
+           settings = '{\"theme\": \"light\"}' WHERE id < 3",
+    )
+    .await;
+    fixture
+        .sql("UPDATE posthog_user SET theme_mode = 'system' WHERE id < 3")
+        .await;
+    copied(&fixture).await;
+    let after = "SELECT count(*) AS n FROM users WHERE id < 3 AND password_hash = 'new' \
+                 AND NOT second_factor_due AND settings = '{\"theme\": \"light\"}'";
+    assert_eq!(rows(&fixture, after).await, json!([{"n": 2}]));
+}

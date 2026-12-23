@@ -293,14 +293,14 @@ function OtherOrganization() {
   )
 }
 
-/** Shown when the organisation asks for a second factor and this person has none. */
+/** Shown when the organisation, or a passkey that did not come along, asks for a second factor. */
 export function RequiredTwoFactorPage() {
   const enter = useEnter()
   const leave = useSignOut()
   return (
     <AuthLayout
       title="Protect your account"
-      description="Your organisation asks everyone to use a second factor."
+      description="You need an authenticator app as a second factor to go on."
       footer={
         <button type="button" className={TEXT_LINK} onClick={() => leave.mutate(undefined)}>
           Sign out

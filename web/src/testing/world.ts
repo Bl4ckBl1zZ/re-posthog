@@ -38,6 +38,7 @@ export const ORGANIZATION_RULES = {
   members_can_use_personal_api_keys: true,
   members_can_see_org_members: true,
   allow_publicly_shared_resources: true,
+  default_anonymize_ips: false,
   allowed_domains: [] as string[],
 }
 

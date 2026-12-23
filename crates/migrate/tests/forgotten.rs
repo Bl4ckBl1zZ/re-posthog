@@ -20,7 +20,7 @@ use serde_json::Value;
 
 type Names = BTreeSet<String>;
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Places {
     lost: BTreeMap<String, String>,
@@ -223,8 +223,17 @@ fn copied() -> Vec<String> {
         .collect()
 }
 
-/// What is neither used nor on the list, and what is on the list and does not exist.
-fn compare(place: &str, all: &Names, unused: &Names, listed: &Names, wrong: &mut Vec<String>) {
+/// What is neither used nor on the list, and what is on the list and does not exist, or is no
+/// longer lost.
+fn compare(place: &str, all: &Names, unused: &Names, places: &Places, wrong: &mut Vec<String>) {
+    let listed = &places.names();
+    for name in places.lost.keys().filter(|name| all.contains(*name)) {
+        if !unused.contains(name) {
+            wrong.push(format!(
+                "{place}.{name} is used now: take it off the list of what is lost"
+            ));
+        }
+    }
     for name in unused.difference(listed) {
         wrong.push(format!(
             "{place}.{name} is not read, and the ledger does not say what happens"
@@ -246,7 +255,7 @@ fn nothing(wrong: &[String]) {
 fn no_column_of_a_copied_table_is_forgotten() {
     let (known, ledger, files) = (known(), ledger(), migrate());
     let copied = copied();
-    let mut wrong = Vec::new();
+    let (none, mut wrong) = (Places::default(), Vec::new());
     for table in ledger
         .columns
         .keys()
@@ -259,12 +268,8 @@ fn no_column_of_a_copied_table_is_forgotten() {
         let text: String = files.iter().map(|(_, file)| file.about(table)).collect();
         let read = words(&text);
         let unused = all.iter().filter(|name| !read.contains(name.as_str()));
-        let listed = ledger
-            .columns
-            .get(table)
-            .map(Places::names)
-            .unwrap_or_default();
-        compare(table, &all, &unused.cloned().collect(), &listed, &mut wrong);
+        let listed = ledger.columns.get(table).unwrap_or(&none);
+        compare(table, &all, &unused.cloned().collect(), listed, &mut wrong);
     }
     nothing(&wrong);
 }
@@ -311,13 +316,7 @@ fn no_setting_of_an_environment_is_forgotten() {
         .filter(|name| !read.contains(*name) && !product.contains(*name));
     let mut wrong = Vec::new();
     let unused = unused.cloned().collect();
-    compare(
-        "posthog_team",
-        &all,
-        &unused,
-        &ledger.settings.names(),
-        &mut wrong,
-    );
+    compare("posthog_team", &all, &unused, &ledger.settings, &mut wrong);
     nothing(&wrong);
 }
 
@@ -388,13 +387,10 @@ fn no_key_of_a_stored_query_is_forgotten() {
         let unused = all
             .iter()
             .filter(|key| !product.contains(*key) && !product.contains(&snake(key)));
-        let mut listed = ledger
-            .queries
-            .get(*name)
-            .map(Places::names)
-            .unwrap_or_default();
-        listed.extend(looks.get(*name).map(keys).unwrap_or_default());
-        compare(name, &all, &unused.cloned().collect(), &listed, &mut wrong);
+        let mut places = ledger.queries.get(*name).cloned().unwrap_or_default();
+        let named = looks.get(*name).map(keys).unwrap_or_default();
+        places.own.extend(named);
+        compare(name, &all, &unused.cloned().collect(), &places, &mut wrong);
     }
     nothing(&wrong);
 }
@@ -465,19 +461,15 @@ fn the_copy_fills_what_we_have_a_place_for() {
         }
     }
     assert!(filled.len() > 25, "{:?}", filled.keys());
-    let mut wrong = Vec::new();
+    let (none, mut wrong) = (Places::default(), Vec::new());
     for (table, text) in &filled {
         let all = ours
             .get(table)
             .unwrap_or_else(|| panic!("no table {table}"));
         let read = words(text);
         let unused = all.iter().filter(|name| !read.contains(name.as_str()));
-        let listed = ledger
-            .empty_here
-            .get(table)
-            .map(Places::names)
-            .unwrap_or_default();
-        compare(table, all, &unused.cloned().collect(), &listed, &mut wrong);
+        let listed = ledger.empty_here.get(table).unwrap_or(&none);
+        compare(table, all, &unused.cloned().collect(), listed, &mut wrong);
     }
     nothing(&wrong);
 }

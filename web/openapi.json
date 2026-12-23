@@ -31733,6 +31733,7 @@
           "members_can_use_personal_api_keys",
           "members_can_see_org_members",
           "allow_publicly_shared_resources",
+          "default_anonymize_ips",
           "allowed_domains",
           "member_count",
           "projects",
@@ -31753,6 +31754,10 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "default_anonymize_ips": {
+            "type": "boolean",
+            "description": "New projects and environments do not keep the addresses of clients."
           },
           "enforce_2fa": {
             "type": "boolean",
@@ -39436,6 +39441,13 @@
               "type": "string"
             },
             "description": "Such as `example.com`, which does not include `mail.example.com`. Has to include that\nof the caller. Empty: everybody can get in."
+          },
+          "default_anonymize_ips": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Changes nothing for environments that exist."
           },
           "enforce_2fa": {
             "type": [

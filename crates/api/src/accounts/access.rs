@@ -68,6 +68,8 @@ pub struct Caller {
     pub user_id: i64,
     pub is_instance_admin: bool,
     pub has_2fa: bool,
+    /// Has to set up a second factor before they get in anywhere.
+    pub second_factor_due: bool,
     pub last_organization: Option<Uuid>,
     pub last_team: Option<i64>,
     pub credential: Credential,
@@ -133,6 +135,7 @@ struct CallerRow {
     id: i64,
     is_instance_admin: bool,
     has_2fa: bool,
+    second_factor_due: bool,
     last_organization_id: Option<Uuid>,
     last_team_id: Option<i64>,
 }
@@ -143,6 +146,7 @@ impl CallerRow {
             user_id: self.id,
             is_instance_admin: self.is_instance_admin,
             has_2fa: self.has_2fa,
+            second_factor_due: self.second_factor_due,
             last_organization: self.last_organization_id,
             last_team: self.last_team_id,
             credential,
@@ -155,6 +159,7 @@ macro_rules! caller_from {
     ($columns:literal, $from:literal) => {
         concat!(
             "SELECT u.id, u.is_instance_admin, u.last_organization_id, u.last_team_id,
+                u.second_factor_due,
                 EXISTS (SELECT 1 FROM totp_devices d
                     WHERE d.user_id = u.id AND d.confirmed_at IS NOT NULL) AS has_2fa, ",
             $columns,
@@ -261,7 +266,9 @@ pub struct Rules {
 
 impl Rules {
     pub fn check(self, caller: &Caller, member: Level) -> Result<(), ApiError> {
-        if self.enforce_2fa && !caller.has_2fa {
+        // Their keys go on: those never needed a second factor.
+        let is_due = caller.second_factor_due && caller.key().is_none();
+        if (self.enforce_2fa || is_due) && !caller.has_2fa {
             return Err(ApiError::Forbidden);
         }
         if !self.address_allowed {

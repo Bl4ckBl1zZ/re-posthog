@@ -7364,6 +7364,8 @@ export interface components {
             allowed_domains: string[];
             /** Format: date-time */
             created_at: string;
+            /** @description New projects and environments do not keep the addresses of clients. */
+            default_anonymize_ips: boolean;
             /** @description Members without a second factor cannot access the organisation. */
             enforce_2fa: boolean;
             /** Format: uuid */
@@ -9854,6 +9856,8 @@ export interface components {
              *     of the caller. Empty: everybody can get in.
              */
             allowed_domains?: string[] | null;
+            /** @description Changes nothing for environments that exist. */
+            default_anonymize_ips?: boolean | null;
             /** @description Only someone with a second factor can turn this on. */
             enforce_2fa?: boolean | null;
             members_can_create_projects?: boolean | null;
