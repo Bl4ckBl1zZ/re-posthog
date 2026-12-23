@@ -27,10 +27,12 @@ import {
   rulesQuery,
   saveRule,
   saveSpikes,
+  SEVERITIES,
+  type Severity,
   type SpikeSettings,
   spikesQuery,
 } from './api'
-import { ErrorPages, toAssignee, useAssignees } from './parts'
+import { ErrorPages, SEVERITY_LABELS, toAssignee, useAssignees } from './parts'
 
 const route = getRouteApi('/signed-in/project/$teamId/error_tracking/rules')
 
@@ -44,6 +46,16 @@ const KINDS: Record<RuleKind, { label: string; hint: string; effect: string }> =
     label: 'Assignment',
     hint: 'New issues that match get an assignee. The first rule that matches counts.',
     effect: 'Assign',
+  },
+  severity_rules: {
+    label: 'Severity',
+    hint: 'New issues that match get a severity, unless the app sends one. The first rule that matches counts.',
+    effect: 'Severity',
+  },
+  tag_rules: {
+    label: 'Tags',
+    hint: 'Issues get the tag when an exception matches, also when they are not new. All rules that match count.',
+    effect: 'Tag',
   },
   suppression_rules: {
     label: 'Suppression',
@@ -142,6 +154,8 @@ function Rules({ kind }: { kind: RuleKind }) {
                 <p className="text-xs text-muted">
                   {effect}
                   {kind === 'assignment_rules' && ` to ${nameOf(rule.assignee)}`}
+                  {rule.severity && ` ${SEVERITY_LABELS[rule.severity]}`}
+                  {rule.tag && ` ${rule.tag}`}
                   {kind === 'suppression_rules' &&
                     rule.sampling_rate < 1 &&
                     ` ${Math.round(rule.sampling_rate * 100)}% of them`}
@@ -229,6 +243,9 @@ function RuleForm({ kind, rule, onClose, onSaved }: RuleFormProps) {
   const [description, setDescription] = useState(rule?.description ?? '')
   const [assignee, setAssignee] = useState<Assignee | null>(rule?.assignee ?? null)
   const [percent, setPercent] = useState(String(Math.round((rule?.sampling_rate ?? 1) * 100)))
+  const [severity, setSeverity] = useState<Severity>(rule?.severity ?? 'high')
+  const [tag, setTag] = useState(rule?.tag ?? '')
+  const hasAssignee = kind === 'grouping_rules' || kind === 'assignment_rules'
   const save = useMutation({
     mutationFn: (body: RuleBody) => saveRule(team.id, kind, rule?.id ?? null, body),
     onSuccess: onSaved,
@@ -237,6 +254,7 @@ function RuleForm({ kind, rule, onClose, onSaved }: RuleFormProps) {
     filters.length > 0 &&
     filters.every(isComplete) &&
     (kind !== 'assignment_rules' || assignee !== null) &&
+    (kind !== 'tag_rules' || tag.trim() !== '') &&
     (kind !== 'suppression_rules' || (/^\d{1,3}$/.test(percent) && Number(percent) >= 1 && Number(percent) <= 100))
   return (
     <form
@@ -247,7 +265,9 @@ function RuleForm({ kind, rule, onClose, onSaved }: RuleFormProps) {
         save.mutate({
           filters: { type: join, values: filters },
           description,
-          ...(kind !== 'suppression_rules' && { assignee }),
+          ...(hasAssignee && { assignee }),
+          ...(kind === 'severity_rules' && { severity }),
+          ...(kind === 'tag_rules' && { tag }),
           ...(kind === 'suppression_rules' && { sampling_rate: Number(percent) / 100 }),
         })
       }}
@@ -261,7 +281,17 @@ function RuleForm({ kind, rule, onClose, onSaved }: RuleFormProps) {
         onChange={setFilters}
         addLabel="Add condition"
       />
-      {kind !== 'suppression_rules' && (
+      {kind === 'severity_rules' && (
+        <Field label="Severity">
+          <Select
+            options={SEVERITIES.map((value) => ({ value, label: SEVERITY_LABELS[value] }))}
+            value={severity}
+            onChange={setSeverity}
+          />
+        </Field>
+      )}
+      {kind === 'tag_rules' && <TextField label="Tag" value={tag} onValueChange={setTag} maxLength={128} />}
+      {hasAssignee && (
         <Field label="Assignee" hint={kind === 'grouping_rules' ? 'Optional, for the issue of this rule' : undefined}>
           <Select
             options={[{ value: '', label: 'Nobody' }, ...options]}

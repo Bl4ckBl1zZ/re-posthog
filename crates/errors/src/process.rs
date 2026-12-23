@@ -18,7 +18,7 @@ use crate::fingerprint::{self, Fingerprint};
 use crate::messages::{self, Change};
 use crate::releases::{self, Release, Wanted};
 use crate::rules::{self, Rule};
-use crate::stack::{self, Exception, Frame, Kind, RawFrame, Stack, clean, shortened};
+use crate::stack::{self, Exception, Frame, Images, Kind, RawFrame, Spot, Stack, clean, shortened};
 use crate::symbols::{Maps, Symbols, choose};
 
 pub const EVENT: &str = "$exception";
@@ -29,6 +29,7 @@ const MAX_DESCRIPTION: usize = 255;
 const FRAMES: usize = 500;
 /// Known frames, so that they are not written with every event.
 const KNOWN_FRAMES: u64 = 50_000;
+static NO_IMAGES: Images = Images::none();
 
 /// An `$exception` event.
 pub struct Item {
@@ -44,6 +45,8 @@ pub struct Processor {
     context: Context,
     symbols: Symbols,
     frames: moka::sync::Cache<(TeamId, String), ()>,
+    /// What rules gave to issues, so that it is not written with every event.
+    tags: moka::sync::Cache<(Uuid, String), ()>,
 }
 
 /// An event that is worked on. The properties that nobody looks at stay as the client
@@ -54,6 +57,7 @@ struct Work {
     is_historical: bool,
     properties: BTreeMap<String, Box<RawValue>>,
     list: Vec<Exception>,
+    images: Images,
     /// From the best to the oldest.
     fingerprints: Vec<Fingerprint>,
     /// What rules look at. Empty without rules.
@@ -107,6 +111,10 @@ impl Processor {
                 .max_capacity(KNOWN_FRAMES)
                 .time_to_live(std::time::Duration::from_secs(12 * 60 * 60))
                 .build(),
+            tags: moka::sync::Cache::builder()
+                .max_capacity(KNOWN_FRAMES)
+                .time_to_live(std::time::Duration::from_secs(12 * 60 * 60))
+                .build(),
             context,
         }
     }
@@ -148,12 +156,8 @@ impl Processor {
         mut works: Vec<&mut Work>,
     ) -> Result<Vec<Outcome>, ApiError> {
         let rules = rules::load(&self.context.postgres, team).await?;
-        let lists = works.iter().flat_map(|work| &work.list);
-        let scripts = lists.filter_map(|exception| match &exception.stack {
-            Some(Stack::Raw { frames }) => Some(frames),
-            _ => None,
-        });
-        let scripts = scripts.flatten().filter_map(|raw| RawFrame(raw).script());
+        let scripts = works.iter().flat_map(|work| work.raw_frames());
+        let scripts = scripts.filter_map(|raw| raw.script());
         let scripts: HashSet<_> = scripts.collect();
         let scripts: Vec<_> = scripts.into_iter().collect();
         let maps = self.symbols.load(team, &scripts).await?;
@@ -176,6 +180,7 @@ impl Processor {
         let kept = works.iter().zip(&dropped).filter(|(_, dropped)| !**dropped);
         let kept: Vec<&Work> = kept.map(|(work, _)| &**work).collect();
         let issues = self.issues(team, &kept, &rules).await?;
+        self.tag(team, &kept, &rules, &issues).await?;
         let outcomes = works.iter_mut().zip(dropped).map(|(work, dropped)| {
             let known = work.fingerprints.iter();
             let found = known
@@ -190,6 +195,49 @@ impl Processor {
             }
         });
         Ok(outcomes.collect())
+    }
+
+    /// Gives issues the tags of the rules that match, also when they have been there for long.
+    /// What a person took away stays away.
+    async fn tag(
+        &self,
+        team: TeamId,
+        works: &[&Work],
+        rules: &[Rule],
+        issues: &HashMap<String, Issue>,
+    ) -> Result<(), ApiError> {
+        let mut new = HashSet::new();
+        for rule in rules {
+            let Some(tag) = rule.tag.as_ref().filter(|_| rule.kind == "tag") else {
+                continue;
+            };
+            for work in works.iter().filter(|work| rule.matches(&work.seen)) {
+                let mut own = work.fingerprints.iter();
+                let issue = own.find_map(|fingerprint| issues.get(&fingerprint.value));
+                new.extend(issue.map(|issue| (issue.id, tag.clone())));
+            }
+        }
+        new.retain(|one| !self.tags.contains_key(one));
+        if new.is_empty() {
+            return Ok(());
+        }
+        let (ids, names): (Vec<Uuid>, Vec<&str>) =
+            new.iter().map(|(id, name)| (*id, name.as_str())).unzip();
+        sqlx::query(
+            "INSERT INTO error_issue_tags (team_id, issue_id, name) \
+             SELECT $1, i.id, t.name FROM unnest($2::uuid[], $3::text[]) AS t (id, name) \
+             JOIN error_issues i ON i.id = t.id AND i.team_id = $1 \
+             ORDER BY i.id, t.name ON CONFLICT DO NOTHING",
+        )
+        .bind(team)
+        .bind(ids)
+        .bind(names)
+        .execute(&self.context.postgres)
+        .await?;
+        for one in new {
+            self.tags.insert(one, ());
+        }
+        Ok(())
     }
 
     /// The issues of all fingerprints that have one. New ones are made, and resolved ones
@@ -287,8 +335,14 @@ impl Processor {
         let given = |key: &str| read_text(&work.properties, key);
         let name = given("$issue_name").unwrap_or_else(|| first.kind.clone());
         let description = given("$issue_description").unwrap_or_else(|| first.value.clone());
+        // The app knows best, then the rules.
+        let mut severities = rules.iter().filter(|rule| rule.kind == "severity");
         let severity = given("$issue_severity")
             .and_then(|name| Severity::read(&name.to_ascii_lowercase()))
+            .or_else(|| {
+                let rule = severities.find(|rule| rule.matches(&work.seen))?;
+                Severity::read(rule.severity.as_ref()?)
+            })
             .or_else(|| severity(&given("$exception_level")?, first));
         let first_seen = work.timestamp.min(Utc::now());
         let id = Uuid::now_v7();
@@ -404,16 +458,28 @@ impl Work {
         let lib = read_text(&properties, "$lib");
         let version = read_text(&properties, "$lib_version");
         stack::order(&mut list, lib.as_deref(), version.as_deref());
+        let images = read(&properties, "$debug_images");
+        let images = images.as_ref().map(Images::read).unwrap_or_default();
         Ok(Self {
             uuid: item.uuid,
             timestamp: item.timestamp,
             is_historical: item.is_historical,
             properties,
             list,
+            images,
             fingerprints: vec![],
             seen: Map::new(),
             assignee: None,
         })
+    }
+
+    /// Before the stacks are resolved.
+    fn raw_frames(&self) -> impl Iterator<Item = RawFrame<'_>> {
+        let raw = self.list.iter().filter_map(|one| match &one.stack {
+            Some(Stack::Raw { frames }) => Some(frames),
+            _ => None,
+        });
+        raw.flatten().map(|raw| RawFrame(raw, &self.images))
     }
 
     /// Before the stacks are resolved.
@@ -429,11 +495,7 @@ impl Work {
             let version = text("$app_version");
             releases::hash(&app, version.as_deref(), build.as_deref())
         });
-        let raw = self.list.iter().filter_map(|one| match &one.stack {
-            Some(Stack::Raw { frames }) => Some(frames),
-            _ => None,
-        });
-        let scripts = raw.flatten().filter_map(|raw| RawFrame(raw).script());
+        let scripts = self.raw_frames().filter_map(|raw| raw.script());
         let names = scripts.flat_map(|script| [script.chunk_id, script.url]);
         let used = names
             .flatten()
@@ -462,9 +524,10 @@ impl Work {
             exception.id = Some(id.to_string());
             exception.name_class(maps);
             if let Some(Stack::Raw { frames }) = &exception.stack {
-                let frames = frames.iter().flat_map(|raw| resolve(&RawFrame(raw), maps));
-                let frames = frames.collect();
-                exception.stack = Some(Stack::Resolved { frames });
+                let frames = frames.iter().map(|raw| RawFrame(raw, &self.images));
+                exception.stack = Some(Stack::Resolved {
+                    frames: resolve_all(frames, maps),
+                });
             }
         }
     }
@@ -534,7 +597,9 @@ impl Exception {
         let Some(Stack::Raw { frames }) = &self.stack else {
             return;
         };
-        let id = frames.iter().find_map(|raw| RawFrame(raw).map_id());
+        let id = frames
+            .iter()
+            .find_map(|raw| RawFrame(raw, &NO_IMAGES).map_id());
         let Some(Ok(map)) = id.and_then(|id| maps.get(id)) else {
             return;
         };
@@ -549,8 +614,52 @@ impl Exception {
     }
 }
 
+fn resolve_all<'a>(frames: impl Iterator<Item = RawFrame<'a>>, maps: &Maps) -> Vec<Frame> {
+    let mut all = vec![];
+    // The last frame that is not part of another, and whether its symbols name its parts.
+    let mut lead: Option<(RawFrame<'_>, bool)> = None;
+    for raw in frames {
+        match &lead {
+            Some((lead, has_parts)) if raw.is_inside(lead) => {
+                if !has_parts {
+                    all.push(raw.plain());
+                }
+            }
+            _ => {
+                let frames = resolve(&raw, maps);
+                lead = Some((raw, frames.len() > 1));
+                all.extend(frames);
+            }
+        }
+    }
+    all
+}
+
+fn resolve_program(raw: &RawFrame<'_>, maps: &Maps) -> Vec<Frame> {
+    let (image, address) = match raw.spot() {
+        Spot::AsSent => return vec![raw.plain()],
+        Spot::Unknown(reason) => return vec![raw.unknown(reason)],
+        Spot::At { image, address } => (image, address),
+    };
+    let places = match maps.get(image) {
+        Some(Ok(map)) => map.find_in_program(address),
+        Some(Err(missing)) => return vec![raw.unknown(&missing.reason)],
+        None => {
+            let reason = format!("No symbols were uploaded for {image}");
+            return vec![raw.unknown(&reason)];
+        }
+    };
+    match places.is_empty() {
+        true => vec![raw.unknown("The symbols do not have this address")],
+        false => raw.program_frames(places),
+    }
+}
+
 /// More than one if the compiler put functions into each other.
 fn resolve(raw: &RawFrame<'_>, maps: &Maps) -> Vec<Frame> {
+    if let Kind::Program = raw.kind() {
+        return resolve_program(raw, maps);
+    }
     let Some(script) = raw.script() else {
         return vec![raw.plain()];
     };
@@ -570,11 +679,13 @@ fn resolve(raw: &RawFrame<'_>, maps: &Maps) -> Vec<Frame> {
             None => raw.unnamed("The source map does not have this place"),
         },
         (Kind::Java | Kind::Hermes, Err(missing)) => raw.unnamed(&missing.reason),
-        (Kind::Other, Ok(map)) => match map.find(script.line, script.column) {
+        (Kind::Other | Kind::Program, Ok(map)) => match map.find(script.line, script.column) {
             Some(place) => raw.resolved(place),
             None => raw.unresolved("The source map does not have this place", false),
         },
-        (Kind::Other, Err(missing)) => raw.unresolved(&missing.reason, missing.may_be_plain),
+        (Kind::Other | Kind::Program, Err(missing)) => {
+            raw.unresolved(&missing.reason, missing.may_be_plain)
+        }
     };
     vec![frame]
 }

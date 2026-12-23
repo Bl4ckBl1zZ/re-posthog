@@ -1,11 +1,12 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
-import { ChevronDown, CirclePlay, Ellipsis, Pencil, Split } from 'lucide-react'
+import { ChevronDown, CirclePlay, Ellipsis, Pencil, Plus, Split, X } from 'lucide-react'
 import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { ApiError } from '@/api/request'
 import { useCurrentProject } from '@/app/session'
+import { Badge } from '@/components/badge'
 import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
 import { CodeBlock, CopyButton } from '@/components/code-block'
@@ -36,6 +37,8 @@ import {
   type Scope,
   splitIssue,
   STATUSES,
+  tagIssue,
+  tagsQuery,
 } from './api'
 import { AssigneeMenu, SeverityMenu, STATUS_LABELS, StatusBadge, VolumeBars } from './parts'
 import { ScopeBar, scopeOf } from './scope-bar'
@@ -63,6 +66,7 @@ export function IssuePage() {
   return (
     <>
       <Header issue={issue.data} />
+      <Tags issue={issue.data} />
       <ScopeBar
         search={search}
         onChange={(change) => void navigate({ search: (before) => ({ ...before, ...change }), replace: true })}
@@ -142,6 +146,68 @@ function Header({ issue }: { issue: IssueDetail }) {
       <RenameDialog issue={issue} open={dialog === 'rename'} onClose={() => setDialog(null)} />
       <SplitDialog issue={issue} open={dialog === 'split'} onClose={() => setDialog(null)} />
     </>
+  )
+}
+
+function Tags({ issue }: { issue: IssueDetail }) {
+  const { team } = useCurrentProject()
+  const client = useQueryClient()
+  const [isAdding, setIsAdding] = useState(false)
+  const all = useQuery({ ...tagsQuery(team.id), enabled: isAdding }).data ?? []
+  const others = all.filter((tag) => !issue.tags.includes(tag))
+  const add = useMutation({
+    mutationFn: ({ tag }: { tag: string }) => tagIssue(team.id, issue.id, 'add_tag', tag),
+    onSuccess: async () => {
+      await refreshIssues(client, team.id)
+      setIsAdding(false)
+    },
+  })
+  const remove = useMutation({
+    mutationFn: (tag: string) => tagIssue(team.id, issue.id, 'remove_tag', tag),
+    onSuccess: () => refreshIssues(client, team.id),
+    onError: (error) => toast.error('Could not remove the tag', error.message),
+  })
+  return (
+    <div className="mb-3 flex flex-wrap items-center gap-1">
+      {issue.tags.length > 0 && (
+        <ul aria-label="Tags" className="flex flex-wrap items-center gap-1">
+          {issue.tags.map((tag) => (
+            <li key={tag} className="flex items-center">
+              <Badge>{tag}</Badge>
+              <IconButton
+                label={`Remove tag ${tag}`}
+                icon={<X size={12} aria-hidden />}
+                disabled={remove.isPending}
+                onClick={() => remove.mutate(tag)}
+              />
+            </li>
+          ))}
+        </ul>
+      )}
+      <Button variant="ghost" icon={<Plus size={14} aria-hidden />} onClick={() => setIsAdding(true)}>
+        Add tag
+      </Button>
+      <Dialog open={isAdding} onOpenChange={setIsAdding} title="Add tag">
+        <Form onSubmit={add.mutate} error={add.error}>
+          <TextField name="tag" label="Tag" required maxLength={128} />
+          {others.length > 0 && (
+            <div role="group" aria-label="Tags of this project" className="flex flex-wrap gap-1">
+              {others.map((tag) => (
+                <Button key={tag} disabled={add.isPending} onClick={() => add.mutate({ tag })}>
+                  {tag}
+                </Button>
+              ))}
+            </div>
+          )}
+          <DialogActions>
+            <Button onClick={() => setIsAdding(false)}>Cancel</Button>
+            <Button type="submit" variant="primary" loading={add.isPending}>
+              Add
+            </Button>
+          </DialogActions>
+        </Form>
+      </Dialog>
+    </div>
   )
 }
 

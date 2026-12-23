@@ -19,6 +19,7 @@ export interface ListSearch extends RangeSearch {
   /** `all` for every status. */
   status?: Status | 'all' | undefined
   severity?: Severity | undefined
+  tag?: string | undefined
   assignee?: string | undefined
   search?: string | undefined
   order?: Order | undefined
@@ -44,6 +45,7 @@ const list = createRoute({
     ...rangeSearch(search),
     status: searchOneOf(search.status, [...STATUSES, 'all']),
     severity: searchOneOf(search.severity, SEVERITIES),
+    tag: searchText(search.tag),
     assignee: searchText(search.assignee),
     search: searchText(search.search),
     order: searchOneOf(search.order, ORDERS),

@@ -1,4 +1,4 @@
-//! Rules, by kind: `grouping`, `suppression` and `assignment`.
+//! Rules, by kind: `grouping`, `suppression`, `assignment`, `severity` and `tag`.
 
 use std::collections::HashMap;
 
@@ -15,7 +15,7 @@ use sqlx::Row as _;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::issues::Assignee;
+use super::issues::{Assignee, Severity, check_tag};
 use super::{Body, READ, WRITE, check_text, read_body, record};
 use crate::rules::Filter;
 
@@ -30,6 +30,10 @@ pub enum Kind {
     Suppression,
     #[serde(rename = "assignment_rules")]
     Assignment,
+    #[serde(rename = "severity_rules")]
+    Severity,
+    #[serde(rename = "tag_rules")]
+    Tag,
 }
 
 impl Kind {
@@ -38,6 +42,8 @@ impl Kind {
             Self::Grouping => "grouping",
             Self::Suppression => "suppression",
             Self::Assignment => "assignment",
+            Self::Severity => "severity",
+            Self::Tag => "tag",
         }
     }
 }
@@ -52,6 +58,10 @@ pub struct ErrorRule {
     assignee: Option<Assignee>,
     /// Of suppression: the part that is dropped, from 0 to 1.
     sampling_rate: f64,
+    /// Of severity rules.
+    severity: Option<Severity>,
+    /// Of tag rules.
+    tag: Option<String>,
     order_key: i32,
     created_at: DateTime<Utc>,
 }
@@ -71,6 +81,8 @@ pub struct RuleInput {
     #[schema(value_type = Option<Assignee>)]
     assignee: Option<Option<Assignee>>,
     sampling_rate: Option<f64>,
+    severity: Option<Severity>,
+    tag: Option<String>,
 }
 
 /// Tells null from a missing field.
@@ -108,11 +120,23 @@ impl RuleInput {
         {
             return Err(ApiError::invalid("sampling_rate", "From 0 to 1."));
         }
+        if self.severity.is_some() && kind != Kind::Severity {
+            return Err(ApiError::invalid("severity", "Only for severity rules."));
+        }
+        match &self.tag {
+            Some(_) if kind != Kind::Tag => {
+                return Err(ApiError::invalid("tag", "Only for tag rules."));
+            }
+            Some(tag) => {
+                check_tag(tag)?;
+            }
+            None => {}
+        }
         Ok(match &self.assignee {
-            Some(Some(_)) if kind == Kind::Suppression => {
+            Some(Some(_)) if !matches!(kind, Kind::Grouping | Kind::Assignment) => {
                 return Err(ApiError::invalid(
                     "assignee",
-                    "Dropped events have no assignee.",
+                    "Rules of this kind have no assignee.",
                 ));
             }
             Some(Some(assignee)) => Some(Some(assignee.check(context, team).await?)),
@@ -129,7 +153,8 @@ async fn find(
     id: Option<Uuid>,
 ) -> Result<Vec<ErrorRule>, ApiError> {
     let rows = sqlx::query(
-        "SELECT id, filters, description, assignee_id, sampling_rate, order_key, created_at \
+        "SELECT id, filters, description, assignee_id, sampling_rate, severity, tag, \
+             order_key, created_at \
          FROM error_rules WHERE team_id = $1 AND kind = $2 AND ($3::uuid IS NULL OR id = $3) \
          ORDER BY order_key, created_at, id",
     )
@@ -140,12 +165,15 @@ async fn find(
     .await?;
     let rules = rows.into_iter().map(|row| {
         let assignee: Option<i64> = row.try_get("assignee_id")?;
+        let severity: Option<String> = row.try_get("severity")?;
         Ok(ErrorRule {
             id: row.try_get("id")?,
             filters: row.try_get("filters")?,
             description: row.try_get("description")?,
             assignee: assignee.map(Assignee::user),
             sampling_rate: row.try_get("sampling_rate")?,
+            severity: severity.as_deref().and_then(Severity::read),
+            tag: row.try_get("tag")?,
             order_key: row.try_get("order_key")?,
             created_at: row.try_get("created_at")?,
         })
@@ -191,11 +219,17 @@ pub async fn create(
     if kind == Kind::Assignment && assignee.is_none() {
         return Err(ApiError::invalid("assignee", "Pick somebody."));
     }
+    if kind == Kind::Severity && input.severity.is_none() {
+        return Err(ApiError::invalid("severity", "Pick a severity."));
+    }
+    if kind == Kind::Tag && input.tag.is_none() {
+        return Err(ApiError::invalid("tag", "Enter a tag."));
+    }
     let mut transaction = context.postgres.begin().await?;
     let id: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO error_rules (team_id, kind, filters, description, assignee_id, \
-             sampling_rate, order_key) \
-         SELECT $1, $2, $3, $4, $5, $6, coalesce(max(order_key), -1) + 1 FROM error_rules \
+             sampling_rate, severity, tag, order_key) \
+         SELECT $1, $2, $3, $4, $5, $6, $8, $9, coalesce(max(order_key), -1) + 1 FROM error_rules \
          WHERE team_id = $1 AND kind = $2 HAVING count(*) < $7 RETURNING id",
     )
     .bind(team)
@@ -205,6 +239,8 @@ pub async fn create(
     .bind(assignee)
     .bind(input.sampling_rate.unwrap_or(1.0))
     .bind(MAX_RULES)
+    .bind(input.severity.map(Severity::name))
+    .bind(input.tag.as_deref().map(str::trim))
     .fetch_optional(&mut *transaction)
     .await?;
     let Some(id) = id else {
@@ -245,7 +281,8 @@ pub async fn update(
         "UPDATE error_rules SET filters = coalesce($4, filters), \
              description = coalesce($5, description), \
              assignee_id = CASE WHEN $6 THEN $7 ELSE assignee_id END, \
-             sampling_rate = coalesce($8, sampling_rate), updated_at = now() \
+             sampling_rate = coalesce($8, sampling_rate), severity = coalesce($9, severity), \
+             tag = coalesce($10, tag), updated_at = now() \
          WHERE team_id = $1 AND kind = $2 AND id = $3",
     )
     .bind(team)
@@ -256,6 +293,8 @@ pub async fn update(
     .bind(assignee.is_some())
     .bind(assignee.flatten())
     .bind(input.sampling_rate)
+    .bind(input.severity.map(Severity::name))
+    .bind(input.tag.as_deref().map(str::trim))
     .execute(&mut *transaction)
     .await?;
     if done.rows_affected() == 0 {

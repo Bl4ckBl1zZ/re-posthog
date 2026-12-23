@@ -33,6 +33,7 @@ pub fn routes() -> OpenApiRouter<Context> {
         .routes(routes!(issues::split))
         .routes(routes!(issues::bulk))
         .routes(routes!(issues::frames))
+        .routes(routes!(issues::tags))
         .routes(routes!(rules::list, rules::create))
         .routes(routes!(rules::update, rules::delete))
         .routes(routes!(rules::reorder))

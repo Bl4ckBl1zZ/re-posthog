@@ -1,4 +1,4 @@
-//! Rules of a project about its exceptions: group, drop or assign them.
+//! Rules of a project about its exceptions: group, drop, assign or mark them.
 //!
 //! The filters are PostHog's property groups. They are checked here and not in
 //! ClickHouse, since they decide before an event is stored.
@@ -19,30 +19,41 @@ pub struct Rule {
     pub kind: String,
     pub assignee: Option<i64>,
     pub sampling_rate: f64,
+    pub severity: Option<String>,
+    pub tag: Option<String>,
     filter: Filter,
 }
 
-/// Id, kind, assignee, share and filters.
-type Row = (Uuid, String, Option<i64>, f64, Json<Value>);
+#[derive(sqlx::FromRow)]
+struct Row {
+    id: Uuid,
+    kind: String,
+    assignee_id: Option<i64>,
+    sampling_rate: f64,
+    severity: Option<String>,
+    tag: Option<String>,
+    filters: Json<Value>,
+}
 
 /// All rules of a team, in their order. Broken ones, such as from an older version, are
 /// left out.
 pub async fn load(db: &sqlx::PgPool, team: TeamId) -> sqlx::Result<Vec<Rule>> {
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT id, kind, assignee_id, sampling_rate, filters FROM error_rules \
+        "SELECT id, kind, assignee_id, sampling_rate, severity, tag, filters FROM error_rules \
          WHERE team_id = $1 ORDER BY order_key, created_at, id",
     )
     .bind(team)
     .fetch_all(db)
     .await?;
     let rules = rows.into_iter().filter_map(|row| {
-        let (id, kind, assignee, sampling_rate, filters) = row;
         Some(Rule {
-            id,
-            kind,
-            assignee,
-            sampling_rate,
-            filter: Filter::read(&filters.0).ok()?,
+            id: row.id,
+            kind: row.kind,
+            assignee: row.assignee_id,
+            sampling_rate: row.sampling_rate,
+            severity: row.severity,
+            tag: row.tag,
+            filter: Filter::read(&row.filters.0).ok()?,
         })
     });
     Ok(rules.collect())

@@ -19,6 +19,21 @@ use crate::messages::{self, Change};
 
 const SCOPE: &str = "ErrorTrackingIssue";
 const MAX_ISSUES: usize = 1000;
+/// Of a tag, as in PostHog.
+const MAX_TAG: usize = 128;
+/// What an [`IssueRow`] has, from `error_issues i`.
+pub const COLUMNS: &str = "i.id, i.name, i.description, i.status, i.severity, i.assignee_id, \
+    i.first_seen, i.resolved_at, ARRAY(SELECT t.name FROM error_issue_tags t \
+    WHERE t.issue_id = i.id AND NOT t.is_removed ORDER BY t.name) AS tags";
+
+/// Gives it without spaces around it.
+pub fn check_tag(tag: &str) -> Result<&str, ApiError> {
+    check_text("tag", tag, MAX_TAG)?;
+    match tag.trim() {
+        "" => Err(ApiError::invalid("tag", "Enter a tag.")),
+        tag => Ok(tag),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
@@ -109,6 +124,7 @@ pub struct Issue {
     pub assignee: Option<Assignee>,
     pub first_seen: DateTime<Utc>,
     pub resolved_at: Option<DateTime<Utc>>,
+    pub tags: Vec<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -121,6 +137,7 @@ pub struct IssueRow {
     pub assignee_id: Option<i64>,
     pub first_seen: DateTime<Utc>,
     pub resolved_at: Option<DateTime<Utc>>,
+    pub tags: Vec<String>,
 }
 
 impl From<IssueRow> for Issue {
@@ -134,6 +151,7 @@ impl From<IssueRow> for Issue {
             assignee: row.assignee_id.map(Assignee::user),
             first_seen: row.first_seen,
             resolved_at: row.resolved_at,
+            tags: row.tags,
         }
     }
 }
@@ -154,15 +172,15 @@ pub struct IssueDetail {
 
 /// The issue, or the one that it was merged into.
 pub async fn find(context: &Context, team: TeamId, id: Uuid) -> Result<Issue, ApiError> {
-    let row: IssueRow = sqlx::query_as(
-        "SELECT id, name, description, status, severity, assignee_id, first_seen, resolved_at \
-         FROM error_issues WHERE team_id = $1 AND id = coalesce( \
-             (SELECT into_id FROM error_merged_issues WHERE team_id = $1 AND id = $2), $2)",
-    )
-    .bind(team)
-    .bind(id)
-    .fetch_one(&context.postgres)
-    .await?;
+    let sql = format!(
+        "SELECT {COLUMNS} FROM error_issues i WHERE i.team_id = $1 AND i.id = coalesce( \
+             (SELECT into_id FROM error_merged_issues WHERE team_id = $1 AND id = $2), $2)"
+    );
+    let row: IssueRow = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(team)
+        .bind(id)
+        .fetch_one(&context.postgres)
+        .await?;
     Ok(row.into())
 }
 
@@ -312,6 +330,62 @@ async fn set_severity(
     Ok(())
 }
 
+/// Adds a tag or takes it away. Rules do not bring back what a person took away.
+async fn set_tag(
+    db: &mut PgConnection,
+    access: &TeamAccess,
+    ids: &[Uuid],
+    (tag, is_removed): (&str, bool),
+) -> Result<(), ApiError> {
+    let changed: Vec<Uuid> = sqlx::query_scalar(
+        "INSERT INTO error_issue_tags AS t (team_id, issue_id, name, is_removed) \
+         SELECT i.team_id, i.id, $3, $4 FROM error_issues i \
+         WHERE i.team_id = $1 AND i.id = ANY($2) AND (NOT $4 OR EXISTS ( \
+             SELECT FROM error_issue_tags o WHERE o.issue_id = i.id AND o.name = $3)) \
+         ORDER BY i.id ON CONFLICT (issue_id, name) DO UPDATE SET is_removed = $4 \
+             WHERE t.is_removed <> $4 RETURNING issue_id",
+    )
+    .bind(access.team.id)
+    .bind(ids)
+    .bind(tag)
+    .bind(is_removed)
+    .fetch_all(&mut *db)
+    .await?;
+    for id in changed {
+        let detail = json!({"fields": ["tags"], "is_removed": is_removed});
+        record(db, access, (SCOPE, &id.to_string()), "updated", detail).await?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TagList {
+    results: Vec<String>,
+}
+
+/// Lists the tags that issues have or that rules give.
+#[utoipa::path(get, path = "/api/projects/{team_id}/error_tracking/tags",
+    operation_id = "listErrorTags", tag = "error_tracking", params(("team_id" = i64, Path)),
+    responses((status = 200, body = TagList), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
+pub async fn tags(
+    State(context): State<Context>,
+    Path(team): Path<TeamId>,
+    headers: HeaderMap,
+) -> Result<Json<TagList>, ApiError> {
+    let team = context.auth.team(&headers, team, READ).await?.team.id;
+    let results = sqlx::query_scalar(
+        "SELECT name FROM error_issue_tags WHERE team_id = $1 AND NOT is_removed \
+         UNION SELECT tag FROM error_rules WHERE team_id = $1 AND kind = 'tag' \
+             AND tag IS NOT NULL \
+         ORDER BY 1 LIMIT 1000",
+    )
+    .bind(team)
+    .fetch_all(&context.postgres)
+    .await?;
+    Ok(Json(TagList { results }))
+}
+
 async fn set_assignee(
     db: &mut PgConnection,
     access: &TeamAccess,
@@ -413,6 +487,9 @@ pub async fn merge(
              WHERE team_id = $1 AND (id = ANY($2) OR id = $3)) WHERE team_id = $1 AND id = $3",
         "UPDATE error_fingerprints SET issue_id = $3, is_moved = true \
              WHERE team_id = $1 AND issue_id = ANY($2)",
+        "INSERT INTO error_issue_tags (team_id, issue_id, name) \
+             SELECT DISTINCT team_id, $3::uuid, name FROM error_issue_tags \
+             WHERE team_id = $1 AND issue_id = ANY($2) AND NOT is_removed ON CONFLICT DO NOTHING",
         "UPDATE error_merged_issues SET into_id = $3 WHERE team_id = $1 AND into_id = ANY($2)",
         "INSERT INTO error_merged_issues (team_id, id, into_id) SELECT $1, unnest($2), $3 \
              ON CONFLICT (team_id, id) DO UPDATE SET into_id = excluded.into_id",
@@ -496,6 +573,16 @@ pub async fn split(
         .execute(&mut *transaction)
         .await?;
         sqlx::query(
+            "INSERT INTO error_issue_tags (team_id, issue_id, name, is_removed) \
+             SELECT team_id, $3, name, is_removed FROM error_issue_tags \
+             WHERE team_id = $1 AND issue_id = $2",
+        )
+        .bind(team)
+        .bind(issue.id)
+        .bind(id)
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query(
             "UPDATE error_fingerprints SET issue_id = $3, is_moved = true \
              WHERE team_id = $1 AND fingerprint = $2",
         )
@@ -513,16 +600,17 @@ pub async fn split(
     Ok(Json(SplitResult { new_issue_ids: new }))
 }
 
-/// One of `status`, `severity` and `assignee`, as `action` says.
+/// One of `status`, `severity`, `assignee` and `tag`, as `action` says.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct BulkChange {
-    /// `set_status`, `set_severity` or `assign`
+    /// `set_status`, `set_severity`, `assign`, `add_tag` or `remove_tag`
     action: String,
     ids: Vec<Uuid>,
     status: Option<Status>,
     /// None: takes it away.
     severity: Option<Severity>,
     assignee: Option<Assignee>,
+    tag: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -558,6 +646,11 @@ pub async fn bulk(
         ("set_severity", _) => {
             set_severity(&mut transaction, &access, &change.ids, change.severity).await?;
         }
+        (action @ ("add_tag" | "remove_tag"), _) => {
+            let tag = check_tag(change.tag.as_deref().unwrap_or_default())?;
+            let tag = (tag, action == "remove_tag");
+            set_tag(&mut transaction, &access, &change.ids, tag).await?;
+        }
         ("assign", _) => {
             let assignee = match change.assignee {
                 Some(assignee) => Some(assignee.check(&context, access.team.id).await?),
@@ -566,7 +659,7 @@ pub async fn bulk(
             set_assignee(&mut transaction, &access, &change.ids, assignee).await?;
         }
         _ => {
-            let detail = "Use `set_status`, `set_severity` or `assign`.";
+            let detail = "Use `set_status`, `set_severity`, `assign`, `add_tag` or `remove_tag`.";
             return Err(ApiError::invalid("action", detail));
         }
     }
