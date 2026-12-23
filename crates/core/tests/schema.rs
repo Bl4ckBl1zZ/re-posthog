@@ -35,10 +35,10 @@ async fn migrations_can_run_again() {
 
 #[tokio::test]
 async fn events_of_any_date_fit_in_one_insert() {
-    let context = context();
-    seed(&context).await;
-    let team = new_team(&context).await;
-    let clickhouse = &context.clickhouse;
+    // So many partitions would slow down every later change of events in the lane.
+    let own = own().await;
+    let clickhouse = &own.clickhouse;
+    migrate_clickhouse(&own.postgres, clickhouse).await.unwrap();
     // 131 years, one event per month.
     let rows = "SELECT {team:Int64} AS team_id, generateUUIDv4() AS uuid, 'e' AS event, \
         toDateTime64('1970-01-01', 6, 'UTC') + toIntervalMonth(number) AS timestamp \
@@ -48,7 +48,7 @@ async fn events_of_any_date_fit_in_one_insert() {
             .statement(format!(
                 "INSERT INTO events (team_id, uuid, event, timestamp) {rows}"
             ))
-            .param("team", team.id)
+            .param("team", 1)
             .setting("max_partitions_per_insert_block", limit)
             .execute()
     };
@@ -57,8 +57,9 @@ async fn events_of_any_date_fit_in_one_insert() {
     insert(0).await.unwrap();
     let count = clickhouse
         .statement("SELECT count() FROM events WHERE team_id = {team:Int64}")
-        .param("team", team.id);
+        .param("team", 1);
     assert_eq!(count.execute().await.unwrap(), "1572\n");
+    own.drop().await;
 }
 
 #[tokio::test]
