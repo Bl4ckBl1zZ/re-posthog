@@ -99,6 +99,48 @@ test('a variable has its default, and can be changed', async () => {
   expect(queries(world)[0]).toMatchObject({ query: { variables: { [id]: { code_name: 'event_name', value: 'order placed' } } } })
 })
 
+test('a variable with several values from a query', async () => {
+  const { user, world } = renderApp(at(DEMO.variable), (world) => {
+    Object.assign(sqlData(world).variables.at(-1)!, { type: 'List', is_multi: true, values_query: DEMO.browsers, default_value: ['ch'] })
+  })
+  const input = await screen.findByRole('combobox', { name: 'Event name' })
+  await screen.findByText('Chrome')
+  await user.click(input)
+  expect((await screen.findAllByRole('option')).map(({ textContent }) => textContent)).toEqual(['Chrome', 'Firefox'])
+  await user.click(screen.getByRole('option', { name: 'Firefox' }))
+  // The rest of the page cannot be reached while the list is open.
+  await user.keyboard('{Escape}')
+  await run(user)
+  await waitFor(() => {
+    const last = queries(world).at(-1) as { query: { variables?: object } }
+    expect(Object.values(last.query.variables ?? {})).toMatchObject([{ code_name: 'event_name', value: ['ch', 'ff'] }])
+  })
+})
+
+test('a date that moves can be read and changed', async () => {
+  renderApp(at(DEMO.variable), (world) => {
+    Object.assign(sqlData(world).variables.at(-1)!, { type: 'Date', default_value: '-7d' })
+  })
+  expect((await screen.findByLabelText<HTMLInputElement>('Event name')).value).toBe('-7d')
+})
+
+test('a new variable with choices from a query', async () => {
+  const { user, world } = renderApp('/project/1/sql')
+  await user.click(await screen.findByRole('button', { name: 'More' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'New variable' }))
+  await user.type(await screen.findByLabelText('Name'), 'Browser')
+  await user.click(screen.getByRole('combobox', { name: 'Type' }))
+  await user.click(await screen.findByRole('option', { name: 'From a list' }))
+  await user.click(screen.getByRole('switch', { name: 'Several values at once' }))
+  await user.click(screen.getByRole('switch', { name: 'Choices from a query' }))
+  await user.type(screen.getByLabelText('Query'), 'SELECT 1')
+  await user.type(screen.getByLabelText('Default value'), 'a{Enter}b')
+  await user.click(screen.getByRole('button', { name: 'Add variable' }))
+  await waitFor(() => expect(sent(world, 'POST', '/api/projects/1/insight_variables/')).toEqual([
+    { name: 'Browser', type: 'List', default_value: ['a', 'b'], values: null, is_multi: true, values_query: 'SELECT 1' },
+  ]))
+})
+
 test('a new variable is written into the text', async () => {
   const { user } = renderApp('/project/1/sql')
   await user.click(await screen.findByRole('button', { name: 'More' }))

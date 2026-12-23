@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
-import { Bookmark, Pause, Play, ScrollText, Settings, Trash2, X } from 'lucide-react'
+import { Bell, Bookmark, Download, Layers, Pause, Play, ScrollText, Settings, Trash2, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
@@ -38,15 +38,19 @@ import {
   settingsQuery,
   viewsQuery,
 } from './api'
+import { LogsAlertDialog } from './alert-dialog'
 import { AttributeList, Row, Rows, SessionLinks, TraceLink } from './attributes'
 import { VolumeChart } from './chart'
 import { AttributeFilters } from './filters'
+import { ColumnPicker, exportCsv, valueOf } from './columns'
 import { formatLogTime, isSet, personOf, sessionOf } from './format'
 import { Install } from './install'
 import { LevelBadge } from './level-badge'
+import { Patterns } from './patterns'
 import { PersonLink } from './person-link'
 import type { LogsSearch } from './routes'
 import { useLiveLogs } from './use-live-logs'
+import { fromView, toView, toViewColumns } from './views'
 
 const route = getRouteApi('/signed-in/project/$teamId/logs')
 
@@ -89,11 +93,18 @@ export function LogsPage() {
 
   // The list moves on. What is open next to it stays until it is closed.
   const [kept, setKept] = useState<Log | null>(null)
+  const [alerting, setAlerting] = useState(false)
   const open = rows?.find(({ uuid }) => uuid === search.open) ?? (kept?.uuid === search.open ? kept : null)
   const show = (log: Log | null) => {
     setKept(log)
     change({ open: log?.uuid })
   }
+  const download = useMutation({
+    mutationFn: () => exportCsv(team.id, filter, search.columns ?? []),
+    onSuccess: (hasMore) =>
+      hasMore ? toast.success('Saved the latest 10,000 logs. Choose a shorter time for the others.') : undefined,
+    onError: (error) => toast.error(error.message),
+  })
   const addFilter = (added: AttributeFilter) => change({ filters: [...(search.filters ?? []), added] })
 
   if (any.data?.hasLogs === false && rows?.length === 0) {
@@ -129,6 +140,12 @@ export function LogsPage() {
       width: isPhone ? '30rem' : '50rem',
       cell: (log) => <span className="font-mono text-xs">{log.body || log.event_name}</span>,
     },
+    ...(search.columns ?? []).map((name) => ({
+      id: name,
+      header: name.slice(name.indexOf('.') + 1),
+      width: '12rem',
+      cell: (log: Log) => <span className="font-mono text-xs">{valueOf(log, name)}</span>,
+    })),
   ]
   // The message is what people look for: a phone has no room for more before it.
   const columns = isPhone ? all.filter(({ id }) => id !== 'service') : all
@@ -150,8 +167,30 @@ export function LogsPage() {
                 setText(filters.q ?? '')
                 void navigate({ search: filters })
               }}
-              current={{ ...search, live: undefined, open: undefined }}
+              current={{ ...search, live: undefined, open: undefined, show: undefined }}
             />
+            <ColumnPicker
+              dateRange={dateRange}
+              columns={search.columns ?? []}
+              onChange={(columns) => change({ columns: columns.length > 0 ? columns : undefined })}
+            />
+            <Button
+              icon={<Layers size={14} aria-hidden />}
+              aria-pressed={search.show === 'patterns'}
+              onClick={() => change({ show: search.show === 'patterns' ? undefined : 'patterns', live: undefined })}
+            >
+              Patterns
+            </Button>
+            <Button
+              icon={<Download size={14} aria-hidden />}
+              loading={download.isPending}
+              onClick={() => download.mutate()}
+            >
+              CSV
+            </Button>
+            <Button icon={<Bell size={14} aria-hidden />} onClick={() => setAlerting(true)}>
+              Alert
+            </Button>
             <LinkButton
               to="/project/$teamId/logs/settings"
               params={{ teamId: team.id }}
@@ -162,6 +201,7 @@ export function LogsPage() {
           </>
         }
       />
+      {alerting && <LogsAlertDialog filter={filter} onClose={() => setAlerting(false)} />}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className="w-full sm:w-72">
           <Input aria-label="Search in messages" placeholder="Search in messages" value={text} onValueChange={setText} />
@@ -229,32 +269,39 @@ export function LogsPage() {
         </div>
       )}
       <div className="rounded-lg border border-line bg-surface">
-        <DataTable
-          label="Logs"
-          columns={columns}
-          rows={rows}
-          rowKey={(log) => log.uuid}
-          height="calc(100dvh - 24rem)"
-          selectedKey={search.open ?? null}
-          error={isLive ? null : list.isFetchNextPageError ? null : list.error}
-          onRetry={() => void list.refetch()}
-          {...(!isLive && {
-            more: {
-              hasMore: list.hasNextPage,
-              isLoading: list.isFetchingNextPage,
-              error: list.isFetchNextPageError ? list.error : null,
-              load: () => void list.fetchNextPage(),
-            },
-          })}
-          empty={
-            <EmptyState
-              icon={<ScrollText size={20} aria-hidden />}
-              title={isLive ? 'Waiting for logs' : 'No logs match'}
-            >
-              {isLive ? 'New logs that match your filters appear here.' : 'Choose a longer time or fewer filters.'}
-            </EmptyState>
-          }
-        />
+        {search.show === 'patterns' ? (
+          <Patterns
+            filter={filter}
+            onPick={(filter) => change({ show: undefined, filters: [...(search.filters ?? []), filter] })}
+          />
+        ) : (
+          <DataTable
+            label="Logs"
+            columns={columns}
+            rows={rows}
+            rowKey={(log) => log.uuid}
+            height="calc(100dvh - 24rem)"
+            selectedKey={search.open ?? null}
+            error={isLive ? null : list.isFetchNextPageError ? null : list.error}
+            onRetry={() => void list.refetch()}
+            {...(!isLive && {
+              more: {
+                hasMore: list.hasNextPage,
+                isLoading: list.isFetchingNextPage,
+                error: list.isFetchNextPageError ? list.error : null,
+                load: () => void list.fetchNextPage(),
+              },
+            })}
+            empty={
+              <EmptyState
+                icon={<ScrollText size={20} aria-hidden />}
+                title={isLive ? 'Waiting for logs' : 'No logs match'}
+              >
+                {isLive ? 'New logs that match your filters appear here.' : 'Choose a longer time or fewer filters.'}
+              </EmptyState>
+            }
+          />
+        )}
       </div>
       <SidePanel
         open={open !== null}
@@ -340,7 +387,7 @@ function Views({
   const views = useQuery(viewsQuery(team.id))
   const changed = () => queryClient.invalidateQueries({ queryKey: viewsQuery(team.id).queryKey })
   const create = useMutation({
-    mutationFn: ({ name }: { name: string }) => createView(team.id, { name, filters: { ...current } }),
+    mutationFn: ({ name }: { name: string }) => createView(team.id, { name, filters: toView(current), columns: toViewColumns(current.columns) }),
     onSuccess: async () => {
       await changed()
       setNaming(false)
@@ -370,7 +417,12 @@ function Views({
                 type="button"
                 className="min-w-0 flex-1 truncate rounded-sm px-2 py-1 text-left hover:bg-sunken"
                 onClick={() => {
-                  onPick(view.filters)
+                  const filters = fromView(view.filters, view.columns)
+                  if (filters === null) {
+                    toast.error('This view combines filters with "or", which this page cannot show yet.')
+                    return
+                  }
+                  onPick(filters)
                   setOpen(false)
                 }}
               >

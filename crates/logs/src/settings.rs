@@ -10,6 +10,8 @@ use app_core::ids::TeamId;
 use app_core::teams::Team;
 use chrono::{NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::PgPool;
 use utoipa::ToSchema;
 
 /// PostHog's.
@@ -84,16 +86,21 @@ pub fn given<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 }
 
 pub async fn read(context: &Context, team: &Team) -> Result<LogsSettings, ApiError> {
+    Ok(of(&context.postgres, team.id, &team.settings).await?)
+}
+
+/// `own` are the settings of the team, which can hold those of PostHog.
+pub async fn of(postgres: &PgPool, team: TeamId, own: &Value) -> sqlx::Result<LogsSettings> {
     let row: Option<Row> = sqlx::query_as(
         "SELECT retention_days, traces_retention_days, daily_limit_mb, \
          distinct_id_attribute_keys, session_id_attribute_keys \
          FROM logs_settings WHERE team_id = $1",
     )
-    .bind(team.id)
-    .fetch_optional(&context.postgres)
+    .bind(team)
+    .fetch_optional(postgres)
     .await?;
     let row = row.unwrap_or_default();
-    let copied = team.settings["logs_settings"]["retention_days"].as_u64();
+    let copied = own["logs_settings"]["retention_days"].as_u64();
     let copied = copied.and_then(|days| u32::try_from(days).ok());
     let days = |days: Option<i32>, default: Option<u32>| {
         let days = days.and_then(|days| u32::try_from(days).ok()).or(default);

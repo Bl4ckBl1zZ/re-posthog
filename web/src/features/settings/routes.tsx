@@ -34,8 +34,14 @@ const autocapture = createRoute({
 const recordings = createRoute({
   getParentRoute: () => layout,
   path: 'recordings',
-  component: lazyRouteComponent(() => import('./capture-pages'), 'RecordingsPage'),
+  component: lazyRouteComponent(() => import('@/features/replay/settings-page'), 'SettingsPage'),
 })
+const persons = createRoute({
+  getParentRoute: () => layout,
+  path: 'persons',
+  component: lazyRouteComponent(() => import('./persons-page'), 'PersonsPage'),
+})
+
 const retention = createRoute({
   getParentRoute: () => layout,
   path: 'retention',
@@ -89,6 +95,7 @@ export const routes = [
     filters,
     autocapture,
     recordings,
+    persons,
     retention,
     install,
     serverKeys,

@@ -26,7 +26,7 @@ import { boxes, byBrowser, countries, days, funnel, lifecycle, paths, retention,
 import { meanRetention, readRetention } from './retention'
 import { layoutPaths } from './sankey'
 import { layoutSeries, nearestSeries, type ChartSeries, type LayoutInput } from './series/layout'
-import { cumulate, toSeries } from './series/trends'
+import { cumulate, movingAverage, toSeries, trendLine } from './series/trends'
 
 let onScreen: (() => void)[] = []
 
@@ -82,6 +82,41 @@ describe('layout', () => {
       ...input,
     })
 
+  test('a second axis has its own scale, and takes room on the right', () => {
+    const [large, small] = series([1000, 500], [2, 1])
+    const one = layout({ series: [large!, small!] })
+    const two = layout({ series: [large!, { ...small!, axis: 1 }] })
+    expect(two.high[1]![1]).toBeCloseTo(two.high[0]![1]!)
+    expect(one.high[1]![1]).toBeGreaterThan(one.high[0]![1]! + 50)
+    expect(two.rightAxes).toHaveLength(1)
+    expect(two.rightAxes[0]!.x).toBeGreaterThan(two.right)
+    expect(two.rightAxes[0]!.slot).toBe(small!.slot)
+    expect(layout({ series: [large!, { ...small!, axis: 1 }], display: 'area', stacked: true }).rightAxes).toEqual([])
+  })
+  test('the axis starts at zero unless told otherwise', () => {
+    const ticks = (range: LayoutInput['range'], display: LayoutInput['display'] = 'line') => {
+      const { ticks } = layout({ series: series([500, 520]), range, display }).y
+      return [ticks[0]!, ticks.at(-1)!]
+    }
+    expect(ticks(undefined)[0]).toBe(0)
+    expect(ticks({ fromZero: true, min: 400 })[0]).toBe(0)
+    expect(ticks({ fromZero: false })[0]).toBeGreaterThanOrEqual(480)
+    expect(ticks({ fromZero: false }, 'bar')[0]).toBe(0)
+    expect(ticks({ fromZero: false, min: 400, max: 600 })).toEqual([400, 600])
+    // Nothing between them.
+    expect(ticks({ fromZero: false, min: 600, max: 400 })[0]).toBe(0)
+  })
+  test('trends and averages leave out what is not complete', () => {
+    expect(trendLine([1, 2, 3, 0], 3).map((value) => Math.round(value!))).toEqual([1, 2, 3, 4])
+    expect(trendLine([1, null, 3], 3).map((value) => Math.round(value!))).toEqual([1, 2, 3])
+    expect(trendLine([1], 1)).toEqual([null])
+    expect(trendLine([0, 0, 6], 3)[0]).toBeNull()
+    expect(trendLine([-2, 0, 2], 3)[0]).toBe(-2)
+    expect(movingAverage([1, 2, 3, null, 5], 2)).toEqual([null, 1.5, 2.5, null, null])
+    // Its own line has a place, too.
+    const { overlays } = layout({ series: series([1, 2]), overlays: [{ series: 0, kind: 'trend', data: [1, 9] }] })
+    expect(overlays[0]!.y[1]).toBeGreaterThanOrEqual(10)
+  })
   test('gaps stay gaps', () => {
     const { high } = layout({ series: series([1, null, 3]) })
     expect([...high[0]!].map(Number.isNaN)).toEqual([false, true, false])

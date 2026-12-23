@@ -7,6 +7,11 @@
 CREATE TABLE IF NOT EXISTS sessions
 (
     team_id Int64,
+    -- 0 when the day is at most one away from that of the time in the session's id. 1 when
+    -- it is further, as from a device with a wrong clock, and 2 when the id has no time.
+    -- First in the order, so that queries read their days, and besides them only the rare
+    -- rows that can be of any day.
+    apart UInt8,
     day Date,
     -- cityHash64(session_id)
     session_key UInt64,
@@ -34,7 +39,7 @@ CREATE TABLE IF NOT EXISTS sessions
 )
 ENGINE = AggregatingMergeTree
 PARTITION BY toYYYYMM(least(greatest(day, toDate('2010-01-01')), toDate('2040-01-01')))
-ORDER BY (team_id, day, session_key, distinct_id)
+ORDER BY (team_id, apart, day, session_key, distinct_id)
 SETTINGS fsync_after_insert = 1,
     fsync_part_directory = 1, min_compressed_bytes_to_fsync_after_merge = 1;
 
@@ -67,6 +72,8 @@ WITH bitShiftLeft(toUInt64(greatest(toUnixTimestamp64Micro(timestamp), 0)), 12)
     + cityHash64(uuid) % 4096 AS place
 SELECT
     team_id,
+    multiIf(substring(e.session_id, 15, 1) != '7', 2,
+        abs(dateDiff('day', UUIDv7ToDateTime(toUUIDOrZero(e.session_id), 'UTC'), timestamp)) > 1, 1, 0) AS apart,
     toDate(timestamp) AS day,
     cityHash64(e.session_id) AS session_key,
     distinct_id,
@@ -88,4 +95,4 @@ SELECT
     argMaxState(ifNull(p_external_click_url, ''), place) AS click_url
 FROM events AS e
 WHERE e.session_id != ''
-GROUP BY team_id, day, session_key, distinct_id;
+GROUP BY team_id, apart, day, session_key, distinct_id;

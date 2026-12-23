@@ -27,14 +27,16 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::actions;
 use crate::dates::{Clock, DateRange};
 use crate::events_query::EventsQuery;
-use crate::execute::{Database, Limits, Rows, RunError, count_values, fetch, walk};
+use crate::execute::{
+    Database, Limits, Rows, RunError, TOO_MUCH_MEMORY, count_values, fetch, walk,
+};
 use crate::filters::{Filters, Rules, Scope, constant, properties};
-use crate::hogql::ast::{self, ExprKind};
-use crate::hogql::build::{call, field, select};
+use crate::hogql::ast::{self, Expr, ExprKind};
+use crate::hogql::build::{self, call, field, select};
 use crate::hogql::schema::View;
 use crate::hogql::{
-    self, Action, Cohort, Compiled, Environment, Input, Inputs, Options, ParamValue, PropertyOwner,
-    PropertyType, channel_rules, compile, parse_query,
+    self, Action, Cohort, Compiled, Environment, Input, Inputs, Options, Param, ParamValue,
+    PropertyOwner, PropertyType, channel_rules, compile, parse_query,
 };
 use crate::insights::{CompareInput, Insight, laid_over};
 use crate::queue::{Need, Queue, Slot, Who};
@@ -45,9 +47,10 @@ use crate::work::aside;
 /// Queries that run at the same time. ClickHouse has 1.7 GB for them, its caches and
 /// its merges.
 const RUNNING: usize = 2;
-/// Long enough for all tiles of a few dashboards. Who closes the page leaves the queue.
+/// For work that nobody looks at, which can be done again later.
 const QUEUE_TIME: Duration = Duration::from_secs(300);
-/// A long query may have to wait for a few others of its kind.
+/// For people: on a slow server, some large dashboards at once take longer than five
+/// minutes. Who closes the page leaves the queue. Also for long queries of anyone.
 const LONG_QUEUE_TIME: Duration = Duration::from_secs(900);
 /// How often a query without enough memory runs again, and how long it waits before.
 const AGAIN: [Duration; 3] = [
@@ -307,6 +310,73 @@ impl Engine {
         self.answer(target, compiled, run.limits, run.max_age).await
     }
 
+    /// The time of the last event of these persons, from `recent` on or before it.
+    ///
+    /// Not in HogQL, which reads the column of every event to find the person after merges.
+    /// Here the index of `person_id` finds the few that matter. An event that is stored
+    /// twice has the same time, so there is no need for `FINAL` either.
+    pub(crate) async fn last_seen(
+        &self,
+        target: &Target,
+        persons: &[uuid::Uuid],
+        recent: DateTime<Utc>,
+        is_recent: bool,
+    ) -> Result<Vec<(String, Value)>, QueryError> {
+        let team = target.environment.team;
+        let ids = Param {
+            kind: "Array(UUID)",
+            value: ParamValue::List(persons.iter().map(ToString::to_string).collect()),
+        };
+        let mine = format!(
+            "SELECT DISTINCT distinct_id FROM person_overrides FINAL \
+             WHERE team_id = {team} AND is_deleted = 0 AND person_id IN {{p0:Array(UUID)}}"
+        );
+        let mine = Compiled::of_sql(mine, vec![ids.clone()], &["distinct_id"]);
+        let soon = Duration::from_secs(60);
+        let mine = self.answer(target, mine, Limits::default(), soon).await?;
+        let of_overrides = !mine.rows.rows.is_empty();
+        let time = format!(
+            "e.team_id = {team} AND e.timestamp {} {{p1:DateTime64(6, 'UTC')}}",
+            if is_recent { ">=" } else { "<" }
+        );
+        let moved = |which: &str| {
+            format!(
+                "(SELECT distinct_id, person_id FROM person_overrides FINAL \
+                 WHERE team_id = {team} AND is_deleted = 0{which})"
+            )
+        };
+        let mut sql = format!(
+            "SELECT toString(person) AS person, max(last) AS last FROM (\
+             SELECT e.person_id AS person, max(e.timestamp) AS last FROM events AS e \
+             WHERE {time} AND e.person_id IN {{p0:Array(UUID)}} \
+             AND e.distinct_id NOT IN (SELECT distinct_id FROM {}) GROUP BY person",
+            moved("")
+        );
+        if of_overrides {
+            // Events from before a merge have the old person.
+            let own = moved(" AND person_id IN {p0:Array(UUID)}");
+            sql += &format!(
+                " UNION ALL SELECT o.person_id AS person, max(e.timestamp) AS last \
+                 FROM events AS e INNER JOIN {own} AS o ON o.distinct_id = e.distinct_id \
+                 WHERE {time} AND e.distinct_id IN (SELECT distinct_id FROM {own}) GROUP BY person"
+            );
+        }
+        sql += ") GROUP BY person";
+        let recent = Param {
+            kind: "DateTime64(6, 'UTC')",
+            value: ParamValue::Text(recent.format("%Y-%m-%d %H:%M:%S%.6f").to_string()),
+        };
+        let query = Compiled::of_sql(sql, vec![ids, recent], &["person", "last"]);
+        let found = self.answer(target, query, Limits::default(), soon).await?;
+        let rows = found.rows.rows.into_iter();
+        Ok(rows
+            .filter_map(|row| match <[Value; 2]>::try_from(row) {
+                Ok([Value::String(person), last]) => Some((person, last)),
+                _ => None,
+            })
+            .collect())
+    }
+
     /// The distinct ids of persons, at most `limit` for each. Those that were not made by
     /// an SDK come first.
     pub(crate) async fn distinct_ids(
@@ -359,14 +429,14 @@ impl Engine {
             ("fold", team, &compiled.sql, &compiled.params, rules)
         ));
         let work = async {
-            let mut tries = self.tries(target, &compiled);
+            let mut tries = self.tries(target, &compiled, run.limits);
             let (all, took) = loop {
                 let slot = tries.slot().await?;
                 let mut all = S::default();
                 let add = |line: &[u8]| each(&mut all, line);
                 let start = Instant::now();
-                match walk(&self.database, &compiled, run.limits, slot, add).await {
-                    Err(RunError::Crowded) if tries.are_left() => {}
+                match walk(&self.database, &compiled, tries.limits, slot, add).await {
+                    Err(error) if tries.go_on(&error) => {}
                     done => {
                         done?;
                         break (all, start.elapsed());
@@ -409,7 +479,7 @@ impl Engine {
         Ok((self.results.try_get_with(key, work).await?, false))
     }
 
-    fn tries(&self, target: &Target, compiled: &Compiled) -> Tries<'_> {
+    fn tries(&self, target: &Target, compiled: &Compiled, limits: Limits) -> Tries<'_> {
         let params = compiled.params.0.iter().map(|param| match &param.value {
             ParamValue::Text(text) => text.len(),
             ParamValue::List(list) => list.iter().map(String::len).sum(),
@@ -419,6 +489,7 @@ impl Engine {
             who: (target.environment.team, target.user),
             bytes: compiled.sql.len() + params.sum::<usize>(),
             is_long: compiled.reads_whole_json(),
+            limits,
             done: 0,
         }
     }
@@ -437,12 +508,12 @@ impl Engine {
             (team, &compiled.sql, &compiled.params, limits.result_bytes)
         ));
         let work = async {
-            let mut tries = self.tries(target, &compiled);
+            let mut tries = self.tries(target, &compiled, limits);
             loop {
                 let slot = tries.slot().await?;
                 let start = Instant::now();
-                match fetch(&self.database, &compiled, limits, slot).await {
-                    Err(RunError::Crowded) if tries.are_left() => {}
+                match fetch(&self.database, &compiled, tries.limits, slot).await {
+                    Err(error) if tries.go_on(&error) => {}
                     done => return done.map(|body| (body, start.elapsed())),
                 }
             }
@@ -485,19 +556,38 @@ fn lasts(max_age: Duration, took: Duration) -> Duration {
     }
 }
 
+fn patience((_, user): Who, is_long: bool) -> Duration {
+    match is_long || user.is_some() {
+        true => LONG_QUEUE_TIME,
+        false => QUEUE_TIME,
+    }
+}
+
 /// The turns of one query. If there was no memory because of others, it gets another
-/// one, in which it runs alone.
+/// one, in which it runs alone. If it needs too much itself, it runs once more with one
+/// thread: each thread has groups of its own, so that needs less.
 struct Tries<'a> {
     queue: &'a Queue,
     who: Who,
     bytes: usize,
     is_long: bool,
+    limits: Limits,
     done: usize,
 }
 
 impl Tries<'_> {
-    fn are_left(&self) -> bool {
-        self.done <= AGAIN.len()
+    /// Whether it gets another turn after this error.
+    fn go_on(&mut self, error: &RunError) -> bool {
+        match error {
+            RunError::Crowded => self.done <= AGAIN.len(),
+            RunError::Limit(TOO_MUCH_MEMORY) if self.limits.threads > 1 => {
+                self.limits.threads = 1;
+                // Others may run next to it.
+                self.done -= 1;
+                true
+            }
+            _ => false,
+        }
     }
 
     async fn slot(&mut self) -> Result<Slot, RunError> {
@@ -506,10 +596,7 @@ impl Tries<'_> {
             alone: is_again,
             is_long: self.is_long,
         };
-        let patience = match self.is_long {
-            true => LONG_QUEUE_TIME,
-            false => QUEUE_TIME,
-        };
+        let patience = patience(self.who, self.is_long);
         let slot = self.queue.slot(self.who, self.bytes, need, patience);
         let slot = slot.await.ok_or(RunError::Busy)?;
         if is_again {
@@ -577,6 +664,7 @@ pub async fn load_target(
     environment.timezone = team.timezone.parse().unwrap_or(chrono_tz::Tz::UTC);
     environment.week_starts_monday = team.week_starts_monday;
     environment.person_properties_current = team.person_properties_current;
+    environment.person_names = team.person_names();
     environment.group_types = group_types;
     environment.merged_issues = issues;
     environment.path_cleaning = path_cleaning(&team.path_cleaning_filters);
@@ -744,6 +832,58 @@ struct Variable {
     value: Value,
     #[serde(default, rename = "isNull")]
     is_null: Option<bool>,
+    /// As the project has it. A query can also use a name that is not there any more.
+    #[serde(skip)]
+    known: Option<KnownVariable>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct KnownVariable {
+    code_name: String,
+    #[sqlx(rename = "type")]
+    kind: String,
+    default_value: Option<Value>,
+    is_multi: bool,
+}
+
+impl Variable {
+    /// The value as PostHog reads it: `replace_variables` in `posthog/hogql/variables.py`.
+    fn expr(&self, target: &Target) -> Result<Expr, hogql::Error> {
+        let kind = self.known.as_ref().map(|known| known.kind.as_str());
+        let is_multi = self.known.as_ref().is_some_and(|known| known.is_multi);
+        let default = self.known.as_ref();
+        let default = default.and_then(|known| known.default_value.as_ref());
+        let value = match &self.value {
+            _ if self.is_null == Some(true) => &Value::Null,
+            Value::Null => default.unwrap_or(&Value::Null),
+            value => value,
+        };
+        match (kind, value) {
+            // Always a list, also with a value from before it could have several.
+            (Some("List"), Value::Null) if is_multi => constant(&Value::Array(vec![])),
+            (Some("List"), Value::Array(_)) if is_multi => constant(value),
+            (Some("List"), one) if is_multi => Ok(build::array([constant(one)?])),
+            (Some("List"), Value::Array(list)) => constant(list.first().unwrap_or(&Value::Null)),
+            // `-7d` is a moment. Other texts are dates for ClickHouse to read.
+            (Some("Date"), Value::String(text)) if is_relative(text) => {
+                match target.clock.parse(text) {
+                    Some((time, _)) => Ok(time.into()),
+                    None => constant(value),
+                }
+            }
+            _ => constant(value),
+        }
+    }
+}
+
+fn is_relative(text: &str) -> bool {
+    let text = text.strip_prefix('-').unwrap_or(text);
+    let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let mut letters = rest.chars();
+    letters
+        .next()
+        .is_some_and(|unit| "hdwmqysHDWMQY".contains(unit))
+        && ["", "Start", "End"].contains(&letters.as_str())
 }
 
 /// Filters of a dashboard.
@@ -766,6 +906,33 @@ pub(crate) fn read<T: for<'de> Deserialize<'de>>(attr: &str, value: &Value) -> R
 }
 
 impl HogQlQuery {
+    /// Finds the variables of the project that the query uses.
+    pub(crate) async fn look_up(
+        &mut self,
+        postgres: &sqlx::PgPool,
+        target: &Target,
+    ) -> Result<(), ApiError> {
+        let Some(variables) = self.variables.as_mut().filter(|all| !all.is_empty()) else {
+            return Ok(());
+        };
+        let names: Vec<&str> = variables.values().map(|v| v.code_name.as_str()).collect();
+        let known: Vec<KnownVariable> = sqlx::query_as(
+            "SELECT code_name, type, default_value, is_multi FROM query_variables \
+             WHERE project_id = $1 AND code_name = ANY($2)",
+        )
+        .bind(target.team.project_id)
+        .bind(&names)
+        .fetch_all(postgres)
+        .await?;
+        for one in known {
+            let mut own = variables.values_mut();
+            if let Some(variable) = own.find(|own| own.code_name == one.code_name) {
+                variable.known = Some(one);
+            }
+        }
+        Ok(())
+    }
+
     /// Lays the filters and variables of a dashboard over those of the query.
     pub(crate) fn overlay(
         &mut self,
@@ -819,14 +986,8 @@ impl HogQlQuery {
             inputs.set(name, constant(value)?);
         }
         for variable in self.variables.iter().flat_map(BTreeMap::values) {
-            let value = match variable.is_null {
-                Some(true) => &Value::Null,
-                _ => &variable.value,
-            };
-            inputs.set(
-                format!("variables.{}", variable.code_name),
-                constant(value)?,
-            );
+            let name = format!("variables.{}", variable.code_name);
+            inputs.set(name, variable.expr(target)?);
         }
         let none = HogQlFilters::default();
         let given = self.filters.as_ref().unwrap_or(&none);
@@ -939,6 +1100,7 @@ impl Engine {
             request.filters_override.as_ref(),
             request.variables_override.as_ref(),
         )?;
+        node.look_up(&self.postgres, target).await?;
         let text = node.query.clone();
         let author = |error: QueryError| error.for_author(&text);
         let own = target.clone();
@@ -1048,12 +1210,14 @@ impl QueryEngine for Engine {
             "ActorsQuery"
             | "InsightActorsQuery"
             | "StickinessActorsQuery"
-            | "FunnelsActorsQuery" => insight.actors(&laid_under(node, &request)?).await,
+            | "FunnelsActorsQuery"
+            | "FunnelCorrelationActorsQuery" => insight.actors(&laid_under(node, &request)?).await,
             "InsightActorsQueryOptions" => {
                 let node = laid_under(node, &request)?;
                 insight.actors_options(&node).await
             }
             "FunnelsQuery" => insight.funnels(&laid_over(node, &request)?).await,
+            "FunnelCorrelationQuery" => insight.correlation(&laid_under(node, &request)?).await,
             "HogQLQuery" => self.hogql(&target, node, &request).await,
             "EventsQuery" => self.events(&target, node).await,
             kind if traces::KINDS.contains(&kind) => {
@@ -1111,7 +1275,8 @@ pub(crate) const MAX_PEOPLE: usize = 1_000_000;
 
 impl Engine {
     async fn hogql_people(&self, target: &Target, node: &Value) -> Result<People, ApiError> {
-        let node: HogQlQuery = read("query", node)?;
+        let mut node: HogQlQuery = read("query", node)?;
+        node.look_up(&self.postgres, target).await?;
         let author = |error: QueryError| error.for_author(&node.query);
         let made = || {
             let mut query = parse_query(&node.query)?;
@@ -1185,6 +1350,15 @@ pub async fn target(context: &Context, team: Arc<Team>) -> Result<Target, ApiErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A person who looks at the page gets an answer and no error, however slow it is.
+    #[test]
+    fn people_wait_as_long_as_long_queries() {
+        let (team, user) = (TeamId(1), Some(app_core::ids::UserId(1)));
+        assert_eq!(patience((team, user), false), LONG_QUEUE_TIME);
+        assert_eq!(patience((team, None), true), LONG_QUEUE_TIME);
+        assert_eq!(patience((team, None), false), QUEUE_TIME);
+    }
 
     #[test]
     fn slow_results_last_longer() {

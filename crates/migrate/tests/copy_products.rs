@@ -196,6 +196,16 @@ INSERT INTO posthog_errortrackingissuetag VALUES
   ('00000000-0000-4000-8000-000000000a87', 1, '00000000-0000-4000-8000-000000000a02', 'pay', false, 'manual', '2025-01-01Z', '2025-01-02Z'),
   ('00000000-0000-4000-8000-000000000a88', 1, '00000000-0000-4000-8000-000000000a03', 'pay', false, 'rule', '2025-01-01Z', '2025-01-02Z'),
   ('00000000-0000-4000-8000-000000000a89', 1, '00000000-0000-4000-8000-000000000a03', 'lost', true, 'manual', '2025-01-01Z', '2025-01-02Z');
+CREATE TABLE logs_logsview (id uuid PRIMARY KEY, team_id int, short_id varchar(12), name varchar(400), filters jsonb, columns jsonb, pinned bool, created_by_id int, created_at timestamptz, updated_at timestamptz);
+INSERT INTO logs_logsview VALUES ('00000000-0000-4000-8000-000000000c01', 1, 'aaaa1111', 'Errors', '{"severityLevels": ["error"], "filterGroup": {"type": "AND", "values": []}}', NULL, true, 1, '2025-01-01Z', '2025-01-02Z');
+CREATE TABLE tracing_tracingview (id uuid PRIMARY KEY, team_id int, short_id varchar(12), name varchar(400), filters jsonb, pinned bool, created_by_id int, created_at timestamptz, updated_at timestamptz);
+INSERT INTO tracing_tracingview VALUES ('00000000-0000-4000-8000-000000000c02', 1, 'aaaa1111', 'Slow', '{"orderBy": "duration"}', false, NULL, '2025-01-01Z', '2025-01-02Z');
+CREATE TABLE logs_logsexclusionrule (id uuid PRIMARY KEY, team_id int, name varchar(255), enabled bool, priority int, rule_type varchar(32), scope_service varchar(512), scope_path_pattern varchar(1024), scope_attribute_filters jsonb, config jsonb, source varchar(16), version int, created_by_id int, created_at timestamptz, updated_at timestamptz);
+INSERT INTO logs_logsexclusionrule VALUES ('00000000-0000-4000-8000-000000000c03', 1, 'Less', true, 2, 'severity_sampling', NULL, NULL, '[]', '{"actions": {"DEBUG": {"type": "drop"}}}', 'logs', 3, 1, '2025-01-01Z', '2025-01-02Z');
+CREATE TABLE logs_teamlogsconfig (team_id int PRIMARY KEY, logs_distinct_id_attribute_keys varchar(200)[], logs_session_id_attribute_keys varchar(200)[]);
+INSERT INTO logs_teamlogsconfig VALUES (1, '{posthogDistinctId,customer}', '{sessionId}');
+CREATE TABLE tracing_teamtracingconfig (team_id int PRIMARY KEY, tracing_distinct_id_attribute_keys varchar(200)[], tracing_session_id_attribute_keys varchar(200)[], retention_days int);
+INSERT INTO tracing_teamtracingconfig VALUES (1, '{customer,buyer}', NULL, 30);
 "#;
 
 const SENDS: &str = "SELECT 'alerts' AS what, id::text, enabled FROM alerts UNION ALL \
@@ -621,6 +631,34 @@ async fn the_cutover(fixture: &Fixture, data: &std::path::Path, key: &str) {
     assert_eq!(rows(fixture, next).await, json!([{"later": true}]));
 }
 
+async fn views_and_rules_of_logs(fixture: &Fixture) {
+    let views = "SELECT product, short_id, name, filters->>'orderBy' AS sort, pinned, created_by \
+                 FROM logs_views ORDER BY product";
+    assert_eq!(
+        rows(fixture, views).await,
+        json!([
+            {"product": "logs", "short_id": "aaaa1111", "name": "Errors", "sort": null,
+             "pinned": true, "created_by": 1},
+            {"product": "tracing", "short_id": "aaaa1111", "name": "Slow", "sort": "duration",
+             "pinned": false, "created_by": null},
+        ])
+    );
+    let settings = "SELECT retention_days, traces_retention_days, distinct_id_attribute_keys AS people, \
+                    session_id_attribute_keys AS sessions FROM logs_settings";
+    assert_eq!(
+        rows(fixture, settings).await,
+        json!([{"retention_days": null, "traces_retention_days": 30,
+                "people": ["customer", "buyer"], "sessions": []}])
+    );
+
+    let rules = "SELECT name, enabled, priority, config->'actions'->'DEBUG'->>'type' AS debug \
+                 FROM logs_sampling_rules";
+    assert_eq!(
+        rows(fixture, rules).await,
+        json!([{"name": "Less", "enabled": true, "priority": 2, "debug": "drop"}])
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn newer_products_arrive_and_wait_for_the_cutover() {
     let mut fixture = Fixture::new("copy_products").await;
@@ -667,6 +705,7 @@ async fn newer_products_arrive_and_wait_for_the_cutover() {
     Box::pin(reports_exports_and_prompts(&fixture, &found)).await;
     let key = Box::pin(issues_and_symbols(&fixture, &found, &data)).await;
     Box::pin(experiments_and_surveys(&fixture, &found)).await;
+    Box::pin(views_and_rules_of_logs(&fixture)).await;
     Box::pin(a_second_copy(&fixture, &key)).await;
     Box::pin(the_cutover(&fixture, &data, &key)).await;
     Box::pin(the_way_back(&fixture)).await;

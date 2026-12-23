@@ -45,7 +45,7 @@ use clock::{Clock, RealClock};
 pub use http::{check_large, remember_peer};
 pub use keys::SCOPE_OBJECTS;
 use limits::{Limits, Place, Queues, Running};
-pub use login::reset_link;
+pub use login::{make_instance_admin, reset_link};
 use mail::{Mailer, SmtpMailer};
 
 #[derive(Debug, thiserror::Error)]
@@ -185,6 +185,10 @@ impl TeamDirectory for Accounts {
         self.directory.by_token(token).await
     }
 
+    async fn by_token_to_store(&self, token: &str) -> Result<Option<Arc<Team>>, ApiError> {
+        self.directory.by_token_to_store(token).await
+    }
+
     async fn by_id(&self, id: TeamId) -> Result<Option<Arc<Team>>, ApiError> {
         self.directory.by_id(id).await
     }
@@ -246,9 +250,10 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(login::request_reset),
         routes!(login::check_reset),
         routes!(login::complete_reset),
-        routes!(me::get_me, me::update_me),
+        routes!(me::get_me, me::update_me, me::delete_me),
         routes!(me::request_email_verification),
         routes!(me::verify_email),
+        routes!(me::change_email),
         routes!(me::two_factor_status),
         routes!(me::two_factor_start),
         routes!(me::two_factor_validate),

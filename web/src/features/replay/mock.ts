@@ -38,20 +38,58 @@ function invent(index: number): Recording {
   }
 }
 
+const invented = (): Playlist[] => [
+  {
+    short_id: 'pl-errors',
+    name: 'Broken checkouts',
+    description: 'For the payment team.',
+    filters: { search: { errors: true, from: '-7d' } },
+    recording_count: 0,
+    created_by: null,
+    created_at: new Date(Date.now() - 86_400 * SECOND).toISOString(),
+  },
+  {
+    // As it is after a move from PostHog.
+    short_id: 'pl-posthog',
+    name: 'Slow checkouts',
+    description: '',
+    filters: {
+      date_from: '-14d',
+      date_to: null,
+      duration: [{ type: 'recording', key: 'active_seconds', operator: 'gt', value: 25 }],
+      filter_test_accounts: true,
+      filter_group: {
+        type: 'AND',
+        values: [
+          {
+            type: 'AND',
+            values: [
+              { type: 'person', key: 'plan', operator: 'exact', value: ['pro'] },
+              { type: 'actions', id: 4, name: 'Signed up' },
+              { type: 'recording', key: 'snapshot_source', operator: 'exact', value: ['web'] },
+            ],
+          },
+          {
+            type: 'OR',
+            values: [
+              { type: 'event', key: '$browser', operator: 'exact', value: ['Chrome'] },
+              { type: 'event', key: '$browser', operator: 'exact', value: ['Safari'] },
+            ],
+          },
+        ],
+      },
+      order: 'start_time',
+    },
+    recording_count: 0,
+    created_by: null,
+    created_at: new Date(Date.now() - 2 * 86_400 * SECOND).toISOString(),
+  },
+]
+
 /** Tests can look at this and change it: `replay(world).recordings`. */
 export const replay = mockState(() => ({
   recordings: Array.from({ length: 60 }, (_, index) => invent(index)),
-  playlists: [
-    {
-      short_id: 'pl-errors',
-      name: 'Broken checkouts',
-      description: 'For the payment team.',
-      filters: { search: { errors: true, from: '-7d' } },
-      recording_count: 0,
-      created_by: null,
-      created_at: new Date(Date.now() - 86_400 * SECOND).toISOString(),
-    },
-  ] as Playlist[],
+  playlists: invented(),
   items: new Map<string, string[]>([['pl-errors', ['session-0', 'session-4']]]),
   /** By the id of the recording. */
   sharing: new Map<string, Sharing>(),

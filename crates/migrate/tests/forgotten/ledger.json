@@ -1,0 +1,870 @@
+{
+  "columns": {
+    "event_definitions_eventdefinitionmetadata": {
+      "lost": {
+        "default_columns": "columns of the list of this event",
+        "owner_id": "who looks after the event"
+      },
+      "own": [
+        "updated_at",
+        "verified_at",
+        "team_id",
+        "updated_by_id",
+        "verified_by_id"
+      ]
+    },
+    "event_definitions_propertydefinitionmetadata": {
+      "own": [
+        "updated_at",
+        "verified_at",
+        "team_id",
+        "updated_by_id",
+        "verified_by_id"
+      ]
+    },
+    "logs_teamlogsconfig": {
+      "elsewhere": {
+        "logs_distinct_id_attribute_key": "PostHog has put it into the list",
+        "logs_distinct_id_attribute_keys": "read with a name made of two parts",
+        "logs_session_id_attribute_keys": "read with a name made of two parts"
+      },
+      "lost": {
+        "logs_pattern_message_keys": "fields that hold the message for patterns"
+      }
+    },
+    "posthog_action": {
+      "elsewhere": {
+        "slack_message_format": "check others: actions that post to chat"
+      },
+      "own": [
+        "team_id",
+        "is_calculating",
+        "last_calculated_at",
+        "bytecode",
+        "bytecode_error",
+        "embedding_last_synced_at",
+        "last_summarized_at",
+        "summary",
+        "embedding_version"
+      ]
+    },
+    "posthog_actionstep": {
+      "elsewhere": {
+        "event": "read by the converter",
+        "href": "read by the converter",
+        "href_matching": "read by the converter",
+        "selector": "read by the converter",
+        "tag_name": "read by the converter",
+        "text_matching": "read by the converter",
+        "url": "read by the converter",
+        "url_matching": "read by the converter"
+      }
+    },
+    "posthog_alertconfiguration": {
+      "elsewhere": {
+        "investigation_gates_notifications": "the copy names alerts with AI",
+        "investigation_inconclusive_action": "the copy names alerts with AI"
+      },
+      "own": [
+        "next_check_at",
+        "owner_changed_at"
+      ]
+    },
+    "posthog_alertsubscription": {
+      "own": [
+        "id",
+        "created_at",
+        "created_by_id"
+      ]
+    },
+    "posthog_annotation": {
+      "elsewhere": {
+        "recording_id": "the copy names those of a recording"
+      },
+      "lost": {
+        "hidden_in_user_interface": "hidden ones are shown after the move. There is a column for it here"
+      },
+      "own": [
+        "creation_type",
+        "apply_all",
+        "is_emoji"
+      ]
+    },
+    "posthog_asyncdeletion": {
+      "own": [
+        "group_type_index",
+        "created_by_id"
+      ]
+    },
+    "posthog_batchexport": {
+      "lost": {
+        "end_at": "does not run after",
+        "interval_offset": "hour or day at which it runs",
+        "start_at": "does not run before",
+        "timezone": "zone of the day of an export"
+      },
+      "own": [
+        "source_id",
+        "last_paused_at",
+        "incremental_mode"
+      ]
+    },
+    "posthog_batchexportdestination": {
+      "elsewhere": {
+        "integration_id": "the copy names a key that is stored elsewhere"
+      }
+    },
+    "posthog_buttontile": {
+      "own": [
+        "last_modified_by_id"
+      ]
+    },
+    "posthog_cohort": {
+      "own": [
+        "is_calculating",
+        "last_calculation",
+        "pending_version",
+        "last_error_at",
+        "cohort_type",
+        "last_calculation_duration_ms",
+        "last_backfill_person_properties_at",
+        "last_realtime_cohort_calculation_at",
+        "last_backfill_events_at",
+        "filters_shape_hash",
+        "behavioral_filters_shape_hash",
+        "condition_type",
+        "person_filters_shape_hash",
+        "last_import_total_count",
+        "last_import_unmatched_count",
+        "realtime_enabled_at",
+        "realtime_ready_notify_user_id"
+      ]
+    },
+    "posthog_dashboard": {
+      "lost": {
+        "breakdown_colors": "fixed colours of breakdown values",
+        "data_color_theme_id": "colours of the dashboard",
+        "quick_filter_ids": "quick filters on top of the dashboard"
+      },
+      "own": [
+        "last_accessed_at",
+        "creation_mode",
+        "deprecated_tags",
+        "last_refresh"
+      ]
+    },
+    "posthog_dashboarditem": {
+      "lost": {
+        "last_modified_by_id": "who has changed it last. There is a column for it here"
+      },
+      "own": [
+        "filters_hash",
+        "query_metadata",
+        "refreshing",
+        "is_sample",
+        "refresh_attempt",
+        "last_refresh",
+        "funnel",
+        "deprecated_tags",
+        "dive_dashboard_id"
+      ]
+    },
+    "posthog_dashboardtile": {
+      "lost": {
+        "badge": "badge of a tile",
+        "transparent_background": "a tile without background"
+      },
+      "own": [
+        "filters_hash",
+        "last_refresh",
+        "refresh_attempt",
+        "refreshing"
+      ]
+    },
+    "posthog_dashboardwidget": {
+      "own": [
+        "last_modified_by_id"
+      ]
+    },
+    "posthog_earlyaccessfeature": {
+      "lost": {
+        "assigned_role_id": "who looks after it",
+        "assigned_user_id": "who looks after it"
+      }
+    },
+    "posthog_errortrackingassignmentrule": {
+      "own": [
+        "bytecode"
+      ]
+    },
+    "posthog_errortrackinggroupingrule": {
+      "own": [
+        "bytecode"
+      ]
+    },
+    "posthog_errortrackingissue": {
+      "lost": {
+        "resolved_until": "resolved until a release or a time"
+      },
+      "own": [
+        "last_received_at",
+        "latest_release_id",
+        "latest_release_created_at"
+      ]
+    },
+    "posthog_errortrackingissuetag": {
+      "own": [
+        "probability",
+        "model",
+        "question_version",
+        "set_by_id"
+      ]
+    },
+    "posthog_errortrackingissuetagrule": {
+      "elsewhere": {
+        "question": "the copy names rules that ask AI"
+      },
+      "lost": {
+        "color": "colour of the tag"
+      },
+      "own": [
+        "bytecode",
+        "version"
+      ]
+    },
+    "posthog_errortrackingseverityrule": {
+      "own": [
+        "bytecode"
+      ]
+    },
+    "posthog_errortrackingstackframe": {
+      "own": [
+        "resolved",
+        "symbol_set_id"
+      ]
+    },
+    "posthog_errortrackingsuppressionrule": {
+      "own": [
+        "bytecode",
+        "built_in_key",
+        "built_in_hash"
+      ]
+    },
+    "posthog_evaluationcontext": {
+      "own": [
+        "hidden_from_suggestions"
+      ]
+    },
+    "posthog_eventdefinition": {
+      "lost": {
+        "enforcement_mode": "refuses events that do not fit their schema",
+        "ingestion_stopped_at": "event that is dropped when it arrives",
+        "promoted_property": "property shown next to the event",
+        "scheduled_deletion_at": "event that is about to be deleted"
+      },
+      "own": [
+        "volume_30_day",
+        "query_usage_30_day",
+        "team_id"
+      ]
+    },
+    "posthog_experiment": {
+      "elsewhere": {
+        "feature_flag_rule_snapshot": "the copy names those of one rule"
+      },
+      "own": [
+        "exposure_preaggregation_enabled",
+        "status",
+        "flag_cleanup_task_id",
+        "repository"
+      ]
+    },
+    "posthog_experimentsavedmetric": {
+      "own": [
+        "metadata"
+      ]
+    },
+    "posthog_featureflag": {
+      "lost": {
+        "has_enriched_analytics": "more events about its use",
+        "last_modified_by_id": "who has changed it last",
+        "rollback_conditions": "switches the flag off by itself when errors or a number rise",
+        "usage_dashboard_id": "link to the dashboard with its use"
+      },
+      "own": [
+        "performed_rollback",
+        "last_called_at",
+        "condition_ids",
+        "replica_of_id",
+        "rollback_suggestions_disabled"
+      ]
+    },
+    "posthog_group": {
+      "own": [
+        "properties_last_updated_at",
+        "properties_last_operation"
+      ]
+    },
+    "posthog_grouptypemapping": {
+      "lost": {
+        "default_columns": "columns of the list of groups",
+        "detail_dashboard_id": "dashboard on the page of a group"
+      },
+      "own": [
+        "team_id"
+      ]
+    },
+    "posthog_hogfunction": {
+      "lost": {
+        "draft": "a change that is not published yet"
+      },
+      "own": [
+        "icon_url",
+        "bytecode",
+        "transpiled",
+        "inputs_schema",
+        "hog_function_template_id",
+        "execution_order",
+        "batch_export_id",
+        "draft_updated_at",
+        "last_terraform_read_at"
+      ]
+    },
+    "posthog_insightvariable": {
+      "own": [
+        "updated_at",
+        "created_by_id",
+        "team_id"
+      ]
+    },
+    "posthog_llmprompt": {
+      "own": [
+        "updated_at",
+        "is_latest"
+      ]
+    },
+    "posthog_llmpromptdependency": {
+      "own": [
+        "id",
+        "parent_name",
+        "child_name",
+        "child_version",
+        "child_label",
+        "created_at",
+        "prompt_id",
+        "team_id"
+      ]
+    },
+    "posthog_llmpromptlabel": {
+      "own": [
+        "created_by_id"
+      ]
+    },
+    "posthog_organization": {
+      "elsewhere": {
+        "default_role_id": "check access: there are no roles"
+      },
+      "lost": {
+        "default_anonymize_ips": "new projects drop client addresses",
+        "default_experiment_stats_method": "method of new experiments",
+        "is_ai_data_processing_approved": "whether AI may see the data",
+        "is_member_join_email_enabled": "mail to members when somebody joins",
+        "logo_media_id": "logo of the organisation",
+        "member_notice": "text shown to members"
+      },
+      "own": [
+        "updated_at",
+        "personalization",
+        "setup_section_2_completed",
+        "plugins_access_level",
+        "for_internal_metrics",
+        "available_features",
+        "domain_whitelist",
+        "usage",
+        "customer_id",
+        "never_drop_data",
+        "customer_trust_scores",
+        "is_platform",
+        "is_not_active_reason",
+        "is_ai_training_opted_in",
+        "is_ai_training_locked",
+        "is_ai_training_cta_shown",
+        "has_active_subscription",
+        "is_ai_data_processing_locked"
+      ]
+    },
+    "posthog_organizationinvite": {
+      "lost": {
+        "message": "text in the invite"
+      },
+      "own": [
+        "updated_at",
+        "emailing_attempt_made",
+        "first_name",
+        "is_setup_delegation",
+        "email_suppressed"
+      ]
+    },
+    "posthog_organizationmembership": {
+      "own": [
+        "updated_at",
+        "invited_by_id"
+      ]
+    },
+    "posthog_person": {
+      "elsewhere": {
+        "created_at": "read by the copy of persons under its real name",
+        "is_deleted": "read by the copy of persons under its real name",
+        "is_identified": "read by the copy of persons under its real name",
+        "properties": "read by the copy of persons under its real name",
+        "team_id": "read by the copy of persons under its real name",
+        "uuid": "read by the copy of persons under its real name",
+        "version": "read by the copy of persons under its real name"
+      },
+      "own": [
+        "is_user_id",
+        "properties_last_updated_at",
+        "properties_last_operation"
+      ]
+    },
+    "posthog_personalapikey": {
+      "lost": {
+        "description": "text about the key"
+      },
+      "own": [
+        "last_rolled_at",
+        "provisioned_by_id"
+      ]
+    },
+    "posthog_personlessdistinctid": {
+      "own": [
+        "is_merged",
+        "created_at"
+      ]
+    },
+    "posthog_project": {
+      "lost": {
+        "logo_media_id": "logo of the project",
+        "product_description": "text about the project"
+      },
+      "own": [
+        "updated_at",
+        "deletion_scheduled_at"
+      ]
+    },
+    "posthog_projectsecretapikey": {
+      "own": [
+        "last_rolled_at",
+        "created_by_id"
+      ]
+    },
+    "posthog_propertydefinition": {
+      "own": [
+        "is_numerical",
+        "volume_30_day",
+        "query_usage_30_day",
+        "property_type_format",
+        "team_id",
+        "warehouse_origin"
+      ]
+    },
+    "posthog_scheduledchange": {
+      "elsewhere": {
+        "change_request_id": "check others: change requests"
+      },
+      "own": [
+        "failure_reason",
+        "failure_count"
+      ]
+    },
+    "posthog_sessionrecording": {
+      "elsewhere": {
+        "active_seconds": "read from ClickHouse",
+        "click_count": "read from ClickHouse",
+        "console_error_count": "read from ClickHouse",
+        "console_log_count": "read from ClickHouse",
+        "console_warn_count": "read from ClickHouse",
+        "duration": "read from ClickHouse",
+        "end_time": "read from ClickHouse",
+        "inactive_seconds": "read from ClickHouse",
+        "keypress_count": "read from ClickHouse",
+        "mouse_activity_count": "read from ClickHouse",
+        "start_time": "read from ClickHouse",
+        "start_url": "read from ClickHouse"
+      }
+    },
+    "posthog_sessionrecordingplaylist": {
+      "lost": {
+        "pinned": "pinned at the top of the list"
+      },
+      "own": [
+        "last_modified_at",
+        "is_static",
+        "last_counted_at",
+        "last_modified_by_id"
+      ]
+    },
+    "posthog_sessionrecordingplaylistitem": {
+      "own": [
+        "created_at"
+      ]
+    },
+    "posthog_sharingconfiguration": {
+      "elsewhere": {
+        "interviewee_context_id": "the copy names links to something else",
+        "notebook_id": "the copy names links to something else"
+      }
+    },
+    "posthog_subscription": {
+      "elsewhere": {
+        "ai_prompt_config": "the copy names reports by AI",
+        "ai_query_plan": "the copy names reports by AI",
+        "integration_id": "the copy names those through an app",
+        "prompt": "the copy names reports by AI",
+        "summary_prompt_guide": "the copy names summaries by AI"
+      },
+      "lost": {
+        "delivery_config": "size of the pictures"
+      }
+    },
+    "posthog_survey": {
+      "own": [
+        "iteration_start_dates",
+        "response_sampling_daily_limits",
+        "internal_response_sampling_flag_id",
+        "is_publicly_shareable",
+        "headline_response_count"
+      ]
+    },
+    "posthog_tag": {
+      "own": [
+        "team_id"
+      ]
+    },
+    "posthog_taggeditem": {
+      "own": [
+        "ticket_id",
+        "account_id",
+        "endpoint_id",
+        "replay_scanner_id"
+      ]
+    },
+    "posthog_text": {
+      "own": [
+        "last_modified_by_id",
+        "agent_context"
+      ]
+    },
+    "posthog_uploadedmedia": {
+      "own": [
+        "project_id",
+        "purpose",
+        "size_bytes",
+        "height",
+        "width",
+        "serving_disabled_at"
+      ]
+    },
+    "posthog_user": {
+      "lost": {
+        "events_column_config": "columns of the list of events",
+        "hedgehog_config": "the hedgehog",
+        "partial_notification_settings": "which mails somebody has turned off",
+        "passkeys_enabled_for_2fa": "a passkey as second factor: without a device for codes the password alone is enough here",
+        "shortcut_position": "place of the shortcuts",
+        "theme_mode": "light or dark",
+        "toolbar_mode": "toolbar on or off",
+        "ui_configuration": "settings of the SQL editor and others"
+      },
+      "own": [
+        "last_login",
+        "temporary_token",
+        "distinct_id",
+        "email_opt_in",
+        "anonymize_data",
+        "pending_email",
+        "requested_password_reset_at",
+        "has_seen_product_intro_for",
+        "strapi_id",
+        "role_at_organization",
+        "allow_sidebar_suggestions",
+        "allow_impersonation",
+        "requested_2fa_reset_at",
+        "onboarding_skipped_at",
+        "onboarding_skipped_reason",
+        "onboarding_skipped_organization_id",
+        "onboarding_delegated_to_organization_id",
+        "onboarding_delegation_accepted_at",
+        "onboarding_delegated_to_invite_id",
+        "hide_mcp_hints",
+        "credentials_reviewed_at"
+      ]
+    },
+    "posthog_webauthncredential": {
+      "own": [
+        "algorithm"
+      ]
+    },
+    "tracing_teamtracingconfig": {
+      "elsewhere": {
+        "tracing_distinct_id_attribute_keys": "read with a name made of two parts",
+        "tracing_session_id_attribute_keys": "read with a name made of two parts"
+      },
+      "own": [
+        "retention_last_updated"
+      ]
+    }
+  },
+  "empty_here": {
+    "actions": {
+      "own": [
+        "deleted_at"
+      ]
+    },
+    "ai_prompts": {
+      "own": [
+        "archived_at"
+      ]
+    },
+    "alerts": {
+      "own": [
+        "next_check_at",
+        "version"
+      ]
+    },
+    "annotations": {
+      "lost": {
+        "hidden": "hidden ones are shown after the move"
+      }
+    },
+    "batch_exports": {
+      "own": [
+        "deleted_at",
+        "disabled_reason"
+      ]
+    },
+    "cohorts": {
+      "own": [
+        "deleted_at"
+      ]
+    },
+    "dashboards": {
+      "lost": {
+        "last_accessed_at": "when it was looked at last"
+      },
+      "own": [
+        "deleted_at"
+      ]
+    },
+    "destinations": {
+      "own": [
+        "deleted_at",
+        "disabled_reason",
+        "failing_since",
+        "failures",
+        "paused_until"
+      ]
+    },
+    "error_issues": {
+      "own": [
+        "spiked_at"
+      ]
+    },
+    "experiments": {
+      "own": [
+        "deleted_at"
+      ]
+    },
+    "feature_flags": {
+      "own": [
+        "deleted_at"
+      ]
+    },
+    "insights": {
+      "lost": {
+        "last_modified_by": "who has changed it last"
+      },
+      "own": [
+        "deleted_at"
+      ]
+    },
+    "logs_settings": {
+      "elsewhere": {
+        "daily_limit_mb": "PostHog has no such limit"
+      },
+      "own": [
+        "updated_at"
+      ]
+    },
+    "organizations": {
+      "own": [
+        "deletion_requested_at"
+      ]
+    },
+    "passkeys": {
+      "elsewhere": {
+        "last_used_at": "PostHog does not store it"
+      }
+    },
+    "projects": {
+      "own": [
+        "deletion_requested_at"
+      ]
+    },
+    "recording_deletions": {
+      "own": [
+        "requested_at"
+      ]
+    },
+    "recording_playlists": {
+      "own": [
+        "deleted_at"
+      ]
+    },
+    "subscriptions": {
+      "own": [
+        "sealed_url"
+      ]
+    },
+    "surveys": {
+      "own": [
+        "paused_until"
+      ]
+    },
+    "team_secret_keys": {
+      "own": [
+        "revoked_at"
+      ]
+    },
+    "teams": {
+      "elsewhere": {
+        "event_retention_days": "check names the tables with it. A PostHog of your own never enforces it"
+      },
+      "own": [
+        "deletion_requested_at"
+      ]
+    },
+    "users": {
+      "elsewhere": {
+        "settings": "see theme_mode and others of posthog_user"
+      }
+    }
+  },
+  "queries": {
+    "ChartSettings": {
+      "elsewhere": {
+        "leftYAxisSettings": "its own keys are named",
+        "rightYAxisSettings": "its own keys are named"
+      }
+    },
+    "DashboardFilter": {
+      "elsewhere": {
+        "metricFilters": "metrics are named as left behind",
+        "metricVariables": "the converter names it"
+      }
+    },
+    "DataVisualizationNode": {
+      "elsewhere": {
+        "tableSettings": "its own keys are named"
+      }
+    },
+    "FunnelsFilter": {
+      "elsewhere": {
+        "hiddenLegendBreakdowns": "the converter makes hidden results of it"
+      },
+      "own": [
+        "customAggregationTarget",
+        "useUdf"
+      ]
+    },
+    "InsightVizNode": {
+      "own": [
+        "hidePersonsModal",
+        "hideTooltipOnScroll",
+        "showCorrelationTable",
+        "showFilters",
+        "showHeader",
+        "showLastComputation",
+        "showLastComputationRefresh",
+        "showResults",
+        "showTable",
+        "suppressSessionAnalysisWarning",
+        "vizSpecificOptions"
+      ]
+    },
+    "LifecycleQuery": {
+      "own": [
+        "customAggregationTarget"
+      ]
+    },
+    "RetentionFilter": {
+      "own": [
+        "customAggregationTarget"
+      ]
+    },
+    "StickinessFilter": {
+      "elsewhere": {
+        "hiddenLegendIndexes": "the converter makes hidden results of it"
+      }
+    },
+    "TrendsFilter": {
+      "elsewhere": {
+        "hiddenLegendIndexes": "the converter makes hidden results of it"
+      },
+      "own": [
+        "hideWeekends"
+      ]
+    },
+    "TrendsQuery": {
+      "elsewhere": {
+        "marketingAnalyticsCostFallback": "needs the data warehouse, which is named"
+      }
+    }
+  },
+  "settings": {
+    "lost": {
+      "autocapture_exceptions_errors_to_ignore": "errors that browsers must not send",
+      "conversations_enabled": "support conversations",
+      "conversations_settings": "support conversations",
+      "correlation_config": "what correlation leaves out",
+      "data_attributes": "attributes that name an element",
+      "default_data_theme": "colours of charts",
+      "default_evaluation_contexts_enabled": "contexts for new flags",
+      "default_experiment_confidence_level": "confidence level of new experiments",
+      "experiment_recalculation_time": "time at which experiments are calculated",
+      "feature_flag_confirmation_enabled": "a question before a flag is changed",
+      "feature_flag_confirmation_message": "text of that question",
+      "inject_web_apps": "apps in the browser",
+      "live_events_columns": "columns of the list of events",
+      "product_tours_opt_in": "product tours",
+      "receive_org_level_activity_logs": "activity of the organisation as events",
+      "require_evaluation_contexts": "flags must have a context",
+      "revenue_tracking_config": "which events are revenue",
+      "survey_config": "look of new surveys"
+    },
+    "own": [
+      "opt_out_capture",
+      "completed_snippet_onboarding",
+      "plugins_opt_in",
+      "is_demo",
+      "session_recording_version",
+      "has_completed_onboarding_for",
+      "external_data_workspace_id",
+      "external_data_workspace_last_synced_at",
+      "api_query_rate_limit",
+      "onboarding_tasks",
+      "web_analytics_pre_aggregated_tables_enabled",
+      "web_analytics_pre_aggregated_tables_version",
+      "default_evaluation_environments_enabled",
+      "require_evaluation_environment_tags",
+      "business_model",
+      "proactive_tasks_enabled",
+      "llm_gateway_revoked_at",
+      "llm_gateway_enabled_at",
+      "llm_gateway_overspend_allowance_usd",
+      "ingested_production_event",
+      "ingested_production_event_last_checked_at",
+      "event_retention_months"
+    ]
+  }
+}

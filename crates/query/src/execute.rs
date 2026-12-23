@@ -47,6 +47,8 @@ impl Default for Limits {
     }
 }
 
+pub(crate) const TOO_MUCH_MEMORY: &str = "The query needs too much memory. Use a shorter time range, group by fewer values, or leave out very long texts.";
+
 /// For queries that read the whole JSON of the events, which is most of the table.
 const JSON_TIMEOUT: Duration = Duration::from_secs(180);
 
@@ -54,8 +56,13 @@ impl Limits {
     /// Some properties are only in the whole JSON, and half a year of it takes longer than
     /// other queries may.
     fn for_query(mut self, query: &Compiled) -> Self {
-        if self.timeout == Self::default().timeout && query.reads_whole_json() {
-            self.timeout = JSON_TIMEOUT;
+        if self.timeout >= Self::default().timeout && query.reads_whole_json() {
+            self.timeout = JSON_TIMEOUT.max(self.timeout);
+        }
+        if query.sessions {
+            // The sessions of half a year fill much of the memory in a join, so groups go to the
+            // disk sooner.
+            self.spill_bytes /= 2;
         }
         self
     }
@@ -462,9 +469,7 @@ fn explain(error: clickhouse::Error, query: &Compiled) -> RunError {
         241 if message.contains("(total)") || message.contains("User memory limit") => {
             RunError::Crowded
         }
-        241 => RunError::Limit(
-            "The query needs too much memory. Use a shorter time range, or group by fewer values.",
-        ),
+        241 => RunError::Limit(TOO_MUCH_MEMORY),
         158 | 307 => RunError::Limit("The query reads too much data. Use a shorter time range."),
         396 => RunError::Limit(TOO_LARGE),
         202 | 203 | 242 | 243 | 252 | 425 | 473 => RunError::Busy,

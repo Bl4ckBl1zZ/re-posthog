@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use serde_json::{Map, Value};
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
@@ -33,12 +34,48 @@ pub struct Team {
     pub settings: serde_json::Value,
 }
 
+/// As in PostHog, a person is called by the first of these that they have.
+pub const PERSON_NAMES: [&str; 7] = [
+    "email", "Email", "name", "Name", "username", "Username", "UserName",
+];
+/// Of a team's own list. Each one is looked for in every person that is shown.
+const MOST_NAMES: usize = 20;
+
+impl Team {
+    /// The properties that a person is called by, those that count more first.
+    pub fn person_names(&self) -> Vec<String> {
+        let own = self.settings["person_display_name_properties"].as_array();
+        let own = own.into_iter().flatten().filter_map(Value::as_str);
+        let own = own.filter(|name| !name.trim().is_empty()).take(MOST_NAMES);
+        let own: Vec<String> = own.map(str::to_owned).collect();
+        match own.is_empty() {
+            true => PERSON_NAMES.map(str::to_owned).to_vec(),
+            false => own,
+        }
+    }
+}
+
+/// `names` are those of [`Team::person_names`].
+pub fn name_of(names: &[String], properties: &Map<String, Value>) -> Option<String> {
+    names.iter().find_map(|name| match properties.get(name)? {
+        Value::String(text) if !text.trim().is_empty() => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    })
+}
+
 /// Cached, so it can be called for every event. Changes show within seconds.
 #[async_trait]
 pub trait TeamDirectory: Send + Sync {
     /// `None` means that no team has this token. An error means that it is not
     /// known now: the caller tries again and drops nothing.
     async fn by_token(&self, token: &str) -> Result<Option<Arc<Team>>, ApiError>;
+
+    /// For what was accepted already: also finds a team that someone deleted, as long as
+    /// that can be cancelled. Its data goes with the rest if it is not.
+    async fn by_token_to_store(&self, token: &str) -> Result<Option<Arc<Team>>, ApiError> {
+        self.by_token(token).await
+    }
 
     async fn by_id(&self, id: TeamId) -> Result<Option<Arc<Team>>, ApiError>;
 
@@ -58,4 +95,30 @@ pub async fn check_public_links(db: impl PgExecutor<'_>, team: TeamId) -> Result
     Err(ApiError::Refused(
         "Public links are turned off in the settings of this organization.",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn what_a_person_is_called() {
+        let mut team = crate::testing::team(1);
+        let person = json!({"email": " ", "name": "Ann", "customer": 17, "plan": true});
+        let person = person.as_object().unwrap();
+        let mut called = |own: Value| {
+            team.settings = json!({"person_display_name_properties": own});
+            name_of(&team.person_names(), person)
+        };
+        assert_eq!(called(Value::Null).as_deref(), Some("Ann"));
+        assert_eq!(called(json!([])).as_deref(), Some("Ann"));
+        assert_eq!(
+            called(json!(["plan", "customer", "name"])).as_deref(),
+            Some("17")
+        );
+        assert_eq!(called(json!(["nothing"])), None);
+        assert_eq!(called(json!("name")).as_deref(), Some("Ann"));
+    }
 }

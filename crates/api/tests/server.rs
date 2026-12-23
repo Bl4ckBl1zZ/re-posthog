@@ -834,3 +834,149 @@ async fn a_new_error_is_announced_once() {
     assert!(page.contains(&issue.to_string()), "{page}");
     own.drop().await;
 }
+
+/// Passes everything on to ClickHouse, but nothing new while it is held.
+async fn slow_clickhouse(target: &str) -> (String, tokio::sync::watch::Sender<bool>) {
+    let target = target.trim_start_matches("http://").trim_end_matches('/');
+    let target = target.to_owned();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (hold, held) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let (target, mut held) = (target.clone(), held.clone());
+            tokio::spawn(async move {
+                let server = TcpStream::connect(target).await.unwrap();
+                let (mut from_client, mut to_client) = client.into_split();
+                let (mut from_server, mut to_server) = server.into_split();
+                let answers = tokio::io::copy(&mut from_server, &mut to_client);
+                let requests = async {
+                    let mut buffer = vec![0; 1 << 16];
+                    while let Ok(count @ 1..) = from_client.read(&mut buffer).await {
+                        if held.wait_for(|held| !held).await.is_err() {
+                            return;
+                        }
+                        if to_server.write_all(&buffer[..count]).await.is_err() {
+                            return;
+                        }
+                    }
+                };
+                tokio::select! {
+                    _ = answers => {}
+                    () = requests => {}
+                }
+            });
+        }
+    });
+    (url, hold)
+}
+
+/// As long as someone can bring a project back, nothing that it sent may be lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_deletion_loses_no_accepted_events() {
+    let own = OwnDatabase::new().await;
+    let data = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let stop = CancellationToken::new();
+    let mut config = config(data.path(), &url);
+    config.database_url = app_core::config::Hidden(own.url.clone());
+    let (clickhouse, hold) = slow_clickhouse(&config.clickhouse.url).await;
+    config.clickhouse.url = clickhouse;
+    let server = tokio::spawn(app_api::server::run(config, listener, stop.clone()));
+    until("accepted", async || {
+        (accepts(&url).await? == (200, 200)).then_some(())
+    })
+    .await;
+
+    // Events of all tests are in the same ClickHouse.
+    let random = uuid::Uuid::new_v4();
+    let team = i64::try_from(random.as_u128() >> 90).unwrap() + 1_000_000;
+    let token = format!("phc_{}", random.simple());
+    let seed = format!(
+        "INSERT INTO organizations (id, name, slug) VALUES ('{random}', 'x', '{token}');
+         INSERT INTO projects (id, organization_id, name) VALUES ({team}, '{random}', 'x');
+         INSERT INTO teams (id, project_id, name, api_token) VALUES ({team}, {team}, 'x', '{token}');"
+    );
+    let seed = sqlx::raw_sql(sqlx::AssertSqlSafe(seed));
+    seed.execute(&own.pool).await.unwrap();
+    // Its script never comes.
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let script = format!("http://{}/a.js", silent.local_addr().unwrap());
+    let frame = json!({"platform": "web:javascript", "filename": script, "lineno": 1, "colno": 1});
+    let errors = json!([{"type": "E", "stacktrace": {"type": "raw", "frames": [frame]}}]);
+    let send = async |name: &str| {
+        let mut event = json!({"event": name, "distinct_id": "ann", "uuid": uuid::Uuid::now_v7(),
+            "properties": {"$set": {"last": name}}});
+        if name == "$exception" {
+            event["properties"]["$exception_list"] = errors.clone();
+        }
+        let batch = json!({"api_key": token, "batch": [event]});
+        let request = Client::new().post(format!("{url}/batch/")).json(&batch);
+        assert_eq!(request.send().await.unwrap().status(), StatusCode::OK);
+    };
+    let stored = async |expected: &str| {
+        until(expected, async || {
+            let sql = "SELECT arrayStringConcat(arraySort(groupUniqArray(event)), ' ')
+                FROM events WHERE team_id = {team:Int64}";
+            let direct = app_core::testing::context().clickhouse;
+            let found = direct.statement(sql).param("team", team).execute().await;
+            (found.ok()?.trim_ascii() == expected.as_bytes()).then_some(())
+        })
+        .await;
+    };
+    send("a-first").await;
+    stored("a-first").await;
+
+    // It waits in a file of its own until the project is deleted.
+    send("$exception").await;
+    until("waiting", async || {
+        let files = std::fs::read_dir(data.path().join("ingest/waiting")).ok()?;
+        (files.count() == 1).then_some(())
+    })
+    .await;
+
+    // ClickHouse hangs, and someone deletes the project. Two are in the log by then, and
+    // one arrives later. Nobody remembers the project after more than 5 seconds.
+    hold.send(true).unwrap();
+    send("b-hangs").await;
+    send("c-waits").await;
+    let mut transaction = own.pool.begin().await.unwrap();
+    let what = app_deletion::What::Project(team);
+    app_deletion::request(&mut transaction, what, None)
+        .await
+        .unwrap();
+    transaction.commit().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    send("d-later").await;
+    hold.send(false).unwrap();
+    stored("$exception a-first b-hangs c-waits d-later").await;
+
+    // It comes back.
+    let cancel = sqlx::raw_sql(
+        "UPDATE projects SET deletion_requested_at = NULL;
+         UPDATE data_deletions SET state = 'cancelled', finished_at = now();",
+    );
+    cancel.execute(&own.pool).await.unwrap();
+    send("e-back").await;
+    stored("$exception a-first b-hangs c-waits d-later e-back").await;
+    let last: Value = sqlx::query_scalar("SELECT properties->'last' FROM persons")
+        .fetch_one(&own.pool)
+        .await
+        .unwrap();
+    assert_eq!(last, "e-back");
+
+    // Once the row is gone, what arrives is dropped, and does not hold up the others.
+    let gone = "UPDATE data_deletions SET state = 'running', finished_at = NULL;
+         TRUNCATE teams CASCADE";
+    sqlx::raw_sql(gone).execute(&own.pool).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    send("f-too-late").await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    stored("$exception a-first b-hangs c-waits d-later e-back").await;
+    stop.cancel();
+    let ended = tokio::time::timeout(Duration::from_secs(60), server).await;
+    let ended: anyhow::Result<()> = ended.unwrap().unwrap();
+    ended.unwrap();
+    own.drop().await;
+}

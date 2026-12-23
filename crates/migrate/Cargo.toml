@@ -21,6 +21,7 @@ app-experiments.workspace = true
 app-flags.workspace = true
 app-ingest.workspace = true
 app-jobs.workspace = true
+app-logs.workspace = true
 app-persons.workspace = true
 app-query.workspace = true
 app-replay.workspace = true
@@ -53,6 +54,9 @@ tracing.workspace = true
 utoipa.workspace = true
 utoipa-axum.workspace = true
 uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
 
 [dev-dependencies]
 app-core = { workspace = true, features = ["testing"] }

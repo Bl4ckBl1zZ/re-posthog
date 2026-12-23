@@ -11,6 +11,10 @@ As root, or as a user who may use Docker. Replace the version and the address:
     cd /opt/analytics/deploy
     ./analytics install --url https://analytics.example.com
 
+**No version is published yet.** Until there is one, the first line fails, and so does `v0.1.0` further
+below. Build the image on a machine as in [release.md](release.md), clone without `--branch`, and add
+`--image analytics:amd64` (or `arm64`) to `install`.
+
 While the repository and its images are private, `git clone` asks for a login, and
 Docker needs one too: `docker login ghcr.io`, with a token that may read packages.
 
@@ -75,7 +79,24 @@ that header itself stands further left and is ignored.
 The number is only safe if nobody can go around the proxies. Never open port 8000
 to the internet with a value above 0. Docker's published ports bypass `ufw`.
 
-## 3. Backups
+## 3. Countries and cities
+PostHog brings a file that says where an address is. Its licence does not allow that here, so new events have
+no country until you add one. Any city or country database in MaxMind's format works. This one needs no account;
+its licence (CC BY 4.0) asks for a link to [db-ip.com](https://db-ip.com) where its data is shown:
+
+    app=$(docker ps -q --filter label=com.docker.compose.project=re-posthog --filter label=com.docker.compose.service=app)
+    curl -fsS https://download.db-ip.com/free/dbip-city-lite-$(date +%Y-%m).mmdb.gz | gunzip > /tmp/geoip.mmdb
+    chmod 644 /tmp/geoip.mmdb
+    docker cp /tmp/geoip.mmdb $app:/data/geoip.mmdb
+
+Once, add `GEOIP_DATABASE=/data/geoip.mmdb` to `.env` and run `./analytics install`. The log then says "GeoIP
+database loaded". Repeat the four lines each month: the app takes a new file by itself. Backups do not have it.
+
+The city file takes 125 MB of the app's memory, and twice that for some seconds when it changes. `dbip-country-lite`
+in place of `dbip-city-lite` takes 8 MB and knows only countries. Neither has the codes
+of regions, so "Regions" in web analytics stays empty; GeoLite2 City of MaxMind has them, and needs a free account. Events that are stored already get no country later.
+
+## 4. Backups
 Every night at 3:15, as root:
 
     echo '15 3 * * * root /opt/analytics/deploy/analytics backup >> /var/log/analytics-backup.log 2>&1' > /etc/cron.d/analytics
@@ -108,6 +129,8 @@ Dokploy starts the stack, so do not run `install` or `update`. Tested with v0.31
 4. Under *Domains*, add your domain for the service `app`, port 8000, with HTTPS and
    Let's Encrypt.
 5. Press *Deploy*. The app is ready when `https://<domain>/_ready` says so.
+6. For countries, do [step 3](#3-countries-and-cities) in a terminal of the server, with the *App Name* of the service
+   in place of `re-posthog`. Then add `GEOIP_DATABASE=/data/geoip.mmdb` under *Environment* and deploy again.
 
 Port 8000 of the server is taken on 127.0.0.1. If something else has it, set
 `HTTP_BIND=127.0.0.1:8001`. The app is in the network that all stacks of Dokploy share.

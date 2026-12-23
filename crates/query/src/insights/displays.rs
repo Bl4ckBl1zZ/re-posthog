@@ -230,8 +230,13 @@ impl Insight<'_> {
             earlier.days_of_week = None;
             all.extend(earlier.conditions(&time()));
             all.push(compare(CompareOp::NotEq, field(["$session_id"]), ""));
+            let first = call(
+                "tuple",
+                [time(), call("cityHash64", [field(["distinct_id"])])],
+            );
             let starts = select([
-                call("any", [self.actor(None)]).named("actor"),
+                // Always the same one, if there are several.
+                call("argMin", [self.actor(None), first]).named("actor"),
                 call("min", [time()]).named("start"),
             ])
             .from("events")

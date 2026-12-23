@@ -41,6 +41,8 @@ struct InstanceStatus {
     /// Why the log refuses everything until the server is started again.
     log_failure: Option<String>,
     ingestion: app_ingest::Metrics,
+    /// Files with events that cannot be read, if there are any. Somebody should keep a copy.
+    unreadable: Option<app_ingest::Unreadable>,
     recordings: Option<RecordingStatus>,
     persons: PersonStatus,
     disks: Vec<Disk>,
@@ -228,6 +230,15 @@ async fn databases(context: &Context) -> Databases {
     (postgres, clickhouse, tables, disks.collect())
 }
 
+async fn unreadable(context: &Context) -> Option<app_ingest::Unreadable> {
+    let data_dir = context.config.data_dir.clone();
+    let look = tokio::task::spawn_blocking(move || app_ingest::unreadable(&data_dir));
+    look.await.ok()?.unwrap_or_else(|error| {
+        tracing::warn!(kind = %error.kind(), "cannot look for unreadable events");
+        None
+    })
+}
+
 /// Versions, sizes, and how far everything is behind.
 #[utoipa::path(get, path = "/api/instance/status", operation_id = "getInstanceStatus",
     responses((status = 200, body = InstanceStatus), (status = 401, body = ErrorBody),
@@ -285,6 +296,7 @@ async fn status(
         log: streams.collect(),
         log_failure,
         ingestion,
+        unreadable: unreadable(&context).await,
         recordings: recordings.ok().map(|recordings| RecordingStatus {
             lag_records: recordings.lag_records,
             lag_seconds: recordings.lag_seconds,
@@ -410,6 +422,8 @@ fn log_metrics(text: &mut Text, log: &ServerLog) {
 fn ingest_metrics(text: &mut Text, metrics: &app_ingest::Metrics) {
     let gauges = [
         "events_parked",
+        "exceptions_waiting",
+        "exceptions_waiting_seconds",
         "last_batch_events",
         "last_batch_bytes",
         "last_batch_ms",
@@ -496,6 +510,10 @@ async fn metrics(
         messages,
     );
     ingest_metrics(&mut text, &ingest);
+    let unreadable = unreadable(&context).await;
+    let (files, bytes) = unreadable.map_or((0, 0), |found| (found.files, found.bytes));
+    text.add("ingest_unreadable_files", &[], files as f64);
+    text.add("ingest_unreadable_bytes", &[], bytes as f64);
     if let Ok(replay) = replay {
         let gauges = ["lag_records", "lag_seconds", "files_without_rows"];
         let replay = serde_json::to_value(replay).unwrap_or_default();

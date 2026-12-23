@@ -187,6 +187,13 @@ fn aggregate(math: &str, value: Expr) -> Option<Expr> {
     Some(call("ifNull", [result, 0i64.into()]))
 }
 
+/// The session as a number: its id is a text of 36 letters, and millions of them do not fit
+/// into the memory of a query. Two of ten million sessions have the same number with a
+/// chance of 1 to 300,000. The table of sessions has the same key.
+fn session_number() -> Expr {
+    call("cityHash64", [field(["$session_id"])])
+}
+
 impl TrendsQuery {
     pub fn read(node: &Value) -> Result<Self, ApiError> {
         let mut query: Self = read(node)?;
@@ -675,7 +682,7 @@ impl Insight<'_> {
             "dau" => return unique(actor),
             "weekly_active" => return Ok(Measure::Active(WEEK)),
             "monthly_active" => return Ok(Measure::Active(MONTH)),
-            "unique_session" => return unique(field(["$session_id"])),
+            "unique_session" => return unique(session_number()),
             "unique_group" => {
                 return match node.math_group_type_index {
                     Some(_) => unique(actor),
@@ -799,7 +806,7 @@ impl Insight<'_> {
                 let inner = select(bucket(time()).into_iter().chain(b()).chain([session]))
                     .from("events")
                     .filter(and(all))
-                    .group_by([field(["$session_id"])].into_iter().chain(names()));
+                    .group_by([session_number()].into_iter().chain(names()));
                 Ok(select(copied().chain([value.named("value")]))
                     .from_query(inner.build(), "sessions_of_events")
                     .group_by(names())

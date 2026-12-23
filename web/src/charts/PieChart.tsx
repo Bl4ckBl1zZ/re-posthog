@@ -45,7 +45,7 @@ export function PieChart({ results, donut = false, format, onPointClick, ...prop
         const value = totalOf(result)
         return result.compare_label === 'previous' || value === null
           ? []
-          : [{ key: seriesKey(result), label: labels[index]!, value, index }]
+          : [{ key: seriesKey(result), label: labels[index]!, value, index, chosen: result.look?.slot }]
       })
       .sort((a, b) => b.value - a.value)
   }, [results])
@@ -57,7 +57,7 @@ export function PieChart({ results, donut = false, format, onPointClick, ...prop
     props.hidden,
     props.onHiddenChange,
   )
-  const slices: Slice[] = positive.slice(0, cut).map((slice, slot) => ({ ...slice, slot }))
+  const slices: Slice[] = positive.slice(0, cut).map(({ chosen, ...slice }, slot) => ({ ...slice, slot: chosen ?? slot }))
   // One of these can be hidden in another chart, where it has its own entry.
   const rest = positive.slice(cut).filter(({ key }) => !hidden.has(key))
   if (rest.length) {

@@ -26,6 +26,8 @@ pub(crate) struct Rules<'a> {
     pub clock: Clock,
     /// See [`Environment::path_cleaning`].
     pub path_cleaning: &'a [(String, String)],
+    /// See `Team::person_names`.
+    pub person_names: &'a [String],
     pub actions: &'a [Action],
 }
 
@@ -38,6 +40,7 @@ impl<'a> Rules<'a> {
                 week_starts_monday: env.week_starts_monday,
             },
             path_cleaning: &env.path_cleaning,
+            person_names: &env.person_names,
             actions: &env.actions,
         }
     }
@@ -835,6 +838,7 @@ mod tests {
                 week_starts_monday: false,
             },
             path_cleaning: &[],
+            person_names: &[],
             actions: &[],
         }
     }

@@ -34,34 +34,39 @@ export interface Item {
 export type Fields = Record<string, unknown>
 export const fieldsOf = (value: unknown): Fields => (typeof value === 'object' && value !== null ? (value as Fields) : {})
 
-/** A small upload must not fill the memory of the browser. */
-const MAX_EXPANDED = 256 * 1024 * 1024
+/** Bytes that all the compressed parts of a recording may still take: a small upload must not fill the memory of the browser. */
+export interface Room {
+  left: number
+}
+export const newRoom = (): Room => ({ left: 512 * 1024 * 1024 })
 
 /** posthog-js puts gzip or zstd into a text, one byte per character. */
-async function expand(text: string): Promise<unknown> {
+async function expand(text: string, room: Room): Promise<unknown> {
   const bytes = Uint8Array.from(text, (character) => character.charCodeAt(0))
   const format = bytes[0] === 0x1f && bytes[1] === 0x8b ? 'gzip' : 'zstd'
   const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format as CompressionFormat)).getReader()
   const decoder = new TextDecoder()
   let json = ''
-  let size = 0
   for (;;) {
     const { done, value } = await reader.read()
     if (done) break
-    size += value.byteLength
-    if (size > MAX_EXPANDED) throw new Error('This event is too large.')
+    room.left -= value.byteLength
+    if (room.left < 0) {
+      void reader.cancel()
+      throw new Error('This recording is too large.')
+    }
     json += decoder.decode(value, { stream: true })
   }
   return JSON.parse(json + decoder.decode())
 }
 
-async function decode(event: RawEvent & { cv?: unknown }): Promise<RawEvent> {
+async function decode(event: RawEvent & { cv?: unknown }, room: Room): Promise<RawEvent> {
   if (event.cv === undefined) return event
-  if (event.type === TYPE.Full && typeof event.data === 'string') return { ...event, data: await expand(event.data) }
+  if (event.type === TYPE.Full && typeof event.data === 'string') return { ...event, data: await expand(event.data, room) }
   const data = { ...fieldsOf(event.data) }
   if (event.type !== TYPE.Incremental) return event
   for (const key of ['adds', 'removes', 'texts', 'attributes']) {
-    if (typeof data[key] === 'string') data[key] = data[key] === '' ? [] : await expand(data[key])
+    if (typeof data[key] === 'string') data[key] = data[key] === '' ? [] : await expand(data[key], room)
   }
   return { ...event, data }
 }
@@ -84,8 +89,8 @@ function dropReferrers(value: unknown) {
 
 const pause = () => new Promise((resolve) => setTimeout(resolve))
 
-/** Reads the lines of the server. The page stays usable while it does. */
-export async function readSnapshots(lines: string): Promise<{ items: Item[]; damaged: number }> {
+/** Reads the lines of the server. `room` is shared by all parts of a recording. The page stays usable while it does. */
+export async function readSnapshots(lines: string, room = newRoom()): Promise<{ items: Item[]; damaged: number }> {
   const items: Item[] = []
   let damaged = 0
   let since = performance.now()
@@ -98,7 +103,7 @@ export async function readSnapshots(lines: string): Promise<{ items: Item[]; dam
     try {
       const [windowId, event] = JSON.parse(line) as [string, RawEvent]
       if (typeof event.timestamp !== 'number') throw new Error('No time.')
-      const readable = toDom(await decode(event))
+      const readable = toDom(await decode(event, room))
       if (readable.type === TYPE.Full || readable.type === TYPE.Incremental) dropReferrers(readable.data)
       items.push({ windowId, event: readable })
     } catch {

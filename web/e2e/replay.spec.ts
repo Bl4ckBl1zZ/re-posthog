@@ -7,7 +7,31 @@ test('list with filters', async ({ page, checkPage }) => {
   await expect(page.getByText('visitor-1001')).toBeVisible()
   await checkPage('replay')
   await page.getByRole('button', { name: 'Filters' }).click()
+  await page.getByRole('button', { name: 'Add a property or cohort' }).click()
+  await page.getByRole('option', { name: 'Paying customers' }).click()
+  await page.getByRole('button', { name: 'Add a property or cohort' }).click()
+  await page.getByRole('option', { name: '$browser' }).first().click()
+  await expect(page.getByRole('combobox', { name: 'Condition' })).toHaveCount(2)
+  await page.getByRole('combobox', { name: 'Values' }).fill('Firefox')
+  await page.getByRole('option', { name: 'Firefox' }).first().click()
+  await page.keyboard.press('Escape')
   await checkPage('replay-filters')
+})
+
+test('a saved filter of PostHog names what it leaves out', async ({ page, checkPage }) => {
+  await page.goto(`${url}/playlists`)
+  await page.getByRole('link', { name: 'Slow checkouts' }).click()
+  await expect(page.getByText('$browser is Chrome or $browser is Safari')).toBeVisible()
+  await checkPage('replay-saved-filter')
+  await page.getByRole('link', { name: 'Show the recordings' }).click()
+  await expect(page.getByRole('button', { name: 'Filters (4)' })).toBeVisible()
+})
+
+test('triggers for recordings', async ({ page, checkPage }) => {
+  await page.goto(`${url}/settings`)
+  await page.getByLabel('On these pages', { exact: true }).fill('/checkout\n(')
+  await expect(page.getByText('This is not a regular expression: (')).toBeVisible()
+  await checkPage('replay-triggers')
 })
 
 // The check for accessibility tries to run scripts in the recorded page, and the browser reports each.

@@ -75,6 +75,22 @@ Items are rrweb events: `{type, data, timestamp}`, timestamps in milliseconds of
 | 5 | Custom: `$session_options`, `$pageview`, `sessionIdle`, … |
 | 6 | Plugin: `rrweb/console@1`, `rrweb/network@1` |
 
+### Phones
+
+Read in posthog-android 4.5.0, posthog-ios 4.7.0, posthog_flutter 6.7.0 and `@posthog/react-native-plugin` 3.1.0, which starts the
+first two. All of them send pictures of the screen; boxes ("wireframes") with texts only come from older versions.
+
+- A full snapshot has `wireframes` instead of a `node`. Each is a picture of one window, the lowest first: JPEG or WebP, PNG for the
+  shade below a dialog. iOS and Flutter send every change as a full snapshot, Android as an update.
+- When a window takes the place of another, Android removes the old one without its `parentId`. rrweb needs that, so the player adds it.
+- iOS sends the text of a console line itself, Android a list with one text. PostHog finds only the second one by search, we find both.
+- No `$window_id`, and no `$lib` from Android, which then comes from the user agent.
+- One finger more is one `id` more, from 0. The player takes 0 as the page.
+
+`tests/fixtures/mobile` has such requests, and tests send them through capture, storage and player. **Not tested on a phone or in an
+emulator:** the making of the pictures and what is hidden in them, how often they come and how large they are, sending in the
+background, after a crash or without a network, and the SDKs of iOS as a whole, whose requests here are written by hand.
+
 ### Compression inside the payload
 
 With `session_recording.compress_events` (default true) some items carry `"cv": "2024-10"`:

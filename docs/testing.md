@@ -19,7 +19,8 @@ The command builds what it needs and exits with 0 if all is well. It works in Gi
 | `survey-move` | The real posthog-js in browsers that were asked at a stand-in for PostHog: after `migrate copy` nobody is asked twice, and whoever was not asked is | After changes to surveys, flags or the copy of persons | 3 min | 1 slot |
 | `crash` | Disturbances in random order, databases away for up to 2 min | Every night, and after changes to the disk log or the writer | 35 min | 1 slot |
 | `load bursts`, `load idle`, `load overload` | Budgets of [architecture.md](architecture.md) | Before a release | 16, 12, 5 min | **Alone** |
-| `persons` | A million persons and 15 million events: how long people wait on the person pages, and whether the jobs and the outbox keep up, while 500 events a second arrive | After changes to persons, groups or their jobs | 15 min | A VM |
+| `budget` | Memory and CPU of the shipped `compose.yml` on 2 CPUs and 4 GB: idle, 15 million events a month, 500 events a second, and that each event is stored once. `--events 15` stores 15 million first, `--cpus 0.8` stands for slow CPUs, `--gate` adds the gate. Numbers in [operations.md](operations.md#memory-and-cpu) | Before a release, and after changes to the settings of the databases | 9 min with `--minutes 2`, 45 with `--events 15 --minutes 5` | A VM |
+| `persons` | A million persons and 15 million events: how long people wait on the person pages, and whether the jobs and the outbox keep up, while 500 events a second arrive. `--only group:` measures only the pages with that in their name. The slowest are those of a group, and their worst case is at the limit of 2 s: its events took 0.45 s (median) and 2.01 s at most, its people 1.47 and 1.95 s (23 December 2026) | After changes to persons, groups or their jobs | 30 min | A VM |
 | `load month` | A day of 15 million events a month, in one hour | Before a release | 62 min | **Alone** |
 | `soak` | The real image with `deploy/compose.yml` and everything at once, for leaks and backlogs | Before a release, and `--minutes 3` after changes to jobs or destinations | 6 h | 1 slot, `--mem 5` |
 | `skipped <part>` | The [skipped tests](#skipped-tests) that nothing else runs | Before a release, and after changes to what they test | 1 to 12 min each, `ingest` longer | A VM |
@@ -45,6 +46,11 @@ Results are in `/home/dev/lanes/<lane>/results/<suite>/<time>`, which Windows sh
 `report.md`, the same as JSON, logs of the three services, and for `e2e` the traces and `screenshots.html`.
 A run that was killed leaves containers and a mounted disk. The next run removes them, and so does `tools/test/run clean`.
 Do that before `dev lane-clean`.
+
+**Bad input** is a unit test: `cargo nextest run -p app-api --test routes bad_input` sends odd values to every route, in
+the address and at each place of the body, and wants no 500. New routes of the API document are in it by themselves.
+`ONLY_ROUTE=surveys` takes only those with that in their name. With `--success-output final` it lists the routes that also
+refuse the request without odd values: behind their first checks nothing is tested until `full_body` has a better one.
 
 ## What each suite proves
 **Every acknowledged event is visible exactly once.** The generator gives each event a number and a uuid and writes down
@@ -83,8 +89,14 @@ or killed from time to time, the app only in the first half, so that the growth 
 seen in the second. At the end:
 - every acknowledged event is visible exactly once, as in `load`, and every acknowledged exception
 - the webhook got every event it is for, and the chat service got none twice
+- each new error was announced once
 - no jobs or deliveries wait, none failed for good, nothing ended by itself or ran out of memory
 - no container has used more disk than its budget, which grows with the number of events: `BUDGETS` in `tests/soak/run.ts`
+
+23 December 2026, `79d4ad4a`, 27 minutes on a VM with 7 restarts and kills: 64,800 of 64,800 events, 648 recordings, 324
+exceptions and 841 webhook calls, none missing or doubled. The app used up to 46 MB of memory without the page cache,
+Postgres 85 and ClickHouse 251. Not run yet: 6 hours. The disk log takes 2.35 GB for a million of these events, since it
+keeps them for 48 hours.
 
 ## Results of the loss tests
 
@@ -129,8 +141,8 @@ that is noted only every 10 seconds, so after a crash the last ones may be missi
 
 ## Skipped tests
 
-`cargo nextest run` skips 38 tests, marked `#[ignore]`. This table names all of them, and
-`tools/test/run skipped list` fails if one is missing. State of 23 December 2026, on `7da046d1` if nothing else is said.
+`cargo nextest run` skips tests that are marked `#[ignore]`. This table names all of them: the normal run fails if one
+is missing or gone (`tests/skipped.rs`, which calls `tools/test/skipped list`). State of 23 December 2026, on `7da046d1` if nothing else is said.
 
 `tools/test/run skipped <part>` runs those that no other tool runs, without the limit of a few minutes per test in
 `.config/nextest.toml`. Best on a VM; `log` and `ingest` take about 12 and 7 minutes, the other parts 1 to 3.
@@ -150,9 +162,9 @@ that is noted only every 10 seconds, so after a crash the last ones may be missi
 | `app-replay tests::sizes::a_million_blocks`, `app-replay tests::sizes::largest_upload`, `app-replay tests::sizes::levels`, `app-replay tests::sizes::storing_hours`, `app-replay tests::sizes::storing_memory` | Measurements | `skipped replay` | Ran. Lists of 10,000 recordings in at most 82 ms; an hour of recording is stored in 155 ms and 1.9 to 2.6 MB; at most 69 MB of memory for full batches |
 | `app-deletion tests::neighbours_with_similar_ids_keep_everything_in_s3` | Needs an S3 store, and empties it | `skipped s3` | Passed |
 | `app-api::whole_move surveys::nobody_is_asked_twice` | Needs a browser | `tools/test/run survey-move` | Passed, 54 s |
-| `app-query::insight_speed fill`, `app-query::insight_speed measure`, `app-query::insight_speed long`, `app-query::insight_speed load` | 90 million events | `tools/test/insight-speed` | Run by E1, N1 and N5, result to come |
+| `app-query::insight_speed fill`, `app-query::insight_speed measure`, `app-query::insight_speed long`, `app-query::insight_speed load`, `app-query::insight_speed pressure` | 90 million events | `tools/test/insight-speed` | Run by E1, N1 and N5, result to come |
 | `app-query::web_speed measure`, `app-query::web_speed web_page` | The same events | `tools/test/insight-speed web` | Run by E1, N1 and N5, result to come |
-| `app-cohorts::speed fill`, `app-cohorts::speed measure`, `app-cohorts::speed clean_up` | The same events and a million persons | `tools/test/insight-speed cohorts` | Run by E1, N1 and N5, result to come |
+| `app-cohorts::speed fill`, `app-cohorts::speed measure`, `app-cohorts::speed clean_up` | The same events and a million persons | `tools/test/insight-speed cohorts` | Passed on 23 December. 32 cohorts one after the other take 105 s, the slowest 11 s, with at most 147 MB. While people query without a break, the slowest three take 60 to 70 s each. Before calculations stopped to pause after 30 s, the slowest was not done after 200 s |
 | `app-migrate::history_speed measure` | Takes an hour | `tools/test/history-speed` | Run by A3 with 60 million events, result to come |
 | `app-tests::differential answers_like_posthog` | Compares with stored answers of PostHog, takes minutes | By hand: `tests/differential/README.md` | Run by H1 on 23 December, 12:55, on master with the fourth snapshot, as `PLAN.md` says: 0 differences, 1,539 accepted by a rule. Not covered: recordings, bots, AI events, issues |
 | `app-api::whole_move real` | Needs a real PostHog. The normal run has it with a stand-in: `dry_run` | `tests/reference/session` | Passed on 23 December at 09:39 and, with the way back, at 12:27, with made-up data: `PLAN.md`, and the marks that `session` leaves for each step |

@@ -34,10 +34,14 @@ pub struct PlannedTeam {
 pub struct Plan {
     /// By API token. `None`: no team has it.
     pub teams: BTreeMap<String, Option<PlannedTeam>>,
-    /// All other events are stored or parked.
+    /// All other events are stored, parked or wait.
     pub skipped: BTreeMap<Offset, Skip>,
     /// Events whose project keeps failing. They are set aside instead of stored.
     pub parked: BTreeSet<Offset>,
+    /// Exceptions that are set aside until their source maps are loaded. Plans from before
+    /// there were any have none.
+    #[serde(default)]
+    pub waiting: BTreeSet<Offset>,
     pub cookieless: BTreeMap<Offset, Ids>,
     /// Their state after the batch.
     pub visitors: Vec<Visitor>,
@@ -182,6 +186,13 @@ mod tests {
         // Cut off by a crash.
         std::fs::write(file.path.with_extension("new"), "x").unwrap();
         assert_eq!(file.load("a").await.unwrap(), Some(Plan::default()));
+        // Of a version whose exceptions did not wait yet.
+        let mut old = serde_json::to_value(Plan::default()).unwrap();
+        assert!(old.as_object_mut().unwrap().remove("waiting").is_some());
+        assert_eq!(
+            serde_json::from_value::<Plan>(old).unwrap(),
+            Plan::default()
+        );
         file.save("a", &Plan::default()).await.unwrap();
         for length in 0..whole.len() {
             std::fs::write(&file.path, &whole[..length]).unwrap();

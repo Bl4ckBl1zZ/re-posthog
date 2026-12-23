@@ -1,5 +1,6 @@
 //! `migrate rollback`: the way back to the old instance.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use chrono::{DateTime, Utc};
@@ -43,6 +44,12 @@ const NEW: &[(&str, &str, &str)] = &[
     ("destinations", "created_at", "destinations"),
     ("batch_exports", "created_at", "batch exports"),
     ("ai_prompts", "created_at", "versions of AI prompts"),
+    (
+        "logs_sampling_rules",
+        "created_at",
+        "rules that leave out logs",
+    ),
+    ("logs_views", "created_at", "saved views of logs and traces"),
     (
         "early_access_features",
         "created_at",
@@ -311,6 +318,25 @@ pub fn missing(found: &[OnlyHere], is_forwarded: bool) -> String {
     out
 }
 
+/// Events here that the comparison cannot see, by API token: the server has not stored them.
+pub fn set_aside(found: Option<&BTreeMap<String, u64>>) -> String {
+    let Some(found) = found else {
+        return "Events that are set aside could not be counted: DATA_DIR is not the directory of \
+                the server.\n"
+            .into();
+    };
+    let count: u64 = found.values().sum();
+    if count == 0 {
+        return String::new();
+    }
+    format!(
+        "{count} more events of {} projects are set aside here, because something about their \
+         projects fails. They are not stored yet, so they are not counted above and cannot be \
+         sent. The log of the server names the cause. Look again when it is solved.\n",
+        found.len()
+    )
+}
+
 pub fn sent(sent: &Sent) -> String {
     let mut out = format!("{} events were sent to the old instance.\n", sent.events);
     if sent.not_stored > 0 {
@@ -382,3 +408,18 @@ migration_replaced. What was made only here stays. Who was deleted or locked out
 There is no way back once the old instance is deleted, or its disks are reused. Keep it, off
 but complete, for at least two weeks.
 ";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_that_are_set_aside_are_counted_without_their_tokens() {
+        assert_eq!(set_aside(Some(&BTreeMap::new())), "");
+        assert!(set_aside(None).contains("could not be counted"));
+        let found = BTreeMap::from([("phc_a".to_owned(), 3), ("phc_b".to_owned(), 1)]);
+        let text = set_aside(Some(&found));
+        assert!(text.starts_with("4 more events of 2 projects"), "{text}");
+        assert!(!text.contains("phc_"), "{text}");
+    }
+}

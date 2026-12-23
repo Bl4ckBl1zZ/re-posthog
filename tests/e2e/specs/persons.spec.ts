@@ -1,4 +1,6 @@
 // Persons, groups, annotations and definitions on the real server.
+import { readFileSync } from "node:fs";
+import type { Page } from "@playwright/test";
 import { expect, test } from "../fixtures.ts";
 
 test("finds a person, and shows what it did", async ({ page, data, shot }) => {
@@ -99,6 +101,78 @@ test("groups, their events and people", async ({ page, data, shot }) => {
   await expect(page.getByRole("link", { name: "ben@example.test" })).toBeHidden();
   await page.getByRole("link", { name: "ann@example.test" }).click();
   await expect(page.getByRole("heading", { name: "ann@example.test" })).toBeVisible();
+  await page.getByRole("tab", { name: "Groups" }).click();
+  await expect(page.getByRole("link", { name: "Acme" })).toBeVisible();
+  await shot("person-groups");
+});
+
+/** Presses a button and gives the lines of the file that the browser saves. */
+async function saved(page: Page, press: () => Promise<void>): Promise<string[]> {
+  const [file] = await Promise.all([page.waitForEvent("download"), press()]);
+  expect(file.suggestedFilename()).toMatch(/^persons-\d{4}-\d\d-\d\d\.csv$/);
+  return readFileSync(await file.path(), "utf8").trimEnd().split("\r\n");
+}
+
+test("exports persons, those of a cohort and those behind a number", async ({ page, data, shot }) => {
+  await data.shop(12);
+  await data.capture([{ event: "signed up", distinct_id: "eve", properties: { $set: { name: "=cmd|' /C calc'!A0", plan: "evil" } } }]);
+  const count = () => data.api.query(data.team, "SELECT count() FROM persons");
+  await expect.poll(count, { timeout: 30_000 }).toEqual([[13]]);
+  const button = page.getByRole("button", { name: "Export CSV" });
+  await page.goto(`/project/${data.team.id}/persons`);
+  const all = await saved(page, () => button.click());
+  expect(all[0]).toMatch(/^id,name,distinct_id,/);
+  expect(all).toHaveLength(14);
+  // A spreadsheet must not run what somebody has sent.
+  expect(all.find((line) => line.includes("eve"))).toContain(",'=cmd|' /C calc'!A0,eve,");
+
+  const filters = [{ type: "person", key: "plan", value: ["pro"], operator: "exact" }];
+  await page.goto(`/project/${data.team.id}/persons?filters=${encodeURIComponent(JSON.stringify(filters))}`);
+  await expect(page.getByRole("link", { name: "Shopper 8", exact: true })).toBeVisible();
+  const pro = await saved(page, () => button.click());
+  expect(pro.slice(1).map((line) => line.split(",")[1]).sort()).toEqual(["Shopper 0", "Shopper 4", "Shopper 8"]);
+
+  const trends = {
+    kind: "TrendsQuery",
+    series: [{ kind: "EventsNode", event: "item added", math: "dau" }],
+    dateRange: { date_from: "-30d" },
+    trendsFilter: { display: "BoldNumber" },
+  };
+  await page.goto(`/project/${data.team.id}/insights/new?q=${encodeURIComponent(JSON.stringify(trends))}`);
+  await page.getByRole("button", { name: "6", exact: true }).click();
+  await expect(page.getByText("6 persons")).toBeVisible();
+  await shot("insight-export", { phone: false });
+  expect(await saved(page, () => button.click())).toHaveLength(7);
+
+  await page.goto(`/project/${data.team.id}/cohorts/new?type=static`);
+  await page.getByLabel("Name").fill("Two of them");
+  const buffer = Buffer.from("shopper-1\nshopper-2\n");
+  await page.getByLabel("CSV file").setInputFiles({ name: "list.csv", mimeType: "text/csv", buffer });
+  await page.getByRole("button", { name: "Create cohort" }).click();
+  await expect(page.getByText(/2 persons/)).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  const members = await saved(page, () => page.getByRole("menuitem", { name: "Export persons as CSV" }).click());
+  expect(members.slice(1).map((line) => line.split(",")[2]).sort()).toEqual(["shopper-1", "shopper-2"]);
+});
+
+test("deletes several persons at once, with their events", async ({ page, data, shot }) => {
+  test.setTimeout(90_000);
+  await data.shop(6);
+  await page.goto(`/project/${data.team.id}/persons`);
+  for (const name of ["Shopper 1", "Shopper 2"]) await page.getByRole("checkbox", { name: `Select ${name}` }).click();
+  await expect(page.getByRole("status").filter({ hasText: "2 persons selected" })).toBeVisible();
+  await shot("persons-selected");
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByRole("checkbox", { name: /Delete all their events too/ }).click();
+  await page.getByRole("button", { name: "Delete 2 persons" }).click();
+  await expect(page.getByRole("link", { name: "Shopper 1", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Shopper 3", exact: true })).toBeVisible();
+  // The events go in the background.
+  const left = async () => {
+    const rows = await data.api.query(data.team, "SELECT DISTINCT distinct_id FROM events ORDER BY distinct_id");
+    return rows.flat();
+  };
+  await expect.poll(left, { timeout: 60_000 }).toEqual(["shopper-0", "shopper-3", "shopper-4", "shopper-5"]);
 });
 
 test("writes, changes and deletes an annotation", async ({ page, data, shot }) => {

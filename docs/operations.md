@@ -106,11 +106,29 @@ is wrong, and so does the log:
 it again and again. `install`, `update` and `restore` wait 45 seconds for the disk and
 then end with an error, never with success. A full disk is not a broken one.
 
+How long that lasts depends on `LOG_MAX_BYTES`. Of the default, 20 GiB, events have two fifths,
+8 GiB: with 15 million events a month and 2 KB each, that is about 8 days. Recordings have as
+much, and logs and traces the last 4 GiB. One kind of data cannot take the room of another.
+
 If the log on disk gets full too, intake answers 503 until there is room. Keep the clock
 of the server right (NTP): when it jumps by days, events that SDKs send again just
 then are stored twice.
 
 Only the very first start waits for Postgres before it accepts events.
+
+### After a crash of Postgres
+If Postgres is killed or the power fails, Docker starts it again, and it first repeats what it had
+not written to its tables yet. Until then the pages do not work, `/_ready` says `Postgres does not
+answer`, and events wait on disk. The log of Postgres says `redo in progress`, and at the end
+`database system is ready to accept connections`. Do not restart it in between: it would begin again.
+
+With the settings of `compose.yml`, a million persons and 2 CPUs, this took 7 to 19 seconds in 8
+kills under full write load, on a disk that writes 860 MB/s. It is mostly waiting for the disk: with
+six databases on one busy disk the longest was 144 seconds. Normally there is much less to repeat.
+
+Do not keep the data of Docker on an image file that is mounted as a loop device. Linux counts the
+memory for writing that file as memory of the container, and then ends Postgres for using too much:
+in 6 of 10 tests that wrote a lot. `losetup -l` lists such devices. With `DIO` 1 it did not happen.
 
 ## When the log is missing or another one
 
@@ -246,40 +264,127 @@ not bring the events back. `migrate close` removes these hashes earlier. More:
 
 ## Deleting a project
 
-A project, an environment or an organisation that someone deletes is gone at once for everyone,
-and its tokens are refused. Its data stays for 24 hours. Until then an instance admin can bring it
-back with `POST /api/instance/deletions/<id>/cancel/`; the list is at `GET /api/instance/deletions/`.
+A project, an environment or an organisation that someone deletes is gone at once for everyone.
+Its data stays for 24 hours, and events that apps still send are stored too, so that nothing is
+missing if it comes back. Until then an instance admin can bring it back with
+`POST /api/instance/deletions/<id>/cancel/`; the list is at `GET /api/instance/deletions/`.
 
 Then the job `data.delete_due` deletes everything with the ids of its environments from Postgres,
 ClickHouse and the files, and counts what is left. The state is `done` only if that is nothing. If
-the server stops or a database is away, it goes on later. It waits while a migration is open.
+the server stops or a database is away, it goes on later. It waits while a migration is open, and
+while events that may be of the project are set aside on the disk. That is some minutes, but as long
+as it takes if they are of a newer version of the server.
 
 - The first environment of a project cannot be deleted while it has others, because the dashboards
   and insights of the whole project are kept with it. Delete the project instead.
 - Recordings can no longer be opened at once. Their files are erased within 7 days.
+- The disk log keeps what was sent for about two days after it was processed. Nothing reads the
+  events of a deleted project from there again.
+- Damaged events that nobody can read any more stay for up to 30 days:
+  [Events that cannot be read](#events-that-cannot-be-read).
 - Backups keep the data until they expire. Files that a batch export wrote elsewhere stay there.
 - The row in the list stays, with the name of the project and the id of the user.
+
+## Accounts
+- The first account manages the server. `./analytics make-admin <email>` lets another one do so too.
+- Whoever manages the server can make more organisations, with "New organisation" in the menu of projects. With `SIGNUP_ENABLED=true`,
+  everybody can.
+- `./analytics reset-password <email>` prints a link for someone who cannot sign in and gets no mail.
+- Everybody can change their e-mail address and delete their account in the settings. The only owner of an organisation, and
+  the last one who manages the server, first has to choose somebody else.
 
 ## Privacy
 - Recordings show pages of other people. The player shows only what is in the recording. Whoever watches can turn on "Load
   pictures and fonts from other servers" in their browser. Then the servers that the recorded page names see the IP address
   of whoever watches, but not which recording it is.
+- Whoever has the link of a shared recording sees the recorded page, its console messages and its requests, but no events
+  and nothing about the person. PostHog's page shows no events either: its server refuses that question for a link
+  (`sharing_enabled_actions` in `posthog/api/query.py`, version of the reference, read and not run).
 - Anybody can ask for a new password for an address that they know. An address gets at most 10 such mails at once, then one
   every 5 minutes. While somebody uses them up, its owner has to wait too, unless they have signed in from that place
   before. An admin of the organisation can make a link at any time.
 - The token of a project is public, as it is in your pages. With it, anybody can send events and invent persons and names of
   events, but read nothing except flags, surveys and settings of the SDK. As in PostHog, there is no limit on events.
 
-## Memory
-Measured with 2 CPUs on arm64, in MB, as `docker stats` shows it. "Loaded" is after
-3 million events (245 MB on disk) and seven typical queries. The last columns are
-the same images with their default settings. x86-64 gives nearly the same.
+## Events that cannot be read
+If a disk loses data, some events that wait on it can become unreadable. The server first reads out every event that is
+still whole, before and after the damage, and stores it as usual. Only the rest is kept, as files in `DATA_DIR`:
 
-| | Limit | Idle, empty | Idle, loaded | Peak with page cache | Default, empty | Default, loaded |
-|---|---|---|---|---|---|---|
-| ClickHouse | 2048 | 92 | 164 | 1095 | 164 | 269 |
-| Postgres | 512 | 23 | 27 | not measured | 29 | 32 |
-| App, still without its modules | 768 | 2 | - | - | - | - |
+- `ingest/parked/*.damaged`: events of a project that kept failing, whose file was damaged.
+- `ingest/waiting/*.damaged`: the same for exceptions that waited for their source maps.
+- `ingest/unreadable/*`: single records of the log.
+
+**They are deleted 30 days after they were found**, because they can hold personal data. Until then the page "Instance"
+shows a warning with their number, size, and the day on which the first one goes, and the log of the server repeats it
+every day. For Prometheus: `ingest_unreadable_files` and `ingest_unreadable_bytes`; more than 0 is worth an alarm.
+
+To keep them, copy them to another place before that day, with their times:
+
+    docker compose cp --archive app:/data/ingest/unreadable ./unreadable
+    docker compose cp --archive app:/data/ingest/parked ./parked
+    docker compose cp --archive app:/data/ingest/waiting ./waiting
+
+The copy holds events of people, so protect it, and think of it when somebody asks for a deletion: the server does not
+know it. Files without the ending `damaged` in `ingest/parked` and `ingest/waiting` are fine and only wait. Events of a newer version of
+the server are never deleted: they wait until that version runs again.
+
+## Exceptions that wait for their source maps
+Loading scripts and source maps from a slow server can take minutes. Such an exception waits in `DATA_DIR/ingest/waiting`,
+as safe as in the log, and everything else goes on. After 5 minutes, or when too many wait, it is stored with its issue but
+without source code. The page "Instance" shows how many wait and since when; for Prometheus: `ingest_exceptions_waiting`
+and `ingest_exceptions_waiting_seconds`. An alert on the number of exceptions looks at what is stored at that moment, so it
+can miss one that still waits.
+
+## Memory and CPU
+The budget: the whole stack under 2 GB and the app under 200 MB when idle, and 500
+events a second on 2 CPUs and 4 GB. Measured on 2026-12-23 with the three services of
+`compose.yml`, held to 2 CPUs and 4 GB in all, on a virtual machine with an AMD EPYC:
+
+| 15 million events stored | ClickHouse | Postgres | App | All, highest at one time | CPU of all, average |
+|---|---|---|---|---|---|
+| Idle | 151 MB | 36 MB | 19 MB | 205 MB | 2.4 % |
+| 5.8 events a second (15 million a month), and queries | 524 MB | 55 MB | 32 MB | 586 MB | 71 % |
+| 500 events a second for 5 minutes, and queries | 472 MB | 67 MB | 70 MB | 575 MB | 100 % |
+| Idle after that | 165 MB | 66 MB | 49 MB | 280 MB | 2.4 % |
+
+Memory is without page cache, which the kernel takes back when it is needed; `docker stats`
+shows more. 100 % is one CPU of two. "Queries" is one person who opens a trend, a funnel,
+a retention and two SQL queries over all 15 million events one after the other, without
+the cache; they cause most of the CPU time. On an empty stack the same 500 events a
+second take 19 % and 335 MB.
+
+- All 150,000 events of the burst were stored exactly once. The newest one that a query
+  shows was 3.2 s old (median), at most 5.8 s.
+- Answers during the burst, p50 / p95 / p99: `/e/` 15 / 43 / 66 ms, `/flags/`
+  1.3 / 6.3 / 10.6 ms.
+- Held to the time of 0.8 CPUs, to stand for two slow ones (an assumption, not compared
+  with a slow machine), the same load also passes: nothing missing or doubled, 494 MB and
+  68 % of a CPU during the burst, newest visible event 4.1 s old (median), at most 8.3 s,
+  `/e/` 21 / 85 / 143 ms, `/flags/` 4.5 / 60 / 66 ms.
+- Queries over all 15 million events are the slow part. Longest during the burst, on 2 CPUs
+  and on 0.8: a trend by hour 1.0 and 2.3 s, a funnel 4.5 and 5.6 s, counting events and people
+  by event 11.5 and 16.8 s, the newest 100 events by SQL 7.5 and 13.8 s. The run on 0.8 has
+  a newer version, in which a query may use both CPUs.
+- With the gate (`compose.gate.yml`, off by default): 10 MB more when idle and 24 MB at
+  500 events a second, where it takes 5.5 % of a CPU.
+
+To repeat it, on a machine with nothing else to do and Docker:
+
+```
+tools/test/run budget --events 15 --minutes 5              # 45 minutes: build, fill in the events, measure
+tools/test/run budget --events 15 --minutes 5 --cpus 0.8   # like two slow CPUs
+tools/test/run budget --minutes 2 --gate                   # empty stack, with the gate
+```
+
+It fails if a budget is exceeded, an event is missing or doubled, or a request is refused.
+
+What an idle ClickHouse does with its defaults is wake up. Two settings in `compose.yml`
+are about that. Before them it took 4.9 % of a CPU (on a desktop PC), now 1.5 % (above):
+
+| Setting | Why |
+|---|---|
+| `async_insert_threads` = 0 | 16 threads that wake up 100 times a second to collect small inserts. The app collects events itself and sends `async_insert = 0` |
+| `asynchronous_metrics_update_period_s` = 60 | Statistics about itself, once a second by default |
 
 To change a limit, set `APP_MEMORY`, `POSTGRES_MEMORY` or `CLICKHOUSE_MEMORY` in
 `.env`, such as `CLICKHOUSE_MEMORY=6g`, and run `install`. ClickHouse uses up to 80 %
@@ -294,6 +399,44 @@ Settings that must stay, because events could get lost or doubled without them:
 | `fsync_after_insert`, `fsync_part_directory`, `min_compressed_bytes_to_fsync_after_merge` (tables) | The app deletes events from its log once ClickHouse has them. Without fsync, a power cut in between loses them |
 
 The rest of the configuration is only about size.
+
+## When people ask for too much
+Queries never hold up events. Two queries run at a time, a third one for somebody who has nothing
+running and has waited 3 seconds, and the others wait their turn. A query over the whole JSON of
+the events runs one at a time. People wait up to 15 minutes for their turn. One query gets 700 MB and 60 seconds, and all of them together
+1.1 GB, so that ClickHouse keeps room for events. A query that needs more runs again with one
+thread, which needs less, or alone if others had the memory, and then ends with a message that
+says so. When somebody closes the page, their queries stop within a second.
+
+Measured with `tools/test/run queries`: the whole stack with 2 CPUs and 4 GB, 15 million events, 500
+new events per second for a minute, and queries over all properties of all events. p99 in ms:
+
+| Open queries | `/e/` | `/flags/` | Until all events are visible | ClickHouse, without page cache |
+|---|---|---|---|---|
+| none | 93 | 3 | 0.3 s | 319 MB |
+| 1 | 66 | 7 | 1.6 s | 328 MB |
+| 5 | 51 | 8 | 0.7 s | 604 MB |
+| 20 | 93 | 6 | 2.1 s | 466 MB |
+| 20 that each need more memory than there is | 60 | 8 | 1.0 s | 1119 MB |
+
+No event was refused, lost or doubled.
+
+The same with the time of only 0.8 CPU, on another machine (`--cpus 0.8`). Here too, no event was refused, lost
+or doubled, but flags get slower. The disk was slow there, also without queries:
+
+| Open queries | `/e/` | `/flags/`, median | `/flags/` | Until all events are visible |
+|---|---|---|---|---|
+| none | 1143 | 0.7 | 60 | 0.4 s |
+| 1 | 1247 | 12 | 71 | 4.0 s |
+| 5 | 882 | 46 | 340 | 18.0 s |
+| 20 | 680 | 39 | 262 | 15.2 s |
+| 20 that each need more memory than there is | 312 | 25 | 101 | 4.6 s |
+
+Over 90 million events in ClickHouse alone (2 CPUs, 2 GB, `insight-speed pressure`), on a slow machine: no
+insert failed in any case, and the longest took 2.1 s. While one person had 20 such queries open, a
+small question of somebody else took 3 to 4 s. Three people with a slow query each take all
+places, so a fourth one waits until a query ends: 22 s there. If ClickHouse does refuse an insert,
+the app keeps the events in its log and sends them again until they are stored.
 
 ## Deletes that ClickHouse loses
 Found with ClickHouse 26.8.72.6: if several `DELETE FROM` or `ALTER TABLE ... UPDATE` for one

@@ -21,6 +21,7 @@ use crate::hogql::{Error, Options};
 
 mod actors;
 mod breakdown;
+mod correlation;
 mod displays;
 mod formula;
 mod funnels;
@@ -41,6 +42,9 @@ pub(crate) use trends::CompareInput;
 
 /// More rows are an error, since a chart without some of its data is wrong.
 const MAX_ROWS: u64 = 200_000;
+/// Longer than for SQL that people write: six months of 90 million events take up to 46 s
+/// with 2 CPUs, and twice that when another query runs at the same time.
+const TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Runs the queries of one insight.
 pub(crate) struct Insight<'a> {
@@ -155,8 +159,11 @@ impl<'a> Insight<'a> {
                 now: self.target.clock.now,
                 ..Options::default()
             },
+            limits: Limits {
+                timeout: TIMEOUT,
+                ..Limits::default()
+            },
             max_age: age,
-            ..Run::rows(MAX_ROWS)
         };
         let answer = self.engine.query(self.target, query, &run).await;
         let answer = answer.map_err(QueryError::for_reader)?;
@@ -190,6 +197,7 @@ impl<'a> Insight<'a> {
             limits: Limits {
                 // The rows are not kept.
                 result_bytes: 8_000_000_000,
+                timeout: TIMEOUT,
                 ..Limits::default()
             },
             max_age: age,

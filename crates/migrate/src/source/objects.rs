@@ -79,7 +79,11 @@ impl ReadOnlyStore {
                 if bucket.contains(['/', '\\']) || bucket.starts_with('.') {
                     return Err(self.unreachable("invalid bucket name"));
                 }
-                let directory = std::path::Path::new(directory).join(bucket);
+                let root = std::path::Path::new(directory);
+                let directory = root.join(bucket);
+                if root.is_dir() && !directory.exists() {
+                    return Err(self.missing());
+                }
                 let client = LocalFileSystem::new_with_prefix(directory);
                 Arc::new(client.map_err(|_| self.unreachable("the directory does not exist"))?)
             } else {
@@ -117,9 +121,17 @@ impl ReadOnlyStore {
         }
     }
 
+    fn missing(&self) -> SourceError {
+        SourceError::Refused {
+            server: format!("object store {}", self.name()),
+            code: "missing".into(),
+            detail: "not found".into(),
+        }
+    }
+
     fn error(&self, error: &object_store::Error) -> SourceError {
         self.unreachable(&match error {
-            object_store::Error::NotFound { .. } => "not found".into(),
+            object_store::Error::NotFound { .. } => return self.missing(),
             object_store::Error::PermissionDenied { .. } => "permission denied".into(),
             object_store::Error::Unauthenticated { .. } => "the login was refused".into(),
             other => without_values(&self.0.redactor, &other.to_string(), false),

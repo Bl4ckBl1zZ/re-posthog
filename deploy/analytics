@@ -30,6 +30,9 @@ Usage: ./analytics <command>
   restore --continue   go on after a restore was interrupted
   restore --finish     delete the data that restores replaced
   status               containers, readiness and the last backup
+  reset-password <email>
+                       print a link for a new password, without mail
+  make-admin <email>   let this account manage the server and make organizations
 END
 }
 
@@ -238,6 +241,7 @@ case $command in
   verify) verify "${1:-}" ;;
   restore) lock; restore "$@" ;;
   status) status ;;
+  reset-password | make-admin) compose exec -T app /analytics "$command" "$@" ;;
   help | --help) usage ;;
   *) usage >&2; exit 2 ;;
 esac

@@ -27,7 +27,8 @@ pub fn routes() -> OpenApiRouter<Context> {
 macro_rules! variable_json {
     () => {
         "jsonb_build_object('id', id, 'name', name, 'code_name', code_name, 'type', type, \
-         'default_value', default_value, 'values', options)"
+         'default_value', default_value, 'values', options, 'is_multi', is_multi, \
+         'values_query', values_query)"
     };
 }
 
@@ -54,8 +55,15 @@ async fn list(
     ))
 }
 
-/// Name, type and choices, as far as they are in the body.
-type Fields = (Option<String>, Option<String>, Option<Value>);
+/// What is in the body.
+struct Fields {
+    name: Option<String>,
+    kind: Option<String>,
+    options: Option<Value>,
+    is_multi: Option<bool>,
+    /// Empty: the choices are in `options`.
+    values_query: Option<String>,
+}
 
 fn check(body: &Body) -> Result<Fields, ApiError> {
     let name = body.text("name", 400)?.map(|name| name.trim().to_owned());
@@ -72,7 +80,13 @@ fn check(body: &Body) -> Result<Fields, ApiError> {
         Some(list @ Value::Array(_)) => Some(list.clone()),
         Some(_) => return Err(ApiError::invalid("values", "A list is needed.")),
     };
-    Ok((name, kind, options))
+    Ok(Fields {
+        name,
+        kind,
+        options,
+        is_multi: body.flag("is_multi")?,
+        values_query: body.text("values_query", 100_000)?,
+    })
 }
 
 /// `My country` is `my_country` in SQL.
@@ -96,16 +110,19 @@ async fn create(
     body: Body,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let access = access(&context, &headers, team, WRITE).await?;
-    let (name, kind, options) = check(&body)?;
+    let fields = check(&body)?;
+    let name = fields.name;
     let name = name.ok_or_else(|| ApiError::invalid("name", "This field is required."))?;
+    let kind = fields.kind;
     let kind = kind.ok_or_else(|| ApiError::invalid("type", "This field is required."))?;
     let code = code_name(&name);
     if code.is_empty() {
         return Err(ApiError::invalid("name", "Use letters or numbers."));
     }
     let made: Option<Value> = sqlx::query_scalar(concat!(
-        "INSERT INTO query_variables (project_id, name, code_name, type, default_value, options)
-         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (project_id, code_name) DO NOTHING
+        "INSERT INTO query_variables (project_id, name, code_name, type, default_value, options,
+             is_multi, values_query)
+         VALUES ($1, $2, $3, $4, $5, $6, coalesce($7, false), nullif(trim($8), '')) ON CONFLICT (project_id, code_name) DO NOTHING
          RETURNING ",
         variable_json!()
     ))
@@ -114,7 +131,9 @@ async fn create(
     .bind(code)
     .bind(kind)
     .bind(body.0.get("default_value"))
-    .bind(options.unwrap_or(json!([])))
+    .bind(fields.options.unwrap_or(json!([])))
+    .bind(fields.is_multi)
+    .bind(fields.values_query)
     .fetch_optional(&context.postgres)
     .await?;
     let made =
@@ -134,21 +153,26 @@ async fn update(
     body: Body,
 ) -> Result<Json<Value>, ApiError> {
     let access = access(&context, &headers, team, WRITE).await?;
-    let (name, kind, options) = check(&body)?;
+    let fields = check(&body)?;
     let changed: Option<Value> = sqlx::query_scalar(concat!(
         "UPDATE query_variables SET name = coalesce($3, name), type = coalesce($4, type),
             options = coalesce($5, options),
-            default_value = CASE WHEN $6 THEN $7 ELSE default_value END
+            default_value = CASE WHEN $6 THEN $7 ELSE default_value END,
+            is_multi = coalesce($8, is_multi),
+            values_query = CASE WHEN $9::text IS NULL THEN values_query
+                ELSE nullif(trim($9), '') END
          WHERE project_id = $1 AND id = $2 RETURNING ",
         variable_json!()
     ))
     .bind(access.team.project_id)
     .bind(id)
-    .bind(name)
-    .bind(kind)
-    .bind(options)
+    .bind(fields.name)
+    .bind(fields.kind)
+    .bind(fields.options)
     .bind(body.0.contains_key("default_value"))
     .bind(body.0.get("default_value"))
+    .bind(fields.is_multi)
+    .bind(fields.values_query)
     .fetch_optional(&context.postgres)
     .await?;
     changed.map(Json).ok_or(ApiError::NotFound)

@@ -624,6 +624,17 @@ async fn sessions_follow_their_events() {
     let left = run("SELECT count() FROM sessions WHERE team_id = TEAM AND distinct_id = 'a'").await;
     assert_eq!(left, "0\n");
 
+    // The ingestion could not write one of long ago, which the daily check does not see.
+    insert(&setup, vec![page("old", 24 * 40)]).await;
+    run("DELETE FROM sessions WHERE team_id = TEAM AND day < today() - 30").await;
+    assert_eq!(sessions::wrong(clickhouse, team).await, "1");
+    assert_eq!(check().await, 0);
+    assert_eq!(sessions::wrong(clickhouse, team).await, "1");
+    run("INSERT INTO sessions_changed (day, team_id, session_key) SELECT toDate(timestamp), team_id,
+         cityHash64(session_id) FROM events WHERE team_id = TEAM AND distinct_id = 'old'").await;
+    keep().await;
+    assert_eq!(sessions::wrong(clickhouse, team).await, "0");
+
     // A migration, and all sessions again after it.
     migration::open(&setup.context.postgres).await.unwrap();
     keep().await;
@@ -662,6 +673,87 @@ async fn sessions_are_made_again_while_events_arrive() {
     tokio::join!(arriving, again);
     let kept = sessions::keep(&setup.context, &CancellationToken::new()).await;
     kept.map_err(|error| error.0).unwrap();
+    assert_eq!(sessions::wrong(clickhouse, team).await, "0");
+    setup.finish().await;
+}
+
+/// Sessions are marked before their events are stored, and between them, while the tables
+/// are merged. None may be missing afterwards, unless it is still marked.
+#[tokio::test]
+async fn sessions_whose_events_are_on_their_way_stay() {
+    let setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    let clickhouse = &setup.context.clickhouse;
+    let team = setup.team();
+    let run = async |sql: &str| -> i64 {
+        let statement = clickhouse.statement(sql.replace("TEAM", &team.to_string()));
+        let answer = statement.execute().await.unwrap();
+        String::from_utf8_lossy(&answer).trim().parse().unwrap_or(0)
+    };
+    let stop = CancellationToken::new();
+    let keep = async || sessions::keep(&setup.context, &stop).await.is_ok();
+    assert!(keep().await);
+    let (now, person) = (Utc::now(), Uuid::new_v4());
+    let is_over = std::sync::atomic::AtomicBool::new(false);
+    let go_on = || !is_over.load(std::sync::atomic::Ordering::Relaxed);
+    let arriving = async |lane: i64| {
+        let mut number = 0;
+        while go_on() {
+            for second in [0, 1] {
+                run(&format!(
+                    "INSERT INTO sessions_changed (day, team_id, session_key)
+                     VALUES ('{}', TEAM, cityHash64('session of {lane}-{number}'))",
+                    now.date_naive()
+                ))
+                .await;
+                let at = now + TimeDelta::microseconds((number * 2 + second) * 4 + lane);
+                let id = format!("{lane}-{number}");
+                insert(&setup, vec![event(&setup, "$pageview", &id, person, at)]).await;
+            }
+            number += 1;
+        }
+    };
+    let merging = async {
+        while go_on() {
+            for table in ["events", "sessions"] {
+                run(&format!("OPTIMIZE TABLE {table} FINAL")).await;
+            }
+        }
+    };
+    let again = async {
+        let mut done = 0;
+        for _ in 0..8 {
+            // Without a mark it would have nothing to do.
+            while run("SELECT count() FROM sessions_changed WHERE team_id = TEAM").await < 5 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            done += i32::from(keep().await);
+        }
+        is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+        done
+    };
+    let (_, _, _, (), done) = tokio::join!(arriving(0), arriving(1), arriving(2), merging, again);
+    assert!(done >= 4, "only {done} times");
+    // No other run before this, which could make good what was lost.
+    let unmarked =
+        "session_key NOT IN (SELECT session_key FROM sessions_changed WHERE team_id = TEAM)";
+    let checked = run(&format!(
+        "SELECT uniqExact(session_key) FROM sessions WHERE team_id = TEAM AND {unmarked}"
+    ))
+    .await;
+    assert!(checked > 20, "only {checked} sessions");
+    let wrong = run(&format!(
+        "SELECT count() FROM (
+             SELECT cityHash64(session_id) AS session_key, uniqExact(uuid) AS events
+             FROM events WHERE team_id = TEAM GROUP BY session_key) AS e
+         LEFT JOIN (
+             SELECT session_key, length(groupUniqArrayArray(pages)) AS pages
+             FROM sessions WHERE team_id = TEAM GROUP BY session_key) AS s USING (session_key)
+         WHERE events != pages AND {unmarked}"
+    ))
+    .await;
+    assert_eq!(wrong, 0, "of {checked}");
+    assert!(keep().await);
     assert_eq!(sessions::wrong(clickhouse, team).await, "0");
     setup.finish().await;
 }

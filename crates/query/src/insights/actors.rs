@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use app_core::error::ApiError;
 use app_core::query::{People, QueryResponse};
+use app_core::teams::PERSON_NAMES;
 use chrono::Duration;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -18,6 +19,7 @@ use super::funnels::FunnelsQuery;
 use super::range::{DateInput, Interval, Range};
 use super::trends::{Job, TrendsQuery};
 use super::{Insight, Made, bad, hogql, lifecycle, paths, read, retention, stickiness};
+use crate::engine::QueryError;
 use crate::filters::{Scope, unplaced, wrong};
 use crate::hogql::ast::{Body, CompareOp, Expr, ExprKind, JoinKind, Query};
 use crate::hogql::build::*;
@@ -31,8 +33,6 @@ const EVENTS: &str = "matching_events";
 /// Distinct ids of one person.
 const MAX_IDS: i64 = 101;
 const MAX_PAGE: u32 = 10_000;
-/// As in PostHog, the first of these that a person has is its name.
-const NAMES: [&str; 6] = ["email", "Email", "name", "Name", "username", "Username"];
 /// Found by a search in a list that is not in the database.
 const MAX_FOUND: u32 = 200_000;
 const SESSION: [&str; 14] = [
@@ -189,9 +189,9 @@ fn own_columns(query: &Query) -> Vec<String> {
     names.filter(|name| name != "actor_id").collect()
 }
 
-fn display_name(id: &Expr) -> Expr {
-    let name = |name: &&str| call("nullIf", [call("toString", [property(name)]), "".into()]);
-    let mut names: Vec<Expr> = NAMES.iter().map(name).collect();
+fn display_name(names: &[String], id: &Expr) -> Expr {
+    let name = |name: &String| call("nullIf", [call("toString", [property(name)]), "".into()]);
+    let mut names: Vec<Expr> = names.iter().map(name).collect();
     names.push(call("toString", [id.clone()]));
     call("coalesce", names)
 }
@@ -408,6 +408,7 @@ impl Insight<'_> {
         match point.source["kind"].as_str() {
             Some("TrendsQuery") => self.trends_actors(point).await,
             Some("FunnelsQuery") => self.funnel_actors(point).await,
+            Some("FunnelCorrelationQuery") => self.correlation_actors(node).await,
             Some(
                 kind @ ("RetentionQuery" | "LifecycleQuery" | "StickinessQuery" | "PathsQuery"),
             ) => {
@@ -534,11 +535,15 @@ impl Insight<'_> {
             needs_table |= expr.to_string() != before;
             Ok(expr)
         };
+        let names = match who {
+            Who::Group(_) => &PERSON_NAMES.map(str::to_owned)[..],
+            _ => &self.target.environment.person_names,
+        };
         let mut plain = vec![];
         let mut order = vec![];
         for shape in shapes {
             match shape {
-                Shape::Name => plain.push(about(display_name(&field([table.id])))?),
+                Shape::Name => plain.push(about(display_name(names, &field([table.id])))?),
                 Shape::Plain(expr) => plain.push(about(expr.clone())?),
                 _ => {}
             }
@@ -559,7 +564,7 @@ impl Insight<'_> {
                 }
                 "person" | "actor" | "group" | "session" | "id" | "actor_id" | "person_id"
                 | "group_key" => id.clone(),
-                "person_display_name" => about(display_name(&field([table.id])))?,
+                "person_display_name" => about(display_name(names, &field([table.id])))?,
                 _ => {
                     let made = match text.contains("--") {
                         true => format!("{} {}", code(text), if descending { "DESC" } else { "" }),
@@ -1050,12 +1055,7 @@ impl Insight<'_> {
         let query: FunnelsQuery = read(&point.source)?;
         let people = self.funnel_people(&query, point, None).await?;
         let ids = people.into_iter().map(|one| one.id).collect();
-        let who = match query.aggregate_by() {
-            Some("properties.$session_id") => Who::Session,
-            Some(_) => Who::Other,
-            None => self.who(query.group),
-        };
-        Ok(Actors::List(ids, who))
+        Ok(Actors::List(ids, self.funnel_who(&query)))
     }
 
     /// The events of the step for these actors. `None` for other insights.
@@ -1345,8 +1345,8 @@ async fn groups(
     Ok(groups.collect())
 }
 
-/// The times of the last events. Most people were there in the last month, and it is
-/// much faster to look at that first.
+/// The time of the last event of each person. First in the last month, and older only for
+/// those without one, since most people were there lately.
 async fn last_seen(
     insight: &Insight<'_>,
     ids: &[uuid::Uuid],
@@ -1354,32 +1354,16 @@ async fn last_seen(
     let recent = insight.target.clock.now - chrono::Duration::days(30);
     let mut open: Vec<uuid::Uuid> = ids.to_vec();
     let mut seen = HashMap::new();
-    for op in [CompareOp::GtEq, CompareOp::Lt] {
+    for is_recent in [true, false] {
         if open.is_empty() {
             break;
         }
-        let query = select([
-            field(["person_id"]).named("person"),
-            call("max", [field(["timestamp"])]).named("last"),
-        ])
-        .from("events")
-        .filter(compare(op, field(["timestamp"]), recent))
-        .filter(is_in(
-            field(["person_id"]),
-            open.iter().map(|id| (*id).into()),
-        ))
-        .group_by([field(["person_id"])])
-        .build();
-        for row in insight
-            .run(&query, std::time::Duration::from_secs(60))
-            .await?
-            .rows
-            .rows
-        {
-            if let [Value::String(id), last] = row.as_slice() {
-                open.retain(|other| other.to_string() != *id);
-                seen.insert(id.clone(), last.clone());
-            }
+        let found = insight
+            .engine
+            .last_seen(insight.target, &open, recent, is_recent);
+        for (id, last) in found.await.map_err(QueryError::for_reader)? {
+            open.retain(|other| other.to_string() != id);
+            seen.insert(id, last);
         }
     }
     Ok(seen)

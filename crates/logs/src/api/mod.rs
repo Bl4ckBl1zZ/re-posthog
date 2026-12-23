@@ -28,6 +28,7 @@ use crate::settings::{self, ChangeLogsSettings, LogsSettings};
 use app_core::auth::{Level, Scope, TeamAccess};
 
 mod logs;
+mod rules;
 mod traces;
 mod views;
 
@@ -37,6 +38,11 @@ pub fn routes() -> OpenApiRouter<Context> {
         .routes(routes!(logs::query))
         .routes(routes!(logs::sparkline))
         .routes(routes!(logs::count))
+        .routes(routes!(logs::alert_query))
+        .routes(routes!(logs::patterns))
+        .routes(routes!(rules::list, rules::create))
+        .routes(routes!(rules::reorder))
+        .routes(routes!(rules::read, rules::change, rules::delete))
         .routes(routes!(logs::facet_values))
         .routes(routes!(logs::attributes))
         .routes(routes!(logs::values))
@@ -63,10 +69,18 @@ pub fn routes() -> OpenApiRouter<Context> {
             views::change_tracing,
             views::delete_tracing
         ));
-    let slashes: [(&str, MethodRouter<Context>); 21] = [
+    let slashes: [(&str, MethodRouter<Context>); 26] = [
         ("logs/query/", post(logs::query)),
         ("logs/sparkline/", post(logs::sparkline)),
         ("logs/count/", post(logs::count)),
+        ("logs/alert_query/", post(logs::alert_query)),
+        ("logs/patterns/", post(logs::patterns)),
+        ("logs/sampling_rules/", get(rules::list).post(rules::create)),
+        ("logs/sampling_rules/reorder/", post(rules::reorder)),
+        (
+            "logs/sampling_rules/{id}/",
+            get(rules::read).patch(rules::change).delete(rules::delete),
+        ),
         ("logs/facet_values/", post(logs::facet_values)),
         ("logs/attributes/", get(logs::attributes)),
         ("logs/values/", get(logs::values)),

@@ -224,7 +224,7 @@ async fn clickhouse_tables_that_the_login_may_not_see() {
          INSERT INTO logs34 SELECT 1, now64(), now64() FROM numbers(1000)",
     );
     let report = fixture.check().await;
-    expect(&report, &["blocker products [logs]", "(1000)"]);
+    expect(&report, &["warning products [logs]", "(1000)"]);
     assert_eq!(unanswered(&report, "products"), "[]");
 
     let user = format!("{name}_ro");
@@ -501,6 +501,11 @@ async fn tables_that_nothing_copies_are_named() {
                CREATE TABLE posthog_filesystem (id int); INSERT INTO posthog_filesystem VALUES (1); \
                CREATE TABLE posthog_datacolortheme (id int); INSERT INTO posthog_datacolortheme VALUES (1); \
                CREATE TABLE fork_project_access (id int); INSERT INTO fork_project_access VALUES (1); \
+               CREATE TABLE product_tours_producttour (id int); INSERT INTO product_tours_producttour VALUES (1), (2); \
+               CREATE TABLE posthog_quickfilter (id int); INSERT INTO posthog_quickfilter VALUES (1); \
+               CREATE TABLE posthog_alertcheck (id int); INSERT INTO posthog_alertcheck VALUES (1); \
+               CREATE TABLE posthog_organizationiprestrictions (id int, enabled bool); \
+               INSERT INTO posthog_organizationiprestrictions VALUES (1, true), (2, false); \
                CREATE TABLE fork_empty (id int); "
                 .to_owned()
                 + more.as_str()),
@@ -517,6 +522,17 @@ async fn tables_that_nothing_copies_are_named() {
             &[&format!("warning tables [{table}]"), "is not copied"],
         );
     }
+    // Tables of PostHog itself have their name, and are not among those of a fork.
+    expect(&report, &["warning products [product tours]", "(2)"]);
+    let filters = [
+        "warning tables [posthog_quickfilter]",
+        "quick filters",
+        "(1)",
+    ];
+    expect(&report, &filters);
+    expect(&report, &["info tables [posthog_alertcheck]", "history"]);
+    let addresses = "blocker tables [posthog_organizationiprestrictions]";
+    expect(&report, &[addresses, "(1)"]);
     expect(&report, &["blocker tables [fork_project_access]", "(1)"]);
     expect(&report, &["warning tables [Postgres]", "outside our map"]);
     // The smallest one is last, after many others.
@@ -532,6 +548,10 @@ async fn tables_that_nothing_copies_are_named() {
     assert!(names.len() > 250, "{}", names.len());
     assert!(names.contains(&"fork_project_access"));
     assert!(!names.contains(&"fork_empty"));
+    assert!(
+        names.iter().all(|name| !name.starts_with("posthog_")),
+        "{names:?}"
+    );
     assert_eq!(table["more"].as_u64().unwrap_or(0), 0);
 }
 

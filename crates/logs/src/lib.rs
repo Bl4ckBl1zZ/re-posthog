@@ -7,10 +7,16 @@
 mod api;
 mod consumer;
 mod filters;
+mod hogql;
+pub mod import;
 mod intake;
+mod mirror;
 mod otlp;
+mod patterns;
 mod record;
+mod repeats;
 mod rows;
+mod sampling;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -37,6 +43,7 @@ pub async fn run(context: Context, stop: CancellationToken) -> anyhow::Result<()
     tokio::select! {
         () = stop.cancelled() => {}
         () = consumer::run(&context, consumer::Settings::default()) => {}
+        () = mirror::run(&context, mirror::Settings::default()) => {}
     }
     Ok(())
 }

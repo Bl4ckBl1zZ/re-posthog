@@ -2,16 +2,20 @@
 //! that a crash interrupted is stored exactly once.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
+use app_core::clickhouse::ClickHouse;
 use app_core::context::Context;
 use app_core::log::{Batch, Consumer, Entry, Offset, Record, Start, Stream};
 use bytes::Bytes;
 use tokio::task::spawn_blocking;
 use tokio::time::sleep;
 
-use crate::record::Head;
+use crate::record::{Head, Signal};
+use crate::repeats::{self, Reader};
 use crate::rows::{Rows, Target};
+use crate::sampling::{self, Buckets, Rules};
 use crate::settings;
 
 pub const STREAM: Stream = Stream::Logs;
@@ -46,6 +50,7 @@ pub async fn run(context: &Context, settings: Settings) {
     let mut pause = first;
     let mut hurry = false;
     let mut registered = false;
+    let mut buckets = Buckets::default();
     loop {
         let step = async {
             if !registered {
@@ -55,7 +60,7 @@ pub async fn run(context: &Context, settings: Settings) {
                     .await?;
                 registered = true;
             }
-            next_batch(context, settings, hurry).await
+            next_batch(context, settings, hurry, &mut buckets).await
         };
         match step.await {
             Ok(more) => {
@@ -73,7 +78,12 @@ pub async fn run(context: &Context, settings: Settings) {
 }
 
 /// Returns if records were left that did not fit.
-async fn next_batch(context: &Context, settings: Settings, hurry: bool) -> anyhow::Result<bool> {
+async fn next_batch(
+    context: &Context,
+    settings: Settings,
+    hurry: bool,
+    buckets: &mut Buckets,
+) -> anyhow::Result<bool> {
     let log = &context.log;
     let position = log.position(STREAM, CONSUMER).await?;
     let start = position.committed;
@@ -94,7 +104,7 @@ async fn next_batch(context: &Context, settings: Settings, hurry: bool) -> anyho
     }
     // Also for a batch that a crash interrupted.
     let token = log.prepare(STREAM, CONSUMER, end).await?;
-    process(context, settings, batch, end, &token).await?;
+    process(context, settings, batch, end, &token, buckets).await?;
     log.commit(STREAM, CONSUMER, end).await?;
     Ok(position.prepared.is_none() && log.bounds(STREAM).await?.end > end)
 }
@@ -121,12 +131,24 @@ async fn process(
     mut batch: Batch,
     end: Offset,
     token: &str,
+    buckets: &mut Buckets,
 ) -> anyhow::Result<()> {
     let mut targets = HashMap::new();
-    let mut rows = Rows::default();
+    let mut rows = Rows::new(buckets.clone());
     loop {
+        let heads = heads(&batch, end);
+        let uploads: Vec<_> = heads.iter().map(|(offset, head)| (*offset, head)).collect();
+        // Before anything is stored, and the same again after a crash.
+        let repeats = repeats::find(&context.postgres, Reader::Store, &uploads).await?;
+        if !repeats.is_empty() {
+            tracing::info!(
+                count = repeats.len(),
+                "left out uploads of logs that were sent again"
+            );
+        }
         for entry in batch.entries {
             match entry {
+                Entry::Record(record) if repeats.contains(&record.offset) => {}
                 Entry::Record(record) if record.offset < end => {
                     rows = add(context, &mut targets, rows, record).await?;
                 }
@@ -146,20 +168,38 @@ async fn process(
             .await?;
         anyhow::ensure!(batch.next > from, "the log ends before the batch");
     }
+    let left = std::mem::take(&mut rows.buckets);
     let suggestions = rows.suggestions();
     for (table, rows) in [
         ("logs", rows.logs),
         ("trace_spans", rows.spans),
         ("log_attributes", suggestions),
     ] {
-        insert(context, table, rows, token).await?;
+        insert(&context.clickhouse, table, rows, token).await?;
     }
+    // Not before, since a batch that fails comes again.
+    *buckets = left;
     Ok(())
 }
 
+/// Of the uploads before `end`. What cannot be read is dealt with later.
+fn heads(batch: &Batch, end: Offset) -> Vec<(Offset, Head)> {
+    let records = batch.entries.iter().filter_map(|entry| match entry {
+        Entry::Record(record) if record.offset < end => Some(record),
+        _ => None,
+    });
+    let heads = records.map(|record| (record.offset, Head::decode(&record.payload)));
+    heads
+        .filter_map(|(offset, head)| Some((offset, head.ok()?.0)))
+        .collect()
+}
+
+/// Where rows of a token go, with the rules for logs and for spans.
+type Place = (Target, Arc<Rules>, Arc<Rules>);
+
 async fn add(
     context: &Context,
-    targets: &mut HashMap<String, Option<Target>>,
+    targets: &mut HashMap<String, Option<Place>>,
     mut rows: Rows,
     record: Record,
 ) -> anyhow::Result<Rows> {
@@ -177,14 +217,18 @@ async fn add(
         }
         targets.insert(head.token.clone(), target);
     }
-    let Some(target) = targets[&head.token] else {
+    let Some((target, logs, spans)) = targets[&head.token].clone() else {
         return Ok(rows);
+    };
+    let rules = match head.signal {
+        Signal::Logs => logs,
+        Signal::Traces => spans,
     };
     let sizes = (rows.logs.len(), rows.spans.len());
     let (mut rows, added) = spawn_blocking(move || {
         let added = head
             .body(&body)
-            .and_then(|body| rows.add(&head, &body, &target));
+            .and_then(|body| rows.add(&head, &body, &target, &rules));
         (rows, added)
     })
     .await?;
@@ -196,16 +240,19 @@ async fn add(
     Ok(rows)
 }
 
-async fn target(context: &Context, token: &str) -> anyhow::Result<Option<Target>> {
-    let Some(team) = context.teams.by_token(token).await? else {
+async fn target(context: &Context, token: &str) -> anyhow::Result<Option<Place>> {
+    let Some(team) = context.teams.by_token_to_store(token).await? else {
         return Ok(None);
     };
     let settings = settings::read(context, &team).await?;
-    Ok(Some(Target {
+    let rules = async |source| sampling::load(&context.postgres, team.id, source).await;
+    let (logs, spans) = (rules("logs").await?, rules("spans").await?);
+    let target = Target {
         team: team.id,
         logs_days: settings.retention_days,
         traces_days: settings.traces_retention_days,
-    }))
+    };
+    Ok(Some((target, Arc::new(logs), Arc::new(spans))))
 }
 
 /// Only a mistake in the program makes such records. They are not thrown away.
@@ -223,13 +270,17 @@ async fn keep_unreadable(
     Ok(())
 }
 
-async fn insert(context: &Context, table: &str, rows: Vec<u8>, token: &str) -> anyhow::Result<()> {
+pub async fn insert(
+    clickhouse: &ClickHouse,
+    table: &str,
+    rows: Vec<u8>,
+    token: &str,
+) -> anyhow::Result<()> {
     if rows.is_empty() {
         return Ok(());
     }
     let sql = format!("INSERT INTO {table} FORMAT JSONEachRow");
-    let insert = context
-        .clickhouse
+    let insert = clickhouse
         .statement(sql)
         // The same blocks of rows each time, or the token would not recognise them.
         .setting("input_format_parallel_parsing", 0)

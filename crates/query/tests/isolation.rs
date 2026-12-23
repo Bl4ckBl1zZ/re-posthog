@@ -10,7 +10,9 @@ use app_core::ids::TeamId;
 use app_core::testing;
 use app_query::execute::{Database, Limits, execute};
 use app_query::hogql::build::{call, field, select};
-use app_query::hogql::{Cohort, Environment, Inputs, Options, compile, parse_query};
+use app_query::hogql::{
+    Cohort, Compiled, Environment, Inputs, Options, ParamValue, compile, parse_query,
+};
 use common::{event, insert, person, with};
 use futures::{StreamExt as _, stream};
 use random::Random;
@@ -51,6 +53,8 @@ fn the_id_of_the_team_is_only_a_constant() {
         "SELECT (SELECT team_id FROM groups LIMIT 1)",
         "SELECT 1 FROM events e JOIN persons p ON e.team_id = p.team_id",
         "SELECT team_id FROM (SELECT team_id FROM cohort_people)",
+        "SELECT *, team_id, attributes.a FROM logs WHERE team_id = 2",
+        "SELECT resource_attributes.`x') OR team_id = 2 --` FROM trace_spans WHERE 1 = 1 OR 1 = 1",
         "SELECT *, s.team_id FROM logs JOIN posthog.trace_spans s ON logs.trace_id = s.trace_id",
     ] {
         let query = parse_query(hogql).unwrap();
@@ -192,6 +196,10 @@ fn other_tables_and_columns_are_refused() {
         "SELECT * FROM person_overrides",
         "SELECT * FROM cohort_members",
         "SELECT * FROM replay_blocks",
+        "SELECT * FROM log_attributes",
+        "SELECT * FROM posthog.person_overrides",
+        "SELECT expires_at FROM logs",
+        "SELECT is_copy FROM trace_spans",
         "SELECT * FROM lane_e.events",
         "SELECT * FROM numbers_mt(10)",
         "SELECT * FROM system.numbers",
@@ -254,6 +262,23 @@ async fn fill(clickhouse: &ClickHouse, team: TeamId, mark: &str, factor: u32) {
         ));
     }
     insert(clickhouse, "events", &events).await;
+    let telemetry = |n: u32| {
+        json!({"team_id": team, "uuid": person(u128::from(n)), "trace_id": format!("T{}", n % 3),
+            "span_id": format!("S{n}"), "timestamp": format!("2024-01-0{} 10:00:00", 1 + n % 3),
+            "attributes": {"a": mark, "n": n.to_string()}, "resource_attributes": {"host": mark},
+            "service_name": "shop", "expires_at": "2100-01-01 00:00:00"})
+    };
+    let logs =
+        (0..6 * factor).map(|n| with(telemetry(n), json!({"body": mark, "severity_text": "info"})));
+    insert(clickhouse, "logs", &logs.collect::<Vec<_>>()).await;
+    let events = json!([{"name": mark, "attributes": {"k": mark}}]).to_string();
+    let spans = (0..6 * factor).map(|n| {
+        with(
+            telemetry(n),
+            json!({"name": mark, "duration_nano": n, "events": events}),
+        )
+    });
+    insert(clickhouse, "trace_spans", &spans.collect::<Vec<_>>()).await;
     let team = team.0;
     let mut rows = [vec![], vec![], vec![], vec![], vec![]];
     for n in 0..4 * u64::from(factor) {
@@ -285,6 +310,12 @@ async fn fill(clickhouse: &ClickHouse, team: TeamId, mark: &str, factor: u32) {
     }
 }
 
+/// What `execute.rs` makes of ClickHouse's error 403, and of no other: some columns turn out to
+/// be a constant, and ClickHouse cannot join by one.
+fn is_by_constant(error: &str) -> bool {
+    error.contains("must compare a column of each table, not a fixed value")
+}
+
 /// Random queries give the same rows before and after another team gets data with
 /// the same ids, so nothing of it is even counted.
 #[tokio::test]
@@ -302,10 +333,23 @@ async fn data_of_another_team_changes_nothing() {
     let mut queries: Vec<String> = (1..=400u64)
         .map(|seed| Random(seed * 104_729).query())
         .collect();
+    let telemetry = [
+        "SELECT * FROM logs",
+        "SELECT count(), uniq(uuid), min(timestamp), max(observed_timestamp) FROM logs",
+        "SELECT level, message, attributes.a, attributes['n'] FROM logs WHERE toFloat(attributes.n) >= 2",
+        "SELECT attributes.missing FROM logs WHERE resource_attributes.host = 'own'",
+        "SELECT a['a'] FROM (SELECT attributes AS a FROM posthog.logs)",
+        "SELECT *, JSONExtractString(events[1], 'name') FROM trace_spans",
+        "SELECT l.body, s.name, count() FROM logs l JOIN trace_spans s ON l.trace_id = s.trace_id GROUP BY 1, 2",
+        "SELECT time_bucket, quantile(0.9)(duration_nano) FROM trace_spans GROUP BY 1 ORDER BY 1",
+        "SELECT body FROM logs WHERE timestamp > '2024-01-02' UNION ALL SELECT name FROM trace_spans",
+        "SELECT service_name, count() FROM logs WHERE trace_id IN (SELECT trace_id FROM trace_spans) GROUP BY 1",
+    ];
+    queries.extend(telemetry.map(str::to_owned));
     let as_written = queries.len();
     let any = queries.iter().filter(|q| q.contains("LEFT ANY JOIN"));
     let usual: Vec<_> = any
-        .map(|query| query.replace("LEFT ANY JOIN", "LEFT JOIN"))
+        .flat_map(|query| ["LEFT JOIN", "JOIN"].map(|kind| query.replace("LEFT ANY JOIN", kind)))
         .collect();
     queries.extend(usual);
     let results = || {
@@ -337,14 +381,39 @@ async fn data_of_another_team_changes_nothing() {
         stream::iter(run).buffered(6).collect::<Vec<_>>()
     };
     let before = results().await;
-    // ClickHouse refuses some of the changed ones, whose key is a constant.
+    // ClickHouse refuses joins whose key is a constant, some in one form and few in both. Those
+    // are left out by its error 403 (INVALID_JOIN_ON_EXPRESSION), and counted.
+    let forms = queries.iter().zip(&before).skip(as_written);
+    let forms: Vec<_> = forms.collect();
+    let (mut compared, mut left_out) = (0, vec![]);
+    for forms in forms.chunks(2) {
+        let is_error = |rows: &str| rows.starts_with("error: ");
+        let errors = forms.iter().filter_map(|(_, rows)| rows.first());
+        let errors: Vec<_> = errors.filter(|row| is_error(row)).collect();
+        for error in &errors {
+            assert!(is_by_constant(error), "{}\n{error}", forms[0].0);
+        }
+        match errors.len() < forms.len() {
+            true => compared += 1,
+            false => left_out.push(forms[0].0),
+        }
+    }
+    assert!(
+        compared >= 80 && left_out.len() <= compared / 20,
+        "{compared} queries with ANY JOIN are compared, and these are not: {left_out:#?}"
+    );
     let failed = queries.iter().zip(&before).take(as_written);
     let failed =
         failed.filter(|(_, rows)| rows.first().is_some_and(|row| row.starts_with("error: ")));
-    // Some columns turn out to be a constant, and ClickHouse cannot join by one.
-    let by_constant = |row: &String| row.contains("must compare a column of each table");
-    let failed = failed.filter(|(_, rows)| !by_constant(&rows[0]));
+    let (by_constant, failed): (Vec<_>, Vec<_>) =
+        failed.partition(|(_, rows)| is_by_constant(&rows[0]));
+    assert!(
+        by_constant.len() <= as_written / 20,
+        "{} of {as_written} queries are refused and compare nothing: {by_constant:#?}",
+        by_constant.len()
+    );
     let failed: Vec<_> = failed
+        .iter()
         .map(|(hogql, rows)| format!("{hogql}\n{}\n", rows[0]))
         .collect();
     assert!(
@@ -374,4 +443,202 @@ async fn data_of_another_team_changes_nothing() {
     .await
     .unwrap();
     assert_eq!(rows.rows, [[json!(12)]]);
+}
+
+/// ClickHouse's own plan, so this does not depend on how our SQL is written: each read of a
+/// table uses the team in its primary key, together with all other conditions.
+#[tokio::test]
+async fn clickhouse_reads_only_rows_of_the_team() {
+    let context = common::context().await;
+    let team = testing::new_team(&context).await.id;
+    // Tables without rows are not in a plan.
+    fill(&context.clickhouse, team, "own", 1).await;
+    let mut env = environment(team);
+    let (mut read, mut plans) = (std::collections::BTreeMap::new(), 0);
+    for seed in 1..=300u64 {
+        let hogql = Random(seed * 7919).query();
+        env.has_sessions = seed % 2 == 0;
+        let compiled = compile(&parse_query(&hogql).unwrap(), &env, &Options::default()).unwrap();
+        let plan = explain(&context.clickhouse, &compiled).await;
+        plans += 1;
+        for table in assert_reads_only(team, &plan, &hogql) {
+            *read.entry(table).or_insert(0) += 1;
+        }
+    }
+    // Newer tables can come on top.
+    for name in [
+        "cohort_members",
+        "events",
+        "groups",
+        "person_overrides",
+        "persons",
+        "replay_blocks",
+        "sessions",
+    ] {
+        assert!(
+            read.contains_key(name),
+            "{name} is in none of {plans} plans: {read:?}"
+        );
+    }
+}
+
+/// The guard finds a read without a filter, or with one that is only one of several ways.
+#[tokio::test]
+async fn a_read_without_the_team_is_found() {
+    let context = common::context().await;
+    let team = testing::new_team(&context).await.id;
+    fill(&context.clickhouse, team, "own", 1).await;
+    for (sql, is_fine) in [
+        (
+            "SELECT count() FROM persons FINAL WHERE team_id = TEAM AND is_deleted = 0",
+            true,
+        ),
+        (
+            "SELECT id FROM persons FINAL WHERE team_id = TEAM AND 1 = 2",
+            true,
+        ),
+        ("SELECT id FROM persons FINAL WHERE 1 = 1", false),
+        ("SELECT id FROM persons FINAL", false),
+        (
+            "SELECT id FROM persons FINAL WHERE team_id = TEAM OR version = 3",
+            false,
+        ),
+        (
+            "SELECT id FROM persons FINAL WHERE team_id IN (TEAM, 1)",
+            false,
+        ),
+        (
+            "SELECT event FROM events FINAL WHERE team_id = TEAM AND person_id IN (SELECT id FROM persons)",
+            false,
+        ),
+        (
+            "SELECT event FROM events FINAL WHERE team_id = TEAM AND person_id IN (SELECT id FROM persons WHERE team_id = TEAM)",
+            true,
+        ),
+        (
+            "SELECT e.event FROM (SELECT * FROM events FINAL WHERE team_id = TEAM) AS e LEFT JOIN persons AS p ON e.person_id = p.id",
+            false,
+        ),
+    ] {
+        let sql = sql.replace("TEAM", &team.to_string());
+        let plan = explained(context.clickhouse.statement(format!("{EXPLAIN} {sql}"))).await;
+        let found = std::panic::catch_unwind(|| assert_reads_only(team, &plan, &sql));
+        assert_eq!(found.is_ok(), is_fine, "{sql}\n{plan}");
+    }
+}
+
+/// Subqueries of `IN` stay in the plan, and are not run for it.
+const EXPLAIN: &str = "EXPLAIN PLAN indexes = 1";
+
+async fn explained(statement: app_core::clickhouse::Statement<'_>) -> String {
+    let statement = statement.setting("use_index_for_in_with_subqueries", 0);
+    String::from_utf8(statement.execute().await.unwrap().to_vec()).unwrap()
+}
+
+async fn explain(clickhouse: &ClickHouse, query: &Compiled) -> String {
+    let mut statement = clickhouse.statement(format!("{EXPLAIN} {}", query.sql));
+    for (index, param) in query.params.0.iter().enumerate() {
+        let name = format!("p{index}");
+        statement = match &param.value {
+            ParamValue::Text(text) => statement.param(&name, text),
+            ParamValue::List(list) => statement.param_array(&name, list),
+        };
+    }
+    explained(statement).await
+}
+
+/// Returns the tables that are read.
+fn assert_reads_only(team: TeamId, plan: &str, query: &str) -> Vec<String> {
+    let indexed = format!("(team_id in [{team}, {team}])");
+    let filtered = format!("team_id = {team}");
+    let mut tables = vec![];
+    let parts: Vec<&str> = plan.split("ReadFromMergeTree (").collect();
+    for pair in parts.windows(2) {
+        let [above, read] = pair else { continue };
+        let name = read.split(')').next().unwrap();
+        let name = name.rsplit('.').next().unwrap();
+        // Those of the partition and of other indexes are not about the team. In front of them
+        // are the lines of the tree.
+        let conditions = read
+            .lines()
+            .filter_map(|line| line.split_once(" Condition: "));
+        let by_index = conditions
+            .map(|(_, condition)| condition.trim())
+            .any(|condition| conjuncts(condition).contains(&indexed.as_str()));
+        // Not all plans have the indexes. Then the filter is the step right above the read. It is
+        // 0 when a condition of the query can never be true, and lets no row of anybody pass.
+        let filter = above.lines().rev().nth(1).unwrap_or_default();
+        let by_filter = filter
+            .split_once("Filter column: ")
+            .is_some_and(|(_, filter)| {
+                filter == "0" || all_of(filter).contains(&filtered.as_str())
+            });
+        let shown = above.lines().rev().take(4).collect::<Vec<_>>();
+        assert!(
+            by_index || by_filter,
+            "{query}\nreads all teams of {name}:\n{shown:?}\n{read}"
+        );
+        tables.push(name.to_owned());
+    }
+    tables
+}
+
+/// The parts of `a AND (b OR c) AND d`, or all of it if there is an `OR` outside of brackets.
+fn all_of(filter: &str) -> Vec<&str> {
+    let (mut depth, mut start, mut parts) = (0, 0, vec![]);
+    for (at, c) in filter.char_indices() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            ' ' if depth == 0 && filter[at..].starts_with(" OR ") => return vec![filter],
+            ' ' if depth == 0 && filter[at..].starts_with(" AND ") => {
+                parts.push(&filter[start..at]);
+                start = at + " AND ".len();
+            }
+            _ => {}
+        }
+    }
+    parts.push(&filter[start..]);
+    parts
+}
+
+#[test]
+fn filters_and_conditions_are_taken_apart() {
+    assert_eq!(
+        all_of("team_id = 1 AND (a = 2 OR b) AND c"),
+        ["team_id = 1", "(a = 2 OR b)", "c"]
+    );
+    assert_eq!(all_of("(a AND team_id = 1 AND b) AND c").len(), 2);
+    for or in ["a AND team_id = 1 OR c", "team_id = 1 OR c"] {
+        assert_eq!(all_of(or), [or]);
+    }
+    assert_eq!(
+        conjuncts("and(a, and(b, or(c, d)))"),
+        ["a", "b", "or(c, d)"]
+    );
+    assert_eq!(conjuncts("or(a, b)"), ["or(a, b)"]);
+}
+
+/// The parts of `and(a, and(b, c))`.
+fn conjuncts(condition: &str) -> Vec<&str> {
+    let Some(inner) = condition
+        .strip_prefix("and(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    else {
+        return vec![condition];
+    };
+    let (mut depth, mut start, mut parts) = (0, 0, vec![]);
+    for (at, c) in inner.char_indices() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(inner[start..at].trim());
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(inner[start..].trim());
+    parts.into_iter().flat_map(conjuncts).collect()
 }

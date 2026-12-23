@@ -6,6 +6,7 @@ import { fail } from '@/testing/mock'
 import { renderApp } from '@/testing/render'
 import { sent } from '@/testing/world'
 
+import { personsExportUrl } from './api'
 import { makePerson, people } from './mock'
 import { readValue } from './values'
 
@@ -181,4 +182,34 @@ test('reads typed values', () => {
   expect(readValue('json', '[1]')).toEqual({ value: [1] })
   expect(readValue('boolean', 'true')).toEqual({ value: true })
   expect(readValue('text', '5')).toEqual({ value: '5' })
+})
+
+test('deletes several persons at once, with their events', async () => {
+  const { user, world } = renderApp('/project/1/persons')
+  await user.click(await screen.findByRole('checkbox', { name: 'Select ada@example.com' }))
+  await user.click(screen.getByRole('checkbox', { name: 'Select grace@example.com' }))
+  await user.click(screen.getByRole('checkbox', { name: 'Select visitor-3' }))
+  await user.click(screen.getByRole('checkbox', { name: 'Select visitor-3' }))
+  expect(screen.getByText('2 persons selected')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Delete' }))
+  await user.click(await screen.findByRole('checkbox', { name: /Delete all their events too/ }))
+  await user.click(screen.getByRole('button', { name: 'Delete 2 persons' }))
+  await waitFor(() => expect(screen.queryByText('ada@example.com')).toBeNull())
+  expect(sent(world, 'POST', '/api/projects/1/persons/bulk_delete/')).toEqual([{ ids: [ADA, GRACE], delete_events: true }])
+  expect(screen.queryByText(/ selected$/)).toBeNull()
+})
+
+test('exports what the list shows', () => {
+  const filters = [{ type: 'person', key: 'plan', operator: 'exact', value: ['pro'] }] as const
+  const url = new URL(personsExportUrl(1, { search: 'a&b', filters: filters.map((filter) => ({ ...filter, value: ['pro'] })) }), 'http://x')
+  expect(url.pathname).toBe('/api/projects/1/persons/export/')
+  expect(url.searchParams.get('search')).toBe('a&b')
+  expect(JSON.parse(url.searchParams.get('properties') ?? '')).toEqual(filters)
+  expect(personsExportUrl(1)).toBe('/api/projects/1/persons/export/')
+})
+
+test('lists the groups of a person', async () => {
+  renderApp(`/project/1/persons/${ADA}?tab=groups`)
+  const link = await screen.findByRole('link', { name: 'Globex' })
+  expect(link.getAttribute('href')).toBe('/project/1/groups/0/globex%2Feu')
 })

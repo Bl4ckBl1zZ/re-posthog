@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 const TEAM: TeamId = TeamId(900_001);
 const PERSONS: u64 = 500_000;
 const DAYS: i64 = 180;
-const BATCH: u64 = 1_000_000;
+const BATCH: u64 = 500_000;
 const INSERT: &str = include_str!("insight_speed.sql");
 
 fn number(name: &str, default: u64) -> u64 {
@@ -43,7 +43,11 @@ async fn try_write(
         statement = statement.param(name, value);
     }
     statement
+        // Whoever stops waiting sends it again, and then ClickHouse has two of them.
+        .timeout(Duration::from_secs(1800))
         .setting("max_execution_time", 1800)
+        // Whoever gives up sooner sends again what the server still works on.
+        .timeout(Duration::from_secs(1800))
         // An insert holds 0.55 GB with blocks of 25,000 rows, and 1.3 GB or more with 100,000.
         .setting("max_block_size", 25_000)
         .setting("min_insert_block_size_rows", 25_000)
@@ -100,12 +104,9 @@ async fn fill() {
             }
             let done = "INSERT INTO insight_speed_filled VALUES ({start:UInt64}, {from:UInt64})";
             write(context, done, &[("start", start), ("from", from)]).await;
-            if from / BATCH % 10 == 9 {
-                println!(
-                    "{} million, {} s",
-                    from / BATCH + 1,
-                    begin.elapsed().as_secs()
-                );
+            if (from + BATCH).is_multiple_of(10_000_000) {
+                let millions = (from + BATCH) / 1_000_000;
+                println!("{millions} million, {} s", begin.elapsed().as_secs());
             }
         }
     });
@@ -318,6 +319,26 @@ fn insights() -> Vec<(&'static str, Value)> {
             json!({"kind": "FunnelsQuery", "series": [view(), node("item viewed")],
                 "funnelsFilter": {"funnelVizType": "trends"}}),
         ),
+        (
+            "funnel correlation events",
+            json!({"kind": "FunnelCorrelationQuery", "funnelCorrelationType": "events",
+                "source": {"kind": "FunnelsQuery", "series": [view(), node("purchase")]}}),
+        ),
+        (
+            "funnel correlation persons",
+            json!({"kind": "FunnelCorrelationQuery", "funnelCorrelationType": "properties",
+                "funnelCorrelationNames": ["plan", "email"],
+                "source": {"kind": "FunnelsQuery", "series": [view(), node("purchase")]}}),
+        ),
+        (
+            "people of funnel correlation",
+            json!({"kind": "ActorsQuery", "select": ["person"],
+                "source": {"kind": "FunnelCorrelationActorsQuery",
+                    "funnelCorrelationPersonConverted": true,
+                    "funnelCorrelationPersonEntity": node("item viewed"),
+                    "source": {"kind": "FunnelCorrelationQuery",
+                        "source": {"kind": "FunnelsQuery", "series": [view(), node("purchase")]}}}}),
+        ),
         ("lifecycle", kind("LifecycleQuery", view())),
         ("lifecycle any event", kind("LifecycleQuery", any())),
         ("stickiness", kind("StickinessQuery", view())),
@@ -378,6 +399,8 @@ fn dated(mut query: Value, days: i64) -> Value {
 
 #[derive(Deserialize)]
 struct Cost {
+    /// Not measured for many queries at once.
+    #[serde(default)]
     cpu_ms: u64,
     memory: u64,
     bytes: u64,
@@ -472,6 +495,18 @@ async fn measure() {
             );
         }
     }
+    // Funnels, paths and correlation keep people here.
+    println!("our own memory at most: {} MB", own_peak() / 1000);
+}
+
+/// In KB, since the process began.
+fn own_peak() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let line = status.lines().find(|line| line.starts_with("VmHWM"));
+    let number = line.and_then(|line| line.split_whitespace().nth(1));
+    number
+        .and_then(|text| text.parse().ok())
+        .unwrap_or_default()
 }
 
 /// The tiles of a dashboard, all of which load at once.
@@ -663,6 +698,9 @@ fn intake(context: Arc<Context>, per_second: u64) -> (Waits, tokio::task::JoinHa
             let done = insert.insert(rows.into(), None).await;
             let mut waits = own.lock().unwrap();
             waits.0.push(start.elapsed().as_millis());
+            if let Err(error) = &done {
+                println!("  an insert failed: {error}");
+            }
             waits.1 += usize::from(done.is_err());
         }
     });
@@ -675,6 +713,13 @@ async fn running(context: &Context) -> u64 {
         AND query NOT LIKE '%system.processes%'";
     let count = context.clickhouse.statement(sql).execute().await.unwrap();
     String::from_utf8_lossy(&count).trim().parse().unwrap()
+}
+
+/// The second in which ClickHouse started.
+async fn started_at(context: &Context) -> u64 {
+    let sql = "SELECT toUnixTimestamp(now()) - uptime()";
+    let start = context.clickhouse.statement(sql).execute().await.unwrap();
+    String::from_utf8_lossy(&start).trim().parse().unwrap()
 }
 
 /// People ask for too much while 500 events come in every second. Prints what others and
@@ -709,24 +754,38 @@ async fn pressure() {
     let large = |n: usize| {
         format!("SELECT length(groupUniqArray(concat(toString(uuid), 'a{n}'))) FROM events")
     };
+    // About 600 MB, so each fits alone, but not two of them.
+    let parts = (number("EVENTS", 90_000_000) / 30_000_000).max(1) as usize;
+    let half = |n: usize| {
+        format!(
+            "SELECT length(groupUniqArray(cityHash64(uuid, {n}))) FROM events WHERE cityHash64(uuid) % {parts} = {}",
+            n % parts
+        )
+    };
+    let kinds: [&dyn Fn(usize) -> String; 3] = [&slow, &large, &half];
+    let started = started_at(&context).await;
     let (waits, task) = intake(context.clone(), number("PER_SECOND", 500));
     println!(
         "{:<28}{:>8}{:>8}{:>8}{:>9}{:>9}{:>14}{:>10}",
         "phase", "inserts", "p50 ms", "most ms", "failed", "answers", "others ms", "gone ms"
     );
     let mut most = 0;
-    let mut waited = 0;
     let mut failed = 0;
-    for (name, count, is_large) in [
-        ("nothing else", 0, false),
-        ("one expensive query", 1, false),
-        ("20 expensive queries", 20, false),
-        ("20 that need all memory", 20, true),
+    // How many people ask, how many queries each has open, and which ones.
+    for (name, people, count, kind) in [
+        ("nothing else", 0, 0, 0),
+        ("one expensive query", 1, 1, 0),
+        ("5 expensive queries", 1, 5, 0),
+        ("20 expensive queries", 1, 20, 0),
+        ("20 over the memory", 1, 20, 1),
+        ("20 of 600 MB", 1, 20, 2),
+        ("3 people, 7 of 600 MB", 3, 7, 2),
     ] {
         *waits.lock().unwrap() = Default::default();
         let start = Instant::now();
-        let query = |n| if is_large { large(n) } else { slow(n) };
-        let asked: Vec<_> = (0..count).map(|n| ask(1, query(n))).collect();
+        let numbers = (0..people).flat_map(|who| (0..count).map(move |n| (who, who * count + n)));
+        let asked = numbers.map(|(who, n)| ask(10 + who as i64, kinds[kind](n)));
+        let asked: Vec<_> = asked.collect();
         // Someone else has small questions all the time.
         let mut others = vec![];
         for n in 0.. {
@@ -775,15 +834,22 @@ async fn pressure() {
         );
         for (answer, count) in answers {
             println!("  {count} x {answer}");
+            let is_clear = ["fine", "too much memory", "too long"];
+            let is_clear = is_clear.iter().any(|known| answer.contains(known));
+            assert!(is_clear, "{answer}");
         }
+        // The two numbers in it are not read at the same moment.
+        let moved = started_at(&context).await.abs_diff(started);
+        assert!(moved < 3, "ClickHouse ended and began again");
         most = most.max(last);
-        waited = waited.max(others[others.len() / 2]);
+        // Three people have all places, so the next one waits for the end of a query.
+        let allowed = if people > 1 { 65_000 } else { 10_000 };
+        assert!(others[others.len() / 2] < allowed, "others are held up");
         failed += errors;
     }
     task.abort();
     assert_eq!(failed, 0, "events were not stored");
     assert!(most < 5000, "events had to wait");
-    assert!(waited < 10_000, "one person holds up the others");
 }
 
 fn request(query: Value, freshness: Freshness) -> QueryRequest {

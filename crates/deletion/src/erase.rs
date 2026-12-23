@@ -22,6 +22,9 @@ const ROWS: i64 = 5_000;
 /// One statement on many events of a small machine takes long.
 const TIMEOUT: Duration = Duration::from_secs(6 * 3600);
 const FILES: usize = 1_000;
+/// Other processes can take a team for known for so long after its row is gone, and store
+/// what they get for it.
+const UNSEEN: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 6 });
 
 fn retry(error: impl std::fmt::Display) -> JobError {
     JobError::Retry(error.to_string())
@@ -87,10 +90,17 @@ pub(crate) async fn erase(
     let Some(deletion) = start(context, id).await.map_err(retry)? else {
         return Ok(());
     };
-    // Nothing new is accepted, and this is the last of what was.
+    let teams: Vec<TeamId> = deletion.team_ids.iter().copied().map(TeamId).collect();
+    context.teams.forget(&teams).await;
+    tokio::select! {
+        () = stop.cancelled() => return Err(retry("the server stops")),
+        () = tokio::time::sleep(UNSEEN) => {}
+    }
+    // From here on, what arrives is dropped, and this is the last of what was stored.
     for stream in [Stream::Events, Stream::Replay, Stream::Logs] {
         settled(context, stream, stop).await?;
     }
+    nothing_set_aside(context).await?;
     lock.flush(context).await?;
     for team in &deletion.team_ids {
         app_replay::delete_team(context, stop, TeamId(*team)).await?;
@@ -193,6 +203,7 @@ async fn start(context: &Context, id: i64) -> sqlx::Result<Option<Deletion>> {
     .bind(&deletion.team_ids)
     .fetch_one(&mut *transaction)
     .await?;
+    let there = replaced(&mut transaction, None).await?;
     let Deletion { target, .. } = &deletion;
     sqlx::query(AssertSqlSafe(format!(
         "DELETE FROM {table} WHERE id::text = $1"
@@ -200,8 +211,46 @@ async fn start(context: &Context, id: i64) -> sqlx::Result<Option<Deletion>> {
     .bind(target)
     .execute(&mut *transaction)
     .await?;
+    let left = replaced(&mut transaction, Some(&there)).await?;
+    sqlx::query("DELETE FROM migration_replaced WHERE id = ANY($1) AND id <> ALL($2)")
+        .bind(&there)
+        .bind(&left)
+        .execute(&mut *transaction)
+        .await?;
     transaction.commit().await?;
     Ok(Some(deletion))
+}
+
+/// Old values of settings, from a copy, whose row is there now. They have no project, so
+/// those that go are found by the rows that go with it. `among`: only these.
+async fn replaced(db: &mut sqlx::PgConnection, among: Option<&[i64]>) -> sqlx::Result<Vec<i64>> {
+    // The copy has names of its own for some tables.
+    let tables: Vec<(String, String)> = sqlx::query_as(
+        "SELECT entity, quote_ident(name) FROM (
+             SELECT DISTINCT entity, CASE entity
+                 WHEN 'old_dashboard_tiles' THEN 'dashboard_tiles'
+                 WHEN 'team_secret_tokens' THEN 'team_secret_keys'
+                 WHEN 'user_places' THEN 'users'
+                 ELSE entity END AS name
+             FROM migration_replaced) e
+         WHERE to_regclass(quote_ident(name)) IS NOT NULL ORDER BY entity",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    let mut found = vec![];
+    for (entity, table) in tables {
+        let ids: Vec<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT id FROM migration_replaced r
+             WHERE entity = $1 AND ($2::bigint[] IS NULL OR id = ANY($2))
+                 AND EXISTS (SELECT FROM {table} t WHERE to_jsonb(t) @> r.key::jsonb)"
+        )))
+        .bind(entity)
+        .bind(among)
+        .fetch_all(&mut *db)
+        .await?;
+        found.extend(ids);
+    }
+    Ok(found)
 }
 
 /// Waits until what is in the log now is stored or dropped.
@@ -226,6 +275,22 @@ async fn settled(
         }
     }
     Err(retry("data is waiting to be stored"))
+}
+
+/// Events can also wait in files outside the log. Those of teams that are gone are dropped
+/// soon, but not while nothing can be stored, so this is asked again by the next run. The
+/// tokens of what is deleted are gone too: any token without a team can be one of them.
+async fn nothing_set_aside(context: &Context) -> Result<(), JobError> {
+    let directory = context.config.data_dir.clone();
+    let found = tokio::task::spawn_blocking(move || app_ingest::set_aside(&directory));
+    let found = found.await.map_err(retry)?.map_err(retry)?;
+    for token in found.unwrap_or_default().keys() {
+        let team = context.teams.by_token_to_store(token).await;
+        if team.map_err(retry)?.is_none() {
+            return Err(retry("events that are set aside are still on the disk"));
+        }
+    }
+    Ok(())
 }
 
 /// Rows of one table that belong to what is deleted.

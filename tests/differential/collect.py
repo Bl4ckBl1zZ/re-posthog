@@ -23,6 +23,7 @@ import urllib.request
 import uuid
 
 import definitions
+import pages
 import sql_questions
 from broad import BROAD, Broad
 from compare import has_error
@@ -30,7 +31,7 @@ from traffic import FULL, Barrier, fingerprint, iso, sample_step, traffic_of
 
 SECTIONS = ("events", "persons", "groups", "flags", "queries", "insights", "dashboards")
 PAGE = 50_000     # most rows PostHog returns
-ALL = (*SECTIONS, "more", "zone", *BROAD, "sql")   # these only when named
+ALL = (*SECTIONS, "more", "zone", *BROAD, "sql", *pages.SECTIONS, "logs")   # these only when named
 LONG_AFTER = "2026-12-05"  # later times were made by the server's clock
 
 
@@ -176,11 +177,12 @@ class Run:
     """`shared`: other namespaces may already be in the project."""
 
     def __init__(self, side, seed, events, ns, sections=SECTIONS, users=200, patience=25, log=print, shared=False, kind="plain",
-                 parts=None):
+                 parts=None, loaded=False):
         self.parts = Parts(parts)
         self.side, self.ns, self.sections, self.shared = side, ns, sections, shared
         self.traffic = traffic_of(kind, seed, events, ns)
         self.users, self.patience, self.log = users, patience, log
+        self.loaded = loaded
         self.missing = 0    # events given up on
         self.sent_at = {}   # event number or distinct id -> wall clock, for events made relative to it
         self.lock = threading.Lock()
@@ -194,8 +196,10 @@ class Run:
             return None
         people, answers = loaded["people"], {"meta": loaded["meta"]}
         broad = Broad(self, people)
+        shown = pages.Pages(self, broad)
         if self.parts.folder and set(self.sections) & set(BROAD):
             broad.prepare()
+        if self.parts.folder and set(self.sections) & {*BROAD, *pages.SECTIONS}:
             self.side.set_team(timezone="UTC", week_start_day=0)   # a stop may have left another setting
         if stage == "prepare":
             return None
@@ -212,7 +216,9 @@ class Run:
                 "zone": self.zone,
                 "dashboards": self.dashboards,
                 "sql": lambda: sql_questions.answers(self),
+                "logs": self.logs,
                 **{name: getattr(broad, name) for name in BROAD},
+                **{name: getattr(shown, name) for name in pages.SECTIONS},
             }[section]))
             if self.parts.folder and has_error(answers[section]):
                 self.side.check()
@@ -224,10 +230,24 @@ class Run:
 
     def load(self):
         began = datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
+        if self.loaded:
+            if not self.count():
+                raise RuntimeError("the project has none of these events")
+            self.find_sent_at()
+            self.settle()
+            twice = self.stored_twice()
+            return {"people": self.people(), "sent_at": list(self.sent_at.items()), "missing": self.traffic.events - self.count(), "meta": {
+                "run": str(uuid.uuid4()), "time": began, "commit": commit(), "from": self.side.base, "stored_twice": twice, **self.identity()}}
         self.refuse_old_events()
+        if "replays" in self.sections:
+            # Before the events: what takes recordings looks at the settings only now and then.
+            console = {"capture_console_log_opt_in": True}
+            self.side.set_team(session_recording_opt_in=True, **(console if self.side.clickhouse else {"settings": console}))
         if "flags" in self.sections:
             attempt(lambda: self.flag_cohort)   # an error shows up in the section
         self.send()
+        if "replays" in self.sections:
+            self.send_recordings()
         self.settle()
         twice = self.stored_twice()
         return {"people": self.people(), "sent_at": list(self.sent_at.items()), "missing": self.missing, "meta": {
@@ -257,6 +277,18 @@ class Run:
         if (stored := self.count()) < self.traffic.n - self.missing:
             raise RuntimeError(f"the project has {stored} of the {self.traffic.n} events, delete the parts to start again")
 
+    def find_sent_at(self):
+        """When it was sent, from the events that say it: with a clock that is wrong by the
+        seconds in their distinct id. Those of `far future` went right after them."""
+        sql = f"SELECT toInt(toString(properties.n)), distinct_id, properties.$sent_at FROM events WHERE properties.run = '{self.ns}' AND event = "
+        now = None
+        for number, distinct_id, sent_at in self.side.rows(sql + "'wrong clock'"):
+            device = datetime.datetime.fromisoformat(sent_at.replace("Z", "+00:00")).timestamp()
+            now = round((device - int(distinct_id.removeprefix(f"{self.ns}clock-"))) * 1000)
+            self.sent_at.update({number: now, distinct_id: now})
+        for number, distinct_id, _ in self.side.rows(sql + "'far future'") if now else ():
+            self.sent_at.update({number: now, distinct_id: now, f"{self.ns}clock-past": now})
+
     def refuse_old_events(self):
         only = f" WHERE properties.run = '{self.ns}'" if self.shared else ""
         if old := self.side.rows(f"SELECT count() FROM events{only}")[0][0]:
@@ -278,6 +310,22 @@ class Run:
                     before = last.get(item.stream)
                     last[item.stream] = pool.submit(self.post, item, before)
         self.log(f"  sent {self.traffic.n} events and waited in {time.monotonic() - began:.1f} s")
+
+    def send_recordings(self, limit=240):
+        """Once: they have times shortly before now. Then waits until they can be found."""
+        now, wanted = int(time.time() * 1000), 0
+        for recording in self.traffic.recordings():
+            for event in recording.requests(now)[1]:
+                wanted += len(event["properties"]["$snapshot_data"])
+                event["properties"]["token"] = self.side.token
+                self.side.call("POST", f"{self.side.base}/s/", [event])
+        began, found = time.monotonic(), 0
+        while found < wanted:
+            if time.monotonic() - began > limit:
+                raise RuntimeError(f"{found} of {wanted} events of recordings are there after {limit} s")
+            time.sleep(1)
+            found = self.side.rows(f"SELECT sum(event_count) FROM raw_session_replay_events WHERE startsWith(distinct_id, '{self.ns}')")[0][0] or 0
+        self.log(f"  sent recordings with {wanted} events and waited in {time.monotonic() - began:.1f} s")
 
     def post(self, batch, before):
         if before:
@@ -307,9 +355,12 @@ class Run:
         """Until every event sent so far can be queried, or none has arrived for a
         while. Then events are missing, and the comparison says which."""
         seen, since = -1, time.monotonic()
+        began = since
         while True:
             count = self.count()
             if count >= self.traffic.n - self.missing:
+                if time.monotonic() - began > 10:
+                    self.log(f"  {self.traffic.n} events were there only after {time.monotonic() - began:.0f} s")
                 return
             if count != seen:
                 seen, since = count, time.monotonic()
@@ -403,7 +454,7 @@ class Run:
             names[person_id] = distinct_id
         total = self.traffic.n
         step = sample_step(total)
-        result, unknown = {}, collections.defaultdict(list)
+        result, unknown, issues = {}, collections.defaultdict(list), {}
         columns = "uuid, event, distinct_id, toString(timestamp), properties, elements_chain, toString(person_id), toString($group_0), toString($group_1)"
         number = "toInt(toString(properties.n))"
         ranges = [(low, min(low + 5000, FULL, total), "") for low in range(0, min(FULL, total), 5000)]
@@ -420,6 +471,10 @@ class Run:
                         properties[key] = self.traffic.sessions.get(properties[key], properties[key])
                 if is_address(properties.get("$ip")) and not properties["$ip"].startswith("203.0.113."):
                     properties["$ip"] = "address of the sender"
+                if "$exception_issue_id" in properties:
+                    # An id of its own on each side. Which events share it follows from the fingerprint.
+                    issues.setdefault(properties["$exception_issue_id"], f"issue of {properties.get('$exception_fingerprint')}")
+                    properties["$exception_issue_id"] = issues[properties["$exception_issue_id"]]
                 if "$sent_at" in properties:
                     properties["$sent_at"] = self.moment(properties["$sent_at"], n)
                 key = f"{n} {name}"
@@ -597,6 +652,25 @@ class Run:
             return {**self.insights(definitions.zone_insights(self.ns)), **self.queries(definitions.zone_hogql(self.ns))}
         finally:
             self.side.set_team(timezone="UTC")
+
+    def logs(self):
+        """Sent here and not in `load`: other services of PostHog take them."""
+        import logs_section
+
+        def send():
+            now = int(time.time() * 1000)
+            try:
+                logs_section.send(self.side, now)
+            except RuntimeError as error:   # its last part makes alerts, which no question needs
+                self.log(f"  not all of the logs section was sent: {error}")
+            return now
+
+        now, deadline = self.parts.get("logs sent", send), time.monotonic() + 240
+        while not logs_section.settled(self.side):
+            if time.monotonic() > deadline:
+                raise RuntimeError("the logs cannot be read after 4 minutes")
+            time.sleep(2)
+        return logs_section.answers(self.side, now)
 
     def dashboards(self):
         """Also what each tile shows."""

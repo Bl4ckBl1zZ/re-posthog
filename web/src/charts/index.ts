@@ -29,4 +29,4 @@ export { PeriodHeatmap, type PeriodHeatmapProps, WeekHeatmap, type WeekHeatmapPr
 export { WorldMap, type WorldMapProps } from './WorldMap'
 export { ChartCaution } from './core/caution'
 export { breakdownLabel, formatDuration, formatShare, formatValue } from './core/format'
-export { seriesKey } from './series/trends'
+export { axesBySize, seriesKey, seriesLabels } from './series/trends'

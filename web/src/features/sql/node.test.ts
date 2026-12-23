@@ -4,7 +4,7 @@ import type { Variable } from './api'
 import { byRow, choose, intervalOf, overTime } from './chart-data'
 import { emptyDraft, fromInsight, quoteName, toInsight, toQuery, usesFilters, variablesIn } from './node'
 
-const country: Variable = { id: 'v1', name: 'Country', code_name: 'country', type: 'String', default_value: 'DE', values: null }
+const country: Variable = { id: 'v1', name: 'Country', code_name: 'country', type: 'String', default_value: 'DE', values: null, is_multi: false, values_query: null }
 
 test('finds placeholders, but not in comments and quoted text', () => {
   expect(variablesIn("SELECT {variables.a}, '{variables.b}' -- {variables.c}\n, { variables.d }, {variables.a}")).toEqual(['a', 'd'])

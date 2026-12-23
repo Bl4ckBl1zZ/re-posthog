@@ -26,6 +26,8 @@ const status = (): InstanceStatus => ({
     events_stored: 1_240_500,
     events_skipped: { duplicate: 210 },
     events_parked: 0,
+    exceptions_waiting: 0,
+    exceptions_waiting_seconds: 0,
     parked_files_damaged: 0,
     stopped: {},
     records_lost: 0,

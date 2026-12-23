@@ -112,7 +112,7 @@ export const dashboards = mockState((): State => {
       },
     ],
     variables: [
-      { id: 'v1', name: 'Country', code_name: 'country', type: 'List', default_value: 'DE', values: ['DE', 'FR'] },
+      { id: 'v1', name: 'Country', code_name: 'country', type: 'List', default_value: 'DE', values: ['DE', 'FR'], is_multi: false, values_query: null },
     ],
     home: 1,
     sharing: new Map(),

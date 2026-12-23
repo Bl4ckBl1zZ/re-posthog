@@ -777,6 +777,41 @@ async fn lifecycle_without_an_interval() {
     assert_eq!(server.results(query).await, json!([]));
 }
 
+/// More equal edges than are read at first: the names decide which ones are shown.
+#[tokio::test]
+async fn paths_with_thousands_of_equal_edges() {
+    let pages: Vec<(u128, String, Value)> = (0..5100)
+        .flat_map(|who: u128| {
+            let page = |minute, url: String| {
+                (
+                    who,
+                    format!("2024-05-01 10:0{minute}:00"),
+                    json!({"$current_url": url}),
+                )
+            };
+            [
+                page(0, format!("/from-{who:04}")),
+                page(1, format!("/to-{who:04}")),
+            ]
+        })
+        .collect();
+    let events: Vec<_> = pages
+        .iter()
+        .map(|(who, time, about)| (*who, A, time.as_str(), about.clone()))
+        .collect();
+    let server = server(|_| {}, &events).await;
+    let query = json!({"kind": "PathsQuery", "pathsFilter": {"edgeLimit": 3},
+        "dateRange": {"date_from": "2024-05-01", "date_to": "2024-05-02"}});
+    let results = server.results(query).await;
+    let sources: Vec<_> = results
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| &edge["source"])
+        .collect();
+    assert_eq!(sources, ["1_/from-0000", "1_/from-0001", "1_/from-0002"]);
+}
+
 #[tokio::test]
 async fn paths_begin_with_the_whole_day() {
     let server = server(|_| {}, &walks()).await;
@@ -1052,6 +1087,31 @@ async fn paths_of_a_funnel() {
     assert_eq!(error, "There is no such `funnelPathType`.");
     let error = server.error(query("funnel_path_after_step", 9)).await;
     assert_eq!(error, "The funnel does not have this step.");
+}
+
+/// Some events belong to no visit, and so to no path.
+#[tokio::test]
+async fn paths_of_a_funnel_of_something_else() {
+    let visit = |name: &str| json!({"visit": name});
+    let seen: Vec<Seen<'static>> = vec![
+        (1, "view", "2024-05-01 10:00:00", visit("a")),
+        (1, "cart", "2024-05-01 10:00:20", visit("a")),
+        (1, "buy", "2024-05-01 10:00:30", visit("a")),
+        (2, "view", "2024-05-01 10:00:00", visit("b")),
+        (2, "cart", "2024-05-01 10:00:10", json!({})),
+        (2, "help", "2024-05-01 10:00:20", visit("")),
+        (2, "help", "2024-05-01 10:00:25", json!({"visit": null})),
+    ];
+    let server = server(|_| {}, &seen).await;
+    let steps = ["view", "cart"].map(|event| json!({"kind": "EventsNode", "event": event}));
+    let funnel = json!({"kind": "FunnelsQuery", "series": steps,
+        "dateRange": {"date_from": "2024-05-01", "date_to": "2024-05-02"},
+        "funnelsFilter": {"funnelAggregateByHogQL": "properties.visit"}});
+    let of = json!({"funnelPathType": "funnel_path_after_step", "funnelStep": 1, "funnelSource": funnel});
+    let query = put(paths(json!({})), "funnelPathsFilter", of);
+    let mut found = edges(&server.results(query).await);
+    found.sort();
+    assert_eq!(found, ["1_view 2_cart 1 20000", "2_cart 3_buy 1 10000"]);
 }
 
 #[tokio::test]
@@ -1350,14 +1410,56 @@ async fn persons_were_last_seen() {
     };
     insert(&server.context.clickhouse, "persons", &[row(1), row(2)]).await;
     let source = json!({"kind": "InsightActorsQuery", "day": 1, "source": stickiness("2024-05-01", "2024-05-01")});
-    let rows = server
-        .results(json!({"kind": "ActorsQuery", "select": ["person"], "source": source}))
-        .await;
+    let people = json!({"kind": "ActorsQuery", "select": ["person"], "source": source});
+    let rows = server.results(people).await;
     assert_eq!(rows[0][0]["last_seen_at"], "2024-06-01T10:00:00Z");
     assert_eq!(
         rows[1][0]["last_seen_at"],
         format!("{}Z", now.replace(' ', "T"))
     );
+}
+
+/// Events from before a merge have the old person, and count for the new one only.
+#[tokio::test]
+async fn merged_persons_were_last_seen() {
+    let server = server(
+        |_| {},
+        &[
+            (1, A, "2024-05-01 10:00:00", json!({})),
+            (2, A, "2024-05-01 10:00:00", json!({})),
+            (3, "other", "2024-07-01 10:00:00", json!({})),
+            (4, "other", "2024-08-01 10:00:00", json!({})),
+        ],
+    )
+    .await;
+    let clickhouse = &server.context.clickhouse;
+    let team = server.team.id;
+    let persons = [1, 2].map(|who| {
+        json!({"team_id": team, "id": person(who), "properties": "{}", "is_identified": true,
+            "created_at": "2024-01-01 00:00:00", "version": 1, "is_deleted": 0})
+    });
+    insert(clickhouse, "persons", &persons).await;
+    let ids =
+        "SELECT distinct_id FROM events WHERE team_id = {team:Int64} AND person_id = {person:UUID}";
+    let id_of = async |who: u128| {
+        let id = clickhouse.statement(ids).param("team", team);
+        let id = id.param("person", person(who)).execute().await.unwrap();
+        String::from_utf8_lossy(&id).trim().to_owned()
+    };
+    // Person 3 became part of person 1, and the merge of person 4 into 2 was taken back.
+    let merged = |old: String, new: u128, deleted: u8| json!({"team_id": team, "distinct_id": old, "person_id": person(new), "version": 1, "is_deleted": deleted});
+    let overrides = [merged(id_of(3).await, 1, 0), merged(id_of(4).await, 2, 1)];
+    insert(clickhouse, "person_overrides", &overrides).await;
+    let source = json!({"kind": "InsightActorsQuery", "day": 1, "source": stickiness("2024-05-01", "2024-05-01")});
+    let people = json!({"kind": "ActorsQuery", "select": ["person"], "source": source});
+    let rows = server.results(people).await;
+    let seen = |who: u128| {
+        let rows = rows.as_array().unwrap();
+        let row = rows.iter().find(|row| row[0]["id"] == json!(person(who)));
+        row.unwrap()[0]["last_seen_at"].clone()
+    };
+    assert_eq!(seen(1), "2024-07-01T10:00:00Z");
+    assert_eq!(seen(2), "2024-05-01T10:00:00Z");
 }
 
 #[tokio::test]

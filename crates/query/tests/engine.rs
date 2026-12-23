@@ -332,6 +332,32 @@ async fn definitions_and_time_zone_of_the_team() {
     );
 }
 
+/// A number is no text, and a person can lack the first one.
+#[tokio::test]
+async fn persons_have_the_name_that_the_project_chose() {
+    let names = json!({"person_display_name_properties": ["seats", "email"]});
+    let (context, engine, team) = setup(|team| team.settings = names).await;
+    sqlx::query("INSERT INTO property_definitions (project_id, type, name, property_type) VALUES ($1, 2, 'seats', 'Numeric')")
+        .bind(team.project_id)
+        .execute(&context.postgres)
+        .await
+        .unwrap();
+    insert(&context.clickhouse, "persons", &[json!({
+        "team_id": team.id, "id": person(2), "properties": "{\"email\":\"two@example.com\",\"seats\":17}",
+        "is_identified": true, "created_at": "2024-01-02 00:00:00", "version": 1, "is_deleted": 0,
+    })]).await;
+    let events = json!({"kind": "EventsQuery", "after": "all", "select": ["person_display_name"],
+        "orderBy": ["timestamp ASC"]});
+    let actors = json!({"kind": "ActorsQuery", "select": ["person_display_name"],
+        "orderBy": ["created_at ASC"]});
+    for query in [events, actors] {
+        let answer = engine.run(team.id, request(query)).await.unwrap();
+        let rows = answer.results.as_array().unwrap();
+        let shown: Vec<_> = rows.iter().map(|row| &row[0]["display_name"]).collect();
+        assert_eq!(shown, ["one@example.com", "17"]);
+    }
+}
+
 #[tokio::test]
 async fn events_query() {
     let (context, engine, team) = setup(|_| {}).await;
@@ -807,7 +833,7 @@ async fn long_queries_leave_a_place_for_others() {
 
 #[tokio::test]
 async fn limits_stop_queries() {
-    let (_, engine, team) = setup(|_| {}).await;
+    let (context, engine, team) = setup(|_| {}).await;
     let target = engine.target(team.id).await.unwrap();
     let run = async |query: &str, limits: Limits| {
         let run = Run {
@@ -839,6 +865,14 @@ async fn limits_stop_queries() {
             .await
             .starts_with("The query needs too much memory.")
     );
+    // It was tried again with one thread, which needs less.
+    let log = "SELECT Settings['max_threads'] FROM system.query_log WHERE event_date >= today() - 1 \
+        AND Settings['max_memory_usage'] = '50000000' AND exception_code = 241 \
+        AND current_database = currentDatabase() ORDER BY event_time_microseconds DESC LIMIT 2";
+    let flush = context.clickhouse.statement("SYSTEM FLUSH LOGS query_log");
+    flush.execute().await.unwrap();
+    let threads = context.clickhouse.statement(log).execute().await.unwrap();
+    assert_eq!(String::from_utf8_lossy(&threads), "1\n2\n");
     let result = Limits {
         result_bytes: 1000,
         ..normal
@@ -1516,4 +1550,71 @@ async fn live_events_of_one_team() {
     }
     drop((all, some, other));
     assert!(context.live.watched().is_empty());
+}
+
+/// A value means what the definition of its variable says, as in PostHog's `variables.py`.
+#[tokio::test]
+async fn variables_as_the_project_defines_them() {
+    let (context, engine, team) = setup(|_| {}).await;
+    let define = async |name: &str, kind: &str, default: Value, is_multi: bool| {
+        sqlx::query(
+            "INSERT INTO query_variables (project_id, name, code_name, type, default_value, is_multi)
+             VALUES ($1, $2, $2, $3, $4, $5)",
+        )
+        .bind(team.project_id)
+        .bind(name)
+        .bind(kind)
+        .bind(default)
+        .bind(is_multi)
+        .execute(&context.postgres)
+        .await
+        .unwrap();
+    };
+    define("several", "List", json!(["purchase"]), true).await;
+    define("one", "List", json!("purchase"), false).await;
+    define("since", "Date", json!("-1d"), false).await;
+    let ask = async |query: &str, name: &str, more: Value| {
+        let mut variable = json!({"variableId": "1", "code_name": name});
+        variable
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let node = json!({"kind": "HogQLQuery", "query": query, "variables": {"1": variable}});
+        let answer = engine.run(team.id, request(node)).await;
+        answer
+            .map(|answer| answer.results.to_string())
+            .unwrap_or_else(detail)
+    };
+    let several = "SELECT count() FROM events WHERE event IN {variables.several}";
+    let both = json!({"value": ["purchase", "$pageview"]});
+    for (value, count) in [
+        (both, 2),
+        (json!({}), 1),
+        (json!({"value": null}), 1),
+        // From before the variable could have several.
+        (json!({"value": "$pageview"}), 1),
+        (json!({"value": []}), 0),
+        (json!({"value": ["purchase"], "isNull": true}), 0),
+    ] {
+        let found = ask(several, "several", value.clone()).await;
+        assert_eq!(found, format!("[[{count}]]"), "{value}");
+    }
+    let one = "SELECT count() FROM events WHERE event = {variables.one}";
+    for (value, count) in [
+        (json!({}), 1),
+        // From when it could have several.
+        (json!({"value": ["$pageview", "purchase"]}), 1),
+        (json!({"value": []}), 0),
+        (json!({"isNull": true}), 0),
+    ] {
+        let found = ask(one, "one", value.clone()).await;
+        assert_eq!(found, format!("[[{count}]]"), "{value}");
+    }
+    let since = "SELECT dateDiff('hour', {variables.since}, now())";
+    assert_eq!(ask(since, "since", json!({})).await, "[[24]]");
+    assert_eq!(ask(since, "since", json!({"value": "-2h"})).await, "[[2]]");
+    let day = "SELECT count() FROM events WHERE timestamp >= {variables.since}";
+    let found = ask(day, "since", json!({"value": "2024-03-02"})).await;
+    assert_eq!(found, "[[1]]");
+    assert_eq!(ask(day, "since", json!({"value": "-1y"})).await, "[[0]]");
 }

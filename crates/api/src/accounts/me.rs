@@ -1,25 +1,31 @@
 //! The user's own account: profile, password, second factor, sessions.
 
-use app_core::auth::Scope;
+use app_core::auth::{Level, Scope};
 use app_core::error::{ApiError, ErrorBody};
 use app_core::ids::UserId;
 use axum::Json;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse as _, Response};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sqlx::PgConnection;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::Accounts;
 use super::access::{Caller, Credential, rules_of};
+use super::activity::record_in_organization;
+use super::change::Own;
 use super::crypto::{backup_code, base32, sha256, totp_step};
 use super::http::{Body, Ids, SUCCESS, Service, Success};
 use super::login::{
-    CONFIRM_EMAIL, clean_name, end_sessions, invalid_link, remove_second_factor, set_password,
-    totp_purpose, wrong_code,
+    CHANGE_EMAIL, CONFIRM_EMAIL, SETUP_LOCK, clean_email, clean_name, create_link, end_sessions,
+    invalid_link, remove_second_factor, set_password, totp_purpose, wrong_code,
 };
-use super::organizations::{Organization, OrganizationBasic};
+use super::organizations::{
+    Organization, OrganizationBasic, check_other_owner, end_membership, member_level,
+};
 use super::projects::EnvironmentBasic;
 
 const BACKUP_CODES: usize = 10;
@@ -39,6 +45,10 @@ pub struct User {
     is_email_verified: bool,
     /// Manages the instance: may create organisations.
     is_staff: bool,
+    #[sqlx(skip)]
+    can_create_organizations: bool,
+    /// Becomes `email` when the link that was sent there is opened.
+    pending_email: Option<String>,
     has_password: bool,
     is_2fa_enabled: bool,
     date_joined: DateTime<Utc>,
@@ -93,14 +103,18 @@ impl Accounts {
             "SELECT id, uuid, uuid AS distinct_id, email, name,
                  email_verified_at IS NOT NULL AS is_email_verified,
                  is_instance_admin AS is_staff,
+                 (SELECT data->>'email' FROM one_time_tokens WHERE user_id = $1
+                      AND purpose = $3 AND expires_at > now() LIMIT 1) AS pending_email,
                  coalesce(password_hash NOT LIKE '!%', false) AS has_password,
                  $2::boolean AS is_2fa_enabled, created_at AS date_joined, settings
              FROM users WHERE id = $1",
         )
         .bind(caller.user_id)
         .bind(caller.has_2fa)
+        .bind(CHANGE_EMAIL.name)
         .fetch_one(&self.pool)
         .await?;
+        user.can_create_organizations = self.may_create_organizations(&caller).is_ok();
         user.organizations = self.organizations_of(&caller).await?;
         if let Some(id) = self.current_organization(&caller).await? {
             user.organization = self.organization_details(&caller, id).await?;
@@ -134,7 +148,7 @@ impl Accounts {
 
     async fn replace_backup_codes(
         &self,
-        db: &mut sqlx::PgConnection,
+        db: &mut PgConnection,
         user_id: i64,
     ) -> Result<Vec<String>, sqlx::Error> {
         let codes: Vec<String> = (0..BACKUP_CODES).map(|_| backup_code()).collect();
@@ -350,7 +364,298 @@ pub struct VerifyEmail {
     token: String,
 }
 
-/// Confirms the address. The user of the link has to be signed in.
+#[derive(Deserialize, ToSchema)]
+pub struct ChangeEmail {
+    email: String,
+    current_password: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct EmailChange {
+    /// A link was sent to the new address, which counts once it is opened. False: it
+    /// counts already, since this server cannot send mail.
+    is_pending: bool,
+}
+
+/// Changing the address must not open an organisation that only lets in some domains, unless
+/// the new one is proven, and must not lock the user out of one.
+async fn check_domains(own: &mut Own, email: &str, is_proven: bool) -> Result<(), ApiError> {
+    let changes: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT o.name, address_allowed($2, o.allowed_domains)
+         FROM organization_members m JOIN organizations o ON o.id = m.organization_id
+         JOIN users u ON u.id = m.user_id
+         WHERE m.user_id = $1 AND o.deletion_requested_at IS NULL
+             AND address_allowed(u.email, o.allowed_domains)
+                 <> address_allowed($2, o.allowed_domains)
+         ORDER BY o.name",
+    )
+    .bind(own.user_id)
+    .bind(email)
+    .fetch_all(&mut *own.db)
+    .await?;
+    if let Some((name, _)) = changes.iter().find(|(_, is_let_in)| !is_let_in) {
+        let detail = format!("{name} does not let in addresses of this domain.");
+        return Err(ApiError::invalid("email", detail));
+    }
+    if !is_proven && let Some((name, _)) = changes.first() {
+        let detail = format!(
+            "{name} only lets in some domains, and this server cannot send mail to check that \
+             the address is yours. Ask an administrator."
+        );
+        return Err(ApiError::invalid("email", detail));
+    }
+    Ok(())
+}
+
+fn email_taken() -> ApiError {
+    ApiError::Invalid {
+        code: "email_taken",
+        detail: "Another account has this address.".into(),
+        attr: Some("email".into()),
+    }
+}
+
+/// Ends all other sessions, and all links that were sent to the old address. Returns that one.
+async fn set_email(
+    own: &mut Own,
+    session: &[u8],
+    email: &str,
+    is_proven: bool,
+) -> Result<String, ApiError> {
+    let user = own.user_id;
+    check_domains(own, email, is_proven).await?;
+    let old: String = sqlx::query_scalar("SELECT email FROM users WHERE id = $1")
+        .bind(user)
+        .fetch_one(&mut *own.db)
+        .await?;
+    let changed = sqlx::query(
+        "UPDATE users SET email = $2, email_verified_at = CASE WHEN $3 THEN now() END
+         WHERE id = $1",
+    );
+    let changed = changed.bind(user).bind(email).bind(is_proven);
+    changed.execute(&mut *own.db).await.map_err(|error| {
+        let error_of_database = error.as_database_error();
+        match error_of_database.is_some_and(|error| error.is_unique_violation()) {
+            true => email_taken(),
+            false => error.into(),
+        }
+    })?;
+    end_sessions(&mut own.db, user, Some(session)).await?;
+    sqlx::query("DELETE FROM one_time_tokens WHERE user_id = $1")
+        .bind(user)
+        .execute(&mut *own.db)
+        .await?;
+    own.record("User", user, "email_changed", json!({})).await?;
+    Ok(old)
+}
+
+impl Accounts {
+    async fn email_changed(&self, user_id: i64, old: String) -> Result<(), ApiError> {
+        self.forget_places(user_id).await?;
+        let account = "SELECT lower($1)";
+        let account = sqlx::query_scalar(account).bind(&old);
+        self.forget_places_of(account.fetch_one(&self.pool).await?)?;
+        let text = "The e-mail address of your account was changed, and this one does not work \
+                    any more. If that was not you, tell an administrator at once.\n";
+        // The change stands. An old address that does not work is a reason for one.
+        let sent = self.mail(old, "Your e-mail address was changed", text.into());
+        if let Err(error) = sent.await {
+            tracing::warn!(%error, "an old address was not told about its change");
+        }
+        Ok(())
+    }
+}
+
+/// Changes the address to sign in with. With a mail server it counts once the link that is
+/// sent there was opened. Ends all other sessions. API keys stay.
+#[utoipa::path(post, path = "/api/users/{user}/change_email/",
+    operation_id = "changeEmail", tag = "users",
+    params(("user" = String, Path, description = "`@me`")),
+    request_body = ChangeEmail,
+    responses((status = 200, body = EmailChange), (status = "4XX", body = ErrorBody)))]
+pub async fn change_email(
+    Service(accounts): Service,
+    Ids(id): Ids<String>,
+    headers: HeaderMap,
+    Body(input): Body<ChangeEmail>,
+) -> Result<Json<EmailChange>, ApiError> {
+    let (mut caller, session) = session_of(&accounts, &headers, &id, true).await?;
+    let user = caller.user_id;
+    let email = clean_email("email", &input.email)?;
+    let confirmed = accounts.confirm_password(user, input.current_password);
+    confirmed.await?;
+    accounts.limits.changes.check(user)?;
+    let is_pending = accounts.mailer.is_some();
+    if is_pending {
+        accounts.limits.confirm_mail.check(user)?;
+        accounts.limits.mail.check(user)?;
+    }
+    let mut own = accounts.change_own(&mut caller, None).await?;
+    if !is_pending {
+        let old = set_email(&mut own, &session, &email, false).await?;
+        own.db.commit().await?;
+        accounts.email_changed(user, old).await?;
+        return Ok(Json(EmailChange { is_pending }));
+    }
+    check_domains(&mut own, &email, true).await?;
+    sqlx::query("DELETE FROM one_time_tokens WHERE user_id = $1 AND purpose = $2")
+        .bind(user)
+        .bind(CHANGE_EMAIL.name)
+        .execute(&mut *own.db)
+        .await?;
+    let data = json!({ "email": email });
+    let token = create_link(&mut *own.db, user, CHANGE_EMAIL, &data).await?;
+    let taken = "SELECT EXISTS (SELECT 1 FROM users WHERE lower(email) = lower($1) AND id <> $2)";
+    let taken = sqlx::query_scalar(taken).bind(&email).bind(user);
+    let taken: bool = taken.fetch_one(&mut *own.db).await?;
+    own.db.commit().await?;
+    // Only the owner of the address learns that it has an account.
+    let text = if taken {
+        "Somebody wanted to use this address for their account, but it has an account \
+         already. If that was you, sign in with it. If not, ignore this mail.\n"
+            .to_owned()
+    } else {
+        let site = &accounts.site;
+        format!(
+            "Open this link to sign in with this address from now on:\n\n\
+             {site}/verify_email/{token}\n\n\
+             It works once, within a day. If you did not ask for it, ignore this mail.\n"
+        )
+    };
+    accounts
+        .mail(email, "Confirm your new e-mail address", text)
+        .await?;
+    Ok(Json(EmailChange { is_pending }))
+}
+
+/// Removes what names a user and does not go with the row of the account. The log of
+/// activities has only ids. An address that nobody has confirmed can be that of somebody
+/// else, so it only counts in the user's own organisations.
+async fn forget(
+    db: &mut PgConnection,
+    user: i64,
+    address: &str,
+    is_verified: bool,
+    organizations: &[Uuid],
+) -> Result<(), ApiError> {
+    let among = (!is_verified).then_some(organizations);
+    app_alerts::forget_address(&mut *db, address, among).await?;
+    sqlx::query(
+        "DELETE FROM organization_invites
+         WHERE lower(email) = $1 AND ($2::uuid[] IS NULL OR organization_id = ANY($2))",
+    )
+    .bind(address)
+    .bind(among)
+    .execute(&mut *db)
+    .await?;
+    // What was here before a second move wrote over it. The key is the one of the row.
+    sqlx::query(
+        "DELETE FROM migration_replaced r USING (
+             SELECT id, entity, CASE WHEN key IS JSON OBJECT THEN key::jsonb END AS key
+             FROM migration_replaced
+         ) k
+         WHERE k.id = r.id AND (
+             (k.entity IN ('users', 'user_places') AND k.key->>'id' = $1::bigint::text)
+             OR k.key->>'user_id' = $1::bigint::text
+             OR (k.entity = 'organization_members' AND k.key->>'id' IN
+                 (SELECT id::text FROM organization_members WHERE user_id = $1))
+             OR (k.entity = 'personal_api_keys' AND k.key->>'id' IN
+                 (SELECT id FROM personal_api_keys WHERE user_id = $1))
+             OR (k.entity = 'passkeys' AND k.key->>'credential_id' IN
+                 (SELECT to_jsonb(p)->>'credential_id' FROM passkeys p WHERE user_id = $1))
+             OR (k.entity = 'external_logins' AND (k.key->>'provider', k.key->>'subject') IN
+                 (SELECT provider, subject FROM external_logins WHERE user_id = $1))
+             OR (k.entity IN ('subscriptions', 'organization_invites')
+                 AND strpos(lower(r.value::text), $2) > 0))",
+    )
+    .bind(user)
+    .bind(address)
+    .execute(&mut *db)
+    .await?;
+    Ok(())
+}
+
+/// Deletes the caller's account for good, with its sessions and API keys. What the user made
+/// stays, without a name. Fails for the only owner of an organisation, and for the only one
+/// who manages the instance.
+#[utoipa::path(delete, path = "/api/users/{user}/", operation_id = "deleteUser", tag = "users",
+    params(("user" = String, Path, description = "`@me`")),
+    request_body = ConfirmPassword,
+    responses((status = 204), (status = "4XX", body = ErrorBody)))]
+pub async fn delete_me(
+    Service(accounts): Service,
+    Ids(id): Ids<String>,
+    headers: HeaderMap,
+    Body(input): Body<ConfirmPassword>,
+) -> Result<Response, ApiError> {
+    let (mut caller, _) = session_of(&accounts, &headers, &id, true).await?;
+    let user = caller.user_id;
+    let confirmed = accounts.confirm_password(user, input.current_password);
+    confirmed.await?;
+    let mut own = accounts.leave_all(&mut caller).await?;
+    let mut alone = Vec::new();
+    for organization in own.organizations.clone() {
+        let name = "SELECT name FROM organizations WHERE id = $1 AND deletion_requested_at IS NULL";
+        let name = sqlx::query_scalar(name).bind(organization);
+        let name: Option<String> = name.fetch_optional(&mut *own.db).await?;
+        let level = member_level(&mut own.db, organization, user).await?;
+        let (Some(name), Some(Level::Owner)) = (name, level) else {
+            continue;
+        };
+        match check_other_owner(&mut own.db, organization, user).await {
+            Err(ApiError::Conflict(_)) => alone.push(name),
+            checked => checked?,
+        }
+    }
+    if !alone.is_empty() {
+        let detail = format!(
+            "You are the only owner of {}. Make someone else an owner first, or delete it.",
+            alone.join(", ")
+        );
+        return Err(ApiError::Conflict(detail));
+    }
+    if caller.is_instance_admin {
+        // Two of them could go at the same time.
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(SETUP_LOCK)
+            .execute(&mut *own.db)
+            .await?;
+        let other: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM users WHERE is_instance_admin AND is_active AND id <> $1)",
+        )
+        .bind(user)
+        .fetch_one(&mut *own.db)
+        .await?;
+        if !other {
+            let detail = "Nobody else manages this server. Make someone else an administrator of \
+                          it first, with `analytics make-admin <address>` on the server.";
+            return Err(ApiError::Conflict(detail.into()));
+        }
+    }
+    let (account, is_verified): (String, bool) = sqlx::query_as(
+        "SELECT lower(email), email_verified_at IS NOT NULL FROM users WHERE id = $1",
+    )
+    .bind(user)
+    .fetch_one(&mut *own.db)
+    .await?;
+    forget(&mut own.db, user, &account, is_verified, &own.organizations).await?;
+    for id in own.organizations.clone() {
+        end_membership(&mut own.db, id, user).await?;
+        let kind = "OrganizationMembership";
+        record_in_organization(&mut own.db, id, user, kind, user, "left", json!({})).await?;
+    }
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(user)
+        .execute(&mut *own.db)
+        .await?;
+    own.db.commit().await?;
+    accounts.forget_places_of(account)?;
+    let cookie = [(header::SET_COOKIE, accounts.session_cookie(None))];
+    Ok((StatusCode::NO_CONTENT, cookie).into_response())
+}
+
+/// Confirms the address, or the new one that the link was sent to. The user of the link has
+/// to be signed in.
 #[utoipa::path(post, path = "/api/users/{user}/verify_email/",
     operation_id = "verifyEmail", tag = "users",
     params(("user" = String, Path, description = "`@me`")),
@@ -362,19 +667,25 @@ pub async fn verify_email(
     headers: HeaderMap,
     Body(input): Body<VerifyEmail>,
 ) -> Result<Json<Success>, ApiError> {
-    let (mut caller, _) = session_of(&accounts, &headers, &id, true).await?;
+    let (mut caller, session) = session_of(&accounts, &headers, &id, true).await?;
     let mut own = accounts.change_own(&mut caller, None).await?;
-    let used = sqlx::query(
+    let used: Option<(String, Option<String>)> = sqlx::query_as(
         "DELETE FROM one_time_tokens
-         WHERE token_hash = $1 AND user_id = $2 AND purpose = $3 AND expires_at > now()",
+         WHERE token_hash = $1 AND user_id = $2 AND purpose = ANY($3) AND expires_at > now()
+         RETURNING purpose, data->>'email'",
     )
     .bind(sha256(&input.token))
     .bind(own.user_id)
-    .bind(CONFIRM_EMAIL.name)
-    .execute(&mut *own.db)
+    .bind([CONFIRM_EMAIL.name, CHANGE_EMAIL.name])
+    .fetch_optional(&mut *own.db)
     .await?;
-    if used.rows_affected() == 0 {
-        return Err(invalid_link());
+    let (purpose, new) = used.ok_or_else(invalid_link)?;
+    if purpose == CHANGE_EMAIL.name {
+        let new = new.ok_or_else(invalid_link)?;
+        let old = set_email(&mut own, &session, &new, true).await?;
+        own.db.commit().await?;
+        accounts.email_changed(caller.user_id, old).await?;
+        return Ok(SUCCESS);
     }
     sqlx::query(
         "UPDATE users SET email_verified_at = coalesce(email_verified_at, now()) WHERE id = $1",

@@ -55,7 +55,10 @@ export function VerifyEmailPage() {
   }
   if (me.is_email_verified) {
     return (
-      <AuthLayout title="Already confirmed" description={`${me.email} is confirmed. You need no other link.`}>
+      <AuthLayout
+        title="Already confirmed"
+        description={`${me.email} is confirmed. If you wanted to change to another address, this link does not work any more: ask for a new one in the settings of your account.`}
+      >
         {goOn}
       </AuthLayout>
     )

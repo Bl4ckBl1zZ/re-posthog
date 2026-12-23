@@ -735,6 +735,7 @@ const LATER: &[&[Spec]] = &[
     super::surveys::SPECS,
     super::errors::SPECS,
     super::experiments::SPECS,
+    super::logs::SPECS,
 ];
 
 /// Everything after the persons.
@@ -1543,6 +1544,13 @@ fn old_tile(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
 }
 
 fn variable(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
+    let values_query = old.text("values_query");
+    let is_elsewhere = old.text("values_query_connection_id").is_some();
+    if values_query.is_some() && is_elsewhere {
+        let reason = "have a query for their choices that runs in another database. They keep \
+                      their value, and have no list to choose from";
+        cx.notes.add(Warning, "", reason, old.id("id"));
+    }
     let name = old.any_text(&["name"]);
     let made: String = name
         .to_lowercase()
@@ -1558,6 +1566,8 @@ fn variable(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "type": old.any_text(&["type"]),
         "default_value": old.get("default_value"),
         "options": old.or("values", json!([])),
+        "is_multi": old.is("is_multi"),
+        "values_query": values_query.filter(|_| !is_elsewhere),
     }))
 }
 

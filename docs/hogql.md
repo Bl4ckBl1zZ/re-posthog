@@ -106,7 +106,7 @@ Limits: 200,000 bytes of text, and 100 levels of nesting.
 | `{filters.previous}`, `{filters.previous.dateRange.from}` and `.to` | The same for the period before, or for the one that `compareFilter.compare_to` names, such as `-1y` |
 | `{filters.interval}`, `{filters.interval('week')}` | The interval; `day`, or the given one, if none is set |
 | `{filters.breakdown(properties.plan AS 'plan')}` | The column for the chosen breakdown, `NULL` if there is none |
-| `{variables.name}` | A variable of the insight or dashboard. A list works with `IN` |
+| `{variables.name}` | A variable of the insight or dashboard. A list works with `IN`, a variable with several values is always a list, `-7d` in a date is the moment 7 days ago, and one without a value has its default |
 | `{name}` | An entry of `values` in the query node |
 
 They are put into the syntax tree and not the text, so a value is always a value.
@@ -174,6 +174,7 @@ All of these give an error that says so, with its position:
   do not exist.
 - `logs` and `trace_spans` have the lines and spans that are still kept. A name can start with `posthog.`,
   as in `posthog.trace_spans`. `pattern` of logs and the numbers of dropped events and links do not exist.
+  Ids of traces and spans are upper-case hex, and not Base64. Always filter by `timestamp`: that is how they are sorted.
 - `convertCurrency` has other rates than PostHog from 2025 on: see `docs/insights.md`.
 - `behavioral` filters find people who did an event or action, once or so many times,
   in a time. Other behaviour needs a cohort.
@@ -236,7 +237,7 @@ endpoint, with the fields and results of PostHog. The code is in `crates/query/s
 | | |
 |---|---|
 | Rows | 100 without `LIMIT`, and at most 50,000. `hasMore` says if there are more |
-| Time | 60 seconds; 180 seconds if the query reads the whole JSON of the properties, as for `$set`, `$insert_id` and other names that `LEFT_OUT` in `hogql/schema.rs` lists |
+| Time | 60 seconds; 120 seconds for insights; 180 seconds if the query reads the whole JSON of the properties, as for `$set`, `$insert_id` and other names that `LEFT_OUT` in `hogql/schema.rs` lists |
 | Memory | 700 MB |
 | Rows read | 2 billion |
 | Size of the result | 10 MB, and 400,000 values (rows x columns) |

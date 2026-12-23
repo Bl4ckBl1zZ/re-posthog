@@ -1,9 +1,11 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, useNavigate, useRouter } from '@tanstack/react-router'
+import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { ApiError } from '@/api/request'
 import { useSignOut } from '@/app/account-menu'
+import { NewOrganizationDialog } from '@/app/new-place'
 import { takeNext } from '@/app/next'
 import { useMe } from '@/app/session'
 import { Banner } from '@/components/banner'
@@ -340,6 +342,7 @@ export function NewProjectPage() {
         }
         footer={back}
       >
+        {!organization && me.can_create_organizations && <FirstOrganization />}
         <SignOutButton />
         <OtherOrganization />
       </AuthLayout>
@@ -359,6 +362,19 @@ export function NewProjectPage() {
       </Form>
       {!me.team && <OtherOrganization />}
     </AuthLayout>
+  )
+}
+
+/** For who manages the server and has deleted or left the last one. */
+function FirstOrganization() {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <Button variant="primary" onClick={() => setOpen(true)}>
+        New organisation
+      </Button>
+      <NewOrganizationDialog open={open} onOpenChange={setOpen} />
+    </>
   )
 }
 

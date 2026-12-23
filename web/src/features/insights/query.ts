@@ -43,6 +43,22 @@ export interface TrendsFilter {
   aggregationAxisPrefix?: string | undefined
   aggregationAxisPostfix?: string | undefined
   decimalPlaces?: number | undefined
+  minDecimalPlaces?: number | undefined
+  xAxisLabel?: string | undefined
+  yAxisLabel?: string | undefined
+  showValuesOnSeries?: boolean | undefined
+  /** Default true. */
+  yAxisStartAtZero?: boolean | undefined
+  yAxisMin?: number | undefined
+  yAxisMax?: number | undefined
+  showMultipleYAxes?: boolean | undefined
+  showTrendLines?: boolean | undefined
+  showMovingAverage?: boolean | undefined
+  movingAverageIntervals?: number | undefined
+  metricSummary?: string | undefined
+  /** Default true. */
+  metricShowChange?: boolean | undefined
+  resultCustomizationBy?: string | undefined
   showPercentStackView?: boolean | undefined
   yAxisScaleType?: string | undefined
   goalLines?: GoalLine[] | undefined
@@ -328,6 +344,12 @@ export function withFormulas({ formula: _one, formulas: _many, ...filter }: Tren
   return without({ ...filter, formulaNodes: nodes.length > 0 ? nodes : undefined })
 }
 
+/** Periods of a moving average when nobody chose a number, as in PostHog. */
+const MOVING_AVERAGE: Record<string, number> = { second: 300, minute: 10, hour: 6, day: 7, week: 4, month: 3, quarter: 4, year: 3 }
+
+export const movingAverageOf = ({ trendsFilter, interval }: InsightQuery): number =>
+  trendsFilter?.movingAverageIntervals || (MOVING_AVERAGE[interval ?? 'day'] ?? 7)
+
 /** Only change how a result is drawn, so changing them must not calculate again. */
 const DRAWING: Record<string, readonly string[]> = {
   trendsFilter: [
@@ -340,6 +362,20 @@ const DRAWING: Record<string, readonly string[]> = {
     'goalLines',
     'showLegend',
     'showValuesOnSeries',
+    'minDecimalPlaces',
+    'xAxisLabel',
+    'yAxisLabel',
+    'yAxisStartAtZero',
+    'yAxisMin',
+    'yAxisMax',
+    'showMultipleYAxes',
+    'showTrendLines',
+    'showMovingAverage',
+    'movingAverageIntervals',
+    'metricSummary',
+    'metricShowChange',
+    'resultCustomizationBy',
+    'resultCustomizations',
   ],
   funnelsFilter: ['layout', 'funnelStepReference', 'goalLines'],
   retentionFilter: ['display', 'retentionReference', 'meanRetentionCalculation', 'goalLines'],

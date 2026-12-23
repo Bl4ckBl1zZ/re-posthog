@@ -34,6 +34,7 @@ pub use moved::{
 };
 pub use recurrence::{FREQUENCIES, WEEKDAYS};
 pub use schedule::INTERVALS;
+pub use unsubscribe::forget_address;
 
 /// All HTTP endpoints of this module.
 pub fn routes() -> OpenApiRouter<Context> {

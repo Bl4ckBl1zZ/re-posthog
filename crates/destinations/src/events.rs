@@ -8,7 +8,7 @@ use app_core::error::ApiError;
 use app_core::event::read_properties;
 use app_core::ids::TeamId;
 use app_core::persons::Properties;
-use app_core::teams::Team;
+use app_core::teams::{Team, name_of};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -245,18 +245,6 @@ pub fn encoded(text: &str) -> String {
     out
 }
 
-/// As in PostHog: the first of these that the person has.
-fn person_name(event: &Event) -> String {
-    let names = [
-        "email", "Email", "name", "Name", "username", "Username", "UserName",
-    ];
-    let name = names.iter().find_map(|key| {
-        let value = event.person_properties.get(*key)?.as_str()?;
-        (!value.trim().is_empty()).then(|| value.to_owned())
-    });
-    name.unwrap_or_else(|| event.distinct_id.clone())
-}
-
 /// Everything besides `groups`.
 pub fn globals(site: &str, team: &Team, source: (&str, &str), event: &Event) -> Value {
     let project = format!("{site}/project/{}", team.id);
@@ -271,7 +259,8 @@ pub fn globals(site: &str, team: &Team, source: (&str, &str), event: &Event) -> 
     };
     let person = json!({
         "id": event.person_id,
-        "name": person_name(event),
+        "name": name_of(&team.person_names(), &event.person_properties)
+            .unwrap_or_else(|| event.distinct_id.clone()),
         "properties": event.person_properties,
         "url": format!("{project}/person/{}", encoded(&event.distinct_id)),
     });

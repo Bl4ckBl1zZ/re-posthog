@@ -7,6 +7,7 @@ import { renderApp } from '@/testing/render'
 import { sent, type World } from '@/testing/world'
 
 import { LOSS_TEXT } from './loss'
+import { lostLooks } from './lost-looks'
 import { insights } from './mock'
 
 const lastQuery = (world: World) => sent(world, 'POST', '/api/environments/1/query/').at(-1)?.query as Record<string, unknown> | undefined
@@ -75,6 +76,32 @@ test('changes are saved, and only what was changed', async () => {
   await user.click(screen.getByRole('button', { name: 'More' }))
   await user.click(await screen.findByRole('menuitem', { name: 'History' }))
   expect(await screen.findByText(/Robin Example updated this: name/)).toBeTruthy()
+})
+
+test('the look of a result is stored, and nothing is calculated again', async () => {
+  const { world, user } = renderApp('/project/1/insights/insight1')
+  const looks = within(await screen.findByRole('group', { name: 'Look of each result' }))
+  const before = sent(world, 'POST', '/api/environments/1/query/').length
+  await user.click(looks.getByRole('button', { name: /^Colour of/ }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Green' }))
+  await user.type(looks.getByRole('textbox'), 'Visits')
+  await user.click(screen.getByRole('switch', { name: 'Show values on the chart' }))
+  await user.click(screen.getByRole('switch', { name: 'Start the axis at zero' }))
+  await user.type(screen.getByRole('spinbutton', { name: 'Lowest value of the axis' }), '5')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(sent(world, 'PATCH', '/api/projects/1/insights/insight1/')).toHaveLength(1))
+  expect(sent(world, 'PATCH', '/api/projects/1/insights/insight1/')[0]?.query).toMatchObject({
+    source: {
+      trendsFilter: {
+        display: 'ActionsLineGraph',
+        showValuesOnSeries: true,
+        yAxisStartAtZero: false,
+        yAxisMin: 5,
+        resultCustomizations: { '{"series":0}': { assignmentBy: 'value', color: 'preset-6', label: 'Visits' } },
+      },
+    },
+  })
+  expect(sent(world, 'POST', '/api/environments/1/query/')).toHaveLength(before)
 })
 
 test('going back to a kind brings its settings back', async () => {
@@ -263,4 +290,60 @@ test('a step of a funnel can be optional', async () => {
   expect(steps()).toHaveLength(before + 1)
   await user.click((await boxes())[0]!)
   await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true))
+})
+
+test('what goes with coming through a funnel', async () => {
+  localStorage.clear()
+  const { world, user } = renderApp('/project/1/insights/insight2')
+  const asked = (kind: string) => sent(world, 'POST', '/api/environments/1/query/').map(({ query }) => query as Record<string, unknown>).filter((query) => query.kind === kind)
+  const open = await screen.findByRole('button', { name: 'What goes with success or failure?' })
+  // It reads a lot, so nothing runs by itself.
+  expect(asked('FunnelCorrelationQuery')).toEqual([])
+  await user.click(open)
+  const table = await screen.findByRole('table', { name: 'Correlation' })
+  const rows = () => within(table).getAllByRole('row').slice(1).map((row) => row.textContent)
+  await waitFor(() => expect(rows()).toHaveLength(2))
+  // The strongest first, in both directions.
+  expect(rows()[0]).toContain('payment failed')
+  expect(rows()[0]).toContain('7.7× lower')
+  expect(rows()[1]).toContain('5.2× higher')
+  expect(asked('FunnelCorrelationQuery').at(-1)).toMatchObject({ source: { kind: 'FunnelsQuery' }, funnelCorrelationType: 'events' })
+
+  await user.click(within(table).getByRole('button', { name: '260, got lost, payment failed' }))
+  const panel = await screen.findByRole('dialog', { name: 'Got lost · payment failed' })
+  expect(await within(panel).findByText('ada@example.com')).toBeTruthy()
+  expect(asked('ActorsQuery').at(-1)).toMatchObject({
+    source: { kind: 'FunnelCorrelationActorsQuery', funnelCorrelationPersonConverted: false, funnelCorrelationPersonEntity: { event: 'payment failed' } },
+  })
+  await user.keyboard('{Escape}')
+
+  await user.click(await screen.findByRole('button', { name: 'Leave out payment failed' }))
+  await waitFor(() => expect(asked('FunnelCorrelationQuery').at(-1)?.funnelCorrelationExcludeEventNames).toContain('payment failed'))
+  expect(localStorage.getItem('funnel-correlation:1')).toContain('payment failed')
+
+  await user.click(screen.getByRole('tab', { name: 'Properties of people' }))
+  expect(await screen.findByText('$browser: not set')).toBeTruthy()
+  expect(asked('FunnelCorrelationQuery').at(-1)).toMatchObject({ funnelCorrelationType: 'properties' })
+})
+
+test('names the looks from PostHog that are not drawn', async () => {
+  renderApp('/project/1/insights/insight1', (world) => {
+    const { source } = insights(world).items[0]!.query as unknown as { source: { trendsFilter?: object } }
+    source.trendsFilter = { ...source.trendsFilter, annotationsStyle: 'lines', showConfidenceIntervals: false }
+  })
+  expect(await screen.findByText('One setting from PostHog without an effect here')).toBeTruthy()
+  expect(screen.getByText('how annotations are drawn')).toBeTruthy()
+})
+
+test('finds lost looks deep in a SQL insight, and none that look the same', () => {
+  const chart = (settings: object) => ({ kind: 'DataVisualizationNode', display: 'ActionsBar', source: { kind: 'HogQLQuery', query: 'SELECT 1' }, chartSettings: settings })
+  const axis = (settings: object) => ({ yAxis: [{ column: 'n', settings }] })
+  expect(lostLooks(chart(axis({ formatting: { suffix: '%' }, display: { label: 'Orders' } })))).toEqual([
+    'name of a column in a chart or table',
+    'numbers of a column: decimals, unit, form',
+  ])
+  expect(lostLooks(chart({ leftYAxisSettings: { scale: 'logarithmic' } }))).toEqual(['logarithmic axis'])
+  const same = { ...axis({ formatting: { suffix: '', style: 'none' }, display: { trendLine: false } }), legendPosition: 'right', goalLines: [] }
+  expect(lostLooks(chart(same))).toEqual([])
+  expect(lostLooks(null)).toEqual([])
 })

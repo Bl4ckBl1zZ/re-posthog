@@ -10,6 +10,7 @@ pub mod accounts;
 mod addresses;
 pub mod disk;
 mod instance;
+pub mod selftest;
 pub mod server;
 mod web;
 

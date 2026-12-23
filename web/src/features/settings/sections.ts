@@ -13,7 +13,7 @@ export const SECTIONS: Section[] = [
     group: 'Project',
     label: 'Project settings',
     to: '/project/$teamId/settings/project',
-    keywords: 'name time zone week ip urls delete',
+    keywords: 'name time zone week ip urls environments staging delete',
   },
   {
     group: 'Project',
@@ -23,15 +23,21 @@ export const SECTIONS: Section[] = [
   },
   {
     group: 'Project',
+    label: 'Person settings',
+    to: '/project/$teamId/settings/persons',
+    keywords: 'people display name properties current anonymous processing',
+  },
+  {
+    group: 'Project',
     label: 'Autocapture',
     to: '/project/$teamId/settings/autocapture',
-    keywords: 'clicks heatmaps web vitals performance errors exceptions dead clicks',
+    keywords: 'clicks web vitals performance errors exceptions dead clicks',
   },
   {
     group: 'Project',
     label: 'Recordings',
     to: '/project/$teamId/settings/recordings',
-    keywords: 'session replay sample masking privacy console canvas domains',
+    keywords: 'session replay sample masking privacy console canvas domains triggers url event flag minimum length',
   },
   {
     group: 'Project',
@@ -69,7 +75,7 @@ export const SECTIONS: Section[] = [
     to: '/project/$teamId/settings/activity',
     keywords: 'audit log history changes who',
   },
-  { group: 'You', label: 'Your account', to: '/project/$teamId/settings/account', keywords: 'name password profile' },
+  { group: 'You', label: 'Your account', to: '/project/$teamId/settings/account', keywords: 'name password profile email address delete' },
   {
     group: 'You',
     label: 'Sign-in and sessions',

@@ -4,11 +4,13 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use app_core::persons::{MergeRefusal, PersonMode, PersonResult, Properties};
+use app_core::persons::{MergeRefusal, PersonMode, PersonResult, Properties, Room};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use uuid::Uuid;
+
+use crate::text::size_all;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -169,7 +171,8 @@ pub(crate) fn forget(stored: &[u8], persons: &HashSet<Uuid>) -> Result<Option<Ve
 /// By event uuid. Several results if a batch has the same event more than once.
 pub(crate) type ByEvent = HashMap<Uuid, VecDeque<PersonResult>>;
 
-pub(crate) fn decode(stored: &[u8]) -> Result<ByEvent, Error> {
+/// Takes the room that the properties need, but gives them in any case.
+pub(crate) fn decode(stored: &[u8], room: &mut Room) -> Result<ByEvent, Error> {
     let stored = read(stored)?;
     let damaged = "stored results are damaged";
     let mut properties: Vec<Arc<Properties>> = Vec::with_capacity(stored.properties.len());
@@ -185,7 +188,9 @@ pub(crate) fn decode(stored: &[u8]) -> Result<ByEvent, Error> {
                 now
             }
         };
-        properties.push(Arc::new(now));
+        let now = Arc::new(now);
+        room.show(&now, size_all(&now));
+        properties.push(now);
     }
     let mut results = ByEvent::new();
     for row in stored.results {

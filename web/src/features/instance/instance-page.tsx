@@ -144,6 +144,10 @@ function Status({ status }: { status: InstanceStatus }) {
               ['Persons', `${formatNumber(persons.waiting_rows)} waiting, ${formatSeconds(persons.lag_seconds)}`],
               ['Stored since the start', formatNumber(ingestion.events_stored)],
               ['Set aside', formatNumber(ingestion.events_parked)],
+              [
+                'Exceptions without source maps yet',
+                `${formatNumber(ingestion.exceptions_waiting)} waiting, ${formatSeconds(ingestion.exceptions_waiting_seconds)}`,
+              ],
               ['Lost records', formatNumber(ingestion.records_lost)],
             ]}
           />

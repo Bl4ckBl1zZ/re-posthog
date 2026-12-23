@@ -40,6 +40,15 @@ fn events(context: &Environment, random: &mut Random) -> Vec<Value> {
         let start = 24 * 60 + random.below(3 * 24 * 60);
         let person_id = person(3000 + u128::from(random.below(60)));
         let long = random.one(&[1, 1, 1, 60, 1500]);
+        // Most ids have a time, which is not always that of the events.
+        let days_off = random.one(&[0, 0, 0, 0, -1, 1, -2, 2, 5, -12]);
+        let id_time = 1_706_400_000 + start as i64 * 60 + days_off * 86_400;
+        let id_time = format!("{:012x}", id_time * 1000);
+        let (high, low) = id_time.split_at(8);
+        let session_id = match session % 4 {
+            0 => format!("s{session:03}"),
+            _ => format!("{high}-{low}-7000-8000-{session:012}"),
+        };
         for _ in 0..=random.below(7) {
             let minute = start + random.below(4) * long;
             let time = format!(
@@ -85,7 +94,7 @@ fn events(context: &Environment, random: &mut Random) -> Vec<Value> {
             let id = format!("d{session}-{}", random.below(5) / 4);
             let session_id = match random.below(30) {
                 0 => String::new(),
-                _ => format!("s{session:03}"),
+                _ => session_id.clone(),
             };
             all.push(with(
                 event(context.team, name, &id, &time, properties),
@@ -103,6 +112,12 @@ async fn compare(context: &Context, env: &Environment, what: &str) {
         format!("SELECT {COLUMNS} FROM sessions ORDER BY session_id"),
         "SELECT session_id, $start_timestamp FROM sessions \
          WHERE $start_timestamp >= '2024-01-30' AND $start_timestamp < '2024-02-01' ORDER BY session_id"
+            .to_owned(),
+        "SELECT session_id, $start_timestamp, $end_timestamp, $pageview_count FROM sessions \
+         WHERE $start_timestamp >= '2024-02-01' ORDER BY session_id"
+            .to_owned(),
+        "SELECT session.session_id, session.$start_timestamp, session.$end_timestamp, count() FROM events \
+         WHERE timestamp >= '2024-02-02' GROUP BY 1, 2, 3 ORDER BY 1"
             .to_owned(),
         "SELECT session.$channel_type, session.$is_bounce, count(), uniq(person_id) FROM events \
          WHERE timestamp >= '2024-01-30' AND timestamp < '2024-02-01' GROUP BY 1, 2 ORDER BY 1, 2"

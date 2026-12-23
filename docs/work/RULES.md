@@ -12,7 +12,8 @@ Speed first. No pull requests, no waiting for CI, no review rounds, no planted b
   `DROP`, `MATERIALIZE`, `UPDATE` and changed types rewrite every part, also with `IF EXISTS`.
   Files in `migrations/released.txt` never change. It is filled at each release.
   A lane whose `events` has an index `ai_trace_id_index` has an old form of 0006: run
-  `dev lane-db <lane> reset` once.
+  `dev lane-db <lane> reset` once. If its `sessions` has no column `apart` (an old form of
+  0013), the next test or start of the server makes that table again by itself.
 - Write the tests that show the feature works (success, bad input, no access, other project).
   Run only the tests of your own part. If a test of somebody else fails, say so and go on.
 - One heavy job at a time per lane: `wsl -d rewrite -e dev run --mem 3 <lane> <worktree> -- <cmd>`.
@@ -33,7 +34,7 @@ actions; 0023 dashboards; 0024 alerts; 0025 early access;
 0026 destinations; 0027 cohort_fingerprints; 0028 cohort_history; 0029 event_retention;
 0030 error_spikes; 0031 recording_unknown_parts; 0032 repeated_flag_changes; 0033 person_search;
 0034 migration_paused; 0035 destination_pause; 0036 disk_log; 0037 data_deletions; 0038 survey_pages;
-0039 erased_distinct_ids; 0040 experiment_history; 0041 logs_sampling_rules (N8); 0042 organization_settings (C1); 0043 migration_return (A3); 0044 error_severity (A2); 0045 moved_things (N10); 0046 error_tags (A2); 0047 logs_uploads (N8); 0048 error_attempts (A2); the next free one is 0049: push the line here before you use it.
+0039 erased_distinct_ids; 0040 experiment_history; 0041 logs_sampling_rules (N8); 0042 organization_settings (C1); 0043 migration_return (A3); 0044 error_severity (A2); 0045 moved_things (N10); 0046 error_tags (A2); 0047 logs_uploads (N8); 0048 error_attempts (A2); 0049 dashboard_looks (N4); 0050 variable_choices (G2); the next free one is 0051: push the line here before you use it.
 ClickHouse: 0004 error tracking; 0005 logs; 0006 AI; 0007 insights speed; 0008 web analytics;
 0009 person and group index; 0010 other `$` properties (N1); 0011 exchange rates after 2024 (N7); 0012 copied logs and spans (N8);
 0013 sessions (web analytics); 0014 person columns; the next free one is 0015.
@@ -60,8 +61,9 @@ Two places, both good. Take the one with the shorter queue:
   (migration 0036). Give each its own LOG_NAME, as the tests of app-api do.
 - Before each push: `git pull --rebase origin master`, then `git diff origin/master --stat` shows
   only your files. A hook refuses commits that remove more than 4,000 lines.
-- VM (open again since 23 December, 12:15, up to 300 hours in all; synthetic data only): `wsl -d rewrite -e dev boat-run <lane:port> '<path>' -- <cmd>`, 8 cores each
-  (`dev boat-run --status`). For whole suites, large data and browsers. The hours are limited, so
+- VM (open again since 23 December, 12:15, up to 300 hours in all; synthetic data only): `wsl -d rewrite -e dev boat-run --size small <lane:port> '<path>' -- <cmd>`.
+  Sizes: small (2 CPUs, 4 GB), default (4, 8; also without `--size`), large (8, 16; needed for CPUS=8, 12 GB, load tests, 90M events). A CPU costs the same in each, so take the smallest that fits; docs/dev-machine.md
+  (`dev boat-run --status`, and `--usage` for what your jobs took). For whole suites, large data and browsers. The hours are limited, so
   no trial runs there: check first that it compiles. Never --start or --stop. The VM gets the
   files that Git knows or does not ignore, nothing from C:, and gives back only its output.
 Always use the installed `dev`, not a copy in a worktree. At most two jobs at once per agent.

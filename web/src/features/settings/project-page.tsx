@@ -20,6 +20,7 @@ import { useEdits } from '@/lib/use-edits'
 
 import { deleteProject, environmentQuery, type EnvironmentSettings, updateProject } from './api'
 import { EnvironmentForm, fromLines, toLines } from './environment-form'
+import { EnvironmentsPanel } from './environments-panel'
 
 /** Browsers list some zones by names that were given up long ago. */
 const RENAMED: Record<string, string> = {
@@ -56,6 +57,7 @@ export function ProjectPage() {
           {!isProjectAdmin && <Banner>Only administrators can change these settings.</Banner>}
           <NamePanel key={project.id} disabled={!isProjectAdmin} />
           <DataPanel key={`data-${team.id}`} settings={settings.data} disabled={!isProjectAdmin} />
+          <EnvironmentsPanel disabled={!isProjectAdmin} />
           {isAdmin && <DeletePanel />}
         </div>
       )}

@@ -6,6 +6,7 @@ import { answerQueries, type MockAnswer } from '@/testing/query'
 import { mockState } from '@/testing/state'
 
 import type { HistoryEntry, Insight } from './api'
+import type { Correlations, Found } from './correlation'
 import { defaultQuery, displayOf, type InsightQuery, isTotal, typeOf } from './query'
 
 const ROBIN = { id: 1, first_name: 'Robin Example', email: 'robin@example.com' }
@@ -131,8 +132,23 @@ export const mock: MockFeature = (world) => {
       String(query).includes('count() from events group by event')
         ? { columns: ['event', 'count()'], results: [['$pageview', 4210], ['order placed', 88]] }
         : undefined,
+    FunnelCorrelationQuery: ({ funnelCorrelationType, funnelCorrelationExcludeEventNames: without }) => {
+      const row = (name: string, success_count: number, failure_count: number, odds_ratio: number, value?: string): Found => ({
+        name,
+        ...(value !== undefined && { value }),
+        success_count,
+        failure_count,
+        odds_ratio,
+        correlation_type: odds_ratio > 1 ? 'success' : 'failure',
+      })
+      const events =
+        funnelCorrelationType === 'properties'
+          ? [row('$browser', 210, 190, 3.61, 'Firefox'), row('$browser', 0, 88, 0.02, '')]
+          : [row('payment failed', 12, 260, 0.13), row('help opened', 240, 160, 5.2)].filter(({ name }) => !(without as string[]).includes(name))
+      return { results: { events, success_total: 310, failure_total: 890, skewed: false, too_many_values: [] } satisfies Correlations }
+    },
     ActorsQuery: ({ source }) =>
-      ['InsightActorsQuery', 'FunnelsActorsQuery'].includes((source as QueryNode | undefined)?.kind ?? '') ? people : undefined,
+      ['InsightActorsQuery', 'FunnelsActorsQuery', 'FunnelCorrelationActorsQuery'].includes((source as QueryNode | undefined)?.kind ?? '') ? people : undefined,
   })
 
   const find = (id: string | undefined, deletedToo = false) => {

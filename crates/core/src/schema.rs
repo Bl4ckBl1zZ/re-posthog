@@ -67,6 +67,10 @@ const CLICKHOUSE: &[(&str, &str)] = &[
         include_str!("../../../migrations/clickhouse/0011_new_exchange_rates.sql"),
     ),
     (
+        "0012_logs_copies",
+        include_str!("../../../migrations/clickhouse/0012_logs_copies.sql"),
+    ),
+    (
         "0014_person_columns",
         include_str!("../../../migrations/clickhouse/0014_person_columns.sql"),
     ),
@@ -269,6 +273,7 @@ async fn apply_clickhouse(
         "cannot be used",
     )
     .await?;
+    remove_old_sessions(clickhouse, lock).await?;
     let applied = run(
         "SELECT DISTINCT name FROM schema_migrations ORDER BY name",
         "cannot be used",
@@ -306,6 +311,39 @@ async fn apply_clickhouse(
         insert.map_err(|error| clickhouse_error(&error, &refuses))?;
     }
     renew_rates(clickhouse).await
+}
+
+/// Before the first release, 0013 made `sessions` in another form. Everything in it comes from
+/// the events, so it is made again: the migration follows, and then a job fills it. Until that
+/// is done, queries read the events.
+async fn remove_old_sessions(
+    clickhouse: &ClickHouse,
+    lock: &mut sqlx::PgConnection,
+) -> Result<(), Error> {
+    let refuses = "refuses to make the sessions again";
+    let run = async |sql: &str| {
+        let done = long_statement(clickhouse, sql).execute().await;
+        done.map_err(|error| clickhouse_error(&error, refuses))
+    };
+    let is_old = "SELECT 1 FROM schema_migrations WHERE name = '0013_sessions' AND NOT EXISTS (
+            SELECT 1 FROM system.columns
+            WHERE database = currentDatabase() AND table = 'sessions' AND name = 'apart') LIMIT 1";
+    if run(is_old).await?.is_empty() {
+        return Ok(());
+    }
+    let held = lock.ping().await;
+    held.map_err(|error| postgres_error(&error, "has lost the lock"))?;
+    tracing::warn!("the table of sessions has an old form and is made again from the events");
+    // The row of the migration is last: a stop before that begins here again.
+    for sql in [
+        "TRUNCATE TABLE IF EXISTS sessions_ready",
+        "DROP VIEW IF EXISTS sessions_from_events SYNC",
+        "DROP TABLE IF EXISTS sessions SYNC",
+        "ALTER TABLE schema_migrations DELETE WHERE name = '0013_sessions' SETTINGS mutations_sync = 2",
+    ] {
+        run(sql).await?;
+    }
+    Ok(())
 }
 
 async fn insert_rates(
@@ -558,6 +596,49 @@ mod tests {
         insert("a").await.unwrap();
         let sessions = run("SELECT count(), sum(length(pages)) FROM sessions FINAL").await;
         assert_eq!(sessions, "1\t1");
+        drop(&home, &clickhouse).await;
+    }
+
+    #[tokio::test]
+    async fn sessions_of_an_old_form_are_made_again() {
+        let home = context();
+        let clickhouse = empty(&home).await;
+        let migrate = async || {
+            migrate_clickhouse(&home.postgres, &clickhouse)
+                .await
+                .unwrap()
+        };
+        migrate().await;
+        let new = state(&clickhouse).await;
+        let run = async |sql: &str| {
+            let answer = clickhouse.statement(sql).execute().await.unwrap();
+            String::from_utf8_lossy(&answer).trim().to_owned()
+        };
+        // With the new form nothing happens.
+        run("INSERT INTO sessions_ready VALUES (now64(6, 'UTC'))").await;
+        migrate().await;
+        assert_eq!(run("SELECT count() FROM sessions_ready").await, "1");
+
+        run("DROP VIEW sessions_from_events SYNC").await;
+        run("DROP TABLE sessions SYNC").await;
+        run("CREATE TABLE sessions (team_id Int64, day Date) ENGINE = MergeTree ORDER BY day")
+            .await;
+        run("INSERT INTO sessions VALUES (1, today())").await;
+        migrate().await;
+        assert_eq!(state(&clickhouse).await, new);
+        assert_eq!(run("SELECT count() FROM sessions").await, "0");
+        assert_eq!(run("SELECT count() FROM sessions_ready").await, "0");
+        run(
+            "INSERT INTO events (team_id, uuid, event, timestamp, session_id)
+             VALUES (1, generateUUIDv4(), 'a', now(), 's')",
+        )
+        .await;
+        assert_eq!(run("SELECT count() FROM sessions").await, "1");
+
+        // Stopped in the middle.
+        run("DROP TABLE sessions SYNC").await;
+        migrate().await;
+        assert_eq!(state(&clickhouse).await, new);
         drop(&home, &clickhouse).await;
     }
 

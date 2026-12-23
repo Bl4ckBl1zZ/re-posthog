@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import type { Display } from './series/layout'
-import { SeriesChart } from './series/SeriesChart'
+import { SeriesChart, type SeriesExtras } from './series/SeriesChart'
 import { cumulate, toSeries } from './series/trends'
 import { useTimeAxis } from './series/useTimeAxis'
 import type {
@@ -15,7 +15,7 @@ import type {
   ValueFormat,
 } from './types'
 
-export interface TimeSeriesChartProps extends ChartProps, TimeProps, LegendProps {
+export interface TimeSeriesChartProps extends ChartProps, TimeProps, LegendProps, SeriesExtras {
   results: readonly TrendResult[]
   interval: Interval
   /** Default line. */

@@ -102,7 +102,9 @@ impl Web {
             return Ok(query.build());
         }
         let mut query = select([
-            parse_expr("any(person_id)")?.named("w_person"),
+            // Always the same one, if there are several.
+            parse_expr("argMin(person_id, tuple(timestamp, cityHash64(distinct_id)))")?
+                .named("w_person"),
             call("any", [session_start()]).named("w_start"),
             parse_expr("count()")?.named("w_views"),
         ]);

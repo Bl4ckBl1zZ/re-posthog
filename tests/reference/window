@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# The fifth snapshot, and questions to the fourth, in one start of the reference:
+#   wsl -d rewrite -u dev -e bash tests/reference/window FOLDER PARTS4
+# FOLDER, in the distro, keeps what is done; after a stop the same command goes on. PARTS4 has
+# the parts of the fourth snapshot, of which only the ids of its cohorts are used. FOLDER then has
+# full.json.gz and asked.json.gz, for tests/differential/snapshots, and memory.log.
+# A script `after` in FOLDER runs at the end, with the reference still there.
+{ # bash reads all of this first, so a change of the file cannot break it
+set -euo pipefail
+here=$(dirname "$(readlink -f "$0")")
+repo=$(readlink -f "$here/../..")
+reference=$repo/tools/test/reference/reference
+diff=(python3 -I "$repo/tests/differential/diff.py" collect)
+full=(--kind full --seed 5 --events 6000 --ns v~ --shared-project --sections "events,persons,groups,ai,errors,bots,replays")
+if [[ ${1:-} != inside ]]; then
+  folder=${1:?a folder} parts4=${2:?the parts of the fourth snapshot}
+  case $folder in /mnt/* | [!/]*) echo "window: the folder must be in the distro, with its whole path" >&2; exit 2 ;; esac
+  [[ -e $parts4/cohorts.json.gz ]] || { echo "window: no cohorts in $parts4" >&2; exit 2; }
+  mkdir -p "$folder"/{full,asked,logs}
+  cp "$parts4/cohorts.json.gz" "$folder/asked/"
+  stage=everything
+  # LOADED=1: the events are there already, although `load` did not end.
+  if [[ -e $folder/full/load.json.gz || -n ${LOADED:-} ]]; then stage=ask; fi
+  exec bash "$reference" run --set rehearsal --stage "$stage" -- bash "$0" inside "$folder"
+fi
+folder=$2 failed=0 last=start
+memory() {
+  local ids
+  while sleep 10; do
+    mapfile -t ids < <(docker ps -q --filter label=reference)
+    printf '%s %s\n' "$(date +%T)" "$(docker stats --no-stream --format '{{.MemUsage}}' "${ids[@]}" 2>/dev/null |
+      awk '{ v = $1 + 0; if ($1 ~ /GiB/) v *= 1024; if ($1 ~ /KiB/) v /= 1024; s += v } END { printf "%d MB in %d containers", s, NR }')"
+  done
+}
+memory >>"$folder/memory.log" & trap 'kill %1 2>/dev/null || true' EXIT
+begin() { echo "== $last took $((SECONDS - ${from:-0})) s, now $1 at $(date +%T)"; last=$1 from=$SECONDS; }
+# collect <name> <options>: its exit code 1 only says that some answers are errors.
+collect() {
+  local name=$1 code=0
+  shift
+  "${diff[@]}" --to "$REFERENCE_CREDENTIALS" -o "$folder/$name.json.gz" --parts "$folder/$name" "$@" || code=$?
+  if ((code)); then echo "== $name ended with $code"; failed=1; fi
+  return "$code"
+}
+begin load
+if [[ ! -e $folder/full/load.json.gz && -n ${LOADED:-} ]]; then
+  collect full --loaded --stage load "${full[@]}" || exit 1
+elif [[ ! -e $folder/full/load.json.gz ]]; then
+  if ! collect full --stage load "${full[@]}"; then
+    for name in cymbal cymbal-resolution ingestion-error-tracking ingestion-ai ingestion-sessionreplay capture; do
+      docker logs --tail 300 "$(docker ps -aq --filter label=reference --filter "label=com.docker.compose.service=$name")" >"$folder/$name.log" 2>&1 || true
+    done
+    exit 1
+  fi
+  begin "the change of the stage"
+  bash "$reference" stage ask
+fi
+begin full
+[[ -e $folder/full.json.gz ]] || collect full --stage ask "${full[@]}" || true
+begin asked
+[[ -e $folder/asked.json.gz ]] || collect asked --loaded --shared-project --stage ask --kind mixed --seed 4 --events 10000 --ns u~ --sections asked || true
+if [[ -e $repo/tests/differential/logs_section.py && ! -e $folder/logs.json.gz ]]; then
+  begin logs
+  if bash "$reference" stage logs; then
+    collect logs --loaded --shared-project --stage ask --kind full --seed 5 --events 6000 --ns v~ --sections logs || true
+  else
+    failed=1
+  fi
+fi
+if [[ -e $folder/after ]]; then begin after; bash "$folder/after" || failed=1; fi
+begin "the end"
+exit "$failed"
+}

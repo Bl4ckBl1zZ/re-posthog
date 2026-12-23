@@ -119,6 +119,59 @@ test("filters, text, layout and people of a dashboard", async ({ page, data, sho
   expect(failed).toEqual([]);
 });
 
+test("one breakdown for all insights of a dashboard", async ({ page, data, browser, baseURL, shot }) => {
+  await data.shop();
+  const team = data.team.id;
+  const { dashboard } = await make(page, team);
+  const failed = failuresOf(page);
+  await page.goto(`/project/${team}/dashboard/${dashboard.id}`);
+  const tile = (on: Page, name: string) => on.locator("section").filter({ has: heading(on, name, 2) });
+  await expect(tile(page, "Browsers").getByRole("cell", { name: "Firefox" })).toBeVisible();
+  await expect(tile(page, "Visitors")).not.toContainText("Firefox");
+  await page.getByRole("button", { name: "Breakdown", exact: true }).click();
+  await page.getByRole("button", { name: "Add breakdown" }).click();
+  await expect(page.locator("input:focus")).toBeVisible();
+  await page.keyboard.type("$browser");
+  await page.getByRole("option", { name: "$browser", exact: true }).first().click(); // Of the event, not of the person.
+  await page.keyboard.press("Escape");
+  for (const name of ["Chrome", "Firefox", "Safari"]) await expect(tile(page, "Visitors")).toContainText(name);
+  await page.getByRole("button", { name: "Save for everybody" }).click();
+  await expect(page.getByRole("button", { name: "Save for everybody" })).toHaveCount(0);
+  const saved = await (await page.request.get(`/api/projects/${team}/dashboards/${dashboard.id}/?basic=true`)).json();
+  expect(saved.filters).toEqual({ breakdown_filter: { breakdown: "$browser", breakdown_type: "event" } });
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Breakdown by $browser" })).toBeVisible();
+  await expect(tile(page, "Visitors")).toContainText("Firefox");
+  // One number cannot show all of them, and says so.
+  await expect(tile(page, "Buyers")).toContainText(/Only (Chrome|Firefox|Safari), the first of 3 values/);
+  // SQL that does not ask for it stays as it is.
+  await expect(tile(page, "Browsers").getByRole("cell", { name: "Firefox" })).toBeVisible();
+  await expect(page.getByText(/has a mistake|could not be|does not work/)).toHaveCount(0);
+  // Everything is drawn again when a phone is turned.
+  const isDrawn = async () => {
+    await expect(tile(page, "Buyers").getByText(/^\d+$/)).toBeVisible();
+    await expect(tile(page, "Visitors").locator(".chart-body canvas").first()).toBeVisible();
+  };
+  await isDrawn();
+  await shot("dashboard-breakdown", { phone: false });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth), "the tiles fit a phone").toBeLessThanOrEqual(390);
+  await isDrawn();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await isDrawn();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await isDrawn();
+  await shot("dashboard-breakdown-phone", { sizes: false });
+
+  const { access_token } = await send(page, team, "PATCH", `dashboards/${dashboard.id}/sharing/`, { enabled: true });
+  const visitor = await (await browser.newContext({ baseURL })).newPage();
+  await visitor.goto(`/shared/${access_token}`);
+  await expect(tile(visitor, "Visitors")).toContainText("Firefox");
+  await visitor.context().close();
+  expect(failed).toEqual([]);
+});
+
 test("a shared link shows the dashboard and nothing else", async ({ page, data, browser, baseURL, shot }) => {
   await data.shop();
   const { dashboard, insights } = await make(page, data.team.id);

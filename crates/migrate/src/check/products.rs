@@ -26,6 +26,8 @@ pub struct Product {
     /// Which Postgres tables hold its settings and its other rows.
     pub postgres: fn(&str) -> bool,
     left_behind: &'static str,
+    /// The command that copies its rows, if `migrate copy` and the copy of events do not.
+    command: Option<&'static str>,
 }
 
 /// A table that PostHog replaces by one with the next number, such as `logs34`.
@@ -54,22 +56,26 @@ pub const PRODUCTS: &[Product] = &[
         left_behind: "its events are copied with the prompts and answers that the source still \
                       has, and so are managed prompts with their labels. Scores, data sets, \
                       evaluations and conversations with the assistant are not",
+        command: None,
     },
     Product {
         name: "logs",
-        is_copied: false,
+        is_copied: true,
         tables: |name| name == "logs" || numbered(name, "logs"),
         events: None,
         postgres: |name| name.starts_with("logs_"),
-        left_behind: "nothing of it is copied",
+        left_behind: "alerts on logs, rules for retention and metrics, and signing secrets are not \
+                      copied",
+        command: Some("migrate copy --logs"),
     },
     Product {
         name: "traces",
-        is_copied: false,
+        is_copied: true,
         tables: |name| name == "trace_spans" || numbered(name, "trace_spans"),
         events: None,
         postgres: |name| name.starts_with("tracing_"),
-        left_behind: "nothing of it is copied",
+        left_behind: "rules for the retention of traces are not copied",
+        command: Some("migrate copy --logs"),
     },
     Product {
         name: "metrics",
@@ -84,6 +90,7 @@ pub const PRODUCTS: &[Product] = &[
         events: None,
         postgres: |name| name.starts_with("metrics_"),
         left_behind: "nothing of it is copied",
+        command: None,
     },
 ];
 
@@ -180,7 +187,21 @@ pub async fn left_behind(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Che
                 leftover.push(vec![json!(product.name), json!(table), count.into()]);
             }
         }
-        if product.is_copied && objects == 0 {
+        if let Some(command) = product.command {
+            if all > 0 {
+                let reason = format!(
+                    "is only copied with its own command: `{command}`. It brings what is not \
+                     older than the new project keeps it, 14 days if not set otherwise"
+                );
+                let found = Found::about(all, &users);
+                section.warn("products", product.name, &reason, found);
+            }
+            if objects > 0 {
+                let tables = leftover.iter().map(|row| row[1].to_string());
+                let found = Found::about(objects, tables);
+                section.warn("products", product.name, product.left_behind, found);
+            }
+        } else if product.is_copied && objects == 0 {
             let reason = "has data, and all that it has here is copied";
             section.info("products", product.name, reason, Found::about(all, &users));
         } else if recent > 0 {
@@ -217,7 +238,11 @@ pub async fn left_behind(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Che
         section.skip(
             product.name,
             product.left_behind,
-            if product.events.is_none() { all } else { 0 },
+            if product.events.is_none() && product.command.is_none() {
+                all
+            } else {
+                0
+            },
         );
         section.skip(product.name, "rows in Postgres are not copied", objects);
     }
@@ -238,6 +263,14 @@ pub async fn left_behind(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Che
         &columns,
         settings_left,
     );
+    if ctx.schema.has("posthog_team", "heatmaps_opt_in") {
+        let sql = "SELECT id::bigint FROM posthog_team WHERE heatmaps_opt_in ORDER BY id";
+        let teams: Vec<(i64,)> = ctx.pg("posthog_team", sql).all().await?;
+        let reason = "have heatmaps turned on. The new instance has none, and tells browsers not \
+                      to send their data";
+        let teams = Found::of(teams.into_iter().map(|(id,)| id));
+        section.warn("teams", "heatmaps", reason, teams);
+    }
     if let Some(table) = ctx.schema.clickhouse.data("heatmaps") {
         let rows = ctx.rows(section, table);
         section.warn(
@@ -312,7 +345,7 @@ pub const OTHERS: &[(&str, &str, &str, bool)] = &[
     ),
     ("posthog_changerequest", "true", "change requests", false),
     ("posthog_heatmapsaved", "true", "saved heatmaps", false),
-    ("posthog_producttour", "true", "product tours", false),
+    ("product_tours_producttour", "true", "product tours", false),
     (
         "posthog_webanalyticsfilterpreset",
         "true",
@@ -441,6 +474,17 @@ pub async fn transformations(ctx: &Ctx<'_>, section: &mut Section) -> Result<(),
     Ok(())
 }
 
+#[cfg(unix)]
+fn free_space(path: &std::path::Path) -> Option<u64> {
+    let found = rustix::fs::statvfs(path).ok()?;
+    Some(found.f_bavail * found.f_frsize)
+}
+
+#[cfg(not(unix))]
+fn free_space(_path: &std::path::Path) -> Option<u64> {
+    None
+}
+
 pub async fn volumes(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     let rate = ctx.config.limits.bytes_per_second.max(1);
     let time = |size: u64| {
@@ -531,6 +575,20 @@ pub async fn volumes(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
         );
         return Ok(());
     };
+    let recordings = recordings.unwrap_or(0);
+    match free_space(&target.data_dir) {
+        Some(free) => {
+            section.fact("free disk space in DATA_DIR", bytes(free));
+            // The copy keeps the parts of large recordings there for a moment.
+            if free < recordings + recordings / 5 + (1 << 30) {
+                let reason = "DATA_DIR has too little free disk space for the recordings and 1 GB \
+                              more, which the copy of them needs while it runs. Make room or use a \
+                              larger disk";
+                section.block("volumes", "DATA_DIR", reason, 1);
+            }
+        }
+        None => section.fact("free disk space in DATA_DIR", "not known, it is not here"),
+    }
     let free = app_core::clickhouse::ClickHouse::new(target.clickhouse.clone());
     let free = match free {
         Ok(client) => {

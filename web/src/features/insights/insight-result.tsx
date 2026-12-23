@@ -1,3 +1,5 @@
+import { useMemo, useState } from 'react'
+
 import { EmptyState } from '@/components/states'
 import { DataTable } from '@/components/table'
 import type { QueryNode } from '@/api/query'
@@ -41,10 +43,12 @@ import { SqlCell } from '@/features/sql/cell'
 import { SqlChart, storedChart } from '@/features/sql/sql-chart'
 
 import { type Actors, funnelActors, lifecycleActors, pathActors, retentionActors, stickinessActors, trendActors } from './actors'
+import { hiddenOf, isStacked as isStack, withLooks } from './looks'
 import {
   displayOf,
   type InsightQuery,
   isInsightQuery,
+  movingAverageOf,
   optionalSteps,
   periodOf,
   sourceOf,
@@ -101,6 +105,7 @@ export function formatOf({ trendsFilter: filter = {} }: InsightQuery): ValueForm
     ...(filter.aggregationAxisPrefix && { prefix: filter.aggregationAxisPrefix }),
     ...(filter.aggregationAxisPostfix && { postfix: filter.aggregationAxisPostfix }),
     ...(typeof filter.decimalPlaces === 'number' && { decimals: filter.decimalPlaces }),
+    ...(typeof filter.minDecimalPlaces === 'number' && { minDecimals: filter.minDecimalPlaces }),
   }
 }
 
@@ -198,7 +203,13 @@ function Chart(props: PartProps) {
 }
 
 function Trends({ query, results, title, height, toolbar = true, timezone, computedAt, onPick }: PartProps) {
-  const list = results as TrendResult[]
+  const list = useMemo(() => withLooks(query, results as TrendResult[]), [query, results])
+  const stored = useMemo(() => hiddenOf(query, list), [query, list])
+  // What somebody hides here is for now, until other ones are stored as hidden.
+  const [toggled, setToggled] = useState<{ from: string; keys: string[] } | null>(null)
+  const from = stored.join()
+  const hidden = toggled?.from === from ? toggled.keys : stored
+  const legend = { hidden, onHiddenChange: (keys: string[]) => setToggled({ from, keys }) }
   const display = displayOf(query)
   const filter = query.trendsFilter ?? {}
   const format = formatOf(query)
@@ -217,24 +228,41 @@ function Trends({ query, results, title, height, toolbar = true, timezone, compu
       const now = list[index]
       const before = list.find(({ compare_label }) => compare_label === 'previous')
       if (!now) return <EmptyState title="No data for this period" />
-      return (
+      const isMetric = display === 'Metric'
+      const summary = isMetric ? filter.metricSummary : undefined
+      const shown = (result: TrendResult) => (summary === 'average' ? mean(result.data) : total(result))
+      const [value, compared] =
+        summary === 'latest' ? [now.data.at(-1) ?? null, { previous: now.data[0] ?? null, previousLabel: 'start of the period' }] : [shown(now), before && { previous: shown(before) }]
+      // There is room for one value of a breakdown. PostHog shows the same one, and does not say so.
+      const values = now.breakdown_value === undefined ? 1 : list.filter(({ compare_label }) => compare_label !== 'previous').length
+      const number = (
         <SingleNumber
           {...chart}
-          value={total(now)}
-          {...(before && { previous: total(before) })}
-          {...(display === 'Metric' && { trend: now.data })}
+          {...(values > 1 && height !== undefined && { height: height - 24 })}
+          value={value}
+          {...(!(isMetric && filter.metricShowChange === false) && compared)}
+          {...(isMetric && { trend: now.data })}
           {...(onPick && {
             onClick: () => choose({ result: now, resultIndex: index, index: null, day: null, value: total(now) }),
           })}
         />
       )
+      if (values === 1) return number
+      return (
+        <>
+          {number}
+          <p className="truncate text-muted" title={now.label}>
+            Only {now.label}, the first of {values} values
+          </p>
+        </>
+      )
     }
     case 'ActionsBarValue':
     case 'ActionsProportionBar':
-      return <BarChart {...chart} {...click} results={list} />
+      return <BarChart {...chart} {...click} {...legend} results={list} />
     case 'ActionsPie':
     case 'ActionsDonut':
-      return <PieChart {...chart} {...click} results={list} donut={display === 'ActionsDonut'} />
+      return <PieChart {...chart} {...click} {...legend} results={list} donut={display === 'ActionsDonut'} />
     case 'BoxPlot':
       return (
         <BoxPlot
@@ -273,11 +301,14 @@ function Trends({ query, results, title, height, toolbar = true, timezone, compu
       )
     default: {
       const isBars = display.includes('Bar')
-      const isStacked = display === 'ActionsAreaGraph' || display === 'ActionsBar' || display === 'ActionsStackedBar'
+      const isStacked = isStack(display)
+      const names = { x: filter.xAxisLabel, y: filter.yAxisLabel }
+      const range = { fromZero: filter.yAxisStartAtZero !== false, min: filter.yAxisMin, max: filter.yAxisMax }
       return (
         <TimeSeriesChart
           {...chart}
           {...click}
+          {...legend}
           results={list}
           interval={periodOf(query)}
           timezone={timezone}
@@ -287,19 +318,29 @@ function Trends({ query, results, title, height, toolbar = true, timezone, compu
           percent={isStacked && filter.showPercentStackView === true}
           log={filter.yAxisScaleType === 'log10'}
           goalLines={goals(filter.goalLines)}
+          showValues={filter.showValuesOnSeries === true}
+          names={names}
+          range={range}
+          trends={filter.showTrendLines === true}
+          average={filter.showMovingAverage === true ? movingAverageOf(query) : undefined}
         />
       )
     }
   }
 }
 
+function mean(data: readonly (number | null)[]): number | null {
+  const known = data.filter((value) => value !== null)
+  return known.length > 0 ? known.reduce((sum, value) => sum + value, 0) / known.length : null
+}
+
 /** "order placed", with the value of the breakdown if there is one. */
 function nameOf(result: TrendResult, all: TrendResult[]): string {
-  const { custom_name, label, breakdown_value, compare_label } = result
+  const { custom_name, label, breakdown_value, compare_label, look } = result
   const several = new Set(all.map(({ order }) => order)).size > 1
   const broken = breakdown_value !== undefined && breakdown_value !== null
   const name = custom_name || label
-  const text = broken ? [several && custom_name, breakdownLabel(breakdown_value)].filter(Boolean).join(' · ') : name
+  const text = look?.label ? look.label : broken ? [several && custom_name, breakdownLabel(breakdown_value)].filter(Boolean).join(' · ') : name
   return compare_label === 'previous' ? `${text} (previous)` : text
 }
 

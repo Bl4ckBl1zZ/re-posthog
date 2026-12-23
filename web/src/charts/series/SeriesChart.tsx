@@ -7,13 +7,14 @@ import { repaint } from '../core/png'
 import { slotColor, slotMarker } from '../core/slots'
 import { readTheme, useThemeVersion } from '../core/theme'
 import type { Tick } from '../core/time'
-import type { ChartProps, GoalLine, LegendProps, ValueFormat } from '../types'
+import type { ChartProps, GoalLine, LegendProps, ValueFormat, ValueRange } from '../types'
 import { Frame } from '../ui/Frame'
 import { Legend } from '../ui/Legend'
 import { Plot, type Move, type Tip } from '../ui/Plot'
 import type { SwatchSpec } from '../ui/Swatch'
 import { drawSeries } from './draw'
-import { layoutSeries, nearestSeries, type ChartSeries, type Display } from './layout'
+import { type AxisNames, layoutSeries, nearestSeries, type ChartSeries, type Display, type Overlay } from './layout'
+import { movingAverage, trendLine } from './trends'
 
 export interface SeriesAxis {
   count: number
@@ -31,7 +32,20 @@ export interface SeriesMark {
   text: string
 }
 
-interface SeriesChartProps extends ChartProps, LegendProps {
+/** More to see in a chart of series, all off unless asked for. */
+export interface SeriesExtras {
+  /** Writes the values at their points. */
+  showValues?: boolean
+  range?: ValueRange | undefined
+  /** Names of the axes. */
+  names?: AxisNames | undefined
+  /** A straight line through each line. */
+  trends?: boolean
+  /** The mean of so many periods, for each line. */
+  average?: number | undefined
+}
+
+interface SeriesChartProps extends ChartProps, LegendProps, SeriesExtras {
   series: readonly ChartSeries[]
   axis: SeriesAxis
   display?: Display
@@ -134,6 +148,7 @@ export function SeriesChart(props: SeriesChartProps) {
           locale={locale}
           detail={props.detail}
           onPick={props.onPick}
+          extras={props}
         />
       )}
     </Frame>
@@ -164,17 +179,31 @@ interface DrawingProps {
   height: number
   detail: SeriesChartProps['detail']
   onPick: SeriesChartProps['onPick']
+  extras: SeriesExtras
 }
 
 function Drawing(props: DrawingProps) {
   const { series, visible, axis, display, stacked, percent, log, goals, annotations } = props
   const { format, locale, highlight, width, height } = props
+  const { showValues = false, range, names, trends = false, average } = props.extras
   const canvas = useRef<HTMLCanvasElement>(null)
   const themeVersion = useThemeVersion()
   const shown = useMemo(() => visible.map((s) => series[s]!), [series, visible])
   const footer = annotations.length ? 22 : 0
   const isStacked = stacked || percent
   const { count, ticks, incompleteFrom } = axis
+  // Straight lines have no meaning on a log scale, and a stack has no line of its own.
+  const canOverlay = display !== 'bar' && !isStacked && !log
+  const overlays = useMemo(
+    () =>
+      !canOverlay
+        ? NONE
+        : shown.flatMap(({ data, previous }, s): Overlay[] => [
+            ...(trends ? [{ series: s, kind: 'trend' as const, data: trendLine(data, previous ? count : incompleteFrom) }] : []),
+            ...(average ? [{ series: s, kind: 'average' as const, data: movingAverage(data, average) }] : []),
+          ]),
+    [canOverlay, shown, trends, average, count, incompleteFrom],
+  )
   const layout = useMemo(
     () =>
       layoutSeries({
@@ -192,8 +221,21 @@ function Drawing(props: DrawingProps) {
         footer,
         measure,
         ticks: (x) => ticks(x, measure),
+        range,
+        overlays,
+        names,
+        showValues,
       }),
-    [shown, count, display, stacked, percent, log, goals, format, locale, width, height, footer, ticks],
+    [shown, count, display, stacked, percent, log, goals, format, locale, width, height, footer, ticks, range, overlays, names, showValues],
+  )
+  const valueText = useCallback(
+    (s: number, index: number) => {
+      const value = shown[s]!.data[index] ?? 0
+      if (!percent) return formatValue(value, format, { locale })
+      const size = shown.reduce((sum, one) => sum + (one.previous ? 0 : Math.abs(one.data[index] ?? 0)), 0)
+      return formatShare(size ? value / size : 0, locale)
+    },
+    [shown, percent, format, locale],
   )
   useEffect(
     () =>
@@ -201,7 +243,7 @@ function Drawing(props: DrawingProps) {
         const element = canvas.current
         if (!element?.parentElement) return
         const theme = readTheme(element.parentElement)
-        const input = { layout, series: shown, count, display, stacked: isStacked, incompleteFrom, highlight }
+        const input = { layout, series: shown, count, display, stacked: isStacked, incompleteFrom, highlight, names, valueText: showValues ? valueText : undefined }
         drawSeries(element, width, height, theme, input)
         repaint.set(element, (scale) => {
           const copy = document.createElement('canvas')
@@ -209,7 +251,7 @@ function Drawing(props: DrawingProps) {
           return copy
         })
       }),
-    [layout, shown, count, display, isStacked, incompleteFrom, highlight, width, height, themeVersion],
+    [layout, shown, count, display, isStacked, incompleteFrom, highlight, names, showValues, valueText, width, height, themeVersion],
   )
 
   const hit = (x: number, y: number): Focus | null => {

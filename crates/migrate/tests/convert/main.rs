@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 mod flags;
+mod looks;
 mod oracle;
 mod random;
 mod schema;

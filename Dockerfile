@@ -35,6 +35,7 @@ RUN for crate in crates/* tests; do mkdir "$crate/src" && touch "$crate/src/lib.
 COPY migrations migrations
 COPY docs/compat/migration docs/compat/migration
 COPY crates crates
+COPY web/src/features/insights/lost-looks.json web/src/features/insights/
 COPY --from=web /src/web/dist web/dist
 # Cargo compares times, and the empty crates are newer than the real ones.
 RUN find crates -type f -exec touch {} + \

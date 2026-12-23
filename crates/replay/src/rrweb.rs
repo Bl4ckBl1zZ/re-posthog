@@ -194,7 +194,10 @@ impl Upload {
         };
         *count += 1;
         let mut message = String::new();
-        for part in items(parts.unwrap_or_default()) {
+        let parts = parts.unwrap_or_default();
+        // posthog-ios sends the text itself, not a list of its parts.
+        let text = parts.starts_with('"').then_some(parts);
+        for part in items(parts).chain(text) {
             let Some(mut part) = string(part).filter(|part| !part.is_empty()) else {
                 continue;
             };
@@ -331,6 +334,7 @@ mod tests {
             log("log", json!(["\"a\"", 3, "", null, "\u{0}b"])),
             log("log", json!(["\"a\"", "\u{0}b"])),
             log("countReset", json!("no list")),
+            log("warn", json!({"no": "text"})),
             log("assert", json!(["x".repeat(4000)])),
             log("other", json!([]))
         ]);
@@ -341,7 +345,7 @@ mod tests {
             figures.console_warn_count,
             figures.console_error_count,
         );
-        assert_eq!(counts, (3, 1, 1));
+        assert_eq!(counts, (3, 2, 1));
         assert_eq!(upload.limit_logs(), 0);
         let logs: Vec<_> = upload
             .console_logs
@@ -353,6 +357,7 @@ mod tests {
             logs,
             [
                 ("info", "\"a\" \0b"),
+                ("warn", "no list"),
                 ("warn", ""),
                 ("error", &long),
                 ("info", "")

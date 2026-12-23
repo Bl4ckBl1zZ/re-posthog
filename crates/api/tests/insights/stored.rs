@@ -114,6 +114,12 @@ enum Fate {
     Broken,
 }
 
+/// Without the list of all tables at the end, which grows.
+fn without_tables(message: &str) -> &str {
+    let end = message.find(" There are `events`, ");
+    &message[..end.unwrap_or(message.len())]
+}
+
 struct Case {
     id: String,
     fate: Fate,
@@ -361,7 +367,9 @@ async fn stored_insights_survive() {
         .iter()
         .filter(|case| match case.fate {
             Fate::Works => known.contains_key(&case.id),
-            Fate::Refused => known.get(&case.id) != Some(&case.message),
+            Fate::Refused => {
+                known.get(&case.id).map(String::as_str) != Some(without_tables(&case.message))
+            }
             Fate::Broken => true,
         })
         .map(|case| format!("{} {:?}: {}", case.id, case.fate, case.message))

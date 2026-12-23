@@ -140,7 +140,7 @@ export function ListPage() {
                 </LinkButton>
               }
             >
-              Turn on recording, and sessions appear here a few seconds after they start.
+              Once recording is on, sessions appear here a few seconds after they start.
             </EmptyState>
           )
         }
@@ -167,4 +167,6 @@ const cleared: Partial<Filters> = {
   person: undefined,
   distinct_id: undefined,
   url: undefined,
+  properties: undefined,
+  withoutTests: undefined,
 }

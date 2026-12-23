@@ -8,7 +8,7 @@ use app_core::error::ApiError;
 use app_core::ids::{ProjectId, TeamId};
 use app_core::persons::{
     GroupChange, ImportReport, ImportedPerson, Person, PersonChange, PersonMode, PersonResult,
-    PersonStore, Properties,
+    PersonStore, Properties, Room,
 };
 use async_trait::async_trait;
 
@@ -23,6 +23,8 @@ pub struct FlakyPersons {
     /// Everybody is known, though the event wants no person.
     pub upgrades: AtomicBool,
     pub calls: Mutex<HashMap<&'static str, usize>>,
+    /// What each call of `apply` found, in bytes. It takes 1,000 of it.
+    pub rooms: Mutex<Vec<usize>>,
 }
 
 impl FlakyPersons {
@@ -34,6 +36,7 @@ impl FlakyPersons {
             no_room: AtomicBool::default(),
             upgrades: AtomicBool::default(),
             calls: Mutex::default(),
+            rooms: Mutex::default(),
         })
     }
 
@@ -76,6 +79,18 @@ impl PersonStore for FlakyPersons {
             }
         }
         Ok(results)
+    }
+
+    async fn apply_within(
+        &self,
+        team: TeamId,
+        batch: &str,
+        changes: Vec<PersonChange>,
+        room: &mut Room,
+    ) -> Result<Vec<PersonResult>, ApiError> {
+        self.rooms.lock().unwrap().push(room.bytes);
+        room.bytes -= 1_000;
+        self.apply(team, batch, changes).await
     }
 
     async fn import(&self, _: TeamId, _: Vec<ImportedPerson>) -> Result<ImportReport, ApiError> {

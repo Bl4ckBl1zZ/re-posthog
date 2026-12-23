@@ -19,8 +19,12 @@ const UNKNOWN: Duration = Duration::from_secs(1);
 /// Longer than any token of ours or PostHog's.
 const MAX_TOKEN: usize = 200;
 
+/// `$live` is the view of the teams that nobody has deleted, or all teams.
 macro_rules! team_by {
     ($condition:literal) => {
+        team_by!("live_teams", $condition)
+    };
+    ($live:literal, $condition:literal) => {
         concat!(
             "SELECT t.id, t.project_id, live.organization_id, t.api_token, t.timezone,
                 t.week_starts_monday, t.anonymize_ips, t.person_properties_current,
@@ -29,7 +33,9 @@ macro_rules! team_by {
                     THEN extract(epoch FROM t.drop_events_older_than)::bigint END AS drop_seconds,
                 t.replay_enabled, t.replay_retention_days, t.test_account_filters,
                 t.path_cleaning_filters, array_remove(t.app_urls, NULL) AS app_urls, t.settings
-             FROM teams t JOIN live_teams live ON live.id = t.id WHERE ",
+             FROM teams t JOIN ",
+            $live,
+            " live ON live.id = t.id WHERE ",
             $condition
         )
     };
@@ -121,6 +127,7 @@ impl<K: std::hash::Hash + Eq + Send + Sync + Clone + Weight + 'static> Lookup<K>
                 .weigher(move |key: &K, team: &Arc<Team>| size(key.weight() + team_weight(team)))
                 .max_capacity(bytes / 4 * 3)
                 .time_to_live(FRESH)
+                .support_invalidation_closures()
                 .build(),
             unknown: Cache::builder()
                 .weigher(move |key: &K, ()| size(128 + key.weight()))
@@ -170,9 +177,15 @@ impl<K: std::hash::Hash + Eq + Send + Sync + Clone + Weight + 'static> Lookup<K>
     }
 }
 
+/// Postgres refuses NUL in text. As an error that would be tried again for ever.
+fn can_be_token(token: &str) -> bool {
+    !token.is_empty() && token.len() <= MAX_TOKEN && !token.contains('\0')
+}
+
 pub struct Directory {
     pool: PgPool,
     by_token: Lookup<String>,
+    to_store: Lookup<String>,
     by_id: Lookup<i64>,
 }
 
@@ -181,14 +194,22 @@ impl Directory {
     pub fn new(pool: PgPool, bytes: u64) -> Self {
         Self {
             pool,
-            by_token: Lookup::new(bytes / 2),
-            by_id: Lookup::new(bytes / 2),
+            by_token: Lookup::new(bytes / 3),
+            to_store: Lookup::new(bytes / 3),
+            by_id: Lookup::new(bytes / 3),
         }
     }
 
     /// The same without the tokens at hand.
     pub async fn forget_ids(&self, teams: &[TeamId]) {
         let ids: Vec<i64> = teams.iter().map(|id| id.0).collect();
+        // Without asking Postgres, where they are gone if their data is being deleted.
+        for lookup in [&self.by_token, &self.to_store] {
+            let ids = ids.clone();
+            let is_one = move |_: &String, team: &Arc<Team>| ids.contains(&team.id.0);
+            // Only fails without the support for it, which these have.
+            let _ = lookup.known.invalidate_entries_if(is_one);
+        }
         let tokens = sqlx::query_as("SELECT id, api_token FROM teams WHERE id = ANY($1)")
             .bind(&ids)
             .fetch_all(&self.pool)
@@ -208,6 +229,7 @@ impl Directory {
         self.by_id.forget(&id).await;
         for token in tokens {
             self.by_token.forget(&(*token).to_owned()).await;
+            self.to_store.forget(&(*token).to_owned()).await;
         }
     }
 }
@@ -215,14 +237,24 @@ impl Directory {
 #[async_trait]
 impl TeamDirectory for Directory {
     async fn by_token(&self, token: &str) -> Result<Option<Arc<Team>>, ApiError> {
-        // Postgres refuses NUL in text. As an error that would be tried again
-        // for ever.
-        if token.is_empty() || token.len() > MAX_TOKEN || token.contains('\0') {
+        if !can_be_token(token) {
             return Ok(None);
         }
         let query = sqlx::query(team_by!("t.api_token = $1")).bind(token);
         let load = query.fetch_optional(&self.pool);
         self.by_token.get(token.to_owned(), load).await
+    }
+
+    async fn by_token_to_store(&self, token: &str) -> Result<Option<Arc<Team>>, ApiError> {
+        if !can_be_token(token) {
+            return Ok(None);
+        }
+        let query = sqlx::query(team_by!(
+            "(SELECT t.id, p.organization_id FROM teams t JOIN projects p ON p.id = t.project_id)",
+            "t.api_token = $1"
+        ));
+        let load = query.bind(token).fetch_optional(&self.pool);
+        self.to_store.get(token.to_owned(), load).await
     }
 
     async fn by_id(&self, id: TeamId) -> Result<Option<Arc<Team>>, ApiError> {

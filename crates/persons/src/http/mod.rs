@@ -12,6 +12,7 @@ use axum::routing::{get, patch, post};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
+mod export;
 mod groups;
 mod persons;
 
@@ -22,6 +23,8 @@ pub(crate) fn routes() -> OpenApiRouter<Context> {
     OpenApiRouter::new()
         .routes(routes!(persons::list))
         .routes(routes!(persons::read, persons::update, persons::delete))
+        .routes(routes!(export::export))
+        .routes(routes!(persons::groups))
         .routes(routes!(persons::bulk_delete))
         .routes(routes!(persons::by_distinct_ids))
         .routes(routes!(persons::by_uuids))
@@ -71,6 +74,8 @@ pub(crate) fn routes() -> OpenApiRouter<Context> {
         .route(&format!("{persons}/{{id}}/split/"), post(persons::split))
         .route(&format!("{persons}/{{id}}/merge/"), post(persons::merge))
         .route(&format!("{persons}/{{id}}/cohorts/"), get(persons::cohorts))
+        .route(&format!("{persons}/{{id}}/groups/"), get(persons::groups))
+        .route(&format!("{persons}/export/"), get(export::export))
         .route(
             &format!("{groups}/update_property/"),
             post(groups::update_property),

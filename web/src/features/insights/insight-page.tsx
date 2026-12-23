@@ -26,10 +26,12 @@ import { useSettled } from '@/lib/use-settled'
 
 import type { Actors } from './actors'
 import { createInsight, type Insight, type InsightChanges, insightQuery, markViewed, updateInsight } from './api'
+import { Correlation } from './correlation'
 import { DashboardsDialog, DetailsDialog, HistoryPanel } from './dialogs'
 import { QueryEditor, QueryToolbar } from './editor'
 import { InsightResult } from './insight-result'
 import { LOSS_TEXT, LossBanner } from './loss'
+import { LostLooks } from './lost-looks'
 import { PersonsPanel } from './persons-panel'
 import {
   defaultQuery,
@@ -115,6 +117,8 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
 
   const spec = isInsightQuery(settled) ? runnable(settled) : settled
   const run = useQueryRun(teamId, spec && { query: spec })
+  // Only of what is shown in the editor, which may be ahead.
+  const isOfDraft = !run.isOutdated && isInsightQuery(source) && same(runnable(source), spec)
   const [actors, setActors] = useState<Actors | null>(null)
   const [open, setOpen] = useState<Open>(null)
   const close = () => setOpen(null)
@@ -250,12 +254,13 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
             </Button>
           </p>
         </LossBanner>
+        <LostLooks query={insight?.query} />
         {isInsightQuery(source) && <KindPicker query={source} onChange={change} />}
         <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[22rem_minmax(0,1fr)]">
           <div className="order-2 min-w-0 lg:order-1">
             {isInsightQuery(source) ? (
               <Panel>
-                <QueryEditor teamId={teamId} query={source} onChange={change} />
+                <QueryEditor teamId={teamId} query={source} onChange={change} results={isOfDraft ? run.data?.results : undefined} />
               </Panel>
             ) : source.kind === 'HogQLQuery' ? (
               <SqlEditor teamId={teamId} shortId={insight?.short_id} query={source} onChange={change} />
@@ -295,6 +300,7 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
                     />
                   </ChartCaution>
                   <RatesNote teamId={teamId} query={settled} />
+                  {isInsightQuery(settled) && settled.kind === 'FunnelsQuery' && <Correlation teamId={teamId} query={settled} onPick={setActors} />}
                 </div>
               )}
             </QueryView>

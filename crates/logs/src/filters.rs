@@ -472,7 +472,7 @@ fn kind_number(kind: &str) -> String {
     number.map_or_else(|| kind.to_owned(), |number| number.to_string())
 }
 
-fn text(value: &Value) -> Option<String> {
+pub fn text(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(text.trim_end_matches('\0').to_owned()),
         Value::Number(_) | Value::Bool(_) => Some(value.to_string()),

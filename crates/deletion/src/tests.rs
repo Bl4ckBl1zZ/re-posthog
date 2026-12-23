@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use app_core::blob::BlobStore;
+use app_core::clickhouse::ClickHouse;
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::jobs::JobError;
@@ -19,7 +20,7 @@ use crate::erase::{check, clickhouse_tables, erase, postgres_tables};
 use crate::request::{Deletion, State, What, request};
 
 /// Tables of the whole installation, or that the job empties in another way.
-const WITHOUT_TEAM: [&str; 19] = [
+const WITHOUT_TEAM: [&str; 20] = [
     "_sqlx_migrations",
     "cookieless_salts",
     "data_deletions",
@@ -27,11 +28,14 @@ const WITHOUT_TEAM: [&str; 19] = [
     // By what is inside their rows.
     "jobs",
     "person_outbox",
+    // Hashes of uploads, for some hours.
+    "logs_uploads",
     "migration_acceptances",
     "migration_copied",
     "migration_finding_parts",
     "migration_findings",
     "migration_paused",
+    // Goes with the row that it is about.
     "migration_replaced",
     "migration_sent_back",
     "migration_state",
@@ -125,7 +129,9 @@ async fn fill(context: &Context, team: &Team) {
 
 #[tokio::test]
 async fn everything_of_a_project_goes_and_nothing_else() {
-    let (context, team, other) = start().await;
+    let (mut context, team, other) = start().await;
+    // The jobs of a server in another test take away what they are done with.
+    let shared = use_own_clickhouse(&mut context).await;
     fill(&context, &team).await;
     fill(&context, &other).await;
     let project = What::Project(team.project_id.0);
@@ -176,6 +182,91 @@ async fn everything_of_a_project_goes_and_nothing_else() {
     assert_eq!(persons, 1);
     assert!(check(&context, &theirs, &theirs_ids).await.is_err());
     assert!(!postgres_tables(&context, &theirs).await.unwrap().is_empty());
+    drop_own_clickhouse(&context, &shared).await;
+}
+
+#[tokio::test]
+async fn old_values_of_settings_go_with_their_project() {
+    let (context, team, other) = start().await;
+    for team in [&team, &other] {
+        sql(
+            &context,
+            "INSERT INTO cohorts (project_id, name) VALUES ($P, 'c');
+             INSERT INTO migration_replaced (entity, key, name, column_name, value)
+                 SELECT 'cohorts', json_build_object('id', id)::text, 'of $T', 'name', '\"Mine\"'::jsonb
+                 FROM cohorts WHERE project_id = $P
+                 UNION ALL SELECT 'teams', '{\"id\":$T}', 'of $T', 'name', '\"Mine\"'
+                 UNION ALL SELECT 'projects', '{\"id\":$P}', 'of $T', 'name', '\"Mine\"'
+                 -- Its row was deleted long ago, or its table is not known.
+                 UNION ALL SELECT 'cohorts', '{\"id\":-$T}', 'of $T', 'name', '\"Mine\"'
+                 UNION ALL SELECT 'no such table', '{\"id\":$T}', 'of $T', 'name', '\"Mine\"'",
+            team,
+        )
+        .await;
+    }
+    let left = async |team: &Team| -> Vec<String> {
+        sqlx::query_scalar("SELECT entity FROM migration_replaced WHERE name = $1 ORDER BY id")
+            .bind(format!("of {}", team.id))
+            .fetch_all(&context.postgres)
+            .await
+            .unwrap()
+    };
+    let all = left(&other).await;
+    assert_eq!(all.len(), 5);
+    let asked = ask(&context, What::Project(team.project_id.0));
+    let asked = asked.await.unwrap();
+    assert_eq!(left(&team).await, all);
+    run(&context, asked.id).await.unwrap();
+    assert_eq!(left(&team).await, ["cohorts", "no such table"]);
+    assert_eq!(left(&other).await, all);
+    let clean = "DELETE FROM migration_replaced WHERE name = 'of $T'";
+    sql(&context, clean, &team).await;
+    sql(&context, clean, &other).await;
+}
+
+/// A file of events that are set aside, as the ingestion writes it.
+fn set_aside(directory: &std::path::Path, name: &str, token: &str) {
+    use std::hash::Hasher as _;
+
+    let header = serde_json::json!({
+        "token": token, "batch": name, "log_batch": name, "records": [[1, 5]],
+    });
+    let content = format!("{header}\nevent");
+    let mut sum = siphasher::sip::SipHasher24::new();
+    sum.write(content.as_bytes());
+    let mut file = sum.finish().to_le_bytes().to_vec();
+    file.extend(content.as_bytes());
+    std::fs::create_dir_all(directory).unwrap();
+    std::fs::write(directory.join(name), file).unwrap();
+}
+
+#[tokio::test]
+async fn it_is_done_only_without_events_that_are_set_aside() {
+    let (mut context, team, _) = start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = app_core::config::Config::clone(&context.config);
+    config.data_dir = directory.path().to_owned();
+    context.config = std::sync::Arc::new(config);
+    let parked = directory.path().join("ingest/parked");
+    // Nobody waits for those of a project that is there.
+    let known = &app_core::testing::teams()[0].api_token;
+    set_aside(&parked, "known", known);
+    set_aside(&parked, "gone", &team.api_token);
+    let found = app_ingest::set_aside(directory.path()).unwrap().unwrap();
+    assert_eq!(found.len(), 2);
+
+    fill(&context, &team).await;
+    let asked = ask(&context, What::Project(team.project_id.0));
+    let asked = asked.await.unwrap();
+    // The second time like after a stop: the rows with the token are gone.
+    for _ in 0..2 {
+        assert!(run(&context, asked.id).await.is_err());
+        assert_eq!(state(&context, asked.id).await.state, State::Running);
+    }
+    std::fs::remove_file(parked.join("gone")).unwrap();
+    run(&context, asked.id).await.unwrap();
+    assert_eq!(state(&context, asked.id).await.state, State::Done);
+    assert!(parked.join("known").exists());
 }
 
 #[tokio::test]
@@ -368,7 +459,11 @@ async fn fill_postgres(context: &Context, tenant: &Tenant) {
                     WHEN data_type = 'boolean' THEN 'false'
                     WHEN data_type = 'bytea' THEN 'sha256(''{team}'')'
                     WHEN data_type = 'ARRAY' THEN '''{{}}'''
-                    ELSE '''text of {team}''' END, ', ')
+                    -- The first of a list of allowed texts, if it has one.
+                    ELSE coalesce((SELECT quote_literal(min(substring(pg_get_constraintdef(oid)
+                            FROM column_name || ' = ANY \(ARRAY\[''([^'']+)''')))
+                        FROM pg_constraint WHERE conrelid = quote_ident(t)::regclass
+                            AND contype = 'c'), '''text of {team}''') END, ', ')
                 INTO names, vals FROM information_schema.columns
                 WHERE table_schema = current_schema() AND table_name = t
                     AND is_generated = 'NEVER' AND is_identity = 'NO'
@@ -548,9 +643,32 @@ async fn neighbours_with_similar_ids_keep_everything_in_s3() {
     delete_one_after_the_other(std::sync::Arc::new(blobs)).await;
 }
 
+/// Returns the one that all tests share.
+async fn use_own_clickhouse(context: &mut Context) -> ClickHouse {
+    let database = format!("deletion_{}", uuid::Uuid::new_v4().simple());
+    let create = context
+        .clickhouse
+        .statement(format!("CREATE DATABASE {database}"));
+    create.execute().await.unwrap();
+    let config = context.config.clickhouse.clone();
+    let own = ClickHouse::new(app_core::clickhouse::Config { database, ..config }).unwrap();
+    app_core::schema::migrate_clickhouse(&context.postgres, &own)
+        .await
+        .unwrap();
+    context.clickhouse_read = own.clone();
+    std::mem::replace(&mut context.clickhouse, own)
+}
+
+async fn drop_own_clickhouse(context: &Context, shared: &ClickHouse) {
+    let drop = format!("DROP DATABASE {} SYNC", context.clickhouse.database());
+    shared.statement(drop).execute().await.unwrap();
+}
+
 async fn delete_one_after_the_other(blobs: std::sync::Arc<dyn BlobStore>) {
-    // Its own tables: a server that another test runs works on all that it finds.
+    // Its own tables: a server that another test runs works on all that it finds. Sessions
+    // that no event has, such as those here, it takes away.
     let mut context = context();
+    let shared = use_own_clickhouse(&mut context).await;
     let schema = format!("t_{}", uuid::Uuid::new_v4().simple());
     let create = format!("CREATE SCHEMA {schema}");
     let create = sqlx::query(sqlx::AssertSqlSafe(create)).execute(&context.postgres);
@@ -697,4 +815,5 @@ async fn delete_one_after_the_other(blobs: std::sync::Arc<dyn BlobStore>) {
     let drop = format!("DROP SCHEMA {schema} CASCADE");
     let drop = sqlx::query(sqlx::AssertSqlSafe(drop)).execute(&context.postgres);
     drop.await.unwrap();
+    drop_own_clickhouse(&context, &shared).await;
 }

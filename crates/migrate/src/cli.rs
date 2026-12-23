@@ -61,11 +61,15 @@ enum Command {
     Copy {
         /// The history of events instead of the app data. Can be stopped at any time, and
         /// later runs copy what has arrived since. Events that came here directly stay.
-        #[arg(long, conflicts_with = "recordings")]
+        #[arg(long, conflicts_with_all = ["recordings", "logs"])]
         events: bool,
         /// Recordings, out of the object stores, instead of the app data.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "logs")]
         recordings: bool,
+        /// Logs and traces instead of the app data, as far back as the new project keeps them.
+        /// Can be stopped and repeated like the copy of events.
+        #[arg(long)]
+        logs: bool,
         /// Also delete persons here that are gone at the source if they are more than a
         /// fifth of all. Without this it stops there, since that looks like a mistake.
         #[arg(long)]
@@ -82,11 +86,14 @@ enum Command {
     /// of them, and saved insights with their numbers, if there is a key for the old server.
     Verify {
         /// The history of events instead, with their contents and persons.
-        #[arg(long, conflicts_with = "recordings")]
+        #[arg(long, conflicts_with_all = ["recordings", "logs"])]
         events: bool,
         /// Recordings instead: reads all of them again at the source and here.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "logs")]
         recordings: bool,
+        /// Logs and traces instead: by environment, day and service.
+        #[arg(long)]
+        logs: bool,
         /// First day for the numbers of insights, such as 2026-01-31. Events of these days must
         /// be here [30 days before the last one]
         #[arg(long, value_name = "DATE")]
@@ -109,7 +116,7 @@ enum Command {
         /// Really do it. Without this it only says what is still open.
         #[arg(long)]
         finish: bool,
-        /// Leave the history of events and recordings behind.
+        /// Leave the history of events, recordings and logs behind.
         #[arg(long)]
         without_history: bool,
     },
@@ -129,8 +136,8 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         list: Option<PathBuf>,
     },
-    /// Gives up the way back after the cutover: forgets at once which people were deleted here.
-    /// Otherwise that happens after 30 days.
+    /// Gives up the way back after the cutover: forgets at once which people were deleted here,
+    /// which otherwise happens after 30 days, and which values the copy has replaced here.
     Close,
     /// Lists findings with their numbers.
     Findings,
@@ -372,7 +379,7 @@ async fn last_recordings(
     }
 }
 
-/// Copies and compares the events that have arrived there since the last copy, again while
+/// Copies and compares what has arrived there since the last copy, again while
 /// some are missing that may only be late.
 async fn last_events(
     config: &Config,
@@ -380,21 +387,19 @@ async fn last_events(
     target: &TargetProgress,
     say: &Say,
     cancel: &CancellationToken,
+    [copy, verify]: [Step; 2],
 ) -> Result<(), CliError> {
     /// Then it is reported.
     const LONGEST: std::time::Duration = std::time::Duration::from_secs(30 * 60);
     let start = std::time::Instant::now();
-    let since = history::source_time(source).await?;
     loop {
-        let copied = Step::LastEvents(since);
-        let copied = run_history(copied, config, source, target, say).await?;
-        let compared = Step::VerifyLastEvents(since);
-        let compared = run_history(compared, config, source, target, say).await?;
+        let copied = run_history(copy, config, source, target, say).await?;
+        let compared = run_history(verify, config, source, target, say).await?;
         let is_early = [&copied, &compared].map(history::is_early).contains(&true);
         if !is_early || start.elapsed() > LONGEST {
             return Ok(());
         }
-        let text = "some of the latest events are not here yet. The copy is repeated";
+        let text = "some of the latest data is not here yet. The copy is repeated";
         wait(config, say, cancel, text).await?;
     }
 }
@@ -456,14 +461,18 @@ async fn go_back(
     }
     let is_forwarded = ours.mirror.is_some();
     writeln!(out, "{}", rollback::missing(&found, is_forwarded))?;
+    let aside = app_ingest::set_aside(&ours.data_dir)?;
+    write!(out, "{}", rollback::set_aside(aside.as_ref()))?;
     if !send_events {
         writeln!(out, "{}", rollback::STEPS)?;
     }
-    Ok(if found.is_empty() {
-        exit::CLEAN
-    } else {
-        exit::WARNINGS
-    })
+    Ok(
+        if found.is_empty() && aside.is_none_or(|aside| aside.is_empty()) {
+            exit::CLEAN
+        } else {
+            exit::WARNINGS
+        },
+    )
 }
 
 const NEED_TARGET: &str =
@@ -511,9 +520,10 @@ async fn work(
             events,
             recordings,
             deleted_people_may_return,
+            logs,
             format,
             ..
-        } if events || recordings => {
+        } if events || recordings || logs => {
             let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
             if deleted_people_may_return {
                 app_core::migration::accept_forgotten(target.pool())
@@ -523,6 +533,8 @@ async fn work(
             let source = connect(config, say, cancel).await?;
             let step = if events {
                 Step::CopyEvents
+            } else if logs {
+                Step::CopyLogs
             } else {
                 Step::CopyRecordings
             };
@@ -532,15 +544,18 @@ async fn work(
         Command::Verify {
             events,
             recordings,
+            logs,
             format,
             ..
-        } if events || recordings => {
+        } if events || recordings || logs => {
             let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
             let source = connect(config, say, cancel).await?;
             let step = if events {
                 Step::VerifyEvents
-            } else {
+            } else if recordings {
                 Step::VerifyRecordings
+            } else {
+                Step::VerifyLogs
             };
             let report = run_history(step, config, &source, &target, say).await?;
             print(&report, format, out)
@@ -604,7 +619,14 @@ async fn work(
                 ))
                 .await?;
                 if !without_history {
-                    last_events(config, &source, &target, say, &cancel).await?;
+                    let since = history::source_time(&source).await?;
+                    let steps = [
+                        [Step::LastEvents(since), Step::VerifyLastEvents(since)],
+                        [Step::CopyLogs, Step::VerifyLogs],
+                    ];
+                    for steps in steps {
+                        last_events(config, &source, &target, say, &cancel, steps).await?;
+                    }
                 }
                 Box::pin(verify::run(
                     config,
@@ -691,7 +713,8 @@ async fn work(
             };
             writeln!(
                 out,
-                "{gone} hashes of the ids of deleted people were removed, and no more are kept. \
+                "{gone} hashes of the ids of deleted people were removed, and no more are kept. The \
+                 values that the copy had replaced here (migration_replaced) are gone too. \
                  Another copy of events after this may bring some of their events back."
             )?;
             Ok(exit::CLEAN)

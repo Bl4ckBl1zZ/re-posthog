@@ -1,8 +1,9 @@
-//! `migrate copy --events`, `migrate copy --recordings` and `migrate verify --events`.
+//! `migrate copy` and `migrate verify` with `--events`, `--recordings` or `--logs`.
 //!
 //! - [`events`]: events by environment and day. [`verify`]: compares both sides.
 //! - [`deletes`]: what must not be copied, because somebody asked to erase it.
 //! - [`overrides`]: persons that were merged after their events were stored.
+//! - [`logs`]: logs and spans.
 //! - [`recordings`]: recordings out of the object stores of the source.
 //!
 //! All of it can be stopped anywhere and repeated: a page is stored at the target
@@ -12,6 +13,7 @@
 mod ai;
 mod deletes;
 mod events;
+mod logs;
 mod offline;
 mod only_here;
 mod overrides;
@@ -25,6 +27,8 @@ use app_core::ids::TeamId;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
+
+pub(crate) use recordings::LARGEST_READ;
 
 use crate::cli::Say;
 use crate::config::Config;
@@ -107,6 +111,8 @@ pub enum Step {
     VerifyRecordings,
     /// Only what was copied since the last comparison, for the end of the migration.
     VerifyLastRecordings(DateTime<Utc>),
+    CopyLogs,
+    VerifyLogs,
 }
 
 /// Whether something was left out only because it may not have arrived here yet, so that
@@ -118,7 +124,12 @@ pub fn is_early(report: &Report) -> bool {
 
 /// The same for the text of a finding.
 pub fn says_early(text: &str) -> bool {
-    let early = [recordings::RECENT.1, events::LOST_HERE.1, verify::LATE.1];
+    let early = [
+        recordings::RECENT.1,
+        events::LOST_HERE.1,
+        verify::LATE.1,
+        logs::LATE.1,
+    ];
     early.iter().any(|reason| text.contains(reason))
 }
 
@@ -141,6 +152,8 @@ impl Step {
             Self::CopyRecordings | Self::LastRecordings(_) => recordings::STEP,
             Self::VerifyEvents | Self::VerifyLastEvents(_) => verify::STEP,
             Self::VerifyRecordings | Self::VerifyLastRecordings(_) => recordings::VERIFY,
+            Self::CopyLogs => logs::STEP,
+            Self::VerifyLogs => logs::VERIFY,
         }
     }
 }
@@ -245,6 +258,8 @@ pub async fn run(
         Step::VerifyEvents | Step::VerifyLastEvents(_) => verify::events(&history).await,
         Step::VerifyRecordings => recordings::verify(&history, false).await,
         Step::VerifyLastRecordings(_) => recordings::verify(&history, true).await,
+        Step::CopyLogs => Box::pin(logs::copy(&history)).await,
+        Step::VerifyLogs => Box::pin(logs::verify(&history)).await,
     };
     let mut section = section?;
     progress.finish(step.name()).await?;
@@ -420,14 +435,19 @@ struct Counted {
 }
 
 impl Tally {
-    fn add(&mut self, (severity, reason): (Severity, &str), id: impl ToString) {
+    fn add(&mut self, reason: (Severity, &str), id: impl ToString) {
+        self.add_many(reason, id, 1);
+    }
+
+    /// `id` stands for all of them.
+    fn add_many(&mut self, (severity, reason): (Severity, &str), id: impl ToString, count: i64) {
         let id = Fingerprint::of([id]);
         let counted = self.0.entry(reason.to_owned()).or_insert(Counted {
             severity,
             count: 0,
             ids: Fingerprint(0),
         });
-        counted.count += 1;
+        counted.count += count;
         counted.ids = counted.ids.and(id);
     }
 

@@ -69,6 +69,9 @@ pub struct LogRecord {
     #[prost(string, tag = "12")]
     #[serde(deserialize_with = "nullable")]
     pub event_name: String,
+    #[prost(uint32, tag = "7")]
+    #[serde(deserialize_with = "number")]
+    pub dropped_attributes_count: u32,
 }
 
 #[derive(Clone, PartialEq, Message, Deserialize)]
@@ -140,6 +143,15 @@ pub struct Span {
     pub links: Vec<Link>,
     #[prost(message, optional, tag = "15")]
     pub status: Option<Status>,
+    #[prost(uint32, tag = "10")]
+    #[serde(deserialize_with = "number")]
+    pub dropped_attributes_count: u32,
+    #[prost(uint32, tag = "12")]
+    #[serde(deserialize_with = "number")]
+    pub dropped_events_count: u32,
+    #[prost(uint32, tag = "14")]
+    #[serde(deserialize_with = "number")]
+    pub dropped_links_count: u32,
 }
 
 #[derive(Clone, PartialEq, Message, Deserialize)]
@@ -154,6 +166,9 @@ pub struct SpanEvent {
     #[prost(message, repeated, tag = "3")]
     #[serde(deserialize_with = "nullable")]
     pub attributes: Vec<KeyValue>,
+    #[prost(uint32, tag = "4")]
+    #[serde(deserialize_with = "number")]
+    pub dropped_attributes_count: u32,
 }
 
 #[derive(Clone, PartialEq, Message, Deserialize)]
@@ -168,6 +183,15 @@ pub struct Link {
     #[prost(message, repeated, tag = "4")]
     #[serde(deserialize_with = "nullable")]
     pub attributes: Vec<KeyValue>,
+    #[prost(string, tag = "3")]
+    #[serde(deserialize_with = "nullable")]
+    pub trace_state: String,
+    #[prost(uint32, tag = "5")]
+    #[serde(deserialize_with = "number")]
+    pub dropped_attributes_count: u32,
+    #[prost(fixed32, tag = "6")]
+    #[serde(deserialize_with = "number")]
+    pub flags: u32,
 }
 
 #[derive(Clone, PartialEq, Message, Deserialize)]

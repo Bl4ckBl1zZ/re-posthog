@@ -39,7 +39,7 @@ export function useGroupTypes(teamId: number) {
 /** Properties whose name contains `search`, the most used first. */
 export function usePropertyDefinitions(
   teamId: number,
-  type: 'event' | 'person' | 'group',
+  type: 'event' | 'person' | 'session' | 'group',
   search: string,
   groupTypeIndex: number | null = null,
   enabled = true,

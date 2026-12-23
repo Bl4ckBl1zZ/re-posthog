@@ -23,3 +23,4 @@ services:
       - set -a; . ./bin/celery-queues.env; exec celery -A posthog worker -Ofair -n node@%h --concurrency 1 -P solo
   # Writes the last definitions after 5 s instead of 300, so that `load` can end.
   property-defs-rs: { environment: { MAX_ISSUE_PERIOD: "5" } }
+  property-defs-ai: { environment: { MAX_ISSUE_PERIOD: "5" } }

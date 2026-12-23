@@ -20,6 +20,11 @@ const PAGE: &str = "$pageview";
 const SCREEN: &str = "$screen";
 pub(super) const STEPS: u32 = 5;
 const EDGES: u32 = 50;
+/// So many edges are read by number. More only matter if the last of them are as frequent
+/// as those that are left out, since equal ones are in the order of their names.
+const EDGES_BY_NUMBER: u32 = 5000;
+/// Stands for the middle of a path that is too long.
+const LEFT_OUT: &str = "...";
 /// A longer break begins a new path. In microseconds.
 const BREAK: i64 = 30 * 60 * 1_000_000;
 
@@ -227,25 +232,33 @@ impl Paths {
         Ok(events)
     }
 
-    /// One row for each step of a path: `source` and `target` with their places, such as
-    /// `2_/pricing`, the microseconds between them, and the last step of the path. The
-    /// first step has no source. With `with_events`, `event_seen` is the event of the step.
-    fn steps(
+    /// One row for each path, with its steps in the list `limited`: when, and where. With
+    /// `with_events`, a step also has its event. With `by_number`, a step has the number of
+    /// the name instead: see [`named_number`].
+    fn limited(
         &self,
         insight: &Insight<'_>,
         range: &Range,
         with_events: bool,
+        by_number: bool,
     ) -> Result<Query, Error> {
         // The third part of a step, for finding it in a recording.
         let third = |text: &'static str| if with_events { text } else { "" };
+        let name = |text: Expr| match by_number {
+            true => named_number(text),
+            false => text,
+        };
         let template = expr_template;
         let person = || field(["person_id"]).named("person_id");
         let events = self.events(insight, range, with_events)?;
         let of_person = select([
             person(),
             template(
-                &format!("arraySort(groupArray((at, item{})))", third(", event_seen")),
-                &[],
+                &format!(
+                    "arraySort(groupArray((at, {{name}}{})))",
+                    third(", event_seen")
+                ),
+                &[("name", name(field(["item"])))],
             )?
             .named("steps"),
         ])
@@ -268,8 +281,8 @@ impl Paths {
             person(),
             template(
                 "arrayFilter((s, next) -> s.2 != next, path, \
-                 arrayPopFront(arrayPushBack(arrayMap(s -> s.2, path), '')))",
-                &[],
+                 arrayPopFront(arrayPushBack(arrayMap(s -> s.2, path), {nothing})))",
+                &[("nothing", name("".into()))],
             )?
             .named("compact"),
         ])
@@ -280,11 +293,11 @@ impl Paths {
         let half: Expr = (self.filter.step_limit.unwrap_or(STEPS) / 2).into();
         let found = |list: &str, point: String| {
             let text = format!("indexOf(arrayMap(s -> s.2, {list}), {{point}})");
-            template(&text, &[("point", point.into())])
+            template(&text, &[("point", name(point.into()))])
         };
         let start = self.point(self.filter.start_point.as_ref());
         let end = self.point(self.filter.end_point.as_ref());
-        let limited = match (start, end) {
+        Ok(match (start, end) {
             (None, None) => select([
                 person(),
                 template("arraySlice(compact, 1, {limit})", &[("limit", limit)])?.named("limited"),
@@ -333,17 +346,36 @@ impl Paths {
                 let shorter = template(
                     &format!(
                         "if(length(whole) > {{limit}}, arrayConcat(arraySlice(whole, 1, {{half}}), \
-                         [(whole[1 + {{half}}].1, '...'{})], \
+                         [(whole[1 + {{half}}].1, {{left_out}}{})], \
                          arraySlice(whole, length(whole) - {{half}} + 1)), whole)",
                         third(", whole[1 + {half}].3")
                     ),
-                    &[("limit", limit), ("half", half)],
+                    &[
+                        ("limit", limit),
+                        ("half", half),
+                        ("left_out", name(LEFT_OUT.into())),
+                    ],
                 )?;
                 select([person(), shorter.named("limited")])
                     .from_query(ended, "ended_paths")
                     .build()
             }
-        };
+        })
+    }
+
+    /// One row for each step of a path: `source` and `target` with their places, such as
+    /// `2_/pricing`, the microseconds between them, and the last step of the path. The
+    /// first step has no source. With `with_events`, `event_seen` is the event of the step.
+    fn steps(
+        &self,
+        insight: &Insight<'_>,
+        range: &Range,
+        with_events: bool,
+    ) -> Result<Query, Error> {
+        let third = |text: &'static str| if with_events { text } else { "" };
+        let template = expr_template;
+        let person = || field(["person_id"]).named("person_id");
+        let limited = self.limited(insight, range, with_events, false)?;
         let step = select([
             person(),
             template(
@@ -384,41 +416,130 @@ fn whole_days(range: &Range) -> Range {
     }
 }
 
-pub(super) async fn run(insight: &Insight<'_>, node: &Value) -> Result<QueryResponse, ApiError> {
-    let paths = Paths::read(node)?;
-    let range = insight
-        .range(&paths.common.dates(), Interval::Day, &[])
-        .await?;
-    let count = || field(["value"]);
-    let limit = paths.filter.edge_limit.filter(|limit| *limit > 0);
-    let limit = limit.unwrap_or(EDGES).min(10_000);
-    let least = paths.filter.min_edge_weight.filter(|weight| *weight > 0);
-    let most = paths.filter.max_edge_weight.filter(|weight| *weight > 0);
-    let (edges, made) = if let Some(of) = &paths.funnel {
-        let (mut edges, made) = paths.funnel_edges(insight, of, &whole_days(&range)).await?;
-        edges.retain(|edge| {
-            least.is_none_or(|least| edge.value >= least)
-                && most.is_none_or(|most| edge.value <= most)
-        });
-        edges.sort_by(|a, b| {
-            let names = |edge: &Edge| (edge.source.clone(), edge.target.clone());
-            b.value.cmp(&a.value).then_with(|| names(a).cmp(&names(b)))
-        });
+impl Paths {
+    /// The most frequent edges. The names of the steps are long texts, and those of millions
+    /// of events need much memory and time, so they are counted by number, and only the
+    /// names that are shown are looked up. `None` if that cannot tell which ones to show.
+    async fn edges_by_number(
+        &self,
+        insight: &Insight<'_>,
+        range: &Range,
+        limit: u32,
+        (least, most): (Option<i64>, Option<i64>),
+    ) -> Result<Option<(Vec<Edge>, Made)>, ApiError> {
+        let count = || field(["value"]);
+        let limited = self.limited(insight, range, false, true).map_err(hogql)?;
+        // The first step has no source.
+        let step = expr_template(
+            "arrayJoin(arrayMap((s, before, place) -> (place, before.2, s.2, s.1 - before.1), \
+             arrayPopFront(limited), arrayPopBack(limited), \
+             arrayPopBack(arrayEnumerate(limited))))",
+            &[],
+        );
+        let step = step.map_err(hogql)?.named("step");
+        let steps = select([step]).from_query(limited, "limited_paths").build();
+        let part = |text: &str| expr_template(text, &[]).map_err(hogql);
+        let mut query = select([
+            part("step.1")?.named("place"),
+            part("step.2")?.named("source"),
+            part("step.3")?.named("target"),
+            call("count", []).named("value"),
+            part("avg(step.4)")?.named("duration_average"),
+        ])
+        .from_query(steps, "steps")
+        .group_by([field(["place"]), field(["source"]), field(["target"])])
+        .order_by(count(), Order::Desc)
+        .limit(EDGES_BY_NUMBER.max(limit) + 1);
+        if let Some(least) = least {
+            query = query.having(compare(CompareOp::GtEq, count(), least));
+        }
+        if let Some(most) = most {
+            query = query.having(compare(CompareOp::LtEq, count(), most));
+        }
+        let answer = insight.run(&query.build(), insight.age(range)).await?;
+        let mut rows: Vec<[i64; 4]> = Vec::new();
+        let mut times = Vec::new();
+        for row in &answer.rows.rows {
+            rows.push([int(&row[0]), int(&row[1]), int(&row[2]), int(&row[3])]);
+            times.push(number(row.get(4)));
+        }
+        // All that are as frequent as the last one that is shown must be there, since the
+        // names decide between them.
+        let shown = (limit as usize).min(rows.len());
+        let last = shown.checked_sub(1).map_or(0, |last| rows[last][3]);
+        let is_cut = rows.len() > EDGES_BY_NUMBER.max(limit) as usize;
+        if is_cut && rows.last().is_some_and(|row| row[3] == last) {
+            return Ok(None);
+        }
+        let wanted = rows.iter().take_while(|row| row[3] >= last).count();
+        rows.truncate(wanted);
+        if rows.is_empty() {
+            return Ok(Some((vec![], Made::of(&answer))));
+        }
+        let numbers: HashSet<i64> = rows.iter().flat_map(|row| [row[1], row[2]]).collect();
+        let mut numbers: Vec<i64> = numbers.into_iter().collect();
+        // The same query for the same names, for the kept results.
+        numbers.sort_unstable();
+        let events = self.events(insight, range, false).map_err(hogql)?;
+        let left_out = select([
+            named_number(LEFT_OUT.into()).named("number"),
+            Expr::from(LEFT_OUT).named("name"),
+        ]);
+        let names = select([
+            named_number(field(["item"])).named("number"),
+            call("any", [field(["item"])]).named("name"),
+        ])
+        .from_query(events.build(), "events_of_paths")
+        .filter(is_in(
+            field(["number"]),
+            numbers.into_iter().map(Expr::from),
+        ))
+        .group_by([field(["number"])])
+        .build();
+        let names = union_all([names, left_out.build()]);
+        let names = insight.run(&names, insight.age(range)).await?;
+        let names: HashMap<i64, &str> = names
+            .rows
+            .rows
+            .iter()
+            .filter_map(|row| Some((int(&row[0]), row[1].as_str()?)))
+            .collect();
+        let name = |place: i64, number: i64| {
+            let name = names.get(&number).copied().unwrap_or_default();
+            format!("{place}_{name}")
+        };
+        let mut edges: Vec<Edge> = rows
+            .iter()
+            .zip(times)
+            .map(|([place, source, target, value], microseconds)| Edge {
+                source: name(*place, *source),
+                target: name(place + 1, *target),
+                value: *value,
+                microseconds,
+            })
+            .collect();
+        sort(&mut edges);
         edges.truncate(limit as usize);
-        (edges, made)
-    } else {
+        Ok(Some((edges, Made::of(&answer))))
+    }
+
+    /// The same with the names in the query, for the case that thousands of edges are as
+    /// frequent as the last one that is shown. Then only the names tell which ones to show.
+    async fn edges_by_name(
+        &self,
+        insight: &Insight<'_>,
+        range: &Range,
+        limit: u32,
+        (least, most): (Option<i64>, Option<i64>),
+    ) -> Result<(Vec<Edge>, Made), ApiError> {
+        let count = || field(["value"]);
         let mut query = select([
             field(["source"]).named("source"),
             field(["target"]).named("target"),
             call("count", []).named("value"),
             call("avg", [field(["duration"])]).named("duration_average"),
         ])
-        .from_query(
-            paths
-                .steps(insight, &whole_days(&range), false)
-                .map_err(hogql)?,
-            "steps",
-        )
+        .from_query(self.steps(insight, range, false).map_err(hogql)?, "steps")
         .filter(compare(CompareOp::NotEq, field(["source"]), ""))
         .group_by([field(["source"]), field(["target"])])
         .order_by(count(), Order::Desc)
@@ -431,7 +552,7 @@ pub(super) async fn run(insight: &Insight<'_>, node: &Value) -> Result<QueryResp
         if let Some(most) = most {
             query = query.having(compare(CompareOp::LtEq, count(), most));
         }
-        let answer = insight.run(&query.build(), insight.age(&range)).await?;
+        let answer = insight.run(&query.build(), insight.age(range)).await?;
         let edges: Vec<Edge> = answer
             .rows
             .rows
@@ -443,7 +564,45 @@ pub(super) async fn run(insight: &Insight<'_>, node: &Value) -> Result<QueryResp
                 microseconds: number(row.get(3)),
             })
             .collect();
-        (edges, Made::of(&answer))
+        Ok((edges, Made::of(&answer)))
+    }
+}
+
+/// The most frequent first, and equal ones by name.
+fn sort(edges: &mut [Edge]) {
+    edges.sort_by(|a, b| {
+        let names = |edge: &Edge| (edge.source.clone(), edge.target.clone());
+        b.value.cmp(&a.value).then_with(|| names(a).cmp(&names(b)))
+    });
+}
+
+pub(super) async fn run(insight: &Insight<'_>, node: &Value) -> Result<QueryResponse, ApiError> {
+    let paths = Paths::read(node)?;
+    let range = insight
+        .range(&paths.common.dates(), Interval::Day, &[])
+        .await?;
+    let limit = paths.filter.edge_limit.filter(|limit| *limit > 0);
+    let limit = limit.unwrap_or(EDGES).min(10_000);
+    let least = paths.filter.min_edge_weight.filter(|weight| *weight > 0);
+    let most = paths.filter.max_edge_weight.filter(|weight| *weight > 0);
+    let (edges, made) = if let Some(of) = &paths.funnel {
+        let (mut edges, made) = paths.funnel_edges(insight, of, &whole_days(&range)).await?;
+        edges.retain(|edge| {
+            least.is_none_or(|least| edge.value >= least)
+                && most.is_none_or(|most| edge.value <= most)
+        });
+        sort(&mut edges);
+        edges.truncate(limit as usize);
+        (edges, made)
+    } else {
+        let (days, weights) = (whole_days(&range), (least, most));
+        match paths
+            .edges_by_number(insight, &days, limit, weights)
+            .await?
+        {
+            Some(found) => found,
+            None => paths.edges_by_name(insight, &days, limit, weights).await?,
+        }
     };
     let results = connected(edges).into_iter().map(|edge| {
         json!({
@@ -457,6 +616,13 @@ pub(super) async fn run(insight: &Insight<'_>, node: &Value) -> Result<QueryResp
         .more
         .insert("resolved_date_range".to_owned(), resolved);
     Ok(response)
+}
+
+/// A number for the name of a step, of 63 bits, since that is what whole numbers have in
+/// HogQL. Two of a million names have the same one with a chance of 1 to 18 million.
+fn named_number(name: Expr) -> Expr {
+    let number = call("cityHash64", [name]);
+    call("bitAnd", [number, Expr::from(i64::MAX)])
 }
 
 /// What is needed to find an event in a recording.

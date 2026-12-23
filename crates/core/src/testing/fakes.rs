@@ -307,6 +307,7 @@ pub fn context_with(teams: Vec<Team>) -> Context {
             "CLICKHOUSE_URL" => "http://127.0.0.1:18123",
             "CLICKHOUSE_DATABASE" => "none",
             "CLICKHOUSE_USER" | "CLICKHOUSE_PASSWORD" => "dev",
+            "CLICKHOUSE_READ_USER" | "CLICKHOUSE_READ_PASSWORD" => return std::env::var(name).ok(),
             // Nothing else comes from the environment.
             _ => return None,
         };

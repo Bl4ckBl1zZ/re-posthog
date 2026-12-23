@@ -1,0 +1,160 @@
+{
+  "ChartSettings": {
+    "annotationsScope": { "what": "annotations that a chart shows: which ones, or none", "only_with": "showAnnotations" },
+    "barGap": { "what": "gap between bars", "same": [0.2] },
+    "boxPlot": { "what": "settings of a box plot" },
+    "chartStyle": { "what": "curve and colours of the lines" },
+    "colorBarsByCategory": { "what": "a colour for each bar", "same": [false] },
+    "goalLines": { "what": "goal lines of a SQL chart" },
+    "legendPosition": { "what": "place of the legend", "same": ["bottom"], "only_with": "showLegend" },
+    "metric": { "what": "settings of a single number" },
+    "pie": { "what": "settings of a pie chart" },
+    "resultCustomizations": { "what": "colours, names and hidden results that somebody chose" },
+    "scatter": { "what": "settings of a scatter chart" },
+    "showAnnotations": { "what": "annotations that a chart shows: which ones, or none", "same": [false] },
+    "showLastPointAsIncomplete": { "what": "last point drawn as not complete", "same": [false] },
+    "showMovingAverage": { "what": "moving average", "same": [false] },
+    "showNullsAsZero": { "what": "no value drawn as 0", "same": [false] },
+    "showPieTotal": { "what": "total in a pie", "same": [false] },
+    "showTotalRow": { "what": "total in the list of values at the pointer", "same": [false] },
+    "showValuesOnSeries": { "what": "values on the chart", "same": [false] },
+    "showXAxisBorder": { "what": "line, marks and grid of an axis", "same": [true] },
+    "showXAxisTicks": { "what": "line, marks and grid of an axis", "same": [true] },
+    "showYAxisBorder": { "what": "line, marks and grid of an axis", "same": [true] },
+    "stackBars100": { "what": "bars as parts of 100 %", "same": [false] },
+    "valueLabelBackground": { "what": "look of the values on the chart", "only_with": "showValuesOnSeries" },
+    "valueLabelBackgroundColor": { "what": "look of the values on the chart", "only_with": "showValuesOnSeries" },
+    "valueLabelColor": { "what": "look of the values on the chart", "only_with": "showValuesOnSeries" },
+    "valueLabelFontSize": { "what": "look of the values on the chart", "same": [12], "only_with": "showValuesOnSeries" },
+    "valueLabelPosition": { "what": "look of the values on the chart", "same": ["end"], "only_with": "showValuesOnSeries" },
+    "valueLabelRotation": { "what": "look of the values on the chart", "same": [0], "only_with": "showValuesOnSeries" },
+    "xAxisDateFormat": { "what": "form of the dates on the axis" },
+    "xAxisLabel": { "what": "name of an axis" },
+    "xAxisTickRotation": { "what": "turned text on the axis", "same": [0] },
+    "yAxisAtZero": { "what": "axis that does not start at zero", "same": [true] }
+  },
+  "ChartSettingsDisplay": {
+    "color": { "what": "colours of the columns in a chart" },
+    "description": { "what": "name of a column in a chart or table" },
+    "displayType": { "what": "line, bar or area for one column", "same": ["auto"] },
+    "excludeFromTotal": { "what": "total in the list of values at the pointer", "same": [false] },
+    "label": { "what": "name of a column in a chart or table" },
+    "trendLine": { "what": "trend lines on the chart", "same": [false] },
+    "valueLabels": { "what": "values on the chart", "same": ["auto", "hide"] },
+    "yAxisPosition": { "what": "second axis", "same": ["left"] }
+  },
+  "ChartSettingsFormatting": {
+    "decimalPlaces": { "what": "numbers of a column: decimals, unit, form" },
+    "prefix": { "what": "numbers of a column: decimals, unit, form" },
+    "style": { "what": "numbers of a column: decimals, unit, form", "same": ["none"] },
+    "suffix": { "what": "numbers of a column: decimals, unit, form" }
+  },
+  "DataVisualizationNode": {
+    "display": { "what": "kind of chart that SQL insights do not have here, shown as a table", "same": ["Auto", "ActionsTable", "ActionsLineGraph", "ActionsAreaGraph", "ActionsBar", "ActionsStackedBar", "ActionsPie", "BoldNumber"] }
+  },
+  "FunnelsFilter": {
+    "annotationsScope": { "what": "annotations that a chart shows: which ones, or none" },
+    "breakdownSorting": { "what": "order of the breakdown values" },
+    "chartStyle": { "what": "curve and colours of the lines" },
+    "legendPosition": { "what": "place of the legend", "same": ["bottom"], "only_with": "showLegend" },
+    "resultCustomizations": { "what": "colours, names and hidden results that somebody chose" },
+    "showAnnotations": { "what": "annotations that a chart shows: which ones, or none", "same": [true] },
+    "showSummaryOnDashboards": { "what": "summary of a funnel on a dashboard", "same": [false] },
+    "showTrendLines": { "what": "trend lines on the chart", "same": [false] },
+    "showValuesOnSeries": { "what": "values on the chart", "same": [false] }
+  },
+  "FunnelsQuery": {
+    "dataColorTheme": { "what": "colour theme of the insight" }
+  },
+  "GoalLine": {
+    "borderColor": { "what": "colour of a goal line" },
+    "displayLabel": { "what": "goal line without its name", "same": [true] }
+  },
+  "HeatmapSettings": {
+    "gradient": { "what": "settings of a heatmap" },
+    "gradientPreset": { "what": "settings of a heatmap" },
+    "gradientScaleMode": { "what": "settings of a heatmap" },
+    "nullLabel": { "what": "settings of a heatmap" },
+    "nullValue": { "what": "settings of a heatmap" },
+    "sortColumn": { "what": "settings of a heatmap" },
+    "sortOrder": { "what": "settings of a heatmap" },
+    "valueColumn": { "what": "settings of a heatmap" },
+    "xAxisColumn": { "what": "settings of a heatmap" },
+    "xAxisLabel": { "what": "settings of a heatmap" },
+    "xAxisSortOrder": { "what": "settings of a heatmap" },
+    "yAxisColumn": { "what": "settings of a heatmap" },
+    "yAxisLabel": { "what": "settings of a heatmap" }
+  },
+  "LifecycleFilter": {
+    "legendPosition": { "what": "place of the legend", "same": ["bottom"], "only_with": "showLegend" },
+    "showPercentagesOnSeries": { "what": "percentages on the bars", "same": [false] },
+    "showValuesOnSeries": { "what": "values on the chart", "same": [false] },
+    "stacked": { "what": "bars side by side", "same": [true] }
+  },
+  "LifecycleQuery": {
+    "dataColorTheme": { "what": "colour theme of the insight" }
+  },
+  "PathsFilter": {
+    "showFullUrls": { "what": "whole addresses in paths", "same": [false] }
+  },
+  "PathsQuery": {
+    "dataColorTheme": { "what": "colour theme of the insight" }
+  },
+  "ResultCustomizationByValue": {
+    "customColor": { "what": "a colour of one's own for a result" }
+  },
+  "RetentionFilter": {
+    "chartStyle": { "what": "curve and colours of the lines" },
+    "cohortLabelStartIndex": { "what": "number of the first column", "same": [0] },
+    "dashboardDisplay": { "what": "table, chart or both on a dashboard" },
+    "selectedInterval": { "what": "the one period that the chart shows" },
+    "showMeanLine": { "what": "line with the mean", "same": [false] },
+    "showTrendLines": { "what": "trend lines on the chart", "same": [false] }
+  },
+  "RetentionQuery": {
+    "dataColorTheme": { "what": "colour theme of the insight" }
+  },
+  "StickinessFilter": {
+    "chartStyle": { "what": "curve and colours of the lines" },
+    "legendPosition": { "what": "place of the legend", "same": ["bottom"], "only_with": "showLegend" },
+    "resultCustomizations": { "what": "colours, names and hidden results that somebody chose" },
+    "showMultipleYAxes": { "what": "second axis", "same": [false] },
+    "showValuesOnSeries": { "what": "values on the chart", "same": [false] }
+  },
+  "StickinessQuery": {
+    "dataColorTheme": { "what": "colour theme of the insight" }
+  },
+  "TableSettings": {
+    "conditionalFormatting": { "what": "colours of cells by their value" },
+    "pinnedColumns": { "what": "columns that stay in view" },
+    "transpose": { "what": "rows and columns of a table exchanged", "same": [false] }
+  },
+  "TrendsFilter": {
+    "annotationsScope": { "what": "annotations that a chart shows: which ones, or none" },
+    "annotationsStyle": { "what": "how annotations are drawn", "same": ["markers"] },
+    "chartStyle": { "what": "curve and colours of the lines" },
+    "confidenceLevel": { "what": "confidence interval around a line", "only_with": "showConfidenceIntervals" },
+    "detailedResultsAggregationType": { "what": "total, average or median in the table" },
+    "legendPosition": { "what": "place of the legend", "same": ["bottom"], "only_with": "showLegend" },
+    "metricChangeDecreaseColor": { "what": "colours of a single number" },
+    "metricChangeIncreaseColor": { "what": "colours of a single number" },
+    "metricColorByDirection": { "what": "colours of a single number", "same": [false] },
+    "metricLineDecreaseColor": { "what": "colours of a single number" },
+    "metricLineIncreaseColor": { "what": "colours of a single number" },
+    "showAlertThresholdLines": { "what": "line of an alert on the chart", "same": [false] },
+    "showAnnotations": { "what": "annotations that a chart shows: which ones, or none", "same": [true] },
+    "showConfidenceIntervals": { "what": "confidence interval around a line", "same": [false] },
+    "showLabelsOnSeries": { "what": "names on the lines", "same": [false] },
+    "stackBreakdownValues": { "what": "breakdown values stacked in one bar", "same": [false] }
+  },
+  "TrendsQuery": {
+    "dataColorTheme": { "what": "colour theme of the insight" }
+  },
+  "YAxisSettings": {
+    "label": { "what": "name of an axis" },
+    "scale": { "what": "logarithmic axis", "same": ["linear"] },
+    "showGridLines": { "what": "line, marks and grid of an axis", "same": [true] },
+    "showTicks": { "what": "line, marks and grid of an axis", "same": [true] },
+    "startAtZero": { "what": "axis that does not start at zero", "same": [true] }
+  }
+}

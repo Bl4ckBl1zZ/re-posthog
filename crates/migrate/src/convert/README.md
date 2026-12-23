@@ -4,6 +4,9 @@ Pure functions that turn every stored format of insights, dashboard filters, coh
 actions and feature flags into the current one, or say why that is not possible.
 
 - Nothing disappears silently: each change, loss and unsupported part has a note.
+- Settings of insights that are kept and not drawn are in `looks`. They are listed in
+  `web/src/features/insights/lost-looks.json`, which the page of an insight reads too.
+  Whoever builds one deletes its line there.
 - Notes hold a path and a fixed text, so they can be logged. Words are written out only if
   they are in PostHog's schema, and a key that a customer can choose is `[key 0]`: the
   first key of that object in alphabetical order.

@@ -1,6 +1,8 @@
 import { expect, test } from 'vitest'
 
-import { readEvents, readExperiments, readIssues, readLogs, readRecordings, readSavedFilter, readSavedView, readSurvey } from './settings'
+import { readSavedFilter } from '@/features/replay/saved'
+
+import { readEvents, readExperiments, readIssues, readLogs, readRecordings, readSavedView, readSurvey } from './settings'
 
 const chosen = { widgetFilters: { a: { filterId: 'a', propertyName: 'env', optionId: 'o', operator: 'exact', value: 'live' } } }
 const env = { type: 'event', key: 'env', operator: 'exact', value: ['live'] }
@@ -67,7 +69,9 @@ test('saved filters of recordings, ours and those of PostHog', () => {
     filter_group: inGroups([event, { type: 'actions', id: 4 }, { type: 'recording', key: 'snapshot_source', value: 'web' }], 'OR'),
     duration: [{ key: 'inactive_seconds', operator: 'gt', value: 1 }],
   })
-  expect(others.unknown.toSorted()).toEqual(['duration (inactive_seconds)', 'filter_group (actions)', 'filter_group (or)', 'filter_group (recording snapshot_source)'])
+  expect(others.unknown.toSorted()).toEqual(['duration (inactive_seconds)', 'filter_group ($browser is Chrome or action 4 or recording snapshot_source)'])
+  // Nothing of a choice is left, since the list would ask for that part always.
+  expect(others.value.properties).toEqual([])
 })
 
 test('saved views of logs, ours and those of PostHog', () => {

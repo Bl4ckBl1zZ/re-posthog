@@ -116,8 +116,8 @@ impl Hashes {
         Self {
             time: "toUnixTimestamp64Micro(toDateTime64(timestamp, 6, 'UTC'))",
             properties: format!(
-                "if(startsWith(event, '$ai_'), cityHash64({}), cityHash64(properties))",
-                ai::without_texts()
+                "if(startsWith(event, '$ai_'), {}, cityHash64(properties))",
+                ai::hash_without_texts()
             ),
             elements: "cityHash64(elements_chain)",
             person: format!("cityHash64({id}, {person_properties})"),

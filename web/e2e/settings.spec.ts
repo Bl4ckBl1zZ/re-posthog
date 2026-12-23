@@ -13,9 +13,9 @@ test.beforeEach(({ context, baseURL }) =>
 
 test('project settings', async ({ page, checkPage }) => {
   await page.goto(settings('project'))
-  await expect(page.getByLabel('Name')).toHaveValue('Web shop')
+  await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Web shop')
   await checkPage('settings-project')
-  await page.getByLabel('Name').fill('Shop')
+  await page.getByLabel('Name', { exact: true }).fill('Shop')
   await page.getByRole('button', { name: 'Rename project' }).click()
   await expect(page.getByText('Project name saved')).toBeVisible()
   await page.getByRole('combobox', { name: 'Time zone' }).click()
@@ -66,7 +66,7 @@ test('token and snippets', async ({ page, checkPage, baseURL }) => {
 
 test('personal keys are shown once', async ({ page, checkPage }) => {
   await page.goto(settings('project'))
-  await expect(page.getByLabel('Name')).toBeVisible()
+  await expect(page.getByLabel('Name', { exact: true })).toBeVisible()
   await page.getByRole('link', { name: 'Personal API keys' }).click()
   await expect(page.getByRole('cell', { name: 'Nightly export', exact: true })).toBeVisible()
   await checkPage('settings-api-keys')
@@ -193,6 +193,22 @@ test('account and password', async ({ page, checkPage, world }) => {
   await expect(page.getByText('Password changed')).toBeVisible()
   await expect(page.getByLabel('New password')).toHaveValue('')
   expect(world.user.password).toBe('a new good password')
+})
+
+test('address and end of the account, and how persons are called', async ({ page, checkPage }) => {
+  await page.goto(settings('account'))
+  await page.getByRole('button', { name: 'Change e-mail address' }).click()
+  await expect(page.getByLabel('New e-mail address')).toBeFocused()
+  await checkPage('settings-account-email')
+  await page.getByLabel('New e-mail address').fill('new@example.com')
+  await page.getByLabel('Your password').fill(TEST_PASSWORD)
+  await page.getByRole('button', { name: 'Change address' }).click()
+  await expect(page.getByText(/We sent a link to new@example.com/)).toBeVisible()
+  await page.getByRole('button', { name: 'Delete account' }).click()
+  await checkPage('settings-account-delete')
+  await page.goto(settings('persons'))
+  await expect(page.getByLabel('Properties for the name')).toBeVisible()
+  await checkPage('settings-persons')
 })
 
 test('second factor on and off', async ({ page, checkPage }) => {

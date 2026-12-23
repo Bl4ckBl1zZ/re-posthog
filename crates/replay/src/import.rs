@@ -13,7 +13,8 @@ use uuid::Uuid;
 pub use crate::rrweb::{ConsoleLog, Figures};
 use crate::steps;
 use crate::store::{
-    self, Block, BlockId, Compressor, Part, Sessions, Write, is_session_id, stored_blocks,
+    self, Block, BlockId, Compressor, Part, Sessions, Write, current_blocks, is_session_id,
+    stored_blocks,
 };
 
 /// A part of an old recording: some events of one window.
@@ -70,6 +71,17 @@ pub enum ImportError {
 /// block with the same id wins. Give 10 to 50 MB of lines in one call: less makes many
 /// small files, and all of it is in memory.
 pub async fn import(context: &Context, blocks: Vec<OldBlock>) -> Result<ImportReport, ImportError> {
+    import_again(context, blocks, &HashSet::new()).await
+}
+
+/// Like [`import`], but writes the blocks in `again` also if they are here: with other events,
+/// or in a file that is damaged. The row that is there counts until the new one is written with
+/// its file: of two with the same version ClickHouse takes the later one. Live blocks stay.
+pub async fn import_again(
+    context: &Context,
+    blocks: Vec<OldBlock>,
+    again: &HashSet<Uuid>,
+) -> Result<ImportReport, ImportError> {
     let mut sessions = Sessions::new();
     for block in &blocks {
         if !is_session_id(&block.session_id) {
@@ -83,7 +95,11 @@ pub async fn import(context: &Context, blocks: Vec<OldBlock>) -> Result<ImportRe
     let deleted = deleted.map_err(anyhow::Error::from)?;
     let ids: Vec<BlockId> = blocks.iter().map(OldBlock::id).collect();
     let stored = stored_blocks(context, ids.iter().cloned()).await;
-    let mut existing: HashSet<BlockId> = stored?.blocks.into_keys().collect();
+    let stored = stored?.blocks.into_iter();
+    let stays = stored.filter(|(id, copies)| {
+        !again.contains(&id.block_id) || copies.iter().any(|copy| !copy.is_import)
+    });
+    let mut existing: HashSet<BlockId> = stays.map(|(id, _)| id).collect();
     let mut report = ImportReport::default();
     let mut wanted = blocks;
     wanted.retain(|block| {
@@ -114,12 +130,14 @@ pub enum Kept {
     Missing,
     /// It has other events, or cannot be read.
     Other,
+    /// It has all the events, and more.
+    More,
 }
 
 /// Reads the blocks back and compares them with what they should be.
 pub async fn compare(context: &Context, blocks: &[OldBlock]) -> anyhow::Result<Vec<Kept>> {
     let ids = blocks.iter().map(OldBlock::id);
-    let stored = stored_blocks(context, ids).await?.blocks;
+    let stored = current_blocks(context, ids).await?.blocks;
     let mut kept = Vec::with_capacity(blocks.len());
     for block in blocks {
         let copy = stored.get(&block.id()).and_then(|copies| copies.first());
@@ -128,18 +146,63 @@ pub async fn compare(context: &Context, blocks: &[OldBlock]) -> anyhow::Result<V
             continue;
         };
         let data = context.blobs.get(&copy.location, copy.range.clone()).await;
-        let is_same = match data {
+        kept.push(match data {
             Ok(data) => {
-                let lines = spawn_blocking(move || zstd::decode_all(&data[..])).await?;
-                lines.is_ok_and(|lines| lines == block.lines)
+                let wanted = block.lines.clone();
+                spawn_blocking(move || match zstd::decode_all(&data[..]) {
+                    Ok(there) if there == wanted => Kept::Same,
+                    Ok(there) if there.len() > wanted.len() => {
+                        let there: HashSet<&[u8]> = lines(&there).collect();
+                        let has_all = lines(&wanted).all(|line| there.contains(line));
+                        if has_all { Kept::More } else { Kept::Other }
+                    }
+                    _ => Kept::Other,
+                })
+                .await?
             }
             // The file is shorter than its index says.
-            Err(app_core::blob::BlobError::NotFound) => false,
+            Err(app_core::blob::BlobError::NotFound) => Kept::Other,
             Err(error) => return Err(error.into()),
-        };
-        kept.push(if is_same { Kept::Same } else { Kept::Other });
+        });
     }
     Ok(kept)
+}
+
+/// Hashes of events, for [`has_others`].
+pub fn event_hashes(text: &[u8]) -> impl Iterator<Item = u64> {
+    use std::hash::{BuildHasher as _, BuildHasherDefault, DefaultHasher};
+    lines(text).map(|line| BuildHasherDefault::<DefaultHasher>::default().hash_one(line))
+}
+
+/// Whether these blocks have an event here that is not among `known`. What cannot be read has
+/// none.
+pub async fn has_others(
+    context: &Context,
+    team_id: TeamId,
+    session_id: &str,
+    blocks: impl IntoIterator<Item = Uuid>,
+    known: &HashSet<u64>,
+) -> anyhow::Result<bool> {
+    let ids = blocks.into_iter().map(|block_id| BlockId {
+        team_id,
+        session_id: session_id.to_owned(),
+        block_id,
+    });
+    let stored = current_blocks(context, ids).await?.blocks;
+    for copy in stored.values().filter_map(|copies| copies.first()) {
+        let data = context.blobs.get(&copy.location, copy.range.clone()).await;
+        let data = match data {
+            Ok(data) => data,
+            Err(app_core::blob::BlobError::NotFound) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let text = spawn_blocking(move || zstd::decode_all(&data[..])).await?;
+        let Ok(text) = text else { continue };
+        if event_hashes(&text).any(|hash| !known.contains(&hash)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Where another import or an upload added the same block at the same time.

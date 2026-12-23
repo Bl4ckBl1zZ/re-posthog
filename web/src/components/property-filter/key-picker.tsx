@@ -51,6 +51,7 @@ export function KeyPicker({
   const has = (type: FilterType) => types.includes(type)
   const events = usePropertyDefinitions(teamId, 'event', deferred, null, has('event'))
   const persons = usePropertyDefinitions(teamId, 'person', deferred, null, has('person'))
+  const sessions = usePropertyDefinitions(teamId, 'session', deferred, null, has('session'))
   const groupTypes = useGroupTypes(teamId)
   const cohorts = useCohortChoices(teamId, deferred, has('cohort'))
   const flags = useFlagChoices(teamId, deferred, has('flag'))
@@ -73,6 +74,12 @@ export function KeyPicker({
     for (const item of (persons.data ?? []).filter(fits)) {
       const next = { type: 'person', key: item.name, operator: operator(item) } as const
       add(`person:${item.name}`, 'Person properties', item.name, next)
+    }
+  }
+  if (has('session')) {
+    for (const item of (sessions.data ?? []).filter(fits)) {
+      const next = { type: 'session', key: item.name, operator: operator(item) } as const
+      add(`session:${item.name}`, 'Session properties', item.name, next)
     }
   }
   // Up to 5 kinds of group exist per project. Their properties load side by side.
@@ -113,7 +120,7 @@ export function KeyPicker({
   }
 
   const origin = filter ? originOf(filter, groups) : ''
-  const loading = [events, persons, cohorts, flags].some((query) => query.isLoading) || groupTypes.isLoading
+  const loading = [events, persons, sessions, cohorts, flags].some((query) => query.isLoading) || groupTypes.isLoading
   return (
     <Combobox
       aria-label={origin === '' ? label : `${label} of ${origin.toLowerCase()}`}
@@ -136,7 +143,7 @@ export function KeyPicker({
 
 /** Different things can have a property with the same name. */
 function originOf(filter: Exclude<PropertyFilter, OtherFilter>, groups: GroupType[]): string {
-  if (filter.type !== 'group') return { event: 'Event', person: 'Person', cohort: 'Cohort', flag: 'Flag' }[filter.type]
+  if (filter.type !== 'group') return { event: 'Event', person: 'Person', session: 'Session', cohort: 'Cohort', flag: 'Flag' }[filter.type]
   const group = groups.find(({ group_type_index }) => group_type_index === filter.group_type_index)
   return group ? (group.name_singular ?? group.group_type) : 'Group'
 }

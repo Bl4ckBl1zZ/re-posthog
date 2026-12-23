@@ -1,6 +1,6 @@
 # What the reference starts. Left out: CDP and its job database, Temporal,
-# browserless, error tracking, AI, logs, traces, heatmaps, client warnings,
-# livestream. No comparison reads them.
+# browserless, heatmaps, client warnings and livestream, which no comparison
+# reads. Errors, AI, logs and traces only run in stages, see stages.txt.
 db
 redis7
 zookeeper

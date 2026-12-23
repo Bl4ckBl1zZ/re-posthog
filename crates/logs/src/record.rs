@@ -17,6 +17,9 @@ pub enum Signal {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Head {
     pub id: Uuid,
+    /// Whether `id` is made from the content, so that a repeat has the same.
+    #[serde(default)]
+    pub is_by_content: bool,
     pub token: String,
     pub signal: Signal,
     pub received_at: DateTime<Utc>,

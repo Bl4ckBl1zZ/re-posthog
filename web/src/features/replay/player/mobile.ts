@@ -184,18 +184,20 @@ export function toDom(event: RawEvent): RawEvent {
   if (event.type !== 3 || data.source !== 0) return event
   const lists = [data.adds, data.updates].map((list) => (Array.isArray(list) ? list.map(fieldsOf) : []))
   const [adds = [], updates = []] = lists
-  if (![...adds, ...updates].some((item) => 'wireframe' in item)) return event
+  const removes = (Array.isArray(data.removes) ? data.removes : []).map(fieldsOf)
+  // Android does not tell where a box was, and rrweb removes nothing without that.
+  const isLost = removes.some(({ parentId }) => typeof parentId !== 'number')
+  if (!isLost && ![...adds, ...updates].some((item) => 'wireframe' in item)) return event
   // A picture of the whole screen always takes the place of the one before.
   const parentOf = ({ parentId, wireframe }: Fields) =>
     typeof parentId === 'number' && parentId > 0 && fieldsOf(wireframe).type !== 'screenshot' ? parentId : BODY
-  const removes = Array.isArray(data.removes) ? (data.removes as unknown[]) : []
   // An update has the whole box, so boxes in a box that also changed are there twice. The last one counts.
   const nodes = new Map<number, ReturnType<typeof flatten>[number]>()
   for (const item of [...adds, ...updates]) {
     for (const add of flatten(parentOf(item), toNode(fieldsOf(item.wireframe)))) nodes.set(add.node.id, add)
   }
   return mutation(event, [...nodes.values()], [
-    ...removes,
+    ...removes.map((item) => (typeof item.parentId === 'number' ? item : { ...item, parentId: BODY })),
     ...updates.map((item) => ({ parentId: parentOf(item), id: Number(fieldsOf(item.wireframe).id) })),
   ])
 }

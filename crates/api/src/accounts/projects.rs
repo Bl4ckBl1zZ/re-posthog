@@ -927,6 +927,9 @@ fn is_regex(text: &str) -> bool {
 
 /// SDKs get these settings as they are. A wrong one could stop recording, or record all.
 fn check_known(settings: &Map<String, Value>) -> Result<(), ApiError> {
+    let is_list = |value: &Value, fits: fn(&Value) -> bool| {
+        value.as_array().is_some_and(|all| all.iter().all(fits))
+    };
     let is_known = |name: &str, value: &Value| match name {
         "autocapture_opt_out"
         | "autocapture_exceptions_opt_in"
@@ -944,9 +947,21 @@ fn check_known(settings: &Map<String, Value>) -> Result<(), ApiError> {
             .as_i64()
             .is_some_and(|time| (0..=30_000).contains(&time)),
         "session_recording_masking_config" | "session_replay_config" => value.is_object(),
-        "recording_domains" => value
-            .as_array()
-            .is_some_and(|all| all.iter().all(Value::is_string)),
+        "recording_domains" | "person_display_name_properties" => is_list(value, Value::is_string),
+        "session_recording_url_trigger_config" | "session_recording_url_blocklist_config" => {
+            is_list(value, |rule| {
+                rule["url"].is_string() && rule["matching"] == "regex"
+            })
+        }
+        "session_recording_event_trigger_config" => is_list(value, Value::is_string),
+        "session_recording_trigger_match_type_config" => value == "all" || value == "any",
+        "session_recording_linked_flag" => {
+            let variant = &value["variant"];
+            value["id"].is_i64()
+                && value["key"].as_str().is_some_and(|key| !key.is_empty())
+                && (variant.is_null() || variant.is_string())
+        }
+        "session_recording_trigger_groups" => value["groups"].is_array(),
         _ => true,
     };
     let wrong = |(name, value): &(&String, &Value)| !value.is_null() && !is_known(name, value);
