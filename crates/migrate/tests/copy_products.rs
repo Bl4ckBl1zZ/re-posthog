@@ -23,7 +23,7 @@ async fn accept(fixture: &Fixture) {
 }
 
 async fn step(fixture: &Fixture, name: &str) -> Vec<String> {
-    let run = fixture.run(&[name, "--format", "json"]).await;
+    let run = Box::pin(fixture.run(&[name, "--format", "json"])).await;
     assert!([0, 3, 4].contains(&run.code), "{} {}", run.code, run.said);
     common::findings(&run.report())
 }
@@ -161,6 +161,284 @@ const SENDS: &str = "SELECT 'alerts' AS what, id::text, enabled FROM alerts UNIO
     SELECT 'destinations', id::text, enabled FROM destinations UNION ALL \
     SELECT 'subscriptions', id::text, enabled FROM subscriptions ORDER BY 1, 2";
 
+// Apart, or their JSON would be too much for the stack of one test.
+async fn alerts_and_destinations(fixture: &Fixture, found: &[String]) {
+    let alerts = "SELECT right(id::text, 3) AS id, insight_id, name, enabled, state, calculation_interval AS every, \
+                  threshold #> '{configuration,bounds,upper}' AS upper, skip_weekend FROM alerts ORDER BY id";
+    assert_eq!(
+        rows(fixture, alerts).await,
+        json!([
+            {"id": "911", "insight_id": 1, "name": "Views", "enabled": false, "state": "Firing",
+             "every": "hourly", "upper": 10, "skip_weekend": true},
+            {"id": "912", "insight_id": 1, "name": "Off", "enabled": false, "state": "Not firing",
+             "every": "daily", "upper": 10, "skip_weekend": false},
+            {"id": "913", "insight_id": 1, "name": "Forest", "enabled": false,
+             "state": "Not firing", "every": "daily", "upper": null, "skip_weekend": false},
+        ])
+    );
+    has(found, "warning alerts", "unusual values");
+    let people = "SELECT user_id FROM alert_subscribers";
+    assert_eq!(rows(fixture, people).await, json!([{"user_id": 1}]));
+
+    // Secrets have our seal now.
+    let ours = Secrets::new(fixture.get("SECRET_KEY")).unwrap();
+    let channels = "SELECT type, host, sealed_url FROM alert_destinations";
+    let channels = rows(fixture, channels).await;
+    assert_eq!(channels.as_array().unwrap().len(), 1);
+    assert_eq!(channels[0]["type"], "discord");
+    let url = channels[0]["sealed_url"].as_str().unwrap();
+    assert_eq!(
+        ours.open_text("alert_url", url).unwrap(),
+        "https://discord.com/api/webhooks/1/made-up"
+    );
+    let sent = "SELECT right(id::text, 3) AS id, template_id, enabled, inputs, filters, \
+                secret_inputs FROM destinations ORDER BY id";
+    let sent = rows(fixture, sent).await;
+    let kinds = sent.as_array().unwrap().iter();
+    let kinds: Vec<_> = kinds
+        .map(|row| (&row["id"], &row["template_id"], &row["enabled"]))
+        .collect();
+    let off = json!(false);
+    assert_eq!(
+        kinds,
+        [
+            (&json!("931"), &json!("webhook"), &off),
+            (&json!("932"), &json!("slack"), &off),
+            (&json!("936"), &json!("discord"), &off),
+            (&json!("937"), &json!("discord"), &off),
+        ]
+    );
+    assert_eq!(sent[0]["inputs"]["body"], json!({"e": "{event.event}"}));
+    assert_eq!(
+        sent[0]["filters"],
+        json!({"events": [{"id": "$pageview", "type": "events"}]})
+    );
+    let id = "00000000-0000-4000-8000-000000000931";
+    let text = sent[0]["secret_inputs"].as_str().unwrap();
+    let text = ours.open_text(&format!("destination:{id}"), text).unwrap();
+    let text: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        text,
+        json!({"secret_headers": {"Authorization": "Bearer made-up"}})
+    );
+    has(
+        found,
+        "warning destinations [template-hubspot]",
+        "no template",
+    );
+    has(
+        found,
+        "warning destinations [template-slack]",
+        "incoming webhook",
+    );
+    has(
+        found,
+        "warning destinations [template-geoip]",
+        "change events",
+    );
+}
+
+async fn reports_exports_and_prompts(fixture: &Fixture, found: &[String]) {
+    let ours = Secrets::new(fixture.get("SECRET_KEY")).unwrap();
+    let reports = "SELECT id, insight_id, dashboard_id, dashboard_export_insights AS chosen, \
+                   target_value AS \"to\", enabled FROM subscriptions ORDER BY id";
+    assert_eq!(
+        rows(fixture, reports).await,
+        json!([
+            {"id": 1, "insight_id": 1, "dashboard_id": null, "chosen": [],
+             "to": "a@example.test,b@example.test", "enabled": false},
+            {"id": 3, "insight_id": null, "dashboard_id": 1, "chosen": [1, 2],
+             "to": "a@example.test", "enabled": false},
+        ])
+    );
+    has(found, "warning subscriptions", "incoming webhook");
+    has(found, "warning subscriptions", "written by AI");
+
+    let export = "SELECT id, name, \"interval\", format, bucket, region, prefix, exclude_events, \
+                  enabled, credentials FROM batch_exports";
+    let export = rows(fixture, export).await;
+    assert_eq!(export.as_array().unwrap().len(), 1, "{export}");
+    let mut export = export[0].clone();
+    let keys = export["credentials"].take();
+    assert_eq!(
+        export,
+        json!({"id": "00000000-0000-4000-8000-000000000941", "name": "To S3", "interval": "hour",
+            "format": "parquet", "bucket": "exports", "region": "eu-central-1", "prefix": "events",
+            "exclude_events": ["$pageview"], "enabled": false, "credentials": null})
+    );
+    let purpose = "batch_export:00000000-0000-4000-8000-000000000941";
+    let keys = ours.open_text(purpose, keys.as_str().unwrap()).unwrap();
+    let keys: Value = serde_json::from_str(&keys).unwrap();
+    let expected = json!({"access_key_id": "made-up-id", "secret_access_key": "made-up-key"});
+    assert_eq!(keys, expected);
+    has(found, "warning batch_exports [S3]", "stay switched off");
+    has(found, "warning batch_exports [Snowflake]", "does not have");
+
+    let prompts = "SELECT p.version, p.prompt, p.config, l.label FROM ai_prompts p \
+                   LEFT JOIN ai_prompt_labels l ON l.prompt_id = p.id ORDER BY version";
+    assert_eq!(
+        rows(fixture, prompts).await,
+        json!([
+            {"version": 1, "prompt": "Hello", "config": null, "label": "production"},
+            {"version": 2, "prompt": "Hello {{name}}", "config": {"model": "m"}, "label": null},
+        ])
+    );
+    let features = "SELECT name, stage, flag_id, payload FROM early_access_features";
+    let expected = json!([{"name": "New editor", "stage": "beta", "flag_id": 1,
+                           "payload": {"a": 1}}]);
+    assert_eq!(rows(fixture, features).await, expected);
+}
+
+async fn issues_and_symbols(fixture: &Fixture, found: &[String], data: &std::path::Path) -> String {
+    let issues = "SELECT right(id::text, 3) AS id, name, status, assignee_id AS who, first_seen::date AS seen, \
+                  resolved_at::date AS resolved FROM error_issues ORDER BY id";
+    assert_eq!(
+        rows(fixture, issues).await,
+        json!([
+            {"id": "a01", "name": "TypeError", "status": "active", "who": 1,
+             "seen": "2025-01-03", "resolved": null},
+            {"id": "a02", "name": "", "status": "resolved", "who": null,
+             "seen": "2025-01-05", "resolved": "2025-01-06"},
+            {"id": "a03", "name": "Quiet", "status": "suppressed", "who": null,
+             "seen": "2025-01-05", "resolved": null},
+        ])
+    );
+    let prints = "SELECT fingerprint, is_moved FROM error_fingerprints ORDER BY 1";
+    let expected = json!([{"fingerprint": "one", "is_moved": false},
+                          {"fingerprint": "two", "is_moved": true}]);
+    assert_eq!(rows(fixture, prints).await, expected);
+    let rules = "SELECT kind, description, right(id::text, 3) AS id FROM error_rules";
+    let expected = json!([{"kind": "grouping", "description": "Types", "id": "a31"}]);
+    assert_eq!(rows(fixture, rules).await, expected);
+    has(found, "warning error_assignment_rules", "role");
+    has(found, "warning error_symbol_sets", "no file");
+    let symbols = "SELECT ref, size, content_hash, file_key, release_id IS NOT NULL AS released \
+                   FROM error_symbol_sets";
+    let symbols = rows(fixture, symbols).await;
+    assert_eq!(symbols.as_array().unwrap().len(), 1, "{symbols}");
+    assert_eq!(symbols[0]["size"], 12);
+    assert_eq!(symbols[0]["released"], true);
+    let key = symbols[0]["file_key"].as_str().unwrap().to_owned();
+    let stored = std::fs::read(data.join("blobs").join(&key)).unwrap();
+    assert_eq!(stored, b"a source map");
+    key
+}
+
+async fn experiments_and_surveys(fixture: &Fixture, found: &[String]) {
+    let experiments = "SELECT id, holdout_id, feature_flag_id AS flag, end_date > start_date AS ended, conclusion, \
+                       excluded_variants AS without, jsonb_array_length(metrics) AS metrics FROM experiments ORDER BY id";
+    assert_eq!(
+        rows(fixture, experiments).await,
+        json!([
+            {"id": 4, "holdout_id": 3, "flag": 1, "ended": true, "conclusion": "won",
+             "without": ["b"], "metrics": 1},
+            {"id": 5, "holdout_id": null, "flag": 1, "ended": null, "conclusion": null,
+             "without": [], "metrics": 0},
+        ])
+    );
+    has(found, "warning experiments [metrics]", "(1)");
+    has(found, "warning experiment_saved_metrics", "(1)");
+    let shared = "SELECT m.name, l.experiment_id AS used FROM experiment_saved_metrics m \
+                  LEFT JOIN experiment_saved_metric_links l ON l.saved_metric_id = m.id ORDER BY m.id";
+    let expected = json!([{"name": "Sales", "used": 4}, {"name": "Sales (7)", "used": null}]);
+    assert_eq!(rows(fixture, shared).await, expected);
+
+    let surveys = "SELECT name, conditions, linked_flag_id AS flag, responses_limit AS most, archived, \
+                   (SELECT count(*) FROM survey_response_archives a WHERE a.survey_id = s.id) AS hidden \
+                   FROM surveys s ORDER BY id";
+    assert_eq!(
+        rows(fixture, surveys).await,
+        json!([
+            {"name": "Feedback", "conditions": {"url": "/a", "actions": {"values": [{"id": 1}]}},
+             "flag": 1, "most": null, "archived": false, "hidden": 1},
+            {"name": "Feedback (00000000)", "conditions": null, "flag": null, "most": 9,
+             "archived": true, "hidden": 0},
+        ])
+    );
+    has(found, "warning surveys [sampling]", "(1)");
+}
+
+async fn a_second_copy(fixture: &Fixture, key: &str) {
+    // Nothing is said about a second copy, except of what somebody has changed here.
+    change(
+        fixture,
+        "UPDATE alerts SET name = 'Mine' WHERE id::text LIKE '%912'",
+    )
+    .await;
+    fixture
+        .sql(
+            "UPDATE posthog_alertconfiguration SET enabled = false WHERE id::text LIKE '%911'; \
+             UPDATE posthog_alertconfiguration SET enabled = true WHERE id::text LIKE '%912'",
+        )
+        .await;
+    let found = step(fixture, "copy").await;
+    assert!(
+        !found.iter().any(|f| f.contains("on both sides")),
+        "{found:#?}"
+    );
+    // The same file is not stored again.
+    let again = rows(fixture, "SELECT file_key FROM error_symbol_sets").await;
+    assert_eq!(again, json!([{"file_key": key}]));
+    let waits = "SELECT what, right(id, 3) AS id FROM migration_paused ORDER BY 1, 2";
+    assert_eq!(
+        rows(fixture, waits).await,
+        json!([{"what": "alerts", "id": "912"}, {"what": "destinations", "id": "931"},
+               {"what": "destinations", "id": "937"},
+               {"what": "subscriptions", "id": "1"}])
+    );
+    let name = "SELECT name FROM alerts WHERE id::text LIKE '%912'";
+    assert_eq!(rows(fixture, name).await, json!([{"name": "Mine"}]));
+}
+
+async fn the_cutover(fixture: &Fixture) {
+    // Somebody is too fast.
+    let early = "UPDATE subscriptions SET enabled = true WHERE id = 1";
+    change(fixture, early).await;
+    let found = step(fixture, "verify").await;
+    has(&found, "warning subscriptions", "before the cutover");
+    change(fixture, "UPDATE subscriptions SET enabled = false").await;
+    step(fixture, "verify").await;
+
+    accept(fixture).await;
+    let args = ["cutover", "--finish", "--without-history"];
+    let mut done = Box::pin(fixture.run(&args)).await;
+    if done.code != 0 {
+        // The last copy has its own findings.
+        accept(fixture).await;
+        done = Box::pin(fixture.run(&args)).await;
+    }
+    assert_eq!(done.code, 0, "{} {}", done.said, done.out);
+    let said = "Started: 1 alerts, 1 subscriptions, 2 destinations";
+    assert!(done.out.contains(said), "{}", done.out);
+    let on: Vec<String> = rows(fixture, SENDS)
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["enabled"] == true)
+        .map(|row| {
+            let id = row["id"].as_str().unwrap();
+            format!(
+                "{} {}",
+                row["what"].as_str().unwrap(),
+                &id[id.len().saturating_sub(3)..]
+            )
+        })
+        .collect();
+    assert_eq!(
+        on,
+        [
+            "alerts 912",
+            "destinations 931",
+            "destinations 937",
+            "subscriptions 1"
+        ]
+    );
+    // Not the reports of the past.
+    let next = "SELECT next_delivery_date > now() AS later FROM subscriptions WHERE id = 1";
+    assert_eq!(rows(fixture, next).await, json!([{"later": true}]));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn newer_products_arrive_and_wait_for_the_cutover() {
     let mut fixture = Fixture::new("copy_products").await;
@@ -203,266 +481,10 @@ async fn newer_products_arrive_and_wait_for_the_cutover() {
     accept(&fixture).await;
     let found = step(&fixture, "copy").await;
 
-    let alerts = "SELECT right(id::text, 3) AS id, insight_id, name, enabled, state, calculation_interval AS every, \
-                  threshold #> '{configuration,bounds,upper}' AS upper, skip_weekend FROM alerts ORDER BY id";
-    assert_eq!(
-        rows(&fixture, alerts).await,
-        json!([
-            {"id": "911", "insight_id": 1, "name": "Views", "enabled": false, "state": "Firing",
-             "every": "hourly", "upper": 10, "skip_weekend": true},
-            {"id": "912", "insight_id": 1, "name": "Off", "enabled": false, "state": "Not firing",
-             "every": "daily", "upper": 10, "skip_weekend": false},
-            {"id": "913", "insight_id": 1, "name": "Forest", "enabled": false,
-             "state": "Not firing", "every": "daily", "upper": null, "skip_weekend": false},
-        ])
-    );
-    has(&found, "warning alerts", "unusual values");
-    let people = "SELECT user_id FROM alert_subscribers";
-    assert_eq!(rows(&fixture, people).await, json!([{"user_id": 1}]));
-
-    // Secrets have our seal now.
-    let ours = Secrets::new(fixture.get("SECRET_KEY")).unwrap();
-    let channels = "SELECT type, host, sealed_url FROM alert_destinations";
-    let channels = rows(&fixture, channels).await;
-    assert_eq!(channels.as_array().unwrap().len(), 1);
-    assert_eq!(channels[0]["type"], "discord");
-    let url = channels[0]["sealed_url"].as_str().unwrap();
-    assert_eq!(
-        ours.open_text("alert_url", url).unwrap(),
-        "https://discord.com/api/webhooks/1/made-up"
-    );
-    let sent = "SELECT right(id::text, 3) AS id, template_id, enabled, inputs, filters, \
-                secret_inputs FROM destinations ORDER BY id";
-    let sent = rows(&fixture, sent).await;
-    let kinds = sent.as_array().unwrap().iter();
-    let kinds: Vec<_> = kinds
-        .map(|row| (&row["id"], &row["template_id"], &row["enabled"]))
-        .collect();
-    let off = json!(false);
-    assert_eq!(
-        kinds,
-        [
-            (&json!("931"), &json!("webhook"), &off),
-            (&json!("932"), &json!("slack"), &off),
-            (&json!("936"), &json!("discord"), &off),
-            (&json!("937"), &json!("discord"), &off),
-        ]
-    );
-    assert_eq!(sent[0]["inputs"]["body"], json!({"e": "{event.event}"}));
-    assert_eq!(
-        sent[0]["filters"],
-        json!({"events": [{"id": "$pageview", "type": "events"}]})
-    );
-    let id = "00000000-0000-4000-8000-000000000931";
-    let text = sent[0]["secret_inputs"].as_str().unwrap();
-    let text = ours.open_text(&format!("destination:{id}"), text).unwrap();
-    let text: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(
-        text,
-        json!({"secret_headers": {"Authorization": "Bearer made-up"}})
-    );
-    has(
-        &found,
-        "warning destinations [template-hubspot]",
-        "no template",
-    );
-    has(
-        &found,
-        "warning destinations [template-slack]",
-        "incoming webhook",
-    );
-    has(
-        &found,
-        "warning destinations [template-geoip]",
-        "change events",
-    );
-
-    let reports = "SELECT id, insight_id, dashboard_id, dashboard_export_insights AS chosen, \
-                   target_value AS \"to\", enabled FROM subscriptions ORDER BY id";
-    assert_eq!(
-        rows(&fixture, reports).await,
-        json!([
-            {"id": 1, "insight_id": 1, "dashboard_id": null, "chosen": [],
-             "to": "a@example.test,b@example.test", "enabled": false},
-            {"id": 3, "insight_id": null, "dashboard_id": 1, "chosen": [1, 2],
-             "to": "a@example.test", "enabled": false},
-        ])
-    );
-    has(&found, "warning subscriptions", "incoming webhook");
-    has(&found, "warning subscriptions", "written by AI");
-
-    let export = "SELECT id, name, \"interval\", format, bucket, region, prefix, exclude_events, \
-                  enabled, credentials FROM batch_exports";
-    let export = rows(&fixture, export).await;
-    assert_eq!(export.as_array().unwrap().len(), 1, "{export}");
-    let mut export = export[0].clone();
-    let keys = export["credentials"].take();
-    assert_eq!(
-        export,
-        json!({"id": "00000000-0000-4000-8000-000000000941", "name": "To S3", "interval": "hour",
-            "format": "parquet", "bucket": "exports", "region": "eu-central-1", "prefix": "events",
-            "exclude_events": ["$pageview"], "enabled": false, "credentials": null})
-    );
-    let purpose = "batch_export:00000000-0000-4000-8000-000000000941";
-    let keys = ours.open_text(purpose, keys.as_str().unwrap()).unwrap();
-    let keys: Value = serde_json::from_str(&keys).unwrap();
-    let expected = json!({"access_key_id": "made-up-id", "secret_access_key": "made-up-key"});
-    assert_eq!(keys, expected);
-    has(&found, "warning batch_exports [S3]", "stay switched off");
-    has(&found, "warning batch_exports [Snowflake]", "does not have");
-
-    let prompts = "SELECT p.version, p.prompt, p.config, l.label FROM ai_prompts p \
-                   LEFT JOIN ai_prompt_labels l ON l.prompt_id = p.id ORDER BY version";
-    assert_eq!(
-        rows(&fixture, prompts).await,
-        json!([
-            {"version": 1, "prompt": "Hello", "config": null, "label": "production"},
-            {"version": 2, "prompt": "Hello {{name}}", "config": {"model": "m"}, "label": null},
-        ])
-    );
-    let features = "SELECT name, stage, flag_id, payload FROM early_access_features";
-    let expected = json!([{"name": "New editor", "stage": "beta", "flag_id": 1,
-                           "payload": {"a": 1}}]);
-    assert_eq!(rows(&fixture, features).await, expected);
-
-    let issues = "SELECT right(id::text, 3) AS id, name, status, assignee_id AS who, first_seen::date AS seen, \
-                  resolved_at::date AS resolved FROM error_issues ORDER BY id";
-    assert_eq!(
-        rows(&fixture, issues).await,
-        json!([
-            {"id": "a01", "name": "TypeError", "status": "active", "who": 1,
-             "seen": "2025-01-03", "resolved": null},
-            {"id": "a02", "name": "", "status": "resolved", "who": null,
-             "seen": "2025-01-05", "resolved": "2025-01-06"},
-            {"id": "a03", "name": "Quiet", "status": "suppressed", "who": null,
-             "seen": "2025-01-05", "resolved": null},
-        ])
-    );
-    let prints = "SELECT fingerprint, is_moved FROM error_fingerprints ORDER BY 1";
-    let expected = json!([{"fingerprint": "one", "is_moved": false},
-                          {"fingerprint": "two", "is_moved": true}]);
-    assert_eq!(rows(&fixture, prints).await, expected);
-    let rules = "SELECT kind, description, right(id::text, 3) AS id FROM error_rules";
-    let expected = json!([{"kind": "grouping", "description": "Types", "id": "a31"}]);
-    assert_eq!(rows(&fixture, rules).await, expected);
-    has(&found, "warning error_assignment_rules", "role");
-    has(&found, "warning error_symbol_sets", "no file");
-    let symbols = "SELECT ref, size, content_hash, file_key, release_id IS NOT NULL AS released \
-                   FROM error_symbol_sets";
-    let symbols = rows(&fixture, symbols).await;
-    assert_eq!(symbols.as_array().unwrap().len(), 1, "{symbols}");
-    assert_eq!(symbols[0]["size"], 12);
-    assert_eq!(symbols[0]["released"], true);
-    let key = symbols[0]["file_key"].as_str().unwrap().to_owned();
-    let stored = std::fs::read(data.join("blobs").join(&key)).unwrap();
-    assert_eq!(stored, b"a source map");
-
-    let experiments = "SELECT id, holdout_id, feature_flag_id AS flag, end_date > start_date AS ended, conclusion, \
-                       excluded_variants AS without, jsonb_array_length(metrics) AS metrics FROM experiments ORDER BY id";
-    assert_eq!(
-        rows(&fixture, experiments).await,
-        json!([
-            {"id": 4, "holdout_id": 3, "flag": 1, "ended": true, "conclusion": "won",
-             "without": ["b"], "metrics": 1},
-            {"id": 5, "holdout_id": null, "flag": 1, "ended": null, "conclusion": null,
-             "without": [], "metrics": 0},
-        ])
-    );
-    has(&found, "warning experiments [metrics]", "(1)");
-    has(&found, "warning experiment_saved_metrics", "(1)");
-    let shared = "SELECT m.name, l.experiment_id AS used FROM experiment_saved_metrics m \
-                  LEFT JOIN experiment_saved_metric_links l ON l.saved_metric_id = m.id ORDER BY m.id";
-    let expected = json!([{"name": "Sales", "used": 4}, {"name": "Sales (7)", "used": null}]);
-    assert_eq!(rows(&fixture, shared).await, expected);
-
-    let surveys = "SELECT name, conditions, linked_flag_id AS flag, responses_limit AS most, archived, \
-                   (SELECT count(*) FROM survey_response_archives a WHERE a.survey_id = s.id) AS hidden \
-                   FROM surveys s ORDER BY id";
-    assert_eq!(
-        rows(&fixture, surveys).await,
-        json!([
-            {"name": "Feedback", "conditions": {"url": "/a", "actions": {"values": [{"id": 1}]}},
-             "flag": 1, "most": null, "archived": false, "hidden": 1},
-            {"name": "Feedback (00000000)", "conditions": null, "flag": null, "most": 9,
-             "archived": true, "hidden": 0},
-        ])
-    );
-    has(&found, "warning surveys [sampling]", "(1)");
-
-    // Nothing is said about a second copy, except of what somebody has changed here.
-    change(
-        &fixture,
-        "UPDATE alerts SET name = 'Mine' WHERE id::text LIKE '%912'",
-    )
-    .await;
-    fixture
-        .sql(
-            "UPDATE posthog_alertconfiguration SET enabled = false WHERE id::text LIKE '%911'; \
-             UPDATE posthog_alertconfiguration SET enabled = true WHERE id::text LIKE '%912'",
-        )
-        .await;
-    let found = step(&fixture, "copy").await;
-    assert!(
-        !found.iter().any(|f| f.contains("on both sides")),
-        "{found:#?}"
-    );
-    // The same file is not stored again.
-    let again = rows(&fixture, "SELECT file_key FROM error_symbol_sets").await;
-    assert_eq!(again, json!([{"file_key": key}]));
-    let waits = "SELECT what, right(id, 3) AS id FROM migration_paused ORDER BY 1, 2";
-    assert_eq!(
-        rows(&fixture, waits).await,
-        json!([{"what": "alerts", "id": "912"}, {"what": "destinations", "id": "931"},
-               {"what": "destinations", "id": "937"},
-               {"what": "subscriptions", "id": "1"}])
-    );
-    let name = "SELECT name FROM alerts WHERE id::text LIKE '%912'";
-    assert_eq!(rows(&fixture, name).await, json!([{"name": "Mine"}]));
-
-    // Somebody is too fast.
-    let early = "UPDATE subscriptions SET enabled = true WHERE id = 1";
-    change(&fixture, early).await;
-    let found = step(&fixture, "verify").await;
-    has(&found, "warning subscriptions", "before the cutover");
-    change(&fixture, "UPDATE subscriptions SET enabled = false").await;
-    step(&fixture, "verify").await;
-
-    accept(&fixture).await;
-    let args = ["cutover", "--finish", "--without-history"];
-    let mut done = fixture.run(&args).await;
-    if done.code != 0 {
-        // The last copy has its own findings.
-        accept(&fixture).await;
-        done = fixture.run(&args).await;
-    }
-    assert_eq!(done.code, 0, "{} {}", done.said, done.out);
-    let said = "Started: 1 alerts, 1 subscriptions, 2 destinations";
-    assert!(done.out.contains(said), "{}", done.out);
-    let on: Vec<String> = rows(&fixture, SENDS)
-        .await
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|row| row["enabled"] == true)
-        .map(|row| {
-            let id = row["id"].as_str().unwrap();
-            format!(
-                "{} {}",
-                row["what"].as_str().unwrap(),
-                &id[id.len().saturating_sub(3)..]
-            )
-        })
-        .collect();
-    assert_eq!(
-        on,
-        [
-            "alerts 912",
-            "destinations 931",
-            "destinations 937",
-            "subscriptions 1"
-        ]
-    );
-    // Not the reports of the past.
-    let next = "SELECT next_delivery_date > now() AS later FROM subscriptions WHERE id = 1";
-    assert_eq!(rows(&fixture, next).await, json!([{"later": true}]));
+    Box::pin(alerts_and_destinations(&fixture, &found)).await;
+    Box::pin(reports_exports_and_prompts(&fixture, &found)).await;
+    let key = Box::pin(issues_and_symbols(&fixture, &found, &data)).await;
+    Box::pin(experiments_and_surveys(&fixture, &found)).await;
+    Box::pin(a_second_copy(&fixture, &key)).await;
+    Box::pin(the_cutover(&fixture)).await;
 }
