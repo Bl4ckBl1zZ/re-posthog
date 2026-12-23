@@ -467,13 +467,18 @@ pub fn build<'a>(
             merge.source != distinct_id && is_id(&merge.source) && is_id(&distinct_id)
         });
         let once_json = set_once.to_json();
-        let is_heavy = weight(&set_json) + weight(&once_json) > HEAVY;
-        let (set, mut once, unread) = match is_heavy {
-            false => (set.to_properties(), set_once.to_properties(), None),
+        let unset_json = serde_json::to_string(&unset).unwrap_or_default();
+        let is_heavy = weight(&set_json) + weight(&once_json) + weight(&unset_json) > HEAVY;
+        let (set, mut once, unset, unread) = match is_heavy {
+            false => (set.to_properties(), set_once.to_properties(), unset, None),
             true => {
                 let (set, set_once) = (set_json.clone(), once_json);
-                let unread = Some(Unread { set, set_once });
-                (Properties::new(), Properties::new(), unread)
+                let unread = Unread {
+                    set,
+                    set_once,
+                    unset: unset_json,
+                };
+                (Properties::new(), Properties::new(), vec![], Some(unread))
             }
         };
         once.retain(|key, _| !set.contains_key(key));
@@ -883,11 +888,14 @@ mod tests {
         let deep = (0..120).fold(json!(1), |inner, _| json!([inner]));
         let set = json!({"a": list(100), "deep": deep, "$browser": "x"});
         let once = json!({"b": list(3), "$browser": "not this one"});
-        let properties = json!({"$set": set, "$set_once": once, "$os": list(50)});
+        let unset = ["c", "d\n"];
+        let properties = json!({"$set": set, "$set_once": once, "$unset": unset, "$os": list(50)});
         let built = built("$set", &properties);
         let large = change(&built);
         assert!(large.set.is_empty() && large.set_once.is_empty());
+        assert!(large.unset.is_empty());
         let read = large.read();
+        assert_eq!(read.unset, unset);
         assert_eq!(read.set["a"], set["a"]);
         assert_eq!(read.set["deep"], set["deep"]);
         assert_eq!(read.set["$os"], list(50));

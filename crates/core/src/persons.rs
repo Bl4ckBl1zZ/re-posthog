@@ -72,17 +72,19 @@ pub struct PersonChange {
     pub set: Properties,
     pub set_once: Properties,
     pub unset: Vec<String>,
-    /// If it is there, `set` and `set_once` are empty, and [`PersonChange::read`] gives them.
+    /// If it is there, `set`, `set_once` and `unset` are empty, and [`PersonChange::read`] gives
+    /// them.
     pub unread: Option<Unread>,
 }
 
-/// What an event sets, as JSON objects. Small values take up to a hundred times the memory of
+/// What an event sets, as JSON objects, and the list of what it removes. Small values take up to a hundred times the memory of
 /// their text, and a batch can be full of them. So a large change stays a text until its person
 /// is worked on, one after the other.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unread {
     pub set: String,
     pub set_once: String,
+    pub unset: String,
 }
 
 impl PersonChange {
@@ -98,7 +100,7 @@ impl PersonChange {
         Self {
             distinct_id: self.distinct_id.clone(),
             merge: self.merge.clone(),
-            unset: self.unset.clone(),
+            unset: serde_json::from_str(&unread.unset).unwrap_or_default(),
             set,
             set_once,
             unread: None,

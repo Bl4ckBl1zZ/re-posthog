@@ -218,7 +218,7 @@ const HEAVY: usize = 64 << 10;
 const MAX_WEIGHT: usize = 40;
 
 /// Bytes of one property in JSON text. They add up, so a total can be kept current. Values like
-/// `[{"":0},{"":0}]` count as longer, or a person of the largest size would take 60 MB of memory.
+/// `[{"":0},{"":0}]` count as longer, since they take almost a hundred times their text in memory.
 pub(crate) fn size_of(key: &str, value: &Value) -> usize {
     struct Count(usize);
     impl std::io::Write for Count {

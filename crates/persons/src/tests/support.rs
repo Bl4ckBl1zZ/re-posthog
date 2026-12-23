@@ -232,9 +232,11 @@ pub fn unread(change: PersonChange) -> PersonChange {
         unread: Some(Unread {
             set: text(&change.set),
             set_once: text(&change.set_once),
+            unset: serde_json::to_string(&change.unset).unwrap(),
         }),
         set: Properties::new(),
         set_once: Properties::new(),
+        unset: vec![],
         ..change
     }
 }

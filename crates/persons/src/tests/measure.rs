@@ -184,6 +184,7 @@ async fn measure_small_values() {
                 unread: Some(Unread {
                     set: format!("{{\"a\":[{list}]}}"),
                     set_once: "{}".into(),
+                    unset: "[]".into(),
                 }),
                 ..change(&format!("{value}-{persons}-{}", n % persons), n as i64, json!({}))
             });

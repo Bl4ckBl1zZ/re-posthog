@@ -381,9 +381,9 @@ async fn small_values_in_the_log_do_not_fill_the_memory() {
     std::fs::write("/proc/self/clear_refs", "5").unwrap();
     let before = peak();
     drain(&world.context, fast()).await;
-    let more = peak() - before;
-    println!("{more} MB");
-    assert!(more < 400, "{more} MB");
+    let after = peak();
+    println!("{before} MB before, at most {after} MB");
+    assert!(after < 500, "{before} MB before, then {after} MB");
     assert_eq!(stored(&world.context, &world.team).await.len(), 9);
     let person = world.context.persons.person(world.team.id, "user-0").await;
     let properties = person.unwrap().unwrap().properties;
