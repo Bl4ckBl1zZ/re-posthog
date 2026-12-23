@@ -22,6 +22,14 @@
         "verified_by_id"
       ]
     },
+    "logs_logsalertconfiguration": {
+      "own": [
+        "consecutive_failures",
+        "first_enabled_at",
+        "next_check_at",
+        "owner_changed_at"
+      ]
+    },
     "logs_teamlogsconfig": {
       "elsewhere": {
         "logs_distinct_id_attribute_key": "PostHog has put it into the list",
