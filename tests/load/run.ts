@@ -172,6 +172,8 @@ const lines = [
     return `| ${path} | ${answers} | ${cells.join(" | ")} |`;
   }),
   "",
+  ...Object.entries(Object.groupBy(load.unanswered, ([, , , why]) => why)).map(([why, all = []]) =>
+    `Without an answer: ${all.length} times "${why}", from ${round(Math.min(...all.map(([ms]) => ms)) / 1000)} to ${round(Math.max(...all.map(([ms]) => ms)) / 1000)} s.`),
   `Generator: ${round(load.generator.cpu_percent_of_one_core)} % of one CPU, ${round(load.generator.cpu_ms_per_1000_events)} ms CPU per 1,000 events, ${round(load.generator.peak_memory_mb)} MB. It runs outside the limits.`,
   "",
 ];

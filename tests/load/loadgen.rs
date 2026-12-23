@@ -119,6 +119,8 @@ enum Outcome {
         at: Duration,
         /// Counts for the timeline.
         events: u32,
+        /// Why there was no answer.
+        failure: &'static str,
     },
     /// The server broke a rule that all SDKs depend on.
     Violation(String),
@@ -466,18 +468,27 @@ impl Shared {
                 retry_after,
             })
         };
-        let none = Reply {
-            status: 0,
-            body: Bytes::new(),
-            retry_after: None,
-        };
-        let reply = answer.await.unwrap_or(none);
+        let mut failure = "";
+        let reply = answer.await.unwrap_or_else(|error| {
+            failure = match (error.is_connect(), error.is_timeout()) {
+                (true, true) => "no connection in time",
+                (true, false) => "connection refused",
+                (false, true) => "no answer in time",
+                (false, false) => "connection broken",
+            };
+            Reply {
+                status: 0,
+                body: Bytes::new(),
+                retry_after: None,
+            }
+        });
         self.report(Outcome::Answer {
             path,
             status: reply.status,
             micros: begin.elapsed().as_micros() as u64,
             at: self.start.elapsed(),
             events,
+            failure,
         });
         // docs/architecture.md, disk log rule 3.
         match reply.status {
@@ -865,8 +876,8 @@ async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer)
     let mut statuses: BTreeMap<&str, BTreeMap<u16, u64>> = BTreeMap::new();
     let mut latency: BTreeMap<&str, Histogram> = BTreeMap::new();
     let mut seconds: Vec<Second> = Vec::new();
-    // Milliseconds since the start, path, events.
-    let mut unanswered: Vec<(u64, &str, u32)> = Vec::new();
+    // Milliseconds since the start, path, events, why.
+    let mut unanswered: Vec<(u64, &str, u32, &str)> = Vec::new();
     // Of the requests sent in each second: how many, the slowest in ms, those without a 200.
     let mut sent: Vec<(u32, u64, u32)> = Vec::new();
     let mut violations: BTreeMap<String, u64> = BTreeMap::new();
@@ -885,6 +896,7 @@ async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer)
                 micros,
                 at,
                 events,
+                failure,
             } => {
                 *statuses.entry(path).or_default().entry(status).or_default() += 1;
                 if status == 200 {
@@ -909,7 +921,7 @@ async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer)
                         second.unanswered += events;
                         // An outage without end shall not fill the memory.
                         if unanswered.len() < 100_000 {
-                            unanswered.push((at.as_millis() as u64, path, events));
+                            unanswered.push((at.as_millis() as u64, path, events, failure));
                         }
                     }
                     _ => second.refused += events,

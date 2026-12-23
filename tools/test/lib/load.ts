@@ -32,8 +32,8 @@ export interface LoadReport {
   /** Events per second since the start: acknowledged, refused, unanswered. */
   timeline: [number, number, number][];
   started_ms: number;
-  /** Requests without an answer: milliseconds since the start, path, events. */
-  unanswered: [number, string, number][];
+  /** Requests without an answer: milliseconds since the start, path, events, why. */
+  unanswered: [number, string, number, string][];
   /** Of the requests sent in each second: how many, the slowest in ms, those without a 200. */
   sent: [number, number, number][];
   generator: { cpu_seconds: number; cpu_percent_of_one_core: number; cpu_ms_per_1000_events: number; peak_memory_mb: number };
