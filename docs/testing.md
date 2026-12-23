@@ -83,8 +83,14 @@ or killed from time to time, the app only in the first half, so that the growth 
 seen in the second. At the end:
 - every acknowledged event is visible exactly once, as in `load`, and every acknowledged exception
 - the webhook got every event it is for, and the chat service got none twice
+- each new error was announced once
 - no jobs or deliveries wait, none failed for good, nothing ended by itself or ran out of memory
 - no container has used more disk than its budget, which grows with the number of events: `BUDGETS` in `tests/soak/run.ts`
+
+23 December 2026, `79d4ad4a`, 27 minutes on a VM with 7 restarts and kills: 64,800 of 64,800 events, 648 recordings, 324
+exceptions and 841 webhook calls, none missing or doubled. The app used up to 46 MB of memory without the page cache,
+Postgres 85 and ClickHouse 251. Not run yet: 6 hours. The disk log takes 2.35 GB for a million of these events, since it
+keeps them for 48 hours.
 
 ## Results of the loss tests
 
