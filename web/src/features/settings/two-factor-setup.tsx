@@ -2,12 +2,14 @@ import { useMemo } from 'react'
 import { encode } from 'uqr'
 
 import { useMutation } from '@/api/mutation'
+import { ApiError } from '@/api/request'
 import { Banner } from '@/components/banner'
 import { Button } from '@/components/button'
 import { CodeBlock, CopyField } from '@/components/code-block'
 import { Field, TextField } from '@/components/field'
 import { Form } from '@/components/form'
 import { PasswordInput } from '@/components/password-input'
+import { ConfirmEmailNotice, useMustConfirmEmail } from '@/features/auth/confirm-email'
 
 import { confirmTwoFactor, startTwoFactor } from './api'
 
@@ -60,12 +62,21 @@ export function ConfirmPassword({
 
 /** Links an authenticator app, checks one code, then shows backup codes. */
 export function TwoFactorSetup({ onDone }: { onDone: () => void }) {
+  const mustConfirm = useMustConfirmEmail()
   const start = useMutation({ mutationFn: startTwoFactor, gcTime: 0 })
   const confirm = useMutation({
     mutationFn: ({ token }: { token: string }) => confirmTwoFactor(token.replaceAll(/\s/g, '')),
     gcTime: 0,
   })
 
+  const refused = start.error instanceof ApiError && start.error.code === 'email_not_verified'
+  if (mustConfirm || refused) {
+    return (
+      <ConfirmEmailNotice>
+        Confirm your e-mail address first, with the link that we sent you. Then come back to this page.
+      </ConfirmEmailNotice>
+    )
+  }
   if (confirm.data) return <BackupCodes codes={confirm.data.backup_codes} onDone={onDone} />
   if (!start.data) {
     return <ConfirmPassword label="Continue" onConfirm={start.mutate} pending={start.isPending} error={start.error} />

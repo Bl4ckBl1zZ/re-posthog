@@ -6,6 +6,7 @@ import { Fragment, lazy, Suspense, useEffect, useState } from 'react'
 import { Button, IconButton } from '@/components/button'
 import { Kbd } from '@/components/page'
 import { Tooltip } from '@/components/tooltip'
+import { ConfirmEmailNotice, useMustConfirmEmail } from '@/features/auth/confirm-email'
 
 import { AccountMenu } from './account-menu'
 import { type FeatureNav, NAV_FOOTER, NAV_GROUPS } from './nav'
@@ -18,6 +19,7 @@ const isMac = /Mac|iPhone|iPad/.test(navigator.userAgent)
 /** Sidebar and content of every page in a project. */
 export function Shell() {
   const teamId = useTeamId()
+  const mustConfirm = useMustConfirmEmail()
   const [palette, setPalette] = useState(false)
   const [drawer, setDrawer] = useState(false)
   const path = useRouterState({ select: (state) => state.location.pathname })
@@ -78,6 +80,11 @@ export function Shell() {
       </header>
 
       <main id="content" tabIndex={-1} className="min-w-0 flex-1 px-4 py-4 outline-none md:px-6 md:py-5">
+        {mustConfirm && (
+          <div className="mb-4">
+            <ConfirmEmailNotice />
+          </div>
+        )}
         <Suspense>
           {/* Nothing of a page is kept for another project: not what was typed, not what is open. */}
           <Fragment key={teamId}>

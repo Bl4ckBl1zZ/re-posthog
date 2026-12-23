@@ -1,7 +1,7 @@
 export type Access = 'none' | 'read' | 'write'
 
 /** What a key can be limited to, in PostHog's names. `write` includes `read`. */
-export const SCOPE_OBJECTS: { object: string; label: string }[] = [
+export const SCOPE_OBJECTS: { object: string; label: string; note?: string }[] = [
   { object: 'action', label: 'Actions' },
   { object: 'annotation', label: 'Annotations' },
   { object: 'cohort', label: 'Cohorts' },
@@ -10,10 +10,10 @@ export const SCOPE_OBJECTS: { object: string; label: string }[] = [
   { object: 'feature_flag', label: 'Feature flags' },
   { object: 'group', label: 'Groups' },
   { object: 'insight', label: 'Insights' },
-  { object: 'organization', label: 'Organisation' },
-  { object: 'organization_member', label: 'Members' },
+  { object: 'organization', label: 'Organisation', note: 'Not whether everyone needs a second factor' },
+  { object: 'organization_member', label: 'Members', note: 'Not invites, and no new members in a project' },
   { object: 'person', label: 'Persons' },
-  { object: 'project', label: 'Project settings' },
+  { object: 'project', label: 'Project settings', note: 'Not who can see the project' },
   { object: 'property_definition', label: 'Property definitions' },
   { object: 'query', label: 'Queries' },
   { object: 'session_recording', label: 'Session recordings' },

@@ -30,6 +30,7 @@ import {
   type PendingInvite,
   removeMember,
   resetMemberPassword,
+  type ResetOptions,
   updateMember,
 } from './api'
 
@@ -69,6 +70,8 @@ export function MembersPage() {
   )
 }
 
+const NO_OPTIONS: ResetOptions = { remove_second_factor: false, remove_api_keys: false }
+
 function Members() {
   const me = useMe()
   const { organization, isAdmin, isOwner } = useCurrentProject()
@@ -78,14 +81,16 @@ function Members() {
   const [removing, setRemoving] = useState<Member | null>(null)
   const [resetting, setResetting] = useState<Member | null>(null)
   const reset = useMutation({
-    mutationFn: (member: Member) => resetMemberPassword(organization.id, member.user.uuid),
+    mutationFn: ({ member, options }: { member: Member; options: ResetOptions }) =>
+      resetMemberPassword(organization.id, member.user.uuid, options),
     gcTime: 0,
-    onSuccess: ({ link }, member) => {
+    onSuccess: ({ link }, { member }) => {
       if (link != null) return
       setResetting(null)
       toast.success('Link sent', `${member.user.email} gets an e-mail to choose a new password.`)
     },
   })
+  const [options, setOptions] = useState(NO_OPTIONS)
   const change = useMutation({
     mutationFn: ({ member, level }: { member: Member; level: Level }) =>
       updateMember(organization.id, member.user.uuid, level),
@@ -172,6 +177,7 @@ function Members() {
               icon={<KeyRound size={14} aria-hidden />}
               onClick={() => {
                 reset.reset()
+                setOptions(NO_OPTIONS)
                 setResetting(member)
               }}
             />
@@ -230,6 +236,23 @@ function Members() {
       >
         <div className="flex flex-col gap-4">
           {resetLink && <CopyField value={resetLink} label="reset link" />}
+          {!resetLink && (
+            <>
+              <Checkbox
+                label="Also remove the second factor"
+                hint="Only if they lost their phone and the backup codes, and you are sure who is asking. Then the password alone is enough to sign in."
+                checked={options.remove_second_factor}
+                onChange={(remove_second_factor) => setOptions({ ...options, remove_second_factor })}
+              />
+              <Checkbox
+                label="Also remove their API keys"
+                hint="If someone else may have used the account. Scripts that use these keys stop working."
+                checked={options.remove_api_keys}
+                onChange={(remove_api_keys) => setOptions({ ...options, remove_api_keys })}
+              />
+              <p className="text-xs text-muted">This happens when they choose the new password, not before.</p>
+            </>
+          )}
           {reset.error && <Banner tone="danger">{reset.error.message}</Banner>}
           <DialogActions>
             {resetLink ? (
@@ -244,7 +267,7 @@ function Members() {
                 <Button
                   variant="primary"
                   loading={reset.isPending}
-                  onClick={() => resetting && reset.mutate(resetting)}
+                  onClick={() => resetting && reset.mutate({ member: resetting, options })}
                 >
                   Make link
                 </Button>

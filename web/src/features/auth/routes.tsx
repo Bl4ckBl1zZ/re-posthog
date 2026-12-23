@@ -45,11 +45,11 @@ const requestReset = createRoute({
   component: lazyRouteComponent(pages, 'RequestResetPage'),
 })
 
-// The server puts these two addresses into its e-mails.
+// The server puts these two addresses and `/verify_email/...` into its e-mails.
 const reset = createRoute({
   getParentRoute: () => rootRoute,
   path: '/reset/$token',
-  component: lazyRouteComponent(pages, 'ResetPage'),
+  component: lazyRouteComponent(() => import('./reset-page'), 'ResetPage'),
 })
 
 const invite = createRoute({
@@ -70,5 +70,11 @@ const newProject = createRoute({
   component: lazyRouteComponent(pages, 'NewProjectPage'),
 })
 
+const verifyEmail = createRoute({
+  getParentRoute: () => signedInRoute,
+  path: '/verify_email/$token',
+  component: lazyRouteComponent(() => import('./verify-email-page'), 'VerifyEmailPage'),
+})
+
 export const publicRoutes = [login, setup, requestReset, reset, invite] as const
-export const signedInRoutes = [twoFactor, newProject] as const
+export const signedInRoutes = [twoFactor, newProject, verifyEmail] as const

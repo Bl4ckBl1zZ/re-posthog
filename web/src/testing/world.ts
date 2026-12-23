@@ -11,6 +11,8 @@ export interface World {
   preflight: Preflight
   user: { id: number; uuid: string; email: string; name: string; password: string }
   totp: boolean
+  /** Whether the person has opened the link in the mail that asks for it. */
+  emailVerified: boolean
   invitedHasAccount: boolean
   organizations: Organization[]
   organizationId: string | null
@@ -67,6 +69,7 @@ export function createWorld(): World {
       password: TEST_PASSWORD,
     },
     totp: false,
+    emailVerified: true,
     invitedHasAccount: false,
     organizations: [
       {

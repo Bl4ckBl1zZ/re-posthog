@@ -16,7 +16,6 @@ import { TwoFactorSetup } from '@/features/settings/two-factor-setup'
 
 import {
   acceptInvite,
-  completeReset,
   displayName,
   type Invite,
   inviteQuery,
@@ -27,6 +26,7 @@ import {
   setCurrentOrganization,
   signUp,
 } from './api'
+import { ConfirmEmailNotice } from './confirm-email'
 import { AuthLayout, TEXT_LINK } from './layout'
 import { NewPasswordField } from './new-password'
 import { safeNext } from './routes'
@@ -151,46 +151,6 @@ export function RequestResetPage() {
   )
 }
 
-export function ResetPage() {
-  const { token } = getRouteApi('/reset/$token').useParams()
-  const complete = useMutation({
-    mutationFn: ({ password }: { password: string }) => completeReset({ token, password }),
-  })
-  // The link itself is only checked together with the new password.
-  if (complete.error instanceof ApiError && complete.error.attr === 'token') {
-    return (
-      <AuthLayout
-        title="This link does not work"
-        description="It has expired or was used before. Reset links work once."
-        footer={backToLogin}
-      >
-        <LinkButton to="/reset" variant="primary">
-          Get a new link
-        </LinkButton>
-      </AuthLayout>
-    )
-  }
-  if (complete.isSuccess) {
-    return (
-      <AuthLayout title="Password changed" description="Sign in with your new password.">
-        <LinkButton to="/login" variant="primary">
-          Go to sign in
-        </LinkButton>
-      </AuthLayout>
-    )
-  }
-  return (
-    <AuthLayout title="Choose a new password">
-      <Form<{ password: string }> onSubmit={complete.mutate} error={complete.error}>
-        <NewPasswordField label="New password" />
-        <Button type="submit" variant="primary" loading={complete.isPending}>
-          Change password
-        </Button>
-      </Form>
-    </AuthLayout>
-  )
-}
-
 export function InvitePage() {
   const { token } = getRouteApi('/signup/$token').useParams()
   const invite = useQuery(inviteQuery(token))
@@ -268,6 +228,7 @@ function JoinSignedIn({ token, invite, name, email }: { token: string; invite: I
   const enter = useEnter()
   const leave = useSignOut()
   const accept = useMutation({ mutationFn: () => acceptInvite(token), onSuccess: () => enter() })
+  const mustConfirm = accept.error instanceof ApiError && accept.error.code === 'email_not_verified'
   const signOutFirst = () => leave.mutate(`/signup/${token}`)
   if (email.toLowerCase() !== invite.target_email.toLowerCase()) {
     return (
@@ -296,7 +257,10 @@ function JoinSignedIn({ token, invite, name, email }: { token: string; invite: I
         </button>
       }
     >
-      <Form onSubmit={() => accept.mutate()} error={accept.error}>
+      <Form onSubmit={() => accept.mutate()} error={mustConfirm ? null : accept.error}>
+        {mustConfirm && (
+          <ConfirmEmailNotice>{`Confirm first that ${email} is yours, with the link that we send you.`}</ConfirmEmailNotice>
+        )}
         <Button type="submit" variant="primary" loading={accept.isPending}>
           Join
         </Button>

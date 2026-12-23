@@ -280,7 +280,7 @@ function PersonalScopes({ value, onChange }: { value: string[]; onChange: (scope
       <Select
         aria-label="Access"
         options={[
-          { value: 'full', label: 'Full access', description: 'Everything you can do' },
+          { value: 'full', label: 'Full access', description: 'All that you can do, except changing who has access' },
           { value: 'limited', label: 'Limited', description: 'Only what you choose' },
         ]}
         value={full ? 'full' : 'limited'}
@@ -288,9 +288,12 @@ function PersonalScopes({ value, onChange }: { value: string[]; onChange: (scope
       />
       {!full && (
         <ul className="max-h-72 overflow-y-auto rounded-md border border-line p-1" aria-label="Access by area">
-          {SCOPE_OBJECTS.map(({ object, label }) => (
+          {SCOPE_OBJECTS.map(({ object, label, note }) => (
             <li key={object} className="flex items-center justify-between gap-3 py-0.5 pl-2">
-              <span>{label}</span>
+              <span className="flex min-w-0 flex-col">
+                {label}
+                {note && <span className="text-xs text-muted">{note}</span>}
+              </span>
               <Select
                 aria-label={`Access to ${label}`}
                 inline

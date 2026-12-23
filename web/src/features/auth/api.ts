@@ -46,6 +46,8 @@ export interface Me {
   uuid: string
   email: string
   name: string
+  /** False until the link in our mail was opened. Missing on older servers. */
+  is_email_verified?: boolean
   has_password: boolean
   is_2fa_enabled: boolean
   /**
@@ -116,8 +118,50 @@ export const acceptInvite = (token: string, body: { name?: string; password?: st
 /** Answers the same whether or not the address has an account. */
 export const requestReset = (email: string) => request<unknown>('POST', '/api/reset/', { body: { email } })
 
-export const completeReset = (body: { token: string; password: string }) =>
-  request<unknown>('POST', '/api/reset/complete/', { body })
+/** What a reset link will do. The lists are empty if the address was confirmed before. */
+export interface ResetInfo {
+  email: string
+  needs_code: boolean
+  is_email_verified: boolean
+  api_keys: { label: string; mask_value: string; created_at: string; last_used_at?: string | null }[]
+  organizations: { id: string; name: string; joined_at: string }[]
+  /** An administrator has chosen these. */
+  removes_second_factor: boolean
+  removes_api_keys: boolean
+}
+
+export const resetInfoQuery = (token: string) =>
+  queryOptions({
+    queryKey: ['reset', token],
+    queryFn: ({ signal }) => request<ResetInfo>('POST', '/api/reset/check/', { body: { token }, signal }),
+    // The form must not change while someone fills it in.
+    staleTime: Infinity,
+    gcTime: 0,
+  })
+
+export interface ResetResult {
+  removed_api_keys: number
+  removed_second_factor: boolean
+  left_organizations: number
+}
+
+/**
+ * Fails with `2fa_required` or `2fa_invalid` for the code, and with `choice_required` as long as
+ * nobody has said what happens to the keys of an account that was never confirmed.
+ */
+export const completeReset = (body: {
+  token: string
+  password: string
+  code?: string
+  remove_api_keys?: boolean
+  leave_organizations: string[]
+}) => request<ResetResult>('POST', '/api/reset/complete/', { body })
+
+export const requestEmailVerification = () => request<unknown>('POST', '/api/users/@me/request_email_verification/')
+
+/** Works only for the person whom the link was sent to. */
+export const verifyEmail = (token: string) =>
+  request<unknown>('POST', '/api/users/@me/verify_email/', { body: { token } })
 
 /** The server remembers the last place, for the next sign-in and for plain links. */
 export const setCurrentTeam = (id: number) =>

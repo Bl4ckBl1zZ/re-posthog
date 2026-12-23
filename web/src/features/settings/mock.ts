@@ -1,5 +1,5 @@
 import { LEVELS, type Level } from '@/features/auth/api'
-import { INVITE_TOKEN, RESET_TOKEN } from '@/features/auth/mock'
+import { INVITE_TOKEN, needsConfirmed, RESET_TOKEN, resetLink } from '@/features/auth/mock'
 import { fail, type MockFeature, page } from '@/testing/mock'
 import { TEST_CODE } from '@/testing/world'
 
@@ -119,6 +119,9 @@ export const mock: MockFeature = (world) => {
     },
     'DELETE /api/projects/:project/': ({ params }) => {
       const id = Number(params.project)
+      const home = world.organizations.find(({ projects }) => projects.some((project) => project.id === id))
+      // Administrators of only the project cannot do this.
+      requireAdmin(home?.membership_level ?? LEVELS.member)
       for (const owner of world.organizations) {
         owner.projects = owner.projects.filter((project) => project.id !== id)
         owner.teams = owner.teams.filter(({ project_id }) => project_id !== id)
@@ -212,9 +215,15 @@ export const mock: MockFeature = (world) => {
       member.level = body.level as Level
       return member
     },
-    'POST /api/organizations/:id/members/:user/password_reset/': () => ({
-      link: world.preflight.email_service_available ? null : `https://analytics.example/reset/${RESET_TOKEN}`,
-    }),
+    'POST /api/organizations/:id/members/:user/password_reset/': ({ body }) => {
+      const mailed = world.preflight.email_service_available
+      Object.assign(resetLink(world), {
+        mailed,
+        removes_second_factor: body.remove_second_factor === true,
+        removes_api_keys: body.remove_api_keys === true,
+      })
+      return { link: mailed ? null : `https://analytics.example/reset/${RESET_TOKEN}` }
+    },
     'DELETE /api/organizations/:id/members/:user/': ({ params }) => {
       const index = others.findIndex(({ user }) => user.uuid === params.user)
       if (index >= 0) others.splice(index, 1)
@@ -258,6 +267,7 @@ export const mock: MockFeature = (world) => {
     }),
     'POST /api/users/@me/two_factor_start_setup/': ({ body }) => {
       requirePassword(body.current_password)
+      needsConfirmed(world)
       const secret = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP'
       return { secret, otpauth_url: `otpauth://totp/Analytics:robin%40example.com?secret=${secret}&issuer=Analytics` }
     },

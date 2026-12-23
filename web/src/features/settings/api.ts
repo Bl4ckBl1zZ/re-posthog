@@ -124,9 +124,18 @@ export const updateMember = (organizationId: string, userUuid: string, level: Le
 export const removeMember = (organizationId: string, userUuid: string) =>
   request<undefined>('DELETE', `/api/organizations/${organizationId}/members/${userUuid}/`)
 
+export interface ResetOptions {
+  /** For someone who has lost their phone and the backup codes. */
+  remove_second_factor: boolean
+  /** For an account that someone else may have used. */
+  remove_api_keys: boolean
+}
+
 /** For someone who cannot sign in. `link` is null if it was sent by e-mail. */
-export const resetMemberPassword = (organizationId: string, userUuid: string) =>
-  request<{ link?: string | null }>('POST', `/api/organizations/${organizationId}/members/${userUuid}/password_reset/`)
+export const resetMemberPassword = (organizationId: string, userUuid: string, options: ResetOptions) =>
+  request<{ link?: string | null }>('POST', `/api/organizations/${organizationId}/members/${userUuid}/password_reset/`, {
+    body: options,
+  })
 
 export const invitesQuery = (organizationId: string) =>
   queryOptions({

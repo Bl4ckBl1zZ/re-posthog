@@ -128,8 +128,6 @@ test('ask for a reset link and use it', async ({ page, world, checkPage }) => {
 test('old links say what to do', async ({ page, world, checkPage }) => {
   world.signedIn = false
   await page.goto('/reset/old')
-  await page.getByLabel('New password').fill('another good one')
-  await page.getByRole('button', { name: 'Change password' }).click()
   await expect(heading(page, 'This link does not work')).toBeVisible()
   await checkPage('reset-expired')
   await page.goto('/signup/old')

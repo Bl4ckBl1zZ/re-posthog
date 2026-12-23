@@ -1,13 +1,28 @@
 import { fail, type MockFeature } from '@/testing/mock'
+import { mockState } from '@/testing/state'
 import { TEST_CODE, type World } from '@/testing/world'
 
-import { LEVELS, type Me } from './api'
+import { LEVELS, type Me, type ResetInfo } from './api'
 
 export const INVITE_TOKEN = 'invite-token'
 /** Whom the invite is for. */
 export const INVITED = 'sam@example.com'
 export const RESET_TOKEN = 'reset-token'
+export const VERIFY_TOKEN = 'verify-token'
 export const BACKUP_CODE = 'backup-01'
+
+/** What belongs to the reset link. Tests change it. */
+export const resetLink = mockState((world) => ({
+  usedUp: false,
+  /** An administrator who passes the link on by hand proves nothing about the address. */
+  mailed: true,
+  removes_second_factor: false,
+  removes_api_keys: false,
+  api_keys: [] as ResetInfo['api_keys'],
+  organizations: world.organizations.map(({ id, name, created_at }) => ({ id, name, joined_at: created_at })),
+}))
+/** Links to confirm an address. */
+export const verifyLink = mockState(() => ({ usedUp: false }))
 
 export function toMe(world: World): Me {
   const current = world.organizations.find(({ id }) => id === world.organizationId)
@@ -15,6 +30,7 @@ export function toMe(world: World): Me {
   const { password: _password, ...user } = world.user
   return {
     ...user,
+    is_email_verified: world.emailVerified,
     has_password: true,
     is_2fa_enabled: world.totp,
     organization,
@@ -41,8 +57,18 @@ const checkInvite = (token: string | undefined) => {
   if (token !== INVITE_TOKEN) throw fail(404, 'not_found', 'Not found.')
 }
 
-const checkReset = (token: unknown) => {
-  if (token !== RESET_TOKEN) throw fail(400, 'invalid_token', 'This link has expired.', 'token')
+const INVALID_LINK = ['invalid_token', 'This link is not valid any more. Ask for a new one.', 'token'] as const
+/** The link, and whether it needs a code. Throws if it does not work any more. */
+const findReset = (world: World, token: unknown) => {
+  const link = resetLink(world)
+  if (token !== RESET_TOKEN || link.usedUp) throw fail(400, ...INVALID_LINK)
+  return { link, needsCode: link.mailed && !world.emailVerified && world.totp && !link.removes_second_factor }
+}
+
+/** As on the server: only where it can send mail. */
+export function needsConfirmed(world: World) {
+  if (world.emailVerified || !world.preflight.email_service_available) return
+  throw fail(400, 'email_not_verified', 'Confirm your e-mail address first, with the link that we send you.')
 }
 
 export const mock: MockFeature = (world) => ({
@@ -92,6 +118,7 @@ export const mock: MockFeature = (world) => ({
   'POST /api/signup/': ({ body }) => {
     checkPassword(body.password)
     world.preflight.initiated = true
+    world.emailVerified = false
     world.signedIn = true
     world.user = {
       ...world.user,
@@ -139,6 +166,7 @@ export const mock: MockFeature = (world) => ({
       if (world.user.email !== INVITED) {
         throw fail(400, 'invalid_recipient', 'This invite is for another e-mail address.')
       }
+      needsConfirmed(world)
     } else {
       if (world.invitedHasAccount) throw fail(400, 'account_exists', 'This address has an account. Sign in first.')
       checkPassword(body.password)
@@ -148,10 +176,56 @@ export const mock: MockFeature = (world) => ({
     return { success: true }
   },
   'POST /api/reset/': () => ({ success: true }),
+  'POST /api/reset/check/': ({ body }): ResetInfo => {
+    const { link, needsCode } = findReset(world, body.token)
+    return {
+      email: world.user.email,
+      needs_code: needsCode,
+      is_email_verified: world.emailVerified,
+      api_keys: world.emailVerified ? [] : link.api_keys,
+      organizations: world.emailVerified ? [] : link.organizations,
+      removes_second_factor: link.removes_second_factor,
+      removes_api_keys: link.removes_api_keys,
+    }
+  },
   'POST /api/reset/complete/': ({ body }) => {
-    checkReset(body.token)
+    const { link, needsCode } = findReset(world, body.token)
     checkPassword(body.password)
+    if (needsCode) {
+      if (body.code === undefined) throw fail(400, '2fa_required', 'Enter a code of your authenticator app or a backup code.', 'code')
+      // The same words as when signing in, so `attr` is not the name of the field here.
+      if (body.code !== TEST_CODE && body.code !== BACKUP_CODE) {
+        throw fail(400, '2fa_invalid', 'This code is not valid, or was used already.', 'token')
+      }
+    }
+    if (!world.emailVerified && !link.removes_api_keys && body.remove_api_keys === undefined && link.api_keys.length > 0) {
+      throw fail(400, 'choice_required', 'This account has API keys. Say whether to remove them.', 'remove_api_keys')
+    }
+    const removesKeys = link.removes_api_keys || body.remove_api_keys === true
+    const leaving = (body.leave_organizations ?? []) as string[]
+    const removed_second_factor = link.removes_second_factor && world.totp
+    const left = world.organizations.filter(({ id }) => leaving.includes(id)).length
+    world.organizations = world.organizations.filter(({ id }) => !leaving.includes(id))
+    if (removed_second_factor) world.totp = false
+    if (link.mailed) world.emailVerified = true
+    link.usedUp = true
     world.user.password = String(body.password)
+    return {
+      success: true,
+      removed_api_keys: removesKeys ? link.api_keys.length : 0,
+      removed_second_factor,
+      left_organizations: left,
+    }
+  },
+  'POST /api/users/@me/request_email_verification/': () => {
+    if (!world.preflight.email_service_available) throw fail(400, 'email_not_available', 'This server cannot send mail.')
+    return { success: true }
+  },
+  'POST /api/users/@me/verify_email/': ({ body }) => {
+    const link = verifyLink(world)
+    if (body.token !== VERIFY_TOKEN || link.usedUp) throw fail(400, ...INVALID_LINK)
+    link.usedUp = true
+    world.emailVerified = true
     return { success: true }
   },
 })
