@@ -159,6 +159,20 @@ If a database is too damaged to start, `docker compose down` and remove only its
 volume (`docker volume rm re-posthog_clickhouse-data`), then the same: `install` and
 `restore <backup> --keep-log`.
 
+## Deleting a project
+
+A project, an environment or an organisation that someone deletes is gone at once for everyone,
+and its tokens are refused. Its data stays for 24 hours. Until then an instance admin can bring it
+back with `POST /api/instance/deletions/<id>/cancel/`; the list is at `GET /api/instance/deletions/`.
+
+Then the job `data.delete_due` deletes everything with the ids of its environments from Postgres,
+ClickHouse and the files, and counts what is left. The state is `done` only if that is nothing. If
+the server stops or a database is away, it goes on later. It waits while a migration is open.
+
+- Recordings can no longer be opened at once. Their files are erased within 7 days.
+- Backups keep the data until they expire. Files that a batch export wrote elsewhere stay there.
+- The row in the list stays, with the name of the project and the id of the user.
+
 ## Memory
 Measured with 2 CPUs on arm64, in MB, as `docker stats` shows it. "Loaded" is after
 3 million events (245 MB on disk) and seven typical queries. The last columns are
