@@ -230,6 +230,16 @@ endpoint, with the fields and results of PostHog. The code is in `crates/query/s
 - `properties.$virt_is_bot`, `$virt_bot_name`, `$virt_bot_operator`, `$virt_traffic_type` and
   `$virt_traffic_category` work in all queries and filters, by the user agent. PostHog also
   knows the networks of some crawlers, and rules of the project. The list is `hogql/bots.txt`.
+- Speed, measured with 30 million events in 60 days (15 million a month), ClickHouse with 2 CPUs and
+  2 GB, one tile at a time and compared with the period before. Each tile of the page takes at most
+  2.2 s for 7 days (2.6 s for the first one after a start of ClickHouse) and at most 3.7 s for 30
+  days, except "Pages" (known limit): 7.9 s for 30 days.
+  The whole page, whose tiles come at once and take turns, was there after 8 s for 7 days and 21 to
+  23 s for 30 days. The numbers at the top are slower with a filter by country (7 s for 30 days) or
+  channel (12 s), since the events are read then.
+- "Pages" could be faster with a table of the page views of each session and path, filled like
+  `sessions`. It would need the same care when events are deleted, repeated or late, so it is not
+  built.
 - Not there: `includeTrafficMetrics`, `sampling`, and the fields that say how a result was made (`preComputeStrategy`).
 
 ## Limits when running

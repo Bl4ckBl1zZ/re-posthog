@@ -205,7 +205,7 @@ is missing or gone (`tests/skipped.rs`, which calls `tools/test/skipped list`). 
 | `app-deletion tests::neighbours_with_similar_ids_keep_everything_in_s3` | Needs an S3 store, and empties it | `skipped s3` | Passed |
 | `app-api::whole_move surveys::nobody_is_asked_twice` | Needs a browser | `tools/test/run survey-move` | Passed, 54 s |
 | `app-query::insight_speed fill`, `app-query::insight_speed measure`, `app-query::insight_speed long`, `app-query::insight_speed load`, `app-query::insight_speed pressure` | 90 million events | `tools/test/insight-speed` | Run by E1, N1 and N5, result to come |
-| `app-query::web_speed measure`, `app-query::web_speed web_page` | The same events | `tools/test/insight-speed web` | Run by E1, N1 and N5, result to come |
+| `app-query::web_speed measure`, `app-query::web_speed web_page` | The same events | `tools/test/insight-speed web` | With 30 million events, on 23 December: no query failed, times in [hogql.md](hogql.md#web-analytics). With 90 million: result to come |
 | `app-cohorts::speed fill`, `app-cohorts::speed measure`, `app-cohorts::speed clean_up` | The same events and a million persons | `tools/test/insight-speed cohorts` | Passed on 23 December. 32 cohorts one after the other take 105 s, the slowest 11 s, with at most 147 MB. While people query without a break, the slowest three take 60 to 70 s each. Before calculations stopped to pause after 30 s, the slowest was not done after 200 s |
 | `app-migrate::history_speed measure` | Takes an hour | `tools/test/history-speed` | Run by A3 with 60 million events, result to come |
 | `app-ai::large_texts a_day_with_large_prompts` | Takes minutes, and measures | By hand: `cargo nextest run -p app-ai --test large_texts --run-ignored only` | Result to come |
