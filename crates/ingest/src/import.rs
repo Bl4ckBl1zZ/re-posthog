@@ -93,5 +93,7 @@ async fn store(clickhouse: &ClickHouse, rows: Rows, run: &str) -> Result<(), cli
     let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
     let token = format!("import:{run}:{hash}");
     // All sessions are made again after a migration.
-    rows::insert(clickhouse, data, &token, TIMEOUT, true).await
+    // Whether a repeated batch is really there is not looked up for each one: `verify` compares
+    // all events, and a new `run` stores them again.
+    rows::insert(clickhouse, data, &token, TIMEOUT, true, false).await
 }
