@@ -84,7 +84,7 @@ async fn finds_everything_in_the_fixtures() {
             ],
             &[
                 "warning users [users 3]",
-                "needs a link to set a password",
+                "an administrator makes a link",
                 "(1)",
             ],
             &["warning schema [posthog_team.fork_only_setting]", "(1)"],

@@ -1279,9 +1279,10 @@ async fn an_organisation_can_turn_links_off() {
     let on = json!({"enabled": true});
     let link = api.ok("PATCH", &path, on.clone()).await;
     let link = format!("/api/shared/{}/", link["access_token"].as_str().unwrap());
+    let organization = testing::own_organization(&api.context, &api.team).await;
     let set = async |allowed: bool| {
         sqlx::query("UPDATE organizations SET allow_publicly_shared_resources = $2 WHERE id = $1")
-            .bind(api.team.organization_id)
+            .bind(organization)
             .bind(allowed)
             .execute(&api.context.postgres)
             .await

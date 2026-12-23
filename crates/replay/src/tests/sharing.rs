@@ -150,9 +150,10 @@ async fn sharing_at_once_makes_one_link() {
 #[tokio::test]
 async fn an_organisation_can_turn_links_off() {
     let (s, _, token) = shared().await;
+    let organization = app_core::testing::own_organization(&s.context, &s.team).await;
     let set = async |allowed: bool| {
         sqlx::query("UPDATE organizations SET allow_publicly_shared_resources = $2 WHERE id = $1")
-            .bind(s.team.organization_id)
+            .bind(organization)
             .bind(allowed)
             .execute(&s.context.postgres)
             .await

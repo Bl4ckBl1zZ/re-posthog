@@ -166,7 +166,7 @@ async fn a_fork() {
             // 2 has a password too, 7 was made without any way in.
             &[
                 "warning users [users 1, 3, 7]",
-                "needs a link to set a password",
+                "an administrator makes a link",
                 "(3)",
             ],
             &["warning users [users 1]", "clock is off", "(1)"],

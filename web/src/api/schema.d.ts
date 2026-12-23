@@ -419,7 +419,7 @@ export interface paths {
         delete: operations["deleteOrganization"];
         options?: never;
         head?: never;
-        /** Needs an admin, and a session to change `enforce_2fa`. */
+        /** Needs an admin, and a session to change anything but the name. */
         patch: operations["updateOrganization"];
         trace?: never;
     };
@@ -447,12 +447,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Needs an admin. Invites above the caller's level are left out. */
+        /**
+         * Needs an admin, or `members_can_invite`: then only one's own. Invites above the
+         *     caller's level are left out.
+         */
         get: operations["listInvites"];
         put?: never;
         /**
-         * Needs an admin. Works for 3 days, and replaces an earlier invite for the same
-         *     address. Needs a session.
+         * Needs an admin, or `members_can_invite`, and a session. Works for 3 days, and replaces
+         *     an earlier invite for the same address.
          */
         post: operations["createInvite"];
         delete?: never;
@@ -471,7 +474,10 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Needs an admin. An invite above the caller's level is not found. */
+        /**
+         * Needs an admin, or `members_can_invite`: then only one's own. An invite above the
+         *     caller's level is not found.
+         */
         delete: operations["deleteInvite"];
         options?: never;
         head?: never;
@@ -485,7 +491,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Every member can see the others. */
+        /** Every member can see the others, unless `members_can_see_org_members` is off. */
         get: operations["listMembers"];
         put?: never;
         post?: never;
@@ -551,7 +557,10 @@ export interface paths {
         };
         get: operations["listOrganizationProjects"];
         put?: never;
-        /** Needs an admin. The project gets one environment with the same id. */
+        /**
+         * Needs an admin, or `members_can_create_projects`. The project gets one environment with
+         *     the same id. A member who makes one is an admin of the project.
+         */
         post: operations["createOrganizationProject"];
         delete?: never;
         options?: never;
@@ -626,7 +635,7 @@ export interface paths {
         /** Projects of all organisations that the caller can access. */
         get: operations["listProjects"];
         put?: never;
-        /** In the current organisation. Needs an admin of it. */
+        /** In the current organisation. Needs an admin of it, or `members_can_create_projects`. */
         post: operations["createProject"];
         delete?: never;
         options?: never;
@@ -7071,6 +7080,10 @@ export interface components {
         /** @enum {string} */
         Order: "last_seen" | "first_seen" | "occurrences" | "users" | "sessions";
         Organization: {
+            /** @description Without it no link works for people without an account. */
+            allow_publicly_shared_resources: boolean;
+            /** @description Only people with an address of these domains get in. Empty: everybody can. */
+            allowed_domains: string[];
             /** Format: date-time */
             created_at: string;
             /** @description Members without a second factor cannot access the organisation. */
@@ -7079,6 +7092,14 @@ export interface components {
             id: string;
             /** Format: int64 */
             member_count: number;
+            /** @description Without it only admins can. */
+            members_can_create_projects: boolean;
+            /** @description As members, and they only see their own invites. Without it only admins can. */
+            members_can_invite: boolean;
+            /** @description Without it members see themselves, and those who are listed in the same project. */
+            members_can_see_org_members: boolean;
+            /** @description Without it only those of admins work here. Flags for server SDKs work with any. */
+            members_can_use_personal_api_keys: boolean;
             /**
              * Format: int32
              * @description 1 member, 8 admin, 15 owner.
@@ -9412,8 +9433,19 @@ export interface components {
             level: number;
         };
         UpdateOrganization: {
+            allow_publicly_shared_resources?: boolean | null;
+            /**
+             * @description Such as `example.com`, which does not include `mail.example.com`. Has to include that
+             *     of the caller. Empty: everybody can get in.
+             */
+            allowed_domains?: string[] | null;
             /** @description Only someone with a second factor can turn this on. */
             enforce_2fa?: boolean | null;
+            members_can_create_projects?: boolean | null;
+            /** @description Turning it off also deletes the open invites of members. */
+            members_can_invite?: boolean | null;
+            members_can_see_org_members?: boolean | null;
+            members_can_use_personal_api_keys?: boolean | null;
             name?: string | null;
         };
         UpdatePersonalKey: {
@@ -9495,6 +9527,8 @@ export interface components {
             is_staff: boolean;
             name: string;
             organization?: components["schemas"]["Organization"] | null;
+            /** @description Why `organization` is null, if a setting of it keeps the user out. */
+            organization_refusal?: string | null;
             organizations: components["schemas"]["OrganizationBasic"][];
             /** @description Kept for the web app. */
             settings: Record<string, never>;
