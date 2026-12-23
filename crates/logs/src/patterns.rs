@@ -4,7 +4,10 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
-use serde_json::{Map, Value};
+use serde_json::Value;
+use serde_json::value::RawValue;
+
+use crate::rows::fields;
 
 /// Longer texts are cut before they are compared.
 pub const MAX_TEXT: usize = 1000;
@@ -49,14 +52,17 @@ static MASK: LazyLock<Option<Regex>> = LazyLock::new(|| {
 
 /// What a log says: in JSON the message, if there is one.
 fn message(body: &str) -> String {
-    let fields: Option<Map<String, Value>> = Some(body)
+    let found = Some(body)
         .filter(|body| body.starts_with('{'))
-        .and_then(|body| serde_json::from_str(body).ok());
-    let text = fields.as_ref().and_then(|fields| {
-        let mut texts = ["message", "msg", "event"].iter();
-        texts.find_map(|key| fields.get(*key)?.as_str().filter(|text| !text.is_empty()))
-    });
-    let words = text.unwrap_or(body).split_whitespace();
+        .and_then(|body| fields(body, ["message", "msg", "event"]));
+    let text = found
+        .into_iter()
+        .flatten()
+        .find_map(|raw: Option<&RawValue>| {
+            let text = serde_json::from_str::<String>(raw?.get()).ok()?;
+            (!text.is_empty()).then_some(text)
+        });
+    let words = text.as_deref().unwrap_or(body).split_whitespace();
     words.collect::<Vec<_>>().join(" ")
 }
 

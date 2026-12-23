@@ -8,6 +8,8 @@ use std::hash::{Hash as _, Hasher as _};
 use app_core::ids::TeamId;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Serialize;
+use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use siphasher::sip::SipHasher13;
 use uuid::Uuid;
@@ -742,7 +744,6 @@ fn level_in(body: &str) -> Option<&'static str> {
     if !body.trim_start().starts_with('{') {
         return None;
     }
-    let body: Value = serde_json::from_str(body).ok()?;
     let keys = [
         "level",
         "severity",
@@ -750,13 +751,80 @@ fn level_in(body: &str) -> Option<&'static str> {
         "config.log_level",
         "levelname",
     ];
-    keys.iter().find_map(|key| level(body.get(key)?.as_str()?))
+    let found = fields(body, keys)?;
+    let text = |raw: &RawValue| serde_json::from_str::<String>(raw.get()).ok();
+    found.into_iter().find_map(|raw| level(&text(raw?)?))
+}
+
+/// These fields of a JSON object, as they are written. Of several with one name the last one
+/// counts. The others are not kept: small values take about 90 times as much memory as their
+/// text. `None`: it is no object.
+pub(crate) fn fields<'a, const N: usize>(
+    json: &'a str,
+    names: [&str; N],
+) -> Option<[Option<&'a RawValue>; N]> {
+    struct Fields<'n, const N: usize>([&'n str; N]);
+
+    impl<'de, const N: usize> Visitor<'de> for Fields<'_, N> {
+        type Value = [Option<&'de RawValue>; N];
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut found = [None; N];
+            while let Some(key) = map.next_key::<String>()? {
+                match self.0.iter().position(|name| *name == key) {
+                    Some(at) => found[at] = Some(map.next_value()?),
+                    None => _ = map.next_value::<IgnoredAny>()?,
+                }
+            }
+            Ok(found)
+        }
+    }
+
+    let mut json = serde_json::Deserializer::from_str(json);
+    let found = json.deserialize_map(Fields(names)).ok()?;
+    json.end().ok()?;
+    Some(found)
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_level_is_found_in_json() {
+        for (body, expected) in [
+            (r#"{"level":"warn","severity":"error"}"#, Some("warn")),
+            (r#" {"severity":"ERROR","level":3} "#, Some("error")),
+            (r#"{"level":"info","lev\u0065l":"error"}"#, Some("error")),
+            (r#"{"level":"what","levelname":"Critical"}"#, Some("fatal")),
+            (
+                r#"{"log.level":"debug","a":{"level":"error"}}"#,
+                Some("debug"),
+            ),
+            (r#"{"a":{"level":"error"}}"#, None),
+            (r#"{"level":"error""#, None),
+            (r#"{"level":"error"} x"#, None),
+            (r#"["level","error"]"#, None),
+            ("level error", None),
+        ] {
+            assert_eq!(level_in(body), expected, "{body}");
+        }
+        // As values, this would need 900 MB.
+        let body = format!(
+            r#"{{"a":[{}{{}}],"level":"warn"}}"#,
+            r#"{"":1},"#.repeat(1_400_000)
+        );
+        assert_eq!(level_in(&body), Some("warn"));
+        assert_eq!(
+            fields(&body, ["a"]).unwrap()[0].unwrap().get().len(),
+            body.len() - 21
+        );
+    }
 
     /// A long name of a service is not repeated for each attribute.
     #[test]

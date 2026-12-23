@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::filters::Facet;
+use crate::rows::fields;
 
 const MAX_LOGS: u64 = 2000;
 
@@ -334,12 +335,10 @@ impl Custom {
             return row[&self.source][&self.path].clone();
         }
         let body = row["body"].as_str().unwrap_or_default();
-        let body: Value = serde_json::from_str(body).unwrap_or_default();
         let mut parts = self.path.split('.');
-        parts
-            .try_fold(&body, |value, part| value.get(part))
-            .cloned()
-            .unwrap_or_default()
+        let found = parts.try_fold(body, |json, part| Some(fields(json, [part])?[0]?.get()));
+        let found = found.and_then(|json| serde_json::from_str(json).ok());
+        found.unwrap_or_default()
     }
 }
 
