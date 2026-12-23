@@ -315,7 +315,7 @@ fn unfit(old: &Old) -> Option<&'static str> {
     let filters = old.get("filters");
     if filters["source"]
         .as_str()
-        .is_some_and(|name| name != "events")
+        .is_some_and(|name| !["events", "internal-events"].contains(&name))
     {
         return Some("wait for something else than events. They stay switched off");
     }
@@ -352,7 +352,17 @@ fn filter_of(old: &Old) -> Value {
     Value::Object(filters)
 }
 
+/// Also those that only tell of issues, which are destinations here.
 fn is_destination(old: &Old) -> bool {
+    if old.text("type") == Some("internal_destination") {
+        let events = old.get("filters")["events"].as_array();
+        let is_ours = |event: &Value| {
+            event["id"]
+                .as_str()
+                .is_some_and(app_destinations::is_internal)
+        };
+        return events.is_some_and(|events| !events.is_empty() && events.iter().all(is_ours));
+    }
     [None, Some("destination")].contains(&old.text("type"))
 }
 
@@ -367,11 +377,11 @@ fn destination(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         Vec::new()
     };
     match old.text("type") {
-        None | Some("destination") => {}
+        _ if is_destination(old) => {}
         Some("internal_destination") => {
             return left(
                 severity,
-                "tell of things inside PostHog, such as issues or activity. Not copied",
+                "tell of things inside PostHog that the new instance does not tell of. Not copied",
             );
         }
         Some("transformation") => {
@@ -380,7 +390,7 @@ fn destination(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
                 "change events when they arrive, which the new instance does not do. Not copied",
             );
         }
-        Some(_) => {
+        _ => {
             return left(
                 severity,
                 "run in the browser of visitors or elsewhere. The new instance has nothing like \

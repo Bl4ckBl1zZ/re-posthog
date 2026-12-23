@@ -324,6 +324,10 @@ pub const COPIED: &[&str] = &[
     "posthog_llmpromptlabel",
     // Read again from the text of the prompt.
     "posthog_llmpromptdependency",
+    "posthog_experiment",
+    "posthog_experimentholdout",
+    "posthog_experimentsavedmetric",
+    "posthog_experimenttosavedmetric",
     "posthog_errortrackingissue",
     "posthog_errortrackingissuefingerprintv2",
     "posthog_errortrackingissueassignment",

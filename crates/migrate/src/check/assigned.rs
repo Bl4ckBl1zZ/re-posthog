@@ -63,7 +63,6 @@ const LEFT: &[(&str, &str)] = &[
         "posthog_featureflagdashboards",
         "links between flags and dashboards",
     ),
-    ("posthog_experimentholdout", "holdout groups of experiments"),
     ("posthog_buttontile", "buttons on dashboards"),
     (
         "posthog_errortrackingstackframe",

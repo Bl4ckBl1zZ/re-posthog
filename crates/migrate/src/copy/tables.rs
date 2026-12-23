@@ -719,6 +719,7 @@ const LATER: &[&[Spec]] = &[
     super::prompts::SPECS,
     super::early_access::SPECS,
     super::errors::SPECS,
+    super::experiments::SPECS,
 ];
 
 /// Everything after the persons.
@@ -758,6 +759,16 @@ pub const NUMBERED: &[(&str, &[&str])] = &[
     ("annotations", &["posthog_annotation"]),
     ("recording_playlists", &["posthog_sessionrecordingplaylist"]),
     ("subscriptions", &["posthog_subscription"]),
+    ("experiments", &["posthog_experiment"]),
+    ("experiment_holdouts", &["posthog_experimentholdout"]),
+    (
+        "experiment_saved_metrics",
+        &["posthog_experimentsavedmetric"],
+    ),
+    (
+        "experiment_saved_metric_links",
+        &["posthog_experimenttosavedmetric"],
+    ),
 ];
 
 fn organisation(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {

@@ -288,12 +288,6 @@ pub const OTHERS: &[(&str, &str, &str, bool)] = &[
         false,
     ),
     (
-        "posthog_experiment",
-        "NOT coalesce(deleted, false)",
-        "experiments; their flags are copied",
-        false,
-    ),
-    (
         "posthog_survey",
         "NOT archived",
         "surveys; the answers are events and are copied",

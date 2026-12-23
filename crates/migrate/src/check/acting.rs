@@ -41,7 +41,8 @@ pub async fn acting(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
     for (kind, count) in functions {
         let kind = kind.unwrap_or_default();
         if kind == "=internal_destination" {
-            let reason = "tell of things inside PostHog. Only those of alerts are copied";
+            let reason =
+                "tell of things inside PostHog. Only those of alerts and of issues are copied";
             section.warn("destinations", "internal", reason, count);
         } else if kind.starts_with('=') {
             let reason = "run in the browser of visitors or elsewhere, and are not copied";

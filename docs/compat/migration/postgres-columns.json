@@ -17802,5 +17802,128 @@
   },
   "removed": {},
   "dropped_in": null
+ },
+ "posthog_experimentsavedmetric": {
+  "models": [
+   "experiments.ExperimentSavedMetric"
+  ],
+  "columns": {
+   "id": {
+    "type": "bigint identity",
+    "null": false,
+    "pk": true,
+    "unique": false,
+    "since": "from the model"
+   },
+   "name": {
+    "type": "varchar(400)",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "description": {
+    "type": "varchar(400)",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "team_id": {
+    "type": "FK -> posthog.team",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "query": {
+    "type": "jsonb",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "metadata": {
+    "type": "jsonb",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "created_by_id": {
+    "type": "FK -> settings.AUTH_USER_MODEL",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "created_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "updated_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   }
+  },
+  "removed": {},
+  "dropped_in": null
+ },
+ "posthog_experimenttosavedmetric": {
+  "models": [
+   "experiments.ExperimentToSavedMetric"
+  ],
+  "columns": {
+   "id": {
+    "type": "bigint identity",
+    "null": false,
+    "pk": true,
+    "unique": false,
+    "since": "from the model"
+   },
+   "experiment_id": {
+    "type": "FK -> experiments.experiment",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "saved_metric_id": {
+    "type": "FK -> experiments.experimentsavedmetric",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "metadata": {
+    "type": "jsonb",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "created_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "updated_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   }
+  },
+  "removed": {},
+  "dropped_in": null
  }
 }
