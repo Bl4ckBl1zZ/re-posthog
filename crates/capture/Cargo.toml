@@ -20,15 +20,20 @@ brotli.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 crc32c.workspace = true
+# These three decide how PostHog reads timestamps, which are part of the event key.
+dateparser.workspace = true
 flate2.workspace = true
+form_urlencoded.workspace = true
 futures.workspace = true
+jiff.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 rustix.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["unbounded_depth"] }
 sqlx.workspace = true
 thiserror.workspace = true
+time.workspace = true
 tokio-util.workspace = true
 tokio.workspace = true
 tower-http.workspace = true
@@ -42,6 +47,8 @@ zstd.workspace = true
 app-core = { workspace = true, features = ["testing"] }
 http-body-util.workspace = true
 proptest.workspace = true
+lz-str.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
 wiremock.workspace = true
