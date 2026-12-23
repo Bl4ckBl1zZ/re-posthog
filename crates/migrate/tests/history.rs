@@ -583,10 +583,25 @@ async fn recordings_are_copied_from_all_stores() {
     );
     let run = history.fixture.run(&["copy", "--recordings"]).await;
     assert_eq!(run.code, 3, "{}", run.said);
+    // It is noted here, and a job of the server removes it.
+    let noted: Vec<(i64, String)> =
+        sqlx::query_as("SELECT team_id, session_id FROM recording_deletions")
+            .fetch_all(&history.fixture.target)
+            .await
+            .unwrap();
+    assert_eq!(noted, [(ONE, "session-b".to_owned())]);
+    let jobs: Vec<String> =
+        sqlx::query_scalar("SELECT payload::text FROM jobs WHERE kind = 'replay.delete'")
+            .fetch_all(&history.fixture.target)
+            .await
+            .unwrap();
+    assert!(jobs.iter().any(|job| job.contains("session-b")), "{jobs:?}");
     let mut found = history.recordings().await;
-    found.remove("session-lts");
     let mut want = expected();
-    want.remove("session-b");
+    for id in ["session-lts", "session-b"] {
+        found.remove(id);
+        want.remove(id);
+    }
     assert_eq!(found, want);
     history.end().await;
 }
