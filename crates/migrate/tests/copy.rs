@@ -809,6 +809,12 @@ async fn properties_of_any_depth_are_copied() {
                  '{{\"deep\": {deep}, \"plan\": {{\"n\": [1]}}}}', false, 0, false); \
              INSERT INTO posthog_persondistinctid (id, distinct_id, person_id, team_id, version) \
              VALUES (1000, 'deep-1', 1000, 2, 0); \
+             INSERT INTO posthog_person (id, uuid, team_id, created_at, properties, is_identified, version, is_deleted) \
+             SELECT 1001, '00000000-0000-4000-9000-000000000002', 2, '2025-02-01Z', \
+                 jsonb_build_object('heavy', jsonb_agg('{{\"\": 1}}'::jsonb)), false, 0, false \
+                 FROM generate_series(1, 5000); \
+             INSERT INTO posthog_persondistinctid (id, distinct_id, person_id, team_id, version) \
+             VALUES (1001, 'heavy-1', 1001, 2, 0); \
              INSERT INTO posthog_group (id, team_id, group_type_index, group_key, group_properties, created_at, version) \
              VALUES (1000, 1, 0, 'deep-group', '{{\"deep\": {deep}, \"name\": \"x\"}}', '2025-02-01Z', 0)"
         ))
@@ -843,8 +849,15 @@ async fn properties_of_any_depth_are_copied() {
     let group = "SELECT properties FROM groups WHERE group_key = 'deep-group'";
     let wanted = json!({"deep": deep, "name": "x"});
     assert_eq!(rows(&fixture, group).await, json!([{"properties": wanted}]));
-    // The same is said to be the same.
+    // The same is said to be the same. Who is too large for a check is counted, and blocks nothing.
     let run = fixture.run(&["verify", "--format", "json"]).await;
+    let all = common::findings(&run.report());
+    let left_out = "info flags [environment 2] persons were left out of the sample for flags";
+    let mut notes = all.iter().filter(|one| one.starts_with(left_out));
+    assert!(
+        notes.next().is_some_and(|one| one.ends_with("(1)")),
+        "{all:#?}"
+    );
     let found = of(&run);
     assert!(
         !found.iter().any(|one| one.starts_with("\"blocker\"")),

@@ -318,8 +318,9 @@ async fn teams(target: &TargetProgress) -> Result<Vec<(i64, i64, String)>, CopyE
     Ok(sqlx::query_as(sql).fetch_all(target.pool()).await?)
 }
 
-/// Persons from all over the table: the next ones after numbers that are evenly apart.
-async fn sample(ctx: &Ctx<'_>, team: i64) -> Result<Vec<Sampled>, SourceError> {
+/// Persons from all over the table: the next ones after numbers that are evenly apart. Also those
+/// of them that are left out, because their properties are too large.
+async fn sample(ctx: &Ctx<'_>, team: i64) -> Result<(Vec<Sampled>, Vec<Uuid>), SourceError> {
     let table = ident(&ctx.schema.person_table);
     let live = if ctx.schema.has(&ctx.schema.person_table, "is_deleted") {
         "AND NOT p.is_deleted"
@@ -344,22 +345,22 @@ async fn sample(ctx: &Ctx<'_>, team: i64) -> Result<Vec<Sampled>, SourceError> {
     );
     type Row = (i64, Uuid, DateTime<Utc>, String, Option<String>);
     let rows: Vec<Row> = ctx.source.persons.query(sql).bind(team).all().await?;
-    let rows = rows
-        .into_iter()
-        .map(|(id, uuid, created_at, text, distinct_id)| {
-            // All of the sample are in memory together.
-            if app_core::json::weight(&text) > HEAVIEST {
-                return None;
-            }
-            Some(Sampled {
+    let (mut persons, mut heavy) = (Vec::new(), Vec::new());
+    for (id, uuid, created_at, text, distinct_id) in rows {
+        // All of the sample are in memory together.
+        if app_core::json::weight(&text) > HEAVIEST {
+            heavy.push(uuid);
+        } else if let Some(sent) = copy::Sent::read(&text) {
+            persons.push(Sampled {
                 id,
                 uuid,
                 created_at,
-                properties: copy::Sent::read(&text)?.properties,
+                properties: sent.properties,
                 distinct_id,
-            })
-        });
-    Ok(rows.flatten().collect())
+            });
+        }
+    }
+    Ok((persons, heavy))
 }
 
 type Rows = (Vec<FlagRow>, Vec<CohortRow>);
@@ -681,7 +682,10 @@ async fn flags(
         .await?;
         let old = Definitions::new(old_flags, old_cohorts, types.clone());
         let new = Definitions::new(new_flags, new_cohorts, types.clone());
-        let sample = sample(ctx, team).await?;
+        let (sample, heavy) = sample(ctx, team).await?;
+        let reason = "persons were left out of the sample for flags, since their properties would \
+                      take more than 2 MB of memory each. The comparison of all persons includes them";
+        section.info("flags", &item, reason, Found::of(heavy));
         let known = known(ctx, team, &sample).await?;
         let mut groups = Map::new();
         for (name, index) in &types {
