@@ -40,6 +40,34 @@ pub fn weight(text: &str) -> usize {
     text.len() + values * 64 + lists * 128 + objects * 640
 }
 
+/// The memory that properties in one answer may take as values. Clients wrote them, so they can
+/// have any shape. Usual answers need a small part of it.
+#[derive(Debug)]
+pub struct Room(usize);
+
+impl Default for Room {
+    fn default() -> Self {
+        Self(96 << 20)
+    }
+}
+
+impl Room {
+    /// Takes the room for this JSON text. `false`: there is not enough left, so it must not be
+    /// read, and [`too_large`] is shown in its place. Smaller ones can still fit.
+    #[must_use]
+    pub fn takes(&mut self, text: &str) -> bool {
+        let left = self.0.checked_sub(weight(text));
+        self.0 = left.unwrap_or(self.0);
+        left.is_some()
+    }
+}
+
+/// What is shown for properties without [`Room`].
+#[must_use]
+pub fn too_large() -> Value {
+    serde_json::json!({"$too_large_to_show": true})
+}
+
 /// Before the digits of a number in [`read_exact`]. A private character that no text has.
 const NUMBER: &str = "\u{e000}number:";
 
@@ -175,6 +203,18 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn small_ones_fit_beside_one_that_is_too_large() {
+        let mut room = Room::default();
+        assert!(room.takes(r#"{"a":1}"#));
+        // 1 MB of text.
+        assert!(!room.takes(&format!("[{}]", vec![r#"{"":1}"#; 140_000].join(","))));
+        assert!(room.takes(&json!({"a": "{:,".repeat(10_000_000)}).to_string()));
+        assert!(!room.takes(&"[],".repeat(400_000)));
+        assert!(room.takes(r#"{"a":1}"#));
+        assert_eq!(too_large(), json!({"$too_large_to_show": true}));
+    }
 
     #[test]
     fn huge_numbers_become_text() {
