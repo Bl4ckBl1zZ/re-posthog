@@ -380,7 +380,7 @@ async fn a_million_blocks() {
     let noted: Vec<String> = noted.fetch_all(&s.context.postgres).await.unwrap();
     let count = noted.len();
     let begin = Instant::now();
-    crate::store::used_ranges(&s.context, noted).await.unwrap();
+    crate::store::used_ranges(&s.context, &noted).await.unwrap();
     println!("ranges in use of {count} files: {:?}", begin.elapsed());
     let clean = s
         .context

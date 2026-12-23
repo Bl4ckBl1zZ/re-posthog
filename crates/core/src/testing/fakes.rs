@@ -240,6 +240,13 @@ impl BlobStore for MemoryBlobs {
         Ok(data.slice(start..end))
     }
 
+    async fn size(&self, key: &str) -> Result<u64, BlobError> {
+        validate_key(key)?;
+        let blobs = self.0.lock().unwrap();
+        let data = blobs.get(key).ok_or(BlobError::NotFound)?;
+        Ok(data.len() as u64)
+    }
+
     async fn delete(&self, key: &str) -> Result<(), BlobError> {
         validate_key(key)?;
         self.0.lock().unwrap().remove(key);

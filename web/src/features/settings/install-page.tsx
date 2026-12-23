@@ -19,8 +19,11 @@ export function InstallPage() {
   const { team, isProjectAdmin } = useCurrentProject()
   const [sdk, setSdk] = useState('html')
   // Looks for the first event while this page is open.
-  const { data: me } = useQuery({ ...meQuery, refetchInterval: team.ingested_event === false ? 5000 : false })
-  const receiving = me?.organization?.teams.find(({ id }) => id === team.id)?.ingested_event ?? team.ingested_event
+  const { data: environment } = useQuery({
+    ...environmentQuery(team.id),
+    refetchInterval: ({ state }) => (state.data?.ingested_event === false ? 5000 : false),
+  })
+  const receiving = environment?.ingested_event
   const host = window.location.origin
   return (
     <>

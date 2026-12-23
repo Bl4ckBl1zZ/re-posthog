@@ -86,6 +86,11 @@ impl BlobStore for S3Blobs {
         }
     }
 
+    async fn size(&self, key: &str) -> Result<u64, BlobError> {
+        let head = self.store.head(&path(key)?).await;
+        Ok(head.map_err(failed)?.size)
+    }
+
     async fn delete(&self, key: &str) -> Result<(), BlobError> {
         match self.store.delete(&path(key)?).await {
             Ok(()) | Err(Error::NotFound { .. }) => Ok(()),

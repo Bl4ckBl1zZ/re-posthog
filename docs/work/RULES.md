@@ -24,7 +24,7 @@ has `crates/api/src/server.rs`), use master. `crates/api/tests/server.rs` runs t
 Postgres: 0010 copy of app data; 0011 definitions; 0012 insights;
 0013 destinations; 0014 error tracking; 0015 surveys; 0016 experiments; 0017 web analytics;
 0018 recordings; 0019 accounts; 0020 logs; 0021 AI; 0022 cohorts,
-actions; 0023 dashboards; 0024 alerts. ClickHouse: 0004 error tracking; 0005 logs; 0006 AI.
+actions; 0023 dashboards; 0024 alerts; 0025 early access. ClickHouse: 0004 error tracking; 0005 logs; 0006 AI.
 Files have the number and a name; add ClickHouse ones to `crates/core/src/schema.rs`.
 
 ## Where things go

@@ -1,6 +1,8 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 
+import { api, unwrap } from '@/api/client'
 import { type Page, projectPath, request } from '@/api/request'
+import type { components } from '@/api/schema'
 
 import type { FilterType } from './filter'
 import type { PropertyKind } from './operators'
@@ -11,12 +13,7 @@ export interface PropertyDefinition {
   property_type: PropertyKind | null
 }
 
-export interface GroupType {
-  group_type: string
-  group_type_index: number
-  name_singular: string | null
-  name_plural: string | null
-}
+export type GroupType = components['schemas']['GroupType']
 
 interface Named {
   id: number
@@ -33,7 +30,8 @@ const CHOICES = 50
 export function useGroupTypes(teamId: number) {
   return useQuery({
     queryKey: ['group-types', teamId],
-    queryFn: ({ signal }) => request<GroupType[]>('GET', projectPath(teamId, 'groups_types/'), { signal }),
+    queryFn: ({ signal }) =>
+      unwrap(api.GET('/api/projects/{team_id}/groups_types', { params: { path: { team_id: teamId } }, signal })),
     staleTime: 5 * MINUTE,
   })
 }

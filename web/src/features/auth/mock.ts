@@ -127,13 +127,13 @@ export const mock: MockFeature = (world) => ({
       password: String(body.password),
     }
     const id = '0195bbbb-0000-7000-8000-000000000009'
+    world.newTeams = new Set([1])
     const team = {
       id: 1,
       project_id: 1,
       name: 'Default',
       api_token: 'phc_project1abcdefghijklmnopqrstuvwxyzABCDEFGHIJ',
       timezone: 'UTC',
-      ingested_event: false,
     }
     world.organizations = [
       {

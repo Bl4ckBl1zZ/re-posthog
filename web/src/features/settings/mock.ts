@@ -78,7 +78,7 @@ export const mock: MockFeature = (world) => {
       throw fail(400, 'invalid_password', 'This is not your current password.', 'current_password')
     }
   }
-  const requireAdmin = (level: Level) => {
+  const requireAdmin = (level: number) => {
     if (level < LEVELS.admin) throw fail(403, 'permission_denied', 'You do not have permission to do this.')
   }
   const toSettings = (teamId: string | undefined): EnvironmentSettings => {
@@ -92,6 +92,7 @@ export const mock: MockFeature = (world) => {
       name: team.name,
       api_token: team.api_token,
       timezone: team.timezone,
+      ingested_event: !world.newTeams.has(team.id),
     }
   }
   const createKey = (body: Record<string, unknown>, prefix: string): ApiKey => {
@@ -186,8 +187,8 @@ export const mock: MockFeature = (world) => {
         name: 'Default',
         api_token: `phc_project${id}abcdefghijklmnopqrstuvwxyzABCDEF`,
         timezone: 'UTC',
-        ingested_event: false,
       }
+      world.newTeams.add(id)
       const project = {
         id,
         name: String(body.name),

@@ -1,7 +1,7 @@
 //! What happens to the files.
 
 use app_core::blob::BlobStore;
-use app_core::log::Record;
+use app_core::log::{Record, Start};
 
 use super::jobs::expiring;
 use super::*;
@@ -138,12 +138,13 @@ async fn a_lost_database_does_not_delete_the_files() {
     );
 }
 
-/// Only some rows are lost, after others were deleted.
+/// Some rows are lost, and others deleted before and after. Only the lost ones wait.
 #[tokio::test]
 async fn missing_rows_keep_their_data() {
     let s = setup().await;
-    let (file, _) = shared_file(&s).await;
+    let (file, rows) = shared_file(&s).await;
     let before = content(&s, &file);
+    let part = |n: usize| rows[n].offset as usize..(rows[n].offset + rows[n].length) as usize;
     delete(&s, "a").await;
     let lose = s
         .context
@@ -151,11 +152,59 @@ async fn missing_rows_keep_their_data() {
         .statement("DELETE FROM replay_blocks WHERE team_id = {team:Int64} AND session_id = 'c'");
     lose.param("team", s.team.id).execute().await.unwrap();
     s.erase(25).await;
-    s.erase(50).await;
-    assert_eq!(content(&s, &file), before);
-    s.erase(25 + 31 * 24).await;
-    assert_ne!(content(&s, &file), before);
+    let zeros = |n: usize, data: &Bytes| data[part(n)].iter().all(|byte| *byte == 0);
+    let after = content(&s, &file);
+    assert!(zeros(0, &after) && after[part(0).end..] == before[part(0).end..]);
     s.check_files().await;
+    delete(&s, "b").await;
+    s.erase(50).await;
+    let after = content(&s, &file);
+    assert!(zeros(1, &after) && after[part(2)] == before[part(2)]);
+    assert_eq!((s.clean(30).await, s.files().await.len()), (1, 1));
+    assert_eq!((s.clean(33).await, s.files().await.len()), (0, 0));
+}
+
+/// A backup of the rows can be older than the end of the file.
+#[tokio::test]
+async fn rows_past_the_end_do_not_stop_erasing() {
+    let s = setup().await;
+    let (file, rows) = shared_file(&s).await;
+    delete(&s, "c").await;
+    s.erase(25).await;
+    let restore = s.context.clickhouse.statement(
+        "INSERT INTO replay_blocks SELECT * REPLACE ('d' AS session_id, {offset:UInt64} AS offset) \
+         FROM replay_blocks WHERE team_id = {team:Int64} AND session_id = 'b'",
+    );
+    let restore = restore.param("team", s.team.id);
+    let restore = restore.param("offset", rows[2].offset);
+    restore.execute().await.unwrap();
+    delete(&s, "a").await;
+    let played = s.played("b").await;
+    s.erase(25).await;
+    let first = &content(&s, &file)[..rows[0].length as usize];
+    assert!(first.iter().all(|byte| *byte == 0));
+    assert_eq!(s.played("b").await, played);
+}
+
+/// The log still has the upload, so reading it again repairs the recording.
+#[tokio::test]
+async fn a_missing_file_is_written_again() {
+    let s = setup().await;
+    let upload = upload(&s.team, "s", &json!([click(now())]));
+    // Another consumer keeps the records in the log.
+    let log = s.context.log.clone();
+    log.register(Stream::Replay, Consumer::Mirror, Start::Oldest)
+        .await
+        .unwrap();
+    s.store(std::slice::from_ref(&upload)).await;
+    s.blobs.delete(&s.files().await[0]).await.unwrap();
+    assert!(s.played("s").await.is_empty());
+    log.reset(Stream::Replay, Consumer::Ingest, Start::Oldest)
+        .await
+        .unwrap();
+    s.drain().await;
+    assert_eq!(s.played("s").await, lines(&upload));
+    assert_eq!((s.rows().await.len(), s.files().await.len()), (1, 1));
 }
 
 #[tokio::test]

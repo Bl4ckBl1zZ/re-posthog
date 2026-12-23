@@ -225,6 +225,11 @@ impl BlobStore for PausingBlobs {
         self.0.get(key, range).await
     }
 
+    async fn size(&self, key: &str) -> Result<u64, BlobError> {
+        tokio::task::yield_now().await;
+        self.0.size(key).await
+    }
+
     async fn delete(&self, key: &str) -> Result<(), BlobError> {
         tokio::task::yield_now().await;
         self.0.delete(key).await

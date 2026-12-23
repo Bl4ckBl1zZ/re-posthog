@@ -82,6 +82,27 @@ async fn can_be_repeated() {
     assert!(s.played("old").await.is_empty());
 }
 
+/// ClickHouse must not take the same rows for those of an insert before.
+#[tokio::test]
+async fn logs_come_back_after_a_loss() {
+    let s = setup().await;
+    let mut block = old_block(&s.team, "old", LINE.into());
+    block.console_logs = vec![ConsoleLog {
+        timestamp: 1,
+        level: "info",
+        message: "m".into(),
+    }];
+    for _ in 0..2 {
+        import(&s.context, vec![block.clone()]).await.unwrap();
+        assert_eq!((s.rows().await.len(), s.log_count().await), (1, 1));
+        for table in ["replay_blocks", "replay_console_logs"] {
+            let lose = format!("DELETE FROM {table} WHERE team_id = {{team:Int64}}");
+            let lose = s.context.clickhouse.statement(lose);
+            lose.param("team", s.team.id).execute().await.unwrap();
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_live_block_wins() {
     let s = setup().await;

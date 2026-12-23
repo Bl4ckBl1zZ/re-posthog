@@ -17,6 +17,8 @@ export interface World {
   organizations: Organization[]
   organizationId: string | null
   teamId: number | null
+  /** Environments that have not received an event yet. */
+  newTeams: Set<number>
   /** Every request so far, oldest first. */
   requests: { method: string; path: string; query: string; body: Record<string, unknown> }[]
   /** Answers before the mocks do, for example with `fail(429, ...)`. Return nothing to let one through. */
@@ -40,13 +42,12 @@ export const TEST_CODE = '123456'
 export const TEST_PASSWORD = 'correct horse battery'
 
 export function createWorld(): World {
-  const team = (id: number, project_id: number, name: string, ingested_event = true) => ({
+  const team = (id: number, project_id: number, name: string) => ({
     id,
     project_id,
     name,
     api_token: `phc_test${String(id).padStart(4, '0')}abcdefghijklmnopqrstuvwxyzABCDEFGH`,
     timezone: 'Europe/Berlin',
-    ingested_event,
   })
   const content = (projects: { id: number; name: string; teams: TeamSummary[] }[], level: Level = LEVELS.owner) => ({
     projects: projects.map(({ id, name, teams }) => ({
@@ -58,6 +59,7 @@ export function createWorld(): World {
     teams: projects.flatMap(({ teams }) => teams),
   })
   return {
+    newTeams: new Set([2]),
     signedIn: true,
     waitingForCode: false,
     preflight: { initiated: true, email_service_available: true },
@@ -80,7 +82,7 @@ export function createWorld(): World {
         created_at: '2026-02-03T09:00:00Z',
         ...content([
           { id: 1, name: 'Web shop', teams: [team(1, 1, 'Production'), team(3, 1, 'Staging')] },
-          { id: 2, name: 'Mobile app', teams: [team(2, 2, 'Default', false)] },
+          { id: 2, name: 'Mobile app', teams: [team(2, 2, 'Default')] },
         ]),
       },
       {
