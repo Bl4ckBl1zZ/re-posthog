@@ -106,9 +106,13 @@ CREATE TABLE posthog_llmpromptlabel (id uuid PRIMARY KEY, team_id int, name varc
 INSERT INTO posthog_llmpromptlabel VALUES ('00000000-0000-4000-8000-000000000971', 1, 'production', 'greeting', '00000000-0000-4000-8000-000000000961', '2025-01-01Z', '2025-01-01Z');
 CREATE TABLE posthog_earlyaccessfeature (id uuid PRIMARY KEY, team_id int, name varchar(200), description text, stage varchar(40), documentation_url varchar(800), created_at timestamptz, feature_flag_id int, payload jsonb);
 INSERT INTO posthog_earlyaccessfeature VALUES ('00000000-0000-4000-8000-000000000981', 1, 'New editor', 'Faster', 'beta', 'https://example.test', '2025-01-01Z', 1, '{"a": 1}');
+ALTER TABLE posthog_team ADD COLUMN IF NOT EXISTS surveys_opt_in boolean;
+UPDATE posthog_team SET surveys_opt_in = true WHERE id = 1;
+INSERT INTO posthog_featureflag (id, team_id, key, name, filters, active, created_at) VALUES
+  (30, 1, 'survey-targeting-88af4df282-custom', 'Internal', '{"groups": [{"variant": "", "properties": [{"key": "$survey_dismissed/00000000-0000-4000-8000-000000000b01", "type": "person", "value": "is_not_set", "operator": "is_not_set"}, {"key": "$survey_responded/00000000-0000-4000-8000-000000000b01", "type": "person", "value": "is_not_set", "operator": "is_not_set"}], "rollout_percentage": 100}]}', true, '2025-01-01Z');
 CREATE TABLE posthog_survey (id uuid PRIMARY KEY, team_id int, name varchar(400), description text, type varchar(40), linked_flag_id int, targeting_flag_id int, internal_targeting_flag_id int, linked_insight_id int, conditions jsonb, questions jsonb, appearance jsonb, created_at timestamptz, created_by_id int, updated_at timestamptz, start_date timestamptz, end_date timestamptz, archived boolean, responses_limit int, response_sampling_start_date timestamptz, response_sampling_interval_type varchar(6), response_sampling_interval int, response_sampling_limit int, iteration_count int, iteration_frequency_days int, current_iteration int, current_iteration_start_date timestamptz, repeat_until_stopped boolean, schedule varchar(40), enable_partial_responses boolean, enable_iframe_embedding boolean, headline_summary text, base_language varchar(20), translations jsonb);
 INSERT INTO posthog_survey VALUES
-  ('00000000-0000-4000-8000-000000000b01', 1, 'Running', 'Notes', 'popover', NULL, NULL, 1, NULL, '{"url": "/a", "actions": {"values": [{"id": 77, "name": "Old", "created_by": {"email": "a@example.test"}}]}}', '[{"id": "q1", "type": "open", "question": "Why?"}]', '{"position": "right"}', '2025-01-01Z', 1, '2025-01-02Z', '2025-01-02Z', NULL, false, 0, '2025-01-02Z', 'week', 1, 70, NULL, NULL, NULL, NULL, false, 'once', true, false, 'People like it', 'en', '{"es": {"name": "Uno"}}'),
+  ('00000000-0000-4000-8000-000000000b01', 1, 'Running', 'Notes', 'popover', NULL, NULL, 30, NULL, '{"url": "/a", "actions": {"values": [{"id": 77, "name": "Old", "created_by": {"email": "a@example.test"}}]}}', '[{"id": "q1", "type": "open", "question": "Why?"}]', '{"position": "right"}', '2025-01-01Z', 1, '2025-01-02Z', '2025-01-02Z', NULL, false, 0, '2025-01-02Z', 'week', 1, 70, NULL, NULL, NULL, NULL, false, 'once', true, false, 'People like it', 'en', '{"es": {"name": "Uno"}}'),
   ('00000000-0000-4000-8000-000000000b02', 1, '', '', 'external_survey', 1, NULL, NULL, NULL, NULL, NULL, NULL, '2025-01-01Z', NULL, '2025-01-02Z', '2025-01-02Z', NULL, false, 9, NULL, 'week', NULL, NULL, 2, 30, 2, '2025-02-01Z', NULL, NULL, NULL, true, NULL, 'de', NULL);
 CREATE TABLE posthog_survey_actions (id int PRIMARY KEY, survey_id uuid, action_id int);
 CREATE TABLE posthog_surveyresponsearchive (id uuid PRIMARY KEY, team_id int, survey_id uuid, response_uuid uuid, archived_at timestamptz);
@@ -313,7 +317,7 @@ async fn newer_products_arrive_and_wait_for_the_cutover() {
     assert_eq!(
         rows(&fixture, surveys).await,
         json!([
-            {"name": "Running", "type": "popover", "internal": 1, "linked": null,
+            {"name": "Running", "type": "popover", "internal": 30, "linked": null,
              "conditions": {"url": "/a", "actions": {"values": [{"id": 77}]}},
              "schedule": "once", "repeats": null, "now": null, "stop": null, "pace": 70,
              "lang": "en", "embed": false, "resumed": null},
@@ -322,6 +326,19 @@ async fn newer_products_arrive_and_wait_for_the_cutover() {
              "pace": null, "lang": "de", "embed": true, "resumed": "2025-03-03"},
         ])
     );
+    // Whoever has answered there has this property, and is not asked again.
+    let asked = "SELECT active, p->>'key' AS key, p->>'operator' AS operator FROM feature_flags, \
+                 jsonb_path_query(filters, '$.groups[*].properties[*]') p WHERE id = 30 ORDER BY key";
+    let id = "00000000-0000-4000-8000-000000000b01";
+    assert_eq!(
+        rows(&fixture, asked).await,
+        json!([
+            {"active": true, "key": format!("$survey_dismissed/{id}"), "operator": "is_not_set"},
+            {"active": true, "key": format!("$survey_responded/{id}"), "operator": "is_not_set"},
+        ])
+    );
+    let switch = "SELECT settings->'surveys_opt_in' AS surveys FROM teams WHERE id = 1";
+    assert_eq!(rows(&fixture, switch).await, json!([{"surveys": true}]));
     let left_out = "SELECT right(survey_id::text, 3) AS survey, \
                     right(response_uuid::text, 3) AS response FROM survey_response_archives";
     let expected = json!([{"survey": "b01", "response": "b21"}]);

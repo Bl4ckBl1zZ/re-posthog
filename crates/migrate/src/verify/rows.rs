@@ -66,6 +66,17 @@ const VITAL: &[(&str, &[&str])] = &[
     ),
     ("ai_prompt_labels", &["prompt_id"]),
     ("early_access_features", &["team_id", "flag_id", "stage"]),
+    (
+        "surveys",
+        &[
+            "team_id",
+            "type",
+            "questions",
+            "linked_flag_id",
+            "targeting_flag_id",
+            "internal_targeting_flag_id",
+        ],
+    ),
     // These say where data goes.
     (
         "destinations",
