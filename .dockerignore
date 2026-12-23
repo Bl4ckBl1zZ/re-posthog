@@ -1,0 +1,15 @@
+# Only what the image build needs.
+*
+!Cargo.toml
+!Cargo.lock
+!clippy.toml
+!rust-toolchain.toml
+!assets
+!crates
+!migrations
+!tests/Cargo.toml
+!web
+web/node_modules
+web/dist
+**/target
+**/.env*

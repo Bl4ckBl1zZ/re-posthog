@@ -1,0 +1,7 @@
+.env
+.lock
+.restore
+.restore.new
+.s3
+backups/
+compose.override.yml

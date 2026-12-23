@@ -1,0 +1,14 @@
+# Added to compose.yml by the tests: marks everything as theirs, and gives the
+# databases the two CPUs of the smallest supported server.
+x-labels: &labels { job: rewrite, lane: pack }
+services:
+  app: { labels: *labels, cpus: 2 }
+  postgres: { labels: *labels, cpus: 2 }
+  clickhouse: { labels: *labels, cpus: 2 }
+networks:
+  web: { labels: *labels }
+  data: { labels: *labels }
+volumes:
+  app-data: { labels: *labels }
+  postgres-data: { labels: *labels }
+  clickhouse-data: { labels: *labels }
