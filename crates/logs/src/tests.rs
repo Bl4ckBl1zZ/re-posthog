@@ -1504,6 +1504,73 @@ async fn an_upload_that_is_sent_again_is_stored_once() {
     assert_eq!(&*rows, b"2\n");
 }
 
+/// After a power cut ClickHouse can have the rows of a batch and not its token. Another token
+/// is the same for it.
+#[tokio::test]
+async fn a_batch_whose_token_is_forgotten_is_stored_once() {
+    let s = setup().await;
+    let token = &s.team.api_token;
+    let mut ends = vec![];
+    for n in 0..2 {
+        let lines = [
+            log(1, "info", "it's\n", json!({"n": n})),
+            log(90_000, "info", "old", json!({})),
+        ];
+        let body = logs("a", lines.to_vec()).to_string();
+        send(&s.context, "/i/v1/logs", token, body).await;
+        let name = format!("a{n}");
+        let spans = json!([span(1, 0, &name, 0, 5)]);
+        let spans = json!({"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]});
+        send(&s.context, "/i/v1/traces", token, spans.to_string()).await;
+        ends.push(s.context.log.bounds(STREAM).await.unwrap().end);
+    }
+    let store = async |end: u64, token: &str, is_again: bool| {
+        let batch = s.context.log.read(STREAM, 0, Some(end), 1 << 20).await;
+        let token = format!("{token}-{}", s.team.id);
+        let done = consumer::process(
+            &s.context,
+            FAST,
+            batch.unwrap(),
+            end,
+            (&token, is_again),
+            &mut Default::default(),
+        );
+        done.await.unwrap();
+        let (logs, spans, _) = stored(&s).await;
+        (logs, spans)
+    };
+    assert_eq!(store(ends[0], "one", false).await, (2, 1));
+    assert_eq!(store(ends[0], "two", true).await, (2, 1));
+    // Only a part of the batch is there.
+    assert_eq!(store(ends[1], "three", true).await, (4, 2));
+    assert_eq!(store(ends[1], "four", true).await, (4, 2));
+}
+
+/// Nothing is said about what is there while an insert of the same batch still runs.
+#[tokio::test]
+async fn a_batch_waits_for_its_insert_that_still_runs() {
+    let s = setup().await;
+    let token = format!("slow-{}", s.team.id);
+    let clickhouse = s.context.clickhouse.clone();
+    let slow = clickhouse
+        .statement(
+            "INSERT INTO logs (team_id, uuid, timestamp, expires_at) SELECT 0, generateUUIDv4(), \
+             now(), now() - sleepEachRow(1) FROM numbers(3) SETTINGS max_block_size = 1",
+        )
+        .setting("insert_deduplication_token", &token);
+    let start = std::time::Instant::now();
+    let wait = async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        consumer::wait_for_insert(&s.context.clickhouse, &token)
+            .await
+            .unwrap();
+        start.elapsed()
+    };
+    let (done, waited) = tokio::join!(slow.execute(), wait);
+    done.unwrap();
+    assert!(waited > Duration::from_secs(2), "{waited:?}");
+}
+
 /// The writer stops at each place where it waits, with a repeat in the same batch.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crash_does_not_take_an_upload_for_its_own_repeat() {

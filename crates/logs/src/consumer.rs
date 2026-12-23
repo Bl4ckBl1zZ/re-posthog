@@ -1,7 +1,7 @@
 //! Moves uploads from the disk log into ClickHouse. See `app_core::log` for why a batch
 //! that a crash interrupted is stored exactly once.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,8 +9,10 @@ use app_core::clickhouse::ClickHouse;
 use app_core::context::Context;
 use app_core::log::{Batch, Consumer, Entry, Offset, Record, Start, Stream};
 use bytes::Bytes;
+use serde::Deserialize;
 use tokio::task::spawn_blocking;
 use tokio::time::sleep;
+use uuid::Uuid;
 
 use crate::record::{Head, Signal};
 use crate::repeats::{self, Reader};
@@ -104,7 +106,8 @@ async fn next_batch(
     }
     // Also for a batch that a crash interrupted.
     let token = log.prepare(STREAM, CONSUMER, end).await?;
-    process(context, settings, batch, end, &token, buckets).await?;
+    let is_again = position.prepared.is_some();
+    process(context, settings, batch, end, (&token, is_again), buckets).await?;
     log.commit(STREAM, CONSUMER, end).await?;
     Ok(position.prepared.is_none() && log.bounds(STREAM).await?.end > end)
 }
@@ -125,12 +128,13 @@ fn fitting(batch: &Batch, start: Offset, bytes: usize) -> Offset {
     batch.next
 }
 
-async fn process(
+/// With the token of the batch, and whether it was tried before.
+pub async fn process(
     context: &Context,
     settings: Settings,
     mut batch: Batch,
     end: Offset,
-    token: &str,
+    (token, is_again): (&str, bool),
     buckets: &mut Buckets,
 ) -> anyhow::Result<()> {
     let mut targets = HashMap::new();
@@ -170,16 +174,137 @@ async fn process(
     }
     let left = std::mem::take(&mut rows.buckets);
     let suggestions = rows.suggestions();
-    for (table, rows) in [
-        ("logs", rows.logs),
-        ("trace_spans", rows.spans),
-        ("log_attributes", suggestions),
-    ] {
-        insert(&context.clickhouse, table, rows, token).await?;
+    if is_again {
+        wait_for_insert(&context.clickhouse, token).await?;
     }
+    for (table, rows) in [("logs", rows.logs), ("trace_spans", rows.spans)] {
+        let missing = match is_again {
+            true => missing(&context.clickhouse, table, &rows).await?,
+            false => None,
+        };
+        match missing {
+            None => insert(&context.clickhouse, table, rows, token).await?,
+            // Another token: the first one can belong to a part of them.
+            Some(rows) => {
+                let token = format!("{token}-rest");
+                insert(&context.clickhouse, table, rows, &token).await?;
+            }
+        }
+    }
+    // Only for suggestions, so a number that is too high after a power cut does no harm.
+    insert(&context.clickhouse, "log_attributes", suggestions, token).await?;
     // Not before, since a batch that fails comes again.
     *buckets = left;
     Ok(())
+}
+
+/// ClickHouse goes on with an insert whose client is gone. What it has stored is only known at
+/// its end.
+pub async fn wait_for_insert(clickhouse: &ClickHouse, token: &str) -> anyhow::Result<()> {
+    const SECONDS: u32 = 60;
+    #[derive(Deserialize)]
+    struct Running {
+        count: u64,
+    }
+    let sql = "SELECT count() AS count FROM system.processes WHERE query_kind = 'Insert' \
+               AND startsWith(Settings['insert_deduplication_token'], {token:String})";
+    for _ in 0..SECONDS {
+        let running = clickhouse.statement(sql).param("token", token);
+        let running: Vec<Running> = running.rows().await?;
+        if running.iter().all(|running| running.count == 0) {
+            return Ok(());
+        }
+        sleep(Duration::from_secs(1)).await;
+    }
+    anyhow::bail!("an insert of an earlier try is still running")
+}
+
+/// What a try before has not stored. `None`: nothing of it is there, so all goes again with the
+/// same token, in case that the first insert is still running.
+///
+/// ClickHouse remembers tokens, but it does not fsync them as it does the rows: after a power cut
+/// the rows can be there and the token forgotten.
+async fn missing(
+    clickhouse: &ClickHouse,
+    table: &str,
+    rows: &[u8],
+) -> anyhow::Result<Option<Vec<u8>>> {
+    #[derive(Deserialize)]
+    struct Row {
+        team_id: i64,
+        uuid: Uuid,
+        timestamp: String,
+        observed_timestamp: String,
+    }
+    #[derive(Deserialize)]
+    struct Found {
+        uuid: Uuid,
+    }
+    let lines = || {
+        rows.split_inclusive(|byte| *byte == b'\n')
+            .map(|line| Ok((line, serde_json::from_slice::<Row>(line)?)))
+    };
+    let mut teams = BTreeSet::new();
+    let (mut times, mut arrived) = (Span::default(), Span::default());
+    for row in lines() {
+        let (_, row): (_, Row) = row?;
+        teams.insert(row.team_id);
+        times.add(row.timestamp);
+        arrived.add(row.observed_timestamp);
+    }
+    let (Some(times), Some(arrived)) = (times.0, arrived.0) else {
+        return Ok(None);
+    };
+    let teams: Vec<_> = teams.iter().map(i64::to_string).collect();
+    // Rows of the same seconds, so about those of the batch.
+    let sql = format!(
+        "SELECT uuid FROM {table} WHERE team_id IN {{teams:Array(Int64)}} \
+         AND timestamp BETWEEN {{from:DateTime64(6, 'UTC')}} AND {{to:DateTime64(6, 'UTC')}} \
+         AND observed_timestamp BETWEEN {{first:DateTime64(6, 'UTC')}} \
+         AND {{last:DateTime64(6, 'UTC')}}"
+    );
+    let found = clickhouse
+        .statement(sql)
+        .param("teams", format!("[{}]", teams.join(",")))
+        .param("from", times.0)
+        .param("to", times.1)
+        .param("first", arrived.0)
+        .param("last", arrived.1)
+        .timeout(Duration::from_secs(120));
+    let found: Vec<Found> = found.rows().await?;
+    let found: HashSet<Uuid> = found.into_iter().map(|row| row.uuid).collect();
+    let (mut left, mut count) = (vec![], 0);
+    for row in lines() {
+        let (line, row): (_, Row) = row?;
+        if found.contains(&row.uuid) {
+            count += 1;
+        } else {
+            left.extend_from_slice(line);
+        }
+    }
+    if count > 0 {
+        tracing::info!(
+            table,
+            count,
+            "rows of an interrupted batch were stored already"
+        );
+    }
+    Ok((count > 0).then_some(left))
+}
+
+/// The first and the last of some times, as text that sorts like them.
+#[derive(Default)]
+struct Span(Option<(String, String)>);
+
+impl Span {
+    fn add(&mut self, time: String) {
+        match &mut self.0 {
+            None => self.0 = Some((time.clone(), time)),
+            Some((first, _)) if time < *first => *first = time,
+            Some((_, last)) if time > *last => *last = time,
+            Some(_) => {}
+        }
+    }
 }
 
 /// Of the uploads before `end`. What cannot be read is dealt with later.

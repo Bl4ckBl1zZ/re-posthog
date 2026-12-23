@@ -224,7 +224,7 @@ fn alert(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         Some("snoozed") => "Snoozed",
         _ => "Not firing",
     };
-    let snoozed = Some(old.get("snooze_until")).filter(|_| state == "Snoozed");
+    let snoozed = (state == "Snoozed").then(|| old.get("snooze_until"));
     one(json!({
         "id": id,
         "team_id": old.get("team_id"),

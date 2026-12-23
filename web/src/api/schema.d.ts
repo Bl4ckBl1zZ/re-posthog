@@ -5152,7 +5152,11 @@ export interface components {
             calculation_interval: string | null;
             /** @description `{"type": "absolute_value" | "relative_increase" | "relative_decrease"}` */
             condition?: Record<string, never> | null;
-            /** @description `TrendsAlertConfig`, `HogQLAlertConfig` or `FunnelsAlertConfig`, by its `type`. */
+            /**
+             * @description `TrendsAlertConfig`, `HogQLAlertConfig` or `FunnelsAlertConfig`, by its `type`.
+             *     With `"once": true` only the first check that fires sends messages, until the alert has
+             *     ended, and the next one not before `cooldown_minutes`.
+             */
             config?: Record<string, never> | null;
             /**
              * @description Finds unusual values instead of comparing with limits: `{"type": "zscore" | "mad" |

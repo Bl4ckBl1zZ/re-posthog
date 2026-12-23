@@ -659,18 +659,17 @@ async fn views_and_rules_of_logs(fixture: &Fixture) {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn newer_products_arrive_and_wait_for_the_cutover() {
-    let mut fixture = Fixture::new("copy_products").await;
-    let files = tempfile::tempdir().unwrap();
-    let old = files.path().join("old/posthog/symbolsets");
+/// A source with the newer products, and a folder with its files.
+async fn prepared(name: &str, files: &std::path::Path) -> Fixture {
+    let mut fixture = Fixture::new(name).await;
+    let old = files.join("old/posthog/symbolsets");
     std::fs::create_dir_all(&old).unwrap();
     std::fs::write(old.join("one"), b"a source map").unwrap();
-    let endpoint = format!("file://{}", files.path().join("old").display());
+    let endpoint = format!("file://{}", files.join("old").display());
     fixture.set("MIGRATE_SOURCE_STORE_3_NAME", "symbols");
     fixture.set("MIGRATE_SOURCE_STORE_3_ENDPOINT", &endpoint);
     fixture.set("MIGRATE_SOURCE_STORE_3_BUCKETS", "posthog");
-    let data = files.path().join("new");
+    let data = files.join("new");
     fixture.set("DATA_DIR", data.to_str().unwrap());
     let secret = json!({"secret_headers": {"value": {"Authorization": "Bearer made-up"}}});
     fixture
@@ -687,6 +686,14 @@ async fn newer_products_arrive_and_wait_for_the_cutover() {
              ('00000000-0000-4000-8000-000000000952', 'Snowflake', '{{}}', '2025-01-01Z')"
         ))
         .await;
+    fixture
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn newer_products_arrive_and_wait_for_the_cutover() {
+    let files = tempfile::tempdir().unwrap();
+    let data = files.path().join("new");
+    let fixture = prepared("copy_products", files.path()).await;
     let found = step(&fixture, "check").await;
     has(&found, "warning destinations [template-hubspot]", "(1)");
     has(
@@ -856,9 +863,8 @@ INSERT INTO posthog_hogfunction VALUES
 
 #[tokio::test(flavor = "multi_thread")]
 async fn alerts_on_logs_become_ours_and_wait() {
-    let fixture = Fixture::new("copy_logs_alerts").await;
-    let secret = sealed("{}");
-    fixture.sql(&TABLES.replace("SEALED", &secret)).await;
+    let files = tempfile::tempdir().unwrap();
+    let fixture = prepared("copy_logs_alerts", files.path()).await;
     fixture.sql(LOGS_ALERTS).await;
     step(&fixture, "check").await;
     accept(&fixture).await;
