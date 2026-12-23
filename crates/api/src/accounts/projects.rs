@@ -1011,8 +1011,9 @@ pub async fn update_environment(
     Ok(Json(new))
 }
 
-/// Needs an admin of the organisation. The last environment of a project can only
-/// go with the project. Captured events are not removed by this.
+/// Needs an admin of the organisation. All of it is gone at once, and its data is
+/// deleted after a day. The first environment of a project keeps the dashboards and
+/// insights of all of them, so it can only go with the project, like the last one.
 #[utoipa::path(delete, path = "/api/environments/{environment}/",
     operation_id = "deleteEnvironment", tag = "environments",
     params(("environment" = String, Path, description = "Id, or `@current`")),

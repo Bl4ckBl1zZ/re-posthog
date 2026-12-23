@@ -78,13 +78,20 @@ pub struct Deletion {
 }
 
 /// Marks it as deleted. Call it in the transaction that checked the access, and with a
-/// lock on the row. Asking again changes nothing. `NotFound` if it does not exist.
+/// lock on the row. Asking again changes nothing. `NotFound` if it does not exist, and
+/// `Conflict` for the first environment of a project that has others.
 pub async fn request(
     db: &mut PgConnection,
     what: What,
     user: Option<i64>,
 ) -> Result<Deletion, ApiError> {
     let (kind, target) = (what.kind(), what.target());
+    if kind == "team" && others_need(db, &target).await? {
+        let detail = "The dashboards, insights and other things of the whole project are kept \
+            with its first environment, so this one cannot be deleted alone. Delete the whole \
+            project instead.";
+        return Err(ApiError::Conflict(detail.into()));
+    }
     let mark = format!(
         "UPDATE {} SET deletion_requested_at = coalesce(deletion_requested_at, now())
          WHERE id::text = $1 RETURNING name",
@@ -121,6 +128,27 @@ pub async fn request(
     );
     let found = found.bind(kind).bind(target).fetch_one(&mut *db).await?;
     Ok(found)
+}
+
+/// If it is the first environment of a project that still has others. Dashboards and
+/// insights of all of them have its id: see `access` in `crates/product/src/http.rs`,
+/// which must find the same one. The project cannot get another one until the
+/// transaction ends.
+pub(crate) async fn others_need(db: &mut PgConnection, team: &str) -> sqlx::Result<bool> {
+    let project: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM projects
+         WHERE id = (SELECT project_id FROM teams WHERE id::text = $1) FOR UPDATE",
+    )
+    .bind(team)
+    .fetch_optional(&mut *db)
+    .await?;
+    let teams: Vec<String> = sqlx::query_scalar(
+        "SELECT id::text FROM teams WHERE project_id = $1 ORDER BY id <> project_id, id",
+    )
+    .bind(project)
+    .fetch_all(db)
+    .await?;
+    Ok(teams.len() > 1 && teams[0] == team)
 }
 
 /// Its projects and teams now. None if it is gone. For a team, the project stays.

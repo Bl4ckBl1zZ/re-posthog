@@ -1,7 +1,11 @@
 //! What is deleted is gone at once, for everybody and everything, and can come back.
 
+use std::collections::BTreeMap;
+
 use app_core::ids::TeamId;
 use serde_json::{Value, json};
+use sqlx::AssertSqlSafe;
+use tokio_util::sync::CancellationToken;
 
 use crate::support::{As, PASSWORD, Person, Server, link_token, random};
 
@@ -205,4 +209,143 @@ async fn invites_wait_for_an_organisation_that_was_deleted() {
         .await;
     let accepted = server.post(&As::Nobody, &invited, accept).await;
     assert!(accepted.status.is_success(), "{}", accepted.body);
+}
+
+/// A row in every table of ClickHouse, and in those of Postgres that the job empties
+/// itself.
+async fn fill(server: &Server, project: i64, team: i64) {
+    for table in tables(server).await {
+        let insert = format!("INSERT INTO `{table}` (team_id) VALUES ({team})");
+        let insert = server.context.clickhouse.statement(insert);
+        insert.execute().await.unwrap();
+    }
+    let rows = "INSERT INTO persons (team_id, uuid, properties, version, created_at)
+            VALUES ($T, gen_random_uuid(), '{}', 1, now());
+        INSERT INTO person_distinct_ids (team_id, distinct_id, person_id, version)
+            SELECT team_id, 'a', id, 1 FROM persons WHERE team_id = $T;
+        INSERT INTO groups (team_id, type_index, group_key, properties, version, created_at)
+            VALUES ($T, 0, 'g', '{}', 1, now());
+        INSERT INTO dashboards (team_id, name) VALUES ($T, 'd');
+        INSERT INTO insights (team_id, short_id, query) VALUES ($T, 'i$T', '{}');
+        INSERT INTO feature_flags (team_id, key, filters) VALUES ($T, 'f', '{}');
+        INSERT INTO cohorts (project_id, name) VALUES ($P, 'c');";
+    let rows = rows.replace("$T", &team.to_string());
+    let rows = sqlx::raw_sql(AssertSqlSafe(rows.replace("$P", &project.to_string())));
+    rows.execute(&server.pool).await.unwrap();
+}
+
+/// Those of ClickHouse that have rows of environments.
+async fn tables(server: &Server) -> Vec<String> {
+    let tables = server.context.clickhouse.statement(
+        "SELECT DISTINCT t.name AS name FROM system.tables t
+         JOIN system.columns c ON c.database = t.database AND c.table = t.name
+         WHERE t.database = currentDatabase() AND c.name = 'team_id'
+             AND t.engine LIKE '%MergeTree' ORDER BY name",
+    );
+    let tables: Vec<Value> = tables.rows().await.unwrap();
+    let names = tables.iter().map(|table| table["name"].as_str().unwrap());
+    names.map(str::to_owned).collect()
+}
+
+/// How many rows each table has of this project, in Postgres, and if it has any, in
+/// ClickHouse, where merges change the number.
+async fn rows(server: &Server, project: i64, team: i64) -> BTreeMap<String, i64> {
+    let mut rows = BTreeMap::new();
+    let columns: Vec<(String, String)> = sqlx::query_as(
+        "SELECT c.table_name::text, c.column_name::text FROM information_schema.columns c
+         JOIN information_schema.tables t USING (table_schema, table_name)
+         WHERE c.table_schema = current_schema() AND t.table_type = 'BASE TABLE'
+             AND c.column_name IN ('team_id', 'project_id')",
+    )
+    .fetch_all(&server.pool)
+    .await
+    .unwrap();
+    for (table, column) in columns {
+        let id = if column == "team_id" { team } else { project };
+        let count = format!("SELECT count(*) FROM \"{table}\" WHERE {column} = {id}");
+        let count: i64 = sqlx::query_scalar(AssertSqlSafe(count))
+            .fetch_one(&server.pool)
+            .await
+            .unwrap();
+        rows.insert(format!("{table}.{column}"), count);
+    }
+    for table in tables(server).await {
+        let any = format!("SELECT 1 FROM `{table}` WHERE team_id = {team} LIMIT 1");
+        let any = server.context.clickhouse.statement(any);
+        let any = any.setting("use_query_condition_cache", 0).execute().await;
+        rows.insert(
+            format!("ClickHouse {table}"),
+            i64::from(!any.unwrap().is_empty()),
+        );
+    }
+    rows
+}
+
+/// The whole way: someone deletes a project, a day goes by, and the job runs.
+#[tokio::test]
+async fn a_day_later_nothing_is_left_of_a_project_and_all_of_the_one_beside_it() {
+    let world = world().await;
+    let (server, cookie) = (&world.server, &world.owner.cookie);
+    app_core::schema::migrate_clickhouse(&server.pool, &server.context.clickhouse)
+        .await
+        .unwrap();
+    let (beside, neighbours) = server.project(world.organization, false, 1).await;
+    for team in &world.teams {
+        fill(server, world.project, *team).await;
+    }
+    fill(server, beside, neighbours[0]).await;
+    let job = async || {
+        let jobs = app_deletion::jobs();
+        let job = jobs.iter().find(|job| job.kind() == "data.delete_due");
+        let stop = CancellationToken::new();
+        let done = job.unwrap().run(&server.context, Value::Null, stop).await;
+        done.unwrap();
+    };
+    let theirs = rows(server, beside, neighbours[0]).await;
+    let filled = theirs
+        .iter()
+        .filter(|(table, _)| table.contains("ClickHouse"));
+    assert!(filled.clone().count() > 5 && filled.clone().all(|(_, any)| *any == 1));
+
+    // The first environment has what belongs to all of them.
+    let first = format!("/api/environments/{}/", world.teams[0]);
+    let refused = server.call(cookie, "DELETE", &first, Value::Null).await;
+    let refused = refused.expect(409).body["detail"].to_string();
+    assert!(refused.contains("Delete the whole project"), "{refused}");
+    server.get(cookie, &first).await.expect(200);
+
+    let mine = rows(server, world.project, world.teams[0]).await;
+    world
+        .delete(&format!("/api/projects/{}/", world.project))
+        .await;
+    job().await;
+    let kept = rows(server, world.project, world.teams[0]).await;
+    for (table, count) in &mine {
+        assert!(kept[table] >= *count, "{table} was emptied before its time");
+    }
+
+    let a_day = "UPDATE data_deletions SET due_at = due_at - interval '24 hours'
+        WHERE kind = 'project' AND target = $1 RETURNING id";
+    let id: i64 = sqlx::query_scalar(a_day)
+        .bind(world.project.to_string())
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
+    job().await;
+    let state: String = sqlx::query_scalar("SELECT state FROM data_deletions WHERE id = $1")
+        .bind(id)
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "done");
+    for team in &world.teams {
+        let mut left = rows(server, world.project, *team).await;
+        left.retain(|_, count| *count > 0);
+        assert_eq!(left, BTreeMap::new());
+    }
+    assert_eq!(rows(server, beside, neighbours[0]).await, theirs);
+    server
+        .get(cookie, &format!("/api/environments/{}/", neighbours[0]))
+        .await
+        .expect(200);
 }
