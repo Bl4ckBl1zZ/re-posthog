@@ -197,6 +197,7 @@ the attributes that link persons and sessions come with `migrate copy`.
 | A rule for a tag that asks an AI | Not copied, and named |
 | Colours of tags, bypass rules, tickets elsewhere, limits, settings for sudden increases, history and summaries by AI | Not copied. The report counts them |
 | Symbols of Android, Hermes, iOS and native code | The same, and used as source maps are |
+| Bundles with the sources of Java and Kotlin | Copied, but not used |
 
 ### Metrics of old experiments
 

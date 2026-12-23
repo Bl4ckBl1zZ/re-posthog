@@ -40,6 +40,8 @@ Days and weeks are those of the project: its time zone and its first day of the 
   shown as a trend.
 - A `TwoDimensionalHeatmap` of trends has the data of a line, as in PostHog.
 - Persons of stickiness are those of one series, not of all.
+- Paths around a funnel of sessions or groups are still paths of persons: they go on from one
+  session of the funnel to the next.
 - Of events of one person at the same microsecond, paths take them by name.
 
 ## Correlation

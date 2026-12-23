@@ -731,6 +731,7 @@ dependencies = [
  "utoipa-axum",
  "uuid",
  "wiremock",
+ "zip",
  "zstd 0.14.5",
 ]
 

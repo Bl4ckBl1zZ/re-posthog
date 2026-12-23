@@ -5,7 +5,8 @@
 #                        before if possible, or on a new one. Without a size: default
 #   boat-run [--size S] --start [--vms N]   make sure there are N VMs, 1 if not given
 #   boat-run --status    the VMs, their jobs and end times, who waits, the hours used
-#   boat-run --usage     what the jobs of each lane took, and if a smaller VM would do
+#   boat-run --usage [2026-12-23]   what the jobs of each lane took, in all or on that
+#                        day, and if a smaller VM would do
 #   boat-run --stop      delete the idle VMs
 #   boat-run --stop --all   delete all; refused while a job runs or waits
 #   boat-run --watch     deletes VMs that nobody needs; every call starts one if none runs
@@ -18,9 +19,9 @@ WINTAR=/mnt/c/Windows/System32/tar.exe
 GIT="/mnt/c/Program Files/Git/cmd/git.exe"
 # The user allowed any size and number on 2026-12-23, if none runs idle, and 300 hours
 # for the whole job. 295 leaves room for what is billed late.
-# MAX_VMS is for the large ones, and as many again for the others together: one number
-# for all would let those that cost most keep out those that cost least.
-MAX_VMS=24 MAX_HOURS=295 start=1
+# MAX_VMS is for all sizes together. OWN of these places are only for small ones, so that
+# those that cost most never keep out those that cost least.
+MAX_VMS=24 OWN=8 MAX_HOURS=295 start=1
 RESERVE=40   # of them: these last ones are for the lanes in $DIR/first
 # What an hour costs, in the seconds that boat.dev counts: 2 CPUs and 4 GB, 4 and 8, 8 and 16.
 declare -A HOUR=([small]=1800 [default]=3600 [large]=7200)
@@ -40,7 +41,7 @@ JOB_LIMIT=$((TTL + 60))   # no VM lives longer than this after a job starts
 # One place for every caller, whatever REWRITE_STATE says: the lock and the hours
 # only work if all share them. A test replaces the directory and `boat` together.
 DIR=/home/dev/state/boat
-if [[ -n ${BOAT_RUN_TEST:-} ]]; then DIR=$BOAT_RUN_TEST BOAT=$BOAT_RUN_TEST/boat JOB_LIMIT=${BOAT_RUN_TEST_LIMIT:-$JOB_LIMIT} MIN_LEFT=1200 HOUR[large]=3600 MAX_VMS=3 MAX_HOURS=40 RESERVE=${BOAT_RUN_TEST_RESERVE:-0} WATCH_EVERY=${BOAT_RUN_TEST_WATCH:-} WATCH_ON=4 IDLE=${BOAT_RUN_TEST_IDLE:-keep} SIZE=${BOAT_RUN_TEST_SIZE:-$SIZE} start=${BOAT_RUN_TEST_CREATE:-} closed=""; fi
+if [[ -n ${BOAT_RUN_TEST:-} ]]; then DIR=$BOAT_RUN_TEST BOAT=$BOAT_RUN_TEST/boat JOB_LIMIT=${BOAT_RUN_TEST_LIMIT:-$JOB_LIMIT} MIN_LEFT=1200 HOUR[large]=3600 MAX_VMS=3 OWN=${BOAT_RUN_TEST_OWN:-0} MAX_HOURS=40 RESERVE=${BOAT_RUN_TEST_RESERVE:-0} WATCH_EVERY=${BOAT_RUN_TEST_WATCH:-} WATCH_ON=4 IDLE=${BOAT_RUN_TEST_IDLE:-keep} SIZE=${BOAT_RUN_TEST_SIZE:-$SIZE} start=${BOAT_RUN_TEST_CREATE:-} closed=""; fi
 # "<id> <seconds>", or "<id> -" while its use still grows, or while a VM is being
 # created "pending-<time>-<random> <seconds>". The VM's name has the same time and
 # number. The seconds are those of boat.dev: an hour of a large VM has 7200.
@@ -81,15 +82,15 @@ fi
 [[ -f $LEDGER ]] || fail "the list of our VMs is missing: $LEDGER. Tell the orchestrator"
 
 # list_vms sets VMS, the ids, STATE, LEFT (seconds) and KIND (size) of each, MINE, the
-# ids of size SIZE, PLACES, how many count for the same limit as those, BY_NAME and PENDING, the number of creations that may still give a
-# VM. Everything below acts on these only, so only on VMs that have one of our two
+# ids of size SIZE, LARGE and SMALL, how many there are of those, BY_NAME, and PENDING,
+# the number of creations that may still give a VM. Everything below acts on these only, so only on VMs that have one of our two
 # labels and that this script made.
 # If boat.dev gives no list it fails and leaves them empty, never old.
 declare -A STATE LEFT KIND BY_NAME ROOM SKIP=()   # SKIP: why this call does not use a VM
-VMS=() MINE=() PLACES=0 PENDING=0 failures=0
+VMS=() MINE=() LARGE=0 SMALL=0 PENDING=0 failures=0
 list_vms() {
   local answer json='' label id state ends kind name nonce now
-  VMS=() MINE=() PLACES=0 STATE=() LEFT=() KIND=() BY_NAME=() PENDING=0
+  VMS=() MINE=() LARGE=0 SMALL=0 STATE=() LEFT=() KIND=() BY_NAME=() PENDING=0
   for label in rewrite rewrite-sized; do
     if ! answer=$(boat list --all --label "job=$label") ||
       ! json+=$(jq -ce --arg label "$label" '[.sandboxes[] | select(.labels.job == $label)]' <<<"$answer"); then
@@ -113,7 +114,7 @@ list_vms() {
     [[ -n ${HOUR[$kind]:-} ]] || fail "VM $id has the unknown size '$kind'. Tell the orchestrator"
     KIND[$id]=$kind
     if [[ $kind == "$SIZE" ]]; then MINE+=("$id"); fi
-    if [[ $(label_of "$kind") == "$(label_of "$SIZE")" ]]; then PLACES=$((PLACES + 1)); fi
+    case $kind in large) LARGE=$((LARGE + 1)) ;; small) SMALL=$((SMALL + 1)) ;; esac
     LEFT[$id]=$(($(date -d "$ends" +%s 2>/dev/null || echo 0) - now))
   done < <(jq -r '.[] | "\(.id) \(.state) \(.archiveAfter) \(.type // "large") \(.name)"' <<<"$json")
   # A creation that never showed a VM until that VM's time would be over. It may
@@ -121,7 +122,25 @@ list_vms() {
   while IFS=- read -r _ nonce _; do
     if ((now > nonce + TTL + 300)); then sed -i "s/^pending-$nonce-/lost-$nonce-/" "$LEDGER"; else PENDING=$((PENDING + 1)); fi
   done < <(grep '^pending-' "$LEDGER")
-  ((PLACES <= MAX_VMS)) || fail "$PLACES VMs have the label job=$(label_of "$SIZE"), there must be $MAX_VMS at most. Tell the orchestrator"
+  # Older versions made up to MAX_VMS large ones and as many others.
+  ((LARGE <= MAX_VMS && ${#VMS[@]} - LARGE <= MAX_VMS)) ||
+    fail "there are $LARGE large VMs and $((${#VMS[@]} - LARGE)) others, there must be $MAX_VMS at most. Tell the orchestrator"
+}
+# places [size]: how many more VMs of that size there may be now. A creation that is not
+# over counts for each size. An older version ends if it sees more than MAX_VMS that are
+# not large, so the places of the small ones end there.
+places() {
+  local all=$((MAX_VMS - ${#VMS[@]} - PENDING)) own=0
+  if [[ ${1:-$SIZE} == small ]]; then
+    own=$((OWN - SMALL - PENDING))
+    if ((own > MAX_VMS - ${#VMS[@]} + LARGE - PENDING)); then own=$((MAX_VMS - ${#VMS[@]} + LARGE - PENDING)); fi
+  else
+    own=$((MAX_VMS - OWN - ${#VMS[@]} + SMALL - PENDING))
+    if ((own < all)); then all=$own; fi
+    own=0
+  fi
+  if ((own > all)); then all=$own; fi
+  echo $((all > 0 ? all : 0))
 }
 # Running, not over, and not found bad by this call.
 usable() {
@@ -165,6 +184,29 @@ waiters() {
     if ! read -r start text 2>/dev/null <"$file"; then continue; fi
     if [[ $(pid_start "${file##*/}") == "$start" ]]; then echo "$text"; else rm -f "${file:?}"; fi
   done
+}
+
+# waited_longer <file>: how many jobs that wait for another size came before that waiter.
+# Small ones have their own places, so they do not count.
+waited_longer() {
+  local size file start n=0
+  for size in default large; do
+    [[ $size != "$SIZE" ]] || continue
+    for file in "$(waiters_of "$size")"/*; do
+      if ! read -r start _ 2>/dev/null <"$file" || [[ $(pid_start "${file##*/}") != "$start" ]]; then continue; fi
+      if [[ $file -ot $1 ]]; then n=$((n + 1)); fi
+    done
+  done
+  echo "$n"
+}
+# still_needed: does the VM of this job go to the next one of its size? Not if none waits,
+# or if there is no place for a job of another size that has waited longer than all of them.
+still_needed() {
+  local file oldest=''
+  [[ -n $(waiters "$SIZE") ]] || return 1
+  for file in "$WAITERS"/*; do if [[ -z $oldest || $file -ot $oldest ]]; then oldest=$file; fi; done
+  if [[ $SIZE == small ]] && ((SMALL <= OWN)); then return 0; fi
+  (($(places default) > 0 || $(waited_longer "$oldest") == 0))
 }
 
 # Seconds used by all our VMs, also deleted ones. Needs the admin lock and list_vms.
@@ -280,7 +322,7 @@ not_sent() {
 # Create a VM, set VM and take its lock. Needs the admin lock and list_vms.
 create_vm() {
   local id nonce cancelled=
-  ((PLACES + PENDING < MAX_VMS)) || { say "there are $MAX_VMS VMs already, or being created"; return 1; }
+  (($(places))) || { say "there are $((${#VMS[@]} + PENDING)) VMs already, or being created. $MAX_VMS is the limit, with $OWN of them only for small ones"; return 1; }
   limits_allow || return 1
   jq -e '.canStart and .nextStartDollars == 0' <<<"$limits" >/dev/null ||
     { say "a start is not possible or would cost extra, not starting"; return 1; }
@@ -356,12 +398,14 @@ start_vms() {
 
 # Take a free VM for this job: sets VM and holds its lock. Fails if there is none now.
 # Someone who is not first in line may only create one, if none is free.
-next_list=0
+next_list=0 seen_gone=
 acquire() {
-  local id free=0 full=0 built=() other=() busy=()
+  local id gone free=0 full=0 room built=() other=() busy=()
   VM='' taken=$SECONDS   # from here on this job pays for the VM
   admin
-  # Do not ask boat.dev every second: only when a VM is free, or after 30 s.
+  # Do not ask boat.dev every second: only when a VM is free or was deleted, or after 30 s.
+  gone=$(stat -c %.Y "$DIR/deleted" 2>/dev/null) || gone=
+  if [[ $gone != "$seen_gone" ]]; then next_list=0 seen_gone=$gone; fi
   if ((SECONDS < next_list)); then
     for id in "${MINE[@]}"; do
       if [[ ! -d $DIR/$id ]]; then free=1; elif usable "$id" && lock_vm "$id"; then free=1; exec 8>&-; fi
@@ -400,7 +444,9 @@ acquire() {
     for id in "${busy[@]}"; do too_full "$id" || true; done
   fi
   # When it cannot create one, it waits like the others.
-  if [[ -z $VM && -n $start ]] && ((!free && PLACES + PENDING < MAX_VMS)); then
+  room=$(places)
+  if [[ $SIZE != small ]] || ((SMALL + PENDING >= OWN)); then room=$((room - $(waited_longer "$WAITERS/$$"))); fi
+  if [[ -z $VM && -n $start ]] && ((!free && room > 0)); then
     if ! create_vm; then
       if ((failures)); then not_now; return 1; fi
       start=
@@ -410,8 +456,8 @@ acquire() {
   for id in "${MINE[@]}"; do
     if usable "$id"; then exec 6>&-; return 1; fi
   done
-  # Small and default ones share their places. One of them ends some day.
-  if [[ -n $start && -z ${SKIP[*]:-} ]] && ((PLACES + PENDING >= MAX_VMS)); then exec 6>&-; return 1; fi
+  # All places are taken by other sizes, or go to those who came before. A VM ends some day.
+  if [[ -n $start && -z ${SKIP[*]:-} ]] && ((room <= 0)); then exec 6>&-; return 1; fi
   for id in "${MINE[@]}"; do
     if [[ ${SKIP[$id]:-} == "too full" ]]; then full=$((full + 1)); continue; fi
     say "VM $id cannot be used: ${SKIP[$id]:-${STATE[$id]}}"
@@ -585,6 +631,7 @@ delete_vm() {
   [[ -z ${STATE[$1]:-} ]] || fail "$1 is still listed as '${STATE[$1]}'. Check again with --status"
   sed -i "s/^$1 -\$/$1 $seconds/" "$LEDGER"
   rm -rf "${DIR:?}/${1:?}"
+  touch "$DIR/deleted"
   say "deleted the $kind VM $1 after $(hours "$seconds") VM hours"
 }
 
@@ -595,10 +642,13 @@ usage() {
   [[ -e $DIR/jobs.log ]] || { echo "no job was written down yet"; return; }
   awk '
     function most(what, value) { if (value + 0 > peak[key, what]) peak[key, what] = value + 0 }
-    NF >= 13 {
+    BEGIN { rate["small"] = 0.5; rate["default"] = 1; rate["large"] = 2 }
+    # Lines of the first version have no more than these fields.
+    NF == 5 { $6 = $4 * rate[$3]; $7 = "-" }
+    NF >= 7 {
       key = $2 " " $3
       if (!(key in jobs)) order[++n] = key
-      jobs[key]++; billed[key] += $6; seconds[key] += $4
+      jobs[key]++; billed[key] += $6; size_jobs[$3]++; size_billed[$3] += $6; seconds[key] += $4
       if ($5 != 0) failed[key]++
       if ($7 == "-") next
       known[key]++
@@ -614,15 +664,16 @@ usage() {
       return ""
     }
     END {
-      printf "%-14s %-8s %5s %6s %7s %7s %6s %6s %8s %7s  %s\n", "lane", "size", "jobs", "failed", "min/job", "hours", "cores", "busy %", "memory", "disk", ""
+      printf "%-14s %-8s %5s %6s %7s %7s %6s %6s %6s %8s %7s  %s\n", "lane", "size", "jobs", "failed", "min/job", "hours", "$", "cores", "busy %", "memory", "disk", ""
       for (i = 1; i <= n; i++) {
         key = order[i]; split(key, part, " "); total += billed[key]
-        printf "%-14s %-8s %5d %6d %7.1f %7.2f %6s %6s %8s %7s  %s\n", part[1], part[2], jobs[key], failed[key], seconds[key] / jobs[key] / 60,
-          billed[key] / 3600, known[key] ? sprintf("%.1f", peak[key, "cores"]) : "-", known[key] ? peak[key, "busy"] + 0 : "-",
+        printf "%-14s %-8s %5d %6d %7.1f %7.2f %6.3f %6s %6s %8s %7s  %s\n", part[1], part[2], jobs[key], failed[key], seconds[key] / jobs[key] / 60,
+          billed[key] / 3600, billed[key] / 100000, known[key] ? sprintf("%.1f", peak[key, "cores"]) : "-", known[key] ? peak[key, "busy"] + 0 : "-",
           known[key] ? sprintf("%.1f GB", peak[key, "mem"] / 1024) : "-", known[key] ? sprintf("%d GB", peak[key, "disk"] / 1024) : "-", hint(key, part[2])
       }
+      for (i in rate) if (size_jobs[i]) printf "%s: %d jobs, %.2f hours, $%.2f\n", i, size_jobs[i], size_billed[i] / 3600, size_billed[i] / 100000
       printf "VM hours of these jobs: %.2f. Cores: the average of the busiest job. Memory and disk: the most of any job.\n", total / 3600
-    }' "$DIR/jobs.log"
+    }' <(grep "^${1:-}" "$DIR/jobs.log")
 }
 
 # watch: one for all callers. Deletes a VM that has had no job for a while, if none
@@ -662,7 +713,7 @@ start_watch() {
   setsid "$here/boat-run" --watch </dev/null >>"$DIR/watch.log" 2>&1 5>&- 6>&- 8>&- 9>&- &
 }
 
-usage="usage: boat-run [--size small|default|large] [--start] <lane> <worktree> -- <cmd...> | [--size S] --start [--vms N] | --status | --usage | --stop [--all]"
+usage="usage: boat-run [--size small|default|large] [--start] <lane> <worktree> -- <cmd...> | [--size S] --start [--vms N] | --status | --usage [day] | --stop [--all]"
 mode=run all='' vms=1
 if [[ ${1:-} == --size ]]; then
   SIZE=${2:-}
@@ -673,7 +724,9 @@ WAITERS=$(waiters_of "$SIZE")
 case ${1:-} in
   --watch) mode=watch; shift ;;
   --status) mode=status; shift ;;
-  --usage) mode=usage; shift ;;
+  --usage)
+    mode=usage day=${2:-}; shift
+    if [[ -n $day ]]; then shift; [[ $day =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "--usage wants a day such as 2026-12-23"; fi ;;
   --stop)
     mode=stop; shift
     if [[ ${1:-} == --all ]]; then all=1; shift; fi ;;
@@ -688,7 +741,7 @@ case ${1:-} in
 esac
 [[ $mode == run || $# == 0 ]] || die "$usage"
 if [[ $mode == watch ]]; then watch; exit; fi
-if [[ $mode == usage ]]; then usage; exit; fi
+if [[ $mode == usage ]]; then usage "$day"; exit; fi
 
 if [[ $mode == status ]]; then
   admin
@@ -815,9 +868,9 @@ ran=$((SECONDS - began - waited - sent))
 write_down "$code" ended
 say "exit $code; $SIZE VM; waited ${waited}s for a VM, sent the source in ${sent}s, ran ${ran}s, on $VM"
 # The VM is billed until it is gone, also when nobody uses it.
-if [[ $IDLE != keep && -z $(waiters "$SIZE") ]]; then
+if [[ $IDLE != keep ]]; then
   admin
-  if [[ -z $(waiters "$SIZE") ]] && list_vms && [[ -n ${STATE[$VM]:-} ]]; then ( delete_vm "$VM" ) || true; fi
+  if list_vms && [[ -n ${STATE[$VM]:-} ]] && ! still_needed; then ( delete_vm "$VM" ) || true; fi
   exec 6>&-
 fi
 exit "$code"

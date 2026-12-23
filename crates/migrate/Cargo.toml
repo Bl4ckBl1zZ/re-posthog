@@ -65,3 +65,9 @@ proptest.workspace = true
 tower.workspace = true
 wiremock.workspace = true
 zstd.workspace = true
+zip.workspace = true
+
+# It is also the program that reads symbols, as the server is.
+[[test]]
+name = "symbols"
+harness = false

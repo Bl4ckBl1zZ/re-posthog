@@ -249,7 +249,8 @@ pub(crate) async fn create(
         "INSERT INTO logs_sampling_rules (id, team_id, name, enabled, priority, rule_type, \
          scope_service, scope_path_pattern, scope_attribute_filters, config, source, created_by) \
          SELECT $1, $2, $3, $4, CASE WHEN $5 THEN $6 ELSE \
-         coalesce((SELECT max(priority) + 1 FROM logs_sampling_rules WHERE team_id = $2 \
+         coalesce((SELECT least(coalesce(max(priority), -1), 2147483646) + 1 \
+         FROM logs_sampling_rules WHERE team_id = $2 \
          AND source = $12), 0) END, $7, $8, $9, $10, $11, $12, $13 \
          WHERE (SELECT count(*) FROM logs_sampling_rules WHERE team_id = $2) < $14",
     )
