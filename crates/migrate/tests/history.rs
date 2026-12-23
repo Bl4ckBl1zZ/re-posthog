@@ -1113,25 +1113,33 @@ async fn an_older_state_and_a_second_copy_do_no_harm() {
     let open = history.fixture.run(&["cutover"]).await;
     assert!(open.out.contains("- events: "), "{}", open.out);
 
-    // The second one starts while the first one is at work.
-    let (started, wait) = tokio::sync::oneshot::channel();
-    let started = std::sync::Mutex::new(Some(started));
-    let copy = history
-        .fixture
-        .run_until(&["copy", "--events"], move |line| {
-            if line.contains("events copied")
-                && let Some(started) = started.lock().unwrap().take()
-            {
-                let _ = started.send(());
-                std::thread::sleep(std::time::Duration::from_secs(3));
-            }
-            false
-        });
+    // The second one starts while the first one is at work, and waits to note its progress.
+    let mut hold = target.begin().await.unwrap();
+    sqlx::raw_sql("LOCK TABLE migration_units IN SHARE MODE")
+        .execute(&mut *hold)
+        .await
+        .unwrap();
     let second = async {
-        wait.await.unwrap();
-        history.fixture.run(&["copy", "--events"]).await
+        let waits = "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted \
+                     AND relation = 'migration_units'::regclass)";
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !sqlx::query_scalar::<_, bool>(waits)
+            .fetch_one(target)
+            .await
+            .unwrap()
+        {
+            assert!(
+                std::time::Instant::now() < limit,
+                "the first copy never wrote"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let run = history.fixture.run(&["copy", "--events"]).await;
+        hold.commit().await.unwrap();
+        run
     };
-    let (copy, second) = tokio::join!(tokio::task::unconstrained(copy), second);
+    let first_copy = history.fixture.run(&["copy", "--events"]);
+    let (copy, second) = tokio::join!(first_copy, second);
     assert_eq!(copy.code, 3, "{}", copy.said);
     assert_eq!(second.code, 1, "{}", second.said);
     assert!(!second.said.contains("events copied"), "{}", second.said);
