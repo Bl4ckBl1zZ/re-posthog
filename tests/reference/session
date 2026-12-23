@@ -75,7 +75,7 @@ if [[ ${1:-} != inside ]]; then
   if [[ -e $folder/recorded.done ]]; then
     # The stage of the first step that is left.
     first=databases
-    for next in definitions:prepare refused:ask recordings:rehearsal move-copy:databases move-mirror:ingest mirror:ingest \
+    for next in definitions:prepare refused:ask recordings:rehearsal schema:databases move-copy:databases move-mirror:ingest mirror:ingest \
       move-history:databases move-ask:verify move-finish:ingest; do
       if [[ ! -e $folder/${next%:*}.done ]]; then first=${next#*:}; break; fi
     done
@@ -98,6 +98,7 @@ if [[ ${ONLY:-} == recording ]]; then exit "$failed"; fi
 step definitions prepare "${definitions[@]}" || true
 step refused ask again || true
 step recordings rehearsal python3 -I "$repo/tools/test/reference/source.py" --only-recordings 12 || true
+step schema databases bash "$here/schema" "$folder/schema" || true
 moving=1
 if [[ -z ${MOVE:-} ]]; then moving=0; fi
 ((!moving)) || step move-copy databases move copy || moving=0
