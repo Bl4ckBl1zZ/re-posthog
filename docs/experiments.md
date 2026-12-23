@@ -2,7 +2,7 @@
 
 `crates/experiments` compares the variants of a feature flag, with the paths, shapes and numbers of
 PostHog. The statistics are compared with PostHog's own code for 759 cases (`tests/statistics.json`),
-and unordered funnels with its function for funnels (`tests/unordered.json`).
+and funnels with its function for funnels (`tests/funnels.json`).
 
 | Part | Where |
 |---|---|
@@ -22,8 +22,9 @@ Everything that changes the flag happens in the transaction that changes the exp
   one that has ended. SDKs send it along as `$feature_flag_has_experiment`.
 - **Web experiments** cannot be made here, since that needs PostHog's toolbar. Those that were copied go
   to posthog-js, which applies them with `disable_web_experiments: false`.
-- **Unordered funnels**: an event counts for one step, the one that has waited the longest. The same step
-  twice needs two events.
+- **Funnels**: an event counts for one step, also when it fits several, and the event that shows the variant
+  is not a step as well. The same step twice needs two events. In an unordered funnel an event goes to the
+  step that has waited the longest.
 
 ## Known gaps
 

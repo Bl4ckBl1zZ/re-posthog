@@ -569,6 +569,27 @@ impl Plan<'_> {
         ))
     }
 
+    /// Whether an event can fit two steps of a funnel, or a step and the exposure.
+    fn may_overlap(&self, series: &[Node]) -> bool {
+        let own = self.criteria.activation.as_ref();
+        let own = own.or(self.criteria.exposure.as_ref());
+        let mut seen = match own {
+            Some(_) => Vec::new(),
+            None => vec![FLAG_CALLED, EXPOSURE],
+        };
+        own.into_iter().chain(series).any(|node| {
+            let Node::Event(Entity {
+                event: Some(name), ..
+            }) = node
+            else {
+                return true;
+            };
+            let is_known = name.is_empty() || seen.contains(&name.as_str());
+            seen.push(name);
+            is_known
+        })
+    }
+
     fn funnel(&self, metric: &Metric, series: &[Node], order: Order) -> Result<String> {
         let window = metric.conversion_seconds();
         let reads_calls = self.reads_calls(metric);
@@ -602,27 +623,49 @@ impl Plan<'_> {
         };
         let span = seconds * 1_000_000 * TICKS + TICKS - 1;
         let reached = match order {
-            Order::Ordered | Order::Strict => {
-                let mode = if order == Order::Strict {
-                    ", 'strict_order'"
-                } else {
-                    ""
+            Order::Ordered if !self.may_overlap(series) => {
+                let after = match lookback {
+                    None => "",
+                    Some(_) => " AND events_of.time >= exposures.first_time",
                 };
+                let steps = conditions
+                    .iter()
+                    .map(|condition| format!("events_of.{condition}{after}"));
+                let steps = steps.collect::<Vec<_>>().join(", ");
+                format!("windowFunnel({span})(events_of.tick, {steps}) - 1")
+            }
+            Order::Ordered | Order::Strict => {
+                // `windowFunnel` would let one event do several steps. As in PostHog, an event
+                // takes each way through the funnel one step further at most. `state` has, for
+                // each step, when the latest way that got there began, and the last step so far.
+                let all = match lookback {
+                    None => "groupArray(tuple(events_of.tick, events_of.steps))",
+                    Some(_) => {
+                        "groupArrayIf(tuple(events_of.tick, events_of.steps), \
+                         events_of.time >= exposures.first_time)"
+                    }
+                };
+                // Between the steps of a strict funnel there are no other steps.
+                let missed = match order {
+                    Order::Strict => "if(has(event.2, step - 1), began, 0)",
+                    _ => "began",
+                };
+                let next = format!(
+                    "arrayMap((began, before, step) -> if(has(event.2, step - 1) AND \
+                     (step = 1 OR (before > 0 AND event.1 <= before + {span})), \
+                     if(step = 1, event.1, before), {missed}), state.1, \
+                     arrayPushFront(arrayPopBack(state.1), 0), arrayEnumerate(state.1))"
+                );
+                let furthest = "arrayMax(arrayMap((began, step) -> if(began > 0, step, 0), \
+                                next, arrayEnumerate(next)))";
                 format!(
-                    "windowFunnel({span}{mode})(events_of.tick, {}) - 1",
-                    conditions
-                        .iter()
-                        .map(|condition| match lookback {
-                            None => format!("events_of.{condition}"),
-                            Some(_) => format!(
-                                "events_of.{condition} AND events_of.time >= exposures.first_time"
-                            ),
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    "arrayFold((state, event) -> arrayMap(next -> \
+                     tuple(next, greatest(state.2, {furthest})), [{next}])[1], arraySort({all}), \
+                     tuple(arrayMap(i -> min(events_of.tick) * 0, range({count})), \
+                     arrayCount(i -> i > 1, [1]))).2 - 1"
                 )
             }
-            Order::Unordered if may_overlap(series) => {
+            Order::Unordered if self.may_overlap(series) => {
                 // As in PostHog, an event counts for one step only: of those that it fits, for
                 // the one that has waited the longest. So the same step twice needs two events.
                 // `state` has the times of the events of each step, and the most steps so far.
@@ -816,22 +859,6 @@ fn column_of(breakdown: &Option<String>) -> &'static str {
         Some(_) => ", breakdown",
         None => "",
     }
-}
-
-/// Whether an event can fit two steps of a funnel, or a step and the exposure.
-fn may_overlap(series: &[Node]) -> bool {
-    let mut seen = vec![FLAG_CALLED, EXPOSURE];
-    series.iter().any(|node| {
-        let Node::Event(Entity {
-            event: Some(name), ..
-        }) = node
-        else {
-            return true;
-        };
-        let is_known = name.is_empty() || seen.contains(&name.as_str());
-        seen.push(name);
-        is_known
-    })
 }
 
 /// Whether what people did before can make the result more exact.

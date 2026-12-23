@@ -1559,10 +1559,16 @@ async fn two_changes_at_once() {
 /// The numbers come from PostHog's own function for funnels, for the same events.
 #[tokio::test]
 async fn an_event_counts_for_one_step() {
-    let cases: Value = serde_json::from_str(include_str!("unordered.json")).unwrap();
+    let cases: Value = serde_json::from_str(include_str!("funnels.json")).unwrap();
     let api = Api::start().await;
     let start = Utc::now() - Duration::days(5);
     let made = api.create(json!({"start_date": start.to_rfc3339()})).await;
+    // Here the event that shows the variant can be a step as well.
+    let criteria = json!({"exposure_config": {"kind": "ExperimentEventExposureConfig",
+        "event": "a", "properties": []}});
+    let own = json!({"name": "Own", "feature_flag_key": "button", "exposure_criteria": criteria,
+        "start_date": start.to_rfc3339()});
+    let own = api.create(own).await;
     let at = |minutes: i64| start + Duration::hours(1) + Duration::minutes(minutes);
     let mut rows = Vec::new();
     for (person, events) in cases["people"].as_array().unwrap().iter().enumerate() {
@@ -1571,7 +1577,7 @@ async fn an_event_counts_for_one_step() {
         rows.push(api.event(person, "$feature_flag_called", at(0), shown));
         for event in events.as_array().unwrap() {
             let time = at(event[1].as_i64().unwrap());
-            rows.push(api.event(person, event[0].as_str().unwrap(), time, json!({})));
+            rows.push(api.event(person, event[0].as_str().unwrap(), time, json!({"$feature/button": "control"})));
         }
     }
     api.insert(&rows).await;
@@ -1580,13 +1586,15 @@ async fn an_event_counts_for_one_step() {
         let steps: Vec<Value> = steps
             .map(|name| json!({"kind": "EventsNode", "event": name}))
             .collect();
-        let mut metric = json!({"metric_type": "funnel", "funnel_order_type": "unordered",
-            "series": steps});
+        let mut metric = json!({"metric_type": "funnel", "series": steps,
+            "funnel_order_type": case["order"]});
         if case["window"].is_number() {
             metric["conversion_window"] = case["window"].clone();
             metric["conversion_window_unit"] = "hour".into();
         }
-        let answer = api.result(&made["id"], metric).await;
+        let experiment = if case["exposure"].is_null() { &made } else { &own };
+        let answer = api.result(&experiment["id"], metric).await;
+        assert_eq!(answer["baseline"]["number_of_samples"], case["people"], "{case}");
         assert_eq!(answer["baseline"]["step_counts"], case["step_counts"], "{case}");
     }
 }
