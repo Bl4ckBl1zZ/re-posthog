@@ -45,8 +45,8 @@ export function PathSettings(props: EditorProps) {
         {types.length === 0 && <p className="text-xs text-muted">Nothing is chosen, so everything counts.</p>}
       </Section>
       <Section title="Paths">
-        <TextField label="Start at" placeholder="/pricing" value={filter.startPoint ?? ''} onValueChange={(text) => change({ startPoint: text || undefined })} />
-        <TextField label="End at" placeholder="/signup" value={filter.endPoint ?? ''} onValueChange={(text) => change({ endPoint: text || undefined })} />
+        <TextField label="Start at" placeholder="https://example.com/pricing" value={filter.startPoint ?? ''} onValueChange={(text) => change({ startPoint: text || undefined })} />
+        <TextField label="End at" placeholder="https://example.com/signup" value={filter.endPoint ?? ''} onValueChange={(text) => change({ endPoint: text || undefined })} />
         <Field label="Leave out">
           <MultiCombobox
             allowCustom
