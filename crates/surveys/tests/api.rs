@@ -891,6 +891,25 @@ async fn spreads_responses() {
     assert_eq!(off["response_sampling_daily_limits"], Value::Null);
 }
 
+/// The days after them must be dates too, or nobody could read the list any more.
+#[tokio::test]
+async fn impossible_dates() {
+    let api = Api::start().await;
+    let (path, _) = api.create(survey("Far")).await;
+    for name in ["start_date", "end_date", "response_sampling_start_date"] {
+        for date in ["+262142-12-31T00:00:00Z", "1969-12-31T00:00:00Z"] {
+            let change = json!({name: date, "response_sampling_limit": 5});
+            let (status, answer) = api.call("PATCH", &path, change).await;
+            assert_eq!((status, &answer["attr"]), (400, &json!(name)), "{answer}");
+        }
+    }
+    let change = json!({"start_date": "2200-01-01T00:00:00Z", "response_sampling_limit": 5,
+        "response_sampling_start_date": "2200-01-01T00:00:00Z", "schedule": "recurring",
+        "iteration_count": 500, "iteration_frequency_days": 365});
+    api.ok("PATCH", &path, change).await;
+    api.ok("GET", "", json!(null)).await;
+}
+
 /// Anybody can send answers of nearly 1 MB.
 #[tokio::test]
 async fn long_answers() {

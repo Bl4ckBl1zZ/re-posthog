@@ -6,7 +6,7 @@ use app_core::ids::UserId;
 use app_core::teams::Team;
 use app_flags::edit::{self, FlagChange};
 use app_flags::surveys::FLAG_PREFIX;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, Row};
@@ -277,7 +277,28 @@ async fn save(
     Ok(saved)
 }
 
+/// Days are added to these dates, which fails near the end of what a date can be.
+fn check_dates(change: &SurveyChange) -> Result<(), ApiError> {
+    for (attr, date) in [
+        ("start_date", change.start_date),
+        ("end_date", change.end_date),
+        (
+            "response_sampling_start_date",
+            change.response_sampling_start_date,
+        ),
+    ] {
+        if date
+            .flatten()
+            .is_some_and(|date| !(1970..=2200).contains(&date.year()))
+        {
+            return Err(ApiError::invalid(attr, "Use a year from 1970 to 2200."));
+        }
+    }
+    Ok(())
+}
+
 fn apply(next: &mut Survey, change: SurveyChange, is_new: bool) -> Result<(), ApiError> {
+    check_dates(&change)?;
     pace(next, &change)?;
     if let Some(name) = change.name {
         let name = name.trim();

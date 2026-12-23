@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::import::{OldLog, OldSpan};
 use crate::otlp::{
-    self, AnyValue, KeyValue, LogRecord, LogsRequest, Resource, Scope, Span, TracesRequest,
+    self, Any, AnyValue, KeyValue, LogRecord, LogsRequest, Resource, Scope, Span, TracesRequest,
 };
 use crate::record::{Head, Signal};
 use crate::sampling::{Buckets, Rules, Subject};
@@ -227,18 +227,33 @@ fn is_exact(nanos: u64) -> bool {
 pub fn estimate(signal: Signal, body: &[u8]) -> Result<Estimate, String> {
     let mut sum = 0;
     let mut is_unique = false;
-    let mut add = |resource: &Option<Resource>, scope: &Option<Scope>, own: usize| {
-        let resource = resource.as_ref().map_or(0, otlp_size);
-        let scope = scope.as_ref().map_or(0, otlp_size);
-        sum += ROW_OVERHEAD + resource + scope + own;
+    // Only once for all rows, since it can be long and in many of them.
+    let of_resource = |resource: &Option<Resource>| {
+        // The name of the service has a column of its own too.
+        let own = |pair: &&KeyValue| pair.key == "service.name";
+        let again = |value: &AnyValue| otlp_size(value) + of_value(value, 1);
+        let size = |one: &Resource| {
+            let service = one.attributes.iter().rfind(own);
+            let service = service.and_then(|pair| pair.value.as_ref());
+            otlp_size(one) + of_pairs(&one.attributes, 1) + service.map_or(0, again)
+        };
+        resource.as_ref().map_or(0, size)
+    };
+    let of_scope = |scope: &Option<Scope>| {
+        let size = |one: &Scope| otlp_size(one) + escapes(&one.name, 1) + escapes(&one.version, 1);
+        scope.as_ref().map_or(0, size)
     };
     match signal {
         Signal::Logs => {
             let request: LogsRequest = otlp::parse(body)?;
             for source in &request.resource_logs {
+                let resource = of_resource(&source.resource);
                 for scope in &source.scope_logs {
+                    let shared = ROW_OVERHEAD + resource + of_scope(&scope.scope);
                     for log in &scope.log_records {
-                        add(&source.resource, &scope.scope, otlp_size(log));
+                        let body = log.body.as_ref().map_or(0, |body| of_value(body, 1));
+                        sum += shared + otlp_size(log) + body;
+                        sum += of_pairs(&log.attributes, 1) + escapes(&log.event_name, 1);
                         is_unique |=
                             is_exact(log.time_unix_nano) || is_exact(log.observed_time_unix_nano);
                     }
@@ -248,9 +263,22 @@ pub fn estimate(signal: Signal, body: &[u8]) -> Result<Estimate, String> {
         Signal::Traces => {
             let request: TracesRequest = otlp::parse(body)?;
             for source in &request.resource_spans {
+                let resource = of_resource(&source.resource);
                 for scope in &source.scope_spans {
+                    let shared = ROW_OVERHEAD + resource + of_scope(&scope.scope);
                     for span in &scope.spans {
-                        add(&source.resource, &scope.scope, otlp_size(span));
+                        sum += shared + otlp_size(span) + of_pairs(&span.attributes, 1);
+                        sum += escapes(&span.name, 1) + escapes(&span.trace_state, 1);
+                        let status = span.status.as_ref();
+                        sum += status.map_or(0, |status| escapes(&status.message, 1));
+                        // They are a JSON text in the row.
+                        for event in &span.events {
+                            sum += escapes(&event.name, 2) + of_pairs(&event.attributes, 2);
+                        }
+                        let links = span.links.iter();
+                        sum += links
+                            .map(|link| of_pairs(&link.attributes, 2))
+                            .sum::<usize>();
                         is_unique |= is_exact(span.start_time_unix_nano)
                             || span.span_id.iter().any(|byte| *byte != 0);
                     }
@@ -264,9 +292,65 @@ pub fn estimate(signal: Signal, body: &[u8]) -> Result<Estimate, String> {
     })
 }
 
-/// With quotes and names of fields.
+/// With quotes and names of fields. Without what [`escapes`] says.
 fn otlp_size(message: &impl prost::Message) -> usize {
     message.encoded_len() * 2
+}
+
+/// What a text takes in a row besides twice its bytes, if it is in `depth` JSON texts, one
+/// inside of the other: a control character takes six bytes, and each backslash of the inner
+/// text is two in the outer one.
+fn escapes(text: &str, depth: u32) -> usize {
+    let inner = 1 << (depth - 1);
+    let size = |byte: u8| match byte {
+        b'"' | b'\\' => 2 * inner,
+        b'\n' | b'\r' | b'\t' | 8 | 12 => 1 + inner,
+        0..32 => 5 + inner,
+        _ => 1,
+    };
+    text.bytes().map(|byte| size(byte).max(2) - 2).sum()
+}
+
+fn of_pairs(pairs: &[KeyValue], depth: u32) -> usize {
+    let value = |pair: &KeyValue| {
+        pair.value
+            .as_ref()
+            .map_or(0, |value| of_value(value, depth))
+    };
+    let sizes = pairs
+        .iter()
+        .map(|pair| escapes(&pair.key, depth) + value(pair));
+    sizes.sum()
+}
+
+/// Lists and objects are a JSON text of their own, however deep they are.
+fn of_value(value: &AnyValue, depth: u32) -> usize {
+    match &value.value {
+        Some(Any::Text(text)) => escapes(text, depth),
+        Some(value) => of_nested(value, depth + 1),
+        None => 0,
+    }
+}
+
+fn of_nested(value: &Any, depth: u32) -> usize {
+    let one = |value: &AnyValue| {
+        value
+            .value
+            .as_ref()
+            .map_or(0, |value| of_nested(value, depth))
+    };
+    match value {
+        Any::Text(text) => escapes(text, depth),
+        Any::Array(list) => list.values.iter().map(one).sum(),
+        Any::Map(map) => {
+            let sizes = map
+                .values
+                .iter()
+                .map(|pair| escapes(&pair.key, depth) + pair.value.as_ref().map_or(0, one));
+            sizes.sum()
+        }
+        _ => 0,
+    }
 }
 
 impl Rows {
@@ -826,17 +910,61 @@ mod tests {
         );
     }
 
-    /// A long name of a service is not repeated for each attribute.
+    fn text(count: usize) -> Value {
+        json!({"stringValue": "\u{1}\"\\\n".repeat(count)})
+    }
+
+    fn check(signal: Signal, request: &Value) -> Rows {
+        let body = serde_json::to_vec(request).unwrap();
+        let estimate = estimate(signal, &body).unwrap();
+        let head = Head {
+            id: Uuid::nil(),
+            is_by_content: true,
+            token: "a".into(),
+            signal,
+            received_at: Utc::now(),
+            max_age_days: 1,
+            row_bytes: estimate.row_bytes,
+            body_bytes: body.len(),
+        };
+        let target = Target {
+            team: TeamId(1),
+            logs_days: 1,
+            traces_days: 1,
+        };
+        let mut rows = Rows::default();
+        rows.add(&head, &body, &target, &Rules::default()).unwrap();
+        let made = rows.logs.len() + rows.spans.len();
+        // About the same.
+        let estimate = estimate.row_bytes;
+        assert!(
+            made > 0 && made < estimate + estimate / 20,
+            "{made} {estimate}"
+        );
+        assert!(estimate < made * 3, "{made} {estimate}");
+        rows
+    }
+
+    /// Each suggestion has the name of its service.
+    #[test]
+    fn a_long_name_of_a_service_is_not_repeated_for_each_attribute() {
+        let attributes: Vec<Value> = (0..1000)
+            .map(|n| json!({"key": format!("k{n}"), "value": {"stringValue": "v"}}))
+            .collect();
+        let service =
+            json!([{"key": "service.name", "value": {"stringValue": "s".repeat(50_000)}}]);
+        let mut rows = check(
+            Signal::Logs,
+            &json!({"resourceLogs": [{"resource": {"attributes": service}, "scopeLogs": [{
+                "logRecords": [{"attributes": attributes}]}]}]}),
+        );
+        let bytes = rows.suggestions().len();
+        assert!((10_000..1_000_000).contains(&bytes), "{bytes}");
+    }
+
     #[test]
     fn suggestions_of_a_batch_have_a_limit() {
         let mut rows = Rows::default();
-        let service = "s".repeat(50_000);
-        for n in 0..1000 {
-            rows.count("log", TeamId(1), &service, 0, &format!("k{n}"), "v", (1, 0));
-        }
-        let bytes = rows.suggestions().len();
-        assert!((10_000..1_000_000).contains(&bytes), "{bytes}");
-
         for n in 0..200_000 {
             rows.count("log", TeamId(1), "s", 0, &format!("k{n}"), "v", (1, 0));
         }
@@ -847,5 +975,29 @@ mod tests {
         assert!(text.contains("\"attribute_count\":2"));
         rows.count("log", TeamId(1), "s", 0, "new", "v", (1, 0));
         assert!(!rows.suggestions().is_empty());
+    }
+
+    /// Terminals and binary data give logs many of them.
+    #[test]
+    fn rows_with_control_characters_are_not_longer_than_the_estimate() {
+        let nested = json!({"arrayValue": {"values": [text(3000), {"kvlistValue": {"values": [
+            {"key": "\u{1}".repeat(1000), "value": text(3000)}]}}]}});
+        let pairs = json!([{"key": "service.name", "value": text(3000)},
+            {"key": "b", "value": nested}]);
+        for body in [text(5000), nested.clone()] {
+            check(
+                Signal::Logs,
+                &json!({"resourceLogs": [{"resource": {"attributes": pairs}, "scopeLogs": [{
+                    "scope": {"name": "\u{1}".repeat(1000)},
+                    "logRecords": [{"body": body, "attributes": pairs}, {"body": body}]}]}]}),
+            );
+        }
+        check(
+            Signal::Traces,
+            &json!({"resourceSpans": [{"scopeSpans": [{"spans": [{"name": "\u{1}".repeat(1000),
+                "attributes": pairs, "status": {"message": "\u{1}".repeat(1000)},
+                "events": [{"name": "\u{1}".repeat(1000), "attributes": pairs}],
+                "links": [{"attributes": pairs}]}]}]}]}),
+        );
     }
 }
