@@ -787,11 +787,39 @@ t_boat_sizes() {
   rm -- "${B:?}/first"
   boat_run --stop --all 2>/dev/null
 
-  # Three large ones, the most there may be, keep no small one out, and the other way round.
+  # 3 for all sizes, one of them only for small ones.
+  echo "bx_old 0" >"$B/vms-v2"; export BOAT_RUN_TEST_OWN=1
+  equal "boat-run: the sizes share the places" "$(boat_code --start --vms 3) $(boat_code --size small --start) $(boat_code --size default --start) $(listed)" \
+    "3 0 3 large rewrite large rewrite small rewrite-sized"
+  boat_run --stop --all 2>/dev/null
+  equal "boat-run: small ones may take all" "$(boat_code --size small --start --vms 3) $(boat_code --size default --start) $(listed)" \
+    "0 3 small rewrite-sized small rewrite-sized small rewrite-sized"
+  boat_run --stop --all 2>/dev/null
+  # What older versions left: too many, but a small one gets its place.
+  boat_vm bx_1; boat_vm bx_2; boat_vm bx_3
+  equal "boat-run: and have their place beside too many large ones" "$(boat_code --start --vms 3) $(boat_code --size default --start) $(boat_code --size small --start) $(boat_code --size small --start --vms 2) $(listed)" \
+    "0 3 0 3 large rewrite large rewrite large rewrite small rewrite-sized"
+  boat_run --stop --all 2>/dev/null
+
+  # Two large jobs run and one waits, then comes a default one, then a large one. The
+  # default one must not wait until no large one does.
+  boat_vm bx_1; boat_vm bx_2; rm -f "$B/order"; pids=()
+  export BOAT_RUN_TEST_CREATE=1 BOAT_RUN_TEST_IDLE=0
+  for i in 1 2; do boat_run zz-h$i:2${i}900 "$tree" -- bash -c "touch $B/on$i; sleep 5" >/dev/null 2>&1 & pids+=($!); done
+  until_true 15 test -e "$B/on1" && until_true 15 test -e "$B/on2"
+  boat_run zz-i1:23900 "$tree" -- bash -c "echo large1 >>$B/order; sleep 2" >/dev/null 2>&1 & pids+=($!); sleep 1
+  boat_run --size default zz-i2:24900 "$tree" -- bash -c "echo default >>$B/order; sleep 2" >"$B/out-d" 2>&1 & pids+=($!); sleep 1
+  for i in 3 4; do boat_run zz-i$i:2${i}800 "$tree" -- bash -c "echo large$i >>$B/order; sleep 8" >/dev/null 2>&1 & pids+=($!); sleep 0.3; done
+  for i in "${pids[@]}"; do wait "$i"; done
+  unset BOAT_RUN_TEST_CREATE BOAT_RUN_TEST_IDLE
+  equal "boat-run: a size does not wait behind later jobs of another one" "$(grep -n default "$B/order" | cut -d: -f1 | sed 's/[123]/early/') $(wc -l <"$B/order")" "early 4"
+  equal "boat-run: and nothing is left" "$(ls "$B/up")" ""
+  unset BOAT_RUN_TEST_OWN
+
+  # Three large ones, the most there may be.
   echo "bx_old 0" >"$B/vms-v2"
   boat_vm bx_1; boat_vm bx_2; boat_vm bx_3
-  equal "boat-run: each kind has places of its own" "$(boat_code --size small --start --vms 3) $(boat_code --size default --start) $(listed)" \
-    "0 3 large rewrite large rewrite large rewrite small rewrite-sized small rewrite-sized small rewrite-sized"
+  equal "boat-run: three at most" "$(boat_code --size small --start) $(boat_code --size default --start)" "3 3"
   boat_run --stop --all 2>/dev/null
   boat_clean
 
@@ -832,8 +860,9 @@ t_boat_sizes() {
     echo "2026-12-23T01:00:00 old large 600 3"
   } >"$B/jobs.log"
   equal "boat-run: --usage says what each lane took, and which size would do" \
-    "$(boat_run --usage | tr -s ' ' | sed 's/ *$//' | sed -n '2,$p' | cut -d' ' -f1-6,13- | head -5 | paste -sd,)" \
-    "big large 1 0 10.0 0.33,wide large 2 1 15.0 1.00 default would do,lazy default 1 0 10.0 0.17 small would do,tight small 1 1 10.0 0.08 ran out of memory: a larger one,gone large 1 1 10.0 0.33"
+    "$(boat_run --usage | tr -s ' ' | sed 's/ *$//' | sed -n '2,$p' | cut -d' ' -f1-6,14- | head -6 | paste -sd,)" \
+    "big large 1 0 10.0 0.33,wide large 2 1 15.0 1.00 default would do,lazy default 1 0 10.0 0.17 small would do,tight small 1 1 10.0 0.08 ran out of memory: a larger one,gone large 1 1 10.0 0.33,old large 1 1 10.0 0.33"
+  equal "boat-run: --usage of one day" "$(boat_run --usage 2026-12-22 | tail -1 | cut -c1-28)" "VM hours of these jobs: 0.00"
   equal "boat-run: and says what it used" \
     "$(grep -Ec 'used [0-9.]+ of [0-9]+ cores on average, all of them [0-9]+ % of the time; at most [0-9]+ of [0-9]+ MB of memory, [0-9]+ GB of disk$' "$B/out")" 1
   boat_clean

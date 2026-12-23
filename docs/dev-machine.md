@@ -106,7 +106,7 @@ Less than half of the cores and of the memory: take the next smaller size. All c
 the time, or processes killed for lack of memory: the next larger one.
 
 Each VM runs one job at a time. The script picks a free VM of the size where the lane was
-built before, else any free one, else it creates one. Each size has its own line. **When a job
+built before, else any free one, else it creates one. Each size has its own line, and a place that gets free goes to the size whose job has waited longest. **When a job
 ends and none waits for a VM of its size, the VM is deleted at once**, with the build folder,
 since it costs the same whether it works or not. `boat-run --watch`, which every call starts if it
 does not run, finds what is left over by jobs that were killed.
@@ -115,7 +115,7 @@ does not run, finds what is left over by jobs that were killed.
 |---|---|
 | `boat-run [--size S] <lane> <worktree> -- <cmd>` | run on a VM |
 | `boat-run --status` | each VM with its size, minutes left, free disk space and job, who waits, VM hours used by all |
-| `boat-run --usage` | for each lane and size: jobs, hours, the most cores, memory and disk, and if a smaller size would do |
+| `boat-run --usage [2026-12-23]` | for each lane and size: jobs, hours, dollars, the most cores, memory and disk, and if a smaller size would do |
 | `boat-run --stop` | delete the idle VMs; none while a job waits for its size, except broken ones |
 | `boat-run --stop --all` | delete all; refused with exit 3 while a job runs or waits |
 
