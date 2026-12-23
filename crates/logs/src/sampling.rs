@@ -7,8 +7,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use app_core::ids::TeamId;
+use app_core::patterns::{self, Budget, LeftOut, MAX_STORED, Pattern};
 use chrono::{DateTime, Utc};
-use regex::{Regex, RegexBuilder};
+use futures::TryStreamExt as _;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use sqlx::PgPool;
@@ -16,8 +17,6 @@ use uuid::Uuid;
 
 pub const MAX_DEPTH: usize = 16;
 pub const MAX_NODES: usize = 256;
-/// Memory for one pattern. Longer ones are refused when they are saved.
-const PATTERN_BYTES: usize = 1 << 20;
 const PATHS: [&str; 4] = ["url.path", "http.path", "http.route", "path"];
 
 type Attributes = BTreeMap<String, String>;
@@ -44,6 +43,7 @@ pub struct Stored {
     pub scope_service: Option<String>,
     pub scope_path_pattern: Option<String>,
     pub config: Value,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -58,7 +58,7 @@ enum Kind {
     /// For debug, info, warn and error.
     Severity([Action; 4]),
     Drop {
-        patterns: Vec<Regex>,
+        patterns: Vec<Pattern>,
         attribute: Option<String>,
         filter: Option<Node>,
     },
@@ -81,7 +81,7 @@ enum Predicate {
 struct Rule {
     id: Uuid,
     service: Option<String>,
-    path: Option<Regex>,
+    path: Option<Pattern>,
     keep_status: Option<f64>,
     keep_latency: Option<f64>,
     keep: Vec<(String, Predicate)>,
@@ -96,41 +96,97 @@ pub struct Rules(Vec<Rule>);
 #[derive(Debug, Clone, Default)]
 pub struct Buckets(HashMap<Uuid, (f64, DateTime<Utc>)>);
 
-pub async fn load(postgres: &PgPool, team: TeamId, source: &str) -> sqlx::Result<Rules> {
-    let rows: Vec<Stored> = sqlx::query_as(
-        "SELECT id, rule_type, scope_service, scope_path_pattern, config \
-         FROM logs_sampling_rules WHERE team_id = $1 AND source = $2 AND enabled \
+/// The rules of a project that are on.
+#[derive(Debug, Default)]
+pub struct Loaded {
+    pub logs: Rules,
+    pub spans: Rules,
+    left_out: Vec<(Uuid, LeftOut)>,
+    budget: Budget,
+}
+
+impl Loaded {
+    /// About how much memory they take.
+    pub fn bytes(&self) -> usize {
+        self.budget.used()
+    }
+}
+
+/// Rules that cannot be read, or for which there is no memory, are left out, with all that
+/// come after them: they could have kept what those drop. So too much is stored, not too little.
+pub async fn load(postgres: &PgPool, team: TeamId) -> sqlx::Result<Loaded> {
+    let loaded = read(postgres, team, None).await?;
+    patterns::warn_left_out("logs and spans", team, loaded.left_out.len());
+    Ok(loaded)
+}
+
+/// Rules that are on and do nothing.
+pub async fn left_out(postgres: &PgPool, team: TeamId) -> sqlx::Result<Vec<(Uuid, LeftOut)>> {
+    let _one = patterns::one_at_a_time().await;
+    Ok(read(postgres, team, None).await?.left_out)
+}
+
+/// Checks a rule, and if it is on, together with the others. The error is for who has
+/// written it.
+pub async fn check(
+    postgres: &PgPool,
+    team: TeamId,
+    rule: &Stored,
+    enabled: bool,
+) -> sqlx::Result<Result<(), String>> {
+    let _one = patterns::one_at_a_time().await;
+    let mut others = Loaded::default();
+    if enabled {
+        others = read(postgres, team, Some(rule.id)).await?;
+    }
+    Ok(compile(rule, &mut others.budget).map(|_| ()))
+}
+
+async fn read(postgres: &PgPool, team: TeamId, without: Option<Uuid>) -> sqlx::Result<Loaded> {
+    // A config that is too large becomes null, which is no rule.
+    let mut rows = sqlx::query_as::<_, Stored>(
+        "SELECT id, rule_type, scope_service, scope_path_pattern, source, \
+         CASE WHEN octet_length(config::text) <= $2 THEN config ELSE 'null' END AS config \
+         FROM logs_sampling_rules \
+         WHERE team_id = $1 AND enabled AND id IS DISTINCT FROM $3 \
          ORDER BY priority, created_at, id",
     )
     .bind(team)
-    .bind(source)
-    .fetch_all(postgres)
-    .await?;
-    Ok(Rules(
-        rows.iter().filter_map(|row| compile(row).ok()).collect(),
-    ))
+    .bind(MAX_STORED)
+    .bind(without)
+    // One by one, as all together can be large.
+    .fetch(postgres);
+    let mut loaded = Loaded::default();
+    let (mut end_of_logs, mut end_of_spans) = (false, false);
+    while let Some(row) = rows.try_next().await? {
+        let (rules, is_end) = match row.source.as_str() {
+            "spans" => (&mut loaded.spans.0, &mut end_of_spans),
+            _ => (&mut loaded.logs.0, &mut end_of_logs),
+        };
+        if *is_end {
+            loaded.left_out.push((row.id, LeftOut::After));
+            continue;
+        }
+        match compile(&row, &mut loaded.budget) {
+            Ok(rule) => rules.push(rule),
+            Err(_) => {
+                *is_end = true;
+                loaded.left_out.push((row.id, loaded.budget.why()));
+            }
+        }
+    }
+    Ok(loaded)
 }
 
-fn pattern(text: &str, is_filter: bool) -> Result<Regex, String> {
-    RegexBuilder::new(text)
-        .case_insensitive(is_filter)
-        .dot_matches_new_line(is_filter)
-        .size_limit(PATTERN_BYTES)
-        .build()
-        .map_err(|_| "This regular expression is not valid, or too large.".to_owned())
-}
-
-/// Checks a rule. The error is for who has written it.
-pub fn check(rule: &Stored) -> Result<(), String> {
-    compile(rule).map(|_| ())
-}
-
-fn compile(row: &Stored) -> Result<Rule, String> {
+fn compile(row: &Stored, budget: &mut Budget) -> Result<Rule, String> {
     let config = &row.config;
+    let texts = [&row.scope_service, &row.scope_path_pattern].into_iter();
+    let texts: usize = texts.flatten().map(String::len).sum();
+    budget.rule(config.to_string().len() + texts)?;
     if !config.is_object() {
         return Err("config must be an object.".into());
     }
-    let filter = || Node::read(&config["filter_group"]);
+    let filter = |budget: &mut Budget| Node::read(&config["filter_group"], budget);
     let kind = match row.rule_type.as_str() {
         "severity_sampling" => {
             let actions = ["DEBUG", "INFO", "WARN", "ERROR"].map(|level| {
@@ -149,13 +205,14 @@ fn compile(row: &Stored) -> Result<Rule, String> {
             let patterns = config["patterns"].as_array().into_iter().flatten();
             let patterns = patterns.map(|text| {
                 let text = text.as_str().ok_or("Each pattern must be a string.")?;
-                pattern(text, false)
+                budget.pattern(text, false)
             });
             let attribute = config["match_attribute_key"].as_str();
+            let patterns = patterns.collect::<Result<_, String>>()?;
             Kind::Drop {
-                patterns: patterns.collect::<Result<_, String>>()?,
+                patterns,
                 attribute: attribute.filter(|key| !key.is_empty()).map(str::to_owned),
-                filter: filter()?,
+                filter: filter(budget)?,
             }
         }
         "rate_limit" => {
@@ -182,7 +239,7 @@ fn compile(row: &Stored) -> Result<Rule, String> {
                 per_second: rate * unit,
                 burst: burst.min(1e7) * unit,
                 by_bytes,
-                filter: filter()?,
+                filter: filter(budget)?,
             }
         }
         _ => return Err("There is no such kind of rule.".into()),
@@ -206,7 +263,7 @@ fn compile(row: &Stored) -> Result<Rule, String> {
     Ok(Rule {
         id: row.id,
         service: service.filter(|name| !name.is_empty()),
-        path: path.map(|text| pattern(text, false)).transpose()?,
+        path: path.map(|text| budget.pattern(text, false)).transpose()?,
         keep_status: always["status_gte"].as_f64(),
         keep_latency: always["latency_ms_gt"].as_f64(),
         keep: keep.collect(),
@@ -388,19 +445,24 @@ struct Leaf {
     kind: String,
     operator: String,
     values: Vec<String>,
-    pattern: Option<Regex>,
+    pattern: Option<Pattern>,
 }
 
 impl Node {
-    fn read(group: &Value) -> Result<Option<Self>, String> {
+    fn read(group: &Value, budget: &mut Budget) -> Result<Option<Self>, String> {
         if group.is_null() {
             return Ok(None);
         }
         let mut left = MAX_NODES;
-        Self::part(group, 0, &mut left).map(Some)
+        Self::part(group, 0, &mut left, budget).map(Some)
     }
 
-    fn part(value: &Value, depth: usize, left: &mut usize) -> Result<Self, String> {
+    fn part(
+        value: &Value,
+        depth: usize,
+        left: &mut usize,
+        budget: &mut Budget,
+    ) -> Result<Self, String> {
         *left = left
             .checked_sub(1)
             .ok_or_else(|| format!("filter_group has more than {MAX_NODES} parts."))?;
@@ -412,7 +474,9 @@ impl Node {
                 let text = "Every group in filter_group must contain at least one filter.";
                 return Err(text.into());
             }
-            let parts = values.iter().map(|one| Self::part(one, depth + 1, left));
+            let parts = values
+                .iter()
+                .map(|one| Self::part(one, depth + 1, left, budget));
             return Ok(Self::Group {
                 is_or: value["type"] == "OR",
                 parts: parts.collect::<Result<_, _>>()?,
@@ -432,7 +496,7 @@ impl Node {
         let operator = value["operator"].as_str().unwrap_or("exact");
         let regex = operator.ends_with("regex").then(|| {
             let first = values.first().map_or("", String::as_str);
-            pattern(first, true)
+            budget.pattern(first, true)
         });
         Ok(Self::Leaf(Leaf {
             key: key.to_owned(),
@@ -509,11 +573,14 @@ mod tests {
             scope_service: None,
             scope_path_pattern: None,
             config,
+            source: "logs".into(),
         }
     }
 
     fn rules(list: &[Stored]) -> Rules {
-        Rules(list.iter().map(|rule| compile(rule).unwrap()).collect())
+        let mut budget = Budget::default();
+        let rules = list.iter().map(|rule| compile(rule, &mut budget).unwrap());
+        Rules(rules.collect())
     }
 
     fn keeps(rules: &Rules, level: &str, attributes: &[(&str, &str)], trace: &[u8]) -> bool {
@@ -617,7 +684,7 @@ mod tests {
             ("other", json!({})),
         ] {
             assert!(
-                check(&stored(kind, config.clone())).is_err(),
+                compile(&stored(kind, config.clone()), &mut Budget::default()).is_err(),
                 "{kind} {config}"
             );
         }

@@ -11,6 +11,7 @@ use std::time::Duration;
 use app_capture::disk_log::{self, DiskLog};
 use app_core::context::Context;
 use app_core::log::{Consumer, Start, Stream};
+use app_core::patterns::LeftOut;
 use app_core::teams::Team;
 use app_core::testing::{self, FakeAuth, FakeTeams, MemoryLog};
 use axum::body::Body;
@@ -1467,6 +1468,63 @@ async fn columns_and_patterns() {
             .len(),
         5
     );
+}
+
+/// A short pattern can take a megabyte, and the rules are loaded with every batch.
+#[tokio::test]
+async fn rules_have_a_limit_for_memory() {
+    let s = setup().await;
+    let path = "logs/sampling_rules/";
+    let auth = format!("Test {}", s.team.id);
+    let large = |count: usize, enabled: bool| {
+        json!({"name": "Large", "enabled": enabled, "rule_type": "path_drop",
+            "config": {"patterns": vec![r"\w{20}"; count]}})
+    };
+    let groups = vec![json!({"key": "message", "operator": "regex", "value": r"\w{20}"}); 200];
+    let groups = json!({"name": "Groups", "rule_type": "path_drop",
+        "config": {"filter_group": {"type": "OR", "values": groups}}});
+    for body in [large(1000, false), large(60, false), groups] {
+        let (status, answer) = s.call(&auth, "POST", path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    }
+    let first = s.ok("POST", path, large(10, true)).await;
+    // Rules that are off take nothing.
+    let off = s.ok("POST", path, large(12, false)).await;
+    let one = format!("{path}{}/", off["id"].as_str().unwrap());
+    let on = json!({"enabled": true});
+    let (status, _) = s.call(&auth, "PATCH", &one, on.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let first = format!("{path}{}/", first["id"].as_str().unwrap());
+    s.ok("PATCH", &first, json!({"enabled": false})).await;
+    s.ok("PATCH", &one, on).await;
+
+    // As an older version stored it: both do not fit any more, and the first still works.
+    let sql = "UPDATE logs_sampling_rules SET enabled = true, \
+        priority = CASE WHEN name = 'Large' THEN 0 ELSE 1 END WHERE team_id = $1";
+    let team = s.team.id;
+    let postgres = &s.context.postgres;
+    sqlx::query(sql).bind(team).execute(postgres).await.unwrap();
+    let left_out = crate::rules_left_out(postgres, team).await.unwrap();
+    assert_eq!(left_out.len(), 1);
+    assert_eq!(left_out[0].1, LeftOut::NoMemory);
+    let sent = vec![
+        log(2, "info", "dropped", json!({"path": "a".repeat(30)})),
+        log(1, "info", "stored", json!({"path": "/x"})),
+    ];
+    s.store("/i/v1/logs", logs("shop", sent)).await;
+    assert_eq!(s.found(json!({})).await, ["stored"]);
+
+    // A rule that does nothing could have kept what later ones drop.
+    let sql = "UPDATE logs_sampling_rules SET config = '{\"patterns\": [\"(\"]}' \
+        WHERE team_id = $1 AND id = (SELECT id FROM logs_sampling_rules \
+        WHERE team_id = $1 ORDER BY priority, created_at, id LIMIT 1)";
+    sqlx::query(sql).bind(team).execute(postgres).await.unwrap();
+    let left_out = crate::rules_left_out(postgres, team).await.unwrap();
+    let left_out: Vec<LeftOut> = left_out.iter().map(|one| one.1).collect();
+    assert_eq!(left_out, [LeftOut::Unreadable, LeftOut::After]);
+    let sent = vec![log(3, "info", "kept", json!({"path": "a".repeat(30)}))];
+    s.store("/i/v1/logs", logs("shop", sent)).await;
+    assert_eq!(s.found(json!({})).await.len(), 2);
 }
 
 #[tokio::test]

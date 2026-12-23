@@ -8,6 +8,7 @@ use std::time::Duration;
 use app_core::clickhouse::ClickHouse;
 use app_core::context::Context;
 use app_core::log::{Batch, Consumer, Entry, Offset, Record, Start, Stream};
+use app_core::patterns::MAX_PROJECT;
 use bytes::Bytes;
 use serde::Deserialize;
 use tokio::task::spawn_blocking;
@@ -17,7 +18,7 @@ use uuid::Uuid;
 use crate::record::{Head, Signal};
 use crate::repeats::{self, Reader};
 use crate::rows::{Rows, Target};
-use crate::sampling::{self, Buckets, Rules};
+use crate::sampling::{self, Buckets, Loaded};
 use crate::settings;
 
 pub const STREAM: Stream = Stream::Logs;
@@ -317,8 +318,8 @@ fn heads(batch: &Batch, end: Offset) -> Vec<(Offset, Head)> {
         .collect()
 }
 
-/// Where rows of a token go, with the rules for logs and for spans.
-type Place = (Target, Arc<Rules>, Arc<Rules>);
+/// Where rows of a token go, with its rules.
+type Place = (Target, Arc<Loaded>);
 
 async fn add(
     context: &Context,
@@ -334,24 +335,30 @@ async fn add(
         }
     };
     if !targets.contains_key(&head.token) {
+        // Rules of many projects do not fit into memory together. Those that are needed again
+        // are loaded again.
+        let used = targets.values().flatten().map(|(_, rules)| rules.bytes());
+        if used.sum::<usize>() > MAX_PROJECT {
+            targets.clear();
+        }
         let target = target(context, &head.token).await?;
         if target.is_none() {
             tracing::warn!("dropped logs or traces for a token that no project has");
         }
         targets.insert(head.token.clone(), target);
     }
-    let Some((target, logs, spans)) = targets[&head.token].clone() else {
+    let Some((target, rules)) = targets[&head.token].clone() else {
         return Ok(rows);
-    };
-    let rules = match head.signal {
-        Signal::Logs => logs,
-        Signal::Traces => spans,
     };
     let sizes = (rows.logs.len(), rows.spans.len());
     let (mut rows, added) = spawn_blocking(move || {
+        let rules = match head.signal {
+            Signal::Logs => &rules.logs,
+            Signal::Traces => &rules.spans,
+        };
         let added = head
             .body(&body)
-            .and_then(|body| rows.add(&head, &body, &target, &rules));
+            .and_then(|body| rows.add(&head, &body, &target, rules));
         (rows, added)
     })
     .await?;
@@ -368,14 +375,13 @@ async fn target(context: &Context, token: &str) -> anyhow::Result<Option<Place>>
         return Ok(None);
     };
     let settings = settings::read(context, &team).await?;
-    let rules = async |source| sampling::load(&context.postgres, team.id, source).await;
-    let (logs, spans) = (rules("logs").await?, rules("spans").await?);
+    let rules = sampling::load(&context.postgres, team.id).await?;
     let target = Target {
         team: team.id,
         logs_days: settings.retention_days,
         traces_days: settings.traces_retention_days,
     };
-    Ok(Some((target, Arc::new(logs), Arc::new(spans))))
+    Ok(Some((target, Arc::new(rules))))
 }
 
 /// Only a mistake in the program makes such records. They are not thrown away.

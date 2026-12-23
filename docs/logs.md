@@ -81,6 +81,11 @@ counts for the daily limit. The first rule that fits decides, and limits count w
 of the same trace are kept or left out together. The API (`logs/sampling_rules`) takes all that
 PostHog's rules can do, also for spans, and `migrate copy` brings those.
 
+A rule can have 100 regular expressions and 100,000 bytes, and all rules of a project that are on
+together can take 32 MB of memory, about 500 usual expressions. The API refuses more. A stored rule
+that is over it, or cannot be read, does nothing, and nor do those after it: it could have kept
+what they drop. So more is stored, never less. The log of the server says so, and `migrate copy` names them.
+
 The mirror sends everything to the old instance, which has its own rules. `migrate verify --logs`
 warns about logs that it kept and this instance left out.
 

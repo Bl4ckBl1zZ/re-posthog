@@ -37,6 +37,8 @@ pub mod write;
 
 use std::collections::BTreeMap;
 
+use app_core::ids::TeamId;
+use app_core::patterns::LeftOut;
 use chrono::Utc;
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool, Row as _};
@@ -356,10 +358,45 @@ impl Copy<'_> {
         for spec in tables::product() {
             self.table(spec).await?;
         }
+        self.rules_left_out().await?;
         persons::static_members(self).await?;
         persons::overrides(self).await?;
         media::copy(self).await?;
         symbols::copy(self).await
+    }
+
+    /// Names the rules for exceptions and logs that do nothing here.
+    async fn rules_left_out(&self) -> Result<(), CopyError> {
+        let mut notes = Notes::default();
+        let over = "need too much memory together with the other rules of their project. They do \
+                    nothing until somebody shortens or deletes some";
+        for &team in self.env.teams.keys() {
+            // The filters that cannot be read are named with their row.
+            for (id, why) in app_errors::rules_left_out(self.pool(), TeamId(team)).await? {
+                if why == LeftOut::NoMemory {
+                    notes.add(Severity::Warning, "error tracking", over, id);
+                }
+            }
+            for (id, why) in app_logs::rules_left_out(self.pool(), TeamId(team)).await? {
+                let reason = match why {
+                    LeftOut::NoMemory => over,
+                    LeftOut::After => {
+                        "come after a rule that does nothing here. They do nothing either until \
+                         somebody corrects that one, so that no log is dropped that it kept"
+                    }
+                    LeftOut::Unreadable => {
+                        "are too large, or have a filter that the new instance cannot read. They \
+                         do nothing until somebody corrects them"
+                    }
+                };
+                notes.add(Severity::Warning, "logs", reason, id);
+            }
+        }
+        // Part of an entity, so that the next run forgets it.
+        let id = UnitId::new(format!("{PREFIX}logs_sampling_rules"), "limits");
+        let findings = notes.findings("rules");
+        self.target.save(&id, &done(), STEP, &findings).await?;
+        Ok(())
     }
 
     /// Whole rows of a table in the order of its primary key. None: there is no such table.

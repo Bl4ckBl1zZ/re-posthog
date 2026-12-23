@@ -202,6 +202,7 @@ CREATE TABLE tracing_tracingview (id uuid PRIMARY KEY, team_id int, short_id var
 INSERT INTO tracing_tracingview VALUES ('00000000-0000-4000-8000-000000000c02', 1, 'aaaa1111', 'Slow', '{"orderBy": "duration"}', false, NULL, '2025-01-01Z', '2025-01-02Z');
 CREATE TABLE logs_logsexclusionrule (id uuid PRIMARY KEY, team_id int, name varchar(255), enabled bool, priority int, rule_type varchar(32), scope_service varchar(512), scope_path_pattern varchar(1024), scope_attribute_filters jsonb, config jsonb, source varchar(16), version int, created_by_id int, created_at timestamptz, updated_at timestamptz);
 INSERT INTO logs_logsexclusionrule VALUES ('00000000-0000-4000-8000-000000000c03', 1, 'Less', true, 2, 'severity_sampling', NULL, NULL, '[]', '{"actions": {"DEBUG": {"type": "drop"}}}', 'logs', 3, 1, '2025-01-01Z', '2025-01-02Z');
+INSERT INTO logs_logsexclusionrule SELECT '00000000-0000-4000-8000-000000000c04', 1, 'Large', true, 3, 'path_drop', NULL, NULL, '[]', jsonb_build_object('patterns', jsonb_agg(chr(92) || 'w{20}')), 'logs', 1, 1, '2025-01-01Z', '2025-01-02Z' FROM generate_series(1, 60);
 CREATE TABLE logs_teamlogsconfig (team_id int PRIMARY KEY, logs_distinct_id_attribute_keys varchar(200)[], logs_session_id_attribute_keys varchar(200)[]);
 INSERT INTO logs_teamlogsconfig VALUES (1, '{posthogDistinctId,customer}', '{sessionId}');
 CREATE TABLE tracing_teamtracingconfig (team_id int PRIMARY KEY, tracing_distinct_id_attribute_keys varchar(200)[], tracing_session_id_attribute_keys varchar(200)[], retention_days int);
@@ -633,7 +634,7 @@ async fn the_cutover(fixture: &Fixture, data: &std::path::Path, key: &str) {
     assert_eq!(rows(fixture, next).await, json!([{"later": true}]));
 }
 
-async fn views_and_rules_of_logs(fixture: &Fixture) {
+async fn views_and_rules_of_logs(fixture: &Fixture, found: &[String]) {
     let views = "SELECT product, short_id, name, filters->>'orderBy' AS sort, pinned, created_by \
                  FROM logs_views ORDER BY product";
     assert_eq!(
@@ -654,11 +655,13 @@ async fn views_and_rules_of_logs(fixture: &Fixture) {
     );
 
     let rules = "SELECT name, enabled, priority, config->'actions'->'DEBUG'->>'type' AS debug \
-                 FROM logs_sampling_rules";
+                 FROM logs_sampling_rules ORDER BY priority";
     assert_eq!(
         rows(fixture, rules).await,
-        json!([{"name": "Less", "enabled": true, "priority": 2, "debug": "drop"}])
+        json!([{"name": "Less", "enabled": true, "priority": 2, "debug": "drop"},
+               {"name": "Large", "enabled": true, "priority": 3, "debug": null}])
     );
+    has(found, "warning rules [logs]", "too much memory");
 }
 
 /// A source with the newer products, and a folder with its files.
@@ -718,7 +721,7 @@ async fn newer_products_arrive_and_wait_for_the_cutover() {
     Box::pin(reports_exports_and_prompts(&fixture, &found)).await;
     let key = Box::pin(issues_and_symbols(&fixture, &found, &data)).await;
     Box::pin(experiments_and_surveys(&fixture, &found)).await;
-    Box::pin(views_and_rules_of_logs(&fixture)).await;
+    Box::pin(views_and_rules_of_logs(&fixture, &found)).await;
     Box::pin(a_second_copy(&fixture, &key)).await;
     Box::pin(the_cutover(&fixture, &data, &key)).await;
     Box::pin(the_way_back(&fixture)).await;

@@ -28,6 +28,8 @@ use app_core::jobs::JobHandler;
 use tokio_util::sync::CancellationToken;
 use utoipa_axum::router::OpenApiRouter;
 
+pub use sampling::left_out as rules_left_out;
+
 /// All HTTP endpoints of this module.
 pub fn routes() -> OpenApiRouter<Context> {
     intake::routes().merge(api::routes())

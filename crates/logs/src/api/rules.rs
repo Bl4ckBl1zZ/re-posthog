@@ -97,7 +97,12 @@ impl Source {
 }
 
 impl SamplingRule {
-    fn apply(&mut self, change: ChangeSamplingRule) -> Result<(), ApiError> {
+    async fn apply(
+        &mut self,
+        context: &Context,
+        team: &Team,
+        change: ChangeSamplingRule,
+    ) -> Result<(), ApiError> {
         if let Some(name) = change.name {
             self.name = name;
         }
@@ -116,10 +121,10 @@ impl SamplingRule {
         if let Some(config) = change.config {
             self.config = config;
         }
-        self.check()
+        self.check(context, team).await
     }
 
-    fn check(&self) -> Result<(), ApiError> {
+    async fn check(&self, context: &Context, team: &Team) -> Result<(), ApiError> {
         let wrong = |attr, detail: &str| Err(ApiError::invalid(attr, detail));
         let length = self.name.chars().count();
         if self.name.trim().is_empty() || length > 255 || self.name.contains('\0') {
@@ -152,8 +157,10 @@ impl SamplingRule {
             scope_service: self.scope_service.clone(),
             scope_path_pattern: self.scope_path_pattern.clone(),
             config: self.config.clone(),
+            source: self.source.clone(),
         };
-        sampling::check(&rule).map_err(|detail| ApiError::invalid("config", detail))
+        let checked = sampling::check(&context.postgres, team.id, &rule, self.enabled).await?;
+        checked.map_err(|detail| ApiError::invalid("config", detail))
     }
 }
 
@@ -244,7 +251,7 @@ pub(crate) async fn create(
         created_at: now,
         updated_at: now,
     };
-    rule.apply(change)?;
+    rule.apply(&context, &access.team, change).await?;
     let added = sqlx::query(
         "INSERT INTO logs_sampling_rules (id, team_id, name, enabled, priority, rule_type, \
          scope_service, scope_path_pattern, scope_attribute_filters, config, source, created_by) \
@@ -317,7 +324,7 @@ pub(crate) async fn change(
         let detail = "This cannot be changed. Make a new rule instead.";
         return Err(ApiError::invalid("source", detail));
     }
-    rule.apply(change)?;
+    rule.apply(&context, &access.team, change).await?;
     let changed = sqlx::query(
         "UPDATE logs_sampling_rules SET name = $4, enabled = $5, priority = $6, rule_type = $7, \
          scope_service = $8, scope_path_pattern = $9, scope_attribute_filters = $10, \
