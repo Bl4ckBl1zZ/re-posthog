@@ -642,6 +642,38 @@ async fn an_app_for_ios() {
     }
 }
 
+/// Anybody can send these. Written out, each has a million letters.
+#[tokio::test]
+async fn names_that_refer_to_themselves() {
+    let s = setup().await;
+    let bomb = "_RINvC1a1bTETB7_B7_ETB9_B9_ETBh_Bh_ETBp_Bp_ETBx_Bx_ETBF_BF_ETBN_BN_ETBV_BV_\
+        ETB13_B13_ETB1b_B1b_ETB1l_B1l_ETB1v_B1v_ETB1F_B1F_ETB1P_B1P_ETB1Z_B1Z_ETB29_B29_ETB2j_\
+        B2j_ETB2t_B2t_ETB2D_B2D_ETB2N_B2N_EE";
+    for (name, expected) in [
+        (bomb, bomb),
+        ("_RNvC1a1b", "a::b"),
+        ("_ZN4shop4cart17h0123456789abcdefE", "shop::cart"),
+        // Of C++. Reading this one would take longer than anybody lives.
+        (
+            &format!("_Z1fI1a{}", "S_I".repeat(40)),
+            &format!("_Z1fI1a{}", "S_I".repeat(40)),
+        ),
+        ("_ZN4shop4cartEv", "_ZN4shop4cartEv"),
+        ("?run@shop@@YAXXZ", "?run@shop@@YAXXZ"),
+    ] {
+        let frame = json!({"platform": "rust", "function": name, "instruction_addr": "0x10"});
+        let event = json!({"$exception_list": [{"type": "E", "value": "v",
+            "stacktrace": {"type": "raw", "frames": vec![frame; 1500]}}]});
+        let start = std::time::Instant::now();
+        let done = s.process(&event, Utc::now()).await.unwrap();
+        assert!(start.elapsed() < Duration::from_secs(10), "{name}");
+        assert!(done.to_string().len() < 3_000_000, "{name}");
+        let frames = &done["$exception_list"][0]["stacktrace"]["frames"];
+        assert_eq!(frames[0]["resolved_name"], expected);
+        assert_eq!(frames[1400]["resolved_name"], name);
+    }
+}
+
 #[tokio::test]
 async fn native_code() {
     let s = setup().await;
@@ -1424,6 +1456,19 @@ async fn assigning_and_changing_many() {
     let found = s.issues(json!({"severity": "critical"})).await;
     assert_eq!((found.len(), &found[0]["id"]), (1, &json!(ids[0])));
     assert_eq!(found[0]["severity"], "critical");
+    let mild = json!({"action": "set_severity", "ids": [ids[1]], "severity": "medium"});
+    s.ask(Method::POST, "issues/bulk", mild).await;
+    // By how bad they are, and not by the name of it.
+    for (ascending, expected) in [(false, [&ids[0], &ids[1]]), (true, [&ids[1], &ids[0]])] {
+        let order = json!({"order_by": "severity", "ascending": ascending});
+        let found = s.issues(order).await;
+        let found: Vec<_> = found.iter().map(|issue| &issue["id"]).collect();
+        assert_eq!(found, expected, "{ascending}");
+    }
+    let last = json!({"action": "set_severity", "ids": [ids[0]], "severity": null});
+    s.ask(Method::POST, "issues/bulk", last).await;
+    let found = s.issues(json!({"order_by": "severity"})).await;
+    assert_eq!(found[0]["id"], json!(ids[1]), "those without one are last");
     let none = json!({"action": "set_severity", "ids": ids, "severity": null});
     s.ask(Method::POST, "issues/bulk", none).await;
     assert!(s.issues(json!({"severity": "critical"})).await.is_empty());

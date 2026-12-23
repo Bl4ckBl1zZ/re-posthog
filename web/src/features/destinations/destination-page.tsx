@@ -10,6 +10,7 @@ import { CodeBlock } from '@/components/code-block'
 import { ConfirmDialog } from '@/components/dialog'
 import { Field, Input, TextArea } from '@/components/field'
 import { Form } from '@/components/form'
+import { MovedNote } from '@/components/moved-note'
 import { PageHeader, Panel } from '@/components/page'
 import { ErrorState, LoadingState } from '@/components/states'
 import { Tabs } from '@/components/tabs'
@@ -155,6 +156,9 @@ export function DestinationPage() {
         }
       />
       <div className="flex flex-col gap-4">
+        {saved.moved_note !== null && (
+          <MovedNote note={saved.moved_note} start={() => toggle.mutate(true)} pending={toggle.isPending} />
+        )}
         {saved.disabled_reason !== null && (
           <Banner tone="danger">
             This destination was switched off. {saved.disabled_reason} Events since then are not sent. What was waiting

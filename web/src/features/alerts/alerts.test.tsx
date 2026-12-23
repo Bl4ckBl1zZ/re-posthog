@@ -167,3 +167,36 @@ describe('values of the form', () => {
     expect(kindOf({ kind: 'PathsQuery' })).toBeNull()
   })
 })
+
+test('a report that went to a channel at PostHog asks for the address and starts', async () => {
+  const { user, world } = renderApp('/project/1/alerts?tab=subscriptions&subscription=5', (created) => {
+    Object.assign(alerts(created).subscriptions[0] ?? {}, {
+      target_type: 'slack',
+      target_value: '#general',
+      enabled: false,
+      needs_address: true,
+      moved_note: 'It went to #general in Slack.',
+    })
+  })
+  await user.type(await screen.findByLabelText('Webhook address for #general'), 'https://hooks.example.com/a')
+  await user.click(screen.getByRole('button', { name: 'Save and switch on' }))
+  await waitFor(() => expect(sent(world, 'PATCH', `${SUBSCRIPTIONS}5/`)).toHaveLength(1))
+  expect(sent(world, 'PATCH', `${SUBSCRIPTIONS}5/`)[0]).toMatchObject({
+    target_value: 'https://hooks.example.com/a',
+    enabled: true,
+  })
+  await waitFor(() => expect(screen.queryByText(/It went to #general/)).toBeNull())
+})
+
+test('a channel of an alert that was moved gets its address', async () => {
+  const { user, world } = renderApp(`/project/1/alerts?alert=${FIRST}`, (created) => {
+    alerts(created).destinations.set(FIRST, [
+      { id: 'old', type: 'slack', webhook_url: '#general', needs_address: true },
+    ])
+  })
+  await user.type(await screen.findByLabelText('Webhook address for #general'), 'https://hooks.example.com/a')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(screen.queryByLabelText('Webhook address for #general')).toBeNull())
+  expect(sent(world, 'POST', `${ALERTS}${FIRST}/destinations/`)[0]).toMatchObject({ type: 'slack', replaces: 'old' })
+  expect(await screen.findByText('https://hooks.example.com')).toBeTruthy()
+})

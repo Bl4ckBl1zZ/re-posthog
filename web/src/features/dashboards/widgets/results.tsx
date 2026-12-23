@@ -26,7 +26,7 @@ export function ExperimentResultsWidget(props: WidgetProps) {
       load={async (client) => {
         const { value, unknown } = readExperimentResults(settings)
         checkKnown(unknown)
-        if (value === undefined) throw new WidgetProblem('No experiment is chosen', 'Nobody has said yet which one this widget shows.')
+        if (value === undefined) throw new WidgetProblem('No experiment is chosen', 'Choose one in the settings of this widget.')
         return client.fetchQuery({ ...experimentQuery(teamId, value), retry: false }).catch(orGone('This experiment does not exist'))
       }}
       more={({ id }) => (
@@ -84,7 +84,7 @@ export function SurveyResultsWidget(props: WidgetProps) {
       load={async (client) => {
         const { value, unknown } = readSurvey(settings)
         checkKnown(unknown)
-        if (value.id === undefined) throw new WidgetProblem('No survey is chosen', 'Nobody has said yet which one this widget shows.')
+        if (value.id === undefined) throw new WidgetProblem('No survey is chosen', 'Choose one in the settings of this widget.')
         const { id: survey, from: date_from, limit } = value
         const found = await client.fetchQuery({ ...surveyQuery(teamId, survey), retry: false }).catch(orGone('This survey does not exist'))
         const filter = { date_from, date_to: null }

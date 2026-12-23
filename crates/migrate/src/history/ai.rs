@@ -316,34 +316,48 @@ impl<'a> Source<'a> {
         let mut lacks = Vec::new();
         // Files can make the texts much longer, so stop when there is enough.
         let (mut done, mut bytes) = (0, 0);
-        for event in &events[..count] {
+        for (at, event) in events[..count].iter().enumerate() {
             if bytes as u64 > ANSWER_BYTES {
                 *size = done;
                 break;
             }
             done += 1;
             let Some(texts) = found.get_mut(&event.uuid) else {
-                lacks.push((EXPIRED, event.uuid));
+                lacks.push((at, EXPIRED, event.uuid));
                 continue;
             };
             if has_pointer(texts)
                 && let Some(reason) = self.put_files(team, texts).await?
             {
-                lacks.push((reason, event.uuid));
+                lacks.push((at, reason, event.uuid));
             }
             bytes += texts.iter().flatten().map(String::len).sum::<usize>();
         }
-        // An earlier copy may have what is gone by now.
-        let ids: Vec<Uuid> = lacks.iter().map(|(_, uuid)| *uuid).collect();
-        let kept = self.kept(here, day, &ids).await?;
-        lacks.retain(|(_, uuid)| !kept.contains_key(uuid));
+        // An earlier copy may have what is gone by now, and has it with the files. Events
+        // without room for that are left for the next call.
+        let mut ids: Vec<Uuid> = lacks.iter().map(|(.., uuid)| *uuid).collect();
+        let mut sizes = our_sizes(self.history, here, day, &ids).await?;
+        let fit = that_fit(&ids, &sizes, OUR_BYTES);
+        if let Some((at, ..)) = lacks.get(fit) {
+            done = *at;
+            *size = done;
+            lacks.truncate(fit);
+            ids.truncate(fit);
+            sizes.retain(|(id, _)| ids.contains(id));
+        }
+        let kept = self.kept(here, day, &sizes).await?;
+        lacks.retain(|(.., uuid)| !kept.contains_key(uuid));
         found.extend(kept);
         for event in &mut events[..done] {
             if let Some(texts) = found.get(&event.uuid) {
                 add(&mut event.properties, texts);
             }
         }
-        Ok((done, lacks))
+        let lacks = lacks.into_iter();
+        Ok((
+            done,
+            lacks.map(|(_, reason, uuid)| (reason, uuid)).collect(),
+        ))
     }
 
     async fn read(
@@ -449,9 +463,14 @@ impl<'a> Source<'a> {
     }
 
     /// Texts of events that were copied before.
-    async fn kept(&self, here: TeamId, day: &str, ids: &[Uuid]) -> Result<HashMap<Uuid, Texts>> {
+    async fn kept(
+        &self,
+        here: TeamId,
+        day: &str,
+        sizes: &[(Uuid, u64)],
+    ) -> Result<HashMap<Uuid, Texts>> {
         let mut found = HashMap::new();
-        for part in our_parts(self.history, here, day, ids).await? {
+        for part in by_size(sizes, OUR_BYTES) {
             for (id, properties) in ours(self.history, here, day, &part).await? {
                 if let Some(texts) = texts(&properties).filter(|texts| !has_pointer(texts)) {
                     found.insert(id, texts);
@@ -657,6 +676,19 @@ async fn our_parts(
     day: &str,
     ids: &[Uuid],
 ) -> Result<Vec<Vec<Uuid>>> {
+    Ok(by_size(
+        &our_sizes(history, team, day, ids).await?,
+        OUR_BYTES,
+    ))
+}
+
+/// Bytes of the properties of these events, without those that are not here.
+async fn our_sizes(
+    history: &History<'_>,
+    team: TeamId,
+    day: &str,
+    ids: &[Uuid],
+) -> Result<Vec<(Uuid, u64)>> {
     #[derive(Deserialize)]
     struct Row {
         id: Uuid,
@@ -677,7 +709,18 @@ async fn our_parts(
         let rows: Vec<Row> = rows.rows().await?;
         sizes.extend(rows.into_iter().map(|row| (row.id, row.size)));
     }
-    Ok(by_size(&sizes, OUR_BYTES))
+    Ok(sizes)
+}
+
+/// How many of these fit into memory together, at least one.
+fn that_fit(ids: &[Uuid], sizes: &[(Uuid, u64)], most: u64) -> usize {
+    let sizes: HashMap<Uuid, u64> = sizes.iter().copied().collect();
+    let mut bytes = 0;
+    let fits = |id: &&Uuid| {
+        bytes += sizes.get(id).copied().unwrap_or_default();
+        bytes <= most
+    };
+    ids.iter().take_while(fits).count().max(1)
 }
 
 fn by_size(sizes: &[(Uuid, u64)], most: u64) -> Vec<Vec<Uuid>> {
@@ -970,6 +1013,17 @@ mod tests {
             assert_eq!(parts.concat(), ids);
         }
         assert!(by_size(&[], 100).is_empty());
+    }
+
+    #[test]
+    fn only_so_many_of_our_events_are_held_together() {
+        let ids: Vec<Uuid> = (0..5).map(Uuid::from_u128).collect();
+        // The first one is not here.
+        let sizes: Vec<_> = ids[1..].iter().map(|id| (*id, 40)).collect();
+        assert_eq!(that_fit(&ids, &sizes, 100), 3);
+        assert_eq!(that_fit(&ids, &sizes, 160), 5);
+        // One that is too large alone is taken alone, so that there is an end.
+        assert_eq!(that_fit(&ids[1..], &sizes, 30), 1);
     }
 
     #[test]

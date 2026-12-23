@@ -1,5 +1,7 @@
 //! `migrate cutover`: the end of the migration.
 
+use std::fmt::Write as _;
+
 use chrono::{DateTime, Utc};
 
 use crate::copy::paused::{self, Started};
@@ -77,3 +79,66 @@ pub async fn finish(target: &TargetProgress) -> Result<Started, CopyError> {
     target.save(&id, &unit, STEP, &[]).await?;
     Ok(started)
 }
+
+/// What the move leaves to people, with the names. What somebody has done already is not in it.
+pub async fn by_hand(target: &TargetProgress) -> Result<String, CopyError> {
+    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT t.todo, t.name, t.detail, teams.name FROM migration_todo t \
+         LEFT JOIN teams ON teams.id = t.team_id \
+         JOIN migration_units u ON u.source = t.source AND u.entity = $2 AND u.unit = $3 \
+         WHERE t.source = $1 AND rtrim(t.run, '+') = u.cursor->>'run' \
+         AND (t.team_id IS NULL OR teams.id IS NOT NULL) \
+         AND NOT EXISTS (SELECT 1 FROM alerts x WHERE t.entity = 'alerts' \
+             AND x.id::text = t.id AND x.moved_note IS NULL) \
+         AND NOT EXISTS (SELECT 1 FROM subscriptions x WHERE t.entity = 'subscriptions' \
+             AND x.id::text = t.id AND (x.moved_note IS NULL OR x.deleted)) \
+         AND NOT EXISTS (SELECT 1 FROM destinations x WHERE t.entity = 'destinations' \
+             AND x.id::text = t.id AND (x.moved_note IS NULL OR x.deleted_at IS NOT NULL)) \
+         AND NOT EXISTS (SELECT 1 FROM batch_exports x WHERE t.entity = 'batch_exports' \
+             AND x.id::text = t.id AND (x.moved_note IS NULL OR x.deleted_at IS NOT NULL)) \
+         AND (t.entity <> 'alert_destinations' OR EXISTS (SELECT 1 FROM alert_destinations x \
+             WHERE x.id::text = t.id AND x.sealed_url IS NULL)) \
+         ORDER BY t.entity, t.todo, teams.name, t.name, t.id",
+    )
+    .bind(target.source())
+    .bind(copy::STEP)
+    .bind(copy::RUN)
+    .fetch_all(target.pool())
+    .await?;
+    let mut out = String::from("Do these things by hand\n");
+    let mut last = "";
+    for (todo, name, detail, team) in &rows {
+        if todo != last {
+            let _ = writeln!(out, "\n{todo}");
+            last = todo;
+        }
+        // One line each, whatever somebody has typed there.
+        let line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut more = Vec::new();
+        if !detail.is_empty() {
+            more.push(line(detail));
+        }
+        if let Some(team) = team {
+            more.push(format!("project {}", line(team)));
+        }
+        let more = if more.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", more.join(", "))
+        };
+        let _ = writeln!(out, "- {}{more}", line(name));
+    }
+    if rows.is_empty() {
+        out.push_str("\nNothing: all that was found has come along.\n");
+    }
+    out.push_str(ALWAYS);
+    Ok(out)
+}
+
+/// For every move. `docs/migration.md` has the same list.
+const ALWAYS: &str = "
+For every move:
+- Tell people without a password here to use \"Forgot password\". `migrate check` counts them.
+- Open one alert and one destination and press \"Send a test\".
+- Look at the findings: `migrate findings`.
+";

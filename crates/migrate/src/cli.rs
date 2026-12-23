@@ -637,8 +637,7 @@ async fn work(
                     writeln!(out, "{}", rollback::kept())?;
                     writeln!(
                         out,
-                        "Started: {} alerts, {} subscriptions, {} destinations. Batch exports and \
-                         what the findings of the copy name stay switched off.\n",
+                        "Started: {} alerts, {} subscriptions, {} destinations.\n",
                         started.alerts, started.subscriptions, started.destinations
                     )?;
                     if started.batch_exports > 0 {
@@ -648,6 +647,7 @@ async fn work(
                             started.batch_exports
                         )?;
                     }
+                    writeln!(out, "{}", cutover::by_hand(&target).await?)?;
                     writeln!(
                         out,
                         "{}{}",
@@ -658,7 +658,8 @@ async fn work(
                 }
             }
             if open.is_empty() {
-                writeln!(out, "Nothing is open. Run it again with --finish")?;
+                writeln!(out, "Nothing is open. Run it again with --finish\n")?;
+                writeln!(out, "{}", cutover::by_hand(&target).await?)?;
                 return Ok(exit::CLEAN);
             }
             writeln!(out, "Still open:")?;

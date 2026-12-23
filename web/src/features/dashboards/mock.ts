@@ -70,6 +70,7 @@ const dashboard = (id: number, name: string, more: Partial<Dashboard> = {}): Das
 const off = (): Sharing => ({ enabled: false, access_token: null, password_required: false, share_passwords: [], settings: {} })
 
 interface State {
+  deleted: Dashboard[]
   items: Dashboard[]
   templates: DashboardTemplate[]
   variables: QueryVariable[]
@@ -99,6 +100,7 @@ export const dashboards = mockState((): State => {
       }),
       dashboard(2, 'Marketing'),
     ],
+    deleted: [],
     templates: [
       {
         id: 't1',
@@ -144,7 +146,7 @@ export const mock: MockFeature = (world) => {
   const changeTile = (to: Dashboard, { deleted, insight: added, ...change }: TileChange) => {
     if (change.id === undefined) {
       const known = INSIGHTS.find(({ id }) => id === added) ?? null
-      if (!known && !change.text && !change.button_tile) throw fail(400, 'invalid_input', 'The insight does not exist.', 'tiles')
+      if (!known && !change.text && !change.button_tile && !change.widget) throw fail(400, 'invalid_input', 'The insight does not exist.', 'tiles')
       to.tiles.push({ id: state.nextId++, layouts: {}, color: null, text: null, ...change, insight: known })
     } else if (deleted) to.tiles = to.tiles.filter(({ id }) => id !== change.id)
     else to.tiles = to.tiles.map((tile) => (tile.id === change.id ? { ...tile, ...change, id: tile.id } : tile))
@@ -171,6 +173,7 @@ export const mock: MockFeature = (world) => {
   }
   return {
     'GET /api/projects/:team/dashboards/': ({ query }) => {
+      if (query.get('deleted') === 'true') return page(state.deleted.map(summary))
       const search = (query.get('search') ?? '').toLowerCase()
       const fits = ({ name, tags }: Dashboard) => [name, ...tags].some((text) => text.toLowerCase().includes(search))
       return page(state.items.filter(fits).map(summary))
@@ -183,10 +186,16 @@ export const mock: MockFeature = (world) => {
     },
     'GET /api/projects/:team/dashboards/:id/': ({ params }) => find(params.id),
     'PATCH /api/projects/:team/dashboards/:id/': ({ params, body }) => {
+      const gone = state.deleted.find(({ id }) => String(id) === params.id)
+      if (gone && body.deleted === false) {
+        state.deleted = state.deleted.filter((other) => other !== gone)
+        state.items.push({ ...gone, deleted_at: null })
+      }
       const item = find(params.id)
       const { tiles = [], deleted, delete_insights: _, groups, group_display, ...rest } = body as DashboardChange
       if (deleted) {
         state.items = state.items.filter((other) => other !== item)
+        state.deleted.unshift({ ...item, deleted_at: new Date().toISOString() })
         return { id: item.id, deleted: true }
       }
       Object.assign(item, rest)
@@ -197,6 +206,7 @@ export const mock: MockFeature = (world) => {
     'POST /api/projects/:team/dashboards/bulk_delete/': ({ body }) => {
       const ids = body.ids as number[]
       const deleted = ids.filter((id) => state.items.some((item) => item.id === id))
+      state.deleted.unshift(...state.items.filter(({ id }) => deleted.includes(id)).map((item) => ({ ...item, deleted_at: new Date().toISOString() })))
       state.items = state.items.filter(({ id }) => !deleted.includes(id))
       const skipped = ids.filter((id) => !deleted.includes(id)).map((id) => ({ id, reason: 'Dashboard not found' }))
       return { deleted, skipped, skipped_insights: [] }

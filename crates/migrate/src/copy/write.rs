@@ -150,9 +150,26 @@ pub struct Notes {
     of: BTreeMap<(Severity, String, &'static str), Vec<String>>,
     /// Those of which only the number is known.
     counts: BTreeMap<(Severity, String, &'static str), i64>,
+    todos: Vec<Todo>,
+}
+
+/// Something that the copy leaves to people. Unlike findings it has names, since somebody has
+/// to find the thing. Never a secret.
+pub struct Todo {
+    pub id: String,
+    pub team: Option<i64>,
+    pub name: String,
+    /// Such as the channel.
+    pub detail: String,
+    /// One sentence for all things of its kind.
+    pub todo: &'static str,
 }
 
 impl Notes {
+    pub fn todo(&mut self, todo: Todo) {
+        self.todos.push(todo);
+    }
+
     pub fn add(&mut self, severity: Severity, item: &str, reason: &'static str, id: impl ToString) {
         let key = (severity, item.to_owned(), reason);
         self.of.entry(key).or_default().push(id.to_string());
@@ -285,6 +302,35 @@ struct Known {
 impl Writer<'_> {
     /// Writes one page.
     pub async fn write(
+        &self,
+        db: &mut PgConnection,
+        target: &Target,
+        made: Vec<Made>,
+        notes: &mut Notes,
+    ) -> Result<Sums, CopyError> {
+        for todo in std::mem::take(&mut notes.todos) {
+            sqlx::query(
+                "INSERT INTO migration_todo (source, entity, id, todo, team_id, name, detail, run) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+                 ON CONFLICT (source, entity, id, todo) DO UPDATE SET team_id = excluded.team_id, \
+                 name = excluded.name, detail = excluded.detail, run = excluded.run",
+            )
+            .bind(self.source)
+            .bind(target.entity)
+            .bind(todo.id)
+            .bind(todo.todo)
+            .bind(todo.team)
+            // Postgres has no text with NUL.
+            .bind(todo.name.replace('\0', ""))
+            .bind(todo.detail.replace('\0', ""))
+            .bind(self.run)
+            .execute(&mut *db)
+            .await?;
+        }
+        self.rows(db, target, made, notes).await
+    }
+
+    async fn rows(
         &self,
         db: &mut PgConnection,
         target: &Target,

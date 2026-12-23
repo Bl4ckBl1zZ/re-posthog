@@ -386,17 +386,29 @@ extend_vm() {
   say "$((${LEFT[$1]} / 60)) minutes were left on $1, extended to $((TTL / 60))"
 }
 
+# The orchestrator names the lanes that go before the line in $DIR/first.
+goes_first() { [[ -e $DIR/first ]] && grep -qw -- "$1" "$DIR/first"; }
+first_waits() {
+  local f line lane
+  [[ -s $DIR/first ]] || return 1
+  for f in "$DIR"/waiters/*; do
+    line=$(head -1 "$f" 2>/dev/null) || continue
+    read -r _ lane _ <<<"$line"
+    if kill -0 "${f##*/}" 2>/dev/null && goes_first "${lane%%:*}"; then return 0; fi
+  done
+  return 1
+}
 # Wait in line for a VM.
 get_vm() {
   mkdir -p "$DIR/waiters"
   echo "$(pid_start $$) $(describe)" >"$DIR/waiters/$$"
   front=
   exec 9>>"$DIR/queue.lock"
-  if flock -n 9; then front=1; fi
+  if goes_first "$LANE"; then front=1; elif ! first_waits && flock -n 9; then front=1; fi
   if ! acquire; then
     ((failures)) || say "all VMs are busy, waiting. See: boat-run --status"
     if [[ -z $front ]]; then flock 9; front=1 next_list=0; fi
-    until acquire; do sleep 1; done
+    until { goes_first "$LANE" || ! first_waits; } && acquire; do sleep 1; done
   fi
   exec 9>&-
   rm -f "$DIR/waiters/$$"

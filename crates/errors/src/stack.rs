@@ -311,18 +311,23 @@ impl Images {
                 size: image.get("image_size").and_then(Value::as_u64),
             })
         });
-        Self(all.collect())
+        let mut all: Vec<_> = all.collect();
+        all.sort_by_key(|image| image.start);
+        Self(all)
     }
 
     /// The image with this address, and how far it is from its start.
     fn find(&self, address: u64, start: Option<u64>) -> Option<(&str, u64)> {
-        let has = |image: &&Image| {
-            start == Some(image.start)
-                || image.size.is_some_and(|size| {
-                    (image.start..image.start.saturating_add(size)).contains(&address)
-                })
+        let last = |at: u64| {
+            let end = self.0.partition_point(|image| image.start <= at);
+            self.0[..end].last()
         };
-        let image = self.0.iter().find(has)?;
+        let named = start.and_then(|start| last(start).filter(|image| image.start == start));
+        let around = || {
+            let end = |image: &Image| image.start.saturating_add(image.size.unwrap_or(0));
+            last(address).filter(|image| address < end(image))
+        };
+        let image = named.or_else(around)?;
         Some((&image.id, address.checked_sub(image.start)?))
     }
 }
@@ -611,8 +616,9 @@ impl<'a> RawFrame<'a> {
         }
     }
 
-    /// A frame of a program that has no symbols, such as one of the system.
-    pub fn unknown(&self, failure: &str) -> Frame {
+    /// A frame of a program that has no symbols, such as one of the system. `is_late`: its
+    /// name stays as it came.
+    pub fn unknown(&self, failure: &str, is_late: bool) -> Frame {
         let name = self.text("function").filter(|name| !name.is_empty());
         let start = |module: &str| match self.text("image_addr") {
             // The grouping leaves out the address, which is another one each time.
@@ -623,7 +629,7 @@ impl<'a> RawFrame<'a> {
         let source = source.or_else(|| self.text("module").map(start));
         Frame {
             mangled_name: name.map(clean).unwrap_or_default(),
-            resolved_name: name.map(demangled),
+            resolved_name: name.map(if is_late { clean } else { demangled }),
             source: source.as_deref().map(clean),
             resolved: false,
             resolve_failure: Some(failure.to_owned()),
@@ -1001,16 +1007,20 @@ mod tests {
 
         let system = json!({"platform": "apple", "module": "UIKitCore", "in_app": true,
             "image_addr": "0x19000000", "instruction_addr": "0x19000100"});
-        let system = RawFrame(&system, NONE).unknown("none");
+        let system = RawFrame(&system, NONE).unknown("none", false);
         assert_eq!(system.source.as_deref(), Some("UIKitCore +0x19000000"));
         assert_eq!((&*system.mangled_name, &*system.lang), ("", "swift"));
         assert!(!system.in_app && !system.resolved && system.resolved_name.is_none());
-        let named = json!({"platform": "native", "function": "_ZN4shop4cartEv",
+        let named = json!({"platform": "native", "function": "_ZN4shop4cart17h0123456789abcdefE",
             "filename": "/home/a/.cargo/registry/src/x/shop.rs"});
-        let named = RawFrame(&named, NONE).unknown("none");
-        assert_eq!(named.resolved_name.as_deref(), Some("shop::cart()"));
+        let named = RawFrame(&named, NONE).unknown("none", false);
+        assert_eq!(named.resolved_name.as_deref(), Some("shop::cart"));
         assert!(!named.in_app);
         assert_eq!(named.lang, "rust");
+        // Of C++. Reading it could take days.
+        let named = json!({"platform": "native", "function": "_ZN4shop4cartEv"});
+        let named = RawFrame(&named, NONE).unknown("none", false);
+        assert_eq!(named.resolved_name.as_deref(), Some("_ZN4shop4cartEv"));
     }
 
     #[test]

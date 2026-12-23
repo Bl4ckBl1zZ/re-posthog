@@ -78,13 +78,17 @@ doubled. It leaves out what was deleted here. Know before you start:
 
 ### While the address is switched
 
+**No request needs to fail.** The old and the new server both run and both take events, so it does
+not matter which of them a client reaches. `migrate` stops neither. Change the target in the proxy
+or in DNS while both run, and turn nothing off until no client uses the old address any more. If
+there is a pause all the same:
+
 | Client | What it does while nobody answers, or with a 5xx |
 |---|---|
 | posthog-js | Tries again after 3, 6, 12 … seconds, up to ten times. The page must stay open |
 | posthog-node | Tries four times within about a second, and then **loses these events** |
 
-So let the proxy change its target without a pause: a reload of nginx, Caddy or Traefik does that.
-If there must be a pause, answer 503 with `Retry-After: 30`, which the server SDKs respect.
+A reload of nginx, Caddy or Traefik makes no pause, a restart does. If there must be one, answer 503 with `Retry-After: 30`, which the server SDKs respect.
 
 ### Coming here again
 
@@ -133,14 +137,58 @@ people would get everything twice. `verify` warns about it.
 | Alerts with people, webhooks, Discord and Teams | The same |
 | Subscriptions by e-mail | The same |
 | Destinations made from the templates for webhooks, Discord, Teams and e-mail | The same. Own code is never copied |
-| Slack | Destinations stay off until somebody enters the address of an incoming webhook. Add it to alerts and subscriptions by hand |
+| Slack: destinations, subscriptions, channels of alerts | Copied with the name of the channel, and off until somebody enters the address of an incoming webhook. The page asks for it |
 | Other destinations, such as HubSpot | Not copied. A finding has the name of the template: use a webhook or an HTTP request |
-| Batch exports to S3 | Copied and **off, also after the cutover**. Look at the folder and the format, then switch them on |
-| Experiments, holdouts, shared metrics | The same. Metrics of the older forms give no result: make them again |
-| Issues, rules, releases and source maps of error tracking | The same. Roles are not assignees here |
+| Batch exports to S3 | Copied and **off, also after the cutover**. The page says what to check, and has a button to start |
+| Experiments, holdouts, shared metrics | The same, with their conclusions. For metrics of the older forms see below |
+| Error tracking: issues, rules, releases, source maps, and the code around old errors | The same, with the gaps below |
 | Surveys | The same, with their public pages. Nobody who has answered is asked again. Summaries by AI are not copied |
 | Web analytics: channels, path cleaning, pinned actions as goals | The same |
 | AI prompts, early access features | The same |
+
+### Gaps in error tracking
+
+| At the source | Here |
+|---|---|
+| An issue or a grouping rule is assigned to a role | Assigned to its member if the role has exactly one who can log in. Otherwise to nobody, and the report names the role |
+| A rule assigns new issues to a role | The same with one member. Otherwise not copied, and the role is named |
+| An archived issue, or one that waits for a release | Resolved. A new event opens it again |
+| A rule for a tag that asks an AI | Not copied, and named |
+| Colours of tags, bypass rules, tickets elsewhere, limits, settings for sudden increases, history and summaries by AI | Not copied. The report counts them |
+| Symbols of Android and Hermes | Copied, but not used |
+
+### Metrics of old experiments
+
+PostHog had two older forms of metrics (`ExperimentTrendsQuery` and `ExperimentFunnelsQuery`, and before
+them the filters of an insight) and calculates them no more. They are converted as PostHog's own
+button does it. **The numbers can differ from those that PostHog showed before**, and the page says so:
+
+- Funnel: now measured against everybody exposed, before against the first step.
+- Trend: now all events of a person after the first exposure, before the events that carried the
+  variant.
+
+A metric stays as it was if the conversion would count something else: an exposure query of its own,
+exclusions, a funnel by group, a breakdown, a formula, several series, filters of the whole insight, a
+data warehouse, or an average, lowest or highest value. The page has a note instead of numbers. The old
+definition of a converted metric stays in the database, in `converted_from`. Conclusions stay, and
+nothing is judged again.
+
+## Do these things by hand after the move
+
+`migrate cutover --finish` prints this list with the real names. So does `migrate cutover` once nothing is
+open, before you finish. What is done already is not in it.
+
+1. Slack: make an app with incoming webhooks, and enter an address for each channel at the destinations,
+   subscriptions and alerts that are named.
+2. Batch exports: check the bucket, the folder, the format and the access key, then switch each one on.
+3. Destinations without a template here, such as HubSpot: make them again as a webhook or an HTTP request.
+   Those with something that does not exist here are off, and their page says what to change.
+4. Experiments: make the metrics again that have the note.
+5. Error tracking: assign the issues and rules of the roles that are named, and make a rule with a filter for
+   each tag that asked an AI.
+6. Alerts that look for unusual values in a way that does not exist here: choose another one.
+7. Tell people without a password here to use "Forgot password". `migrate check` counts them.
+8. Open one alert and one destination, and press "Send a test".
 
 ## What `verify` compares
 
@@ -151,6 +199,8 @@ people would get everything twice. `verify` warns about it.
 - Every person: properties, distinct ids, and whether the person is identified.
 - Flags: results for 300 persons of each environment, with the rows of both sides. With
   `--old-flags` also those of the old server, for 50 persons. It gets no events from that.
+- Code around old errors: a sample of 500 frames.
+- Metrics of experiments that were converted are listed as not comparable.
 - Insights: the numbers of each saved one for the same 30 days, which are over. Other days:
   `--from 2026-01-01 --to 2026-01-31`. This needs `MIGRATE_SOURCE_API_URL` and a personal API
   key in `MIGRATE_SOURCE_API_KEY`. Without them it says that they were not compared.

@@ -61,12 +61,13 @@ test.describe(() => {
         element('html', {}, [
           element('head', {}, [
             element('meta', { 'http-equiv': 'refresh', content: '0;url=https://outside.example/refresh' }),
+            element('meta', { name: 'referrer', content: 'unsafe-url' }),
             element('link', { rel: 'stylesheet', href: `https://outside.example/${name}.css` }),
             element('style', {}, [text(`body{background:url(https://outside.example/${name}-back.png)}`)]),
           ]),
           element('body', {}, [
             element('p', {}, [text(`Page ${name}`)]),
-            element('img', { src: `https://outside.example/${name}.png`, onerror: 'parent.hacked=1' }),
+            element('img', { src: `https://outside.example/${name}.png`, onerror: 'parent.hacked=1', referrerpolicy: 'unsafe-url' }),
             element('img', { src: '/api/own.png' }),
             element('iframe', { src: 'https://outside.example/frame' }),
             element('script', {}, [text('parent.hacked = 1')]),

@@ -15,7 +15,8 @@ pub fn knows_detector(config: &Value) -> bool {
 /// Switches alerts on, which are checked at once. Returns how many.
 pub async fn start_alerts(db: &mut PgConnection, ids: &[String]) -> Result<usize, sqlx::Error> {
     let started = sqlx::query(
-        "UPDATE alerts SET enabled = true, next_check_at = now(), version = version + 1
+        "UPDATE alerts SET enabled = true, next_check_at = now(), version = version + 1,
+             moved_note = NULL
          WHERE id = ANY($1::text[]::uuid[]) AND NOT enabled",
     );
     let started = started.bind(ids).execute(db).await?;
@@ -38,13 +39,15 @@ pub async fn start_subscriptions(
         "SELECT ",
         columns!(),
         ", (SELECT timezone FROM teams t WHERE t.id = team_id) AS timezone FROM subscriptions
-         WHERE id = ANY($1::text[]::bigint[]) AND NOT enabled AND NOT deleted FOR UPDATE"
+         WHERE id = ANY($1::text[]::bigint[]) AND NOT enabled AND NOT deleted
+             AND (target_type <> 'slack' OR sealed_url IS NOT NULL) FOR UPDATE"
     );
     let waiting: Vec<Waiting> = sqlx::query_as(FIND).bind(ids).fetch_all(&mut *db).await?;
     for Waiting { record, timezone } in &waiting {
         let next = record.rule(timezone).after(Utc::now());
         sqlx::query(
-            "UPDATE subscriptions SET enabled = true, next_delivery_date = $2 WHERE id = $1",
+            "UPDATE subscriptions SET enabled = true, next_delivery_date = $2, moved_note = NULL
+             WHERE id = $1",
         )
         .bind(record.id)
         .bind(next)
@@ -54,16 +57,18 @@ pub async fn start_subscriptions(
     Ok(waiting.len())
 }
 
-/// Switches alerts off, for the way back to PostHog. Returns those that were on.
+/// Switches alerts off, for the way back to PostHog, with a note for the page. Returns those that were on.
 pub async fn stop_alerts(
     db: &mut PgConnection,
     ids: &[String],
+    note: &str,
 ) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar(
-        "UPDATE alerts SET enabled = false, version = version + 1
+        "UPDATE alerts SET enabled = false, version = version + 1, moved_note = $2
          WHERE id = ANY($1::text[]::uuid[]) AND enabled RETURNING id::text",
     )
     .bind(ids)
+    .bind(note)
     .fetch_all(db)
     .await
 }
@@ -72,12 +77,14 @@ pub async fn stop_alerts(
 pub async fn stop_subscriptions(
     db: &mut PgConnection,
     ids: &[String],
+    note: &str,
 ) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar(
-        "UPDATE subscriptions SET enabled = false
+        "UPDATE subscriptions SET enabled = false, moved_note = $2
          WHERE id = ANY($1::text[]::bigint[]) AND enabled AND NOT deleted RETURNING id::text",
     )
     .bind(ids)
+    .bind(note)
     .fetch_all(db)
     .await
 }

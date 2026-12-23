@@ -35,9 +35,11 @@ when it is solved. No row for what works as in PostHog.
 | No Hog programs in destinations, and no filters by SQL, group, session or element | Not built | An error when saving; copied ones are left out and listed | Filter by event or person, and compute in the receiver |
 | Batch exports go to S3 and the like only | Not built | No BigQuery, Snowflake, Postgres or Redshift | Load the files from S3 there |
 | Alerts tell by e-mail, Slack, Discord, Teams and webhook, and not when one ends | Not built | No message "back to normal" | - |
+| Metrics of old experiments count in another way after a move. Funnels are measured against everybody exposed and not against the first step; trends count all events of a person after the first exposure and not those that carried the variant. The time window of an old funnel goes, its order stays | PostHog calculates the old forms no more, and converts them in the same way | Other numbers than PostHog showed before, with a note at each metric. Some cannot be converted and have no numbers | [migration.md](migration.md#metrics-of-old-experiments) |
 | Experiments: no breakdown of metrics and no quantile metrics | Not built | An error when saving | One metric for each value, with a filter |
 | Surveys: no summaries of answers by AI | Not built | They are missing in the results | Export the answers as CSV |
 | Large symbols of iOS, macOS and native code need more memory than the app has by default | They are read in the container of the app, in at most 60 % of its memory | "The symbols cannot be read, or there is too little memory for them" at the frames | A larger `APP_MEMORY`, see [operations.md](operations.md) |
+| Names of C++ functions in frames without symbols | They stay as they came, such as `_ZN4shop4cartEv`. Names from uploaded symbols and those of Rust are readable | The name of the frame | Reading a short name that is made for it can take days, and anybody can send one |
 | No bundles of Java and Kotlin sources | Not built | Class, method and line are readable with the ProGuard mapping, but no lines of code are next to them | - |
 | `posthog-cli login` does not work | It needs a login page for programs, which is not built | The browser shows "not found" | Set `POSTHOG_CLI_HOST`, `POSTHOG_CLI_PROJECT_ID` and `POSTHOG_CLI_API_KEY` |
 | Issues are assigned to people, not to roles | There are no roles, see Accounts | - | A tag for each group, by a rule |
@@ -45,11 +47,11 @@ when it is solved. No row for what works as in PostHog.
 | Rules for tags look at each exception | PostHog looks at new issues, and once a day at the others | An issue gets its tag earlier | - |
 | Issues have no links to tickets elsewhere and no summaries by AI | Not built | They are missing on the issue | A destination on "issue created" |
 | Recordings: no comments and no summaries by AI | Not built | They are missing in the player | Playlists |
+| Recordings show no pictures and fonts from other servers until somebody turns them on | Those servers would see who watches | Empty places where a page had pictures of its own server | The button "Load pictures and fonts from other servers" in the player; the browser remembers it |
 | AI observability: no evaluations, data sets, clusters or playground | Not built | Those pages do not exist | [ai.md](ai.md) |
 | Web analytics has no saved filters | Not built | They are missing on the page | A bookmark: the address has the filters |
 | Widgets on dashboards for metrics, notebooks, support tickets and canvas apps show no content | Those products do not exist here | The name of the widget and that it cannot be shown. Its settings are kept | - |
-| Widgets on dashboards cannot be added, and their settings cannot be changed | Not built | Copied widgets show their lists, and can only be moved or removed | A tile with an insight |
-| A widget with a setting that does not exist here shows no list. Such are the error status `archived` and `pending_release`, issues by severity or of a role, experiments with frozen exposure, and some parts of saved recording filters | A list without its filter would be wrong | The widget names the setting | Open the page of the product |
+| A widget with a setting that does not exist here shows no list. Such are the error status `archived` and `pending_release`, issues of a role, experiments with frozen exposure, and some parts of saved recording filters | A list without its filter would be wrong | The widget names the setting | "Edit settings" can remove it |
 | A widget whose saved filter or view does not exist says so. That includes all saved views of logs after a move, which are not copied | PostHog then shows everything, and nobody notices | No list | Open the page of the product |
 
 ### Accounts

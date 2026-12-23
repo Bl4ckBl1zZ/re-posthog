@@ -14,8 +14,13 @@ import { formatNumber } from '@/lib/format'
 
 import { type BatchExport, type Destination, destinationsQuery, exportsQuery, templatesQuery } from './api'
 
-export function StateBadge({ enabled, disabled_reason: reason }: Pick<Destination, 'enabled' | 'disabled_reason'>) {
+export function StateBadge({
+  enabled,
+  disabled_reason: reason,
+  moved_note: moved,
+}: Pick<Destination, 'enabled' | 'disabled_reason' | 'moved_note'>) {
   if (enabled) return <Badge tone="success">On</Badge>
+  if (moved !== null) return <Badge tone="warning">Moved, off</Badge>
   return reason === null ? <Badge>Off</Badge> : <Badge tone="danger">Switched off</Badge>
 }
 

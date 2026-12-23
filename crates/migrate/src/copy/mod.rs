@@ -21,6 +21,7 @@ mod env;
 mod errors;
 mod experiments;
 mod gone;
+mod legacy_metrics;
 mod media;
 pub mod paused;
 mod persons;

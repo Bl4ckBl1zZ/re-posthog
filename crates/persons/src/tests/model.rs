@@ -47,6 +47,11 @@ struct Expected {
 /// The creation of a person that does not exist, in PostHog.
 const NEVER: i64 = 5 - 1_750_000_000;
 
+/// What the first events have set. An import does not take it from the person who is merged.
+fn is_first(key: &str) -> bool {
+    key == "$creator_event_uuid" || key.starts_with("$initial_")
+}
+
 impl Model {
     fn find(&mut self, team: TeamId, id: &str) -> Option<Uuid> {
         if let Some(person) = self.ids.get(id) {
@@ -195,7 +200,7 @@ impl Model {
         };
         if let Some(known) = self.persons.get_mut(&uuid) {
             for (key, value) in copy.properties {
-                if key.starts_with("$initial_") || !known.properties.contains_key(&key) {
+                if is_first(&key) || !known.properties.contains_key(&key) {
                     known.properties.insert(key, value);
                 }
             }
@@ -215,7 +220,7 @@ impl Model {
             let old = self.persons.remove(&other).unwrap();
             let person = self.persons.get_mut(&uuid).unwrap();
             for (key, value) in old.properties {
-                if !key.starts_with("$initial_") || !person.properties.contains_key(&key) {
+                if !is_first(&key) || !person.properties.contains_key(&key) {
                     person.properties.insert(key, value);
                 }
             }

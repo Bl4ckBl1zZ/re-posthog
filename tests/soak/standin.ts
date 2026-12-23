@@ -1,10 +1,22 @@
-// The other side: a webhook, a chat service and the target of an alert.
+// The other side: a webhook, a chat service and the target of an alert. Runs in a container
+// next to the app, since a machine can have a firewall between its containers and itself.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
 /** A share of things, but always the same ones. */
 const share = (id: string, percent: number) => parseInt(id.replaceAll("-", "").slice(-6), 16) % 100 < percent;
 
-export class Receiver {
+/** What came, as JSON. */
+export interface Received {
+  /** The ids of the requests to the webhook, by the uuid of the event. */
+  hook: Record<string, string[]>;
+  repeated: number;
+  chat: Record<string, number>;
+  errors: string[];
+  alerts: number;
+  unexpected: string[];
+}
+
+class Receiver {
   /** How often each event came to the webhook, by its uuid. */
   readonly hook = new Map<string, Set<string>>();
   /** Requests to the webhook that had come before. */
@@ -25,19 +37,23 @@ export class Receiver {
     });
   }
 
-  listen(host: string, port: number): Promise<string> {
-    return new Promise((resolve, reject) => {
-      this.server.on("error", reject);
-      this.server.listen(port, host, () => resolve(`http://${host}:${port}`));
-    });
+  listen(port: number) {
+    this.server.listen(port, "0.0.0.0");
   }
 
-  close() {
-    this.server.closeAllConnections();
-    this.server.close();
-  }
+  private received = (): Received => ({
+    hook: Object.fromEntries([...this.hook].map(([uuid, ids]) => [uuid, [...ids]])),
+    repeated: this.repeated,
+    chat: Object.fromEntries(this.chat),
+    errors: [...this.errors],
+    alerts: this.alerts,
+    unexpected: this.unexpected,
+  });
 
   private async answer(request: IncomingMessage, response: ServerResponse) {
+    if (request.method === "GET" && request.url === "/received") {
+      return void response.writeHead(200).end(JSON.stringify(this.received()));
+    }
     let body = "";
     for await (const part of request) body += part;
     const { uuid = "", text = "" } = JSON.parse(body) as { uuid?: string; text?: string };
@@ -74,3 +90,5 @@ export class Receiver {
     }
   }
 }
+
+if (import.meta.main) new Receiver().listen(8080);

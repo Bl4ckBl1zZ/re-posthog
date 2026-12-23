@@ -267,7 +267,9 @@ impl SourceEvent {
             person_id: self.person_id,
             distinct_id: &self.distinct_id,
             timestamp: self.timestamp,
-            arrived: self.arrived,
+            // One that was on its way when the delete was asked for came before it. Here only
+            // this time is known, so [`Deletes::apply`] goes by it too.
+            arrived: self.arrived.map(|at| at.min(self.created_at)),
         }
     }
 
@@ -345,7 +347,12 @@ impl Filter<'_> {
                 // It is safe in our log, or no client would have an answer and no event be there.
                 Some(NEW)
             } else {
-                Some(LOST_HERE)
+                // It was here when the person was deleted, and can have arrived there later.
+                let ours = Facts {
+                    arrived: None,
+                    ..event.facts(team.0)
+                };
+                Some(self.deletes.reason(&ours).unwrap_or(LOST_HERE))
             }
         });
         Ok(reasons.collect())
@@ -438,6 +445,9 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
         PAGE,
     );
     app_core::migration::open(&history.postgres).await?;
+    // The server does this too, but looks only every five minutes: a short migration can be
+    // over by then.
+    app_persons::sessions::forget(&history.clickhouse).await?;
     wait_for_jobs(history).await?;
     let (mut pass, is_new) = match Pass::read(history).await? {
         Some((pass, false)) => {
@@ -541,6 +551,8 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
     let merged = overrides::copy(history).await?;
     let deletes = Deletes::load(history, pass.deletes_since()).await?;
     deletes.apply(history).await?;
+    // It may have made them again meanwhile, from events that are gone now.
+    app_persons::sessions::forget(&history.clickhouse).await?;
     history.save_notes("events_notes", STEP, &notes).await?;
     pass.save(history, true).await?;
 

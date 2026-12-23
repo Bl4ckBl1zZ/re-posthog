@@ -8,8 +8,9 @@ use super::CopyError;
 use super::tables::one;
 use super::write::{PLAIN, Row, Target};
 
-/// Shown at a destination that waits.
-pub const REASON: &str = "Waits for the end of the migration";
+/// Shown at everything that waits.
+pub const REASON: &str = "It waits for the end of the migration, since the old instance still \
+                          sends the same. `migrate cutover --finish` starts it.";
 /// For the notes.
 pub const NOTE: &str = "are switched off until the end of the migration, since the old instance \
                         still sends them. `migrate cutover --finish` starts them";
@@ -52,11 +53,11 @@ pub async fn start(pool: &PgPool) -> Result<Started, CopyError> {
     };
     let alerts = app_alerts::start_alerts(&mut db, &of("alerts")).await?;
     let subscriptions = app_alerts::start_subscriptions(&mut db, &of("subscriptions")).await?;
-    // Without the reason somebody has already decided about it here.
+    // With another note somebody has to finish it first. Without any, somebody has already decided about it here.
     let destinations = sqlx::query(
-        "UPDATE destinations SET enabled = true, disabled_reason = NULL, updated_at = now() \
+        "UPDATE destinations SET enabled = true, moved_note = NULL, updated_at = now() \
          WHERE id = ANY($1::text[]::uuid[]) AND NOT enabled AND deleted_at IS NULL \
-         AND disabled_reason = $2",
+         AND moved_note = $2",
     )
     .bind(of("destinations"))
     .bind(REASON)
@@ -64,10 +65,10 @@ pub async fn start(pool: &PgPool) -> Result<Started, CopyError> {
     .await?;
     // Until now the old instance has exported.
     let batch_exports = sqlx::query(
-        "UPDATE batch_exports SET enabled = true, disabled_reason = NULL, updated_at = now(), \
+        "UPDATE batch_exports SET enabled = true, moved_note = NULL, updated_at = now(), \
          exported_until = greatest(exported_until, now()) \
          WHERE id = ANY($1::text[]::uuid[]) AND NOT enabled AND deleted_at IS NULL \
-         AND disabled_reason = $2",
+         AND moved_note = $2",
     )
     .bind(of("batch_exports"))
     .bind(REASON)
@@ -83,6 +84,12 @@ pub async fn start(pool: &PgPool) -> Result<Started, CopyError> {
     })
 }
 
+/// `C0123|#general` as `#general`: how PostHog keeps a channel in Slack.
+pub fn channel(text: &str) -> &str {
+    let name = text.split_once('|').map_or(text, |(_, name)| name).trim();
+    if name.is_empty() { "a channel" } else { name }
+}
+
 /// The way back: what [`start`] has switched on is switched off again, since the old instance
 /// sends it from now on, and the migration is open again. What somebody has switched off here
 /// since then stays off, also after another cutover. Returns that,
@@ -92,6 +99,16 @@ pub async fn stop(pool: &PgPool) -> Result<Option<Started>, CopyError> {
     if !app_core::migration::reopen(&mut *db).await? {
         return Ok(None);
     }
+    // Some that waited for a person, such as those to Slack, were finished here since. The old
+    // instance sends the same, so they stop with the others.
+    sqlx::query(
+        "INSERT INTO migration_paused (what, id, started_at) \
+         SELECT c.entity, c.key::jsonb->>'id', now() FROM migration_copied c \
+         WHERE c.entity IN ('alerts', 'subscriptions', 'destinations') \
+         ON CONFLICT (what, id) DO NOTHING",
+    )
+    .execute(&mut *db)
+    .await?;
     let started: Vec<(String, String)> = sqlx::query_as(
         "SELECT what, id FROM migration_paused WHERE started_at IS NOT NULL FOR UPDATE",
     )
@@ -101,10 +118,11 @@ pub async fn stop(pool: &PgPool) -> Result<Option<Started>, CopyError> {
         let ids = started.iter().filter(|(what, _)| what == table);
         ids.map(|(_, id)| id.clone()).collect::<Vec<_>>()
     };
-    let alerts = app_alerts::stop_alerts(&mut db, &of("alerts")).await?;
-    let subscriptions = app_alerts::stop_subscriptions(&mut db, &of("subscriptions")).await?;
+    let alerts = app_alerts::stop_alerts(&mut db, &of("alerts"), REASON).await?;
+    let subscriptions =
+        app_alerts::stop_subscriptions(&mut db, &of("subscriptions"), REASON).await?;
     let destinations: Vec<String> = sqlx::query_scalar(
-        "UPDATE destinations SET enabled = false, disabled_reason = $2, updated_at = now() \
+        "UPDATE destinations SET enabled = false, moved_note = $2, updated_at = now() \
          WHERE id = ANY($1::text[]::uuid[]) AND enabled AND deleted_at IS NULL \
          RETURNING id::text",
     )
@@ -128,7 +146,7 @@ pub async fn stop(pool: &PgPool) -> Result<Option<Started>, CopyError> {
     // Somebody has switched them on here after looking at them. They are paused over there, and
     // wait here like the others.
     let batch_exports = sqlx::query(
-        "WITH off AS (UPDATE batch_exports b SET enabled = false, disabled_reason = $1, \
+        "WITH off AS (UPDATE batch_exports b SET enabled = false, moved_note = $1, \
              updated_at = now() WHERE enabled AND deleted_at IS NULL AND EXISTS (SELECT 1 FROM migration_copied c \
              WHERE c.entity = 'batch_exports' AND c.key::jsonb->>'id' = b.id::text) RETURNING id) \
          INSERT INTO migration_paused (what, id) SELECT 'batch_exports', id::text FROM off \

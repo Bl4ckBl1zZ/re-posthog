@@ -342,8 +342,20 @@ pub async fn insights(
         None => None,
     };
     let (Some((old, new)), Some((old_key, new_key))) = (servers, keys) else {
-        let reason = "were not compared: that needs MIGRATE_SOURCE_API_URL and \
-                      MIGRATE_SOURCE_API_KEY, a personal API key of the old instance";
+        let config = ctx.config;
+        let has_key = |api: &Option<Api>| api.as_ref().is_some_and(|api| api.key.is_some());
+        let reason = if config.source_api.is_none() {
+            "were not compared: that needs MIGRATE_SOURCE_API_URL, the address of the old server, \
+             and MIGRATE_SOURCE_API_KEY, a personal API key of the old instance"
+        } else if !has_key(&config.source_api) {
+            "were not compared: that needs MIGRATE_SOURCE_API_KEY, a personal API key of the old \
+             instance"
+        } else if !has_key(&config.target_api) {
+            "were not compared: that needs MIGRATE_TARGET_API_URL, the address of this instance"
+        } else {
+            "were not compared: that needs both servers. The finding \"api\" says what is wrong \
+             with one of them"
+        };
         section.warn(ENTITY, "", reason, count as i64);
         return Ok(());
     };

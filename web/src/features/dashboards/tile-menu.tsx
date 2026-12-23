@@ -8,6 +8,7 @@ import { groupOf } from './groups'
 import { tileName } from './names'
 import { nudge, type Placed } from './layout'
 import { TILE_COLORS } from './tile'
+import { hasList } from './widgets'
 
 export type TileMenuAction =
   | { do: 'edit' | 'move' | 'copy' | 'remove' | 'group' }
@@ -27,7 +28,7 @@ const NO_GROUP = ''
 const NEW_GROUP = ' new'
 
 export function TileMenu({ tile, customization, arranging, onAction }: TileMenuProps) {
-  const { insight, text, button_tile: button } = tile
+  const { insight, text, button_tile: button, widget } = tile
   const name = tileName(tile)
   const groups = Object.keys(customization?.groups ?? {})
   const place = (label: string, change: (places: readonly Placed[], now: Placed) => Placed[]) => (
@@ -61,6 +62,7 @@ export function TileMenu({ tile, customization, arranging, onAction }: TileMenuP
         <>
           {text && <MenuItem onSelect={() => onAction({ do: 'edit' })}>Edit text</MenuItem>}
           {button && <MenuItem onSelect={() => onAction({ do: 'edit' })}>Edit button</MenuItem>}
+          {widget && hasList(widget.widget_type) && <MenuItem onSelect={() => onAction({ do: 'edit' })}>Edit settings</MenuItem>}
           {insight && (
             <>
               <MenuItem onSelect={() => onAction({ do: 'change', change: { show_description: !tile.show_description } })}>

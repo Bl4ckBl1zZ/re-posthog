@@ -5,6 +5,7 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write as _;
 
 use app_core::clickhouse::{self as target, ClickHouse};
 use app_core::config::Hidden;
@@ -442,6 +443,34 @@ async fn live_events_stay_and_forwarded_ones_are_not_copied() {
     let (code, later) = history.report(&["copy", "--events"]).await;
     assert_eq!(code, 3, "{:#?}", findings(&later));
     assert!(!has(&later, "but they are not here"));
+
+    // Its person was deleted here, and the event arrived there after that. A new event of the
+    // day lets the copy look at it again.
+    history
+        .sql("DELETE FROM events WHERE endsWith(toString(uuid), 'f05')")
+        .await;
+    sqlx::query(
+        "INSERT INTO person_deletions (team_id, person_uuid, distinct_ids, delete_events, \
+         requested_at) VALUES ($1, gen_random_uuid(), '{bob}', true, '2026-04-02 09:04:00.5+00')",
+    )
+    .bind(TWO)
+    .execute(&history.fixture.target)
+    .await
+    .unwrap();
+    history.source(
+        "INSERT INTO sharded_events (uuid, event, properties, timestamp, team_id, distinct_id, \
+         created_at, person_id, person_mode, _timestamp, inserted_at) VALUES \
+         ('00000000-0000-7000-8000-000000000b77', 'new', '{}', '2026-04-02 09:30:00', 2, 'carol', \
+         now(), '00000000-0000-4000-8000-000000000421', 'full', now(), now());",
+    );
+    let (code, later) = history.report(&["copy", "--events"]).await;
+    assert_eq!(code, 3, "{:#?}", findings(&later));
+    assert!(!has(&later, "but they are not here"));
+    assert!(
+        has(&later, "[environment 2] left out: their person was deleted"),
+        "{:#?}",
+        findings(&later)
+    );
     history.end().await;
 }
 
@@ -692,6 +721,10 @@ async fn a_recording_that_may_still_arrive_here_is_not_copied_yet() {
              'none', 5, now() + 1000000)"
         ))
         .await;
+    // The copy has left the rest for later, so it is not missing.
+    let (_, report) = history.report(&["verify", "--recordings"]).await;
+    assert!(has(&report, "are too recent"), "{:#?}", findings(&report));
+    assert!(!has(&report, "not here."), "{:#?}", findings(&report));
     let (_, report) = history.report(&["copy", "--recordings"]).await;
     assert!(!has(&report, "are too recent"), "{:#?}", findings(&report));
     #[derive(Deserialize)]
@@ -829,6 +862,198 @@ async fn ai_events_get_their_prompts_answers_and_files_back() {
         &report,
         "whose prompts, answers or files are not here as they are at the source (1)"
     ));
+    history.end().await;
+}
+
+/// The most memory that this process has had, in MB. The command runs in it.
+fn peak_memory() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
+    let peak = peak.unwrap().trim().trim_end_matches(" kB");
+    peak.parse::<u64>().unwrap() / 1024
+}
+
+/// Recordings of up to 512 MB are copied whole by a program that has 512 MB itself.
+#[tokio::test]
+async fn large_recordings_need_little_memory() {
+    const MB: usize = 1 << 20;
+    let mut history = History::new("history_large").await;
+    let store = tempfile::tempdir().unwrap();
+    let folder = "session_recordings/30d";
+    let objects = store.path().join("posthog").join(folder);
+    std::fs::create_dir_all(&objects).unwrap();
+    history.fixture.set("MIGRATE_SOURCE_STORE_3_NAME", "third");
+    let url = format!("file://{}", store.path().display());
+    history.fixture.set("MIGRATE_SOURCE_STORE_3_ENDPOINT", &url);
+    // Pictures: text that hardly gets smaller.
+    let mut random = 1_u64;
+    let mut noise = move || {
+        let mut text = String::with_capacity(MB + 16);
+        while text.len() < MB {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            text.push_str(&format!("{random:016x}"));
+        }
+        text
+    };
+    let mut event = move |time: usize| {
+        let time = 1_760_000_000_000 + time;
+        format!(
+            "{{\"type\":3,\"timestamp\":{time},\"data\":{{\"picture\":\"{}\"}}}}",
+            noise()
+        )
+    };
+    let object = |number: usize, text: &[u8]| {
+        let name = format!("{}-00000000000000aa", 1_760_000_100_000 + number);
+        let data = snap::raw::Encoder::new().compress_vec(text).unwrap();
+        std::fs::write(objects.join(&name), &data).unwrap();
+        format!(
+            "'s3://posthog/{folder}/{name}?range=bytes=0-{}'",
+            data.len() - 1
+        )
+    };
+    let mut blocks = Vec::new();
+    for block in 0..5 {
+        let lines = (0..30).map(|n| {
+            let window = if n % 3 == 0 { "one" } else { "two" };
+            format!("[\"{window}\",{}]\n", event(block * 100 + n))
+        });
+        let lines: String = lines.collect();
+        blocks.push(object(block, lines.as_bytes()));
+    }
+    let too_large = [
+        &b"[\"one\",{\"timestamp\":1760000000000}"[..],
+        &vec![b' '; 161 * MB],
+        b"]\n",
+    ];
+    let too_large = object(90, &too_large.concat());
+    let index = |id: &str, blocks: &[String]| {
+        let times = vec!["now()"; blocks.len()].join(",");
+        format!(
+            "INSERT INTO sharded_session_replay_events (session_id, team_id, distinct_id, \
+             min_first_timestamp, max_last_timestamp, block_first_timestamps, \
+             block_last_timestamps, block_urls, retention_period_days) SELECT '{id}', 1, 'alice', \
+             now(), now(), [{times}], [{times}], [{}], 3650;",
+            blocks.join(",")
+        )
+    };
+    let with_one = [&blocks[..1], &[too_large], &blocks[1..2]].concat();
+    // 600 MB. Each block has its place once here.
+    let endless = [&blocks[..], &blocks, &blocks, &blocks].concat();
+    history.source(&index("large-block", &with_one));
+    history.source(&index("large-endless", &endless));
+    history.source(&index("large-old", &[]));
+    // A recording in the format v1, in files that overlap.
+    let old = "posthog/session_recordings/team_id/1/session_id/large-old";
+    let old = store.path().join(old);
+    std::fs::create_dir_all(&old).unwrap();
+    let mut last = String::new();
+    for file in 0..5 {
+        let path = old.join(format!("{}-{}", 1_760_000_000_000_u64 + file, file));
+        let file = std::fs::File::create(path).unwrap();
+        let mut file = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+        for n in 0..20 {
+            let next = event(n);
+            let text = [&*next, &*last].into_iter().filter(|text| !text.is_empty());
+            let text = text.collect::<Vec<_>>().join(",");
+            writeln!(file, "{{\"window_id\":\"w\",\"data\":[{text}]}}").unwrap();
+            last = next;
+        }
+        file.finish().unwrap();
+    }
+
+    drop(last);
+    // Making them needed memory too.
+    println!("PEAK before {} MB", peak_memory());
+    std::fs::write("/proc/self/clear_refs", "5").unwrap();
+    let (code, report) = history.report(&["copy", "--recordings"]).await;
+    assert!([0, 3].contains(&code), "{code}: {:#?}", findings(&report));
+    for text in [
+        "are longer than 512 MB. Only their first part was copied (1)",
+        "have a block of more than 160 MB, or a file of more than 256 MB. The rest",
+    ] {
+        assert!(has(&report, text), "{text}: {:#?}", findings(&report));
+    }
+    #[derive(Deserialize, Debug, PartialEq)]
+    struct Row {
+        id: String,
+        events: u64,
+        blocks: u64,
+    }
+    let sql = "SELECT session_id AS id, sum(event_count) AS events, count() AS blocks \
+               FROM replay_blocks FINAL WHERE startsWith(session_id, 'large') GROUP BY id ORDER BY id";
+    let rows: Vec<Row> = history.rows(sql).await;
+    let row = |id: &str, events, blocks| Row {
+        id: id.into(),
+        events,
+        blocks,
+    };
+    let want = [
+        row("large-block", 60, 4),
+        row("large-endless", 150, 10),
+        // Cut after the files 2 and 4, each time into 32 MB and the rest, and at the end.
+        row("large-old", 100, 5),
+    ];
+    assert_eq!(rows, want);
+    let (code, report) = history.report(&["verify", "--recordings"]).await;
+    assert!([0, 3].contains(&code), "{code}: {:#?}", findings(&report));
+    let peak = peak_memory();
+    println!("PEAK {peak} MB");
+    assert!(peak < 512, "{peak} MB");
+    history.end().await;
+}
+
+/// Together they are more than the copy holds in memory of what is here.
+#[tokio::test]
+async fn large_texts_that_expired_at_the_source_stay_here() {
+    let history = History::new("history_ai_large").await;
+    let ids = "SELECT toUUID('00000000-0000-7000-8000-000000000a1' || toString(number)) AS id, \
+               number FROM numbers(5)";
+    history.source(&format!(
+        "INSERT INTO sharded_events (uuid, event, properties, timestamp, team_id, distinct_id, \
+         created_at, person_id, person_mode, _timestamp, inserted_at) SELECT id, \
+         '$ai_generation', '{{\"$ai_trace_id\":\"large\"}}', '2026-03-02 19:30:00', 1, 'alice', \
+         now(), '00000000-0000-4000-8000-000000000401', 'full', now(), now() FROM ({ids}); \
+         INSERT INTO sharded_ai_events (uuid, event, timestamp, team_id, distinct_id, properties, \
+         trace_id, input, _timestamp) SELECT id, '$ai_generation', '2026-03-02 19:30:00', 1, \
+         'alice', '{{}}', 'large', '\"' || repeat(repeat(toString(number), 1000), 25000) || '\"', now() \
+         FROM ({ids}) SETTINGS max_block_size = 1;"
+    ));
+    #[derive(Deserialize, Debug, PartialEq)]
+    struct Row {
+        id: String,
+        size: u64,
+        hash: u64,
+    }
+    let all = async || {
+        let sql = format!(
+            "SELECT right(toString(uuid), 3) AS id, toUInt64(length(properties)) AS size, \
+             cityHash64(properties) AS hash FROM events FINAL WHERE team_id = {ONE} \
+             AND startsWith(id, 'a1') ORDER BY id"
+        );
+        history.rows::<Row>(&sql).await
+    };
+    let run = history.fixture.run(&["copy", "--events"]).await;
+    assert!([0, 3].contains(&run.code), "{}: {}", run.code, run.said);
+    let first = all().await;
+    assert_eq!(first.len(), 5);
+    assert!(first.iter().all(|row| row.size > 25_000_000), "{first:?}");
+
+    history.source(
+        "SYSTEM START MERGES sharded_ai_events; ALTER TABLE sharded_ai_events DELETE WHERE 1 \
+         SETTINGS mutations_sync = 2; INSERT INTO sharded_events (uuid, event, properties, \
+         timestamp, team_id, distinct_id, created_at, person_id, person_mode, _timestamp, \
+         inserted_at) VALUES ('00000000-0000-7000-8000-000000000b01', 'new', '{}', \
+         '2026-03-02 19:30:00', 1, 'alice', now(), '00000000-0000-4000-8000-000000000401', \
+         'full', now(), now());",
+    );
+    let run = history.fixture.run(&["copy", "--events"]).await;
+    assert!(run.said.contains("2026-03-02"), "{}", run.said);
+    assert_eq!(all().await, first);
+    let peak = peak_memory();
+    println!("PEAK {peak} MB");
+    assert!(peak < 512, "{peak} MB");
     history.end().await;
 }
 
@@ -1448,11 +1673,14 @@ async fn hostile_ids_and_sizes_do_not_stop_the_copy() {
         .execute(&history.fixture.target)
         .await
         .unwrap();
+    // The event was on its way then: received before the delete, and stored after it.
     let long = "concat(repeat('ü%\\'', 130), '7')";
     history.source(&format!(
         "{event} SELECT toUUID('b1b1b1b1-0000-7000-8000-000000000001'), 'gone', '{{}}', \
-         now() - 60, 1, {long}, now() - 60, generateUUIDv4(), 'full', now(), now();"
+         now() - 60, 1, {long}, now() - 60, generateUUIDv4(), 'full', now() + 5, now() + 5;"
     ));
+    let ready = "INSERT INTO sessions_ready VALUES (now64(6, 'UTC'))";
+    history.sql(ready).await;
     let (code, report) = history.report(&["copy", "--events"]).await;
     assert!([0, 3].contains(&code), "{code}: {:#?}", findings(&report));
     #[derive(Deserialize)]
@@ -1463,6 +1691,9 @@ async fn hostile_ids_and_sizes_do_not_stop_the_copy() {
     let texts = "SELECT count() AS count FROM events FINAL \
                  WHERE JSONExtractString(properties, '$ai_input') = 'kept'";
     assert_eq!(count(texts.into()).await, 700);
+    // The server has to make the sessions again.
+    let ready = "SELECT count() AS count FROM sessions_ready";
+    assert_eq!(count(ready.into()).await, 0);
     let gone = "SELECT count() AS count FROM events FINAL WHERE event = 'gone'";
     assert_eq!(count(gone.into()).await, 0);
     let (code, report) = history.report(&["verify", "--events"]).await;

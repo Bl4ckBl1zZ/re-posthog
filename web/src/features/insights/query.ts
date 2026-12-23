@@ -2,7 +2,7 @@ import type { QueryNode } from '@/api/query'
 import { isComplete, type PropertyFilter } from '@/components/property-filter/filter'
 import { completeGroups, type FilterGroup, toGroups } from '@/components/property-filter/groups'
 import type { BreakdownFilter } from '@/components/series/breakdown'
-import { completeSeries, isEditableSeries, isSeriesComplete, seriesName, type SeriesNode } from '@/components/series/series'
+import { completeSeries, isEditableSeries, isMeasured, isSeriesComplete, seriesName, type SeriesNode, withMath } from '@/components/series/series'
 
 /**
  * Queries of insights, in the format in which PostHog stores them. Everything that this app does not
@@ -218,11 +218,10 @@ export function switchKind(query: InsightQuery, kind: InsightKind): InsightQuery
 
 /** What is counted has other names in each kind. */
 function fitMath(node: SeriesNode, kind: InsightKind): SeriesNode {
-  if (!isEditableSeries(node)) return node
+  if (!isMeasured(node)) return node
   const keeps = kind === 'TrendsQuery' && !node.math?.startsWith('first_time_for_user_with')
   if (keeps) return node
-  const { math: _math, math_property: _p, math_property_type: _t, math_hogql: _h, math_group_type_index: _g, ...rest } = node
-  return kind === 'StickinessQuery' ? { ...rest, math: 'dau' } : rest
+  return withMath(node, kind === 'StickinessQuery' ? 'dau' : 'total')
 }
 
 export function seriesOfEntity(entity: RetentionEntity): SeriesNode {

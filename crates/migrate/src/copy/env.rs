@@ -18,6 +18,13 @@ pub struct Team {
     pub organisation: String,
 }
 
+/// Of PostHog's access control. Here they only matter as assignees.
+pub struct Role {
+    pub name: String,
+    /// Those who can log in.
+    pub members: Vec<i64>,
+}
+
 pub struct Env {
     pub now: DateTime<Utc>,
     pub secrets: Secrets,
@@ -31,6 +38,7 @@ pub struct Env {
     /// Organisations and environments that are being deleted at the source.
     pub leaving: BTreeSet<String>,
     pub deleted_teams: BTreeSet<i64>,
+    pub roles: BTreeMap<String, Role>,
     /// Organisations that have public links turned off.
     pub no_links: BTreeSet<String>,
     /// Hashes of secret tokens that were taken back.
@@ -99,6 +107,24 @@ impl Env {
             let rows: Vec<(String,)> = ctx.pg("posthog_asyncdeletion", sql).all().await?;
             deleted_teams.extend(rows.into_iter().filter_map(|(id,)| id.parse::<i64>().ok()));
         }
+        let mut roles = BTreeMap::new();
+        for role in whole(ctx, "ee_role").await? {
+            let of = Role {
+                name: role.any_text(&["name"]).to_owned(),
+                members: Vec::new(),
+            };
+            roles.insert(role.id("id"), of);
+        }
+        if ctx.has_table("ee_rolemembership") {
+            let sql = "SELECT DISTINCT m.role_id::text, m.user_id::bigint FROM ee_rolemembership m \
+                       JOIN posthog_user u ON u.id = m.user_id WHERE u.is_active ORDER BY 1, 2";
+            let rows: Vec<(String, i64)> = ctx.pg("ee_rolemembership", sql).all().await?;
+            for (role, user) in rows {
+                if let Some(role) = roles.get_mut(&role) {
+                    role.members.push(user);
+                }
+            }
+        }
         let revoked = whole(ctx, "posthog_revokedteamsecrettoken").await?;
         let content_types = whole(ctx, "django_content_type").await?;
         Ok(Self {
@@ -111,6 +137,7 @@ impl Env {
             person_mode: default_mode(ctx).await?,
             leaving: those(|row| row.is("is_pending_deletion")),
             deleted_teams,
+            roles,
             no_links: those(|row| {
                 row.get("allow_publicly_shared_resources").as_bool() == Some(false)
             }),

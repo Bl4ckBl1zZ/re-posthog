@@ -43,6 +43,8 @@ pub enum Order {
     Occurrences,
     Users,
     Sessions,
+    /// From critical to low, and then those without one.
+    Severity,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
@@ -362,10 +364,12 @@ pub async fn list(
         Order::Occurrences => one.aggregations.occurrences as i64,
         Order::Users => one.aggregations.users as i64,
         Order::Sessions => one.aggregations.sessions as i64,
+        Order::Severity => one.issue.severity.map_or(0, |severity| severity as i64 + 1),
     };
-    found.sort_by_key(|one| match query.ascending {
-        true => (key(one), one.issue.id),
-        false => (-key(one), one.issue.id),
+    // Of those that are equal the newest is first, in both directions.
+    found.sort_by_key(|one| {
+        let key = if query.ascending { key(one) } else { -key(one) };
+        (key, -one.last_seen.timestamp_micros(), one.issue.id)
     });
     let count = found.len();
     let (limit, offset) = page(query.limit, query.offset);

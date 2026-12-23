@@ -64,10 +64,6 @@ const LEFT: &[(&str, &str)] = &[
         "links between flags and dashboards",
     ),
     (
-        "posthog_errortrackingstackframe",
-        "source lines next to old errors",
-    ),
-    (
         "posthog_errortrackingissuefingerprint",
         "fingerprints of an older version",
     ),
@@ -75,15 +71,6 @@ const LEFT: &[(&str, &str)] = &[
     (
         "posthog_errortrackingbypassrule",
         "rules of error tracking that let events pass",
-    ),
-    (
-        "posthog_errortrackingseverityrule",
-        "rules for the severity of issues",
-    ),
-    ("posthog_errortrackingissuetag", "tags of issues"),
-    (
-        "posthog_errortrackingissuetagrule",
-        "rules for tags of issues",
     ),
     (
         "posthog_errortrackingissuecohort",
@@ -129,7 +116,10 @@ const LEFT: &[(&str, &str)] = &[
     ),
     ("posthog_dashboardtemplate", "own templates for dashboards"),
     ("posthog_datacolortheme", "own colours for charts"),
-    ("posthog_filesystem", "folders of the sidebar"),
+    (
+        "posthog_filesystem",
+        "folders of the sidebar. What is in them is copied",
+    ),
     ("posthog_schemapropertygroup", "groups of properties"),
     (
         "posthog_schemapropertygroupproperty",
@@ -145,6 +135,7 @@ const LEFT: &[(&str, &str)] = &[
 /// The same for tables that are newer than `postgres-columns.json`. Their names are from the
 /// schema of a real PostHog. They hold rules, which must not hide among unknown tables.
 const LEFT_NEWER: &[(&str, &str)] = &[
+    ("posthog_filesystemshortcut", "shortcuts of the sidebar"),
     (
         "posthog_eventfilterconfig",
         "filters that drop events when they arrive. The new instance stores such events: stop \
@@ -177,6 +168,17 @@ const LEFT_NEWER: &[(&str, &str)] = &[
         "feature_flags_teamfeatureflagpolicyconfig",
         "rules for flags: tags that they need, and the hosts that may ask for them",
     ),
+];
+
+/// Newer than the map too. PostHog fills them by itself, and nothing of a user is in them.
+const BY_ITSELF: &[&str] = &[
+    "lifecycle_op_person",
+    "mcp_store_mcpservertemplate",
+    "posthog_cohortcalculationhistory",
+    "posthog_healthissue",
+    "posthog_hogfunctiontemplate",
+    "posthog_insightviewed",
+    "posthog_remoteconfig",
 ];
 
 /// PostHog makes a row of these for everybody. Only those count in which something is set.
@@ -216,7 +218,8 @@ fn fate(table: &str) -> Option<Fate> {
     if let Some((_, what)) = { LEFT.iter().chain(LEFT_NEWER) }.find(|(name, _)| *name == table) {
         return Some(Fate::Left(what));
     }
-    MADE_AGAIN.contains(&table).then_some(Fate::MadeAgain)
+    let is_made = MADE_AGAIN.contains(&table) || BY_ITSELF.contains(&table);
+    is_made.then_some(Fate::MadeAgain)
 }
 
 /// Names that sound like rules about who may do what.
@@ -306,6 +309,9 @@ pub async fn postgres(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
         };
         let own = if name == APPROVALS && schema.main.has(&name, "enabled") {
             "WHERE enabled"
+        } else if name == "posthog_filesystem" && schema.main.has(&name, "type") {
+            // The others are the things themselves, one row for each.
+            "WHERE type = 'folder'"
         } else if SETTINGS.contains(&name.as_str()) {
             "s WHERE EXISTS (SELECT 1 FROM jsonb_each(to_jsonb(s) - 'team_id' - 'organization_id') v \
              WHERE v.value NOT IN ('null', 'false', '[]', '{}', '\"\"'))"
@@ -334,6 +340,11 @@ pub async fn postgres(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
                 let reason = format!("is not copied: {what}");
                 section.warn("tables", &name, &reason, rows);
                 section.skip(&name, "nothing copies it", rows);
+            }
+            Some(_) if BY_ITSELF.contains(&name.as_str()) => {
+                let reason = "is not copied: PostHog fills it by itself, and nothing that somebody \
+                              has made is in it";
+                section.info("tables", &name, reason, rows);
             }
             Some(_) => section.info("tables", &name, "is not copied, but made again", rows),
             None if name == APPROVALS => {
@@ -533,6 +544,10 @@ mod tests {
             assert!(matches!(fate(table), Some(Fate::Left(_))), "{table}");
             assert!(LEFT.iter().all(|(name, _)| name != table), "{table}");
             // With a newer map it belongs to `LEFT`.
+            assert!(!KNOWN.contains_key(*table), "{table}");
+        }
+        for table in BY_ITSELF {
+            assert_eq!(fate(table), Some(Fate::MadeAgain), "{table}");
             assert!(!KNOWN.contains_key(*table), "{table}");
         }
         // It has its own finding, and no other list may hide it.

@@ -1223,3 +1223,63 @@ async fn jobs_run_in_the_real_queue() {
     .unwrap();
     assert_eq!(jobs, 1);
 }
+
+#[tokio::test]
+async fn channels_from_posthog_get_nothing_until_they_have_an_address() {
+    let server = Server::new().await;
+    let pool = &server.context.postgres;
+    let made = server
+        .new_subscription(json!({"send_test_now": false}))
+        .await;
+    let id = made["id"].as_i64().unwrap();
+    sqlx::query(
+        "UPDATE subscriptions SET enabled = false, target_type = 'slack', target_value = '#general', \
+             moved_note = 'It went to #general in Slack.' WHERE id = $1",
+    )
+    .bind(id)
+    .execute(pool)
+    .await
+    .unwrap();
+    let path = format!("subscriptions/{id}/");
+    let (_, shown) = server.send("GET", &path, Value::Null).await;
+    assert_eq!(
+        (&shown["needs_address"], &shown["target_value"]),
+        (&json!(true), &json!("#general"))
+    );
+    let (status, body) = server.send("PATCH", &path, json!({"enabled": true})).await;
+    assert_eq!(status, 400, "{body}");
+    assert!(body.to_string().contains("#general"), "{body}");
+    let hook = MockServer::start().await;
+    let start = json!({"target_value": hook.uri(), "enabled": true, "send_test_now": false});
+    let (status, shown) = server.send("PATCH", &path, start).await;
+    assert_eq!(status, 200, "{shown}");
+    assert_eq!(
+        (&shown["needs_address"], &shown["moved_note"]),
+        (&json!(false), &Value::Null)
+    );
+
+    let alert = server.new_alert(json!({"subscribed_users": []})).await;
+    let old: String = sqlx::query_scalar(
+        "INSERT INTO alert_destinations (alert_id, type, host) VALUES ($1::text::uuid, 'slack', '#alerts') \
+         RETURNING id::text",
+    )
+    .bind(&alert)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    server.check(&alert).await;
+    assert!(server.take("alerts.send").is_empty());
+    let path = format!("alerts/{alert}/destinations/");
+    let (_, list) = server.send("GET", &path, Value::Null).await;
+    assert_eq!(
+        (&list[0]["needs_address"], &list[0]["webhook_url"]),
+        (&json!(true), &json!("#alerts"))
+    );
+    let body = json!({"type": "slack", "webhook_url": hook.uri(), "replaces": old});
+    assert_eq!(server.send("POST", &path, body.clone()).await.0, 201);
+    let (_, list) = server.send("GET", &path, Value::Null).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["needs_address"], false);
+    // It is gone, so it cannot be replaced again.
+    assert_eq!(server.send("POST", &path, body).await.0, 400);
+}

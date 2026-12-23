@@ -27,6 +27,8 @@ const MAX_NAME: usize = 255;
 const MAX_DESCRIPTION: usize = 255;
 /// Frames in one statement.
 const FRAMES: usize = 500;
+/// Frames of an event whose names are made readable, which takes time.
+const MAX_NAMES: usize = 1000;
 /// Known frames, so that they are not written with every event.
 const KNOWN_FRAMES: u64 = 50_000;
 static NO_IMAGES: Images = Images::none();
@@ -519,15 +521,16 @@ impl Work {
     }
 
     fn resolve(&mut self, maps: &Maps) {
+        let mut before = 0;
         for (n, exception) in self.list.iter_mut().enumerate() {
             let id = Uuid::new_v5(&self.uuid, &n.to_le_bytes());
             exception.id = Some(id.to_string());
             exception.name_class(maps);
             if let Some(Stack::Raw { frames }) = &exception.stack {
                 let frames = frames.iter().map(|raw| RawFrame(raw, &self.images));
-                exception.stack = Some(Stack::Resolved {
-                    frames: resolve_all(frames, maps),
-                });
+                let frames = resolve_all(frames, maps, before);
+                before += frames.len();
+                exception.stack = Some(Stack::Resolved { frames });
             }
         }
     }
@@ -614,7 +617,11 @@ impl Exception {
     }
 }
 
-fn resolve_all<'a>(frames: impl Iterator<Item = RawFrame<'a>>, maps: &Maps) -> Vec<Frame> {
+fn resolve_all<'a>(
+    frames: impl Iterator<Item = RawFrame<'a>>,
+    maps: &Maps,
+    before: usize,
+) -> Vec<Frame> {
     let mut all = vec![];
     // The last frame that is not part of another, and whether its symbols name its parts.
     let mut lead: Option<(RawFrame<'_>, bool)> = None;
@@ -626,7 +633,7 @@ fn resolve_all<'a>(frames: impl Iterator<Item = RawFrame<'a>>, maps: &Maps) -> V
                 }
             }
             _ => {
-                let frames = resolve(&raw, maps);
+                let frames = resolve(&raw, maps, before + all.len() > MAX_NAMES);
                 lead = Some((raw, frames.len() > 1));
                 all.extend(frames);
             }
@@ -635,30 +642,30 @@ fn resolve_all<'a>(frames: impl Iterator<Item = RawFrame<'a>>, maps: &Maps) -> V
     all
 }
 
-fn resolve_program(raw: &RawFrame<'_>, maps: &Maps) -> Vec<Frame> {
+fn resolve_program(raw: &RawFrame<'_>, maps: &Maps, is_late: bool) -> Vec<Frame> {
     let (image, address) = match raw.spot() {
         Spot::AsSent => return vec![raw.plain()],
-        Spot::Unknown(reason) => return vec![raw.unknown(reason)],
+        Spot::Unknown(reason) => return vec![raw.unknown(reason, is_late)],
         Spot::At { image, address } => (image, address),
     };
     let places = match maps.get(image) {
         Some(Ok(map)) => map.find_in_program(address),
-        Some(Err(missing)) => return vec![raw.unknown(&missing.reason)],
+        Some(Err(missing)) => return vec![raw.unknown(&missing.reason, is_late)],
         None => {
             let reason = format!("No symbols were uploaded for {image}");
-            return vec![raw.unknown(&reason)];
+            return vec![raw.unknown(&reason, is_late)];
         }
     };
     match places.is_empty() {
-        true => vec![raw.unknown("The symbols do not have this address")],
+        true => vec![raw.unknown("The symbols do not have this address", is_late)],
         false => raw.program_frames(places),
     }
 }
 
 /// More than one if the compiler put functions into each other.
-fn resolve(raw: &RawFrame<'_>, maps: &Maps) -> Vec<Frame> {
+fn resolve(raw: &RawFrame<'_>, maps: &Maps, is_late: bool) -> Vec<Frame> {
     if let Kind::Program = raw.kind() {
-        return resolve_program(raw, maps);
+        return resolve_program(raw, maps, is_late);
     }
     let Some(script) = raw.script() else {
         return vec![raw.plain()];

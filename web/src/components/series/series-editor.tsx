@@ -1,5 +1,5 @@
-import { ArrowDown, ArrowUp, Copy, Ellipsis, Filter, Pencil, Plus, Trash2 } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { ArrowDown, ArrowUp, Combine, Copy, Ellipsis, Filter, Pencil, Plus, Trash2, X } from 'lucide-react'
+import { type ReactNode, useRef, useState } from 'react'
 
 import { Button, IconButton } from '../button'
 import { Combobox } from '../combobox'
@@ -12,15 +12,21 @@ import { KeyPicker } from '../property-filter/key-picker'
 import { type Entity, EventPicker } from './event-picker'
 import {
   type ActionsNode,
+  combine,
   type EventsNode,
   isEditableSeries,
+  isEventGroup,
+  isMeasured,
   mathOptions,
   type MathSet,
   mathValue,
+  type MeasuredNode,
   seriesLetter,
   seriesName,
   type SeriesNode,
+  withEvents,
   withMath,
+  withMeasure,
 } from './series'
 
 interface SeriesEditorProps {
@@ -35,6 +41,10 @@ interface SeriesEditorProps {
   /** At least this many stay. */
   min?: number
   addLabel?: string
+  /** Several events can be one series. */
+  canCombine?: boolean
+  /** More settings of a series, below its event. `change` replaces the series. */
+  extra?: (node: SeriesNode, index: number, change: (node: SeriesNode) => void) => ReactNode
 }
 
 /** Edits the `series` of a query: events or actions, what is counted, filters and names. */
@@ -47,6 +57,8 @@ export function SeriesEditor({
   max = 26,
   min = 1,
   addLabel = 'Add series',
+  canCombine = false,
+  extra,
 }: SeriesEditorProps) {
   const [adding, setAdding] = useState(false)
   // Rows have no id of their own. Without these, what is open would stay at its place when rows move.
@@ -75,6 +87,8 @@ export function SeriesEditor({
             node={node}
             mark={numbered ? String(index + 1) : seriesLetter(index)}
             math={math}
+            canCombine={canCombine}
+            extra={extra?.(node, index, (next) => onChange(series.with(index, next)))}
             onChange={(next) => onChange(series.with(index, next))}
             onDuplicate={
               series.length < max
@@ -127,6 +141,8 @@ interface SeriesRowProps {
   node: SeriesNode
   mark: string
   math: MathSet
+  canCombine: boolean
+  extra: ReactNode
   onChange: (node: SeriesNode) => void
   onDuplicate: (() => void) | undefined
   onRemove: (() => void) | undefined
@@ -134,17 +150,15 @@ interface SeriesRowProps {
   onDown: (() => void) | undefined
 }
 
-function SeriesRow({ teamId, node, mark, math, onChange, onDuplicate, onRemove, onUp, onDown }: SeriesRowProps) {
+function SeriesRow({ teamId, node, mark, math, canCombine, extra, onChange, onDuplicate, onRemove, onUp, onDown }: SeriesRowProps) {
   const [naming, setNaming] = useState(false)
   const [filtering, setFiltering] = useState(false)
+  const [combining, setCombining] = useState(false)
   const name = seriesName(node)
   const editable = isEditableSeries(node)
-  const filters = editable ? (node.properties ?? []) : []
-  const setFilters = (properties: PropertyFilter[]) => {
-    if (!editable) return
-    const { properties: _before, ...rest } = node
-    onChange(properties.length === 0 ? rest : { ...rest, properties })
-  }
+  const group = isEventGroup(node) ? node : null
+  const filters = isMeasured(node) ? (node.properties ?? []) : []
+  const setFilters = (properties: PropertyFilter[]) => isMeasured(node) && onChange(withFilters(node, properties))
   const rename = (text: string) => {
     const { custom_name: _before, ...rest } = node
     onChange(text.trim() === '' ? rest : { ...rest, custom_name: text })
@@ -161,15 +175,32 @@ function SeriesRow({ teamId, node, mark, math, onChange, onDuplicate, onRemove, 
               <EventPicker
                 teamId={teamId}
                 aria-label={`Event or action of ${mark}`}
-                value={
-                  node.kind === 'ActionsNode'
-                    ? { type: 'action', id: node.id, name: node.name ?? `Action ${node.id}` }
-                    : { type: 'event', event: node.event }
-                }
+                value={toEntity(node)}
                 onChange={(entity) => onChange(withEntity(node, entity))}
               />
             </div>
             {math !== 'none' && <Measure teamId={teamId} node={node} mark={mark} math={math} onChange={onChange} />}
+          </div>
+        ) : group ? (
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <ul aria-label={`Events of ${mark}`} className="flex flex-col gap-1.5">
+              {group.nodes.map((one, index) => (
+                <GroupMember
+                  key={index}
+                  teamId={teamId}
+                  node={one}
+                  mark={`event ${index + 1} of ${mark}`}
+                  isFirst={index === 0}
+                  onChange={(next) => onChange(withEvents(group, group.nodes.with(index, next)))}
+                  onRemove={() => onChange(withEvents(group, group.nodes.toSpliced(index, 1)))}
+                />
+              ))}
+            </ul>
+            {math !== 'none' && (
+              <div className="flex flex-col gap-1.5 sm:flex-row sm:flex-wrap">
+                <Measure teamId={teamId} node={group} mark={mark} math={math} onChange={onChange} />
+              </div>
+            )}
           </div>
         ) : (
           <span className="flex min-h-8 min-w-0 flex-1 items-center wrap-anywhere text-muted">{name}</span>
@@ -186,6 +217,11 @@ function SeriesRow({ teamId, node, mark, math, onChange, onDuplicate, onRemove, 
           <MenuItem icon={<Pencil size={14} aria-hidden />} onSelect={() => setNaming(true)}>
             Rename
           </MenuItem>
+          {canCombine && isMeasured(node) && (
+            <MenuItem icon={<Combine size={14} aria-hidden />} onSelect={() => setCombining(true)}>
+              Combine with another event
+            </MenuItem>
+          )}
           {onDuplicate && (
             <MenuItem icon={<Copy size={14} aria-hidden />} onSelect={onDuplicate}>
               Duplicate
@@ -211,6 +247,29 @@ function SeriesRow({ teamId, node, mark, math, onChange, onDuplicate, onRemove, 
           )}
         </Menu>
       </div>
+      {isMeasured(node) && (combining || (group && canCombine)) && (
+        <div className="ml-8">
+          {combining ? (
+            <div className="max-w-64">
+              <EventPicker
+                teamId={teamId}
+                aria-label={`Another event for ${mark}`}
+                value={null}
+                onlyNamed
+                defaultOpen
+                onChange={(entity) => {
+                  onChange(combine(node, withEntity({ kind: 'EventsNode', event: null }, entity)))
+                  setCombining(false)
+                }}
+              />
+            </div>
+          ) : (
+            <Button size="sm" variant="ghost" icon={<Plus size={14} aria-hidden />} onClick={() => setCombining(true)}>
+              Or another event
+            </Button>
+          )}
+        </div>
+      )}
       {(naming || node.custom_name) && (
         <div className="ml-8 max-w-64">
           <Input
@@ -223,18 +282,70 @@ function SeriesRow({ teamId, node, mark, math, onChange, onDuplicate, onRemove, 
           />
         </div>
       )}
-      {editable && (filtering || filters.length > 0) && (
+      {(editable && filtering) || filters.length > 0 ? (
         <div className="sm:ml-8">
           <PropertyFilterEditor teamId={teamId} filters={filters} onChange={setFilters} />
         </div>
+      ) : null}
+      {extra && <div className="ml-8">{extra}</div>}
+    </li>
+  )
+}
+
+function withFilters<N extends MeasuredNode>(node: N, properties: PropertyFilter[]): N {
+  const { properties: _before, ...rest } = node
+  return (properties.length === 0 ? rest : { ...rest, properties }) as N
+}
+
+interface GroupMemberProps {
+  teamId: number
+  node: EventsNode | ActionsNode
+  mark: string
+  isFirst: boolean
+  onChange: (node: EventsNode | ActionsNode) => void
+  onRemove: () => void
+}
+
+/** One of several events that count as one series, with filters of its own. */
+function GroupMember({ teamId, node, mark, isFirst, onChange, onRemove }: GroupMemberProps) {
+  const [filtering, setFiltering] = useState(false)
+  const filters = node.properties ?? []
+  return (
+    <li className="flex flex-col gap-1.5">
+      {!isFirst && <span className="text-xs text-muted">or</span>}
+      <div className="flex items-start gap-1">
+        <div className="min-w-0 flex-1 sm:max-w-64">
+          <EventPicker
+            teamId={teamId}
+            aria-label={`Event or action: ${mark}`}
+            onlyNamed
+            value={toEntity(node)}
+            onChange={(entity) => onChange(withEntity(node, entity))}
+          />
+        </div>
+        <IconButton
+          label={`Filter ${mark}`}
+          aria-expanded={filtering || filters.length > 0}
+          icon={<Filter size={14} className={filters.length > 0 ? 'text-accent' : undefined} aria-hidden />}
+          onClick={() => setFiltering(!filtering)}
+        />
+        <IconButton label={`Remove ${mark}`} icon={<X size={14} aria-hidden />} onClick={onRemove} />
+      </div>
+      {(filtering || filters.length > 0) && (
+        <PropertyFilterEditor teamId={teamId} filters={filters} onChange={(next) => onChange(withFilters(node, next))} />
       )}
     </li>
   )
 }
 
+const toEntity = (node: EventsNode | ActionsNode): Entity =>
+  node.kind === 'ActionsNode'
+    ? { type: 'action', id: node.id, name: node.name ?? `Action ${node.id}` }
+    : { type: 'event', event: node.event }
+
 interface MeasureProps {
   teamId: number
-  node: EventsNode | ActionsNode
+  node: MeasuredNode
   mark: string
   math: MathSet
   onChange: (node: SeriesNode) => void
@@ -275,11 +386,12 @@ function Measure({ teamId, node, mark, math, onChange }: MeasureProps) {
                 : null
             }
             onPick={({ type, key }) =>
-              onChange({
-                ...node,
-                math_property: key,
-                math_property_type: type === 'person' ? 'person_properties' : 'numerical_event_properties',
-              })
+              onChange(
+                withMeasure(node, {
+                  math_property: key,
+                  math_property_type: type === 'person' ? 'person_properties' : 'numerical_event_properties',
+                }),
+              )
             }
           />
         </div>
@@ -291,7 +403,7 @@ function Measure({ teamId, node, mark, math, onChange }: MeasureProps) {
             aria-label={`SQL expression for ${mark}`}
             placeholder="count(DISTINCT properties.order_id)"
             value={node.math_hogql ?? ''}
-            onValueChange={(math_hogql) => onChange({ ...node, math_hogql })}
+            onValueChange={(math_hogql) => onChange(withMeasure(node, { math_hogql }))}
           />
         </div>
       )}

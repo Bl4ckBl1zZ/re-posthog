@@ -158,3 +158,69 @@ test('kinds with the same settings and no name of their own do not get each othe
   await screen.findByRole('columnheader', { name: 'Exceptions' }, SLOW)
   expect(within(screen.getByRole('table', { name: 'Recent recordings' })).getByRole('columnheader', { name: 'Clicks' })).toBeTruthy()
 })
+
+const CHANGES = '/api/projects/1/dashboards/2/'
+
+test('a list is added with its settings', async () => {
+  const { user, world } = renderApp(PAGE)
+  await user.click(await screen.findByRole('button', { name: 'Add' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'List of recordings, errors and more' }))
+  await user.click(await screen.findByRole('combobox', { name: 'List' }, SLOW))
+  await user.click(await screen.findByRole('option', { name: /^Top issues/ }))
+  await user.type(screen.getByRole('textbox', { name: 'Name' }), 'Worst bugs')
+  await user.click(screen.getByRole('combobox', { name: 'Sort by' }))
+  await user.click(await screen.findByRole('option', { name: 'Severity' }))
+  await user.click(screen.getByRole('combobox', { name: 'Rows' }))
+  await user.click(await screen.findByRole('option', { name: '5' }))
+  await user.click(screen.getByRole('button', { name: 'Add list' }))
+  await screen.findByRole('table', { name: 'Worst bugs' }, SLOW)
+  const config = { orderBy: 'severity', limit: 5 }
+  expect(sent(world, 'PATCH', CHANGES)).toEqual([{ tiles: [{ widget: { widget_type: 'error_tracking_list', name: 'Worst bugs', description: '', config } }] }])
+  expect(sent(world, 'POST', '/api/projects/1/error_tracking/issues/query').at(-1)).toMatchObject({ order_by: 'severity', limit: 5 })
+})
+
+test('a change of one setting keeps the others, and those that cannot be applied go only when asked', async () => {
+  const filter = { a: { filterId: 'a', propertyName: 'env', optionId: 'live', operator: 'exact', value: 'live' } }
+  const config = { widgetFilters: filter, dateRange: { date_from: '-3d' }, futureFilter: { a: 1 } }
+  const { user, world } = renderApp(PAGE, withWidgets({ Videos: { type: 'session_replay_list', config }, Numbers: { type: 'metrics_table' } }))
+  await screen.findByText(/uses futureFilter/, {}, SLOW)
+  const open = async () => {
+    await user.click(screen.getByRole('button', { name: 'Options of Videos' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Edit settings' }))
+    return screen.findByRole('dialog', { name: 'Settings of Videos' }, SLOW)
+  }
+  await open()
+  // An unusual value from PostHog is in the list.
+  expect(screen.getByRole('combobox', { name: 'Time' }).textContent).toContain('-3d')
+  await user.click(screen.getByRole('combobox', { name: 'Sort by' }))
+  await user.click(await screen.findByRole('option', { name: 'Clicks' }))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  const last = () => (sent(world, 'PATCH', CHANGES).at(-1) as { tiles: { widget: { config: unknown } }[] }).tiles[0]?.widget.config
+  expect(last()).toEqual({ ...config, orderBy: 'click_count' })
+  const dialog = await open()
+  await user.click(within(dialog).getByRole('button', { name: 'Remove it' }))
+  await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+  await screen.findByRole('table', { name: 'Videos' }, SLOW)
+  expect(last()).toEqual({ widgetFilters: filter, dateRange: { date_from: '-3d' }, orderBy: 'click_count' })
+  // There is nothing to set for what is not shown.
+  await user.click(screen.getByRole('button', { name: 'Options of Numbers' }))
+  await screen.findByRole('menuitem', { name: 'Remove from dashboard' })
+  expect(screen.queryByRole('menuitem', { name: 'Edit settings' })).toBeNull()
+})
+
+test.each([
+  ['Recent recordings', 'Only from the playlist'],
+  ['Recent events', 'Event'],
+  ['Experiments', 'Made by'],
+  ['Experiment results', 'Experiment'],
+  ['Survey results', 'Survey'],
+  ['Recent logs', 'Saved view'],
+])('the settings of %s can be opened', async (kind, field) => {
+  const { user } = renderApp(PAGE)
+  await user.click(await screen.findByRole('button', { name: 'Add' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'List of recordings, errors and more' }))
+  await user.click(await screen.findByRole('combobox', { name: 'List' }, SLOW))
+  await user.click(await screen.findByRole('option', { name: new RegExp(`^${kind}`) }))
+  await screen.findByRole('combobox', { name: field })
+})

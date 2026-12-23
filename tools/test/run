@@ -97,6 +97,11 @@ case $suite in
     trap clean EXIT
     node tests/e2e/run.ts "$@"
     ;;
+  survey-move)
+    packages tests/e2e
+    chromium tests/e2e playwright
+    cargo test -q --locked -p app-api --test whole_move -- --ignored --exact --nocapture surveys::nobody_is_asked_twice "$@"
+    ;;
   faults)
     standin=1 build
     packages tests/sdk
@@ -110,7 +115,7 @@ case $suite in
   clean) clean ;;
   *)
     sed -n '2,3p' "$0"
-    echo "suites: sdk, sdk-ai, load [idle|month|bursts|overload], soak, budget, persons, crash, e2e, faults, clean"
+    echo "suites: sdk, sdk-ai, load [idle|month|bursts|overload], soak, budget, persons, crash, e2e, survey-move, faults, clean"
     echo "options: --quick --standin --faults a,b=1 --seed N --minutes N --outage SECONDS --only NAME --image NAME --cpus N --events MILLIONS --gate"
     exit 2
     ;;

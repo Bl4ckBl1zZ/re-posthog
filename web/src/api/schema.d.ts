@@ -4951,6 +4951,8 @@ export interface components {
             last_notified_at?: string | null;
             /** Format: double */
             last_value?: number | null;
+            /** @description Why an alert that was moved from PostHog is off, and what to do. */
+            moved_note?: string | null;
             name: string;
             /** Format: date-time */
             next_check_at?: string | null;
@@ -4972,9 +4974,14 @@ export interface components {
             /** Format: uuid */
             id: string;
             message_customized: boolean;
+            /**
+             * @description It was moved from PostHog and gets nothing until somebody enters an address: add a new
+             *     one that `replaces` it.
+             */
+            needs_address: boolean;
             /** @description `slack`, `discord`, `teams` or `webhook`. */
             type: string;
-            /** @description Only the scheme and the host. */
+            /** @description Only the scheme and the host. Without an address, the channel at PostHog. */
             webhook_url: string;
         };
         AlertDestinationId: {
@@ -5669,6 +5676,8 @@ export interface components {
             /** @description Secret ones that are set are `{"secret": true}`. */
             inputs: Record<string, never>;
             last_day: components["schemas"]["DeliveryCounts"];
+            /** @description Why one that was moved from PostHog is off, and what to do. */
+            moved_note?: string | null;
             name: string;
             template_id: string;
             /** Format: date-time */
@@ -6265,7 +6274,11 @@ export interface components {
             /** @description `hour` or `day`, in UTC. */
             interval: string;
             last_run?: components["schemas"]["ExportRun"] | null;
+            /** @description Why one that was moved from PostHog is off, and what to check. */
+            moved_note?: string | null;
             name: string;
+            /** @description It was moved without its access key, so somebody has to enter one. */
+            needs_key: boolean;
             prefix: string;
             region: string;
             /** Format: date-time */
@@ -7002,6 +7015,11 @@ export interface components {
             chunk_ids_to_upload: string[];
         };
         NewAlertDestination: {
+            /**
+             * Format: uuid
+             * @description Another one of this alert, which goes away.
+             */
+            replaces?: string | null;
             /** @description `slack`, `discord`, `teams` or `webhook`. */
             type: string;
             webhook_url: string;
@@ -7119,7 +7137,7 @@ export interface components {
             volume_buckets: components["schemas"]["Bucket"][];
         };
         /** @enum {string} */
-        Order: "last_seen" | "first_seen" | "occurrences" | "users" | "sessions";
+        Order: "last_seen" | "first_seen" | "occurrences" | "users" | "sessions" | "severity";
         Organization: {
             /** @description Without it no link works for people without an account. Pages of surveys do. */
             allow_publicly_shared_resources: boolean;
@@ -7240,6 +7258,8 @@ export interface components {
                 last_notified_at?: string | null;
                 /** Format: double */
                 last_value?: number | null;
+                /** @description Why an alert that was moved from PostHog is off, and what to do. */
+                moved_note?: string | null;
                 name: string;
                 /** Format: date-time */
                 next_check_at?: string | null;
@@ -7815,6 +7835,13 @@ export interface components {
                 integration_id?: number | null;
                 /** Format: int32 */
                 interval: number;
+                /** @description Why a subscription that was moved from PostHog is off, and what to do. */
+                moved_note?: string | null;
+                /**
+                 * @description `target_value` is the channel at PostHog, and nothing is sent until somebody enters the
+                 *     address of an incoming webhook for it.
+                 */
+                needs_address: boolean;
                 /**
                  * Format: date-time
                  * @description Null if there is no other one.
@@ -8880,6 +8907,13 @@ export interface components {
             integration_id?: number | null;
             /** Format: int32 */
             interval: number;
+            /** @description Why a subscription that was moved from PostHog is off, and what to do. */
+            moved_note?: string | null;
+            /**
+             * @description `target_value` is the channel at PostHog, and nothing is sent until somebody enters the
+             *     address of an incoming webhook for it.
+             */
+            needs_address: boolean;
             /**
              * Format: date-time
              * @description Null if there is no other one.
@@ -13969,6 +14003,8 @@ export interface operations {
                 pinned?: boolean;
                 /** @description Id of a user. */
                 created_by?: number;
+                /** @description Those that were deleted in the last 24 hours, the last one first, instead of the others. */
+                deleted?: boolean;
                 /** @description `name`, `created_at`, `last_accessed_at` or `pinned`, with `-` for the reverse. */
                 order?: string;
             };

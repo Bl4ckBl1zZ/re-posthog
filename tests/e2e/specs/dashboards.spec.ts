@@ -316,6 +316,27 @@ test("widgets of a moved dashboard show their lists @slow", async ({ page, data,
   await expect(page.getByText(/uses nobodyKnows, which this server cannot apply/)).toBeVisible();
   await expect(page.getByText(/cannot show this kind of widget/)).toHaveCount(2);
   await shot("dashboard-widgets");
+
+  // One that could not be shown gets settings that work, and a new one is added.
+  await page.getByRole("button", { name: "Options of Newer" }).click();
+  await page.getByRole("menuitem", { name: "Edit settings" }).click();
+  await page.getByRole("button", { name: "Remove it" }).click();
+  await page.getByRole("combobox", { name: "Sort by" }).click();
+  await page.getByRole("option", { name: "Clicks" }).click();
+  await shot("dashboard-widget-settings");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("table", { name: "Newer" }).getByRole("link")).toHaveText([/watcher-2/, /watcher-3/, /watcher-1/]);
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByRole("menuitem", { name: "List of recordings, errors and more" }).click();
+  await page.getByRole("combobox", { name: "List", exact: true }).click();
+  await page.getByRole("option", { name: /^Top issues/ }).click();
+  await page.getByRole("textbox", { name: "Name" }).fill("By severity");
+  await page.getByRole("combobox", { name: "Sort by" }).click();
+  await page.getByRole("option", { name: "Severity" }).click();
+  await page.getByRole("button", { name: "Add list" }).click();
+  // It is at the end, and gets its list once it is in sight.
+  await heading(page, "By severity", 2).scrollIntoViewIfNeeded();
+  await expect(page.getByRole("table", { name: "By severity" }).getByRole("link")).toHaveCount(2);
   expect(failed).toEqual([]);
 
   // Someone with the link sees names, and the server tells nothing else.
@@ -327,7 +348,7 @@ test("widgets of a moved dashboard show their lists @slow", async ({ page, data,
   });
   await visitor.goto(`/shared/${access_token}`);
   await expect(heading(visitor, "Videos", 2)).toBeVisible();
-  await expect(visitor.getByText("This is only shown to people with an account.")).toHaveCount(widgets.length);
+  await expect(visitor.getByText("This is only shown to people with an account.")).toHaveCount(widgets.length + 1);
   const told = (await Promise.all(answers)).join("\n");
   for (const secret of ["watcher-", "PaymentError", "secret detail", "Smooth", "payment refused", "nobodyKnows", session(2)]) expect(told, secret).not.toContain(secret);
   expect((await visitor.request.get(`/api/projects/${team}/session_recordings`)).status()).toBe(401);
@@ -355,4 +376,13 @@ test("several dashboards are deleted from the list", async ({ page, data }) => {
   // On both that are gone, and on the one that stays.
   expect(await status(`insights/${insights[0]?.id}`)).toBe(404);
   expect(await status(`insights/${insights[1]?.id}`)).toBe(200);
+
+  await page.getByRole("button", { name: "Recently deleted" }).click();
+  await page.getByRole("button", { name: "Bring back Shop today" }).click();
+  await expect(page.getByText("The dashboard is back")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Bring back Also visitors" })).toBeVisible();
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+  await page.getByRole("link", { name: "Shop today" }).click();
+  // Its insights came back too.
+  await expect(heading(page, "Visitors", 2)).toBeVisible();
 });

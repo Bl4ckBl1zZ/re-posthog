@@ -32,6 +32,12 @@ pub(crate) const PART_BYTES: usize = 8 * 1024 * 1024;
 
 const CREATOR: &str = "$creator_event_uuid";
 
+/// Values that the first events of a person have set. Where both have one, that of the old
+/// instance counts, which has seen the person first.
+pub(crate) fn is_first_value(key: &str) -> bool {
+    key.starts_with("$initial_") || key == CREATOR
+}
+
 /// How long events and imports wait for their turn. Their callers try again.
 pub(crate) const PATIENT: Duration = Duration::from_secs(60);
 /// How long a person waits for an answer.
@@ -878,7 +884,7 @@ impl Work {
                 report.merged += 1;
                 // Its values are newer than the copied ones, except the first ones.
                 self.merge(other, person, |key, is_missing| {
-                    is_missing || !key.starts_with("$initial_")
+                    is_missing || !is_first_value(key)
                 });
                 let is_identified = self.persons[other].is_identified;
                 self.persons[person].is_identified |= is_identified;
@@ -912,7 +918,7 @@ impl Work {
             .iter()
             .filter(|(key, value)| match ours.properties.get(*key) {
                 None => true,
-                Some(ours) => key.starts_with("$initial_") && ours != *value,
+                Some(ours) => is_first_value(key) && ours != *value,
             })
             .collect();
         if !news.is_empty() {

@@ -16,10 +16,8 @@ use futures::StreamExt as _;
 use serde::Deserialize;
 use sha2::{Digest, Sha512};
 use sqlx::Row as _;
-use symbolic::common::Name;
 use symbolic::sourcemapcache::{ScopeLookupResult, SourceMapCache, SourcePosition};
 use symbolic::symcache::SymCache;
-use symbolic_demangle::{Demangle as _, DemangleOptions};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
@@ -44,6 +42,8 @@ const MAX_WAIT: u64 = 60_000;
 const MAX_HELD: usize = 96 << 20;
 /// For maps that were read, in bytes.
 const LEAST_CACHE: u64 = 32 << 20;
+/// Of a function, in bytes.
+const MAX_NAME: usize = 4096;
 /// Places of one frame. Usually there are one to five.
 const MAX_PLACES: usize = 100;
 /// More or less, of a place in a map that was read.
@@ -167,8 +167,9 @@ pub(crate) struct Quick;
 impl Quick {
     /// The JSON is the names of the sources that are not of the app.
     pub const SCRIPT: u8 = 1;
-    /// The JSON is the sources by their paths.
-    pub const PROGRAM: u8 = 2;
+    /// The JSON is the sources by their paths. The names of functions are readable, which
+    /// they were not in the first version, 2.
+    pub const PROGRAM: u8 = 4;
     /// The JSON says nothing.
     const PROGUARD: u8 = 3;
 
@@ -230,11 +231,40 @@ pub struct ProgramPlace {
     pub context: Option<stack::Context>,
 }
 
-/// The names of functions in C++ and Rust as they were written.
-pub fn demangled(name: &str) -> String {
-    let full = Name::from(name).demangle(DemangleOptions::complete());
-    clean(full.as_deref().unwrap_or(name))
+/// A text that refuses to get longer than [`MAX_NAME`].
+struct Short(String);
+
+impl std::fmt::Write for Short {
+    fn write_str(&mut self, part: &str) -> std::fmt::Result {
+        if self.0.len() + part.len() > MAX_NAME {
+            return Err(std::fmt::Error);
+        }
+        self.0.push_str(part);
+        Ok(())
+    }
 }
+
+/// The name of a function in Rust as it was written, else none. Names can refer to their own
+/// parts, so that 200 bytes become a million letters. Such ones stay as they are.
+pub(crate) fn rust_name(name: &str) -> Option<String> {
+    if name.len() > MAX_NAME {
+        return None;
+    }
+    let found = rustc_demangle::try_demangle(name).ok()?;
+    let mut short = Short(String::new());
+    let written = std::fmt::write(&mut short, format_args!("{found:#}"));
+    written.is_ok().then_some(short.0)
+}
+
+/// A name that anybody can send. Those of C++ stay as they are: reading one of 100 bytes can
+/// take days, so only the reader does it.
+pub fn demangled(name: &str) -> String {
+    clean(rust_name(name).as_deref().unwrap_or(name))
+}
+
+/// Between the name of a function and the one with all that it takes, in the symbols of a
+/// program.
+pub(crate) const FULL_NAME: char = '\n';
 
 pub enum HermesMap {
     WithNames(Box<sourcemap::SourceMapHermes>),
@@ -444,14 +474,14 @@ impl Map {
             return vec![];
         };
         let places = cache.lookup(address).take(MAX_PLACES).map(|found| {
-            let name = found.function().name_for_demangling();
-            let short = name.demangle(DemangleOptions::name_only());
+            let name = found.function().name();
+            let (name, full_name) = name.split_once(FULL_NAME).unwrap_or((name, name));
             let path = found.file().map(|file| file.full_path());
             let source = path.as_deref().and_then(|path| source_of(sources, path));
             let line = (found.line() as usize).saturating_sub(1);
             ProgramPlace {
-                name: clean(short.as_deref().unwrap_or(name.as_str())),
-                full_name: demangled(name.as_str()),
+                name: clean(name),
+                full_name: clean(full_name),
                 line: found.line(),
                 context: source.and_then(|source| starts.around(source, line)),
                 path: path.as_deref().map(clean),

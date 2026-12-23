@@ -10,6 +10,7 @@ import { ConfirmDialog } from '@/components/dialog'
 import { Field, TextField } from '@/components/field'
 import { Form } from '@/components/form'
 import { Menu, MenuItem } from '@/components/menu'
+import { MovedNote, SlackAddress } from '@/components/moved-note'
 import { Select } from '@/components/select'
 import { ErrorState, LoadingState } from '@/components/states'
 import { Switch } from '@/components/switch'
@@ -81,6 +82,9 @@ function Details({ alert, onDeleted }: { alert: Alert; onDeleted: () => void }) 
 
   return (
     <div className="flex flex-col gap-6">
+      {alert.moved_note !== null && (
+        <MovedNote note={alert.moved_note} start={() => change.mutate({ enabled: true })} pending={change.isPending} />
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <StateBadge state={alert.state} enabled={alert.enabled} />
         {alert.state === 'Snoozed' && alert.snoozed_until ? (
@@ -203,7 +207,7 @@ function Destinations({ alert, onChanged }: { alert: Alert; onChanged: () => Pro
   const [type, setType] = useState<DestinationType>('slack')
   const [address, setAddress] = useState('')
   const add = useMutation({
-    mutationFn: () => addDestination(teamId, alert.id, { type, webhook_url: address }),
+    mutationFn: (body: Parameters<typeof addDestination>[2]) => addDestination(teamId, alert.id, body),
     onSuccess: async () => {
       setAddress('')
       await onChanged()
@@ -223,7 +227,7 @@ function Destinations({ alert, onChanged }: { alert: Alert; onChanged: () => Pro
       {destinations.data && destinations.data.length > 0 && (
         <ul className="divide-y divide-line border-y border-line" aria-label="Chats and webhooks">
           {destinations.data.map((destination) => (
-            <li key={destination.id} className="flex items-center gap-2 py-1.5">
+            <li key={destination.id} className="flex flex-wrap items-center gap-2 py-1.5">
               <span className="font-medium">{label(destination.type)}</span>
               <span className="min-w-0 flex-1 truncate text-muted">{destination.webhook_url}</span>
               <IconButton
@@ -232,11 +236,26 @@ function Destinations({ alert, onChanged }: { alert: Alert; onChanged: () => Pro
                 icon={<Trash2 size={14} aria-hidden />}
                 onClick={() => remove.mutate(destination.id)}
               />
+              {destination.needs_address && (
+                <div className="flex w-full flex-col gap-2">
+                  <p>PostHog posted to {destination.webhook_url} with its own app. It gets nothing until it has an address.</p>
+                  <SlackAddress
+                    channel={destination.webhook_url}
+                    action="Save"
+                    save={(webhook_url) => add.mutate({ type: destination.type, webhook_url, replaces: destination.id })}
+                    pending={add.isPending}
+                    error={add.variables?.replaces === destination.id ? add.error : null}
+                  />
+                </div>
+              )}
             </li>
           ))}
         </ul>
       )}
-      <Form<object> onSubmit={() => add.mutate()} error={add.error}>
+      <Form<object>
+        onSubmit={() => add.mutate({ type, webhook_url: address })}
+        error={add.variables?.replaces === undefined ? add.error : null}
+      >
         <div className="grid gap-3 sm:grid-cols-[10rem_1fr]">
           <Field label="Send to" name="type">
             <Select options={DESTINATIONS} value={type} onChange={setType} />

@@ -61,6 +61,35 @@ struct Marked {
     until: String,
 }
 
+/// Queries read the events while there are marks: `has_sessions` in
+/// `crates/query/src/execute.rs`. They know that for sure after this time.
+const QUERIES_ASK_AGAIN: Duration = Duration::from_secs(3);
+
+/// Returns when no query reads the table any more, so that nobody sees it without the
+/// sessions that are made again.
+async fn no_reader(clickhouse: &ClickHouse, stop: &CancellationToken) -> Result<(), Retry> {
+    let wait = async |time| {
+        tokio::select! {
+            () = stop.cancelled() => Err(Retry::from("stopped")),
+            () = tokio::time::sleep(time) => Ok(()),
+        }
+    };
+    wait(QUERIES_ASK_AGAIN).await?;
+    // Queries end after 3 minutes at the latest.
+    for _ in 0..200 {
+        let readers = clickhouse.statement(
+            "SELECT 1 FROM system.processes WHERE current_database = currentDatabase()
+                 AND position(query, 'FROM sessions WHERE team_id = ') > 0
+                 AND query_id != queryID() LIMIT 1",
+        );
+        if readers.execute().await?.is_empty() {
+            return Ok(());
+        }
+        wait(Duration::from_secs(1)).await?;
+    }
+    Err("queries read the sessions for too long".into())
+}
+
 /// Makes all marked sessions again. Every job that takes the lock does this first, for
 /// marks that a crash has left.
 pub(crate) async fn refresh(
@@ -74,7 +103,12 @@ pub(crate) async fn refresh(
         "SELECT toString(day) AS day, toString(toUnixTimestamp64Micro(max(marked_at))) AS until
          FROM sessions_changed GROUP BY day ORDER BY day DESC",
     );
-    for Marked { day, until } in marked.rows::<Marked>().await? {
+    let marked = marked.rows::<Marked>().await?;
+    if marked.is_empty() {
+        return Ok(());
+    }
+    no_reader(clickhouse, stop).await?;
+    for Marked { day, until } in marked {
         let marks = "SELECT team_id, session_key FROM sessions_changed
              WHERE day = {day:Date} AND marked_at <= fromUnixTimestamp64Micro({until:Int64}, 'UTC')";
         let run = |sql: String| {

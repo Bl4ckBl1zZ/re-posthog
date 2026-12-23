@@ -302,6 +302,12 @@ impl Drop for Fixture {
 
 impl Fixture {
     pub async fn new(name: &str) -> Self {
+        Self::open(name, true).await
+    }
+
+    /// With `is_new = false` the source ClickHouse and the target stay as an earlier
+    /// process has left them. The Postgres of the source is always made again.
+    pub async fn open(name: &str, is_new: bool) -> Self {
         start_postgres();
         start_clickhouse();
         let name = format!("t_{name}");
@@ -323,10 +329,12 @@ impl Fixture {
             }
         }
         let postgres = pool(&format!("{server}/{name}")).await;
-        clickhouse(
-            "default",
-            &format!("DROP DATABASE IF EXISTS {name} SYNC; CREATE DATABASE {name};"),
-        );
+        if is_new {
+            clickhouse(
+                "default",
+                &format!("DROP DATABASE IF EXISTS {name} SYNC; CREATE DATABASE {name};"),
+            );
+        }
         // May write in its own database. The databases of the other tests stay hidden.
         clickhouse(
             &name,
@@ -350,19 +358,21 @@ impl Fixture {
                 .execute(&postgres)
                 .await
                 .unwrap();
-            let sql = read(&format!("clickhouse/{file}.sql"));
-            clickhouse(&name, &sql.replace("SYSTEM STOP MERGES;", &stop));
+            if is_new {
+                let sql = read(&format!("clickhouse/{file}.sql"));
+                clickhouse(&name, &sql.replace("SYSTEM STOP MERGES;", &stop));
+            }
         }
 
         // The target is a schema of its own in the lane's database.
         let base = std::env::var("DATABASE_URL").expect("DATABASE_URL is the lane's Postgres");
         let lane = pool(&base).await;
         let schema = format!("migrate_{name}");
-        let sql = format!("DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}");
-        sqlx::raw_sql(AssertSqlSafe(sql))
-            .execute(&lane)
-            .await
-            .unwrap();
+        if is_new {
+            let sql = format!("DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}");
+            let sql = sqlx::raw_sql(AssertSqlSafe(sql));
+            sql.execute(&lane).await.unwrap();
+        }
         let url = format!("{base}?options=-csearch_path%3D{schema}");
         let target = pool(&url).await;
         app_core::schema::migrate_postgres(&target).await.unwrap();
