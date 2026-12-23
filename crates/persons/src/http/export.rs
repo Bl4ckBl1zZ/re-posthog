@@ -1,11 +1,17 @@
 //! Persons as a CSV file: all of them, those of a search, the members of a cohort, or those
 //! behind a number of an insight.
 
-use app_core::auth::Scope;
+use std::collections::HashSet;
+use std::io;
+use std::pin::pin;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use app_core::auth::{Scope, TeamAccess};
 use app_core::context::Context;
 use app_core::csv::push_line;
 use app_core::error::{ApiError, ErrorBody};
-use app_core::ids::{ProjectId, TeamId};
+use app_core::ids::{ProjectId, TeamId, UserId};
 use app_core::query::{Freshness, QueryRequest};
 use axum::body::Body;
 use axum::extract::rejection::QueryRejection;
@@ -14,9 +20,10 @@ use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse as _, Response};
 use bytes::Bytes;
 use chrono::Utc;
+use futures::{Stream, StreamExt as _, stream};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::{Semaphore, SemaphorePermit, mpsc};
 use utoipa::IntoParams;
 use uuid::Uuid;
 
@@ -32,6 +39,42 @@ const PAGE: usize = 500;
 const MAX_COLUMNS: i64 = 200;
 /// Exports at the same time: each holds up to 1,000,000 ids and a page of persons.
 static RUNNING: Semaphore = Semaphore::const_new(2);
+/// A large project over a slow line needs hours, but nobody keeps a place for ever.
+const LONGEST: Duration = Duration::from_secs(6 * 60 * 60);
+/// Those with an export at this moment. Each can have one.
+static EXPORTING: Mutex<Option<HashSet<Whose>>> = Mutex::new(None);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Whose {
+    User(UserId),
+    /// With a secret key of the team.
+    Team(TeamId),
+}
+
+/// The place of someone in [`EXPORTING`], until it is dropped.
+struct Place(Whose);
+
+impl Place {
+    fn take(access: &TeamAccess) -> Result<Self, ApiError> {
+        let whose = access
+            .user_id
+            .map_or(Whose::Team(access.team.id), Whose::User);
+        let mut all = EXPORTING.lock().unwrap_or_else(PoisonError::into_inner);
+        match all.get_or_insert_default().insert(whose) {
+            true => Ok(Self(whose)),
+            false => Err(ApiError::Unavailable(
+                "One of your exports is still running. Try again when it is done.".into(),
+            )),
+        }
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut all = EXPORTING.lock().unwrap_or_else(PoisonError::into_inner);
+        all.get_or_insert_default().remove(&self.0);
+    }
+}
 
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -63,6 +106,7 @@ struct Export {
     team: TeamId,
     which: Which,
     columns: Vec<String>,
+    _place: Place,
     _running: SemaphorePermit<'static>,
 }
 
@@ -87,6 +131,7 @@ pub(crate) async fn export(
         let query = Scope::read("query");
         context.auth.team(&headers, team, query).await?;
     }
+    let place = Place::take(&access)?;
     let running = RUNNING.try_acquire().map_err(|_| {
         ApiError::Unavailable("Two exports are running. Try again in a moment.".into())
     })?;
@@ -95,21 +140,16 @@ pub(crate) async fn export(
         columns: columns(&context, access.team.project_id).await?,
         context,
         team,
+        _place: place,
         _running: running,
     };
     // What can fail mostly fails here, when there still is an answer to give.
     let first = export.header() + &export.page().await?.unwrap_or_default();
-    let rest = futures::stream::try_unfold(export, async |mut export: Export| {
-        match export.page().await {
-            Ok(page) => Ok(page.map(|page| (Bytes::from(page), export))),
-            // The connection breaks off, so that nobody takes the file for a whole one.
-            Err(error) => {
-                tracing::warn!(team = %export.team, %error, "an export of persons broke off");
-                Err(std::io::Error::other("the export broke off"))
-            }
-        }
+    let rest = stream::try_unfold(export, async |mut export: Export| {
+        let page = export.page().await?;
+        Ok(page.map(|page| (page, export)))
     });
-    let first = futures::stream::once(async { Ok(Bytes::from(first)) });
+    let pages = stream::once(async { Ok(first) }).chain(rest);
     let name = format!("persons-{}.csv", Utc::now().format("%Y-%m-%d"));
     let headers = [
         (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),
@@ -119,8 +159,59 @@ pub(crate) async fn export(
         ),
         (header::CACHE_CONTROL, "no-store".to_owned()),
     ];
-    let body = Body::from_stream(futures::StreamExt::chain(first, rest));
+    let body = Body::from_stream(sent(team, pages, LONGEST));
     Ok((headers, body).into_response())
+}
+
+/// Reads the pages in a task of its own: a reader that has stopped reading asks for nothing
+/// more, and would keep what `pages` holds. It is dropped before the reader sees the end.
+///
+/// A file that is not whole ends with an error. The connection breaks off then, so that nobody
+/// takes it for a whole one.
+fn sent(
+    team: TeamId,
+    pages: impl Stream<Item = Result<String, ApiError>> + Send + 'static,
+    longest: Duration,
+) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
+    // `None` is the end of a whole file.
+    let (sender, receiver) = mpsc::channel::<Option<Bytes>>(1);
+    tokio::spawn(async move {
+        let send_all = async {
+            let mut pages = pin!(pages);
+            while let Some(page) = pages.next().await {
+                match page {
+                    Ok(page) => {
+                        if sender.send(Some(page.into())).await.is_err() {
+                            return false;
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%team, %error, "an export of persons broke off");
+                        return false;
+                    }
+                }
+            }
+            true
+        };
+        let is_whole = tokio::select! {
+            () = sender.closed() => false,
+            done = tokio::time::timeout(longest, send_all) => done.unwrap_or_else(|_| {
+                tracing::warn!(%team, "an export of persons took too long");
+                false
+            }),
+        };
+        if is_whole {
+            let _ = sender.send(None).await;
+        }
+    });
+    stream::unfold(Some(receiver), async |receiver| {
+        let mut receiver = receiver?;
+        match receiver.recv().await {
+            Some(Some(page)) => Some((Ok(page), Some(receiver))),
+            Some(None) => None,
+            None => Some((Err(io::Error::other("the export broke off")), None)),
+        }
+    })
 }
 
 async fn which(context: &Context, team: TeamId, selection: Selection) -> Result<Which, ApiError> {
@@ -269,5 +360,64 @@ impl Export {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    const LONG: Duration = Duration::from_secs(60);
+
+    async fn read(pages: Vec<Result<String, ApiError>>) -> Vec<Option<Bytes>> {
+        let sent = sent(TeamId(1), stream::iter(pages), LONG);
+        sent.map(Result::ok).collect().await
+    }
+
+    #[tokio::test]
+    async fn only_a_whole_file_ends_without_an_error() {
+        let page = |text: &str| Ok(text.to_owned());
+        let bytes = |text: &'static str| Some(Bytes::from(text));
+        let whole = read(vec![page("a"), page("b"), page("c")]).await;
+        assert_eq!(whole, [bytes("a"), bytes("b"), bytes("c")]);
+        let broken = read(vec![page("a"), Err(ApiError::NotFound), page("c")]).await;
+        assert_eq!(broken, [bytes("a"), None]);
+    }
+
+    /// Both a reader that stops reading and one that goes away.
+    #[tokio::test]
+    async fn an_export_does_not_keep_its_place_for_ever() {
+        let start = |longest| {
+            let place = Arc::new(());
+            let own = place.clone();
+            let pages = stream::repeat_with(move || {
+                let _held = &own;
+                Ok("line\n".to_owned())
+            });
+            (place, Box::pin(sent(TeamId(1), pages, longest)))
+        };
+        let is_free = async |place: &Arc<()>| {
+            for _ in 0..100 {
+                if Arc::strong_count(place) == 1 {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            false
+        };
+        let (place, mut stuck) = start(Duration::from_millis(200));
+        assert!(stuck.next().await.unwrap().is_ok());
+        assert!(is_free(&place).await);
+        let rest: Vec<_> = stuck.collect().await;
+        assert!(rest.last().unwrap().is_err());
+
+        let (place, mut gone) = start(LONG);
+        assert!(gone.next().await.unwrap().is_ok());
+        assert_eq!(Arc::strong_count(&place), 2);
+        drop(gone);
+        assert!(is_free(&place).await);
     }
 }

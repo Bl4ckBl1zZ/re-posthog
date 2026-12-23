@@ -1372,3 +1372,35 @@ async fn an_export_is_whole_exact_and_safe() {
     }
     api.setup.finish().await;
 }
+
+#[tokio::test]
+async fn a_user_has_one_export_at_a_time() {
+    let api = Api::new().await;
+    // Several pages, so that it goes on until somebody reads it.
+    sqlx::query(
+        "INSERT INTO persons (team_id, uuid, properties, created_at)
+         SELECT $1, gen_random_uuid(), '{}', now() FROM generate_series(1, 2000)",
+    )
+    .bind(api.setup.team())
+    .execute(&api.setup.context.postgres)
+    .await
+    .unwrap();
+    let open = async || {
+        let uri = format!("/api/projects/{}/persons/export", api.setup.team());
+        let request = Request::builder().uri(uri);
+        let request = request.header("authorization", &api.credentials);
+        let request = request.body(Body::empty()).unwrap();
+        api.app.clone().oneshot(request).await.unwrap()
+    };
+    let first = open().await;
+    assert_eq!(first.status(), 200);
+    let second = open().await;
+    assert_eq!(second.status(), 503);
+    let body = second.into_body().collect().await.unwrap().to_bytes();
+    let body = String::from_utf8_lossy(&body).into_owned();
+    assert!(body.contains("One of your exports"), "{body}");
+    // The place is free as soon as the file has ended.
+    let file = first.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(file.iter().filter(|byte| **byte == b'\n').count(), 2001);
+    assert_eq!(api.file("persons/export").await.len(), 2000);
+}
