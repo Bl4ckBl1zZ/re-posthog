@@ -3,6 +3,7 @@
 //! - Counts: every row that was read is there or was left out for a reason, and still is.
 //! - Content: every copied row is as it was written, and secrets can be opened. See [`rows`].
 //! - Persons: every one, with ids and properties. See [`persons`].
+//! - Groups: every one, with a list of those that differ. See [`groups`].
 //! - Flags: the same evaluator with the rows of the source and with those of the target.
 //!   If asked for, also those of the old server.
 //! - Insights: every one that was saved is there with a query, and gives the same numbers
@@ -12,6 +13,7 @@
 //! Events and recordings are compared by their own copy.
 
 mod api;
+mod groups;
 mod persons;
 mod rows;
 
@@ -71,6 +73,7 @@ pub async fn run(
         ("counts", "Rows"),
         ("content", "Content of rows"),
         ("persons", "Persons"),
+        ("groups", "Groups"),
         ("flags", "Results of flags"),
         ("insights", "Insights"),
         ("sending", "What sends messages"),
@@ -78,11 +81,12 @@ pub async fn run(
         say(title);
         let mut section = Section::new(id, title);
         match id {
-            "counts" => counts(&ctx, target, &mut section).await?,
-            "content" => rows::compare(&ctx, target, &mut section).await?,
-            "persons" => persons::compare(&ctx, target, &mut section).await?,
-            "flags" => flags(&ctx, target, options, &mut section).await?,
-            "insights" => insights(&ctx, target, options, &mut section, say).await?,
+            "counts" => Box::pin(counts(&ctx, target, &mut section)).await?,
+            "content" => Box::pin(rows::compare(&ctx, target, &mut section)).await?,
+            "persons" => Box::pin(persons::compare(&ctx, target, &mut section)).await?,
+            "groups" => Box::pin(groups::compare(&ctx, target, &mut section)).await?,
+            "flags" => Box::pin(flags(&ctx, target, options, &mut section)).await?,
+            "insights" => Box::pin(insights(&ctx, target, options, &mut section, say)).await?,
             _ => sending(target, &mut section).await?,
         }
         let unit = Unit {

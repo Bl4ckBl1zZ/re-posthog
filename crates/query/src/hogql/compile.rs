@@ -760,7 +760,13 @@ impl Compiler<'_> {
                 table.limit_time(&bounds);
                 let person = table.person_column_name();
                 if let Some(person) = person.and_then(|column| only_value(filter, &column)) {
-                    table.limit_person(person);
+                    table.limit_to(Only::Person(person));
+                    continue;
+                }
+                for (key, column) in table.group_column_names() {
+                    if let Some(group) = only_value(filter, &column) {
+                        table.limit_to(Only::Group(key, group));
+                    }
                 }
             }
         }

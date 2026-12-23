@@ -108,7 +108,8 @@ function Loaded({ group }: { group: Group }) {
   )
 }
 
-type PersonRow = [id: string, email: string | null, name: string | null, distinctId: string, lastSeen: string, events: number]
+type PersonRow = [id: string, distinctId: string, lastSeen: string, events: number]
+type NameRow = [id: string, email: string | null, name: string | null]
 
 /** Everyone with an event of this group. */
 function GroupPeople({ index, group, name }: { index: number; group: string; name: string }) {
@@ -116,22 +117,31 @@ function GroupPeople({ index, group, name }: { index: number; group: string; nam
   const run = useQueryRun<PersonRow[]>(teamId, {
     query: {
       kind: 'HogQLQuery',
-      // `person.properties` would read the properties of every person of the project.
-      query: `SELECT toString(seen.person), p.email, p.name, seen.id, seen.last, seen.events FROM (
-                SELECT person_id AS person, argMax(distinct_id, timestamp) AS id, max(timestamp) AS last, count() AS events
-                FROM events WHERE $group_${index} = {key} AND timestamp > now() - INTERVAL 90 DAY
-                GROUP BY person ORDER BY last DESC LIMIT 500
-              ) AS seen LEFT JOIN (
-                SELECT id, properties.email AS email, properties.name AS name FROM persons WHERE id IN (
-                  SELECT person_id FROM events WHERE $group_${index} = {key} AND timestamp > now() - INTERVAL 90 DAY)
-              ) AS p ON p.id = seen.person ORDER BY seen.last DESC`,
+      query: `SELECT toString(person_id) AS person, argMax(distinct_id, timestamp) AS id, max(timestamp) AS last, count() AS events
+              FROM events WHERE $group_${index} = {key} AND timestamp > now() - INTERVAL 90 DAY
+              GROUP BY person ORDER BY last DESC LIMIT 500`,
       values: { key: group },
     },
   })
+  // On its own, or it would read the persons of the whole project, or the events twice.
+  const ids = run.data?.results.map(([id]) => id) ?? []
+  const names = useQueryRun<NameRow[]>(
+    teamId,
+    ids.length === 0
+      ? null
+      : {
+          query: {
+            kind: 'HogQLQuery',
+            query: 'SELECT toString(id), properties.email, properties.name FROM persons WHERE id IN {ids} LIMIT 500',
+            values: { ids },
+          },
+        },
+  )
+  const nameOf = new Map(names.data?.results.map(([id, email, own]) => [id, email || own]))
   const columns: Column<PersonRow>[] = [
-    { id: 'name', header: 'Person', cell: ([, email, own, id]) => <span className="font-medium wrap-anywhere">{email || own || id}</span> },
-    { id: 'seen', header: 'Last seen', belowOnPhone: true, cell: (row) => <TimeAgo value={row[4]} />, sortValue: (row) => row[4] },
-    { id: 'events', header: 'Events', align: 'right', cell: (row) => row[5].toLocaleString('en'), sortValue: (row) => row[5] },
+    { id: 'name', header: 'Person', cell: ([person, id]) => <span className="font-medium wrap-anywhere">{nameOf.get(person) || id}</span> },
+    { id: 'seen', header: 'Last seen', belowOnPhone: true, cell: (row) => <TimeAgo value={row[2]} />, sortValue: (row) => row[2] },
+    { id: 'events', header: 'Events', align: 'right', cell: (row) => row[3].toLocaleString('en'), sortValue: (row) => row[3] },
   ]
   return (
     <div className="rounded-lg border border-line bg-surface">

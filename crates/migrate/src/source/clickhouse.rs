@@ -248,6 +248,11 @@ fn convert(redactor: &Redactor, error: &clickhouse::Error) -> SourceError {
             server,
             detail: "the parameters are too large".into(),
         },
+        // Nothing is ever deleted there.
+        clickhouse::Error::NotDeleted => SourceError::Answer {
+            server,
+            detail: error.to_string(),
+        },
         clickhouse::Error::Result(error) => SourceError::Answer {
             server,
             detail: format!("{:?} at column {}", error.classify(), error.column()),

@@ -320,7 +320,9 @@ pub fn context_with(teams: Vec<Team>) -> Context {
         secrets: Secrets::new(&config.secret_key.0).unwrap(),
         postgres: sqlx::PgPool::connect_lazy(&config.database_url.0).unwrap(),
         clickhouse: ClickHouse::new(config.clickhouse.clone()).unwrap(),
-        clickhouse_read: ClickHouse::new(config.clickhouse_read.clone()).unwrap(),
+        clickhouse_read: ClickHouse::new(config.clickhouse_read.clone())
+            .unwrap()
+            .strict(),
         config: Arc::new(config),
         log: Arc::new(MemoryLog::default()),
         blobs: Arc::new(MemoryBlobs::default()),

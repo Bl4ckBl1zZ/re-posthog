@@ -4,17 +4,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use app_core::error::ApiError;
+use app_core::ids::TeamId;
+use app_core::migration;
 use app_core::persons::{
     GroupChange, ImportedPerson, MergeKind, MergeRefusal, PersonStore, Properties, person_uuid,
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::Connection;
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::jobs::{erase_all, event, insert, names};
+use super::jobs::{close, erase_all, event, insert, names};
 use super::outbox::rows;
 use super::support::{Setup, at, change, merge, object, plain};
 use crate::edit::{self, Key, Selection, Split};
@@ -278,6 +280,56 @@ async fn a_later_deletion_does_not_keep_events() {
     erase_all(&setup).await;
     assert_eq!(setup.number(waiting).await, 0);
     assert_eq!(names(&setup).await, [] as [&str; 0]);
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn erased_ids_are_remembered_as_hashes_until_a_migration_ends() {
+    async fn known(setup: &Setup) -> Vec<(TeamId, Vec<u8>, DateTime<Utc>)> {
+        let rows = "SELECT team_id, id_hash, erased_at FROM erased_distinct_ids ORDER BY erased_at";
+        let rows = sqlx::query_as(rows).fetch_all(&setup.context.postgres);
+        rows.await.unwrap()
+    }
+    let setup = Setup::new().await;
+    let pool = &setup.context.postgres;
+    let come = async |ids: &[&str]| {
+        let changes = ids.iter().map(|id| change(id, 0, json!({}))).collect();
+        setup.apply(changes).await;
+    };
+    let hash = |id| {
+        let hash = setup.context.secrets.erased_id_hash(setup.team(), id);
+        hash.to_vec()
+    };
+    come(&["a", "b", "c", "d"]).await;
+    delete(&setup, "a", true).await;
+    assert!(known(&setup).await.is_empty(), "no migration is open");
+
+    migration::open(pool).await.unwrap();
+    delete(&setup, "b", false).await;
+    assert!(known(&setup).await.is_empty(), "its events stay");
+    // All ids of a person, also those that were merged into it.
+    setup.apply(vec![merge("c", 0, "d", MergeKind::Safe)]).await;
+    let access = setup.access(setup.team());
+    let deleted = edit::delete(&setup.context, &access, ids(&["c"]), true).await;
+    assert!(deleted.unwrap() >= 1);
+    let first = known(&setup).await;
+    let mut hashes: Vec<_> = first.iter().map(|row| row.1.clone()).collect();
+    let mut expected = vec![hash("c"), hash("d")];
+    hashes.sort();
+    expected.sort();
+    assert_eq!(hashes, expected);
+    assert!(first.iter().all(|row| row.0 == setup.team()));
+
+    // It comes back and is deleted again: the later time counts.
+    come(&["d"]).await;
+    delete(&setup, "d", true).await;
+    let second = known(&setup).await;
+    assert_eq!(second.len(), 2);
+    assert_eq!(second[1].1, hash("d"));
+    assert!(second[1].2 > first[0].2);
+
+    close(pool).await;
+    assert!(known(&setup).await.is_empty());
     setup.finish().await;
 }
 

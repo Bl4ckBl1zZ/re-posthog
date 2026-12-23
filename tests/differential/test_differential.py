@@ -23,11 +23,13 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import check
 import compare
+from broad import Broad
 import collect
 from collect import Gone, Run, Side, load, save, tidy
 from diff import judge, recognised
 from faulty_proxy import Proxy
 from traffic import FULL, SAMPLE, Barrier, Traffic, iso, selected
+import wide
 from wide import NO_IDS
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -535,8 +537,10 @@ class PartsTest(unittest.TestCase):
             if not self.alive:
                 raise RuntimeError(f"{method} {path}: 502")
             if path == "/actions/":
-                return {"id": 7}
+                return {"id": 700 + list(wide.actions("r~")).index(body["name"].removeprefix("r~"))}
             query = body["query"]
+            if "GROUP BY id" in str(query.get("query")):
+                return {"results": []}
             if query["kind"] == "HogQLQuery":
                 return {"results": [[run.traffic.n]]}
             self.asked.append(json.dumps(query, sort_keys=True))
@@ -548,13 +552,13 @@ class PartsTest(unittest.TestCase):
         run.side.api, run.side.set_team = api, lambda **_: None
         run.send = lambda: [None for _ in run.traffic.requests()]
         run.refuse_old_events = run.settle = lambda: None
-        run.people, run.stored_twice, run.make_cohorts = dict, lambda: 0, lambda: dict.fromkeys(NO_IDS.cohorts, 5)
+        run.people, run.stored_twice, run.make_cohorts = dict, lambda: 0, lambda: {name: 5 + place for place, name in enumerate(NO_IDS.cohorts)}
         return run
 
     def test_goes_on_after_a_stop(self):
         self.stop_at = 0
         whole = self.make().run()
-        everything = len(self.asked)
+        everything, whole_asked = len(self.asked), set(self.asked)
         self.assertGreater(everything, 900)
         self.folder += "/again"
         self.asked, self.stop_at = [], 333
@@ -570,6 +574,16 @@ class PartsTest(unittest.TestCase):
         self.assertEqual(whole["random"].keys(), again["random"].keys())
         self.assertFalse([answer for answer in again["random"].values() if "502" in str(answer)])
         self.assertTrue(run.traffic.sessions)
+        # Also the same questions, although a part gives names in another order.
+        self.assertEqual({query for query in self.asked}, whole_asked)
+
+    def test_a_cohort_has_its_name_everywhere(self):
+        self.stop_at = 0
+        broad = Broad(self.make(), {})
+        query = {"kind": "FunnelsQuery", "breakdownFilter": {"breakdown_type": "cohort"}, "funnelsFilter": {}}
+        broad.ask = lambda _: {"results": []}
+        self.assertEqual(broad.behind({"source": query, "funnelStep": -2, "funnelStepBreakdown": 5})["point"],
+                         {"funnelStep": -2, "funnelStepBreakdown": "cohort payers"})
 
     def test_parts_of_another_recording(self):
         self.stop_at = 0

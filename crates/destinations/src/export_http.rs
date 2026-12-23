@@ -3,6 +3,7 @@
 use app_core::auth::Scope;
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
+use app_core::http::with_slash;
 use app_core::ids::TeamId;
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
@@ -25,11 +26,13 @@ const MOST: i64 = 50;
 const MOST_RUNS: i64 = 1000;
 
 pub fn routes() -> OpenApiRouter<Context> {
-    OpenApiRouter::new()
-        .routes(routes!(list, create))
-        .routes(routes!(test))
-        .routes(routes!(get, update, delete))
-        .routes(routes!(runs, backfill))
+    let endpoints = [
+        routes!(list, create),
+        routes!(test),
+        routes!(get, update, delete),
+        routes!(runs, backfill),
+    ];
+    endpoints.into_iter().fold(OpenApiRouter::new(), with_slash)
 }
 
 type Body = Result<Json<Value>, JsonRejection>;

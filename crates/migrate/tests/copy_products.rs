@@ -393,6 +393,31 @@ async fn newer_products_arrive_and_wait_for_the_cutover() {
     change(&fixture, early).await;
     let found = step(&fixture, "verify").await;
     has(&found, "warning subscriptions", "before the cutover");
+    assert!(
+        !found.iter().any(|f| f.contains("SECRET_KEY")),
+        "{found:#?}"
+    );
+    assert!(
+        !found
+            .iter()
+            .any(|f| f.contains("have no file in the store")),
+        "{found:#?}"
+    );
+
+    // The file of a source map is lost, and a secret of a destination is from another key.
+    std::fs::remove_file(data.join("blobs").join(&key)).unwrap();
+    let broken = "UPDATE destinations SET secret_inputs = 'AAAA' WHERE id = \
+                  (SELECT id FROM destinations ORDER BY id LIMIT 1); \
+                  UPDATE ai_prompts SET prompt = '\"other\"'";
+    change(&fixture, broken).await;
+    let found = step(&fixture, "verify").await;
+    has(
+        &found,
+        "blocker error_symbol_sets",
+        "have no file in the store",
+    );
+    has(&found, "blocker destinations", "SECRET_KEY");
+    has(&found, "blocker ai_prompts", "not as they were copied");
     change(&fixture, "UPDATE subscriptions SET enabled = false").await;
     step(&fixture, "verify").await;
 

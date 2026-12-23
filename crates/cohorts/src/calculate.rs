@@ -360,16 +360,18 @@ async fn forget(
     if version <= 1 {
         return Ok(());
     }
-    let delete = context.clickhouse.statement(
-        "DELETE FROM cohort_members WHERE team_id = {team:Int64} AND cohort_id = {cohort:Int64} \
-         AND version < {version:UInt64}",
-    );
-    let delete = delete
-        .param("team", team)
-        .param("cohort", cohort)
-        .param("version", version)
-        .setting("lightweight_deletes_sync", 0);
-    match delete.execute().await {
+    // Waits, because deletes at the same time can get lost, and nobody would look for the
+    // members of a cohort that is gone.
+    let condition = "team_id = {team:Int64} AND cohort_id = {cohort:Int64} \
+                     AND version < {version:UInt64}";
+    let time = std::time::Duration::from_secs(600);
+    let delete = context
+        .clickhouse
+        .delete_rows("cohort_members", condition, time, |delete| {
+            let delete = delete.param("team", team).param("cohort", cohort);
+            delete.param("version", version)
+        });
+    match delete.await {
         Ok(_) => Ok(()),
         // The next calculation deletes them too. Doing all again would only add more.
         Err(error) if version != i64::MAX => {
@@ -533,7 +535,7 @@ impl JobHandler for Schedule {
         // Members of static cohorts change when persons are merged or deleted.
         let due: Vec<(i64, i64, i64)> = sqlx::query_as(
             "SELECT c.id, t.id, coalesce(k.duration_ms, 1000) FROM cohorts c
-             JOIN teams t ON t.project_id = c.project_id
+             JOIN live_teams t ON t.project_id = c.project_id
              LEFT JOIN cohort_calculations k ON k.cohort_id = c.id AND k.team_id = t.id
              CROSS JOIN LATERAL (
                  SELECT greatest(k.calculated_at, k.last_error_at, k.started_at) AS last

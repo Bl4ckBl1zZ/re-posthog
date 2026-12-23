@@ -72,7 +72,7 @@ fn context(config: Config) -> anyhow::Result<(Context, Arc<Accounts>, Arc<Server
         .connect_lazy(&config.database_url.0)
         .context("DATABASE_URL")?;
     let clickhouse = ClickHouse::new(config.clickhouse.clone())?;
-    let clickhouse_read = ClickHouse::new(config.clickhouse_read.clone())?;
+    let clickhouse_read = ClickHouse::new(config.clickhouse_read.clone())?.limited();
     let log = Arc::new(ServerLog::default());
     let accounts = Arc::new(Accounts::new(postgres.clone(), &config, secrets.clone())?);
     let persons = Arc::new(PgPersons::new(postgres.clone()));
@@ -377,6 +377,7 @@ async fn background(
     handlers.extend(app_ai::jobs());
     handlers.extend(app_capture::jobs());
     handlers.extend(app_cohorts::jobs());
+    handlers.extend(app_deletion::jobs());
     handlers.extend(app_errors::jobs());
     handlers.extend(app_destinations::jobs());
     handlers.extend(app_experiments::jobs());

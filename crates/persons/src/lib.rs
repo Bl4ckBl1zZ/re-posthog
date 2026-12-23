@@ -22,6 +22,7 @@ mod tests;
 mod text;
 mod work;
 
+pub use events::EventsLock;
 pub use outbox::{Metrics, metrics};
 pub use store::PgPersons;
 

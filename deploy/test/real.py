@@ -47,10 +47,14 @@ cookie, project, token = json.load(open(session))
 
 def send(path, body):
     """Until it is accepted."""
+    # Longer than any test keeps a disk full or the app down.
+    end = time.time() + 420
     while True:
         try:
             return call("POST", path, body)
         except Again:
+            if time.time() > end:
+                sys.exit(f"{path}: not accepted for 7 minutes")
             time.sleep(0.5)
 
 

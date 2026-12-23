@@ -9,6 +9,7 @@ use app_core::persons::{MergeKind, PersonStore, person_uuid};
 use app_core::testing::MemoryLog;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -45,6 +46,12 @@ pub async fn names(setup: &Setup) -> Vec<String> {
     events
         .map(|row| row["event"].as_str().unwrap().to_owned())
         .collect()
+}
+
+pub async fn close(pool: &PgPool) {
+    let mut transaction = pool.begin().await.unwrap();
+    migration::close(&mut transaction).await.unwrap();
+    transaction.commit().await.unwrap();
 }
 
 pub async fn erase_all(setup: &Setup) {
@@ -100,6 +107,12 @@ async fn events_expire_only_where_someone_asked_for_it() {
     setup
         .execute("UPDATE teams SET event_retention_days = 10 WHERE id = $1")
         .await;
+    // Not while a migration copies and compares events.
+    let pool = &setup.context.postgres;
+    migration::open(pool).await.unwrap();
+    expire().await.map_err(|error| error.0).unwrap();
+    close(pool).await;
+    assert_eq!(names(&setup).await.len(), 4);
     // Again changes nothing.
     for _ in 0..2 {
         expire().await.map_err(|error| error.0).unwrap();
@@ -411,7 +424,7 @@ async fn no_folding_during_a_migration() {
     assert_eq!(rows(&setup, OVERRIDES).await.len(), 1);
 
     // It begins while the fold waits for events that are on their way.
-    migration::close(pool).await.unwrap();
+    close(pool).await;
     log.prepare(stream, consumer, 1).await.unwrap();
     let begin = async {
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -429,7 +442,7 @@ async fn no_folding_during_a_migration() {
     );
 
     // Nobody can begin while overrides are being removed.
-    migration::close(pool).await.unwrap();
+    close(pool).await;
     let mut transaction = pool.begin().await.unwrap();
     assert!(!migration::is_open(&mut *transaction).await.unwrap());
     let mut other = pool.begin().await.unwrap();

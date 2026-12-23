@@ -150,7 +150,8 @@ pub fn sources(ctx: &Ctx<'_>) -> Vec<(String, &'static str, String)> {
 /// The table of an entity of which every row is known.
 pub fn written(entity: &str) -> Option<&'static Target> {
     let specs = ACCOUNTS.iter().chain(THINGS).chain(tables::product());
-    let mut targets = specs.map(|spec| &spec.target).chain([&PROJECT_MEMBERS]);
+    let others = [&PROJECT_MEMBERS, &tables::MEDIA, &symbols::SYMBOLS];
+    let mut targets = specs.map(|spec| &spec.target).chain(others);
     targets.find(|target| target.entity == entity && target.track)
 }
 

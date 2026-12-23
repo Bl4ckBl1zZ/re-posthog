@@ -53,6 +53,7 @@ impl JobHandler for FindDue {
             "SELECT ",
             columns!(),
             " FROM subscriptions WHERE enabled AND NOT deleted AND next_delivery_date <= now()
+                 AND team_id IN (SELECT id FROM live_teams)
              ORDER BY next_delivery_date LIMIT $1 FOR UPDATE SKIP LOCKED"
         );
         let mut db = context.postgres.begin().await.map_err(retry)?;

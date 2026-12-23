@@ -6,36 +6,29 @@ Shared rules for agents: [docs/agent-rules.md](docs/agent-rules.md).
 ## State
 Since 2026-12-23 (user: too much process, build faster): no PR per part, no waiting for CI or
 reviews, everything straight to master. Rules for agents: [docs/work/RULES.md](docs/work/RULES.md).
-Phase 1 is merged and wired in `crates/api/src/server.rs`. Features are built in parallel, v1, v2
-and v3 at once. Then one full test, a security review, a migration rehearsal and the release.
+Every area of v1, v2 and v3 is on master. All 1,371 server tests pass together at b61a3dd3
+(2026-12-23, 07:26). The user wants to hear "ready to replace PostHog" only after all of:
 
-| Agent | Now | Then |
+| Before the switch-over | Who | State 2026-12-23, 07:30 |
 |---|---|---|
-| E1 | trends, funnels | persons behind a point, action and cohort filters |
-| D1 | flags UI | |
-| B1 | definitions, persons and groups UI | annotations |
-| G2 | insights, server and UI | |
-| G1 | migrate copy | verify, cutover, rollback guide |
-| A3 | history of events and recordings | mirror end to end |
-| A2 | error tracking | |
-| C2 | destinations, batch exports | |
-| A1 | replay player UI | |
-| H2 | SDK, load, crash tests on the real server | browser tests of each feature |
-| H1 | snapshots of the real PostHog | compare every insight query, fix differences |
-| C1 | accounts: 11 security points, reset-password | |
-| R1 | recordings: 9 points about loss | |
-| F1 | web building blocks, generated client | |
-| P1 | backup, restore, real image install | |
-| N1 | retention, paths, lifecycle, stickiness | |
-| N2 | experiments | |
-| N3 | actions, cohorts | |
-| N4 | dashboards, sharing, search, home | |
-| N5 | web analytics | |
-| N6 | surveys | |
-| N7 | SQL editor UI | events explorer |
-| N8 | logs and traces | |
-| N9 | AI observability, MCP | |
-| N10 | alerts, subscriptions, admin page, metrics | |
+| Disk log: random model, 75 min | A1 | 3,444,000 cases, 0 failed (b74d19ab) |
+| 21 disturbances, 10-minute outages on that version | A1, H2 | running; the comparison of events needs a fix of the suite |
+| Broken disk, wrong or missing log, full disk with real images | P1 | open; update, backup, restore, Dokploy pass |
+| Whole move and rollback with the real PostHog | G1, A3, H1 | dry run passes; needs a window with ~15 GB free |
+| Compare with the 4th snapshot (1,800 questions) | H1 | queued |
+| Browser tests on the stack of deploy/compose.yml | H2 | 51 of 54; 3 being fixed |
+| Speed at 90 million events, 5 people with 20 tiles | N1, E1, N3, N5 | one command, over an hour; needs a VM or a quiet PC |
+| Resources: full length, 15 million events | D1 | script ready |
+| Soak, 6 hours | C2 | 3-minute trial |
+| Security review | N9 (all), C1 (routes), C2 (outgoing) | running |
+| Deleting whole projects | B1, C1 | tests queued |
+| Logs: copy from PostHog, SQL, alerts | N8 | running |
+| Gaps of experiments, surveys, recordings pages | N2, N6, R1 | running |
+| docs/differences.md, currency rates to today | N7 | running |
+| Release for amd64 and arm64, migrations frozen, final report, clean-up | orchestrator, P1 | last |
+
+VM hours are used up and GitHub refuses runs (its minutes are over), so everything runs in the
+four local slots. Production mirror, copy and cutover each need the user's approval.
 
 ## Machine facts (measured 2026-12-22)
 - WSL distro `rewrite` (Ubuntu 24.04, systemd), disk in `C:\Users\user\rewrite\wsl`

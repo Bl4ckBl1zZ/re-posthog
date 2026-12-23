@@ -267,24 +267,16 @@ async fn remove(
     );
     let times: Vec<String> = keys.iter().map(|(_, at)| at.to_string()).collect();
     let times = format!("[{}]", times.join(","));
-    let ask = |sql: String| {
-        history
-            .clickhouse
-            .statement(sql)
-            .param("team", team)
-            .param("times", &times)
-            .param_array("keys", keys.iter().map(|(key, _)| key))
-            .timeout(std::time::Duration::from_secs(600))
-    };
-    // Each delete rewrites parts of the table, also if nothing matches.
-    let found = ask(format!(
-        "SELECT 1 AS found FROM events WHERE {filter} LIMIT 1"
-    ));
-    if !found.rows::<serde::de::IgnoredAny>().await?.is_empty() {
-        ask(format!("DELETE FROM events WHERE {filter}"))
-            .execute()
-            .await?;
-    }
+    let time = std::time::Duration::from_secs(600);
+    let delete = history
+        .clickhouse
+        .delete_rows("events", &filter, time, |delete| {
+            delete
+                .param("team", team)
+                .param("times", &times)
+                .param_array("keys", keys.iter().map(|(key, _)| key))
+        });
+    delete.await?;
     Ok(())
 }
 

@@ -187,7 +187,7 @@ async fn everything_arrives() {
     let tiles = rows(
         &fixture,
         "SELECT dashboard_id, insight_id, text_body IS NOT NULL AS text FROM dashboard_tiles \
-         ORDER BY insight_id NULLS LAST",
+         WHERE num_nonnulls(button, widget) = 0 ORDER BY insight_id NULLS LAST",
     );
     // Insight 4 is linked in the oldest way.
     assert_eq!(
@@ -199,6 +199,25 @@ async fn everything_arrives() {
             {"dashboard_id": 1, "insight_id": null, "text": true},
         ])
     );
+    let other = "SELECT button, widget, group_key FROM dashboard_tiles \
+                 WHERE num_nonnulls(button, widget) = 1 ORDER BY id";
+    assert_eq!(
+        rows(&fixture, other).await,
+        json!([
+            {"button": {"url": "/insights/new", "text": "New insight", "placement": "right",
+                "style": "secondary"}, "widget": null, "group_key": "sales"},
+            {"button": null, "widget": {"widget_type": "session_replay_list", "name": "Replays",
+                "description": "", "config": {"limit": 5}}, "group_key": null},
+        ])
+    );
+    let look = rows(
+        &fixture,
+        "SELECT customization FROM dashboards WHERE id = 1",
+    )
+    .await;
+    let want = json!([{"customization": {"group_display": "tabs", "groups":
+        {"sales": {"color": "blue", "title": "Sales"}}}}]);
+    assert_eq!(look, want);
     for (table, count) in [
         ("cohorts", 4),
         ("actions", 2),
@@ -594,6 +613,7 @@ async fn brings_what_happened_between_two_runs() {
                  WHERE id = 1; \
              UPDATE posthog_person SET properties = properties - 'nested' WHERE id = 2; \
              UPDATE posthog_group SET group_properties = '{\"name\": \"Acme\", \"size\": 6}' WHERE id = 1; \
+             DELETE FROM posthog_group WHERE id = 2; \
              DELETE FROM posthog_cohortpeople WHERE id = 1; \
              DELETE FROM posthog_person WHERE id IN (4, 5); \
              INSERT INTO posthog_person (id, uuid, team_id, created_at, properties, is_identified, version, is_deleted) VALUES \
@@ -650,6 +670,22 @@ async fn brings_what_happened_between_two_runs() {
     let members = rows(&fixture, "SELECT person_uuid FROM static_cohort_members").await;
     assert_eq!(members, json!([]), "{said:#?}");
     let found = verify().await;
+    // Groups that are gone there stay here, and are named.
+    let report = fixture.run(&["verify", "--format", "json"]).await.report();
+    let groups = report["sections"].as_array().unwrap().iter();
+    let groups = groups
+        .clone()
+        .find(|section| section["id"] == "groups")
+        .unwrap();
+    let list = groups["tables"][1]["rows"].clone();
+    assert_eq!(
+        list,
+        json!([
+            [1, "company", "changed here", "acme"],
+            [1, "project", "gone at the source", "acme"],
+        ]),
+        "{groups:#}"
+    );
     // What somebody has changed here on purpose is asked about.
     let expected = [
         ("blocker", "Removed here on purpose"),

@@ -237,8 +237,9 @@ export class Stack {
       `CPUQuota=${limits ? `${limits.cpus * 100}%` : ""}`, `MemoryMax=${memory}`,
       `MemorySwapMax=${limits ? "0" : "infinity"}`,
       // Programs choose their number of threads by the CPUs they see, and a quota
-      // does not show. These are two threads of one core, like 2 vCPU of a server.
-      `AllowedCPUs=${limits ? `${cpus().length - limits.cpus}-${cpus().length - 1}` : ""}`,
+      // does not show. These are two threads of one core, like 2 vCPU of a server, also
+      // with a quota below that, which stands for slower ones.
+      `AllowedCPUs=${limits ? `${cpus().length - Math.max(2, Math.ceil(limits.cpus))}-${cpus().length - 1}` : ""}`,
     ]);
   }
 

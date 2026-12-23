@@ -175,7 +175,7 @@ function Passwords({ of, passwords }: { of: Shareable; passwords: SharePassword[
         onConfirm={() => removing && remove.mutate(removing.id, { onSuccess: () => setRemoving(null) })}
       >
         {isLast
-          ? 'It is the last one. After that, everyone with the link can open it without a password.'
+          ? 'It is the last one, so the link is turned off as well. Turned on again, it opens without a password.'
           : 'Whoever has opened the link with it has to give another one.'}
       </ConfirmDialog>
     </section>

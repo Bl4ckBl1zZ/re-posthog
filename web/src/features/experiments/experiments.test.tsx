@@ -14,14 +14,14 @@ const API = '/api/projects/1/experiments/'
 
 test('lists experiments, and finds them by status', async () => {
   const { user } = renderApp(LIST)
-  expect(await screen.findByRole('link', { name: 'Green button' })).toBeTruthy()
-  expect(screen.queryByRole('link', { name: 'Old banner' })).toBeNull()
+  expect(await screen.findByRole('link', { name: /^Green button/ })).toBeTruthy()
+  expect(screen.queryByRole('link', { name: /^Old banner/ })).toBeNull()
   await user.click(screen.getByRole('combobox', { name: 'Status' }))
   await user.click(await screen.findByRole('option', { name: 'Draft' }))
-  expect(await screen.findByRole('link', { name: 'Short form' })).toBeTruthy()
-  expect(screen.queryByRole('link', { name: 'Green button' })).toBeNull()
+  expect(await screen.findByRole('link', { name: /^Short form/ })).toBeTruthy()
+  expect(screen.queryByRole('link', { name: /^Green button/ })).toBeNull()
   await user.click(screen.getByRole('tab', { name: 'Archived' }))
-  expect(await screen.findByRole('link', { name: 'Old banner' })).toBeTruthy()
+  expect(await screen.findByRole('link', { name: /^Old banner/ })).toBeTruthy()
 })
 
 test('makes a draft and launches it', async () => {

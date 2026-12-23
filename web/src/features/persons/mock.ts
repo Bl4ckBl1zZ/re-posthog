@@ -65,10 +65,11 @@ export const mock: MockFeature = (world) => {
               ['event-1', 'order placed', '2026-12-20T10:01:00Z', 'user-1', 'https://shop.example.com/cart', '{"amount":30}'],
             ],
           },
-    HogQLQuery: ({ query }) =>
-      typeof query === 'string' && query.includes('$group_0')
-        ? { results: [[uuid(1), 'ada@example.com', null, 'user-1', '2026-12-20T10:01:00Z', 7]] }
-        : undefined,
+    HogQLQuery: ({ query }) => {
+      if (typeof query !== 'string') return undefined
+      if (query.includes('$group_0')) return { results: [[uuid(1), 'user-1', '2026-12-20T10:01:00Z', 7]] }
+      return query.includes('FROM persons WHERE id IN {ids}') ? { results: [[uuid(1), 'ada@example.com', null]] } : undefined
+    },
   })
   return {
     'GET /api/projects/:team/persons/': (request) => {

@@ -4,7 +4,7 @@ services:
   db: { mem_limit: 320m }
   clickhouse: { mem_limit: 1536m }
   web:
-    mem_limit: 2304m
+    mem_limit: 3g   # 2.2 GB before the first question
     # One process with PostHog in it, not two: there is only one worker to share with.
     environment: { POSTHOG_GRANIAN_PRELOAD: "false", MALLOC_ARENA_MAX: "2" }
     depends_on: !override
@@ -14,7 +14,7 @@ services:
       clickhouse: { condition: service_started }
       personhog-router: { condition: service_started }
   worker:
-    mem_limit: 1280m
+    mem_limit: 1792m   # 1.4 GB once its tasks are loaded
     environment: { MALLOC_ARENA_MAX: "2" }
     # Tasks in the main process, without the scheduler. It only calculates cohorts.
     command: !override

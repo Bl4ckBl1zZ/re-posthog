@@ -96,7 +96,8 @@ interface AnchorProps extends Omit<ComponentProps<'a'>, 'className'> {
   icon?: ReactNode
 }
 
-function ButtonAnchor({ variant = 'secondary', size = 'md', icon, children, ...props }: AnchorProps) {
+/** For addresses outside the app. Pages of the app have `LinkButton`. */
+export function ButtonAnchor({ variant = 'secondary', size = 'md', icon, children, ...props }: AnchorProps) {
   return (
     <a {...props} className={buttonClass(variant, size)}>
       {icon}

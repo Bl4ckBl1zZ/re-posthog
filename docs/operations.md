@@ -21,6 +21,11 @@ when it merges. Measured with 4 million events in 384 parts: 0.2 s for the files
 no file rewrites stored events. If one ever has to, the app starts working while the last
 rewrite goes on. Dropping an index took 17 ms for each part of the table (`system.parts`).
 
+One change of Postgres takes longer, once: 0033 adds an index for the search of persons and
+rewrites that table. That took 30 s for a million persons, in which nothing can be read from
+or written to it. Events are accepted meanwhile and processed afterwards. The table needs
+its own size again as free space on the disk for that time.
+
 ## When the databases do not work
 
 Events are accepted and kept on disk while Postgres or ClickHouse is away, slow or
@@ -54,6 +59,14 @@ hide lost events. It stays up, answers SDKs with 503, so they keep their events 
 again, and says in its output and on the page about the instance what is missing. It looks
 again every 30 seconds.
 
+| It says `NO EVENTS ARE ACCEPTED:` and | |
+|---|---|
+| `THE LOG IS MISSING` | No log in `/data/log`, but there was one. With `and /data has blobs, ingest`, only the log is gone; without it, the whole volume is another one |
+| `the log in /data/log is another one` | The data volume of another installation |
+| `THE LOG IS TOO OLD: at least … records that it had are not in it` | An older copy of the right log |
+
+`install` and `update` then end with an error and show this text.
+
 - Usually the data volume is not mounted, or it is the wrong one. Mount the right one.
 - If the log is really gone, or you want to use what is there:
   `docker compose exec app /analytics log accept`. Without a log it makes a new one. Events
@@ -63,6 +76,9 @@ It also refuses a log that lacks records which the database has seen in it: that
 copy, for example one that was copied by hand to a new machine while the app still ran. Stop
 the app, copy `/data` again and start it there. If only Postgres is from a backup and the log
 stayed, the app goes on.
+
+If the data volume is lost, also in Dokploy, for example because it deleted unused
+volumes: start the stack, and restore the newest backup, without what came after it, with `./analytics restore <backup>`.
 
 A restore needs nothing of this: a restored log says which log it is a copy of.
 
@@ -159,6 +175,20 @@ If a database is too damaged to start, `docker compose down` and remove only its
 volume (`docker volume rm re-posthog_clickhouse-data`), then the same: `install` and
 `restore <backup> --keep-log`.
 
+## Deleting a project
+
+A project, an environment or an organisation that someone deletes is gone at once for everyone,
+and its tokens are refused. Its data stays for 24 hours. Until then an instance admin can bring it
+back with `POST /api/instance/deletions/<id>/cancel/`; the list is at `GET /api/instance/deletions/`.
+
+Then the job `data.delete_due` deletes everything with the ids of its environments from Postgres,
+ClickHouse and the files, and counts what is left. The state is `done` only if that is nothing. If
+the server stops or a database is away, it goes on later. It waits while a migration is open.
+
+- Recordings can no longer be opened at once. Their files are erased within 7 days.
+- Backups keep the data until they expire. Files that a batch export wrote elsewhere stay there.
+- The row in the list stays, with the name of the project and the id of the user.
+
 ## Memory
 Measured with 2 CPUs on arm64, in MB, as `docker stats` shows it. "Loaded" is after
 3 million events (245 MB on disk) and seven typical queries. The last columns are
@@ -183,6 +213,42 @@ Settings that must stay, because events could get lost or doubled without them:
 | `fsync_after_insert`, `fsync_part_directory`, `min_compressed_bytes_to_fsync_after_merge` (tables) | The app deletes events from its log once ClickHouse has them. Without fsync, a power cut in between loses them |
 
 The rest of the configuration is only about size.
+
+## Deletes that ClickHouse loses
+Found with ClickHouse 26.8.72.6: if several `DELETE FROM` or `ALTER TABLE ... UPDATE` for one
+table are sent at the same time, one can be lost. It returns without an error and
+`system.mutations` says `is_done = 1`, but the rows stay as they were, for good. The same
+statement sent again works. With 8 clients it hit 6 of 720 deletes and 9 of 720 updates,
+with 2 clients none of 720. Changes that only wait for each other are safe.
+
+It looks like this: each change gets a number, and is added to the list a moment later. If
+one with a higher number is picked up in between, the table counts as changed up to that
+number, and the lower one is never done. The log of the server shows this order.
+
+So the app deletes with `ClickHouse::delete_rows` in `app_core`, which looks if the rows
+are gone and repeats the delete, and nothing is noted as deleted before that. The jobs
+that change stored events check in the same way, and one at a time. If you delete rows by
+hand, count them afterwards.
+
+To see if a new version still does it, with the image of `compose.yml`; an empty list
+three times in a row is a good sign:
+
+    docker run -d --rm --name lost --memory 2g -e CLICKHOUSE_SKIP_USER_SETUP=1 <image>
+    docker exec -i lost bash <<'EOF'
+    for round in 1 2 3; do
+      clickhouse-client -n -q "DROP TABLE IF EXISTS t SYNC;
+        CREATE TABLE t (id UInt32) ENGINE = MergeTree ORDER BY id;
+        INSERT INTO t SELECT number FROM numbers(240)"
+      for client in 0 1 2 3 4 5 6 7; do
+        for n in $(seq 0 29); do
+          echo "DELETE FROM t WHERE id = $((n * 8 + client)) SETTINGS lightweight_deletes_sync = 1;"
+        done | clickhouse-client -n &
+      done
+      wait
+      clickhouse-client -q "SELECT groupArray(id) AS lost FROM t"
+    done
+    EOF
+    docker stop lost
 
 ## State and numbers
 Someone who manages the installation finds "Instance" at the bottom of the menu: versions, how far ingestion is

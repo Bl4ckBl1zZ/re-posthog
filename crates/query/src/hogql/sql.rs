@@ -140,9 +140,17 @@ pub(crate) struct Scan {
     pub more: Vec<&'static str>,
     pub team: TeamId,
     pub name: Name,
-    /// Events: only those of the distinct ids that this person has or had. That can
-    /// still be events of others, so the query must filter too.
-    pub person: Option<Sql>,
+    pub only: Option<Only>,
+}
+
+/// Events: only those of some distinct ids. That can still be events of others, so the
+/// query must filter too.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Only {
+    /// The ids that this person has or had.
+    Person(Sql),
+    /// The ids that have an event of this group. First the column with its key.
+    Group(&'static str, Sql),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -541,26 +549,32 @@ impl<'a> Writer<'a> {
                 more,
                 team,
                 name,
-                person,
+                only,
             }) => {
                 let table = table.name();
                 self.put("(SELECT *");
                 more.iter()
                     .for_each(|column| self.put(format_args!(", {column}")));
                 self.put(format_args!(" FROM {table} FINAL"));
-                if let Some(person) = person {
+                if let Some(only) = only {
                     // Before the versions of an event are compared, which is right
                     // because they all have the same distinct id.
+                    let (column, value) = match only {
+                        Only::Person(id) => ("person_id", id),
+                        Only::Group(column, key) => (*column, key),
+                    };
                     self.put(format_args!(
                         " PREWHERE distinct_id IN (SELECT distinct_id FROM events \
-                         WHERE team_id = {team} AND person_id = "
+                         WHERE team_id = {team} AND {column} = "
                     ));
-                    self.sql(person);
-                    self.put(format_args!(
-                        " UNION DISTINCT SELECT distinct_id FROM person_overrides FINAL \
-                         WHERE team_id = {team} AND is_deleted = 0 AND person_id = "
-                    ));
-                    self.sql(person);
+                    self.sql(value);
+                    if let Only::Person(id) = only {
+                        self.put(format_args!(
+                            " UNION DISTINCT SELECT distinct_id FROM person_overrides FINAL \
+                             WHERE team_id = {team} AND is_deleted = 0 AND person_id = "
+                        ));
+                        self.sql(id);
+                    }
                     self.put(")");
                 }
                 self.put(format_args!(" WHERE team_id = {team}) AS {name}"));

@@ -2,12 +2,12 @@
 # Parts of the data that do not fit together, with the real image: a volume that is not
 # mounted, no log, an older copy of it, Postgres from an older backup, a backup of an
 # older version. The app must refuse or go on, and never start empty.
-# Usage: log-real.sh <old image> <new image> [volume|age|postgres|version]. Without a
-# part, all at the same time. The old image is a version before migration 0036.
+# Usage: [PARTS="volume age"] log-real.sh <old image> <new image> [volume|age|postgres|version]. Without a
+# part, all of them or those in PARTS, at the same time. The old image is a version before migration 0036.
 if [[ -z ${3:-} ]]; then
   set -euo pipefail
   pids=() failed=0
-  parts=(volume age postgres version)
+  read -ra parts <<< "${PARTS:-volume age postgres version}"
   for part in "${parts[@]}"; do bash "$0" "$1" "$2" "$part" 2>&1 | sed -u "s/^/$part: /" & pids+=($!); done
   for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
   exit $failed
@@ -43,7 +43,7 @@ refused() { # text in its output
   docker logs "$(service app)" 2>&1 | grep "NO EVENTS ARE ACCEPTED: .*$1" | tail -1 | cut -c1-400 ||
     { docker logs --tail 20 "$(service app)"; fail "does not say: $1"; }
   restarts=$(docker inspect -f '{{.RestartCount}}' "$(service app)")
-  [[ $(capture) == 503 && $(status "$URL/_ready") == 503 && $(status "$URL/login") == 200 ]] || fail "answers $(capture) $(status "$URL/_ready") $(status "$URL/login")"
+  [[ $(capture) == 503 && $(status "$URL/_ready") == 503 && $(status -H "Accept: text/html" "$URL/login") == 200 ]] || fail "answers $(capture) $(status "$URL/_ready") $(status -H "Accept: text/html" "$URL/login")"
   sleep 8
   [[ $(docker inspect -f '{{.RestartCount}}' "$(service app)") == "$restarts" ]] || fail 'it is started again and again'
 }

@@ -58,6 +58,10 @@ const CLICKHOUSE: &[(&str, &str)] = &[
         "0009_person_and_group_index",
         include_str!("../../../migrations/clickhouse/0009_person_and_group_index.sql"),
     ),
+    (
+        "0014_person_columns",
+        include_str!("../../../migrations/clickhouse/0014_person_columns.sql"),
+    ),
 ];
 
 /// This one has rows too.

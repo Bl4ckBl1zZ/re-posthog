@@ -79,7 +79,7 @@ export function CohortsPage() {
     },
     {
       id: 'created_by',
-      header: 'Made by',
+      header: 'Created by',
       belowOnPhone: true,
       cell: (cohort) => cohort.created_by?.first_name || cohort.created_by?.email || '–',
       sortValue: (cohort) => cohort.created_by?.first_name ?? cohort.created_by?.email,

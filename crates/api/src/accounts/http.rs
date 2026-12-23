@@ -3,6 +3,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
+use app_core::client::ClientAddress;
 use app_core::error::{ApiError, ErrorBody};
 use axum::Json;
 use axum::extract::{
@@ -50,9 +51,14 @@ tokio::task_local! {
 }
 
 /// Makes the address of the client known to `Authorizer`, which only gets headers.
-pub async fn remember_peer(request: Request, next: Next) -> Response {
+/// Other modules find it in the request.
+pub async fn remember_peer(mut request: Request, next: Next) -> Response {
     let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
     let peer = peer.map(|peer| peer.0.ip());
+    if let Some(accounts) = request.extensions().get::<Arc<Accounts>>().cloned() {
+        let address = accounts.address_of(request.headers(), peer);
+        request.extensions_mut().insert(ClientAddress(address));
+    }
     PEER.scope(peer, next.run(request)).await
 }
 
