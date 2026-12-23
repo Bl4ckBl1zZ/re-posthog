@@ -187,6 +187,15 @@ async fn a_real_posthog_is_mirrored_copied_and_compared() {
     record(&old_url, &token, &session, now - 60_000, 10).await;
     let mut there = vec![event("direct", "bob", json!({"n": 1}))];
     there.push(event("direct 🦔", "bob", json!({"$set": {"plan": "pro"}})));
+    // The old instance keeps its texts and the picture in places of their own.
+    let picture = format!("data:image/png;base64,{}", "iVBORw0KGgoAAAAN".repeat(8000));
+    let ai = |trace: &str| {
+        json!({"$ai_trace_id": trace, "$ai_model": "example-model",
+            "$ai_input": [{"role": "user", "content": [{"type": "text", "text": "Hëllo 🦔"},
+                {"type": "image_url", "image_url": {"url": picture}}]}],
+            "$ai_output_choices": [{"role": "assistant", "content": "An answer"}]})
+    };
+    there.push(event("$ai_generation", "bob", ai("before")));
     send(&old_url, &token, &there).await;
 
     // After it.
@@ -216,6 +225,7 @@ async fn a_real_posthog_is_mirrored_copied_and_compared() {
         "person-x",
         json!({"$process_person_profile": false}),
     ));
+    here.push(event("$ai_generation", "person-2", ai("after")));
     for part in here.chunks(50) {
         send(&url, &token, part).await;
     }
@@ -239,6 +249,9 @@ async fn a_real_posthog_is_mirrored_copied_and_compared() {
         count(&source, direct).await >= 2
     })
     .await;
+    let texts = "SELECT count() AS count FROM ai_events \
+                 WHERE trace_id IN ('before', 'after') AND input != ''";
+    until("the texts", 180, async || count(&source, texts).await == 2).await;
     let blocks = format!(
         "SELECT toUInt64(sum(event_count)) AS count FROM session_replay_events \
          WHERE session_id = '{session}'"
@@ -297,6 +310,24 @@ async fn a_real_posthog_is_mirrored_copied_and_compared() {
     assert_eq!(at_target.len(), at_source.len());
     let set = |ids: Vec<Uuid>| ids.into_iter().collect::<BTreeSet<_>>();
     assert_eq!(set(at_target), set(at_source));
+
+    // Both AI events have their texts and the picture.
+    #[derive(Deserialize)]
+    struct Texts {
+        input: String,
+        output: String,
+    }
+    for trace in ["before", "after"] {
+        let sql = "SELECT JSONExtractRaw(properties, '$ai_input') AS input, \
+                   JSONExtractRaw(properties, '$ai_output_choices') AS output FROM events FINAL \
+                   WHERE JSONExtractString(properties, '$ai_trace_id') = {trace:String}";
+        let rows = ours.statement(sql).param("trace", trace);
+        let row = rows.rows::<Texts>().await.unwrap().pop().unwrap();
+        let read = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        let want = ai(trace);
+        assert_eq!(read(&row.input), want["$ai_input"], "{trace}");
+        assert_eq!(read(&row.output), want["$ai_output_choices"], "{trace}");
+    }
 
     // Every recording is complete, and nothing in it is doubled.
     #[derive(Deserialize)]

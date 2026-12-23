@@ -28,7 +28,7 @@ Synthetic samples and a verify script: [fixtures/migration](../../../fixtures/mi
 6. **Insights with only `filters` may exist and are blank at the source too.** PostHog removed its converter, so we need our own ([6.1](06-query-and-filter-formats.md)).
 7. **Static cohort members are in two places.** Take the union ([1.5](01-postgres-inventory.md)).
 8. **There are two encryption schemes and five kinds of API key hash.** Values can be encrypted several times over ([04](04-secrets-and-auth.md)).
-9. **AI prompts and answers are only in `ai_events` and expire after 30 days. Logs and traces expire after 14.** For logs and traces, sending to both sides for one retention period replaces a copy ([8.1](08-other-products.md)).
+9. **AI prompts and answers are only in `ai_events` and expire after 30 days. Logs and traces expire after 14.** The copy of the events brings the texts that are still there. For logs and traces, sending to both sides for one retention period replaces a copy ([8.1](08-other-products.md)).
 10. **Person filters use today's properties at a self-hosted source by default**, not those at the time of the event. Other results at the target are then not lost data ([3.5](03-clickhouse.md)).
 
 ## Every entity

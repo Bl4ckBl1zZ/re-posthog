@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Time, memory and load of `migrate copy --events` and `--recordings` with a large made-up
+# history. The source and the target are ClickHouse servers of their own, the target with
+# the configuration, the 2 CPUs and the 2 GB of the real one. Inside a lane:
+#   EVENTS=60000000 RECORDINGS=50000 history-speed
+# SLOW=240 is how many seconds the copy runs with the default speed limit before it is
+# interrupted. The rest has no limit. Needs 1 GB of disk per million events.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+old=rewrite-$LANE-source-ch new=history-speed-$LANE port=$((LANE_PORT_FIRST + 61))
+state=$LANE_DIR/history-speed
+mkdir -p "$state"
+trap 'docker rm -fv "$old" "$new" >/dev/null 2>&1; rm -rf "$state"' EXIT
+docker rm -fv "$old" "$new" >/dev/null 2>&1 || true
+echo "$(nproc) cores, $(free -g | awk '/Mem/ {print $2}') GB of memory, $(df --output=avail -BG / | tail -1) of disk free"
+python3 -I - deploy/compose.yml "$state" <<'P'
+import re, sys
+text = open(sys.argv[1]).read()
+for name in ("clickhouse-server", "clickhouse-users"):
+    block = re.search(rf"^  {name}:\n    content: \|\n((?:      .*\n|\n)+)", text, re.M).group(1)
+    open(f"{sys.argv[2]}/{name}.xml", "w").write(re.sub(r"^      ", "", block, flags=re.M))
+P
+image=$(grep -o 'clickhouse/clickhouse-server:[^ ]*' deploy/compose.yml | head -1)
+source_image=$(grep -o 'clickhouse/clickhouse-server@sha256:[0-9a-f]*' crates/migrate/tests/common/mod.rs)
+labels=(--label job=rewrite --label "lane=$LANE" --ulimit nofile=262144:262144)
+docker run -d --name "$old" "${labels[@]}" --cpus "$(nproc)" --memory 10g -p "127.0.0.1:$((LANE_PORT_FIRST + 1)):8123" \
+  -e CLICKHOUSE_USER=posthog -e CLICKHOUSE_PASSWORD=fixtures-password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 "$source_image" >/dev/null
+docker run -d --name "$new" "${labels[@]}" --cpus 2 --memory 2g --memory-swap 2g -p "127.0.0.1:$port:8123" \
+  -e CLICKHOUSE_DB=analytics -e CLICKHOUSE_USER=analytics -e CLICKHOUSE_PASSWORD=speed -e CLICKHOUSE_READ_PASSWORD=speed \
+  -e CLICKHOUSE_SKIP_USER_SETUP=1 \
+  -v "$state/clickhouse-server.xml:/etc/clickhouse-server/config.d/analytics.xml:ro" \
+  -v "$state/clickhouse-users.xml:/etc/clickhouse-server/users.d/analytics.xml:ro" "$image" >/dev/null
+ALLOW_MISSING_WEB_APP=1 cargo build -q --locked --release -p app-api --bin analytics
+bin=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/release/analytics
+[[ -x $bin ]] || bin=$(find "$(dirname "$(dirname "$bin")")" -name analytics -type f -perm -u+x -path '*release*' | head -1)
+echo "built after $SECONDS s"
+ANALYTICS=$bin OLD=$old NEW=$new STATE=$state \
+  CLICKHOUSE_URL=http://127.0.0.1:$port CLICKHOUSE_USER=analytics CLICKHOUSE_PASSWORD=speed CLICKHOUSE_DATABASE=analytics \
+  cargo test -q --locked -p app-migrate --test history_speed -- --ignored --exact --nocapture measure

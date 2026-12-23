@@ -57,8 +57,8 @@ pub const PRODUCTS: &[Product] = &[
             .iter()
             .any(|start| name.starts_with(start))
         },
-        left_behind: "its events are copied without prompts and answers, which are deleted at the \
-                      source when they expire",
+        left_behind: "its events are copied with the prompts and answers that the source still \
+                      has, its scores, data sets and evaluations are not",
     },
     Product {
         name: "logs",
