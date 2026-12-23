@@ -35,6 +35,7 @@ import logs_section
 import moved_issues
 import pages
 from traffic import DAY_MS, FULL, SAMPLE, Barrier, Traffic, iso, selected, traffic_of
+import web_analytics
 import wide
 from wide import NO_IDS
 
@@ -1152,6 +1153,27 @@ class ProxyTest(unittest.TestCase):
         self.assertTrue(broken)
         for anon in {event["properties"]["$anon_distinct_id"] for event in clean}:
             self.assertEqual(order(sent, anon), order(clean, anon)[::-1])
+
+
+class WebAnalyticsTest(unittest.TestCase):
+    def test_questions(self):
+        asked = web_analytics.questions({"u~docs": 7, "u~buy": 8, "u~expensive": 9})
+        self.assertEqual(len(asked), 2 * len(wide.web(wide.NO_IDS)))
+        self.assertEqual(asked["mixed: overview"]["dateRange"]["date_from"], "2026-10-12")
+        self.assertEqual(asked["full: overview"]["dateRange"]["date_from"], "2026-11-23")
+        self.assertEqual(asked["full: overview action goal"]["conversionGoal"], {"actionId": 8})
+
+    def test_before_and_after(self):
+        answer = lambda *rows: {"columns": ["page", "visitors"], "rows": [list(row) for row in rows], "seconds": 1}
+        before = {"pages": answer(("/a", 2), ("/b", 2)), "empty": answer(), "overview": {"columns": None, "rows": [{"key": "views", "value": 0, "previous": None}], "seconds": 1}}
+        wrong, counted = web_analytics.same(before, copy.deepcopy(before))
+        self.assertEqual((wrong, counted), ([], {"compared": 3, "not empty": 1, "other order": []}))
+        self.assertEqual(web_analytics.same(before, {**before, "pages": answer(("/b", 2), ("/a", 2))})[1]["other order"], ["pages"])
+        for other in (answer(("/a", 2), ("/b", 3)), answer(("/a", 2)), {"refused": "no", "seconds": 1}):
+            more = {**before, "more": before["pages"]}
+            self.assertEqual(len(web_analytics.same(more, {**more, "pages": other})[0]), 1, other)
+        self.assertEqual(len(web_analytics.same(before, {"pages": before["pages"]})[0]), 2)
+        self.assertEqual(len(web_analytics.same({"empty": answer()}, {"empty": answer()})[0]), 1)
 
 
 class SnapshotTest(unittest.TestCase):
