@@ -13,7 +13,8 @@ let code: number;
 const problems: string[] = [];
 try {
   // The set-up runs in any case: the others depend on it. E2E_NO_SETUP=1 leaves it out.
-  const filter = [...(only ? ["--grep", `${only}|sets the server up`] : []), ...(quick ? ["--grep-invert", "@slow"] : []), ...(process.env.E2E_NO_SETUP ? ["--no-deps"] : [])];
+  // E2E_SHARD=1/4 runs the first of four parts, each on a stack of its own.
+  const filter = [...(only ? ["--grep", `${only}|sets the server up`] : []), ...(quick ? ["--grep-invert", "@slow"] : []), ...(process.env.E2E_NO_SETUP ? ["--no-deps"] : []), ...(process.env.E2E_SHARD ? [`--shard=${process.env.E2E_SHARD}`] : [])];
   const receiver = await stack.neighbour(join(import.meta.dirname, "receiver.mjs"));
   code = await new Promise((resolve, reject) => {
     const child = spawn("node_modules/.bin/playwright", ["test", ...filter], {
