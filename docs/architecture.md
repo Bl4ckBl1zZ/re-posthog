@@ -78,6 +78,8 @@ Three layers, because each covers a gap in the others:
    Killed in between, it takes the repeat for one that it has. So after every
    repeated insert, the writer looks whether the rows are there, and stores what is
    missing without a token.
+   Logs and spans of a second try are looked for before they are stored, and what
+   is missing is stored without the check of tokens.
 2. SDK retry with the same UUID: a recent-UUID window in the writer, rebuilt
    from the log and ClickHouse at start.
 3. Everything else, however late: the events table collapses rows with the same

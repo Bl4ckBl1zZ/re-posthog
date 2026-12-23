@@ -178,22 +178,26 @@ pub async fn process(
         wait_for_insert(&context.clickhouse, token).await?;
     }
     for (table, rows) in [("logs", rows.logs), ("trace_spans", rows.spans)] {
-        let missing = match is_again {
-            true => missing(&context.clickhouse, table, &rows).await?,
-            false => None,
-        };
-        match missing {
-            None => insert(&context.clickhouse, table, rows, token).await?,
-            // Another token: the first one can belong to a part of them. It depends on what is
-            // left, or ClickHouse would drop another rest as a repeat of this one.
-            Some(rows) => {
-                let token = format!("{token}-rest-{}", rows.len());
-                insert(&context.clickhouse, table, rows, &token).await?;
+        let (rows, known) = match is_again {
+            true => {
+                let missing = missing(&context.clickhouse, table, rows).await?;
+                (missing, Known::ByRows)
             }
-        }
+            false => (rows, Known::ByToken),
+        };
+        insert(&context.clickhouse, table, rows, token, known).await?;
     }
-    // Only for suggestions, so a number that is too high after a power cut does no harm.
-    insert(&context.clickhouse, "log_attributes", suggestions, token).await?;
+    // Only for suggestions: after a crash of ClickHouse a number can be wrong, or a name missing
+    // until it comes again.
+    let known = Known::ByToken;
+    insert(
+        &context.clickhouse,
+        "log_attributes",
+        suggestions,
+        token,
+        known,
+    )
+    .await?;
     // Not before, since a batch that fails comes again.
     *buckets = left;
     Ok(())
@@ -220,16 +224,12 @@ pub async fn wait_for_insert(clickhouse: &ClickHouse, token: &str) -> anyhow::Re
     anyhow::bail!("an insert of an earlier try is still running")
 }
 
-/// What a try before has not stored. `None`: nothing of it is there, so all goes again with the
-/// same token, in case that the first insert is still running.
+/// What a try before has not stored.
 ///
-/// ClickHouse remembers tokens, but it does not fsync them as it does the rows: after a power cut
-/// the rows can be there and the token forgotten.
-async fn missing(
-    clickhouse: &ClickHouse,
-    table: &str,
-    rows: &[u8],
-) -> anyhow::Result<Option<Vec<u8>>> {
+/// The tokens that ClickHouse remembers do not tell. It does not fsync them as it does the rows,
+/// so after a power cut the rows can be there and the token forgotten. And it writes a token
+/// before the rows are in their place, so after a kill the token can be there and the rows gone.
+async fn missing(clickhouse: &ClickHouse, table: &str, rows: Vec<u8>) -> anyhow::Result<Vec<u8>> {
     #[derive(Deserialize)]
     struct Row {
         team_id: i64,
@@ -251,7 +251,7 @@ async fn missing(
         arrived.add(row.observed_timestamp);
     }
     let (Some(times), Some(arrived)) = (times.0, arrived.0) else {
-        return Ok(None);
+        return Ok(rows);
     };
     let teams: Vec<_> = teams.iter().map(i64::to_string).collect();
     // Rows of the same seconds, so about those of the batch.
@@ -287,7 +287,7 @@ async fn missing(
             "rows of an interrupted batch were stored already"
         );
     }
-    Ok((count > 0).then_some(left))
+    Ok(left)
 }
 
 /// The first and the last of some times, as text that sorts like them.
@@ -393,17 +393,27 @@ async fn keep_unreadable(
     Ok(())
 }
 
+/// How it is known that rows are not there yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Known {
+    /// ClickHouse drops them if it remembers the token.
+    ByToken,
+    /// They were looked for. The token only names the insert for [`wait_for_insert`].
+    ByRows,
+}
+
 pub async fn insert(
     clickhouse: &ClickHouse,
     table: &str,
     rows: Vec<u8>,
     token: &str,
+    known: Known,
 ) -> anyhow::Result<()> {
     if rows.is_empty() {
         return Ok(());
     }
     let sql = format!("INSERT INTO {table} FORMAT JSONEachRow");
-    let insert = clickhouse
+    let mut insert = clickhouse
         .statement(sql)
         // The same blocks of rows each time, or the token would not recognise them.
         .setting("input_format_parallel_parsing", 0)
@@ -411,6 +421,9 @@ pub async fn insert(
         // Old timestamps can be allowed, and give many days.
         .setting("max_partitions_per_insert_block", 0)
         .timeout(Duration::from_secs(120));
+    if known == Known::ByRows {
+        insert = insert.setting("deduplicate_insert", "disable");
+    }
     insert.insert(Bytes::from(rows), Some(token)).await?;
     Ok(())
 }

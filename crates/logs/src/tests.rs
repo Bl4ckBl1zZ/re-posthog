@@ -1545,6 +1545,51 @@ async fn a_batch_whose_token_is_forgotten_is_stored_once() {
     // Only a part of the batch is there.
     assert_eq!(store(ends[1], "three", true).await, (4, 2));
     assert_eq!(store(ends[1], "four", true).await, (4, 2));
+    // ClickHouse was killed when it had written the token, and not yet moved the rows to their
+    // place. A deletion of rows leaves the tokens too.
+    let delete = async |table: &str, which: &str| {
+        let sql = format!(
+            "ALTER TABLE {table} DELETE WHERE team_id = {} {which}",
+            s.team.id
+        );
+        let sql = s.context.clickhouse.statement(sql);
+        sql.setting("mutations_sync", 1).execute().await.unwrap();
+    };
+    assert_eq!(store(ends[1], "five", false).await, (8, 4));
+    delete("logs", "").await;
+    delete("trace_spans", "").await;
+    assert_eq!(store(ends[1], "five", false).await, (0, 0), "remembered");
+    assert_eq!(store(ends[1], "five", true).await, (4, 2));
+    // The same for the insert of a rest, as often as it happens.
+    for _ in 0..2 {
+        delete("logs", "AND body = 'old'").await;
+        assert_eq!(store(ends[1], "five", true).await, (4, 2));
+    }
+}
+
+/// ClickHouse alone is killed or not there, and the app goes on.
+#[tokio::test]
+async fn a_second_try_of_the_same_process_looks_for_the_rows() {
+    let s = setup().await;
+    let body = logs("a", vec![log(1, "info", "x", json!({"n": 1}))]).to_string();
+    send(&s.context, "/i/v1/logs", &s.team.api_token, body).await;
+    let end = s.context.log.bounds(STREAM).await.unwrap().end;
+    // The first try has got as far as this.
+    let log = &s.context.log;
+    log.register(STREAM, CONSUMER, Start::Oldest).await.unwrap();
+    let token = log.prepare(STREAM, CONSUMER, end).await.unwrap();
+    let batch = log.read(STREAM, 0, Some(end), 1 << 20).await.unwrap();
+    let mut buckets = Default::default();
+    let tried = (token.as_str(), false);
+    consumer::process(&s.context, FAST, batch, end, tried, &mut buckets)
+        .await
+        .unwrap();
+    let sql = format!("ALTER TABLE logs DELETE WHERE team_id = {}", s.team.id);
+    let sql = s.context.clickhouse.statement(sql);
+    sql.setting("mutations_sync", 1).execute().await.unwrap();
+    assert_eq!(stored(&s).await.0, 0);
+    drain(&s.context).await;
+    assert_eq!(stored(&s).await.0, 1);
 }
 
 /// Nothing is said about what is there while an insert of the same batch still runs.

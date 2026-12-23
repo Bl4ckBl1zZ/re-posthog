@@ -11,10 +11,11 @@ use siphasher::sip::SipHasher13;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::consumer::{self, Known};
 pub use crate::mirror::{MIRRORED_BY, MIRRORED_ID};
 pub use crate::otlp::attribute_text;
 use crate::rows::{Rows, Target};
-use crate::{consumer, settings};
+use crate::settings;
 
 /// Ids are upper-case hex.
 #[derive(Debug, Clone, Default)]
@@ -105,7 +106,7 @@ pub async fn insert(
         ("logs", rows.logs),
         ("trace_spans", rows.spans),
     ] {
-        consumer::insert(clickhouse, table, rows, &token).await?;
+        consumer::insert(clickhouse, table, rows, &token, Known::ByToken).await?;
     }
     Ok(())
 }
