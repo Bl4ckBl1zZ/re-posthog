@@ -92,6 +92,8 @@ before_cutover() {
 }
 case ${1:-} in
   hook)
+    # The page's shell stands in a folder that each deployment replaces.
+    cd "$FOLDER"
     stage=$(stage_of "$2")
     echo "== step $2 at $(date +%T), with stage $stage"
     if [[ $(cat "$FOLDER/stage") != "$stage" ]]; then
