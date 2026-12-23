@@ -17,6 +17,16 @@ fn endpoints(playlist: &str) -> Vec<(Method, String, Option<Value>, bool)> {
         (get.clone(), "/s".into(), None, false),
         (get.clone(), "/s/blocks".into(), None, false),
         (get.clone(), "/s/snapshots".into(), None, false),
+        (get.clone(), "/s/events".into(), None, false),
+        (get.clone(), "/s/console".into(), None, false),
+        (get.clone(), "/s/sharing".into(), None, false),
+        (
+            Method::PATCH,
+            "/s/sharing".into(),
+            Some(json!({"enabled": true})),
+            true,
+        ),
+        (post.clone(), "/s/sharing/refresh".into(), None, true),
         (get.clone(), "/playlists".into(), None, false),
         (get.clone(), format!("/playlists/{playlist}"), None, false),
         (
@@ -108,8 +118,10 @@ async fn every_endpoint_checks_the_caller() {
     // A new endpoint has to be added here.
     let documented = crate::routes().into_openapi().paths.paths;
     let documented: usize = documented
-        .values()
-        .map(|path| {
+        .iter()
+        // The others are for strangers, see `sharing`.
+        .filter(|(path, _)| !path.starts_with("/api/shared_recordings/"))
+        .map(|(_, path)| {
             let operations = [&path.get, &path.post, &path.put, &path.patch, &path.delete];
             operations.into_iter().flatten().count()
         })
@@ -194,7 +206,7 @@ async fn odd_ids_do_not_exist() {
     let (s, playlist) = with_playlist().await;
     for id in ["%00", "a%00b", "%27", "%C3%A9%5C", "..%2F"] {
         for (method, path, body, _) in endpoints(id) {
-            let path = path.replace("/s", &format!("/{id}"));
+            let path = path.replacen("/s", &format!("/{id}"), 1);
             if ["", "/playlists", "/bulk_delete"].contains(&path.as_str()) {
                 continue;
             }

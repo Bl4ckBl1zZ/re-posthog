@@ -10,6 +10,8 @@ mod lists;
 mod playback;
 mod playlists;
 mod races;
+mod session;
+mod sharing;
 mod sizes;
 mod storing;
 

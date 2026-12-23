@@ -164,6 +164,81 @@ async fn missing_rows_keep_their_data() {
     assert_eq!((s.clean(33).await, s.files().await.len()), (0, 0));
 }
 
+/// Each loss has its own 30 days.
+#[tokio::test]
+async fn rows_lost_again_wait_again() {
+    let s = setup().await;
+    let (file, _) = shared_file(&s).await;
+    delete(&s, "a").await;
+    let run = async |sql: &str| {
+        let query = s.context.clickhouse.statement(sql);
+        query.param("team", s.team.id).execute().await.unwrap();
+    };
+    let lose = "DELETE FROM replay_blocks WHERE team_id = {team:Int64} AND session_id = 'c'";
+    let copy = format!("replay_copy_{}", Uuid::new_v4().simple());
+    run(&format!(
+        "CREATE TABLE {copy} ENGINE = Memory AS SELECT * FROM replay_blocks \
+         WHERE team_id = {{team:Int64}} AND session_id = 'c'"
+    ))
+    .await;
+    run(lose).await;
+    s.erase(25).await;
+    let known = async || -> (Option<DateTime<Utc>>, bool) {
+        let note = "SELECT unknown_since, is_partial FROM recording_files WHERE location = $1";
+        let note = sqlx::query_as(note).bind(&file);
+        let note = note.fetch_optional(&s.context.postgres).await.unwrap();
+        note.unwrap_or_default()
+    };
+    let first = known().await;
+    assert!(first.0.is_some() && first.1);
+    // Still lost.
+    s.clean(10).await;
+    assert_eq!(known().await, first);
+    run(&format!("INSERT INTO replay_blocks SELECT * FROM {copy}")).await;
+    run(&format!("DROP TABLE {copy}")).await;
+    s.clean(20).await;
+    assert_eq!(known().await, (None, false));
+    // Now a part is lost, and later all of it.
+    run(lose).await;
+    delete(&s, "b").await;
+    s.erase(21 * 24).await;
+    let before = content(&s, &file);
+    s.clean(40).await;
+    s.erase(40 * 24).await;
+    assert_eq!(content(&s, &file), before);
+    assert_eq!((s.clean(52).await, s.files().await.len()), (0, 0));
+}
+
+/// Some rows were missing for a while when the others were lost too.
+#[tokio::test]
+async fn a_later_loss_waits_longer() {
+    for cleaned in [true, false] {
+        let s = setup().await;
+        let (file, _) = shared_file(&s).await;
+        delete(&s, "a").await;
+        let lose = async |session: &str| {
+            let lose = s.context.clickhouse.statement(
+                "DELETE FROM replay_blocks WHERE team_id = {team:Int64} AND session_id = {id:String}",
+            );
+            let lose = lose.param("team", s.team.id).param("id", session);
+            lose.execute().await.unwrap();
+        };
+        lose("c").await;
+        s.erase(25).await;
+        let before = content(&s, &file);
+        lose("b").await;
+        let start = if cleaned { 25 } else { 32 };
+        if cleaned {
+            s.clean(start).await;
+        }
+        s.erase(32 * 24).await;
+        assert_eq!(content(&s, &file), before);
+        assert_eq!(s.clean(start + 29).await, 1);
+        assert_eq!(content(&s, &file), before);
+        assert_eq!((s.clean(start + 31).await, s.files().await.len()), (0, 0));
+    }
+}
+
 /// A backup of the rows can be older than the end of the file.
 #[tokio::test]
 async fn rows_past_the_end_do_not_stop_erasing() {

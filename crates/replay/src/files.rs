@@ -222,6 +222,11 @@ async fn due(
     .bind(i64::try_from(work.files_per_query)?)
     .fetch_all(&context.postgres)
     .await?;
+    with_ranges(context, notes).await
+}
+
+/// Someone has to hold the lock for removals.
+async fn with_ranges(context: &Context, notes: Vec<Note>) -> anyhow::Result<Vec<Due>> {
     let locations: Vec<String> = notes.iter().map(|note| note.location.clone()).collect();
     let mut used = store::used_ranges(context, &locations).await?;
     let parts: Vec<(String, i64, i64)> = sqlx::query_as(
@@ -259,7 +264,10 @@ async fn erase_file(context: &Context, now: DateTime<Utc>, file: &Due) -> anyhow
     // Rows from a backup can point past the end of a file that was made shorter since.
     let used = cut(&file.used, size);
     let mut unknown = vec![];
-    if !file.note.is_final {
+    // The parts that have waited were some of the file. If all rows are gone now, others
+    // were lost later.
+    let is_final = file.note.is_final && !used.is_empty();
+    if !is_final {
         unknown = gaps(&[&used[..], &cut(&file.removed, size)[..]].concat(), size);
     }
     let mut written = 0;
@@ -285,15 +293,16 @@ async fn erase_file(context: &Context, now: DateTime<Utc>, file: &Due) -> anyhow
         forget(context, &file.note).await?;
     } else {
         tracing::error!(file = location, "rows of recordings are missing");
-        // The wait goes on if it had begun.
+        // The wait goes on if it had begun, and is not over.
         let mut transaction = context.postgres.begin().await?;
         let update = sqlx::query(
             "UPDATE recording_files SET removed_at = NULL, is_partial = $3, \
-             unknown_since = coalesce(unknown_since, $4) \
+             unknown_since = CASE WHEN $5 THEN $4 ELSE coalesce(unknown_since, $4) END \
              WHERE location = $1 AND changed_at = $2",
         );
         let update = update.bind(location).bind(file.note.changed_at);
         let update = update.bind(!used.is_empty()).bind(now);
+        let update = update.bind(file.note.is_final);
         if update.execute(&mut *transaction).await?.rows_affected() > 0 {
             forget_ranges(&mut transaction, location).await?;
         }
@@ -436,6 +445,54 @@ pub async fn clean(
     }
 }
 
+/// Ends the wait of files that lacked some rows and have them all again. If they are lost
+/// once more, they wait for 30 days from then.
+async fn forget_restored(context: &Context, used: &[String]) -> anyhow::Result<()> {
+    let files = {
+        let _alone = store::lock_removal(context).await?;
+        let notes: Vec<Note> = sqlx::query_as(
+            "SELECT location, unknown_since AS since, changed_at, false AS is_final \
+             FROM recording_files \
+             WHERE is_partial AND unknown_since IS NOT NULL AND location = ANY($1)",
+        )
+        .bind(used)
+        .fetch_all(&context.postgres)
+        .await?;
+        with_ranges(context, notes).await?
+    };
+    for Due {
+        note,
+        used,
+        removed,
+    } in files
+    {
+        let size = match context.blobs.size(&note.location).await {
+            Ok(size) => size,
+            Err(BlobError::NotFound) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let gaps = gaps(
+            &[&cut(&used, size)[..], &cut(&removed, size)[..]].concat(),
+            size,
+        );
+        let mut is_whole = true;
+        for gap in gaps {
+            let data = context.blobs.get(&note.location, gap).await?;
+            is_whole &= data.iter().all(|byte| *byte == 0);
+        }
+        if is_whole {
+            sqlx::query(
+                "UPDATE recording_files SET is_partial = false WHERE location = $1 AND changed_at = $2",
+            )
+            .bind(&note.location)
+            .bind(note.changed_at)
+            .execute(&context.postgres)
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 async fn clean_page(
     context: &Context,
     stop: &CancellationToken,
@@ -461,6 +518,7 @@ async fn clean_page(
     let (used, unused): (Vec<_>, Vec<_>) = files.into_iter().partition(|key| used.contains(key));
 
     // Someone restored the database. Not if some rows are still missing.
+    forget_restored(context, &used).await.map_err(retry)?;
     sqlx::query(
         "WITH known AS (UPDATE recording_files SET unknown_since = NULL \
          WHERE NOT is_partial AND removed_at IS NOT NULL AND location = ANY($1)) \
@@ -474,7 +532,8 @@ async fn clean_page(
     sqlx::query(
         "INSERT INTO recording_files (location, unknown_since) \
          SELECT location, $2 FROM unnest($1::text[]) location ORDER BY location \
-         ON CONFLICT DO NOTHING",
+         ON CONFLICT (location) DO UPDATE SET unknown_since = $2, is_partial = false \
+         WHERE recording_files.is_partial",
     )
     .bind(&unused)
     .bind(now)
