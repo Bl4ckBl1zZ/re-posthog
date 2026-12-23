@@ -13,8 +13,8 @@ use chrono::{DateTime, Utc};
 use moka::future::Cache;
 use moka::ops::compute::Op;
 use moka::policy::EvictionPolicy;
+use serde_json::Value;
 use serde_json::value::RawValue;
-use serde_json::{Map, Value};
 use sqlx::types::Json;
 use sqlx::{PgPool, Row};
 use tokio::sync::watch;
@@ -23,6 +23,7 @@ use crate::evaluate::{Needs, Stored, Subject};
 use crate::local::{self, LocalDefinitions};
 use crate::matching;
 use crate::model::{CohortRow, Definitions, FlagRow, Format};
+use crate::properties::{self, Properties, unreadable};
 use crate::request::COOKIELESS;
 use crate::turns;
 
@@ -654,12 +655,12 @@ const REMEMBER: &str = ", missing AS MATERIALIZED ( \
     )";
 
 const RESULT: &str = "\
-    SELECT (SELECT properties FROM person) AS properties, \
+    SELECT (SELECT properties::text FROM person) AS properties, \
       (SELECT created_at FROM person) AS created_at, \
       ARRAY(SELECT m.cohort_id FROM static_cohort_members m \
             JOIN person ON m.person_uuid = person.uuid \
             WHERE m.team_id = $1 AND m.cohort_id = ANY($4)) AS cohorts, \
-      (SELECT jsonb_object_agg(g.type_index, g.properties) FROM groups g \
+      (SELECT jsonb_object_agg(g.type_index, g.properties)::text FROM groups g \
        WHERE $3 AND g.team_id = $1 AND (g.type_index, g.group_key) IN \
          (SELECT * FROM unnest($5::smallint[], $6::text[]))) AS groups, \
       (SELECT jsonb_agg(jsonb_build_array(owners.main, ids.flag_key, ids.hash_key)) \
@@ -719,22 +720,40 @@ impl Read<'_> {
             .fetch_one(self.postgres)
             .await?;
 
-        let properties: Option<Json<Value>> = row.try_get("properties")?;
+        let used = &self.definitions.used_keys;
+        let person = match row.try_get::<Option<&str>, _>("properties")? {
+            Some(text) => Properties::find(text, used).map_err(unreadable)?,
+            None => Properties::default(),
+        };
+        let groups = match row.try_get::<Option<&str>, _>("groups")? {
+            Some(text) => Properties::of_groups(text, used).map_err(unreadable)?,
+            None => HashMap::new(),
+        };
         let mut stored = Stored {
-            person_properties: properties.map(|Json(it)| object(it)).unwrap_or_default(),
             static_cohorts: row.try_get::<Vec<i64>, _>("cohorts")?.into_iter().collect(),
             ..Stored::default()
         };
+        match properties::place({ groups.values() }.chain([&person])) {
+            Ok(place) => {
+                stored.place = place;
+                stored.person_properties = person.read().map_err(unreadable)?;
+                let groups = groups.into_iter();
+                let groups = groups.map(|(index, group)| Ok((index, group.read()?)));
+                let groups: Result<_, serde_json::Error> = groups.collect();
+                stored.group_properties = groups.map_err(unreadable)?;
+            }
+            Err(unread) => {
+                tracing::warn!(team = %self.team, ?unread, "no memory for a person's properties");
+                stored.unread = Some(unread);
+                stored.properties_failed = true;
+            }
+        }
         if let Some(created_at) = row.try_get::<Option<DateTime<Utc>>, _>("created_at")? {
             let key = matching::person_created_at_key();
             stored
                 .person_properties
                 .insert(key, created_at.to_rfc3339().into());
         }
-        let groups: Option<Json<HashMap<i32, Value>>> = row.try_get("groups")?;
-        let groups = groups.map(|Json(groups)| groups).unwrap_or_default();
-        let groups = groups.into_iter().map(|(index, it)| (index, object(it)));
-        stored.group_properties = groups.collect();
         // The person of the distinct id goes before the one of the earlier id.
         let ids: Option<Json<Vec<(bool, String, String)>>> = row.try_get("ids")?;
         let ids = ids.map(|Json(ids)| ids).unwrap_or_default();
@@ -748,14 +767,6 @@ impl Read<'_> {
         let expected = owners as usize * continuity.iter().collect::<HashSet<_>>().len();
         let complete = !row.try_get::<bool, _>("tried")? || found >= expected;
         Ok((stored, complete))
-    }
-}
-
-/// Properties of another type are none, as in PostHog.
-pub fn object(value: Value) -> Map<String, Value> {
-    match value {
-        Value::Object(value) => value,
-        _ => Map::new(),
     }
 }
 
