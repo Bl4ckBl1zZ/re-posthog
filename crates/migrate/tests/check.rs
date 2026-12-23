@@ -504,15 +504,26 @@ async fn rules_that_stay_behind_have_a_name() {
                 CREATE TABLE posthog_eventfilterconfig (id int); \
                 INSERT INTO posthog_eventfilterconfig VALUES (1); \
                 CREATE TABLE posthog_messagesuppression (id int); \
-                CREATE TABLE posthog_teameventsretentionconfig (team_id int); \
-                INSERT INTO posthog_teameventsretentionconfig VALUES (1)";
+                CREATE TABLE posthog_teameventsretentionconfig (team_id int, months smallint); \
+                INSERT INTO posthog_teameventsretentionconfig VALUES (1, NULL), (2, 12); \
+                CREATE TABLE posthog_organizationeventsretentionconfig (organization_id uuid, months smallint); \
+                INSERT INTO posthog_organizationeventsretentionconfig VALUES (gen_random_uuid(), NULL); \
+                CREATE TABLE feature_flags_teamfeatureflagpolicyconfig \
+                    (team_id int, require_tags boolean, allowed_hosts text[]); \
+                INSERT INTO feature_flags_teamfeatureflagpolicyconfig VALUES (1, false, '{}')";
     fixture.sql(make).await;
     let found = async || {
         let report = fixture.run(&["check", "--format", "json"]).await.report();
         let list = report["findings"].as_array().unwrap().clone();
         let of = list.into_iter().filter_map(|one| {
             let item = one["item"].as_str()?.to_owned();
-            let names = ["approvalpolicy", "eventfilter", "suppression", "retention"];
+            let names = [
+                "approvalpolicy",
+                "eventfilter",
+                "suppression",
+                "retention",
+                "flagpolicy",
+            ];
             let is_one = names.iter().any(|name| item.contains(name));
             is_one.then(|| format!("{} {item}", one["severity"].as_str().unwrap()))
         });

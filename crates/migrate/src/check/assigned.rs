@@ -179,6 +179,13 @@ const LEFT_NEWER: &[(&str, &str)] = &[
     ),
 ];
 
+/// PostHog makes a row of these for everybody. Only those count in which something is set.
+const SETTINGS: &[&str] = &[
+    "posthog_teameventsretentionconfig",
+    "posthog_organizationeventsretentionconfig",
+    "feature_flags_teamfeatureflagpolicyconfig",
+];
+
 /// Who must agree to a change. Without it somebody can do alone what they must not.
 const APPROVALS: &str = "posthog_approvalpolicy";
 
@@ -299,6 +306,9 @@ pub async fn postgres(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
         };
         let own = if name == APPROVALS && schema.main.has(&name, "enabled") {
             "WHERE enabled"
+        } else if SETTINGS.contains(&name.as_str()) {
+            "s WHERE EXISTS (SELECT 1 FROM jsonb_each(to_jsonb(s) - 'team_id' - 'organization_id') v \
+             WHERE v.value NOT IN ('null', 'false', '[]', '{}', '\"\"'))"
         } else {
             own
         };
