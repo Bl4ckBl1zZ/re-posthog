@@ -2,8 +2,9 @@
 # A local PostHog to compare with. Runs in the WSL distro `rewrite`:
 #   wsl -d rewrite -e bash tools/test/reference/reference <command>
 #
-#   run [--set NAME] [--fresh] -- <cmd...>  start, run the command, always stop
+#   run [--set NAME] [--fresh] [--stage S] -- <cmd...>  start, run the command, always stop
 #   up [--set NAME] [--fresh]               start and keep it until `down` or Ctrl-C
+#   stage S                                 within a run with --stage: only the services of S
 #   down                                    stop whatever reference runs
 #   status                                  containers, RAM per service
 #   pull                                    download the images
@@ -24,12 +25,13 @@ SOURCE=${POSTHOG_SOURCE:-/mnt/c/Users/user/rewrite/ref/posthog}
 EXPORT=2   # raise it when the export below changes
 COMMIT=91bf421c3992a75773e7b2a5194978f76b57fa22
 HOME_DIR=/home/dev/reference
+COPIER=$(sed -n 's/^x-postgres: &postgres //p' "$repo/tests/reference/compose.override.yaml")
 STACK=/home/dev/reference/stack
 LOCK=/home/dev/state/reference.lock
 HOLDER=/home/dev/reference/holder   # who runs: pid start-time slot-pid slot-start-time
 LIMIT_GB=7
 MIN_FREE_MB=8192
-export REFERENCE_PORT=20700 REFERENCE_SET=main REFERENCE_MIGRATE=0 GIT_NO_LAZY_FETCH=1
+export REFERENCE_PORT=20700 REFERENCE_SET=${REFERENCE_SET:-main} REFERENCE_MIGRATE=0 REFERENCE_STAGE=${REFERENCE_STAGE:-} GIT_NO_LAZY_FETCH=1
 
 say() { echo "reference: $*" >&2; }
 die() { say "$@"; exit 2; }
@@ -47,9 +49,18 @@ alive() { [[ -n ${1:-} && -n ${2:-} && $(pid_start "$1") == "$2" ]]; }
 project() { echo "posthog-ref-${1:-$REFERENCE_SET}"; }
 compose() {
   docker compose --project-directory "$STACK" -p "$(project)" \
-    -f "$STACK/docker-compose.yml" -f "$STACK/override.yaml" "$@"
+    -f "$STACK/docker-compose.yml" -f "$STACK/override.yaml" ${REFERENCE_STAGE:+-f "$STACK/small.yaml"} "$@"
 }
-mapfile -t services < <(grep -v '^#' "$repo/tests/reference/services.txt")
+# The services of a stage, or all.
+choose_services() {
+  if [[ -z $REFERENCE_STAGE ]]; then
+    mapfile -t services < <(grep -v '^#' "$repo/tests/reference/services.txt")
+  else
+    read -ra services < <(sed -n "s/^$REFERENCE_STAGE: //p" "$repo/tests/reference/stages.txt") || true
+    ((${#services[@]})) || die "no stage $REFERENCE_STAGE in stages.txt"
+  fi
+}
+choose_services
 labels=(--filter label=job=rewrite --filter label=reference)
 
 # Files from PostHog's repository, straight from git: the Windows checkout has
@@ -70,6 +81,7 @@ prepare() {
     echo "$COMMIT $EXPORT" >"$STACK/commit"
   fi
   cp "$repo/tests/reference/compose.override.yaml" "$STACK/override.yaml"
+  cp "$repo/tests/reference/small.yaml" "$STACK/small.yaml"
   # shellcheck disable=SC2016  # expanded in the container
   printf '%s\n' '#!/bin/bash' 'set -e' 'until (</dev/tcp/clickhouse/9000 && </dev/tcp/db/5432) 2>/dev/null; do sleep 1; done' \
     '[[ $REFERENCE_MIGRATE == 0 ]] || ./bin/migrate' 'exec ./bin/docker-server' >"$STACK/compose/start"
@@ -108,15 +120,19 @@ write_env() {
 
 free_mb() { dev watch-load --once 2>/dev/null | sed -n 's/^win_free=\([0-9]*\)MB$/\1/p'; }
 
+# A service killed at its memory limit comes back and hides that data is late.
+warn_killed() {
+  docker inspect --format '{{.State.OOMKilled}} {{.RestartCount}} {{.Name}}' "$@" |
+    awk '$1 == "true" || $2 > 3 { print "reference: WARNING out of memory: " $1 ", restarts: " $2 ", " $3 }' >&2
+}
+
 # Containers and networks of every set. Data stays in the volumes.
 stop_all() {
   local ids name
   mapfile -t ids < <(docker ps -aq "${labels[@]}")
   if ((${#ids[@]})); then
     say "stopping ${#ids[@]} containers"
-    # A service killed at its memory limit comes back and hides that data is late.
-    docker inspect --format '{{.State.OOMKilled}} {{.RestartCount}} {{.Name}}' "${ids[@]}" |
-      awk '$1 == "true" || $2 > 3 { print "reference: WARNING out of memory: " $1 ", restarts: " $2 ", " $3 }' >&2
+    warn_killed "${ids[@]}"
     # Restarts off first, or a service that fails while the others stop comes back.
     docker update --restart=no "${ids[@]}" >/dev/null || true
     docker stop -t 30 "${ids[@]}" >/dev/null || say "some containers did not stop in time"
@@ -145,19 +161,17 @@ copy_set() {
     docker volume create --label job=rewrite --label lane=h --label "reference=$2" \
       --label "com.docker.compose.project=$(project "$2")" \
       --label "com.docker.compose.volume=${volume#"$(project "$1")_"}" "$target" >/dev/null
-    sudo -n cp -a "/var/lib/docker/volumes/$volume/_data/." "/var/lib/docker/volumes/$target/_data/"
+    # Through a container, since files belong to other users. Any image with `cp` does.
+    # The limit is for the files that Linux would keep in memory afterwards.
+    docker run --rm --memory 256m --network none --user 0 --label job=rewrite --label lane=h --entrypoint cp \
+      -v "$volume:/from:ro" -v "$target:/to" "$COPIER" -a /from/. /to/ </dev/null
   done < <(volumes_of "$1")
   cp "$HOME_DIR/$1.json" "$HOME_DIR/$2.json.part"
   mv "$HOME_DIR/$2.json.part" "$HOME_DIR/$2.json"
 }
 
-start_stack() {
+start_services() {
   local began=$SECONDS bad ids
-  REFERENCE_SET=$1 REFERENCE_MIGRATE=1
-  # Checking 4,000 migrations that are done takes PostHog 4 minutes.
-  if [[ -f $HOME_DIR/$1.json ]]; then REFERENCE_MIGRATE=0; fi
-  export REFERENCE_SET REFERENCE_MIGRATE
-  say "starting set $1"
   compose up -d --no-build --quiet-pull "${services[@]}" >"$HOME_DIR/up.log" 2>&1 ||
     { tail -30 "$HOME_DIR/up.log" >&2; return 1; }
   until curl -fsS -o /dev/null --max-time 5 "http://127.0.0.1:$REFERENCE_PORT/_health" 2>/dev/null; do
@@ -170,6 +184,33 @@ start_stack() {
   if [[ -n $bad ]]; then say "not running: $bad"; return 1; fi
   mapfile -t ids < <(compose ps -q)
   docker update --restart=no "${ids[@]}" >/dev/null
+}
+
+# Other services for the same data. First stops, then starts, so that both never add up.
+change_stage() {
+  local service ids unneeded=()
+  while read -r service; do
+    [[ " ${services[*]} " == *" $service "* ]] || unneeded+=("$service")
+  done < <(compose ps -a --format '{{.Service}}')
+  if ((${#unneeded[@]})); then
+    mapfile -t ids < <(compose ps -aq "${unneeded[@]}")
+    warn_killed "${ids[@]}"
+    docker update --restart=no "${ids[@]}" >/dev/null
+    compose stop -t 30 "${unneeded[@]}" >"$HOME_DIR/up.log" 2>&1
+    compose rm -f "${unneeded[@]}" >>"$HOME_DIR/up.log" 2>&1
+  fi
+  start_services
+  say "stage $REFERENCE_STAGE, ${#services[@]} services"
+}
+
+start_stack() {
+  local began=$SECONDS
+  REFERENCE_SET=$1 REFERENCE_MIGRATE=1
+  # Checking 4,000 migrations that are done takes PostHog 4 minutes.
+  if [[ -f $HOME_DIR/$1.json ]]; then REFERENCE_MIGRATE=0; fi
+  export REFERENCE_SET REFERENCE_MIGRATE
+  say "starting set $1"
+  start_services
   python3 -I "$here/setup.py" "http://127.0.0.1:$REFERENCE_PORT" "$HOME_DIR/$1.json" "$STACK/.env"
   say "ready after $((SECONDS - began)) s, credentials in $HOME_DIR/$1.json"
 }
@@ -220,10 +261,13 @@ watch_holder() {
 # Inside the slot. The parent process stops the containers afterwards.
 inside() {
   local set=$1 fresh=$2 child code=0
-  shift 2
+  REFERENCE_STAGE=${3#all}
+  choose_services
+  shift 3
   prepare
   watchdog $$ &
   if [[ -z $(volumes_of template) || ! -f $HOME_DIR/template.json ]]; then
+    [[ -z $REFERENCE_STAGE ]] || die "first: reference prepare"
     say "first use: creating the empty installation, this takes about half an hour"
     # Continues where an interrupted first use stopped: migrations can be repeated.
     start_stack template
@@ -247,10 +291,18 @@ if [[ $command == watch ]]; then watch_holder "$@"; exit 0; fi
 fresh=0
 all=0
 set=
+if [[ $command == stage ]]; then
+  [[ -n $REFERENCE_STAGE ]] || die "only within a run with --stage"
+  REFERENCE_STAGE=${1:-}
+  choose_services
+  change_stage
+  exit 0
+fi
 while (($#)); do
   case $1 in
     --set) set=${2:-}; shift; shift || true; [[ $set =~ ^[a-z][a-z0-9]{0,15}$ && $set != template ]] || die "bad set name" ;;
     --fresh) fresh=1; shift ;;
+    --stage) REFERENCE_STAGE=${2:-}; shift; shift || true; [[ -n $REFERENCE_STAGE ]] || die "which stage?"; choose_services ;;
     --all) all=1; shift ;;
     --) shift; break ;;
     *) die "unknown option $1" ;;
@@ -277,7 +329,7 @@ case $command in
     trap 'ending=1; [[ -z $slot ]] || kill -TERM "$slot" 2>/dev/null || true' TERM INT HUP
     # The job inherits the lock, so no other reference starts while it lives.
     dev slot --mem "$LIMIT_GB" --lane h --label "reference ${set:-main}: $*" -- \
-      bash "$here/reference" inside "${set:-main}" "$fresh" "$@" <&0 &
+      bash "$here/reference" inside "${set:-main}" "$fresh" "${REFERENCE_STAGE:-all}" "$@" <&0 &
     slot=$!
     echo "$$ $(pid_start $$) $slot $(pid_start "$slot")" >"$HOLDER"
     setsid bash "$here/reference" watch $$ "$(pid_start $$)" 5>&- </dev/null >/dev/null 2>>"$HOME_DIR/watch.log" &
@@ -324,7 +376,7 @@ case $command in
       say "deleted set $name"
     done
     ;;
-  *) sed -n '2,17s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '2,18s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
 exit 0
 }

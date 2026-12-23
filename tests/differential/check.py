@@ -3,18 +3,26 @@ side: two sides that lost the same events agree, and are both wrong.
 """
 
 import collections
+import datetime
 
 import definitions
 from compare import MISSING, has_error
-from traffic import FULL, SENT, WINDOW, Barrier, Traffic, fingerprint, selected
+import wide
+from traffic import FULL, SENT, Barrier, fingerprint, selected, traffic_of
+
+
+def in_utc(text):
+    if text.endswith("Z"):
+        return text
+    return datetime.datetime.fromisoformat(text).astimezone(datetime.UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 class Expected:
     """What traffic.py sent for one seed, size and namespace."""
 
-    def __init__(self, seed, events, ns, strip=False):
-        self.traffic = Traffic(seed, events, ns)
-        self.fingerprint = fingerprint(seed, events, ns)
+    def __init__(self, seed, events, ns, strip=False, kind="plain"):
+        self.traffic = traffic_of(kind, seed, events, ns)
+        self.fingerprint = fingerprint(seed, events, ns, kind)
         self.parts = collections.defaultdict(set)   # as Run.totals names them
         self.events, self.with_profile, self.group_keys = {}, set(), set()
         self.values = collections.defaultdict(set)   # (distinct id, property) -> values sent
@@ -26,7 +34,7 @@ class Expected:
                 properties, distinct_id = event["properties"], clean(event["distinct_id"][:200])
                 if selected(properties["n"], events):
                     self.events[f"{properties['n']} {event['event']}"] = (
-                        distinct_id, None if batch.clock_error is not None else event["timestamp"])
+                        distinct_id, None if batch.clock_error is not None else in_utc(event["timestamp"]))
                 if properties.get("$process_person_profile") is not False:
                     self.with_profile.add(distinct_id)
                     if "$anon_distinct_id" in properties:
@@ -85,7 +93,7 @@ def _events(where, body, expected):
             continue
         if stored["distinct_id"] != distinct_id:
             yield f"{where}/{key}/distinct_id", distinct_id, stored["distinct_id"]
-        if timestamp and WINDOW[0] <= timestamp < WINDOW[1] and stored["timestamp"] != timestamp.replace("Z", "+00:00"):
+        if timestamp and expected.traffic.window[0] <= timestamp < expected.traffic.window[1] and stored["timestamp"] != timestamp.replace("Z", "+00:00"):
             yield f"{where}/{key}/timestamp", timestamp, stored["timestamp"]
 
 
@@ -111,6 +119,12 @@ def _flags(where, body, expected, users):
 
 
 def _named(where, section, body):
+    if section == "people":   # which there are depends on the answers
+        return
+    if section in ("wide", "random", "web", "experiments"):   # with random options, nothing can be right
+        for name in sorted(wide.names(section) ^ body.keys()):
+            yield f"{where}/{name}", *(("an answer", MISSING) if name not in body else (MISSING, "not in wide.py"))
+        return
     names = {"queries": definitions.query_names, "insights": definitions.insight_names, "dashboards": definitions.dashboard_names,
              "more": definitions.more_names, "zone": definitions.zone_names}[section]()
     for name in sorted(names ^ body.keys()):

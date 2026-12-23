@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Runs a command with the reference PostHog on a rented VM, when this PC has too little
+# free memory. Two steps, both from the root of the repository:
+#
+#   wsl -d rewrite -e bash tools/test/reference/on-vm pack      the prepared installation, 20 MB
+#   wsl -d rewrite -e dev boat-run h '<path>' -- bash tools/test/reference/on-vm run <cmd...>
+#
+# Delete tests/reference/prepared afterwards. The keys in .env are not packed: the VM
+# makes its own. Needs 12 minutes to start, and gives back only what <cmd> prints.
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")/../../.."
+packed=$PWD/tests/reference/prepared
+home=/home/dev/reference
+image=$(sed -n 's/^x-postgres: &postgres //p' tests/reference/compose.override.yaml)
+in_container() { docker run --rm -i --network none --user 0 --label job=rewrite --label lane=h --entrypoint tar "$@"; }
+
+case ${1:-} in
+  pack)
+    mkdir -p "$packed"
+    tar -C "$home/stack" --exclude=./.env --exclude=./share --exclude='*aarch64*' -cJf "$packed/stack.tar.xz" .
+    mounts=()
+    while read -r volume; do mounts+=(-v "$volume:/v/${volume#posthog-ref-template_}:ro"); done \
+      < <(docker volume ls -q --filter label=job=rewrite --filter label=reference=template)
+    in_container "${mounts[@]}" "$image" -C /v -cf - . | xz -T4 -3 >"$packed/volumes.tar.xz"
+    ls -l "$packed"
+    ;;
+  run)
+    shift
+    [[ -n ${BOAT_VM:-} || ! -d /mnt/c/Windows ]] || { echo "on-vm: only on a VM" >&2; exit 2; }
+    free -m | sed -n 2p
+    mkdir -p "$home/stack"
+    tar -C "$home/stack" -xJf "$packed/stack.tar.xz"
+    mounts=()
+    for name in $(tar -tJf "$packed/volumes.tar.xz" | sed -n 's|^\./\([^/]*\)/$|\1|p'); do
+      docker volume create --label job=rewrite --label lane=h --label reference=template \
+        --label com.docker.compose.project=posthog-ref-template --label "com.docker.compose.volume=$name" "posthog-ref-template_$name" >/dev/null
+      mounts+=(-v "posthog-ref-template_$name:/v/$name")
+    done
+    xz -dc "$packed/volumes.tar.xz" | in_container "${mounts[@]}" "$image" -C /v -xf -
+    # Only what has these labels, and the images this started.
+    clean() {
+      local ids
+      mapfile -t ids < <(docker ps -aq --filter label=job=rewrite --filter label=reference)
+      images=$(docker inspect --format '{{.Image}}' "${ids[@]}" 2>/dev/null | sort -u || true)
+      ((${#ids[@]} == 0)) || docker rm -f -v "${ids[@]}" >/dev/null
+      docker volume ls -q --filter label=job=rewrite --filter label=reference | xargs -r docker volume rm >/dev/null
+      xargs -r docker rmi -f <<<"$images" >/dev/null 2>&1 || true
+      rm -rf "$home"
+    }
+    trap clean EXIT
+    bash tools/test/reference/reference inside main 0 all "$@"
+    ;;
+  *) sed -n '2,11s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac

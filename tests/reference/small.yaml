@@ -1,0 +1,25 @@
+# On top of compose.override.yaml when a recording runs in stages: less memory.
+# A limit also bounds the files that Linux caches for the container.
+services:
+  db: { mem_limit: 320m }
+  clickhouse: { mem_limit: 1536m }
+  web:
+    mem_limit: 2304m
+    # One process with PostHog in it, not two: there is only one worker to share with.
+    environment: { POSTHOG_GRANIAN_PRELOAD: "false", MALLOC_ARENA_MAX: "2" }
+    depends_on: !override
+      db: { condition: service_healthy }
+      redis7: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+      clickhouse: { condition: service_started }
+      personhog-router: { condition: service_started }
+  worker:
+    mem_limit: 1280m
+    environment: { MALLOC_ARENA_MAX: "2" }
+    # Tasks in the main process, without the scheduler. It only calculates cohorts.
+    command: !override
+      - bash
+      - -c
+      - set -a; . ./bin/celery-queues.env; exec celery -A posthog worker -Ofair -n node@%h --concurrency 1 -P solo
+  # Writes the last definitions after 5 s instead of 300, so that `load` can end.
+  property-defs-rs: { environment: { MAX_ISSUE_PERIOD: "5" } }

@@ -98,7 +98,7 @@ class User:
         self.country = self.rng.choice(COUNTRIES)
         self.browser = self.rng.choice(BROWSERS)
         self.company = f"{ns}company-{number % traffic.companies // STREAMS * STREAMS + self.stream}"
-        self.time = START_MS + self.rng.randrange((DAYS - 8) * DAY_MS)
+        self.time = traffic.start + self.rng.randrange((DAYS - 8) * DAY_MS)
         self.session = None
 
     def person_properties(self):
@@ -117,7 +117,7 @@ class User:
         """Mostly a few seconds later, sometimes a new session on a later day."""
         if self.session is None or self.rng.random() < 0.08:
             self.time += self.rng.randrange(2 * 3_600_000, DAY_MS)
-            self.time = min(self.time, START_MS + (DAYS - 1) * DAY_MS + self.rng.randrange(DAY_MS // 2))
+            self.time = min(self.time, self.traffic.start + (DAYS - 1) * DAY_MS + self.rng.randrange(DAY_MS // 2))
             digest = self.traffic.digest(f"session:{self.number}:{self.time}")
             session = str(uuid.UUID(bytes=self.time.to_bytes(6, "big") + b"\x70" + digest[:1] + b"\x80" + digest[1:8]))
             self.session = session
@@ -134,6 +134,15 @@ WEIGHTS = [40, 14, 8, 6, 5, 4, 4, 3, 3, 1, 1, 11]
 
 
 class Traffic:
+    """The hooks `opening`, `exposures` and `middle` are for mixed.py."""
+
+    kind = "plain"
+    start = START_MS
+    window = WINDOW
+    round = 50    # events of one user in a row
+    turn = 0      # the share of all events after which `middle` comes
+    user_type = User
+
     def __init__(self, seed, events, ns="r~"):
         if len(ns) != 2:
             raise ValueError("a namespace has 2 characters, so the 200 character limit hits the same ids")
@@ -142,7 +151,7 @@ class Traffic:
         self.n = 0
         self.sessions = {}  # id -> a name that does not depend on the namespace
         count = max(48, events // 20)
-        self.users = [User(self, number) for number in range(count)]
+        self.users = [self.user_type(self, number) for number in range(count)]
 
     def asked(self, count):
         """(distinct id, company) for which flags are asked."""
@@ -207,12 +216,22 @@ class Traffic:
             "$groups": {"company": user.company},
         })
 
+    def opening(self):
+        return ()
+
+    def exposures(self):
+        return ()
+
+    def middle(self):
+        return ()
+
     def requests(self):
         ns, users = self.ns, self.users
         # PostHog numbers group types in order of arrival, so create them one by one.
         for kind in ("company", "project"):
-            yield Batch(0, [self.group(kind, f"{ns}{kind}-0", {"name": "First"}, START_MS)])
+            yield Batch(0, [self.group(kind, f"{ns}{kind}-0", {"name": "First"}, self.start)])
             yield Barrier()
+        yield from self.opening()
 
         def visit(user):
             if user.kind in ("personless", "personless_then_identified"):
@@ -239,6 +258,7 @@ class Traffic:
 
         yield from self.per_user(users, identify)
         yield Barrier()
+        yield from self.exposures()
 
         # Pairs of users who claim each other's id. An identify must not steal an id
         # of an identified person; $merge_dangerously must merge the two.
@@ -256,12 +276,12 @@ class Traffic:
 
         # From here on one person has one active id. Two ids that change the same
         # person at the same time give a random winner, also in PostHog.
-        merged = {user.id for user in pairs["merge"][1::2]}
+        gone = self.gone = {user.id for user in pairs["merge"][1::2]}
 
         companies = []
 
         def changes(user):
-            if user.kind in ("anonymous", "personless") or user.id in merged:
+            if user.kind in ("anonymous", "personless") or user.id in gone:
                 return []
             current = user.id
             events = [
@@ -282,10 +302,10 @@ class Traffic:
 
         sample = [user for user in users if user.kind == "identified"][:20]
         # Late: happened before everything else, arrives now. Its $set still wins.
-        yield Batch(0, [self.web(user, "late", user.id, {"$set": {"last_arrival": "late"}}, time_ms=START_MS - 40 * DAY_MS + user.number)
+        yield Batch(0, [self.web(user, "late", user.id, {"$set": {"last_arrival": "late"}}, time_ms=self.start - 40 * DAY_MS + user.number)
                         for user in sample])
         # Replaces one property of a group and keeps the others.
-        yield Batch(3, [self.group("company", company, {"size": 5000 + number}, START_MS + DAY_MS) for number, company in enumerate(companies[:20])])
+        yield Batch(3, [self.group("company", company, {"size": 5000 + number}, self.start + DAY_MS) for number, company in enumerate(companies[:20])])
         # A retry of a batch, with the same uuids. PostHog shows both until
         # ClickHouse merges them, see Run.stored_twice.
         repeated = [self.web(user, "sent twice", user.id) for user in sample]
@@ -295,15 +315,19 @@ class Traffic:
         for error in (7200, -86_400 * 3):
             batch = [self.event("wrong clock", f"{ns}clock-{error}", 0, {}, age_ms=age) for age in (0, 60_000, 3_600_000)]
             yield Batch(2, batch, clock_error=error)
-        yield Batch(2, [self.event("far future", f"{ns}clock-future", START_MS + 9 * 365 * DAY_MS, {}),
-                        self.event("long ago", f"{ns}clock-past", START_MS - 27 * 365 * DAY_MS, {})])
+        yield Batch(2, [self.event("far future", f"{ns}clock-future", self.start + 9 * 365 * DAY_MS, {}),
+                        self.event("long ago", f"{ns}clock-past", self.start - 27 * 365 * DAY_MS, {})])
         yield Barrier()
 
+        turned = False
         while self.n < self.events:
-            per = min(50, max(1, (self.events - self.n) // len(users)))
+            if not turned and self.n >= self.events * self.turn:
+                turned = True
+                yield from self.middle()
+            per = min(self.round, max(1, (self.events - self.n) // len(users)))
 
             def fill(user, per=per):
-                if self.n >= self.events or user.id in merged:
+                if self.n >= self.events or user.id in gone:
                     return []
                 if user.kind.startswith("personless") and user.kind != "personless_then_identified":
                     return [self.activity(user, user.anon, {"$process_person_profile": False}) for _ in range(per)]
@@ -336,10 +360,18 @@ class Traffic:
         return Batch(stream, events, path, gzip)
 
 
-def fingerprint(seed, events, ns):
+def traffic_of(kind, *args):
+    if kind == "mixed":
+        from mixed import Mixed   # it builds on this file
+
+        return Mixed(*args)
+    return Traffic(*args)
+
+
+def fingerprint(seed, events, ns, kind="plain"):
     """Two recordings are comparable only if the same requests were sent."""
     found = hashlib.blake2b(digest_size=8)
-    for item in Traffic(seed, events, ns).requests():
+    for item in traffic_of(kind, seed, events, ns).requests():
         found.update(b"|" if isinstance(item, Barrier) else json.dumps(dataclasses.asdict(item), sort_keys=True).encode())
     return found.hexdigest()
 
@@ -349,8 +381,9 @@ def main():
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--events", type=int, default=1000)
     parser.add_argument("--ns", default="r~")
+    parser.add_argument("--kind", choices=("plain", "mixed"), default="plain")
     args = parser.parse_args()
-    traffic = Traffic(args.seed, args.events, args.ns)
+    traffic = traffic_of(args.kind, args.seed, args.events, args.ns)
     for item in traffic.requests():
         line = {"barrier": True} if isinstance(item, Barrier) else dataclasses.asdict(item)
         print(json.dumps(line, ensure_ascii=False, separators=(",", ":")))

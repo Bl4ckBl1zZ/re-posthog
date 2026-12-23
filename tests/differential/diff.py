@@ -24,7 +24,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))   # python3 -I 
 
 import check
 import compare as comparing
-from collect import ALL, SECTIONS, Run, Side, load, save
+from collect import ALL, SECTIONS, Gone, Run, Side, load, save
 from compare import errors
 from faulty_proxy import FAULTS, Proxy
 
@@ -38,22 +38,22 @@ def read(path):
 def make_run(credentials, args, ns=None, base_url=None, label="", sections=None, shared=None):
     return Run(Side(credentials, base_url, args.allow_remote), args.seed, args.events, ns or args.ns,
                sections or args.sections or SECTIONS, args.users,
-               log=lambda text: print(f"{label}{text}", flush=True), shared=args.shared_project if shared is None else shared)
+               log=lambda text: print(f"{label}{text}", flush=True), shared=args.shared_project if shared is None else shared, kind=args.kind, parts=args.parts)
 
 
 def collect(credentials, args, label=""):
-    return make_run(credentials, args, label=label).run()
+    return make_run(credentials, args, label=label).run(args.stage)
 
 
 def judge(a, b, accepted_text, sections=None):
     """(failures, accepted count, notes): each side against what was sent, then
     both against each other."""
     sections = sections or SECTIONS
-    seed, events = a["meta"]["seed"], a["meta"]["events"]
+    seed, events, kind = a["meta"]["seed"], a["meta"]["events"], a["meta"].get("kind", "plain")
     spaces = [side["meta"]["namespace"] for side in (a, b)]
-    accepted = comparing.Accepted(accepted_text, check.Expected(seed, events, spaces[0], strip=spaces[0] != spaces[1]))
+    accepted = comparing.Accepted(accepted_text, check.Expected(seed, events, spaces[0], strip=spaces[0] != spaces[1], kind=kind))
     failures, fine, notes = comparing.compare(a, b, accepted, sections)
-    sent = {ns: check.Expected(seed, events, ns) for ns in set(spaces)}
+    sent = {ns: check.Expected(seed, events, ns, kind=kind) for ns in set(spaces)}
     failures += [found for side, label in ((a, "a"), (b, "b")) for found in check.problems(side, sent[side["meta"]["namespace"]], sections, label)]
     notes += [f"accepted difference not seen: {rule['path']}" for index, rule in enumerate(accepted.rules)
               if not accepted.used[index] and rule["path"].split("/")[0] in sections]
@@ -148,24 +148,36 @@ def main():
     parser.add_argument("--events", type=int, default=2000)
     parser.add_argument("--ns", default="r~", help="namespace, 2 characters; the first a letter or digit")
     parser.add_argument("--users", type=int, default=200, help="for how many users flags are asked")
-    parser.add_argument("--sections", type=lambda text: text.split(","), help=f"{','.join(SECTIONS)}, and only when named: more,zone")
+    parser.add_argument("--kind", choices=("plain", "mixed"), default="plain", help="traffic.py or mixed.py")
+    parser.add_argument("--sections", type=lambda text: text.split(","), help=f"{','.join(SECTIONS)}, and only when named: more,zone,wide,random,people,web,experiments")
     parser.add_argument("--allow-remote", metavar="HOST", help="send to this host although it is not this machine")
     parser.add_argument("--shared-project", action="store_true", help="the project has events of other namespaces")
+    parser.add_argument("--parts", metavar="FOLDER", help="collect: keep each part here, and go on with those that are there")
+    parser.add_argument("--stage", choices=("load", "prepare", "ask"), help="collect --parts: only so far; the last one writes the output")
     parser.add_argument("--like", help="collect: seed, events, namespace and sections of this recording")
     parser.add_argument("--accepted", default=str(HERE / "accepted.toml"))
     parser.add_argument("--only", type=lambda text: text.split(","), help="faults: which to try; compare: only paths with one of these words, like funnel")
     args = parser.parse_args()
     if unknown := set(args.sections or ()) - set(ALL):
         parser.error(f"unknown sections {unknown}")
+    if args.parts and args.command != "collect" or args.stage and not args.parts:
+        parser.error("--parts is for collect, and --stage needs --parts")
     if args.command == "collect":
         if not (args.to and args.output):
             parser.error("collect needs --to and -o")
         if args.like:
             like = load(args.like)["meta"]
             args.seed, args.events, args.ns, args.users = like["seed"], like["events"], like["namespace"], like["users"]
+            args.kind = like.get("kind", "plain")
             args.sections = args.sections or like["sections"]
         pathlib.Path(args.output).unlink(missing_ok=True)   # an old answer must not pass for a new one
-        answers = collect(read(args.to), args)
+        try:
+            answers = collect(read(args.to), args)
+        except Gone as error:
+            print(f"stopped: {error}")
+            return 3
+        if answers is None:
+            return 0
         save(answers, args.output)
         for path, text in errors(answers):
             print(f"could not ask {path}: {text}")

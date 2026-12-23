@@ -5,6 +5,7 @@ same. Everything is limited to one namespace, so several runs fit in one project
 import hashlib
 import json
 
+import wide
 from traffic import WINDOW
 
 MAY_BE_EMPTY = set()   # names of queries and insights whose right answer is empty
@@ -248,5 +249,5 @@ def fingerprints():
     ns = "x~"
     ids = dict.fromkeys(cohorts(ns), 0)
     parts = {"flags": (cohorts(ns), flags(ns, 0)), "queries": (cohorts(ns), hogql(ns, ids)), "insights": insights(ns), "dashboards": insights(ns),
-             "more": more_insights(ns), "zone": (ZONE, zone_insights(ns), zone_hogql(ns))}
+             "more": more_insights(ns), "zone": (ZONE, zone_insights(ns), zone_hogql(ns)), **wide.questions()}
     return {name: hashlib.sha256(json.dumps(part, sort_keys=True).encode()).hexdigest()[:16] for name, part in parts.items()}
