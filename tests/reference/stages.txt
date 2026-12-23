@@ -1,12 +1,14 @@
 # Which services a recording in stages runs at each time, see `reference stage`.
 # What they depend on is in small.yaml. Never needed by a recording of insights:
-# replay, object storage, flags, AI, and the consumers for overflow and history, which
+# replay, object storage, flags, AI, errors, and the consumers for overflow and history, which
 # capture only feeds when it is told to.
 load: db redis7 zookeeper clickhouse kafka kafka-init web proxy capture ingestion-analytics-processor ingestion-analytics-main-consumer property-defs-rs personhog-replica personhog-router personhog-router-leader personhog-leader personhog-writer personhog-identity personhog-publisher personhog-changelog-relay personhog-etcd-init personhog-tables-ready etcd
 prepare: db redis7 zookeeper clickhouse kafka kafka-init web proxy worker personhog-replica personhog-router personhog-tables-ready
 ask: db redis7 zookeeper clickhouse kafka kafka-init web proxy personhog-replica personhog-router
 # After a recording, for crates/api/tests/rehearsal.rs: takes events, recordings and AI events.
 rehearsal: db redis7 zookeeper clickhouse kafka kafka-init web proxy capture ingestion-analytics-processor ingestion-analytics-main-consumer property-defs-rs personhog-replica personhog-router personhog-router-leader personhog-leader personhog-writer personhog-identity personhog-publisher personhog-changelog-relay personhog-etcd-init personhog-tables-ready etcd objectstorage replay-capture ingestion-sessionreplay recording-api ingestion-ai
+# For the traffic of tests/differential/full.py: also exceptions, and definitions of AI properties.
+everything: db redis7 zookeeper clickhouse kafka kafka-init web proxy capture ingestion-analytics-processor ingestion-analytics-main-consumer property-defs-rs personhog-replica personhog-router personhog-router-leader personhog-leader personhog-writer personhog-identity personhog-publisher personhog-changelog-relay personhog-etcd-init personhog-tables-ready etcd objectstorage replay-capture ingestion-sessionreplay recording-api ingestion-ai property-defs-ai ingestion-error-tracking cymbal cymbal-resolution
 # For the rehearsal of a whole move: only the data, taking events without the app, and
 # answering insights and flags. Kafka is always there, since ClickHouse and web expect it.
 databases: db redis7 zookeeper clickhouse kafka kafka-init objectstorage

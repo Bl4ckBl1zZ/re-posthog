@@ -23,6 +23,8 @@ x-posthog: &posthog ghcr.io/posthog/posthog:91bf421c3992a75773e7b2a5194978f76b57
 x-capture: &capture ghcr.io/posthog/posthog/capture:master@sha256:03bc2a9b467d3c2848214174e2b4b0308c88ecb9eceb7eb6513aa18c9347fb9e
 x-consumer: &consumer ghcr.io/posthog/posthog/ingestion-consumer:master@sha256:733675f361f61de5da54de68bf4efd9c7071d11223fc6120a900c9a95419d1b4
 x-router: &router ghcr.io/posthog/posthog/personhog-router:master@sha256:e2a625c6c4068b49041e93441ea527f819e012414214d03605e43881973461ff
+x-property-defs: &property-defs ghcr.io/posthog/posthog/property-defs-rs:master@sha256:e4c5b7d8e7ea2af79732ddda362f6471c9b649d52730d604e5c189675726cf6b
+x-cymbal: &cymbal ghcr.io/posthog/posthog/cymbal:master@sha256:4cb7f9309ace259e0761d4ab90951dde009157a28196187dee088e4fe512b511
 x-postgres: &postgres mirror.gcr.io/library/postgres:15.12-alpine@sha256:ef9d1517df69c4d27dbb9ddcec14f431a2442628603f4e9daa429b92ae6c3cd1
 x-redpanda: &redpanda mirror.gcr.io/redpandadata/redpanda:v25.1.9@sha256:8f7e9e4c1422baaa1a5e2a6c6c668cfe05442cb3cb476542c7dff61725e6fe31
 x-etcd: &etcd quay.io/coreos/etcd:v3.6.8@sha256:b88bf32c663e2599bd3742ded6cd9106431288528c0d2c9425fb03f348f59419
@@ -105,12 +107,17 @@ services:
   ingestion-analytics-historical-consumer: { <<: *common, image: *consumer, mem_limit: 64m }
   ingestion-analytics-overflow-consumer: { <<: *common, image: *consumer, mem_limit: 64m }
   ingestion-sessionreplay: { <<: *common, image: *node, mem_limit: 384m }
-  ingestion-ai: { <<: *common, image: *node, mem_limit: 448m }   # only in the stage `rehearsal`
+  ingestion-ai: { <<: *common, image: *node, mem_limit: 448m }
+  # Exceptions: this takes them, cymbal finds their issue and the other one resolves their frames.
+  ingestion-error-tracking: { <<: *common, image: *node, mem_limit: 448m }
+  cymbal: { <<: *common, image: *cymbal, mem_limit: 192m }
+  cymbal-resolution: { <<: *common, image: *cymbal, mem_limit: 192m }
   recording-api: { <<: *common, image: *node, mem_limit: 320m }
   property-defs-rs:
     <<: *common
-    image: ghcr.io/posthog/posthog/property-defs-rs:master@sha256:e4c5b7d8e7ea2af79732ddda362f6471c9b649d52730d604e5c189675726cf6b
+    image: *property-defs
     mem_limit: 96m
+  property-defs-ai: { <<: *common, image: *property-defs, mem_limit: 96m }
 
   personhog-replica:
     <<: *common

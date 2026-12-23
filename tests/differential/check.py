@@ -6,6 +6,7 @@ import collections
 import datetime
 
 import definitions
+import pages
 import sql_questions
 from compare import MISSING, has_error
 import wide
@@ -125,6 +126,10 @@ def _named(where, section, body):
     if section in ("wide", "random", "web", "experiments"):   # with random options, nothing can be right
         for name in sorted(wide.names(section) ^ body.keys()):
             yield f"{where}/{name}", *(("an answer", MISSING) if name not in body else (MISSING, "not in wide.py"))
+        return
+    if section in pages.SECTIONS:
+        for name in sorted(pages.names(section) ^ body.keys()):
+            yield f"{where}/{name}", *(("an answer", MISSING) if name not in body else (MISSING, "not in pages.py"))
         return
     if section == "sql":
         for name in sorted(sql_questions.questions().keys() ^ body.keys()):

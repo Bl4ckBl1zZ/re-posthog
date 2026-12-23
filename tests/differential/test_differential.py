@@ -28,7 +28,9 @@ import collect
 from collect import Gone, Run, Side, load, save, tidy
 from diff import judge, recognised
 from faulty_proxy import Proxy
-from traffic import FULL, SAMPLE, Barrier, Traffic, iso, selected
+import full
+import pages
+from traffic import DAY_MS, FULL, SAMPLE, Barrier, Traffic, iso, selected, traffic_of
 import wide
 from wide import NO_IDS
 
@@ -116,6 +118,118 @@ class TrafficTest(unittest.TestCase):
 
 def answers(**sections):
     return {"meta": {"seed": 1, "events": 10, "namespace": "r~", "sections": list(sections)}, **sections}
+
+
+class FullTest(unittest.TestCase):
+    """The traffic of full.py."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.traffic = traffic_of("full", 5, 6000, "v~")
+        cls.items = list(cls.traffic.requests())
+        cls.events = [event for item in cls.items if not isinstance(item, Barrier) for event in item.events]
+
+    def test_covers_what_it_promises(self):
+        count = collections.Counter(event["event"] for event in self.events)
+        for name in ("$ai_generation", "$ai_trace", "$ai_span", "$ai_embedding", "$ai_metric", "$ai_feedback", "$http_log", "$exception"):
+            self.assertGreater(count[name], 20, name)
+        self.assertEqual({event["properties"]["kind of error"] for event in self.events if event["event"] == "$exception"}, full.errors().keys())
+        self.assertLessEqual({*full.BOT_AGENTS, ""}, {event["properties"].get("$raw_user_agent") for event in self.events})
+        calls = [event["properties"] for event in self.events if event["event"] == "$ai_generation"]
+        self.assertEqual({call["$ai_model"] for call in calls}, {model for _, model in full.MODELS})
+        for name in ("$ai_is_error", "$ai_total_cost_usd", "$ai_input_token_price", "$ai_cache_read_input_tokens", "$ai_session_id"):
+            self.assertTrue(any(name in call for call in calls), name)
+
+    def test_old_texts_and_the_future_are_avoided(self):
+        first, last = iso(self.traffic.start + full.LATER - DAY_MS), "2026-12-21"
+        times = [check.in_utc(event["timestamp"]) for event in self.events if event["event"].startswith("$ai_") or event["event"] == "$exception"]
+        self.assertTrue(times)
+        self.assertFalse([time for time in times if not first <= time < last])
+
+    def test_each_issue_begins_alone(self):
+        seen = set()
+        for item in self.items:
+            if isinstance(item, Barrier):
+                continue
+            new = {event["properties"]["kind of error"] for event in item.events if event["event"] == "$exception"} - seen
+            if new:
+                self.assertEqual(len(item.events), 1, new)
+            seen |= new
+
+    def test_one_program_at_a_time_for_a_person(self):
+        """AI events, exceptions and the others arrive at their own pace."""
+        part, kinds = 0, collections.defaultdict(set)
+        for item in self.items:
+            if isinstance(item, Barrier):
+                part += 1
+                continue
+            for event in item.events:
+                kinds[part, event["distinct_id"]].add("ai" if event["event"].startswith("$ai_") else "error" if event["event"] == "$exception" else "event")
+        self.assertFalse([key for key, found in kinds.items() if len(found) > 1])
+
+    def test_recordings_are_the_same_but_for_their_time(self):
+        recordings = self.traffic.recordings()
+        self.assertGreater(len(recordings), 20)
+        self.assertEqual([one.parts for one in recordings], [one.parts for one in traffic_of("full", 5, 6000, "v~").recordings()])
+        self.assertLessEqual({one.user.id for one in recordings}, {event["distinct_id"] for event in self.events})
+        now = 1_798_000_000_000
+        for one in recordings:
+            session, sent = one.requests(now)
+            times = [item["timestamp"] for event in sent for item in event["properties"]["$snapshot_data"]]
+            self.assertGreater(min(times), now - 6 * DAY_MS)
+            self.assertLess(max(times), now)
+            self.assertEqual({event["properties"]["$session_id"] for event in sent}, {session})
+
+
+class PagesTest(unittest.TestCase):
+    def make(self, posthog):
+        side = Side({**LOCAL, "clickhouse_url": "http://127.0.0.1:9", **({"product": "posthog"} if posthog else {})})
+        run = Run(side, 5, 6000, "v~", log=lambda _: None, sections=pages.PAGES, kind="full")
+        side.check, side.set_team = lambda: None, lambda **_: None
+        return pages.Pages(run, Broad(run, {"v~a": "p-1", "v~b": "p-1"}))
+
+    def test_names_are_those_of_the_answers(self):
+        for posthog in (True, False):
+            shown = self.make(posthog)
+
+            def api(method, path, body=None, tries=5):
+                if path.startswith("/session_recordings"):
+                    return {"results": []}
+                return {"results": [], "columns": [], "types": []}
+
+            shown.side.api = api
+            for section in pages.PAGES:
+                self.assertEqual(getattr(shown, section)().keys(), pages.names(section), section)
+
+    def test_issues_of_both_sides_have_one_form(self):
+        counted = {"occurrences": 3, "users": 2, "sessions": 1, "volume_buckets": [{"label": "x", "value": 3}]}
+        first = {"id": "1", "name": "A", "description": "b", "status": "active", "first_seen": "2026-12-06T00:00:00Z", "last_seen": "2026-12-07 01:00:00+01:00",
+                 "library": "web", "source": "a.py", "function": "f", "aggregations": counted}
+        second = {**first, "id": "2", "name": "C"}
+        asked = []
+
+        def api(method, path, body=None, tries=5):
+            asked.append((path, body))
+            if path.endswith("/numbers"):
+                return {"breakdowns": {"$os": [{"value": "x", "count": 1}, {"value": "y", "count": 2}]}}
+            if (body.get("query") or {}).get("kind") == "ErrorTrackingBreakdownsQuery":
+                return {"results": {"$os": {"values": [{"value": "y", "count": 2}, {"value": "x", "count": 1}], "total_count": 3}}}
+            return {"results": [first, second] if len(asked) % 2 else [second, first]}
+
+        found = []
+        for posthog in (True, False):
+            shown = self.make(posthog)
+            shown.side.api = api
+            found.append((shown.issues(pages.issue_lists("v~")["active"]), shown.issue("1")))
+        self.assertEqual(*found)
+        self.assertEqual([row["issue"] for row in found[0][0][0]["rows"]], ["C: b", "A: b"])
+        self.assertEqual(found[0][1]["$os"], [["y", 2], ["x", 1]])
+        self.assertEqual({path for path, _ in asked}, {"/query/", "/error_tracking/issues/query", "/error_tracking/issues/1/numbers"})
+
+    def test_people_have_their_name(self):
+        shown = self.make(True)
+        shown.broad.ask = lambda _: {"results": [{"id": "t", "person": {"uuid": "p-1", "distinct_id": "v~b"}, "events": [{"id": "e", "properties": {"x": 1}}]}]}
+        self.assertEqual(shown.traces({})["rows"], [{"id": "t", "who": "v~a", "events": [{"id": "e", "properties": {"x": 1}}]}])
 
 
 class CompareTest(unittest.TestCase):
