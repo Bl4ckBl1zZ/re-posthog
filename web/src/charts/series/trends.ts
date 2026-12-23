@@ -146,7 +146,7 @@ export function cumulate(data: readonly (number | null)[], hold = false): (numbe
   return data.map((value) => (value === null ? (hold ? total : null) : (total += value)))
 }
 
-/** The straight line closest to the first `complete` values, over all periods. */
+/** The straight line closest to the first `complete` values, over all periods. Counts have no trend below 0. */
 export function trendLine(data: readonly (number | null)[], complete: number): (number | null)[] {
   const points = data.slice(0, complete).flatMap((value, index) => (value === null ? [] : [[index, value] as const]))
   if (points.length < 2) return data.map(() => null)
@@ -154,7 +154,11 @@ export function trendLine(data: readonly (number | null)[], complete: number): (
   const mean = points.reduce((sum, [, value]) => sum + value, 0) / points.length
   const spread = points.reduce((sum, [index]) => sum + (index - middle) ** 2, 0)
   const slope = points.reduce((sum, [index, value]) => sum + (index - middle) * (value - mean), 0) / spread
-  return data.map((_, index) => mean + slope * (index - middle))
+  const lowest = points.some(([, value]) => value < 0) ? -Infinity : 0
+  return data.map((_, index) => {
+    const value = mean + slope * (index - middle)
+    return value < lowest ? null : value
+  })
 }
 
 /** The mean of each value and those before it, as soon as there are `window` of them. */

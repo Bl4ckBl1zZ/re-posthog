@@ -1,0 +1,184 @@
+// Insights that are built in the editor on the real server, from events whose numbers are known.
+import type { Page } from "@playwright/test";
+import type { NewEvent } from "../fixtures.ts";
+import { expect, test } from "../watched.ts";
+
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+
+/** An event at noon, so many days ago. */
+function at(days: number, person: string, event: string, properties: Record<string, unknown> = {}, minutes = 0): NewEvent {
+  const noon = new Date();
+  noon.setUTCHours(12, 0, 0, 0);
+  return { event, distinct_id: person, timestamp: new Date(noon.getTime() - days * DAY + minutes * MINUTE), properties };
+}
+
+async function build(page: Page, team: number, kind: string) {
+  await page.goto(`/project/${team}/insights/new`);
+  await page.getByRole("button", { name: kind, exact: true }).click();
+}
+
+/** Chooses an event in the list that is open or that `box` opens. */
+async function pick(page: Page, event: string, box?: string) {
+  if (box) await page.getByRole("combobox", { name: box, exact: true }).click();
+  // The box for searching opens with the list.
+  await expect(page.locator("input:focus")).toBeVisible();
+  await page.keyboard.type(event);
+  await page.getByRole("option", { name: event, exact: true }).click();
+}
+
+const showTable = (page: Page) => page.getByRole("figure").getByRole("button", { name: "Table", exact: true }).click();
+
+/** The table of the numbers in the chart, with its column names first. */
+const numbers = (page: Page) =>
+  page.getByRole("figure").getByRole("table").getByRole("row").evaluateAll((rows) => rows.map((row) => [...row.children].map((cell) => cell.textContent?.trim() ?? "")));
+
+/** Each column that has one of the names, by row. */
+async function columns(page: Page, ...names: string[]) {
+  const [head, ...rows] = await numbers(page);
+  const places = names.map((name) => head.indexOf(name));
+  return rows.map((row) => places.map((place) => row[place]));
+}
+
+async function save(page: Page, name: string) {
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Name").fill(name);
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible();
+}
+
+test("a trend with several events as one series, and how it looks", async ({ page, data, shot }) => {
+  await data.capture([
+    at(3, "ann", "search"), at(3, "ann", "search"), at(3, "bob", "search"), at(2, "ann", "search"),
+    at(2, "bob", "browse"), at(2, "bob", "browse"), at(1, "cid", "browse"),
+    at(2, "ann", "pay", { amount: 700 }), at(1, "bob", "pay", { amount: 40 }), at(1, "bob", "pay", { amount: 60 }),
+  ]);
+  await build(page, data.team.id, "Trends");
+  await pick(page, "search", "Event or action of A");
+  await showTable(page);
+  // The last eight days, and today is the last one.
+  await expect.poll(() => columns(page, "search")).toEqual([0, 0, 0, 0, 3, 1, 0, 0].map((value) => [String(value)]));
+
+  await page.getByRole("button", { name: "More for A" }).click();
+  await page.getByRole("menuitem", { name: "Combine with another event" }).click();
+  await pick(page, "browse");
+  await expect.poll(async () => (await numbers(page)).slice(1).map((row) => row.at(-1))).toEqual(["0", "0", "0", "0", "3", "3", "1", "0"]);
+  await page.getByRole("combobox", { name: "Count of A", exact: true }).click();
+  await page.getByRole("option", { name: "Unique persons", exact: true }).click();
+  await expect.poll(async () => (await numbers(page)).slice(1).map((row) => row.at(-1))).toEqual(["0", "0", "0", "0", "2", "2", "1", "0"]);
+
+  await page.getByRole("button", { name: "Add series" }).click();
+  await pick(page, "pay");
+  await page.getByRole("combobox", { name: "Count of B", exact: true }).click();
+  await page.getByRole("option", { name: "Sum", exact: true }).click();
+  await pick(page, "amount", "Number for B");
+  await expect.poll(async () => (await numbers(page)).slice(1).map((row) => row.at(-1))).toEqual(["0", "0", "0", "0", "0", "700", "100", "0"]);
+
+  const looks = page.getByRole("group", { name: "Look of each result" });
+  await looks.getByRole("textbox").nth(0).fill("Visitors");
+  await looks.getByRole("textbox").nth(1).fill("Income");
+  await looks.getByRole("button", { name: "Colour of Income" }).click();
+  await page.getByRole("menuitem", { name: "Green" }).click();
+  await looks.getByRole("combobox", { name: "Axis of Income" }).click();
+  await page.getByRole("option", { name: "Right", exact: true }).click();
+  await page.getByRole("switch", { name: "Show values on the chart" }).click();
+  await page.getByRole("switch", { name: "Show trend lines" }).click();
+  await page.getByRole("textbox", { name: "Name of the vertical axis" }).fill("People");
+  await save(page, "Search and pay");
+  await page.reload();
+  await expect(page.getByRole("switch", { name: "Show values on the chart" })).toBeChecked();
+  await shot("insight-trend");
+  await showTable(page);
+  await expect.poll(async () => (await columns(page, "Visitors", "Income")).slice(4)).toEqual([["2", "0"], ["2", "700"], ["1", "100"], ["0", "0"]]);
+
+  // As PostHog stores it.
+  const id = page.url().split("/").at(-1)?.split("?")[0];
+  const stored = await (await page.request.get(`/api/projects/${data.team.id}/insights/${id}/`)).json();
+  expect(stored.query.source.series[0]).toMatchObject({ kind: "GroupNode", operator: "OR", math: "dau", nodes: [{ event: "search" }, { event: "browse" }] });
+  expect(stored.query.source.trendsFilter).toMatchObject({
+    showValuesOnSeries: true,
+    showTrendLines: true,
+    yAxisLabel: "People",
+    resultCustomizations: {
+      '{"series":0}': { assignmentBy: "value", label: "Visitors" },
+      '{"series":1}': { assignmentBy: "value", label: "Income", color: "preset-6", yAxisPosition: "right" },
+    },
+  });
+});
+
+test("a funnel", async ({ page, data, shot }) => {
+  await data.capture([
+    at(3, "ann", "search"), at(2, "ann", "browse"), at(1, "ann", "pay"),
+    at(3, "bob", "search"), at(2, "bob", "browse"),
+    at(3, "cid", "search"),
+    // Not in this order, and not from the start.
+    at(3, "dan", "browse"), at(2, "dan", "search"),
+    at(1, "eve", "pay"),
+  ]);
+  await build(page, data.team.id, "Funnel");
+  await pick(page, "search", "Event or action of 1");
+  await page.getByRole("button", { name: "Add step" }).click();
+  await pick(page, "browse");
+  await page.getByRole("button", { name: "Add step" }).click();
+  await pick(page, "pay");
+  await expect(page.getByRole("figure")).toBeVisible();
+  const counts = async () => (await numbers(page)).slice(1).map((row) => row.slice(0, 4));
+  await showTable(page);
+  await expect.poll(counts).toEqual([
+    ["1. search", "4", "100%", "100%"],
+    ["2. browse", "2", "50%", "50%"],
+    ["3. pay", "1", "25%", "50%"],
+  ]);
+  await save(page, "Search to pay");
+  await page.reload();
+  await expect(page.getByRole("figure")).toBeVisible();
+  await shot("insight-funnel");
+  await showTable(page);
+  await expect.poll(async () => (await counts()).map((row) => row[1])).toEqual(["4", "2", "1"]);
+});
+
+test("a retention", async ({ page, data, shot }) => {
+  await data.capture([
+    at(3, "ann", "search"), at(2, "ann", "browse"), at(1, "ann", "browse"),
+    at(3, "bob", "search"), at(1, "bob", "browse"),
+    at(2, "cid", "search"), at(1, "cid", "browse"),
+    at(2, "eve", "browse"),
+  ]);
+  await build(page, data.team.id, "Retention");
+  await pick(page, "search", "First event");
+  await pick(page, "browse", "Event of coming back");
+  await expect(page.getByRole("figure")).toBeVisible();
+  // Size, and how many came back one and two days later. A star stands for a day that is not over.
+  const cohorts = async () => (await columns(page, "Size", "Day 1", "Day 2")).filter(([size]) => /^[1-9]\d*$/.test(size));
+  const expected = [["2", "50.0%", "100.0%"], ["1", "100.0%", "0.0%*"]];
+  await expect.poll(cohorts).toEqual(expected);
+  await save(page, "Search again");
+  await page.reload();
+  await expect.poll(cohorts).toEqual(expected);
+  await shot("insight-retention");
+});
+
+test("paths", async ({ page, data, shot }) => {
+  const view = (person: string, path: string, minutes: number) =>
+    at(1, person, "$pageview", { $current_url: `https://shop.example.test${path}`, $pathname: path, $session_id: `0197c5a0-0000-7000-8000-0000000000${person.charCodeAt(0)}` }, minutes);
+  await data.capture([
+    view("ann", "/home", 0), view("ann", "/pricing", 1), view("ann", "/signup", 2),
+    view("bob", "/home", 0), view("bob", "/pricing", 1),
+    view("cid", "/home", 0),
+  ]);
+  await build(page, data.team.id, "Paths");
+  await expect(page.getByRole("figure", { name: "Paths" })).toBeVisible();
+  await showTable(page);
+  const steps = async () => (await numbers(page)).slice(1).map((row) => row.slice(0, 3).map((cell) => cell.replace("https://shop.example.test", ""))).sort();
+  await expect.poll(steps).toEqual([["1. /home", "2. /pricing", "2"], ["2. /pricing", "3. /signup", "1"]]);
+  await page.getByRole("textbox", { name: "End at" }).fill("https://shop.example.test/signup");
+  await expect.poll(steps).toEqual([["1. /home", "2. /pricing", "1"], ["2. /pricing", "3. /signup", "1"]]);
+  await save(page, "To the signup");
+  await page.reload();
+  await expect(page.getByRole("textbox", { name: "End at" })).toHaveValue("https://shop.example.test/signup");
+  await expect(page.getByRole("figure")).toBeVisible();
+  await shot("insight-paths");
+  await showTable(page);
+  await expect.poll(steps).toEqual([["1. /home", "2. /pricing", "1"], ["2. /pricing", "3. /signup", "1"]]);
+});

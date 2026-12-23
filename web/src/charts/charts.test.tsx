@@ -110,6 +110,8 @@ describe('layout', () => {
     expect(trendLine([1, 2, 3, 0], 3).map((value) => Math.round(value!))).toEqual([1, 2, 3, 4])
     expect(trendLine([1, null, 3], 3).map((value) => Math.round(value!))).toEqual([1, 2, 3])
     expect(trendLine([1], 1)).toEqual([null])
+    expect(trendLine([0, 0, 6], 3)[0]).toBeNull()
+    expect(trendLine([-2, 0, 2], 3)[0]).toBe(-2)
     expect(movingAverage([1, 2, 3, null, 5], 2)).toEqual([null, 1.5, 2.5, null, null])
     // Its own line has a place, too.
     const { overlays } = layout({ series: series([1, 2]), overlays: [{ series: 0, kind: 'trend', data: [1, 9] }] })

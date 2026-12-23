@@ -180,7 +180,8 @@ function TrendsLook({ query, onChange, results }: EditorProps) {
       </Setting>
       <Setting label="Decimals">
         <NumberBox label="Decimals" optional min={0} max={10} placeholder="Auto" value={filter.decimalPlaces} onChange={(decimalPlaces) => change({ decimalPlaces })} />
-        <span className="text-muted">at least</span>
+      </Setting>
+      <Setting label="Fewest decimals">
         <NumberBox label="Fewest decimals" optional min={0} max={10} placeholder="Auto" value={filter.minDecimalPlaces} onChange={(minDecimalPlaces) => change({ minDecimalPlaces })} />
       </Setting>
       {overTime && (query.interval ?? 'day') === 'day' && (
@@ -215,18 +216,22 @@ function TrendsLook({ query, onChange, results }: EditorProps) {
       {hasRange && (
         <>
           <Switch label="Start the axis at zero" checked={fromZero} onChange={(on) => change({ yAxisStartAtZero: on ? undefined : false })} />
-          <Setting label="Axis">
-            {!fromZero && <NumberBox label="Lowest value of the axis" optional whole={false} placeholder="From" value={filter.yAxisMin} onChange={(yAxisMin) => change({ yAxisMin })} />}
-            <NumberBox label="Highest value of the axis" optional whole={false} placeholder="To" value={filter.yAxisMax} onChange={(yAxisMax) => change({ yAxisMax })} />
+          {!fromZero && (
+            <Setting label="Axis from">
+              <NumberBox label="Lowest value of the axis" optional whole={false} placeholder="Auto" value={filter.yAxisMin} onChange={(yAxisMin) => change({ yAxisMin })} />
+            </Setting>
+          )}
+          <Setting label="Axis to">
+            <NumberBox label="Highest value of the axis" optional whole={false} placeholder="Auto" value={filter.yAxisMax} onChange={(yAxisMax) => change({ yAxisMax })} />
           </Setting>
         </>
       )}
       {hasAxes && (
         <Setting label="Axis names">
-          <div className="w-24">
+          <div className="w-20">
             <Input aria-label="Name of the horizontal axis" placeholder="Below" value={filter.xAxisLabel ?? ''} onValueChange={(text) => change({ xAxisLabel: text || undefined })} />
           </div>
-          <div className="w-24">
+          <div className="w-20">
             <Input aria-label="Name of the vertical axis" placeholder="Beside" value={filter.yAxisLabel ?? ''} onValueChange={(text) => change({ yAxisLabel: text || undefined })} />
           </div>
         </Setting>
