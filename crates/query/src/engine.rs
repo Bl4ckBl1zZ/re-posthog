@@ -1058,7 +1058,7 @@ impl Engine {
     }
 }
 
-/// For the endpoints that do not run anything.
-pub(crate) async fn target(context: &Context, team: Arc<Team>) -> Result<Target, ApiError> {
+/// For code that writes queries, and for the endpoints that do not run anything.
+pub async fn target(context: &Context, team: Arc<Team>) -> Result<Target, ApiError> {
     load_target(&context.postgres, &*context.persons, team).await
 }

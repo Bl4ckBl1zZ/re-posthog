@@ -347,6 +347,7 @@ async fn background(
     handlers.extend(app_cohorts::jobs());
     handlers.extend(app_errors::jobs());
     handlers.extend(app_destinations::jobs());
+    handlers.extend(app_experiments::jobs());
     handlers.extend(app_flags::jobs());
     handlers.extend(app_ingest::jobs());
     handlers.extend(app_jobs::jobs());
@@ -367,6 +368,7 @@ async fn background(
     start!("ai", app_ai::run);
     start!("capture", app_capture::run);
     start!("destinations", app_destinations::run);
+    start!("experiments", app_experiments::run);
     start!("flags", app_flags::run);
     start!("ingestion", app_ingest::run);
     start!("persons", app_persons::run);

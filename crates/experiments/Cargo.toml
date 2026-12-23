@@ -1,0 +1,37 @@
+[package]
+name = "app-experiments"
+description = "Experiments on feature flags and their statistics."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+app-core.workspace = true
+app-flags.workspace = true
+app-query.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+chrono-tz.workspace = true
+chrono.workspace = true
+libm.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio-util.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+utoipa-axum.workspace = true
+utoipa.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+app-core = { workspace = true, features = ["testing"] }
+http-body-util.workspace = true
+tower.workspace = true

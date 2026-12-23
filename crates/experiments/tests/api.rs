@@ -1,0 +1,1077 @@
+//! Experiments from draft to the shipped variant, against the lane's databases.
+#![allow(clippy::unwrap_used)]
+
+use std::sync::Arc;
+
+use app_core::context::Context;
+use app_core::teams::Team;
+use app_core::testing::{self, FakeAuth, FakeTeams};
+use app_query::engine::Engine;
+use app_query::execute::Database;
+use axum::Router;
+use axum::body::Body;
+use axum::http::Request;
+use chrono::{DateTime, Duration, Utc};
+use http_body_util::BodyExt as _;
+use serde_json::{Value, json};
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+struct Api {
+    context: Context,
+    router: Router,
+    team: Team,
+    second: Team,
+    foreign: Team,
+}
+
+impl Api {
+    async fn start() -> Self {
+        let mut context = testing::context();
+        testing::seed(&context).await;
+        let mut teams = Vec::new();
+        for _ in 0..3 {
+            teams.push(testing::new_team(&context).await);
+        }
+        teams[0].test_account_filters = json!([{
+            "key": "$host", "type": "event", "operator": "is_not", "value": "localhost",
+        }]);
+        let all = FakeTeams(teams.iter().cloned().map(Arc::new).collect());
+        context.auth = Arc::new(FakeAuth(all.clone()));
+        context.teams = Arc::new(all);
+        context.query = Arc::new(Engine::new(
+            context.postgres.clone(),
+            Database::of(&context),
+            context.teams.clone(),
+            context.persons.clone(),
+            1_000_000,
+        ));
+        let router = app_experiments::routes()
+            .merge(app_flags::routes())
+            .merge(app_query::routes())
+            .split_for_parts()
+            .0
+            .with_state(context.clone());
+        let mut teams = teams.into_iter();
+        Self {
+            context,
+            router,
+            team: teams.next().unwrap(),
+            second: teams.next().unwrap(),
+            foreign: teams.next().unwrap(),
+        }
+    }
+
+    async fn send(
+        &self,
+        auth: Option<&str>,
+        method: &str,
+        path: &str,
+        body: Value,
+    ) -> (u16, Value) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("content-type", "application/json");
+        if let Some(auth) = auth {
+            request = request.header("authorization", auth);
+        }
+        let body = if body.is_null() {
+            String::new()
+        } else {
+            body.to_string()
+        };
+        let request = request.body(Body::from(body)).unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status().as_u16();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    fn auth(&self) -> String {
+        format!("Test {},{}", self.team.id, self.second.id)
+    }
+
+    async fn call(&self, method: &str, rest: &str, body: Value) -> (u16, Value) {
+        let path = format!("/api/projects/{}/{rest}", self.team.id);
+        self.send(Some(&self.auth()), method, &path, body).await
+    }
+
+    async fn ok(&self, method: &str, rest: &str, body: Value) -> Value {
+        let (status, answer) = self.call(method, rest, body).await;
+        assert!((200..300).contains(&status), "{method} {rest}: {answer}");
+        answer
+    }
+
+    async fn refused(&self, method: &str, rest: &str, body: Value, expected: &str) {
+        let (status, answer) = self.call(method, rest, body).await;
+        assert_eq!(status, 400, "{rest}: {answer}");
+        let detail = answer["detail"].as_str().unwrap();
+        assert!(detail.contains(expected), "{rest}: {detail}");
+    }
+
+    async fn create(&self, fields: Value) -> Value {
+        let mut experiment = json!({
+            "name": "Button", "feature_flag_key": "button", "allow_unknown_events": true,
+        });
+        for (key, value) in fields.as_object().unwrap() {
+            experiment[key] = value.clone();
+        }
+        self.ok("POST", "experiments/", experiment).await
+    }
+
+    async fn query(&self, query: Value) -> (u16, Value) {
+        let path = format!("/api/environments/{}/query/", self.team.id);
+        let body = json!({"query": query, "refresh": "force_blocking"});
+        self.send(Some(&self.auth()), "POST", &path, body).await
+    }
+
+    async fn result(&self, id: &Value, mut metric: Value) -> Value {
+        metric["kind"] = "ExperimentMetric".into();
+        let query = json!({"kind": "ExperimentQuery", "experiment_id": id, "metric": metric});
+        let (status, answer) = self.query(query).await;
+        assert_eq!(status, 200, "{answer}");
+        answer
+    }
+
+    async fn insert(&self, rows: &[Value]) {
+        let data: Vec<String> = rows.iter().map(Value::to_string).collect();
+        self.context
+            .clickhouse
+            .statement("INSERT INTO events FORMAT JSONEachRow")
+            .setting("max_partitions_per_insert_block", 0)
+            .setting("date_time_input_format", "best_effort")
+            .insert(data.join("\n").into(), None)
+            .await
+            .unwrap();
+    }
+
+    /// An event of a person at a time after the start of the experiment.
+    fn event(&self, person: u32, name: &str, at: DateTime<Utc>, properties: Value) -> Value {
+        let session = format!("s{person}");
+        json!({
+            "team_id": self.team.id.0, "uuid": Uuid::new_v4(), "event": name,
+            "distinct_id": format!("d{person}"), "timestamp": at.to_rfc3339(),
+            "created_at": at.to_rfc3339(), "properties": properties.to_string(),
+            "elements_chain": "", "person_id": Uuid::from_u128(0xaaaa << 64 | u128::from(person)),
+            "person_created_at": "2024-01-01 00:00:00", "person_properties": "{}",
+            "person_mode": "full", "group_0": format!("g{}", person / 10), "group_1": "",
+            "group_2": "", "group_3": "", "group_4": "", "session_id": session,
+            "historical_migration": false, "version": 1,
+        })
+    }
+
+    async fn flag(&self, id: &Value) -> Value {
+        self.ok("GET", &format!("feature_flags/{id}"), Value::Null)
+            .await
+    }
+}
+
+fn event(name: &str) -> Value {
+    json!({"kind": "EventsNode", "event": name})
+}
+
+fn sum(name: &str, property: &str) -> Value {
+    json!({"kind": "EventsNode", "event": name, "math": "sum", "math_property": property})
+}
+
+fn mean(source: Value) -> Value {
+    json!({"kind": "ExperimentMetric", "metric_type": "mean", "source": source})
+}
+
+#[tokio::test]
+async fn from_draft_to_shipped() {
+    let api = Api::start().await;
+    let made = api
+        .create(json!({
+            "description": "Is green better?",
+            "metrics": [mean(event("buy"))],
+            "feature_flag": {"filters": {"multivariate": {"variants": [
+                {"key": "control", "rollout_percentage": 34},
+                {"key": "green", "rollout_percentage": 33},
+                {"key": "blue", "split_percent": 33},
+            ]}, "groups": [{"rollout_percentage": 80}]}},
+        }))
+        .await;
+    let id = &made["id"];
+    let at = |action: &str| format!("experiments/{id}/{action}");
+    assert_eq!(made["status"], "draft");
+    assert_eq!(made["feature_flag_key"], "button");
+    assert_eq!(made["feature_flag"]["active"], false);
+    assert_eq!(made["parameters"]["rollout_percentage"], 80);
+    assert_eq!(
+        made["parameters"]["feature_flag_variants"][2]["rollout_percentage"],
+        33
+    );
+    assert_eq!(made["stats_config"]["method"], "bayesian");
+    assert_eq!(made["exposure_criteria"]["filterTestAccounts"], true);
+    assert_eq!(made["created_by"]["id"], 1);
+    assert!(made["metrics"][0]["uuid"].is_string());
+    let flag = &made["feature_flag"]["id"];
+
+    // The flags know their experiments.
+    let shown = api.flag(flag).await;
+    assert_eq!(shown["experiment_set"], json!([id]));
+    assert_eq!(
+        shown["experiment_set_metadata"],
+        json!([{"id": id, "name": "Button"}])
+    );
+    let list = api
+        .ok("GET", "feature_flags?type=experiment", Value::Null)
+        .await;
+    assert_eq!(list["count"], 1);
+
+    api.refused("POST", &at("pause"), Value::Null, "not been launched")
+        .await;
+    api.refused("POST", &at("end"), Value::Null, "not been launched")
+        .await;
+    api.refused("POST", &at("archive"), Value::Null, "must be ended")
+        .await;
+
+    // A draft can still change its variants.
+    let two = json!([{"key": "control", "rollout_percentage": 50}, {"key": "green", "rollout_percentage": 50}]);
+    let change = json!({"feature_flag": {"filters": {"multivariate": {"variants": two}}}});
+    let changed = api.ok("PATCH", &format!("experiments/{id}/"), change).await;
+    assert_eq!(
+        changed["parameters"]["feature_flag_variants"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(changed["parameters"]["rollout_percentage"], 80);
+
+    let running = api.ok("POST", &at("launch/"), json!({})).await;
+    assert_eq!(running["status"], "running");
+    assert_eq!(running["feature_flag"]["active"], true);
+    api.refused("POST", &at("launch"), Value::Null, "already been launched")
+        .await;
+    let one = json!([{"key": "control", "rollout_percentage": 100}]);
+    let change = json!({"feature_flag": {"filters": {"multivariate": {"variants": one}}},
+        "update_feature_flag_params": true});
+    api.refused("PATCH", &format!("experiments/{id}"), change, "at least 2")
+        .await;
+    let delete = json!({"deleted": true});
+    api.refused(
+        "PATCH",
+        &format!("feature_flags/{flag}"),
+        delete,
+        "\"Button\" (ID",
+    )
+    .await;
+    let filters = json!({"filters": {"multivariate": {"variants": one}}});
+    api.refused(
+        "PATCH",
+        &format!("feature_flags/{flag}"),
+        filters,
+        "'green'",
+    )
+    .await;
+
+    let paused = api.ok("POST", &at("pause"), Value::Null).await;
+    assert_eq!(
+        (&paused["status"], &paused["feature_flag"]["active"]),
+        (&json!("paused"), &json!(false))
+    );
+    api.refused("POST", &at("pause"), Value::Null, "already paused")
+        .await;
+    let list = api
+        .ok(
+            "GET",
+            "experiments?status=paused&search=BUTT&order=-duration",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(list["results"][0]["id"], *id);
+    let list = api
+        .ok("GET", "experiments?status=running", Value::Null)
+        .await;
+    assert_eq!(list["count"], 0);
+    assert_eq!(
+        api.ok("POST", &at("resume"), Value::Null).await["status"],
+        "running"
+    );
+
+    let wrong = json!({"variant_key": "red"});
+    api.refused("POST", &at("ship_variant"), wrong, "not found")
+        .await;
+    let ship = json!({"variant_key": "green", "conclusion": "won", "release_to_everyone": true});
+    let shipped = api.ok("POST", &at("ship_variant"), ship).await;
+    assert_eq!(
+        (&shipped["status"], &shipped["conclusion"]),
+        (&json!("stopped"), &json!("won"))
+    );
+    let filters = &shipped["feature_flag"]["filters"];
+    assert_eq!(
+        filters["multivariate"]["variants"][1]["rollout_percentage"],
+        100
+    );
+    assert_eq!(
+        filters["multivariate"]["variants"][0]["rollout_percentage"],
+        0
+    );
+    assert_eq!(filters["groups"].as_array().unwrap().len(), 2);
+    assert_eq!(filters["groups"][0]["rollout_percentage"], 100);
+    api.refused("POST", &at("end"), Value::Null, "already ended")
+        .await;
+
+    // The flag still serves people, so it only goes too if somebody says so.
+    let kept = api.ok("POST", &at("archive"), Value::Null).await;
+    assert_eq!(
+        (&kept["archived"], &kept["feature_flag"]["archived"]),
+        (&json!(true), &json!(false))
+    );
+    api.ok("POST", &at("unarchive"), Value::Null).await;
+    let disable = json!({"disable_feature_flag": true});
+    let gone = api.ok("POST", &at("archive"), disable).await;
+    assert_eq!(gone["feature_flag"]["archived"], true);
+    assert_eq!(api.ok("GET", "experiments", Value::Null).await["count"], 0);
+    assert_eq!(
+        api.ok("GET", "experiments?archived=true", Value::Null)
+            .await["count"],
+        1
+    );
+    let back = api.ok("POST", &at("unarchive"), Value::Null).await;
+    assert_eq!(back["feature_flag"]["archived"], false);
+    assert_eq!(back["feature_flag"]["active"], false);
+
+    let draft = api.ok("POST", &at("reset"), Value::Null).await;
+    assert_eq!(
+        (&draft["status"], &draft["conclusion"]),
+        (&json!("draft"), &Value::Null)
+    );
+    let log = api.ok("GET", &at("activity?limit=50"), Value::Null).await;
+    let actions: Vec<&str> = log["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["activity"].as_str().unwrap())
+        .collect();
+    for expected in ["created", "updated", "paused", "resumed", "variant_shipped"] {
+        assert!(actions.contains(&expected), "{actions:?}");
+    }
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|action| **action == "created")
+            .count(),
+        1
+    );
+
+    api.ok("PATCH", &format!("experiments/{id}"), delete_body())
+        .await;
+    assert_eq!(
+        api.call("GET", &format!("experiments/{id}"), Value::Null)
+            .await
+            .0,
+        404
+    );
+    let restored = api
+        .ok(
+            "PATCH",
+            &format!("experiments/{id}"),
+            json!({"deleted": false}),
+        )
+        .await;
+    assert_eq!(restored["deleted"], false);
+}
+
+fn delete_body() -> Value {
+    json!({"deleted": true})
+}
+
+#[tokio::test]
+async fn copies_holdouts_and_shared_metrics() {
+    let api = Api::start().await;
+    let wrong = json!({"name": "Half", "filters": [{"rollout_percentage": 120}]});
+    api.refused("POST", "experiment_holdouts/", wrong, "between 0 and 100")
+        .await;
+    let half = json!({"name": "Half", "filters": [{"properties": [], "rollout_percentage": 5}]});
+    let holdout = api.ok("POST", "experiment_holdouts/", half).await;
+    let key = format!("holdout-{}", holdout["id"]);
+    assert_eq!(holdout["filters"][0]["variant"], key);
+
+    let query = mean(sum("buy", "price"));
+    let shared = json!({"name": "Revenue", "query": query});
+    let shared = api.ok("POST", "experiment_saved_metrics/", shared).await;
+    let again = json!({"name": "REVENUE", "query": query});
+    api.refused("POST", "experiment_saved_metrics/", again, "already exists")
+        .await;
+    let old = json!({"name": "Old", "query": {"kind": "ExperimentTrendsQuery"}});
+    api.refused("POST", "experiment_saved_metrics/", old, "legacy")
+        .await;
+
+    let first = mean(event("buy"));
+    let made = api
+        .create(json!({
+            "holdout_id": holdout["id"], "metrics": [first],
+            "saved_metrics_ids": [{"id": shared["id"], "metadata": {"type": "secondary"}}],
+        }))
+        .await;
+    let id = &made["id"];
+    assert_eq!(made["holdout"]["name"], "Half");
+    let stored = &made["feature_flag"]["filters"]["holdout"];
+    assert_eq!(
+        *stored,
+        json!({"id": holdout["id"], "exclusion_percentage": 5})
+    );
+    assert_eq!(made["saved_metrics"][0]["name"], "Revenue");
+    assert_eq!(
+        made["saved_metrics"][0]["query"]["uuid"],
+        shared["query"]["uuid"]
+    );
+
+    // The share of the holdout is that in the flags.
+    let path = format!("experiment_holdouts/{}", holdout["id"]);
+    api.ok(
+        "PATCH",
+        &path,
+        json!({"filters": [{"rollout_percentage": 10}]}),
+    )
+    .await;
+    let flag = api.flag(&made["feature_flag"]["id"]).await;
+    assert_eq!(flag["filters"]["holdout"]["exclusion_percentage"], 10);
+
+    // A copy has metrics of its own, and keeps the shared ones.
+    let copy = json!({"feature_flag_key": "button-2"});
+    let copy = api
+        .ok("POST", &format!("experiments/{id}/duplicate/"), copy)
+        .await;
+    assert_eq!(
+        (&copy["name"], &copy["status"]),
+        (&json!("Button (Copy)"), &json!("draft"))
+    );
+    assert_eq!(copy["feature_flag"]["key"], "button-2");
+    assert_ne!(copy["metrics"][0]["uuid"], made["metrics"][0]["uuid"]);
+    assert_eq!(copy["saved_metrics"][0]["saved_metric"], shared["id"]);
+    let again = api
+        .ok("POST", &format!("experiments/{id}/duplicate"), Value::Null)
+        .await;
+    assert_eq!(again["name"], "Button (Copy) 1");
+    assert_eq!(again["feature_flag"]["id"], made["feature_flag"]["id"]);
+
+    // To another project of the caller, without the shared metric. Not to a foreign one.
+    let path = format!("experiments/{id}/copy_to_project/");
+    let there = json!({"target_team_id": api.second.id});
+    let there = api.ok("POST", &path, there).await;
+    assert_eq!(there["feature_flag"]["team_id"], api.second.id.0);
+    assert_eq!(there["saved_metrics"], json!([]));
+    let foreign = json!({"target_team_id": api.foreign.id});
+    assert_eq!(api.call("POST", &path, foreign).await.0, 404);
+
+    let path = format!("experiment_saved_metrics/{}", shared["id"]);
+    let changed = api
+        .ok("PATCH", &path, json!({"description": "All of it"}))
+        .await;
+    assert_eq!(changed["linked_experiments"].as_array().unwrap().len(), 3);
+    assert_eq!(api.call("DELETE", &path, Value::Null).await.0, 204);
+    assert_eq!(api.call("GET", &path, Value::Null).await.0, 404);
+    let path = format!("experiment_holdouts/{}", holdout["id"]);
+    assert_eq!(api.call("DELETE", &path, Value::Null).await.0, 204);
+    let left = api
+        .ok("GET", &format!("experiments/{id}"), Value::Null)
+        .await;
+    assert_eq!(
+        (&left["holdout"], &left["saved_metrics"]),
+        (&Value::Null, &json!([]))
+    );
+    assert_eq!(left["feature_flag"]["filters"]["holdout"], Value::Null);
+}
+
+#[tokio::test]
+async fn bad_input() {
+    let api = Api::start().await;
+    let body = |fields: Value| {
+        let mut body = json!({"name": "X", "feature_flag_key": "x", "allow_unknown_events": true});
+        for (key, value) in fields.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        body
+    };
+    let variants = |keys: &[&str]| {
+        let variants: Vec<Value> = keys
+            .iter()
+            .map(|key| json!({"key": key, "rollout_percentage": 100 / keys.len()}))
+            .collect();
+        json!({"filters": {"multivariate": {"variants": variants}}})
+    };
+    for (fields, expected) in [
+        (json!({"name": null}), "required"),
+        (json!({"name": " "}), "blank"),
+        (json!({"feature_flag_key": ""}), "required"),
+        (json!({"feature_flag_key": "a b"}), "Only letters"),
+        (json!({"feature_flag": variants(&["only"])}), "at least 2"),
+        (
+            json!({"type": "web", "feature_flag": variants(&["a", "b"])}),
+            "'control'",
+        ),
+        (json!({"type": "other"}), "not a valid choice"),
+        (json!({"metrics": {}}), "must be a list"),
+        (
+            json!({"metrics": [{"kind": "ExperimentMetric"}]}),
+            "index 0",
+        ),
+        (
+            json!({"metrics": [mean(json!({"kind": "ActionsNode", "id": 999999999}))]}),
+            "Action(s)",
+        ),
+        (
+            json!({"metrics": [mean(event("nothing"))], "allow_unknown_events": false}),
+            "'nothing'",
+        ),
+        (
+            json!({"stats_config": {"method": "magic"}}),
+            "Invalid stats method",
+        ),
+        (
+            json!({"stats_config": {"baseline_variant_key": "z"}}),
+            "Invalid baseline",
+        ),
+        (
+            json!({"excluded_variants": ["control"]}),
+            "baseline variant",
+        ),
+        (json!({"excluded_variants": ["z"]}), "unknown variants"),
+        (json!({"excluded_variants": ["test"]}), "at least one test"),
+        (json!({"exposure_criteria": {"x": 1}}), "unknown key"),
+        (json!({"holdout_id": 999999999}), "does not exist"),
+        (
+            json!({"saved_metrics_ids": [{"id": 999999999}]}),
+            "does not exist",
+        ),
+        (json!({"conclusion": "maybe"}), "not a valid choice"),
+        (
+            json!({"running_time_calculation": {"x": 1}}),
+            "unknown keys",
+        ),
+        (json!({"end_date": "2026-01-01T00:00:00Z"}), "not started"),
+        (
+            json!({"start_date": "2026-01-02T00:00:00Z", "end_date": "2026-01-01T00:00:00Z"}),
+            "after start",
+        ),
+    ] {
+        api.refused("POST", "experiments/", body(fields), expected)
+            .await;
+    }
+    // Nothing is left of those, also no flag.
+    assert_eq!(api.ok("GET", "experiments", Value::Null).await["count"], 0);
+    assert_eq!(
+        api.ok("GET", "feature_flags", Value::Null).await["count"],
+        0
+    );
+
+    // Without `control`, the first variant is the baseline, and that is written down.
+    let made = api
+        .ok(
+            "POST",
+            "experiments",
+            body(json!({"feature_flag": variants(&["a", "b"])})),
+        )
+        .await;
+    assert_eq!(made["stats_config"]["baseline_variant_key"], "a");
+    let path = format!("experiments/{}", made["id"]);
+    let stale = json!({"name": "Y", "version": made["version"].as_i64().unwrap() - 1});
+    assert_eq!(api.call("PATCH", &path, stale).await.0, 409);
+    api.refused(
+        "PATCH",
+        &path,
+        json!({"feature_flag_key": "z"}),
+        "Can't update",
+    )
+    .await;
+    api.refused("GET", "experiments?order=x", Value::Null, "Invalid order")
+        .await;
+    api.refused("GET", "experiments?status=x", Value::Null, "not a status")
+        .await;
+    assert_eq!(api.call("DELETE", &path, Value::Null).await.0, 405);
+
+    let query = |id: &Value, metric: Value| json!({"kind": "ExperimentQuery", "experiment_id": id, "metric": metric});
+    let (status, answer) = api.query(query(&made["id"], mean(event("buy")))).await;
+    assert_eq!(status, 400, "a draft has no results: {answer}");
+    api.ok("POST", &format!("{path}/launch"), Value::Null).await;
+    for (source, expected) in [
+        (
+            json!({"kind": "EventsNode", "event": "x", "math": "hogql", "math_hogql": "sum(a) / count()"}),
+            "single aggregation",
+        ),
+        (
+            json!({"kind": "EventsNode", "event": "x", "math": "hogql", "math_hogql": "sum("}),
+            "",
+        ),
+        (
+            json!({"kind": "EventsNode", "event": "x", "properties": [{"type": "event", "key": "a", "operator": "odd", "value": 1}]}),
+            "",
+        ),
+    ] {
+        let (status, answer) = api.query(query(&made["id"], mean(source))).await;
+        assert_eq!(status, 400, "{answer}");
+        assert!(
+            answer["detail"].as_str().unwrap().contains(expected),
+            "{answer}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn access() {
+    let api = Api::start().await;
+    let made = api.create(json!({})).await;
+    let shared = json!({"name": "M", "query": mean(event("buy"))});
+    let shared = api.ok("POST", "experiment_saved_metrics", shared).await;
+    let holdout = json!({"name": "H", "filters": [{"rollout_percentage": 5}]});
+    let holdout = api.ok("POST", "experiment_holdouts", holdout).await;
+    let team = api.team.id;
+    let own = [
+        format!("experiments/{}", made["id"]),
+        format!("experiment_saved_metrics/{}", shared["id"]),
+        format!("experiment_holdouts/{}", holdout["id"]),
+    ];
+    let stranger = format!("Test {}", api.foreign.id);
+    let reader = format!("Test {team} member readonly");
+    for rest in &own {
+        let path = format!("/api/projects/{team}/{rest}");
+        assert_eq!(api.send(None, "GET", &path, Value::Null).await.0, 401);
+        assert_eq!(
+            api.send(Some(&stranger), "GET", &path, Value::Null).await.0,
+            404
+        );
+        assert_eq!(
+            api.send(Some(&reader), "GET", &path, Value::Null).await.0,
+            200
+        );
+        let change = json!({"name": "Mine"});
+        assert_eq!(
+            api.send(Some(&reader), "PATCH", &path, change.clone())
+                .await
+                .0,
+            403
+        );
+        // The same id below another project of the same person.
+        let other = format!("/api/projects/{}/{rest}", api.second.id);
+        assert_eq!(
+            api.send(Some(&api.auth()), "GET", &other, Value::Null)
+                .await
+                .0,
+            404
+        );
+        assert_eq!(
+            api.send(Some(&api.auth()), "PATCH", &other, change).await.0,
+            404
+        );
+    }
+    for action in ["launch", "pause", "end", "archive", "reset", "duplicate"] {
+        let path = format!("/api/projects/{team}/{}/{action}", own[0]);
+        assert_eq!(
+            api.send(Some(&reader), "POST", &path, Value::Null).await.0,
+            403,
+            "{action}"
+        );
+        let other = format!("/api/projects/{}/{}/{action}", api.second.id, own[0]);
+        assert_eq!(
+            api.send(Some(&api.auth()), "POST", &other, Value::Null)
+                .await
+                .0,
+            404,
+            "{action}"
+        );
+    }
+    // Neither can another project's experiment use them, or ask for results.
+    for fields in [
+        json!({"holdout_id": holdout["id"]}),
+        json!({"saved_metrics_ids": [{"id": shared["id"]}]}),
+    ] {
+        let mut body = json!({"name": "X", "feature_flag_key": "x"});
+        for (key, value) in fields.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        let path = format!("/api/projects/{}/experiments", api.second.id);
+        assert_eq!(
+            api.send(Some(&api.auth()), "POST", &path, body).await.0,
+            400
+        );
+    }
+    let path = format!("/api/environments/{}/query/", api.second.id);
+    for kind in ["ExperimentQuery", "ExperimentExposureQuery"] {
+        let query = json!({"query": {"kind": kind, "experiment_id": made["id"], "metric": mean(event("buy"))}});
+        assert_eq!(
+            api.send(Some(&api.auth()), "POST", &path, query).await.0,
+            404
+        );
+    }
+}
+
+/// 60 people for each of two variants, whose numbers can be counted by hand.
+async fn with_events(api: &Api) -> (Value, DateTime<Utc>) {
+    let start = Utc::now() - Duration::days(20);
+    let made = api
+        .create(json!({"start_date": start.to_rfc3339(), "exposure_criteria": {"filterTestAccounts": true}}))
+        .await;
+    assert_eq!(made["status"], "running");
+    let first = start + Duration::days(1);
+    let hours = |hours: i64| first + Duration::hours(hours);
+    let mut rows = Vec::new();
+    let shown =
+        |variant: &str| json!({"$feature_flag": "button", "$feature_flag_response": variant});
+    for person in 0..120_u32 {
+        let variant = if person < 60 { "control" } else { "test" };
+        let place = person % 60;
+        rows.push(api.event(person, "$feature_flag_called", first, shown(variant)));
+        // Before they saw it.
+        rows.push(api.event(person, "buy", hours(-2), json!({"price": place})));
+        rows.push(api.event(person, "visit", hours(1), json!({})));
+        // 20 of control and 30 of test buy, for 10 each, and for 20 two days later.
+        if place < if variant == "test" { 30 } else { 20 } {
+            rows.push(api.event(person, "buy", hours(2), json!({"price": 10})));
+            rows.push(api.event(person, "buy", hours(50), json!({"price": 20})));
+        }
+    }
+    // Saw both, saw a variant that is not one, saw another flag, and is on the team.
+    rows.push(api.event(500, "$feature_flag_called", first, shown("control")));
+    rows.push(api.event(500, "$feature_flag_called", hours(1), shown("test")));
+    rows.push(api.event(500, "buy", hours(2), json!({"price": 1000})));
+    rows.push(api.event(501, "$feature_flag_called", first, shown("other")));
+    let other = json!({"$feature_flag": "menu", "$feature_flag_response": "test"});
+    rows.push(api.event(502, "$feature_flag_called", first, other));
+    let mut local = shown("test");
+    local["$host"] = "localhost".into();
+    rows.push(api.event(503, "$feature_flag_called", first, local));
+    api.insert(&rows).await;
+    (made, first)
+}
+
+fn counts(answer: &Value) -> [Value; 6] {
+    let (control, test) = (&answer["baseline"], &answer["variant_results"][0]);
+    assert_eq!(
+        (&control["key"], &test["key"]),
+        (&json!("control"), &json!("test"))
+    );
+    [control, test]
+        .map(|one| [&one["number_of_samples"], &one["sum"], &one["sum_squares"]])
+        .concat()
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap()
+}
+
+fn numbers<const N: usize>(numbers: [i64; N]) -> [Value; N] {
+    numbers.map(|number| json!(number))
+}
+
+#[tokio::test]
+async fn results_of_all_metrics() {
+    let api = Api::start().await;
+    let (made, _) = with_events(&api).await;
+    let id = &made["id"];
+
+    // Mean: the number of events, and the sum of a property.
+    let answer = api
+        .result(id, json!({"metric_type": "mean", "source": event("buy")}))
+        .await;
+    assert_eq!(counts(&answer), numbers([60, 40, 80, 60, 60, 120]));
+    let test = &answer["variant_results"][0];
+    assert_eq!(test["method"], "bayesian");
+    let chance = test["chance_to_win"].as_f64().unwrap();
+    assert!((0.92..0.94).contains(&chance), "{test}");
+    let revenue = json!({"metric_type": "mean", "source": sum("buy", "price")});
+    let answer = api.result(id, revenue.clone()).await;
+    assert_eq!(counts(&answer), numbers([60, 600, 18_000, 60, 900, 27_000]));
+
+    // Only what happens within a day, and with a limit for large values.
+    let mut day = revenue.clone();
+    day["conversion_window"] = 1.into();
+    day["conversion_window_unit"] = "day".into();
+    let answer = api.result(id, day).await;
+    assert_eq!(counts(&answer), numbers([60, 200, 2_000, 60, 300, 3_000]));
+    let mut limited = revenue.clone();
+    limited["upper_bound_percentile"] = json!(0.5);
+    let answer = api.result(id, limited).await;
+    assert_eq!(counts(&answer), numbers([60, 0, 0, 60, 0, 0]));
+    assert_eq!(
+        answer["baseline"]["validation_failures"],
+        json!(["baseline-mean-is-zero"])
+    );
+    let mut reached = json!({"metric_type": "mean", "source": event("buy"), "threshold": 2});
+    let answer = api.result(id, reached.clone()).await;
+    assert_eq!(counts(&answer), numbers([60, 20, 20, 60, 30, 30]));
+    reached["threshold"] = 3.into();
+    assert_eq!(
+        counts(&api.result(id, reached).await),
+        numbers([60, 0, 0, 60, 0, 0])
+    );
+
+    // Other ways to count.
+    for (math, expected) in [
+        (
+            json!({"math": "max", "math_property": "price"}),
+            [60, 400, 8_000, 60, 600, 12_000],
+        ),
+        (
+            json!({"math": "avg", "math_property": "price"}),
+            [60, 300, 4_500, 60, 450, 6_750],
+        ),
+        (json!({"math": "dau"}), [60, 20, 20, 60, 30, 30]),
+        (json!({"math": "unique_session"}), [60, 20, 20, 60, 30, 30]),
+        (
+            json!({"math": "hogql", "math_hogql": "sum(toFloat(properties.price) * 2)"}),
+            [60, 1_200, 72_000, 60, 1_800, 108_000],
+        ),
+        (
+            json!({"math": "hogql", "math_hogql": "count()"}),
+            [60, 40, 80, 60, 60, 120],
+        ),
+        (
+            json!({"properties": [{"type": "event", "key": "price", "operator": "gt", "value": 15}]}),
+            [60, 20, 20, 60, 30, 30],
+        ),
+    ] {
+        let mut source = event("buy");
+        for (key, value) in math.as_object().unwrap() {
+            source[key] = value.clone();
+        }
+        let answer = api
+            .result(id, json!({"metric_type": "mean", "source": source}))
+            .await;
+        assert_eq!(counts(&answer), numbers(expected), "{math}");
+    }
+
+    // Funnel: visit, then buy. Nobody buys first.
+    let funnel = |steps: [&str; 2]| json!({"metric_type": "funnel", "series": steps.map(event)});
+    let answer = api.result(id, funnel(["visit", "buy"])).await;
+    assert_eq!(counts(&answer), numbers([60, 20, 20, 60, 30, 30]));
+    assert_eq!(answer["baseline"]["step_counts"], json!([60, 20]));
+    assert_eq!(answer["variant_results"][0]["step_counts"], json!([60, 30]));
+    let answer = api.result(id, funnel(["buy", "visit"])).await;
+    assert_eq!(answer["baseline"]["step_counts"], json!([20, 0]));
+    assert_eq!(
+        answer["baseline"]["validation_failures"],
+        json!(["not-enough-metric-data", "baseline-mean-is-zero"])
+    );
+    assert!(answer["variant_results"][0].get("chance_to_win").is_none());
+    let mut any = funnel(["buy", "visit"]);
+    any["funnel_order_type"] = "unordered".into();
+    assert_eq!(
+        counts(&api.result(id, any.clone()).await),
+        numbers([60, 20, 20, 60, 30, 30])
+    );
+    any["conversion_window"] = 3.into();
+    any["conversion_window_unit"] = "hour".into();
+    assert_eq!(
+        counts(&api.result(id, any).await),
+        numbers([60, 20, 20, 60, 30, 30])
+    );
+    let mut quick = funnel(["visit", "buy"]);
+    quick["conversion_window"] = 90.into();
+    quick["conversion_window_unit"] = "minute".into();
+    let answer = api.result(id, quick).await;
+    assert_eq!(answer["variant_results"][0]["step_counts"], json!([60, 0]));
+
+    // Ratio: money for each purchase.
+    let ratio = json!({"metric_type": "ratio", "numerator": sum("buy", "price"), "denominator": event("buy")});
+    let answer = api.result(id, ratio).await;
+    assert_eq!(counts(&answer), numbers([60, 600, 18_000, 60, 900, 27_000]));
+    let test = &answer["variant_results"][0];
+    assert_eq!(test["denominator_sum"], 60);
+    assert_eq!(test["denominator_sum_squares"], 120);
+    assert_eq!(test["numerator_denominator_sum_product"], 1_800);
+
+    // Retention: buys, and buys again two days later.
+    let retention = |from: i64, to: i64, start: Value| {
+        json!({
+            "metric_type": "retention", "start_event": start, "completion_event": event("buy"),
+            "retention_window_start": from, "retention_window_end": to,
+            "retention_window_unit": "day", "start_handling": "first_seen",
+        })
+    };
+    let answer = api.result(id, retention(2, 2, event("buy"))).await;
+    assert_eq!(counts(&answer), numbers([20, 20, 20, 30, 30, 30]));
+    assert_eq!(answer["baseline"]["denominator_sum"], 20);
+    let answer = api.result(id, retention(4, 9, event("buy"))).await;
+    assert_eq!(counts(&answer), numbers([20, 0, 0, 30, 0, 0]));
+    let mut exposed = retention(0, 5, json!({"kind": "ExperimentExposureNode"}));
+    exposed.as_object_mut().unwrap().remove("start_handling");
+    let answer = api.result(id, exposed).await;
+    assert_eq!(counts(&answer), numbers([60, 20, 20, 60, 30, 30]));
+}
+
+#[tokio::test]
+async fn settings_of_results() {
+    let api = Api::start().await;
+    let (made, first) = with_events(&api).await;
+    let id = &made["id"];
+    let path = format!("experiments/{id}");
+    let visits = json!({"metric_type": "mean", "source": event("buy")});
+
+    let config = json!({"stats_config": {"method": "frequentist", "frequentist": {"alpha": 0.2}}});
+    api.ok("PATCH", &path, config).await;
+    let answer = api.result(id, visits.clone()).await;
+    let test = &answer["variant_results"][0];
+    assert_eq!(test["method"], "frequentist");
+    // Welch's test for 20 and 30 of 60 people with two purchases each.
+    let p_value = test["p_value"].as_f64().unwrap();
+    assert!((0.13..0.15).contains(&p_value), "{test}");
+    assert_eq!(test["significant"], true);
+
+    // With what they bought before, the interval gets another width.
+    let width = |answer: &Value| {
+        let interval = &answer["variant_results"][0]["confidence_interval"];
+        interval[1].as_f64().unwrap() - interval[0].as_f64().unwrap()
+    };
+    let plain = width(
+        &api.result(
+            id,
+            json!({"metric_type": "mean", "source": sum("buy", "price")}),
+        )
+        .await,
+    );
+    let config = json!({"stats_config": {"method": "frequentist", "cuped": {"enabled": true, "lookback_days": 7}}});
+    api.ok("PATCH", &path, config).await;
+    let answer = api
+        .result(
+            id,
+            json!({"metric_type": "mean", "source": sum("buy", "price")}),
+        )
+        .await;
+    assert_eq!(answer["baseline"]["covariate_sum"], (0..60).sum::<i64>());
+    assert!(width(&answer) != plain);
+    api.ok(
+        "PATCH",
+        &path,
+        json!({"stats_config": {"baseline_variant_key": "test"}}),
+    )
+    .await;
+    let answer = api.result(id, visits.clone()).await;
+    assert_eq!(answer["baseline"]["key"], "test");
+
+    // Who saw both counts for the first.
+    let criteria = |value: Value| json!({"exposure_criteria": value, "stats_config": {}});
+    api.ok(
+        "PATCH",
+        &path,
+        criteria(json!({"multiple_variant_handling": "first_seen"})),
+    )
+    .await;
+    let answer = api.result(id, visits.clone()).await;
+    assert_eq!(counts(&answer)[..2], numbers([61, 41]));
+    api.ok(
+        "PATCH",
+        &path,
+        criteria(json!({"filterTestAccounts": false})),
+    )
+    .await;
+    assert_eq!(counts(&api.result(id, visits.clone()).await)[3], 61);
+
+    // Counting starts with a purchase: the one before the flag was called does not count.
+    let active = json!({"activation_config": {"kind": "ExperimentEventExposureConfig", "event": "buy", "properties": []}});
+    api.ok("PATCH", &path, criteria(active)).await;
+    let answer = api.result(id, visits.clone()).await;
+    assert_eq!(counts(&answer), numbers([20, 40, 80, 30, 60, 120]));
+    // An own event for the exposure has the variant in another property.
+    let own = json!({"exposure_config": {"kind": "ExperimentEventExposureConfig", "event": "seen", "properties": []}});
+    api.ok("PATCH", &path, criteria(own)).await;
+    let seen = |person, variant: &str| {
+        api.event(person, "seen", first, json!({"$feature/button": variant}))
+    };
+    api.insert(&[seen(1, "control"), seen(61, "test"), seen(62, "test")])
+        .await;
+    let answer = api.result(id, visits.clone()).await;
+    assert_eq!(counts(&answer), numbers([1, 2, 4, 2, 4, 8]));
+    assert!(
+        answer["baseline"]["validation_failures"]
+            .to_string()
+            .contains("not-enough-exposures")
+    );
+
+    // An action instead of an event.
+    let action: i64 = sqlx::query_scalar(
+        "INSERT INTO actions (project_id, name, steps) VALUES ($1, 'Buys', $2) RETURNING id",
+    )
+    .bind(api.team.project_id)
+    .bind(json!([{"event": "buy", "properties": [{"type": "event", "key": "price", "operator": "gt", "value": 15}]}]))
+    .fetch_one(&api.context.postgres)
+    .await
+    .unwrap();
+    api.ok("PATCH", &path, criteria(json!({}))).await;
+    let source = json!({"kind": "ActionsNode", "id": action});
+    let answer = api
+        .result(id, json!({"metric_type": "mean", "source": source}))
+        .await;
+    assert_eq!(counts(&answer), numbers([60, 20, 20, 60, 30, 30]));
+
+    // Only people whose window is over: with 30 days, nobody yet.
+    api.ok("PATCH", &path, json!({"only_count_matured_users": true}))
+        .await;
+    let mut late = visits.clone();
+    late["conversion_window"] = 30.into();
+    late["conversion_window_unit"] = "day".into();
+    assert_eq!(
+        counts(&api.result(id, late).await),
+        numbers([0, 0, 0, 0, 0, 0])
+    );
+
+    // What happens after the end does not count.
+    let end = first + Duration::hours(10);
+    api.ok(
+        "PATCH",
+        &path,
+        json!({"end_date": end.to_rfc3339(), "only_count_matured_users": false}),
+    )
+    .await;
+    assert_eq!(
+        counts(&api.result(id, visits).await),
+        numbers([60, 20, 20, 60, 30, 30])
+    );
+}
+
+#[tokio::test]
+async fn exposures_and_groups() {
+    let api = Api::start().await;
+    let (made, first) = with_events(&api).await;
+    let query = |id: &Value| json!({"kind": "ExperimentExposureQuery", "experiment_id": id});
+    let (status, answer) = api.query(query(&made["id"])).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(
+        answer["total_exposures"],
+        json!({"control": 60, "test": 60, "$multiple": 1})
+    );
+    let control = &answer["timeseries"][0];
+    assert_eq!(control["days"].as_array().unwrap().len(), 21);
+    let day = first.date_naive().to_string();
+    let place = control["days"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|d| *d == day)
+        .unwrap();
+    assert_eq!(control["exposure_counts"][place - 1], 0);
+    assert_eq!(control["exposure_counts"][20], 60);
+    assert_eq!(answer["sample_ratio_mismatch"]["p_value"], 1.0);
+
+    // For a flag on groups, the ten people of a group are one.
+    let start = made["start_date"].clone();
+    let grouped = json!({"name": "Groups", "feature_flag_key": "groups", "start_date": start,
+        "feature_flag": {"filters": {"aggregation_group_type_index": 0}}});
+    let grouped = api.ok("POST", "experiments", grouped).await;
+    let rows: Vec<Value> = (0..120)
+        .map(|person| {
+            let variant = if person < 60 { "control" } else { "test" };
+            let properties = json!({"$feature_flag": "groups", "$feature_flag_response": variant});
+            api.event(person, "$feature_flag_called", first, properties)
+        })
+        .collect();
+    api.insert(&rows).await;
+    let metric = json!({"metric_type": "mean", "source": event("buy")});
+    let answer = api.result(&grouped["id"], metric).await;
+    assert_eq!(counts(&answer), numbers([6, 40, 800, 6, 60, 1_200]));
+
+    let draft = api
+        .ok(
+            "POST",
+            "experiments",
+            json!({"name": "D", "feature_flag_key": "d"}),
+        )
+        .await;
+    let (status, answer) = api.query(query(&draft["id"])).await;
+    assert_eq!((status, &answer["timeseries"]), (200, &json!([])));
+}

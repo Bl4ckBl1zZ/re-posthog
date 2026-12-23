@@ -33,6 +33,7 @@ app-core = { path = "crates/core" }
 app-definitions = { path = "crates/definitions" }
 app-destinations = { path = "crates/destinations" }
 app-errors = { path = "crates/errors" }
+app-experiments = { path = "crates/experiments" }
 app-flags = { path = "crates/flags" }
 app-ingest = { path = "crates/ingest" }
 app-jobs = { path = "crates/jobs" }
@@ -70,6 +71,7 @@ hmac = "0.13.0"
 http-body-util = "0.1.5"
 hyper = "1.13.1"
 hyper-util = { version = "0.1.22", features = ["http1", "http2", "server-auto", "server-graceful", "service", "tokio"] }
+libm = "0.2"
 lettre = { version = "0.11.26", default-features = false, features = ["builder", "hostname", "ring", "smtp-transport", "tokio1", "tokio1-rustls", "webpki-roots"] }
 jiff = { version = "0.1.29", default-features = false, features = ["std"] }
 lz-str = "0.2.1"

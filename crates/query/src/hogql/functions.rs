@@ -414,7 +414,7 @@ pub(crate) fn names() -> impl Iterator<Item = &'static str> {
 }
 
 /// `sum`, `countIf`, but not `lower`.
-pub(crate) fn is_aggregate(name: &str) -> bool {
+pub fn is_aggregate(name: &str) -> bool {
     find(name).is_some_and(|(function, _)| function.kind == Kind::Aggregate)
 }
 

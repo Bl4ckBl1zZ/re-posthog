@@ -23,6 +23,7 @@ app-capture.workspace = true
 app-definitions.workspace = true
 app-destinations.workspace = true
 app-cohorts.workspace = true
+app-experiments.workspace = true
 app-flags.workspace = true
 app-ingest.workspace = true
 app-jobs.workspace = true

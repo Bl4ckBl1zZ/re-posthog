@@ -1,10 +1,10 @@
 //! Feature flag evaluation and remote config.
 
-mod api;
+pub mod api;
 mod config;
 mod dates;
 mod early;
-mod edit;
+pub mod edit;
 mod errors;
 pub mod evaluate;
 pub mod filters;
@@ -12,7 +12,7 @@ pub mod local;
 pub mod matching;
 pub mod model;
 mod people;
-mod record;
+pub mod record;
 pub mod request;
 pub mod response;
 mod schedule;

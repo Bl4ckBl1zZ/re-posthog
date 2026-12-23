@@ -2056,6 +2056,304 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/experiment_holdouts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the holdouts of a project. */
+        get: operations["listExperimentHoldouts"];
+        put?: never;
+        /** Creates a holdout. */
+        post: operations["createExperimentHoldout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiment_holdouts/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Returns a holdout. */
+        get: operations["getExperimentHoldout"];
+        put?: never;
+        post?: never;
+        /** Deletes a holdout. Its people take part in the experiments from then on. */
+        delete: operations["deleteExperimentHoldout"];
+        options?: never;
+        head?: never;
+        /** Changes a holdout, also in the flags of its experiments. */
+        patch: operations["updateExperimentHoldout"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiment_saved_metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the shared metrics of a project. */
+        get: operations["listExperimentSavedMetrics"];
+        put?: never;
+        /** Creates a shared metric. */
+        post: operations["createExperimentSavedMetric"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiment_saved_metrics/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Returns a shared metric. */
+        get: operations["getExperimentSavedMetric"];
+        put?: never;
+        post?: never;
+        /** Deletes a shared metric, also from its experiments. */
+        delete: operations["deleteExperimentSavedMetric"];
+        options?: never;
+        head?: never;
+        /** Changes a shared metric, in all experiments that use it. */
+        patch: operations["updateExperimentSavedMetric"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the experiments of a project. */
+        get: operations["listExperiments"];
+        put?: never;
+        /** Creates an experiment, and its flag if there is none with the key. */
+        post: operations["createExperiment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiments/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Returns an experiment. */
+        get: operations["getExperiment"];
+        put?: never;
+        post?: never;
+        /** Not allowed, as in PostHog: an experiment is deleted by changing `deleted`. */
+        delete: operations["deleteExperiment"];
+        options?: never;
+        head?: never;
+        /** Changes an experiment. `deleted` deletes and restores it. */
+        patch: operations["updateExperiment"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiments/{id}/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What happened to an experiment. */
+        get: operations["getExperimentActivity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiments/{id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Archives an experiment that has ended. */
+        post: operations["archiveExperiment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiments/{id}/copy_to_project": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Copies an experiment to another project, as a draft without its shared metrics. */
+        post: operations["copyExperimentToProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiments/{id}/duplicate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Makes a new draft with the same settings. */
+        post: operations["duplicateExperiment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiments/{id}/end": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ends an experiment. Its flag does not change. */
+        post: operations["endExperiment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiments/{id}/launch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Starts a draft, and enables its flag. */
+        post: operations["launchExperiment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiments/{id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Disables the flag of a running experiment. */
+        post: operations["pauseExperiment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiments/{id}/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Makes an experiment a draft again, so that it can be repeated. */
+        post: operations["resetExperiment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiments/{id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Enables the flag of a paused experiment. */
+        post: operations["resumeExperiment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiments/{id}/ship_variant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Gives everybody one variant, and ends the experiment. */
+        post: operations["shipExperimentVariant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiments/{id}/unarchive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Brings an archived experiment back, and its flag if it was archived with it. */
+        post: operations["unarchiveExperiment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/feature_flags": {
         parameters: {
             query?: never;
@@ -3761,6 +4059,13 @@ export interface components {
          * @enum {string}
          */
         AnnotationScope: "dashboard_item" | "dashboard" | "project" | "organization";
+        Archiving: {
+            /**
+             * @description Disables and archives the flag too, even if it is enabled.
+             * @default false
+             */
+            disable_feature_flag: boolean;
+        };
         /** @description As in PostHog, though only people can be assigned. */
         Assignee: {
             /** Format: int64 */
@@ -4005,6 +4310,22 @@ export interface components {
             failed: components["schemas"]["NotCopied"][];
             success: components["schemas"]["Copied"][];
         };
+        Copying: {
+            /**
+             * @description Without one, both experiments use the same flag.
+             * @default null
+             */
+            feature_flag_key: string | null;
+            /** @default null */
+            name: string | null;
+        };
+        CopyingTo: {
+            /** @description Without one, the key of the source. A flag with the key is used if there is one. */
+            feature_flag_key?: string | null;
+            name?: string | null;
+            /** Format: int64 */
+            target_team_id: number;
+        };
         CreateEnvironment: {
             name: string;
         };
@@ -4219,6 +4540,15 @@ export interface components {
             /** @description Must be there exactly once. */
             old: string;
         };
+        Ending: {
+            /**
+             * @description `won`, `lost`, `inconclusive`, `stopped_early` or `invalid`.
+             * @default null
+             */
+            conclusion: string | null;
+            /** @default null */
+            conclusion_comment: string | null;
+        };
         /**
          * @description An environment, called team in PostHog. It has the token, and all events
          *     belong to it.
@@ -4414,6 +4744,140 @@ export interface components {
             /** Format: uuid */
             uuid: string;
         };
+        /** @description What to change. What is absent stays as it is. */
+        ExperimentChange: {
+            /**
+             * @description Allows metrics on events that this project has not received yet.
+             * @default false
+             */
+            allow_unknown_events: boolean;
+            /** @default null */
+            archived: boolean | null;
+            /** @default null */
+            conclusion: string | null;
+            /** @default null */
+            conclusion_comment: string | null;
+            /** @default null */
+            deleted: boolean | null;
+            /** @default null */
+            description: string | null;
+            /** @default null */
+            end_date: string | null;
+            /** @default null */
+            excluded_variants: string[] | null;
+            exposure_criteria?: Record<string, never> | null;
+            /**
+             * @description `filters` with variants, share, payloads and group type, and
+             *     `ensure_experience_continuity`. For a new flag, and for the flag of a draft.
+             */
+            feature_flag?: Record<string, never> | null;
+            /**
+             * @description Only when creating. A flag with this key is used, or a new one is made.
+             * @default null
+             */
+            feature_flag_key: string | null;
+            /**
+             * Format: int64
+             * @default null
+             */
+            holdout_id: number | null;
+            /** @default null */
+            metrics: Record<string, never>[] | null;
+            /** @default null */
+            metrics_secondary: Record<string, never>[] | null;
+            /** @default null */
+            name: string | null;
+            /** @default null */
+            only_count_matured_users: boolean | null;
+            parameters?: Record<string, never> | null;
+            /** @default null */
+            primary_metrics_ordered_uuids: string[] | null;
+            running_time_calculation?: Record<string, never> | null;
+            /**
+             * @description Shared metrics, each with `id` and `metadata`, whose `type` is `primary` or
+             *     `secondary`. The list replaces the stored one.
+             * @default null
+             */
+            saved_metrics_ids: Record<string, never>[] | null;
+            scheduling_config?: Record<string, never> | null;
+            /** @default null */
+            secondary_metrics_ordered_uuids: string[] | null;
+            /**
+             * @description Setting it starts a draft.
+             * @default null
+             */
+            start_date: string | null;
+            stats_config?: Record<string, never> | null;
+            /** @default null */
+            tags: string[] | null;
+            /**
+             * @description `product` or `web`. Only when creating.
+             * @default null
+             */
+            type: string | null;
+            /**
+             * @description Changes the flag of a running experiment too.
+             * @default false
+             */
+            update_feature_flag_params: boolean;
+            /**
+             * Format: int32
+             * @description The version that was edited. If somebody changed the experiment since, the
+             *     change is refused.
+             * @default null
+             */
+            version: number | null;
+        };
+        /** @description An experiment, in the format of PostHog's API. */
+        ExperimentView: {
+            archived: boolean;
+            conclusion?: string | null;
+            conclusion_comment?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            created_by?: Record<string, never> | null;
+            deleted: boolean;
+            description?: string | null;
+            /** Format: date-time */
+            end_date?: string | null;
+            excluded_variants: string[];
+            /** Format: int64 */
+            exposure_cohort?: number | null;
+            exposure_criteria: Record<string, never>;
+            feature_flag: components["schemas"]["FlagSummary"];
+            feature_flag_key: string;
+            filters: Record<string, never>;
+            holdout?: Record<string, never> | null;
+            /** Format: int64 */
+            holdout_id?: number | null;
+            /** Format: int64 */
+            id: number;
+            is_legacy: boolean;
+            metrics: Record<string, never>[];
+            metrics_secondary: Record<string, never>[];
+            name: string;
+            only_count_matured_users: boolean;
+            /** @description Also has the variants and the share of the flag, for old clients. */
+            parameters: Record<string, never>;
+            primary_metrics_ordered_uuids?: string[] | null;
+            running_time_calculation: Record<string, never>;
+            saved_metrics: Record<string, never>[];
+            scheduling_config: Record<string, never>;
+            secondary_metrics: Record<string, never>[];
+            secondary_metrics_ordered_uuids?: string[] | null;
+            /** Format: date-time */
+            start_date?: string | null;
+            stats_config: Record<string, never>;
+            /** @description `draft`, `running`, `paused` or `stopped`. */
+            status: string;
+            tags: string[];
+            type: string;
+            /** Format: date-time */
+            updated_at: string;
+            user_access_level: string;
+            /** Format: int32 */
+            version: number;
+        };
         /**
          * @description For a new export everything but the lists, the endpoint and the prefix is needed. For
          *     a change, what is absent stays as it is.
@@ -4547,7 +5011,9 @@ export interface components {
             evaluation_contexts: string[];
             /** @description `all`, `client` or `server`. */
             evaluation_runtime: string;
-            experiment_set: Record<string, never>[];
+            /** @description Ids of the experiments on this flag. */
+            experiment_set: number[];
+            /** @description Their ids and names. */
             experiment_set_metadata: Record<string, never>[];
             /** @description Early access features: `id`, `name` and `stage`. */
             features: Record<string, never>[];
@@ -4637,6 +5103,26 @@ export interface components {
             /** @description The variant, or whether the flag is on. */
             value: Record<string, never>;
         };
+        /** @description The flag of an experiment, as other objects show it. */
+        FlagSummary: {
+            active: boolean;
+            archived: boolean;
+            bucketing_identifier: string;
+            deleted: boolean;
+            ensure_experience_continuity: boolean;
+            evaluation_contexts: string[];
+            evaluation_runtime: string;
+            filters: Record<string, never>;
+            has_encrypted_payloads: boolean;
+            /** Format: int64 */
+            id: number;
+            key: string;
+            name: string;
+            /** Format: int64 */
+            team_id: number;
+            /** Format: int32 */
+            version: number;
+        };
         FormUpload: {
             fields: {
                 [key: string]: string;
@@ -4700,6 +5186,27 @@ export interface components {
             version: string;
             /** @description Changes when the embedded web app changes. */
             web_version: string;
+        };
+        Holdout: {
+            /** Format: date-time */
+            created_at: string;
+            created_by?: Record<string, never> | null;
+            description?: string | null;
+            /** @description One condition, whose `rollout_percentage` is the share of people kept out. */
+            filters: Record<string, never>[];
+            /** Format: int64 */
+            id: number;
+            name: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        HoldoutChange: {
+            /** @default null */
+            description: string | null;
+            /** @default null */
+            filters: Record<string, never>[] | null;
+            /** @default null */
+            name: string | null;
         };
         IngestionWarning: {
             /**
@@ -5191,6 +5698,8 @@ export interface components {
             /** Format: int64 */
             project_id: number;
         };
+        /** @description For actions without settings. What clients send anyway is ignored. */
+        Nothing: Record<string, never>;
         Numbers: {
             /** Format: int64 */
             occurrences: number;
@@ -5489,6 +5998,63 @@ export interface components {
             }[];
         };
         /** @description One page of a list. */
+        Page_ExperimentView: {
+            /** Format: int64 */
+            count: number;
+            /** @description Address of the next page. */
+            next?: string | null;
+            previous?: string | null;
+            results: {
+                archived: boolean;
+                conclusion?: string | null;
+                conclusion_comment?: string | null;
+                /** Format: date-time */
+                created_at: string;
+                created_by?: Record<string, never> | null;
+                deleted: boolean;
+                description?: string | null;
+                /** Format: date-time */
+                end_date?: string | null;
+                excluded_variants: string[];
+                /** Format: int64 */
+                exposure_cohort?: number | null;
+                exposure_criteria: Record<string, never>;
+                feature_flag: components["schemas"]["FlagSummary"];
+                feature_flag_key: string;
+                filters: Record<string, never>;
+                holdout?: Record<string, never> | null;
+                /** Format: int64 */
+                holdout_id?: number | null;
+                /** Format: int64 */
+                id: number;
+                is_legacy: boolean;
+                metrics: Record<string, never>[];
+                metrics_secondary: Record<string, never>[];
+                name: string;
+                only_count_matured_users: boolean;
+                /** @description Also has the variants and the share of the flag, for old clients. */
+                parameters: Record<string, never>;
+                primary_metrics_ordered_uuids?: string[] | null;
+                running_time_calculation: Record<string, never>;
+                saved_metrics: Record<string, never>[];
+                scheduling_config: Record<string, never>;
+                secondary_metrics: Record<string, never>[];
+                secondary_metrics_ordered_uuids?: string[] | null;
+                /** Format: date-time */
+                start_date?: string | null;
+                stats_config: Record<string, never>;
+                /** @description `draft`, `running`, `paused` or `stopped`. */
+                status: string;
+                tags: string[];
+                type: string;
+                /** Format: date-time */
+                updated_at: string;
+                user_access_level: string;
+                /** Format: int32 */
+                version: number;
+            }[];
+        };
+        /** @description One page of a list. */
         Page_FeatureFlag: {
             /** Format: int64 */
             count: number;
@@ -5515,7 +6081,9 @@ export interface components {
                 evaluation_contexts: string[];
                 /** @description `all`, `client` or `server`. */
                 evaluation_runtime: string;
-                experiment_set: Record<string, never>[];
+                /** @description Ids of the experiments on this flag. */
+                experiment_set: number[];
+                /** @description Their ids and names. */
                 experiment_set_metadata: Record<string, never>[];
                 /** @description Early access features: `id`, `name` and `stage`. */
                 features: Record<string, never>[];
@@ -5543,6 +6111,27 @@ export interface components {
                 user_access_level: string;
                 /** Format: int32 */
                 version: number;
+            }[];
+        };
+        /** @description One page of a list. */
+        Page_Holdout: {
+            /** Format: int64 */
+            count: number;
+            /** @description Address of the next page. */
+            next?: string | null;
+            previous?: string | null;
+            results: {
+                /** Format: date-time */
+                created_at: string;
+                created_by?: Record<string, never> | null;
+                description?: string | null;
+                /** @description One condition, whose `rollout_percentage` is the share of people kept out. */
+                filters: Record<string, never>[];
+                /** Format: int64 */
+                id: number;
+                name: string;
+                /** Format: date-time */
+                updated_at: string;
             }[];
         };
         /** @description A list in PostHog's format. */
@@ -5658,6 +6247,30 @@ export interface components {
                 property_type?: string | null;
                 tags: string[];
                 verified: boolean;
+            }[];
+        };
+        /** @description One page of a list. */
+        Page_SavedMetric: {
+            /** Format: int64 */
+            count: number;
+            /** @description Address of the next page. */
+            next?: string | null;
+            previous?: string | null;
+            results: {
+                /** Format: date-time */
+                created_at: string;
+                created_by?: Record<string, never> | null;
+                description?: string | null;
+                /** Format: int64 */
+                id: number;
+                /** @description Experiments with this metric: `id`, `name` and `is_running`. */
+                linked_experiments: Record<string, never>[];
+                name: string;
+                /** @description An `ExperimentMetric`. */
+                query: Record<string, never>;
+                tags: string[];
+                /** Format: date-time */
+                updated_at: string;
             }[];
         };
         /** @description One page of a list. */
@@ -6258,6 +6871,31 @@ export interface components {
         RuleList: {
             results: components["schemas"]["ErrorRule"][];
         };
+        SavedMetric: {
+            /** Format: date-time */
+            created_at: string;
+            created_by?: Record<string, never> | null;
+            description?: string | null;
+            /** Format: int64 */
+            id: number;
+            /** @description Experiments with this metric: `id`, `name` and `is_running`. */
+            linked_experiments: Record<string, never>[];
+            name: string;
+            /** @description An `ExperimentMetric`. */
+            query: Record<string, never>;
+            tags: string[];
+            /** Format: date-time */
+            updated_at: string;
+        };
+        SavedMetricChange: {
+            /** @default null */
+            description: string | null;
+            /** @default null */
+            name: string | null;
+            query?: Record<string, never> | null;
+            /** @default null */
+            tags: string[] | null;
+        };
         /** @description A change that waits for its time, in the format of PostHog's API. */
         ScheduledChange: {
             created_by?: Record<string, never> | null;
@@ -6393,6 +7031,13 @@ export interface components {
             snapshot_source: string;
             /** Format: date-time */
             start_time: string;
+        };
+        Shipping: {
+            conclusion?: string | null;
+            conclusion_comment?: string | null;
+            /** @description Also for people who do not meet the conditions of the flag. */
+            release_to_everyone?: boolean;
+            variant_key: string;
         };
         SignUp: {
             email: string;
@@ -13661,6 +14306,666 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listExperimentHoldouts: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_Holdout"];
+                };
+            };
+        };
+    };
+    createExperimentHoldout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HoldoutChange"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Holdout"];
+                };
+            };
+        };
+    };
+    getExperimentHoldout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Holdout"];
+                };
+            };
+        };
+    };
+    deleteExperimentHoldout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    updateExperimentHoldout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HoldoutChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Holdout"];
+                };
+            };
+        };
+    };
+    listExperimentSavedMetrics: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                /** @description In the name or the description. */
+                search?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_SavedMetric"];
+                };
+            };
+        };
+    };
+    createExperimentSavedMetric: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SavedMetricChange"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedMetric"];
+                };
+            };
+        };
+    };
+    getExperimentSavedMetric: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedMetric"];
+                };
+            };
+        };
+    };
+    deleteExperimentSavedMetric: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    updateExperimentSavedMetric: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SavedMetricChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedMetric"];
+                };
+            };
+        };
+    };
+    listExperiments: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                /** @description In the name or the key of the flag. */
+                search?: string;
+                /** @description `draft`, `running`, `paused`, `stopped` or `all`. */
+                status?: string;
+                /** @description Without it, archived experiments are left out. */
+                archived?: boolean;
+                /** @description Ids of users, with commas or as a JSON list. */
+                created_by_id?: string;
+                feature_flag_id?: number;
+                /**
+                 * @description `name`, `created_at`, `updated_at`, `start_date`, `end_date`, `duration`,
+                 *     `status`, `conclusion` or `created_by`, with `-` for the reverse order.
+                 */
+                order?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_ExperimentView"];
+                };
+            };
+        };
+    };
+    createExperiment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExperimentChange"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentView"];
+                };
+            };
+        };
+    };
+    getExperiment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentView"];
+                };
+            };
+        };
+    };
+    deleteExperiment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    updateExperiment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExperimentChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentView"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getExperimentActivity: {
+        parameters: {
+            query?: {
+                /** @description Entries per page, at most 100. */
+                limit?: number;
+                /** @description Starts at 1. */
+                page?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityPage"];
+                };
+            };
+        };
+    };
+    archiveExperiment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Archiving"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentView"];
+                };
+            };
+        };
+    };
+    copyExperimentToProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CopyingTo"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentView"];
+                };
+            };
+        };
+    };
+    duplicateExperiment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Copying"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentView"];
+                };
+            };
+        };
+    };
+    endExperiment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Ending"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentView"];
+                };
+            };
+        };
+    };
+    launchExperiment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Nothing"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentView"];
+                };
+            };
+        };
+    };
+    pauseExperiment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Nothing"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentView"];
+                };
+            };
+        };
+    };
+    resetExperiment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Nothing"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentView"];
+                };
+            };
+        };
+    };
+    resumeExperiment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Nothing"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentView"];
+                };
+            };
+        };
+    };
+    shipExperimentVariant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Shipping"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentView"];
+                };
+            };
+        };
+    };
+    unarchiveExperiment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Nothing"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentView"];
                 };
             };
         };

@@ -185,6 +185,7 @@ pub async fn create(
         deleted: false,
         created_by: None,
         features: vec![],
+        experiments: json!([]),
     };
     let change = FlagChange {
         deleted: None,
@@ -628,6 +629,29 @@ impl<'a> Edit<'a> {
                 )));
             }
         }
+        // Their results need the flag as it is.
+        if let Some(running) = current.running_experiments() {
+            if action == Some("delete") {
+                return Err(refused(format!(
+                    "Cannot delete a feature flag that is linked to running experiment(s): \
+                     {running}. Please stop the experiment(s) before deleting the flag."
+                )));
+            }
+            let kept = variant_keys(&next.filters);
+            let mut removed = variant_keys(&current.filters);
+            removed.retain(|key| !kept.contains(key));
+            if !removed.is_empty() {
+                return Err(ApiError::invalid(
+                    "filters",
+                    format!(
+                        "Cannot remove variant(s) '{}' from a feature flag that is linked to \
+                         running experiment(s): {running}. Please stop the experiment(s) before \
+                         removing variants.",
+                        removed.join("', '")
+                    ),
+                ));
+            }
+        }
         let is_live = |flag: &Record| flag.active && !flag.deleted;
         if !self.is_new && !has_new_filters && is_live(next) && !is_live(current) {
             let needed: HashSet<i64> = dependencies(&next.filters)
@@ -809,6 +833,12 @@ impl<'a> Edit<'a> {
         }
         Ok(())
     }
+}
+
+fn variant_keys(filters: &Value) -> Vec<&str> {
+    let variants = filters["multivariate"]["variants"].as_array();
+    let keys = variants.into_iter().flatten();
+    keys.filter_map(|variant| variant["key"].as_str()).collect()
 }
 
 /// Remote configuration is for everybody unless its conditions say otherwise.
