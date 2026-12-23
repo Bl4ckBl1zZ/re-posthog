@@ -222,6 +222,11 @@ pub fn quoted(name: &str) -> String {
     crate::source::ident(name)
 }
 
+/// Rows as a parameter, with the numbers that [`parse`] reads.
+fn rows_text(rows: Value) -> String {
+    app_core::json::write_exact(&rows)
+}
+
 fn hash(value: &Value) -> String {
     let digest = Sha256::digest(value.to_string().as_bytes());
     digest.iter().take(6).map(|b| format!("{b:02x}")).collect()
@@ -245,8 +250,12 @@ fn key_of(target: &Target, row: &Row) -> String {
 }
 
 fn parse(text: &str) -> Result<Row, CopyError> {
-    serde_json::from_str(text)
-        .map_err(|_| CopyError::Stop("the target sent a row that is no JSON".into()))
+    match app_core::json::read_exact(text) {
+        Some((Value::Object(row), _)) => Ok(row),
+        _ => Err(CopyError::Stop(
+            "the target sent a row that is no JSON".into(),
+        )),
+    }
 }
 
 /// Only its content is empty, so nobody has written something there.
@@ -654,13 +663,13 @@ async fn normal_all(
     rows: &[Value],
 ) -> Result<Option<Vec<String>>, CopyError> {
     let sql = format!(
-        "SELECT to_jsonb(r)::text FROM jsonb_array_elements($1) WITH ORDINALITY e (v, n), \
+        "SELECT to_jsonb(r)::text FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY e (v, n), \
          LATERAL jsonb_populate_record(null::{}, e.v) r ORDER BY e.n",
         quoted(target.table)
     );
     let mut inner = db.begin().await?;
     let found = sqlx::query_scalar(AssertSqlSafe(sql))
-        .bind(Value::Array(rows.to_vec()))
+        .bind(rows_text(Value::Array(rows.to_vec())))
         .fetch_all(&mut *inner)
         .await;
     match found {
@@ -683,13 +692,15 @@ async fn current(
     rows: impl Iterator<Item = &Row>,
 ) -> Result<BTreeMap<String, Row>, CopyError> {
     let sql = format!(
-        "SELECT to_jsonb(t)::text FROM {0} t JOIN jsonb_populate_recordset(null::{0}, $1) k \
+        "SELECT to_jsonb(t)::text FROM {0} t JOIN jsonb_populate_recordset(null::{0}, $1::jsonb) k \
          ON {1} FOR UPDATE OF t",
         quoted(target.table),
         same_key(target)
     );
     let found: Vec<String> = sqlx::query_scalar(AssertSqlSafe(sql))
-        .bind(Value::Array(rows.cloned().map(Value::Object).collect()))
+        .bind(rows_text(Value::Array(
+            rows.cloned().map(Value::Object).collect(),
+        )))
         .fetch_all(&mut *db)
         .await?;
     let mut out = BTreeMap::new();
@@ -842,14 +853,14 @@ async fn update(
         .map(|name| format!("{0} = k.{0}", quoted(name)))
         .collect();
     let sql = format!(
-        "UPDATE {0} t SET {1} FROM jsonb_populate_record(null::{0}, $1) k WHERE {2}",
+        "UPDATE {0} t SET {1} FROM jsonb_populate_record(null::{0}, $1::jsonb) k WHERE {2}",
         quoted(target.table),
         columns.join(", "),
         same_key(target)
     );
     let mut inner = db.begin().await?;
     let done = sqlx::query(AssertSqlSafe(sql))
-        .bind(Value::Object(row.clone()))
+        .bind(rows_text(Value::Object(row.clone())))
         .execute(&mut *inner)
         .await;
     match done {
@@ -909,13 +920,13 @@ async fn insert_all(
     let columns = columns.join(", ");
     let sql = format!(
         "INSERT INTO {0} AS t ({columns}) SELECT {columns} \
-         FROM jsonb_populate_recordset(null::{0}, $1) ON CONFLICT DO NOTHING \
+         FROM jsonb_populate_recordset(null::{0}, $1::jsonb) ON CONFLICT DO NOTHING \
          RETURNING to_jsonb(t)::text AS row",
         quoted(target.table)
     );
     let values = rows.iter().map(|(.., row)| Value::Object(row.clone()));
     let made = sqlx::query(AssertSqlSafe(sql))
-        .bind(Value::Array(values.collect()))
+        .bind(rows_text(Value::Array(values.collect())))
         .fetch_all(&mut *db)
         .await?;
     let mut keys = HashSet::new();

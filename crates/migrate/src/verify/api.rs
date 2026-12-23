@@ -4,15 +4,18 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use chrono::{Days, NaiveDate, Utc};
+use chrono::{DateTime, Days, NaiveDate, Utc};
 use reqwest::StatusCode;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sha2::{Digest as _, Sha256};
 
 use super::Options;
 use crate::check::Ctx;
 use crate::cli::Say;
 use crate::config::{Api, Config};
 use crate::copy::CopyError;
+use crate::progress::{Progress as _, TargetProgress, Unit, UnitId};
 use crate::report::{Found, Section};
 use crate::secret::Secret;
 use crate::source::SourceError;
@@ -332,8 +335,78 @@ pub struct Saved {
     pub lost: Option<Value>,
 }
 
+/// Where the last result of each insight stays, for a run that cannot ask the servers.
+const LAST: (&str, &str) = ("verify insights", "last");
+
+/// What a comparison has said about one insight.
+#[derive(Clone, Serialize, Deserialize)]
+struct Last {
+    /// Hash of the query, and whether it lost a part. With another it is worthless.
+    query: String,
+    how: String,
+    at: DateTime<Utc>,
+    from: NaiveDate,
+    to: NaiveDate,
+}
+
+fn hash(saved: &Saved) -> String {
+    let text = format!("{} {}", saved.is_incomplete, saved.query);
+    let digest = Sha256::digest(text.as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Results that become a finding. The other one is `equal`.
+const HOW: [&str; 6] = [
+    "other",
+    "fails",
+    "open",
+    "empty",
+    "incomplete, other",
+    "incomplete, same",
+];
+
+/// Puts the last result of each insight that has no new one into `found`. Gives back
+/// those that have never been compared with this query.
+fn remember(
+    last: &BTreeMap<i64, Last>,
+    hashes: &BTreeMap<i64, String>,
+    missing: Vec<i64>,
+    found: &mut BTreeMap<&str, Vec<i64>>,
+    section: &mut Section,
+) -> Vec<i64> {
+    let mut used: Vec<&Last> = Vec::new();
+    let mut never = Vec::new();
+    for id in missing {
+        let known = last.get(&id).filter(|l| hashes.get(&id) == Some(&l.query));
+        let Some(known) = known else {
+            never.push(id);
+            continue;
+        };
+        if let Some(how) = HOW.into_iter().find(|how| *how == known.how) {
+            found.entry(how).or_default().push(id);
+        }
+        used.push(known);
+    }
+    if let Some(oldest) = used.iter().min_by_key(|last| last.at) {
+        let equal = used.iter().filter(|last| last.how == "equal").count();
+        let at = oldest.at.format("%Y-%m-%d %H:%M UTC").to_string();
+        section.fact("last comparison", at);
+        let days = format!("{} to {}", oldest.from, oldest.to);
+        section.fact("days of the last comparison", days);
+        section.fact(
+            "equal in the last comparison",
+            format!("{equal} of {}", used.len()),
+        );
+        let reason = "were not compared again. What the last comparison has found is reported \
+                      here, with its time above. It says nothing about what changed later";
+        section.info("insight numbers", "", reason, used.len() as i64);
+    }
+    never
+}
+
 pub async fn insights(
     ctx: &Ctx<'_>,
+    target: &TargetProgress,
     options: &Options,
     saved: Vec<Saved>,
     section: &mut Section,
@@ -351,6 +424,13 @@ pub async fn insights(
         Some(_) => servers(ctx.config, section).await?,
         None => None,
     };
+    let id = UnitId::new(LAST.0, LAST.1);
+    let last = target.unit(&id).await?.and_then(|unit| unit.cursor);
+    let mut last: BTreeMap<i64, Last> = last
+        .and_then(|last| serde_json::from_value(last).ok())
+        .unwrap_or_default();
+    let hashes: BTreeMap<i64, String> = { saved.iter() }.map(|row| (row.id, hash(row))).collect();
+    let mut found: BTreeMap<&str, Vec<i64>> = BTreeMap::new();
     let (Some((old, new)), Some((old_key, new_key))) = (servers, keys) else {
         let config = ctx.config;
         let has_key = |api: &Option<Api>| api.as_ref().is_some_and(|api| api.key.is_some());
@@ -366,7 +446,10 @@ pub async fn insights(
             "were not compared: that needs both servers. The finding \"api\" says what is wrong \
              with one of them"
         };
-        section.warn(ENTITY, "", reason, count as i64);
+        let missing = saved.iter().map(|row| row.id).collect();
+        let never = remember(&last, &hashes, missing, &mut found, section);
+        section.warn(ENTITY, "", reason, never.len() as i64);
+        report(section, found);
         return Ok(());
     };
     // The old instance answers a query as it was saved there.
@@ -386,7 +469,7 @@ pub async fn insights(
     section.fact("compared from", period.0.to_string());
     section.fact("compared to", period.1.to_string());
     let mut kinds: BTreeMap<String, [i64; 4]> = BTreeMap::new();
-    let mut found: BTreeMap<&str, Vec<i64>> = BTreeMap::new();
+    let now = Utc::now();
     let mut first = Vec::new();
     for (n, saved) in saved.into_iter().enumerate() {
         let Saved {
@@ -416,6 +499,16 @@ pub async fn insights(
         let before = cancellable(ctx, before).await?;
         let after = new.post(&path, Some(new_key), &ours);
         let after = cancellable(ctx, after).await?;
+        let mut keep = |how: &str| {
+            let new = Last {
+                query: hashes[&id].clone(),
+                how: how.to_owned(),
+                at: now,
+                from: period.0,
+                to: period.1,
+            };
+            last.insert(id, new);
+        };
         let what = match (before, after) {
             (Answer::Yes(before), Answer::Yes(after)) if is_incomplete => {
                 match compare(&before["results"], &after["results"]) {
@@ -431,6 +524,7 @@ pub async fn insights(
                 let differs = compare(&before["results"], &after["results"]);
                 if differs.is_none() {
                     row[2] += 1;
+                    keep(if is_filled { "equal" } else { "empty" });
                     if is_filled {
                         continue;
                     }
@@ -448,8 +542,45 @@ pub async fn insights(
             (Answer::No(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN), _) => "right",
             _ => "there",
         };
+        if HOW.contains(&what) {
+            keep(what);
+        }
         found.entry(what).or_default().push(id);
     }
+    let unit = Unit {
+        cursor: serde_json::to_value(&last).ok(),
+        completed_at: Some(now),
+        ..Unit::default()
+    };
+    target.save(&id, &unit, "verify", &[]).await?;
+    for what in ["right", "there"] {
+        let missing = found.remove(what).unwrap_or_default();
+        let never = remember(&last, &hashes, missing, &mut found, section);
+        found.insert(what, never);
+    }
+    if !first.is_empty() {
+        let columns = ["insight", "kind", "where", "there", "here"];
+        section.table("First difference of an insight", &columns, first);
+    }
+    report(section, found);
+    let rows = kinds
+        .into_iter()
+        .map(|(kind, [all, compared, equal, filled])| {
+            vec![
+                json!(kind),
+                json!(all),
+                json!(compared),
+                json!(equal),
+                json!(filled),
+            ]
+        });
+    let columns = ["kind", "insights", "compared", "equal", "not empty"];
+    section.table("Numbers of insights", &columns, rows.collect());
+    Ok(())
+}
+
+fn report(section: &mut Section, mut found: BTreeMap<&str, Vec<i64>>) {
+    const ENTITY: &str = "insight numbers";
     let differ = [
         ("other", "other numbers"),
         ("fails", "works there, fails here"),
@@ -462,10 +593,6 @@ pub async fn insights(
     let differ: Vec<Vec<Value>> = differ.collect();
     if !differ.is_empty() {
         section.table("Insights that differ", &["how", "ids"], differ);
-    }
-    if !first.is_empty() {
-        let columns = ["insight", "kind", "where", "there", "here"];
-        section.table("First difference of an insight", &columns, first);
     }
     let mut take = |what: &str| Found::of(found.remove(what).unwrap_or_default());
     let reason = "give other numbers than at the source for the same closed time. Is the history \
@@ -490,20 +617,6 @@ pub async fn insights(
     section.warn(ENTITY, "", reason, take("there"));
     let reason = "were not compared: they have no query";
     section.info(ENTITY, "", reason, take("query"));
-    let rows = kinds
-        .into_iter()
-        .map(|(kind, [all, compared, equal, filled])| {
-            vec![
-                json!(kind),
-                json!(all),
-                json!(compared),
-                json!(equal),
-                json!(filled),
-            ]
-        });
-    let columns = ["kind", "insights", "compared", "equal", "not empty"];
-    section.table("Numbers of insights", &columns, rows.collect());
-    Ok(())
 }
 
 /// Ends when the person at the terminal does.

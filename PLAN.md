@@ -17,7 +17,7 @@ Every area of v1, v2 and v3 is on master. All 1,371 server tests pass together a
 | Clock jumps, random kills with more seeds | A1 | passed: 67,500 events with clock jumps, 1,008,000 events with 301 kills and power cuts (7 seeds), 0 missing, 0 doubled; `crash --quick` once more on the final commit |
 | Broken disk, wrong or missing log, full disk with real images | P1 | passed on b74d19ab; local release build is open |
 | Whole move and rollback with the real PostHog | G1, A3, H1 | passed 09:39 with synthetic data: 20 of 20 insights and 800 flag results equal, cutover without an unexpected blocker, rollback command run (clients were not really pointed back) Passed again as one clean run at 12:27: copy, mirror, A3's mirror test, history, questions, flags, `cutover --finish` (26 s) and the way back (107 s); once more on the final commit. |
-| Compare with the 4th snapshot (1,800 questions) | H1 | 1 of 1,807 insight questions differs (154 this morning), E1's fix is queued; 1,331 plainly equal, 428 by a rule (60 of them really another answer, 49 of those recounted from raw events), 47 refused by PostHog. Events, persons, groups: 0 of 10,485 differ. SQL questions: next session Since 12:20 no question differs unexplained, put together from two runs; 12:55: one full run on master, 0 differences (1,539 accepted by a rule); SQL (13:17): 311 of 393 equal, 57 refused by both, 9 answered by both as written, 16 differ: seven are faults of ours (N7 fixes them), two are better counts (recounted), the others differ in form. |
+| Compare with the 4th snapshot (1,800 questions) | H1 | 1 of 1,807 insight questions differs (154 this morning), E1's fix is queued; 1,331 plainly equal, 428 by a rule (60 of them really another answer, 49 of those recounted from raw events), 47 refused by PostHog. Events, persons, groups: 0 of 10,485 differ. SQL questions: next session Since 12:20 no question differs unexplained, put together from two runs; 12:55: one full run on master, 0 differences (1,539 accepted by a rule); SQL: 393 questions, 324 equal, 10 by a rule, 59 refused by PostHog, 0 different; 910 small changes tried against the rules, 2 passed and should. Not covered: recordings, bots, AI events, issues (next window). |
 | Browser tests on the stack of deploy/compose.yml | H2 | 55 of 55; experiments to be added |
 | Speed at 90 million events, 5 people with 20 tiles | N1, E1, N3, N5 | one command, over an hour; needs a VM or a quiet PC |
 | Resources: full length, 15 million events | D1 | script ready ; on the PC 500 events/s for 10 minutes: 435 MB in all, 184 MB idle, 300,000 of 300,000 stored once; 15 million on a VM queued |
@@ -144,8 +144,8 @@ trend 22 ms, with `FINAL` 263 ms.
 - arm64 tests run on GitHub's own arm64 runners (real hardware)
 - Job that deletes ClickHouse data and files of a deleted environment (B or A)
 - Function in core to write activity log entries, for all modules
-- Accounts: change e-mail address, deactivate and delete users, admin reset of a
-  lost second factor, passkeys, social sign-in
+- Accounts: deactivate users, admin reset of a lost second factor, passkeys, social
+  sign-in
 - Funnel charts compared with a previous period
 
 ## Rules learned from reviews

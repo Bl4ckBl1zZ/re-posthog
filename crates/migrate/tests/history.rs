@@ -1733,3 +1733,224 @@ async fn hostile_ids_and_sizes_do_not_stop_the_copy() {
     assert!([0, 3].contains(&code), "{code}: {:#?}", findings(&report));
     history.end().await;
 }
+
+/// The tables of PostHog, less what is computed.
+const OLD_LOGS: &str = "
+CREATE TABLE logs32 (time_bucket DateTime MATERIALIZED toStartOfDay(timestamp), uuid String,
+  team_id Int32, trace_id String, span_id String, trace_flags Int32, timestamp DateTime64(6),
+  observed_timestamp DateTime64(6), body String, severity_text LowCardinality(String),
+  severity_number Int32, service_name LowCardinality(String),
+  resource_attributes Map(LowCardinality(String), String), instrumentation_scope String,
+  event_name String, attributes_map_str Map(LowCardinality(String), String),
+  original_expiry_timestamp DateTime64(6))
+  ENGINE = MergeTree ORDER BY (team_id, time_bucket, service_name, timestamp);
+CREATE TABLE logs34 AS logs32;
+CREATE TABLE trace_spans (time_bucket DateTime MATERIALIZED toStartOfInterval(timestamp, toIntervalHour(4)),
+  uuid String, team_id Int32, trace_id String, span_id String, parent_span_id String,
+  trace_state String, name LowCardinality(String), kind Int8, flags UInt32,
+  timestamp DateTime64(6), end_time DateTime64(6), observed_timestamp DateTime64(6),
+  status_code Int16, service_name LowCardinality(String),
+  resource_attributes Map(LowCardinality(String), String), instrumentation_scope String,
+  attributes_map_str Map(LowCardinality(String), String), events Array(String),
+  links Array(String))
+  ENGINE = MergeTree ORDER BY (team_id, time_bucket, service_name, name, timestamp);
+INSERT INTO logs34 (uuid, team_id, trace_id, span_id, timestamp, observed_timestamp, body,
+  severity_text, severity_number, service_name, resource_attributes, instrumentation_scope,
+  event_name, attributes_map_str)
+  SELECT concat('00000000-0000-7000-8000-', leftPad(toString(number), 12, '0')), 1,
+    'AQIDBAUGBwgJCgsMDQ4PEA==', 'AAAAAAAAAAA=',
+    toStartOfDay(now('UTC')) - toIntervalHour(number % 72) + toIntervalMillisecond(number),
+    now64() - INTERVAL 1 HOUR,
+    concat('line ', toString(number)), 'info', 9, if(number % 3 = 0, 'mail', 'shop'),
+    map('service.name', 'shop'), 'app@1', '', map('n__str', toString(number))
+  FROM numbers(12000);
+INSERT INTO logs32 SELECT * FROM logs34 WHERE body = 'line 5';
+INSERT INTO logs34 (uuid, team_id, timestamp, observed_timestamp, body, service_name) VALUES
+  ('00000000-0000-7000-8000-0000000000a1', 1, now64() - INTERVAL 40 DAY, now64() - INTERVAL 40 DAY, 'old', 'shop'),
+  ('', 1, now64() - INTERVAL 1 DAY, now64() - INTERVAL 1 DAY, 'nameless', 'shop'),
+  ('00000000-0000-7000-8000-0000000000a2', 1, now64() - INTERVAL 1 DAY, now64() - INTERVAL 1 DAY, unhex('41FF42'), 'odd'),
+  ('00000000-0000-7000-8000-0000000000a3', 3, now64(), now64(), 'leaves', 'shop');
+INSERT INTO trace_spans SELECT '00000000-0000-7000-8000-0000000000b1', 1, 'AQIDBAUGBwgJCgsMDQ4PEA==',
+  'AQIDBAUGBwg=', '', 'k=v', 'GET /', 2, 1, now64(6) - INTERVAL 1 DAY,
+  now64(6) - INTERVAL 1 DAY + toIntervalMillisecond(1500), now64() - INTERVAL 1 DAY, 2, 'web',
+  map('service.name', 'web'), 'http@2', map('http.status__str', '500'),
+  ['{\"time_unix_nano\":1767225600000000000,\"name\":\"retry\",\"attributes\":{\"why\":\"\\\\\"slow\\\\\"\",\"n\":\"2\"},\"dropped_attributes_count\":0}'],
+  ['{\"trace_id\":\"AQIDBAUGBwgJCgsMDQ4PEA==\",\"span_id\":\"AQIDBAUGBwg=\",\"trace_state\":\"\",\"attributes\":{}}'];
+";
+
+#[derive(Deserialize, Debug, PartialEq)]
+struct Sums {
+    rows: u64,
+    ids: u64,
+}
+
+impl History {
+    async fn logs(&self, condition: &str) -> Sums {
+        let sql = format!(
+            "SELECT count() AS rows, uniqExact(uuid) AS ids FROM logs WHERE team_id = {ONE} \
+             AND {condition}"
+        );
+        self.rows(&sql).await.remove(0)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn logs_and_spans_are_copied_once_and_compared() {
+    let history = History::new("history_logs").await;
+    history.source(OLD_LOGS);
+    // Stopped after the first day that was stored.
+    let run = history
+        .fixture
+        .run_until(&["copy", "--logs"], |line| line.contains(" logs"))
+        .await;
+    assert_eq!(run.code, 5, "{}", run.said);
+    let some = history.logs("is_copy").await;
+    assert!(some.rows > 0 && some.rows < 12_000, "{some:?}");
+    let run = history.fixture.run(&["verify", "--logs"]).await;
+    assert!(
+        run.said.contains("the copy is not finished"),
+        "{}",
+        run.said
+    );
+
+    let (code, report) = history.report(&["copy", "--logs"]).await;
+    assert_eq!(code, 3, "{:#?}", findings(&report));
+    let all = Sums {
+        rows: 12_001,
+        ids: 12_001,
+    };
+    assert_eq!(history.logs("is_copy").await, all);
+    for text in [
+        "warning logs [environment 1] left out: older than the new project keeps them",
+        "warning logs [environment 1] left out: rows without a valid id",
+        "warning logs [environment 1] rows with bytes that are not text",
+        "info logs [environment 1] rows that the source has twice, with the same id. They are here once (1)",
+        "warning logs [environment 3] is being deleted at the source. Nothing of it is copied (1)",
+    ] {
+        assert!(has(&report, text), "{text}: {:#?}", findings(&report));
+    }
+    #[derive(Deserialize)]
+    struct Log {
+        trace_id: String,
+        span_id: String,
+        service_name: String,
+        attributes: BTreeMap<String, String>,
+        days: i64,
+    }
+    let sql = "SELECT trace_id, span_id, service_name, attributes, \
+               toInt64(dateDiff('second', timestamp, expires_at)) AS days FROM logs \
+               WHERE body = 'line 7'";
+    let log: Log = history.rows(sql).await.remove(0);
+    assert_eq!(log.trace_id, "0102030405060708090A0B0C0D0E0F10");
+    assert_eq!(
+        (&*log.span_id, &*log.service_name),
+        ("0000000000000000", "shop")
+    );
+    assert_eq!(log.attributes["n"], "7");
+    assert_eq!(log.days / 86_400, 14);
+    #[derive(Deserialize)]
+    struct Trace {
+        is_root_span: bool,
+        duration_nano: u64,
+        parent_span_id: String,
+        events: String,
+        links: String,
+    }
+    let sql = "SELECT is_root_span, duration_nano, parent_span_id, events, links FROM trace_spans";
+    let span: Trace = history.rows(sql).await.remove(0);
+    assert!(span.is_root_span && span.parent_span_id == "0000000000000000");
+    assert_eq!(span.duration_nano / 100_000_000, 15);
+    let events: Value = serde_json::from_str(&span.events).unwrap();
+    assert_eq!(events[0]["attributes"], json!({"why": "slow", "n": "2"}));
+    assert_eq!(events[0]["timestamp"], "2026-01-01T00:00:00+00:00");
+    assert!(span.links.contains("0102030405060708090A0B0C0D0E0F10"));
+
+    // The end of the migration waits for the comparison.
+    let open = history.fixture.run(&["cutover"]).await.out;
+    assert!(open.contains("- logs: 1 of "), "{open}");
+    let (code, report) = history.report(&["verify", "--logs"]).await;
+    assert_eq!(code, 3, "{:#?}", findings(&report));
+    let open = history.fixture.run(&["cutover"]).await.out;
+    assert!(!open.contains("- logs"), "{open}");
+    let services = report["sections"][0]["tables"][1]["rows"]
+        .as_array()
+        .unwrap();
+    assert!(
+        services
+            .iter()
+            .any(|row| row[3] == "mail" && row[4] == row[5])
+    );
+
+    // One is lost here, one came late there.
+    history.sql("DELETE FROM logs WHERE body = 'line 9'").await;
+    let left = history.logs("is_copy").await;
+    let named = history.logs("is_copy AND body LIKE 'line%'").await;
+    let rows = &report["sections"][0]["tables"];
+    assert_eq!((left.rows, named.rows), (12_000, 11_999), "{rows:#}");
+    history.source(
+        "INSERT INTO logs34 (uuid, team_id, timestamp, observed_timestamp, body, service_name) \
+         VALUES ('00000000-0000-7000-8000-0000000000c1', 1, now64() - INTERVAL 1 DAY, \
+         now64() + INTERVAL 1 MINUTE, 'late', 'shop');",
+    );
+    let (code, report) = history.report(&["verify", "--logs"]).await;
+    assert_eq!(code, 4);
+    let text = "logs [environment 1] rows of the source that are not here (1)";
+    let rows = &report["sections"][0]["tables"];
+    assert!(has(&report, text), "{:#?} {rows:#}", findings(&report));
+    assert!(has(
+        &report,
+        "logs [environment 1] rows that have arrived at the source since"
+    ));
+    history.report(&["copy", "--logs"]).await;
+    let all = Sums {
+        rows: 12_002,
+        ids: 12_002,
+    };
+    assert_eq!(history.logs("is_copy").await, all);
+    let (code, report) = history.report(&["verify", "--logs"]).await;
+    assert_eq!(code, 3, "{:#?}", findings(&report));
+    history.end().await;
+}
+
+#[tokio::test]
+async fn logs_that_we_have_sent_there_are_not_copied() {
+    let mut history = History::new("history_logs_mirror").await;
+    history
+        .fixture
+        .set("MIRROR_URL", "https://old.example.test");
+    history.fixture.set("MIRROR_MARKER", "fixture-1");
+    history.source(OLD_LOGS);
+    history.source(
+        "TRUNCATE TABLE logs34; TRUNCATE TABLE logs32; TRUNCATE TABLE trace_spans; \
+         INSERT INTO logs34 (uuid, team_id, timestamp, observed_timestamp, body, \
+         resource_attributes, attributes_map_str) SELECT \
+         concat('00000000-0000-7000-8000-0000000000d', toString(number)), 1, \
+         toStartOfDay(now('UTC')) - INTERVAL 1 DAY + toIntervalSecond(number), now64(), 'x', \
+         map('$mirrored_by', if(number = 3, 'another', 'fixture-1')), \
+         map('$mirrored_uuid__str', concat('00000000-0000-7000-8000-0000000000e', \
+         toString(number))) FROM numbers(4);",
+    );
+    // The first in time, the second with another time, and the third not at all.
+    history
+        .sql(&format!(
+            "INSERT INTO logs (team_id, uuid, timestamp, body, expires_at) SELECT {ONE}, \
+             toUUID(concat('00000000-0000-7000-8000-0000000000e', toString(number))), \
+             toStartOfDay(now('UTC')) - INTERVAL 1 DAY - toIntervalHour(number * 30), 'x', \
+             now() + INTERVAL 14 DAY FROM numbers(2)"
+        ))
+        .await;
+    let (code, report) = history.report(&["copy", "--logs"]).await;
+    assert_eq!(code, 4, "{:#?}", findings(&report));
+    assert!(has(
+        &report,
+        "logs [environment 1] left out: we have sent them there (2)"
+    ));
+    assert!(has(
+        &report,
+        "[environment 1] we have sent them there, but they are not here"
+    ));
+    assert_eq!(history.logs("is_copy").await, Sums { rows: 1, ids: 1 });
+    let (code, _) = history.report(&["verify", "--logs"]).await;
+    assert_eq!(code, 4);
+    history.end().await;
+}

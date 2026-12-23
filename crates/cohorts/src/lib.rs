@@ -15,6 +15,7 @@ mod actions;
 mod api;
 mod calculate;
 mod criteria;
+pub mod health;
 mod import;
 mod plan;
 

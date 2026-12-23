@@ -330,6 +330,11 @@ pub const COPIED: &[&str] = &[
     "posthog_earlyaccessfeature",
     "posthog_llmprompt",
     "posthog_llmpromptlabel",
+    "logs_logsview",
+    "logs_logsexclusionrule",
+    "logs_teamlogsconfig",
+    "tracing_tracingview",
+    "tracing_teamtracingconfig",
     // Read again from the text of the prompt.
     "posthog_llmpromptdependency",
     "posthog_survey",

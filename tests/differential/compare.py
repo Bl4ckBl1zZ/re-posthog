@@ -4,6 +4,7 @@ accepted.toml names its path and says why it is fine.
 """
 
 import collections
+import copy
 import fnmatch
 import hashlib
 import json
@@ -88,7 +89,7 @@ class Accepted:
     near    optional, for numbers: the largest relative difference
     within  optional, for numbers: the largest difference
     more    optional, for lists: true if a has all that b has, and more
-    cut     optional, for times: true if a is b without its fraction of a second
+    cut     optional, for times: true if a is b without its fraction of a second, or with .000
     lost_hour     optional, for the rows of retention: see `is_lost_hour`
     only_zeros    optional, for the rows of retention: see `has_only_more_zeros`
     ranked_by_all optional, for the rows of retention: see `is_ranked_by_all`. The name of
@@ -115,6 +116,7 @@ class Accepted:
         self.used = collections.Counter()
         self.where = collections.defaultdict(set)   # question -> the rules it needed
         self.reordered = set()   # questions with equal numbers in another order
+        self.keys = set()   # questions of `sql` with JSON whose keys come in another order
 
     def use(self, index, path):
         self.used[index] += 1
@@ -132,7 +134,7 @@ class Accepted:
                 continue
             if rule.get("more") and not has_all(a, b):
                 continue
-            if rule.get("cut") and not (isinstance(a, str) and isinstance(b, str) and a == re.sub(r"\.\d+", ".000", b)):
+            if rule.get("cut") and not (isinstance(a, str) and isinstance(b, str) and a in (re.sub(r"\.\d+", ".000", b), re.sub(r"\.\d+", "", b))):
                 continue
             if rule.get("lost_hour") and not is_lost_hour(a, b):
                 continue
@@ -324,7 +326,12 @@ def compare(a, b, accepted=None, sections=None):
             for name in sides[0].keys() & sides[1].keys():
                 if in_order_of(sides[0][name], sides[1][name]):
                     accepted.reordered.add(f"{section}/{name}")
-        if section in ("wide", "random", "web", "people"):
+        if section == "sql":
+            sides = [sides[0], copy.deepcopy(sides[1])]
+            for name in sides[0].keys() & sides[1].keys():
+                if keys_in_order_of(sides[0][name], sides[1][name]):
+                    accepted.keys.add(f"{section}/{name}")
+        if section in ("wide", "random", "web", "people", "sql"):
             sides = [sides[0], {name: dict(answer) if isinstance(answer, dict) else answer for name, answer in sides[1].items()}]
             for name in sides[0].keys() & sides[1].keys():
                 fine += accepted.take_rows(f"{section}/{name}", sides[0][name], sides[1][name], sides[0])
@@ -357,9 +364,11 @@ def tally(a, failures, accepted):
         names = {f"{section}/{name}": answer for name, answer in answers.items()}
         refused = {name for name, answer in names.items() if is_refused(answer)}
         other = (accepted.reordered & names.keys()) - different - accepted.where.keys()
+        keys = (accepted.keys & names.keys()) - different - accepted.where.keys()
+        order = f"{len(other)} but for the order of ties" + (f", {len(keys)} but for the order of JSON keys" if keys else "")
         wrong = {name for name in different if name.split("/")[0] == section} - refused
         ruled = {name for name in names if accepted.where.get(name)} - wrong - refused
-        lines.append(f"{section}: {len(names)} questions, {len(names) - len(wrong & names.keys()) - len(ruled) - len(refused)} equal ({len(other)} but for the order of ties), "
+        lines.append(f"{section}: {len(names)} questions, {len(names) - len(wrong & names.keys()) - len(ruled) - len(refused)} equal ({order}), "
                      f"{len(ruled)} equal by a rule, {len(refused)} refused by a, {len(wrong)} different")
         by = collections.Counter(index for name in ruled for index in accepted.where[name])
         lines += [f"    {count:4} by {accepted.rules[index]['path']}" for index, count in by.most_common()]
@@ -402,6 +411,47 @@ def in_order_of(a, b):
         b["rows"] = [found[name] for name in names[0]]
         return names[0] != names[1]
     return False
+
+
+def same_json(a, b):
+    """Two texts with the same object or list, whatever the order of the keys. Not for 1
+    and "1" or true, nor for null and a key that is not there."""
+    def pairs(found):
+        keys = [key for key, _ in found]
+        if len(set(keys)) < len(keys):
+            raise ValueError("a key is there twice")
+        return dict(found)
+
+    def same(left, right):
+        if type(left) is not type(right):
+            return is_number(left) and is_number(right) and left == right
+        if isinstance(left, dict):
+            return left.keys() == right.keys() and all(same(left[key], right[key]) for key in left)
+        if isinstance(left, list):
+            return len(left) == len(right) and all(map(same, left, right))
+        return left == right
+
+    if not (isinstance(a, str) and isinstance(b, str) and a[:1] in ("{", "[") and b[:1] == a[:1]):
+        return False
+    try:
+        return same(*(json.loads(text, object_pairs_hook=pairs) for text in (a, b)))
+    except ValueError:
+        return False
+
+
+def keys_in_order_of(a, b):
+    """For answers to SQL: cells of b that differ from those of a only in the order of
+    JSON keys become the same. True if there were some."""
+    rows = [side.get("rows") for side in (a, b) if isinstance(side, dict)]
+    if len(rows) != 2 or not all(isinstance(side, list) for side in rows):
+        return False
+    changed = False
+    for left, right in zip(*rows):
+        if isinstance(left, list) and isinstance(right, list):
+            for index, (one, other) in enumerate(zip(left, right)):
+                if one != other and same_json(one, other):
+                    right[index], changed = one, True
+    return changed
 
 
 def report(failures, limit=5):

@@ -400,15 +400,24 @@ const READ: &[&str] = &[
     "infi_clickhouse_orm_migrations",
 ];
 
-/// Tables that PostHog fills from others, so nothing is lost with them.
+/// Tables that PostHog fills from others or for itself, so nothing is lost with them:
+/// counts of events, rates of currencies, its own load, and copies of rows of Postgres.
 const DERIVED: &[&str] = &[
     "app_metrics",
     "app_metrics2",
     "channel_definition",
     "cohortpeople",
+    "clickhouse_cleanup_deleted_persons",
+    "clickhouse_cleanup_orphaned_distinct_ids",
+    "clickhouse_cleanup_revived_distinct_ids",
+    "clickhouse_cleanup_revived_persons",
     "conversion_goal_attributed_preaggregated",
+    "distinct_id_usage",
+    "duplicate_events",
+    "error_tracking_issue_fingerprint_overrides",
     "events_json_recent",
     "events_recent",
+    "exchange_rate",
     "experiment_exposures_preaggregated",
     "experiment_metric_events_preaggregated",
     "groups",
@@ -429,10 +438,13 @@ const DERIVED: &[&str] = &[
     "property_values",
     "query_log_archive",
     "query_log_archive_v3",
+    "raw_error_tracking_fingerprint_issue_state",
     "raw_sessions",
     "raw_sessions_v3",
     "series_values_preaggregated",
     "sessions",
+    "tophog",
+    "usage_report_events_preagg",
     "web_bot_definition",
     "web_bounces_dimensional_preaggregated",
     "web_goals_preaggregated",
@@ -501,8 +513,11 @@ pub fn clickhouse(ctx: &Ctx<'_>, section: &mut Section) {
             }
         }
     }
-    let reason = "tables with rows that nothing reads, marked below. They are not copied";
-    section.warn("tables", "ClickHouse", reason, Found::of(&unknown));
+    // Each by its name, for whoever only sees the findings.
+    for name in unknown.iter().filter(|name| **name != "log_entries") {
+        let reason = "a ClickHouse table with rows that nothing here reads. It is not copied";
+        section.warn("tables", name, reason, 1);
+    }
     let rows = tables.iter().map(|table| {
         let is_unknown = table.database == schema.database && unknown.contains(&&table.name);
         vec![
@@ -579,6 +594,8 @@ mod tests {
             "logs34",
             "sharded_raw_sessions",
             "log_attributes2",
+            "sharded_tophog",
+            "exchange_rate",
         ] {
             assert!(is_known_in_clickhouse(name), "{name}");
         }
@@ -588,6 +605,9 @@ mod tests {
             "logs_old",
             "web_orders",
             "metrics_kept",
+            // What functions did, and events that were refused, are nowhere else.
+            "hog_invocation_results_data",
+            "events_dead_letter_queue",
         ] {
             assert!(!is_known_in_clickhouse(name), "{name}");
         }

@@ -12,6 +12,7 @@ use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::{ProjectId, TeamId};
 use app_core::jobs::{JobError, JobHandler, NewJob};
+use app_core::json::Document;
 use app_core::query::{Freshness, PERSON_COLUMNS, QueryRequest};
 use app_core::teams::Team;
 use app_query::engine::{QueryError, load_target};
@@ -111,12 +112,14 @@ fn retry(error: ApiError) -> JobError {
 struct Cohort {
     is_static: bool,
     is_deleted: bool,
+    #[sqlx(try_from = "Document")]
     query: Option<Value>,
 }
 
 async fn find(postgres: &PgPool, project: ProjectId, id: i64) -> Result<Option<Cohort>, ApiError> {
     let row = sqlx::query_as(
-        "SELECT is_static, deleted_at IS NOT NULL AS is_deleted, query FROM cohorts
+        "SELECT is_static, deleted_at IS NOT NULL AS is_deleted, coalesce(query, 'null') AS query
+         FROM cohorts
          WHERE project_id = $1 AND id = $2",
     );
     Ok(row.bind(project).bind(id).fetch_optional(postgres).await?)

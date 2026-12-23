@@ -200,7 +200,7 @@ test('another project has other tabs', async () => {
 })
 
 test('draws links, and opens only pages of the web', () => {
-  const link = (href: string) => ['__hx_tag', 'a', 'href', href, 'children', ['Open', 'it']]
+  const link = (href: string) => ['__hx_tag', 'a', 'href', href, 'children', ['Open ', 'it']]
   render(
     <>
       <SqlCell value={link('https://example.com/a')} />

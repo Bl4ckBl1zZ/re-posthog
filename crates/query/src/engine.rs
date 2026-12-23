@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::{TeamId, UserId};
+use app_core::json::Document;
 use app_core::persons::PersonStore;
 use app_core::query::{
     Freshness, PERSON_COLUMNS, People, QueryEngine, QueryRequest, QueryResponse, Waits,
@@ -553,7 +554,7 @@ pub async fn load_target(
     .bind(team.project_id)
     .bind(team.id)
     .fetch_all(postgres);
-    let actions = sqlx::query_as::<_, (i64, String, Value, Option<DateTime<Utc>>)>(
+    let actions = sqlx::query_as::<_, (i64, String, Document, Option<DateTime<Utc>>)>(
         "SELECT id, name, steps, pinned_at FROM actions \
          WHERE project_id = $1 AND deleted_at IS NULL ORDER BY id",
     )
@@ -576,6 +577,7 @@ pub async fn load_target(
     environment.timezone = team.timezone.parse().unwrap_or(chrono_tz::Tz::UTC);
     environment.week_starts_monday = team.week_starts_monday;
     environment.person_properties_current = team.person_properties_current;
+    environment.person_names = team.person_names();
     environment.group_types = group_types;
     environment.merged_issues = issues;
     environment.path_cleaning = path_cleaning(&team.path_cleaning_filters);
@@ -606,7 +608,7 @@ pub async fn load_target(
         .map(|(id, name, steps, pinned_at)| Action {
             id,
             name,
-            steps,
+            steps: steps.value,
             pinned_at,
         })
         .collect();

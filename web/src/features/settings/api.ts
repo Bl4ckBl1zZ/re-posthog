@@ -44,6 +44,8 @@ export type EnvironmentSettings = Pick<
   | 'event_retention_days'
   | 'session_recording_opt_in'
   | 'replay_retention_days'
+  | 'person_properties_current'
+  | 'person_processing_opt_out'
 > &
   Shapes
 
@@ -74,6 +76,14 @@ export const createProject = (organizationId: string, name: string): Promise<Pro
   unwrap(
     api.POST('/api/organizations/{organization}/projects/', { params: organizationOf(organizationId), body: { name } }),
   )
+
+/** Needs an administrator of the project. */
+export const createEnvironment = (project: number, name: string) =>
+  unwrap(api.POST('/api/projects/{project}/environments/', { params: { path: { project: String(project) } }, body: { name } }))
+
+/** Not possible for the first one of a project. */
+export const deleteEnvironment = (teamId: number) =>
+  unwrap(api.DELETE('/api/environments/{environment}/', { params: environmentOf(teamId) }))
 
 /** Takes the id of the project, which can differ from that of the environment. */
 export const updateProject = (project: number, body: { name: string }): Promise<ProjectSummary> =>

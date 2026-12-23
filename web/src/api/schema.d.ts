@@ -393,7 +393,10 @@ export interface paths {
         /** The organisations of the caller. */
         get: operations["listOrganizations"];
         put?: never;
-        /** Only for those who manage the instance, and with a session. */
+        /**
+         * With its first project. The caller becomes the owner. Needs a session of someone who
+         *     manages the instance, or a server where everyone may sign up.
+         */
         post: operations["createOrganization"];
         delete?: never;
         options?: never;
@@ -3253,6 +3256,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/logs/alert_query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Turns a filter into a query for an alert: how many logs match in the last
+         *     `windowMinutes`, 5 if not given. `dateRange` does not count.
+         */
+        post: operations["getLogsAlertQuery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/logs/attributes": {
         parameters: {
             query?: never;
@@ -3319,6 +3342,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/logs/patterns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Groups logs that say the same with other numbers, ids and times in them. */
+        post: operations["getLogsPatterns"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/logs/query": {
         parameters: {
             query?: never;
@@ -3337,6 +3377,55 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/logs/sampling_rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listLogsSamplingRules"];
+        put?: never;
+        post: operations["createLogsSamplingRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/logs/sampling_rules/reorder": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Puts rules into a new order. All rules of this kind must be given. */
+        post: operations["reorderLogsSamplingRules"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/logs/sampling_rules/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getLogsSamplingRule"];
+        put?: never;
+        post?: never;
+        delete: operations["deleteLogsSamplingRule"];
+        options?: never;
+        head?: never;
+        patch: operations["changeLogsSamplingRule"];
         trace?: never;
     };
     "/api/projects/{team_id}/logs/settings": {
@@ -4603,11 +4692,36 @@ export interface paths {
         get: operations["getUser"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Deletes the caller's account for good, with its sessions and API keys. What the user made
+         *     stays, without a name. Fails for the only owner of an organisation, and for the only one
+         *     who manages the instance.
+         */
+        delete: operations["deleteUser"];
         options?: never;
         head?: never;
         /** Changes only what is sent. Needs a session. */
         patch: operations["updateUser"];
+        trace?: never;
+    };
+    "/api/users/{user}/change_email/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Changes the address to sign in with. With a mail server it counts once the link that is
+         *     sent there was opened. Ends all other sessions. API keys stay.
+         */
+        post: operations["changeEmail"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/users/{user}/login_sessions/": {
@@ -4774,7 +4888,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Confirms the address. The user of the link has to be signed in. */
+        /**
+         * Confirms the address, or the new one that the link was sent to. The user of the link has
+         *     to be signed in.
+         */
         post: operations["verifyEmail"];
         delete?: never;
         options?: never;
@@ -5043,6 +5160,10 @@ export interface components {
             /** @description `{"configuration": {"type": "absolute" | "percentage", "bounds": {"lower", "upper"}}}` */
             threshold?: Record<string, never> | null;
         };
+        AlertQuery: {
+            /** @description SQL for an insight, with one row and one column. */
+            query: string;
+        };
         AlertTest: {
             destination_count: number;
             email_recipient_count: number;
@@ -5284,6 +5405,10 @@ export interface components {
             /** Format: int64 */
             id: number;
         };
+        ChangeEmail: {
+            current_password: string;
+            email: string;
+        };
         ChangeLogsSettings: {
             /**
              * Format: int64
@@ -5305,6 +5430,32 @@ export interface components {
              * @default null
              */
             traces_retention_days: number | null;
+        };
+        ChangeSamplingRule: {
+            /**
+             * @description See PostHog: `actions` and `always_keep`, `filter_group` or `patterns`, and
+             *     `logs_per_second` or `kb_per_second`.
+             */
+            config?: Record<string, never> | null;
+            /** @default null */
+            enabled: boolean | null;
+            /** @default null */
+            name: string | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            priority: number | null;
+            /** @default null */
+            rule_type: string | null;
+            /** @default null */
+            scope_attribute_filters: Record<string, never>[] | null;
+            /** @default null */
+            scope_path_pattern: string | null;
+            /** @default null */
+            scope_service: string | null;
+            /** @default null */
+            source: string | null;
         };
         ChangeView: {
             /** @default null */
@@ -5509,6 +5660,8 @@ export interface components {
         };
         CreateOrganization: {
             name: string;
+            /** @description Default: `Default project`. */
+            project_name?: string | null;
         };
         CreatePersonalKey: {
             /** Format: date-time */
@@ -5779,6 +5932,13 @@ export interface components {
             order: number;
             tag_name?: string | null;
             text?: string | null;
+        };
+        EmailChange: {
+            /**
+             * @description A link was sent to the new address, which counts once it is opened. False: it
+             *     counts already, since this server cannot send mail.
+             */
+            is_pending: boolean;
         };
         Ending: {
             /**
@@ -7911,6 +8071,46 @@ export interface components {
                 user_access_level: string;
             })[];
         };
+        Pattern: {
+            /**
+             * Format: int64
+             * @description In what was looked at.
+             */
+            count: number;
+            /**
+             * Format: int64
+             * @description With severity error or fatal.
+             */
+            error_count: number;
+            /**
+             * Format: int64
+             * @description In the whole time.
+             */
+            estimated_count: number;
+            /** Format: int64 */
+            estimated_error_count: number;
+            examples: Record<string, never>[];
+            first_seen: string;
+            last_seen: string;
+            /** @description Finds these logs as a filter on the message. Null if there is none. */
+            match_regex?: string | null;
+            /** @description The text with `<num>`, `<ip>`, `<uuid>`, `<hex>`, `<email>` and `<timestamp>`. */
+            pattern: string;
+            /** @description The most frequent first. */
+            services: string[];
+            /** Format: double */
+            volume_share_pct: number;
+        };
+        PatternsAnswer: {
+            /** @description The most frequent first. */
+            patterns: components["schemas"]["Pattern"][];
+            /** @description Whether that is only a part, so that the counts are estimates. */
+            sampled: boolean;
+            /** @description How many logs were looked at. */
+            scanned_count: number;
+            /** Format: int64 */
+            total_count: number;
+        };
         Person: {
             /** Format: date-time */
             created_at: string;
@@ -7919,7 +8119,10 @@ export interface components {
             /** Format: int64 */
             id: number;
             is_identified: boolean;
-            /** @description E-mail address, name or user name, or else a distinct id. */
+            /**
+             * @description The first property of `person_display_name_properties` that the person has, by default
+             *     the e-mail address, name or user name, or else a distinct id.
+             */
             name: string;
             properties: {
                 [key: string]: unknown;
@@ -8526,6 +8729,41 @@ export interface components {
         };
         RuleList: {
             results: components["schemas"]["ErrorRule"][];
+        };
+        SamplingRule: {
+            config: Record<string, never>;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: int64 */
+            created_by?: number | null;
+            enabled: boolean;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /**
+             * Format: int32
+             * @description Lower ones come first, and the first that fits decides.
+             */
+            priority: number;
+            /** @description `severity_sampling`, `path_drop` or `rate_limit`. */
+            rule_type: string;
+            /** @description Kept for PostHog's clients. Has no effect, as there. */
+            scope_attribute_filters: Record<string, never>[];
+            /** @description Regular expression on the path of the request. */
+            scope_path_pattern?: string | null;
+            scope_service?: string | null;
+            /** @description `logs` or `spans`. */
+            source: string;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: int32 */
+            version: number;
+        };
+        SamplingRulePage: {
+            count: number;
+            next?: string | null;
+            previous?: string | null;
+            results: components["schemas"]["SamplingRule"][];
         };
         SavedMetric: {
             /** Format: date-time */
@@ -9598,6 +9836,7 @@ export interface components {
             short_id?: string | null;
         };
         User: {
+            can_create_organizations: boolean;
             /** Format: date-time */
             date_joined: string;
             /**
@@ -9618,6 +9857,8 @@ export interface components {
             /** @description Why `organization` is null, if a setting of it keeps the user out. */
             organization_refusal?: string | null;
             organizations: components["schemas"]["OrganizationBasic"][];
+            /** @description Becomes `email` when the link that was sent there is opened. */
+            pending_email?: string | null;
             /** @description Kept for the web app. */
             settings: Record<string, never>;
             team?: components["schemas"]["EnvironmentBasic"] | null;
@@ -19600,6 +19841,63 @@ export interface operations {
             };
         };
     };
+    getLogsAlertQuery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Search"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertQuery"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     listLogAttributes: {
         parameters: {
             query?: {
@@ -19831,6 +20129,63 @@ export interface operations {
             };
         };
     };
+    getLogsPatterns: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Search"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatternsAnswer"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     queryLogs: {
         parameters: {
             query?: never;
@@ -19852,6 +20207,343 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LogsPage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listLogsSamplingRules: {
+        parameters: {
+            query?: {
+                /** @description `logs` if not given, or `spans`. */
+                source?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SamplingRulePage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createLogsSamplingRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeSamplingRule"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SamplingRule"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    reorderLogsSamplingRules: {
+        parameters: {
+            query?: {
+                /** @description `logs` if not given, or `spans`. */
+                source?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Reorder"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SamplingRulePage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getLogsSamplingRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SamplingRule"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteLogsSamplingRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    changeLogsSamplingRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeSamplingRule"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SamplingRule"];
                 };
             };
             400: {
@@ -24282,6 +24974,38 @@ export interface operations {
             };
         };
     };
+    deleteUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `@me` */
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmPassword"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     updateUser: {
         parameters: {
             query?: never;
@@ -24304,6 +25028,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["User"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    changeEmail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `@me` */
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeEmail"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailChange"];
                 };
             };
             "4XX": {

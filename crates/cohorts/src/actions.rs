@@ -4,6 +4,7 @@ use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::http::{Input, Page, PageQuery, Params, QueryOf, contains_pattern};
 use app_core::ids::{ProjectId, TeamId};
+use app_core::json::Document;
 use app_core::user_json;
 use app_query::engine::{QueryError, load_target};
 use app_query::execute::{Database, Limits, execute};
@@ -67,6 +68,7 @@ pub struct Action {
     pub tags: Vec<String>,
     /// Any of them has to match.
     #[schema(value_type = Vec<ActionStep>)]
+    #[sqlx(try_from = "Document")]
     pub steps: sqlx::types::Json<Vec<Value>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

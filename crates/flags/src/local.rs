@@ -26,6 +26,11 @@ pub fn build(team: &Team, rows: Rows) -> LocalDefinitions {
     let mut cohorts = HashMap::new();
     let mut malformed_cohorts = HashSet::new();
     for row in rows.cohorts {
+        // Nor do SDKs of PostHog get such a flag. The server says that it fails.
+        if row.undecodable {
+            malformed_cohorts.insert(row.id);
+            continue;
+        }
         // SDKs ask the server about a cohort that is not in the answer.
         if row.is_static || model::has_behavioral_filter(&row.filters) {
             continue;

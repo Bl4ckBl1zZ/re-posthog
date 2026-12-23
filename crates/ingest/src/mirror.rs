@@ -783,7 +783,7 @@ fn answer(status: StatusCode, retry_after: Option<Duration>) -> Answer {
 /// Size of the files of a stream that have records at this offset or later. A file has
 /// the offset of its first record in its name, and those that both consumers have read
 /// are deleted when room is needed.
-fn size_from(directory: &Path, offset: Offset) -> u64 {
+pub fn size_from(directory: &Path, offset: Offset) -> u64 {
     let entries = std::fs::read_dir(directory).into_iter().flatten().flatten();
     let mut files: Vec<(Offset, u64)> = entries
         .filter_map(|entry| {

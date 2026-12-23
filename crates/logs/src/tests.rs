@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use app_capture::disk_log::{self, DiskLog};
 use app_core::context::Context;
-use app_core::log::Stream;
+use app_core::log::{Consumer, Start, Stream};
 use app_core::teams::Team;
 use app_core::testing::{self, FakeAuth, FakeTeams, MemoryLog};
 use axum::body::Body;
@@ -22,8 +22,10 @@ use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
 use crate::consumer::{self, CONSUMER, STREAM, Settings};
+use crate::mirror::{self, MIRRORED_BY, MIRRORED_ID};
 use crate::otlp::{
     Any, AnyValue, KeyValue, LogRecord, LogsRequest, Resource, ResourceLogs, ScopeLogs,
+    TracesRequest,
 };
 
 const FAST: Settings = Settings {
@@ -580,6 +582,21 @@ async fn nobody_else_sees_them() {
         (&stranger, "GET", "logs/has_logs/", json!({}), 404),
         (&stranger, "GET", "logs/settings/", json!({}), 404),
         (&stranger, "GET", "logs/views/", json!({}), 404),
+        (
+            &stranger,
+            "POST",
+            "logs/alert_query/",
+            json!({"query": {}}),
+            404,
+        ),
+        (
+            &stranger,
+            "POST",
+            "logs/patterns/",
+            json!({"query": {}}),
+            404,
+        ),
+        (&stranger, "GET", "logs/sampling_rules/", json!({}), 404),
         (&stranger, "POST", "tracing/spans/query/", json!({}), 404),
         (&stranger, "POST", &path, json!({}), 404),
         (&stranger, "POST", "tracing/spans/count/", json!({}), 404),
@@ -808,7 +825,9 @@ async fn a_crash_neither_loses_nor_repeats() {
                 send(&s.context, "/i/v1/logs", &s.team.api_token, body).await,
                 200
             );
-            let spans = json!([span(1, 0, "a", 0, 5), span(2, 1, "b", 0, 5)]);
+            // Not the same each time, or they would be repeats.
+            let name = format!("a{upload}");
+            let spans = json!([span(1, 0, &name, 0, 5), span(2, 1, "b", 0, 5)]);
             let body = json!({"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]});
             let body = body.to_string();
             assert_eq!(
@@ -964,4 +983,535 @@ async fn views_are_saved() {
     s.ok("DELETE", &path, Value::Null).await;
     let (status, _) = s.call(&auth, "GET", &path, Value::Null).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+const MIRROR: mirror::Settings = mirror::Settings {
+    read_bytes: 1 << 20,
+    retry: Duration::from_millis(60),
+    timeout: Duration::from_millis(500),
+    check: Duration::from_millis(50),
+};
+
+async fn with_mirror(context: &mut Context, url: &str) {
+    let mut config = (*context.config).clone();
+    config.mirror = Some(app_core::config::Mirror {
+        url: url.into(),
+        marker: "m-1".into(),
+    });
+    context.config = Arc::new(config);
+    // As when both run at the same time: the log keeps what the mirror still needs.
+    let mirror = context
+        .log
+        .register(STREAM, Consumer::Mirror, Start::Oldest);
+    mirror.await.unwrap();
+}
+
+/// Runs the mirror until it has sent everything, or has given up on it.
+async fn forward(context: &Context) {
+    let end = context.log.bounds(STREAM).await.unwrap().end;
+    let sent = async {
+        loop {
+            let position = context.log.position(STREAM, Consumer::Mirror).await;
+            if position.is_ok_and(|position| position.committed >= end) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let limited = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::select! {
+            () = sent => {}
+            () = mirror::run(context, MIRROR) => {}
+        }
+    });
+    limited.await.expect("the mirror does not get on");
+}
+
+fn unpacked(request: &wiremock::Request) -> Vec<u8> {
+    assert_eq!(request.headers["content-encoding"], "gzip");
+    assert_eq!(request.headers["x-mirrored-by"], "m-1");
+    let mut body = Vec::new();
+    let mut unpack = flate2::read::GzDecoder::new(&*request.body);
+    std::io::Read::read_to_end(&mut unpack, &mut body).unwrap();
+    body
+}
+
+fn value_of(attributes: &[KeyValue], key: &str) -> String {
+    let mut found = attributes.iter().filter(|one| one.key == key);
+    let value = found.next().unwrap().value.clone().unwrap();
+    assert!(found.next().is_none());
+    value.into_text()
+}
+
+/// Id and time of the rows here, in the order of their ids.
+async fn rows(s: &Setup, table: &str) -> Vec<(String, i64)> {
+    let sql = format!(
+        "SELECT toString(uuid) AS id, toUnixTimestamp64Micro(timestamp) AS time FROM {table} \
+         WHERE team_id = {} ORDER BY uuid",
+        s.team.id
+    );
+    #[derive(serde::Deserialize)]
+    struct Row {
+        id: String,
+        time: i64,
+    }
+    let rows: Vec<Row> = s.context.clickhouse.statement(sql).rows().await.unwrap();
+    rows.into_iter().map(|row| (row.id, row.time)).collect()
+}
+
+async fn warnings(s: &Setup, reason: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM ingestion_warnings, jsonb_array_elements(sample->'ranges') one \
+         WHERE type = 'mirror_given_up' AND one->>'stream' = 'logs' AND one->>'reason' = $1 \
+         AND (one->>'from')::timestamptz > now() - interval '1 minute'",
+    )
+    .bind(reason)
+    .fetch_one(&s.context.postgres)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn the_mirror_sends_everything_with_marks() {
+    let mut s = setup().await;
+    let server = wiremock::MockServer::start().await;
+    let ok = wiremock::ResponseTemplate::new(200);
+    // It is away at first.
+    let busy = wiremock::ResponseTemplate::new(503);
+    let any = || wiremock::Mock::given(wiremock::matchers::any());
+    any()
+        .respond_with(busy)
+        .up_to_n_times(2)
+        .mount(&server)
+        .await;
+    any().respond_with(ok).mount(&server).await;
+    with_mirror(&mut s.context, &server.uri()).await;
+
+    let mut late = log(
+        0,
+        "info",
+        "no time",
+        json!({"a": 1, "$mirrored_uuid": "fake"}),
+    );
+    late["timeUnixNano"] = Value::Null;
+    let mut old = log(0, "info", "far off", json!({}));
+    old["timeUnixNano"] = "1000000000000000000".into();
+    let body = logs(
+        "shop",
+        vec![log(5, "error", "first", json!({"n": 7})), late, old],
+    );
+    s.store("/i/v1/logs", body).await;
+    let mut one = span(1, 0, "a", 0, 5);
+    one["links"] = json!([{"traceId": "0af7651916cd43dd8448eb211c80319c",
+        "spanId": "b7ad6b7169203331", "traceState": "k=v"}]);
+    one["droppedEventsCount"] = 3.into();
+    let body = json!({"resourceSpans": [{"scopeSpans": [{"spans": [one]}]}]});
+    s.store("/i/v1/traces", body).await;
+    forward(&s.context).await;
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 4);
+    let token = format!("Bearer {}", s.team.api_token);
+    assert!(
+        requests
+            .iter()
+            .all(|one| one.headers["authorization"] == token.as_str())
+    );
+    let of = |path: &str| {
+        let mut found = requests.iter().rev().filter(|one| one.url.path() == path);
+        unpacked(found.next().unwrap())
+    };
+    let sent = LogsRequest::decode(&*of("/i/v1/logs")).unwrap();
+    let group = &sent.resource_logs[0];
+    let resource = &group.resource.as_ref().unwrap().attributes;
+    assert_eq!(value_of(resource, MIRRORED_BY), "m-1");
+    assert_eq!(value_of(resource, "service.name"), "shop");
+    let records = &group.scope_logs[0].log_records;
+    let pairs = records.iter().map(|record| {
+        let time = (record.time_unix_nano / 1000).cast_signed();
+        (value_of(&record.attributes, MIRRORED_ID), time)
+    });
+    assert_eq!(pairs.collect::<Vec<_>>(), rows(&s, "logs").await);
+    assert_eq!(value_of(&records[0].attributes, "n"), "7");
+    let original = value_of(&records[2].attributes, "posthog.original_timestamp");
+    assert!(original.starts_with("2001-09-09"), "{original}");
+
+    let sent = TracesRequest::decode(&*of("/i/v1/traces")).unwrap();
+    let span = &sent.resource_spans[0].scope_spans[0].spans[0];
+    let time = (span.start_time_unix_nano / 1000).cast_signed();
+    let pair = (value_of(&span.attributes, MIRRORED_ID), time);
+    assert_eq!([pair], *rows(&s, "trace_spans").await);
+    assert_eq!(
+        (
+            span.links[0].trace_state.as_str(),
+            span.dropped_events_count
+        ),
+        ("k=v", 3)
+    );
+
+    // What the other side sends back is not taken again.
+    let back = Request::post("/i/v1/logs")
+        .header(header::AUTHORIZATION, token)
+        .header("X-Mirrored-By", "m-1")
+        .body(Body::from("{}"))
+        .unwrap();
+    assert_eq!(request(&s.context, back).await.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn the_mirror_does_not_repeat_what_may_have_arrived() {
+    let mut s = setup().await;
+    let server = wiremock::MockServer::start().await;
+    let slow = wiremock::ResponseTemplate::new(200).set_delay(Duration::from_secs(2));
+    let any = wiremock::Mock::given(wiremock::matchers::any());
+    any.respond_with(slow).mount(&server).await;
+    with_mirror(&mut s.context, &server.uri()).await;
+    let before = warnings(&s, "no clear answer").await;
+    s.store(
+        "/i/v1/logs",
+        logs("a", vec![log(1, "info", "x", json!({}))]),
+    )
+    .await;
+    forward(&s.context).await;
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    assert!(warnings(&s, "no clear answer").await > before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mirror_that_is_away_does_not_fill_the_disk() {
+    let mut s = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    // Nobody listens there.
+    let mut config = (*s.context.config).clone();
+    config.data_dir = dir.path().to_owned();
+    config.log_max_bytes = 50_000;
+    s.context.config = Arc::new(config);
+    let mut disk = disk_log::Config::new(dir.path().join("log"), 100 << 20);
+    // Only whole files count.
+    disk.segment_bytes = 4096;
+    s.context.log = Arc::new(DiskLog::open(disk).await.unwrap());
+    with_mirror(&mut s.context, "http://127.0.0.1:9").await;
+    let before = warnings(&s, "the log was nearly full").await;
+    // It does not get smaller when it is compressed.
+    for _ in 0..4 {
+        let noise: String = (0..200).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+        let body = logs("a", vec![log(1, "info", &noise, json!({}))]);
+        let status = send(
+            &s.context,
+            "/i/v1/logs",
+            &s.team.api_token,
+            body.to_string(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    drain(&s.context).await;
+    let given_up = async {
+        while warnings(&s, "the log was nearly full").await == before {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let limited = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::select! {
+            () = given_up => {}
+            () = mirror::run(&s.context, MIRROR) => {}
+        }
+    });
+    limited.await.expect("the mirror does not give way");
+    assert_eq!(stored(&s).await.0, 4, "nothing is lost here");
+}
+
+/// Alerts count what the page shows.
+#[tokio::test]
+async fn a_filter_as_sql_finds_the_same() {
+    use app_query::execute::{Database, Limits, execute};
+    use app_query::hogql::{Environment, Options, compile, parse_query};
+    let s = setup().await;
+    let odd = "it's 100%_ \\ {x:String}";
+    let sent = vec![
+        log(5, "error", odd, json!({"n": 7, "a": "x", "o'k": "y"})),
+        log(6, "error", "Plain", json!({"n": 20, "a": ""})),
+        log(7, "info", "other", json!({"a": "xy"})),
+        log(8, "warn", "none", json!({})),
+        log(20_000, "error", "too old", json!({"a": "x"})),
+    ];
+    s.store("/i/v1/logs", logs("shop", sent)).await;
+    let one = |operator, value| filter("log_attribute", "a", operator, value);
+    let either = |values: Value| json!({"filterGroup": {"type": "OR", "values": values}});
+    let cases = [
+        (json!({}), 4),
+        (json!({"severityLevels": ["error", "warn"]}), 3),
+        (json!({"serviceNames": ["mail"]}), 0),
+        (json!({"searchTerm": "PLAIN"}), 1),
+        (json!({"searchTerm": odd}), 1),
+        (one("exact", json!(["x"])), 1),
+        (one("is_not", json!(["x"])), 3),
+        (one("icontains", json!("X")), 2),
+        (one("not_icontains", json!("x")), 2),
+        (one("regex", json!("^x$")), 1),
+        (one("not_regex", json!("^x$")), 3),
+        (one("is_set", Value::Null), 3),
+        (one("is_not_set", Value::Null), 1),
+        (filter("log_attribute", "n", "gt", json!(7)), 1),
+        (filter("log_attribute", "n", "lte", json!("7")), 1),
+        (filter("log_attribute", "o'k", "exact", json!("y")), 1),
+        (
+            filter("log_resource_attribute", "host", "exact", json!("a1")),
+            4,
+        ),
+        (filter("log", "message", "starts_with", json!("oth")), 1),
+        (
+            either(json!([{"key": "a", "type": "log_attribute", "value": "x"},
+            {"key": "level", "type": "log", "value": "warn"}])),
+            2,
+        ),
+    ];
+    for (query, expected) in cases {
+        let mut asked = query.clone();
+        asked["windowMinutes"] = 30.into();
+        let answer = s
+            .ok("POST", "logs/alert_query/", json!({"query": asked}))
+            .await;
+        let sql = answer["query"].as_str().unwrap();
+        let env = Environment::new(s.team.id);
+        let compiled =
+            parse_query(sql).and_then(|query| compile(&query, &env, &Options::default()));
+        let compiled = compiled.unwrap_or_else(|error| panic!("{sql}: {error:?}"));
+        let database = Database::of(&s.context);
+        let rows = execute(&database, &compiled, env.timezone, Limits::default()).await;
+        let count = rows.unwrap_or_else(|error| panic!("{sql}: {error:?}")).rows[0][0].clone();
+        assert_eq!(count, json!(expected), "{sql}");
+        assert_eq!(s.found(query).await.len(), expected, "{sql}");
+    }
+    let auth = format!("Test {}", s.team.id);
+    for query in [json!({"personId": "x"}), json!({"windowMinutes": 0})] {
+        let body = json!({"query": query});
+        let (status, _) = s.call(&auth, "POST", "logs/alert_query/", body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+}
+
+#[tokio::test]
+async fn columns_and_patterns() {
+    let s = setup().await;
+    let mut sent: Vec<_> = (0..5)
+        .map(|n| {
+            log(
+                n,
+                "error",
+                &format!("took {n} ms"),
+                json!({"n": n, "http.path": "/a"}),
+            )
+        })
+        .collect();
+    sent.push(log(9, "info", r#"{"user": {"id": 7}}"#, json!({})));
+    s.store("/i/v1/logs", logs("shop", sent)).await;
+    let columns = json!([
+        "attributes.http.path",
+        "resource_attributes.host",
+        "body.user.id"
+    ]);
+    let query = json!({"query": {"customColumns": columns, "excludeAttributes": true}});
+    let answer = s.ok("POST", "logs/query/", query).await;
+    assert_eq!(answer["columns"], columns);
+    let (first, last) = (&answer["results"][0], &answer["results"][5]);
+    assert_eq!(first["attributes.http.path"], "/a");
+    assert_eq!(first["resource_attributes.host"], "a1");
+    assert_eq!(
+        (&first["body.user.id"], &last["body.user.id"]),
+        (&Value::Null, &json!(7))
+    );
+    let auth = format!("Test {}", s.team.id);
+    let bad = json!({"query": {"customColumns": ["sleep(3)"]}});
+    let (status, _) = s.call(&auth, "POST", "logs/query/", bad).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let answer = s.ok("POST", "logs/patterns/", json!({"query": {}})).await;
+    assert_eq!(
+        (&answer["total_count"], &answer["sampled"]),
+        (&json!(6), &json!(false))
+    );
+    let first = &answer["patterns"][0];
+    assert_eq!(
+        (&first["pattern"], &first["count"]),
+        (&json!("took <num> ms"), &json!(5))
+    );
+    assert_eq!(first["error_count"], 5);
+    let regex = first["match_regex"].clone();
+    assert_eq!(
+        s.found(filter("log", "message", "regex", regex))
+            .await
+            .len(),
+        5
+    );
+}
+
+#[tokio::test]
+async fn rules_leave_out_logs_and_spans() {
+    let s = setup().await;
+    let path = "logs/sampling_rules/";
+    let health = json!({"filter_group": {"type": "AND", "values": [{"type": "AND", "values": [
+        {"key": "http.route", "type": "log_attribute", "operator": "exact", "value": ["/health"]}]}]}});
+    let rule = json!({"name": "Health", "rule_type": "path_drop", "config": health});
+    let off = s.ok("POST", path, rule).await;
+    assert_eq!(
+        (&off["enabled"], &off["priority"]),
+        (&json!(false), &json!(0))
+    );
+    let levels = json!({"name": "Levels", "enabled": true, "rule_type": "severity_sampling",
+        "config": {"actions": {"DEBUG": {"type": "drop"}}}});
+    let levels = s.ok("POST", path, levels).await;
+    assert_eq!(levels["priority"], 1);
+    let send = async || {
+        let sent = vec![
+            log(3, "debug", "noise", json!({})),
+            log(2, "error", "healthy", json!({"http.route": "/health"})),
+            log(1, "error", "bad", json!({})),
+        ];
+        s.store("/i/v1/logs", logs("shop", sent)).await;
+    };
+    send().await;
+    assert_eq!(s.found(json!({})).await, ["bad", "healthy"]);
+    let one = format!("{path}{}/", off["id"].as_str().unwrap());
+    s.ok("PATCH", &one, json!({"enabled": true})).await;
+    // The first that fits decides, and that rule keeps errors.
+    send().await;
+    assert_eq!(s.found(json!({})).await.len(), 3);
+
+    let spans = json!({"name": "Spans", "enabled": true, "source": "spans", "rule_type": "path_drop",
+        "config": {"filter_group": {"type": "AND", "values": [
+            {"key": "name", "type": "span_attribute", "operator": "exact", "value": "a"}]}}});
+    s.ok("POST", path, spans).await;
+    let body = json!([span(1, 0, "a", 0, 5), span(2, 1, "b", 0, 5)]);
+    let body = json!({"resourceSpans": [{"scopeSpans": [{"spans": body}]}]});
+    s.store("/i/v1/traces", body).await;
+    assert_eq!(stored(&s).await.1, 1);
+
+    let order = json!({"ordered_ids": [levels["id"], off["id"]]});
+    let page = s.ok("POST", &format!("{path}reorder/"), order).await;
+    assert_eq!(page["results"][0]["name"], "Levels");
+    let auth = format!("Test {}", s.team.id);
+    let bad = [
+        json!({"name": "x", "rule_type": "path_drop", "config": {"patterns": ["(["]}}),
+        json!({"name": "", "rule_type": "path_drop"}),
+        json!({"name": "x", "rule_type": "rate_limit"}),
+        json!({"name": "x", "rule_type": "severity_sampling", "source": "spans"}),
+    ];
+    for body in bad {
+        let (status, answer) = s.call(&auth, "POST", path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    }
+    s.call(&auth, "DELETE", &one, json!({})).await;
+    let (status, _) = s.call(&auth, "GET", &one, json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upload_that_is_sent_again_is_stored_once() {
+    let mut s = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = || disk_log::Config::new(dir.path(), 100 << 20);
+    s.context.log = Arc::new(DiskLog::open(config()).await.unwrap());
+    // The same line twice in one upload is two lines.
+    let mut line = log(1, "info", "same", json!({"n": 1}));
+    line["timeUnixNano"] = (nanos(5).parse::<u64>().unwrap() | 1).to_string().into();
+    let lines = logs("a", vec![line.clone(), line.clone()]).to_string();
+    let spans = json!([span(1, 0, "a", 0, 5)]);
+    let spans = json!({"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]}).to_string();
+    let send_both = async |s: &Setup| {
+        for (path, body) in [("/i/v1/logs", &lines), ("/i/v1/traces", &spans)] {
+            let status = send(&s.context, path, &s.team.api_token, body.clone()).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+    };
+    send_both(&s).await;
+    send_both(&s).await;
+    drain(&s.context).await;
+    assert_eq!(stored(&s).await, (2, 1, 2));
+    // After a restart, and in a batch of its own.
+    s.context.log = Arc::new(MemoryLog::default());
+    s.context.log = Arc::new(DiskLog::open(config()).await.unwrap());
+    send_both(&s).await;
+    drain(&s.context).await;
+    assert_eq!(stored(&s).await, (2, 1, 2));
+    // Another project, and another upload.
+    let status = send(&s.context, "/i/v1/logs", &s.other.api_token, lines.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let one = logs("a", vec![line]).to_string();
+    send(&s.context, "/i/v1/logs", &s.team.api_token, one).await;
+    drain(&s.context).await;
+    assert_eq!(stored(&s).await.0, 3);
+    let sql = format!("SELECT count() FROM logs WHERE team_id = {}", s.other.id);
+    let rows = s.context.clickhouse.statement(sql).execute().await.unwrap();
+    assert_eq!(&*rows, b"2\n");
+}
+
+/// The writer stops at each place where it waits, with a repeat in the same batch.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_does_not_take_an_upload_for_its_own_repeat() {
+    for count in 0..30 {
+        let mut s = setup().await;
+        let dir = tempfile::tempdir().unwrap();
+        let config = || disk_log::Config::new(dir.path(), 100 << 20);
+        s.context.log = Arc::new(DiskLog::open(config()).await.unwrap());
+        let body = logs("a", vec![log(1, "info", "x", json!({"n": 1}))]).to_string();
+        for _ in 0..2 {
+            send(&s.context, "/i/v1/logs", &s.team.api_token, body.clone()).await;
+        }
+        let end = s.context.log.bounds(STREAM).await.unwrap().end;
+        tokio::select! {
+            _ = poll_times(consumer::run(&s.context, FAST), count) => {}
+            () = stored_up_to(&s.context, end) => {}
+        }
+        s.context.log = Arc::new(MemoryLog::default());
+        s.context.log = Arc::new(DiskLog::open(config()).await.unwrap());
+        send(&s.context, "/i/v1/logs", &s.team.api_token, body).await;
+        drain(&s.context).await;
+        assert_eq!(stored(&s).await, (1, 0, 1), "stopped after {count}");
+    }
+}
+
+/// The server gives them their time, so nothing tells whether they are the same.
+#[tokio::test]
+async fn equal_lines_without_an_exact_time_are_all_kept() {
+    let s = setup().await;
+    for time in [
+        Value::Null,
+        format!("{}000000000", Utc::now().timestamp()).into(),
+    ] {
+        let mut line = log(1, "info", "tick", json!({}));
+        line["timeUnixNano"] = time;
+        for _ in 0..2 {
+            s.store("/i/v1/logs", logs("a", vec![line.clone()])).await;
+        }
+    }
+    assert_eq!(stored(&s).await.0, 4);
+}
+
+#[tokio::test]
+async fn an_old_upload_is_no_repeat() {
+    use crate::record::{Head, Signal};
+    use crate::repeats::{Reader, find, id_of};
+    let s = setup().await;
+    let head = |hours_ago| Head {
+        id: id_of(&s.team.api_token, Signal::Logs, 1, b"x"),
+        is_by_content: true,
+        token: s.team.api_token.clone(),
+        signal: Signal::Logs,
+        received_at: Utc::now() - chrono::TimeDelta::hours(hours_ago),
+        max_age_days: 1,
+        row_bytes: 1,
+        body_bytes: 1,
+    };
+    let (old, new) = (head(7), head(0));
+    let is_repeat = async |reader, offset, head| {
+        let found = find(&s.context.postgres, reader, &[(offset, head)]).await;
+        !found.unwrap().is_empty()
+    };
+    // Others can have removed it already, since this list is for all projects.
+    assert!(!is_repeat(Reader::Store, 1, &old).await);
+    assert!(!is_repeat(Reader::Store, 2, &new).await);
+    assert!(!is_repeat(Reader::Store, 2, &new).await, "itself");
+    assert!(is_repeat(Reader::Store, 3, &new).await);
+    assert!(!is_repeat(Reader::Mirror, 3, &new).await);
 }

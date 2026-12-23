@@ -14,6 +14,7 @@ use crate::convert::{
     convert_flag, convert_insight, convert_tile_overrides,
 };
 use crate::report::{Found, Section};
+use crate::source::SourceError;
 use crate::source::paging::Keyset;
 
 /// What is counted, and the ids of the things it is in.
@@ -522,11 +523,16 @@ pub async fn flags(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErro
     let old = OldForms::read(ctx).await?;
     let mut formats = Formats::default();
     let (mut flags, mut unreadable) = (Vec::<Flag>::new(), Vec::new());
+    let mut huge = Vec::new();
     for (id, filters, column, active, runtime, bucket, keeps, encrypted) in stored {
-        let Ok(filters) = serde_json::from_str::<Value>(&filters) else {
+        // As the copy reads them.
+        let Some((filters, is_huge)) = app_core::json::read_exact(&filters) else {
             unreadable.push(id);
             continue;
         };
+        if is_huge {
+            huge.push(id);
+        }
         #[allow(clippy::cast_precision_loss)]
         let row = FlagRow {
             filters: &filters,
@@ -543,6 +549,7 @@ pub async fn flags(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErro
         UNREADABLE,
         Found::of(&unreadable),
     );
+    section.warn("flags", &ids(&huge), HUGE_FLAG, Found::of(&huge));
     formats.report(section);
     section.fact("flags", flags.len());
     section.fact("active flags", flags.iter().filter(|flag| flag.3).count());
@@ -713,6 +720,61 @@ fn cohort_id(value: &Value) -> Option<i64> {
     value.as_i64().or_else(|| value.as_str()?.parse().ok())
 }
 
+pub const HUGE_COHORT: &str = "have a number above 1e308 in their criteria. PostHog cannot calculate \
+                               them, and this instance does not either: they are copied as they \
+                               are, have no members here, and flags that use them fail as before";
+pub const HUGE_FLAG: &str = "have a number above 1e308. PostHog cannot read them, and this instance \
+                             does not either: they are copied as they are, and give no answer as \
+                             before";
+
+/// Cohorts with a text that names the flags that use them, also through other cohorts.
+pub async fn named_with_flags<T: ToString>(
+    ctx: &Ctx<'_>,
+    cohorts: &[T],
+) -> Result<Vec<(String, String)>, SourceError> {
+    if cohorts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let referring = async |table: &'static str, more: &str| -> Result<Vec<_>, SourceError> {
+        let sql = format!(
+            "SELECT id::bigint, coalesce(filters::text, 'null') FROM {table} \
+             WHERE NOT coalesce(deleted, false) AND filters::text LIKE '%cohort%' {more} ORDER BY id"
+        );
+        let rows: Vec<(i64, String)> = ctx.pg(table, sql).all().await?;
+        let rows = rows.into_iter().map(|(id, text)| {
+            let filters = app_core::json::read_exact(&text).map_or(Value::Null, |read| read.0);
+            (id, cohorts_in(&filters))
+        });
+        Ok(rows.collect())
+    };
+    let others = referring("posthog_cohort", "AND NOT is_static").await?;
+    let flags = referring("posthog_featureflag", "").await?;
+    let named = cohorts.iter().map(|cohort| {
+        let cohort = cohort.to_string();
+        let mut users: BTreeSet<i64> = cohort.parse().into_iter().collect();
+        loop {
+            let more = others.iter().filter(|(id, uses)| {
+                !users.contains(id) && uses.iter().any(|id| users.contains(id))
+            });
+            let more: Vec<i64> = more.map(|(id, _)| *id).collect();
+            if more.is_empty() {
+                break;
+            }
+            users.extend(more);
+        }
+        let used = flags
+            .iter()
+            .filter(|(_, uses)| uses.iter().any(|id| users.contains(id)));
+        let used: Vec<i64> = used.map(|(id, _)| *id).collect();
+        let item = match used.is_empty() {
+            true => format!("{cohort}, used by no flag"),
+            false => format!("{cohort}, used by the flags {}", ids(&used)),
+        };
+        (cohort, item)
+    });
+    Ok(named.collect())
+}
+
 /// Whether the members of a cohort depend on events.
 fn is_behavioural(filters: &Value, groups: &Value) -> bool {
     fn within(value: &Value) -> bool {
@@ -753,7 +815,7 @@ async fn behavioural(
     let rows: Vec<(i64, String, String)> = ctx.pg(TABLE, sql).all().await?;
     section.whole_list("cohorts in flags", &rows, MOST);
     // One that cannot be read is a blocker of its own, in the check of the cohorts.
-    let read = |text: String| serde_json::from_str::<Value>(&text).unwrap_or_default();
+    let read = |text: String| app_core::json::read_exact(&text).map_or(Value::Null, |read| read.0);
     let rows = rows
         .into_iter()
         .map(|(id, filters, groups)| (id, read(filters), read(groups)));
@@ -945,13 +1007,20 @@ pub async fn cohorts(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
     section.whole_list("cohorts", &stored, MOST);
     let mut formats = Formats::default();
     let (mut cohorts, mut unreadable) = (Vec::new(), Vec::new());
+    let mut huge = Vec::new();
     for (id, filters, groups, query, is_static, errors) in stored {
-        let read = |text: &str| serde_json::from_str::<Value>(text);
-        let (Ok(filters), Ok(groups), Ok(query)) = (read(&filters), read(&groups), read(&query))
+        // As the copy reads them.
+        let read = app_core::json::read_exact;
+        let (Some(filters), Some(groups), Some(query)) =
+            (read(&filters), read(&groups), read(&query))
         else {
             unreadable.push(id);
             continue;
         };
+        if filters.1 || groups.1 || query.1 {
+            huge.push(id);
+        }
+        let (filters, groups, query) = (filters.0, groups.0, query.0);
         let row = CohortRow {
             filters: Some(&filters),
             groups: Some(&groups),
@@ -967,6 +1036,9 @@ pub async fn cohorts(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
         UNREADABLE,
         Found::of(&unreadable),
     );
+    for (id, item) in named_with_flags(ctx, &huge).await? {
+        section.warn("cohorts", &item, HUGE_COHORT, Found::of([id]));
+    }
     section.fact("cohorts", cohorts.len());
     let mut forms = Tally::default();
     let mut kinds = Tally::default();

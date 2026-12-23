@@ -14,6 +14,9 @@ pub const STEP: &str = "cutover";
 /// done, unless the operator leaves the history behind.
 pub const HISTORY: [&str; 2] = ["events", "recordings"];
 
+/// Logs and spans, which not every source has. The end of the migration copies them anyway.
+const LOGS: &str = "logs";
+
 /// What still stands in the way.
 pub async fn open(
     target: &TargetProgress,
@@ -24,6 +27,9 @@ pub async fn open(
     entities.push(verify::STEP.to_owned());
     if !without_history {
         entities.extend(HISTORY.map(str::to_owned));
+        if !target.units(LOGS).await?.is_empty() {
+            entities.push(LOGS.to_owned());
+        }
     }
     let names: Vec<&str> = entities.iter().map(String::as_str).collect();
     let mut open = obstacles(target, &names).await?;
@@ -40,17 +46,19 @@ async fn outdated(
     returned: DateTime<Utc>,
     without_history: bool,
 ) -> Result<Vec<String>, CopyError> {
-    const STEPS: [(&str, &str, &str); 6] = [
+    const STEPS: [(&str, &str, &str); 8] = [
         (copy::STEP, copy::RUN, "copy"),
         ("events", "pass", "copy --events"),
         ("recordings", "run", "copy --recordings"),
         (verify::STEP, copy::RUN, "verify"),
         ("events", "compared", "verify --events"),
         ("recordings", "compared", "verify --recordings"),
+        (LOGS, "pass", "copy --logs"),
+        (LOGS, "compared", "verify --logs"),
     ];
     let mut out = Vec::new();
     for (entity, name, command) in STEPS {
-        if without_history && HISTORY.contains(&entity) {
+        if without_history && (HISTORY.contains(&entity) || entity == LOGS) {
             continue;
         }
         let unit = target.unit(&UnitId::new(entity, name)).await?;

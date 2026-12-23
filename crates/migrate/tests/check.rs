@@ -596,8 +596,8 @@ async fn products_in_use_stop() {
     expect(
         &findings(&report),
         &[
-            &["blocker products [logs]", "is in use", "(3)"],
-            &["warning products [traces]", "none from the last 7 days"],
+            &["warning products [logs]", "migrate copy --logs", "(3)"],
+            &["warning products [traces]", "migrate copy --logs", "(1)"],
             &["warning transformations", "(1)"],
             &["warning destinations [own code]", "no template", "(1)"],
             &["blocker deletes [posthog_datadeletionrequest]", "(1)"],

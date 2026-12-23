@@ -140,6 +140,9 @@ pub struct Criteria {
 
 pub fn read(filters: &Value) -> Result<Criteria, String> {
     let mut left = MAX_CRITERIA;
+    if filters.is_null() {
+        return Err("The criteria are nested too deeply.".into());
+    }
     let properties = &filters["properties"];
     if properties.is_null() {
         return Err("The cohort has no criteria.".into());

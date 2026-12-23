@@ -2,6 +2,7 @@
 // content policy. The tests in web/e2e show the same pages on a fake one, with more cases.
 import { createHmac } from "node:crypto";
 import type { Page } from "@playwright/test";
+import { seedSession } from "../../../tools/test/lib/seed.ts";
 import { expect, test } from "../watched.ts";
 
 const heading = (page: Page, name: string) => page.getByRole("heading", { level: 1, name });
@@ -45,7 +46,7 @@ test("a new project shows how to install it until events arrive", async ({ page,
 test("project settings are saved, and say what is wrong", async ({ page, data, expected, shot }) => {
   const settings = `/project/${data.team.id}/settings/project`;
   await page.goto(settings);
-  await page.getByLabel("Name").fill("Corner shop");
+  await page.getByLabel("Name", { exact: true }).fill("Corner shop");
   await page.getByRole("button", { name: "Rename project" }).click();
   await expect(page.getByText("Project name saved")).toBeVisible();
   await page.getByRole("combobox", { name: "Time zone" }).click();
@@ -61,7 +62,7 @@ test("project settings are saved, and say what is wrong", async ({ page, data, e
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByText("Project settings saved")).toBeVisible();
   await page.reload();
-  await expect(page.getByLabel("Name")).toHaveValue("Corner shop");
+  await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Corner shop");
   await expect(page.getByRole("combobox", { name: "Time zone" })).toHaveText("America/New York");
   await expect(page.getByLabel("Web addresses of your app")).toHaveValue("https://shop.example.test");
 });
@@ -204,6 +205,151 @@ test("name, password and sessions of the account", async ({ page, data, expected
   await expect(page.getByText("This one")).toBeVisible();
 });
 
+test("another organisation is apart from the first", async ({ page, data, playwright, browser, baseURL, watch, shot }) => {
+  const { userId, teams } = data.accounts;
+  await data.capture([{ event: "of the first", distinct_id: "ann" }]);
+  await page.goto(`/project/${data.team.id}/activity/explore`);
+  const choose = async (name: string) => {
+    await page.getByRole("button", { name: /Change project/ }).click();
+    await page.getByRole("option", { name, exact: true }).click();
+  };
+  await page.getByRole("button", { name: /Change project/ }).click();
+  await expect(page.getByRole("option", { name: "New environment" })).toBeVisible();
+  // Only those who manage the server may.
+  await expect(page.getByRole("option", { name: "New organisation" })).toHaveCount(0);
+  await data.sql(`UPDATE users SET is_instance_admin = true WHERE id = ${userId};`);
+  await page.reload();
+  await choose("New organisation");
+  await page.getByLabel("Name of the organisation").fill("Bakery");
+  await page.getByLabel("First project").fill("Bread");
+  await shot("web-new-organisation");
+  await page.getByRole("button", { name: "Create organisation" }).click();
+  await expect(heading(page, "Install and token")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const id = Number(new URL(page.url()).pathname.split("/")[2]);
+  expect(teams.map((team) => team.id)).not.toContain(id);
+  await page.getByRole("button", { name: "Copy token" }).click();
+  const token = await page.evaluate(() => navigator.clipboard.readText());
+  const sdk = await playwright.request.newContext({ baseURL });
+  expect((await sdk.post("/capture/", { data: { api_key: token, event: "of the second", distinct_id: "bob" } })).status()).toBe(200);
+  await sdk.dispose();
+  await expect(page.getByText("Receiving events")).toBeVisible({ timeout: 20_000 });
+
+  // Each has its own events and persons, also for the owner of both.
+  const names = async (team: number) => {
+    const query = { kind: "HogQLQuery", query: "SELECT DISTINCT event FROM events ORDER BY event" };
+    const answer = await page.request.post(`/api/environments/${team}/query/`, { data: { query }, headers: { origin: baseURL ?? "" } });
+    return ((await answer.json()) as { results: string[][] }).results.flat();
+  };
+  await expect.poll(() => names(id)).toEqual(["of the second"]);
+  expect(await names(data.team.id)).toEqual(["of the first"]);
+
+  // Somebody else in the first one, who is an owner there and manages the server, sees nothing of it.
+  const [colleague, organization] = (
+    await data.sql(`WITH person AS (
+        INSERT INTO users (email, name, password_hash, email_verified_at, is_instance_admin)
+        SELECT 'colleague-' || id || '@example.test', 'Colleague', password_hash, now(), true FROM users WHERE id = ${userId}
+        RETURNING id)
+      INSERT INTO organization_members (organization_id, user_id, level)
+      SELECT p.organization_id, person.id, 15 FROM person, teams t JOIN projects p ON p.id = t.project_id WHERE t.id = ${data.team.id}
+      RETURNING user_id || ' ' || (SELECT p.organization_id FROM teams t JOIN projects p ON p.id = t.project_id WHERE t.id = ${id});`)
+  ).trim().split("\n")[0].split(" ");
+  const context = await browser.newContext({ baseURL });
+  const value = await seedSession(data, Number(colleague));
+  await context.addCookies([{ name: "session", value, url: baseURL ?? "", httpOnly: true, sameSite: "Lax" }]);
+  const other = await context.newPage();
+  watch(other);
+  await other.goto(`/project/${data.team.id}`);
+  await other.getByRole("button", { name: /Change project/ }).click();
+  await expect(other.getByRole("option", { name: "New organisation" })).toBeVisible();
+  await expect(other.getByRole("option", { name: /Bakery|Bread/ })).toHaveCount(0);
+  for (const path of [`environments/${id}/`, `projects/${id}/persons/`, `projects/${id}/insights/`, `organizations/${organization}/`, `organizations/${organization}/members/`]) {
+    expect((await context.request.get(`/api/${path}`)).status(), path).toBe(404);
+  }
+  await context.close();
+
+  // And back to the first.
+  await choose("Test organisation");
+  await expect(page).toHaveURL(new RegExp(`/project/${data.team.id}(/|$)`));
+});
+
+test("a second environment has its own token, and is deleted", async ({ page, data }) => {
+  await page.goto(`/project/${data.team.id}/settings/project`);
+  await page.getByRole("button", { name: "New environment" }).click();
+  await page.getByRole("dialog").getByLabel("Name").fill("Staging");
+  await page.getByRole("button", { name: "Create environment" }).click();
+  await expect(heading(page, "Install and token")).toBeVisible();
+  await expect(page.getByText(data.team.token)).toHaveCount(0);
+  await page.getByRole("button", { name: /Change project/ }).click();
+  await page.getByRole("option", { name: "Shop", exact: true }).first().click();
+  await expect(page).toHaveURL(new RegExp(`/project/${data.team.id}(/|$)`));
+  await page.goto(`/project/${data.team.id}/settings/project`);
+  await page.getByRole("button", { name: "Delete Staging" }).click();
+  await page.getByRole("alertdialog").getByRole("textbox").fill("Staging");
+  await page.getByRole("alertdialog").getByRole("button", { name: /Delete/ }).click();
+  await expect(page.getByText("Environment deleted")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Delete Staging" })).toHaveCount(0);
+});
+
+test("persons are called by the property that the project chose", async ({ page, data }) => {
+  await data.capture([{ event: "seen", distinct_id: "c-1", properties: { $set: { email: "ann@example.test", company: "Bakery Ltd" } } }]);
+  await page.goto(`/project/${data.team.id}/persons`);
+  await expect(page.getByRole("link", { name: "ann@example.test", exact: true })).toBeVisible();
+  await page.goto(`/project/${data.team.id}/settings/persons`);
+  await page.getByLabel("Properties for the name").fill("company\nemail");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByText("Project settings saved")).toBeVisible();
+  // Every process sees the change within seconds.
+  await expect(async () => {
+    await page.goto(`/project/${data.team.id}/persons`);
+    await expect(page.getByRole("link", { name: "Bakery Ltd", exact: true })).toBeVisible({ timeout: 2000 });
+  }).toPass({ timeout: 30_000 });
+});
+
+test("another e-mail address, and the end of an account", async ({ page, data, expected, browser, baseURL }) => {
+  const { email, password, userId } = data.accounts;
+  await page.goto(`/project/${data.team.id}/settings/account`);
+  const change = async (address: string, own: string) => {
+    await page.getByLabel("New e-mail address").fill(address);
+    await page.getByLabel("Your password").fill(own);
+    await page.getByRole("button", { name: "Change address" }).click();
+  };
+  await page.getByRole("button", { name: "Change e-mail address" }).click();
+  expected.add(400);
+  await change(`new-${email}`, "nope");
+  await expect(page.getByLabel("Your password")).toHaveAttribute("aria-invalid", "true");
+  await change(`new-${email}`, password);
+  await expect(page.getByText("E-mail address changed")).toBeVisible();
+  await expect(page.getByText(`new-${email}`)).toBeVisible();
+  // The old address opens nothing any more.
+  const context = await browser.newContext({ baseURL });
+  const login = (address: string) =>
+    context.request.post("/api/login/", { data: { email: address, password }, headers: { origin: baseURL ?? "" } });
+  expect((await login(email)).status()).toBe(400);
+  expect((await login(`new-${email}`)).status()).toBe(200);
+
+  const remove = async () => {
+    await page.getByRole("button", { name: "Delete account" }).click();
+    await page.getByLabel("Your password").fill(password);
+    await page.getByRole("button", { name: "Delete my account" }).click();
+  };
+  expected.add(409);
+  await remove();
+  await expect(page.getByText(/You are the only owner of Test organisation/)).toBeVisible();
+  // Somebody else becomes one.
+  await data.sql(`WITH person AS (INSERT INTO users (email, name) VALUES ('heir-${userId}@example.test', 'Heir') RETURNING id)
+    INSERT INTO organization_members (organization_id, user_id, level)
+    SELECT m.organization_id, person.id, 15 FROM person, organization_members m WHERE m.user_id = ${userId};`);
+  await page.getByRole("button", { name: "Cancel" }).click();
+  // Nobody is signed in then.
+  expected.add(401);
+  await remove();
+  await expect(page).toHaveURL(/\/login/);
+  expect((await login(`new-${email}`)).status()).toBe(400);
+  expect((await data.sql(`SELECT count(*) FROM users WHERE id = ${userId};`)).trim()).toBe("0");
+  await context.close();
+});
+
 test("the organisation is renamed", async ({ page, data }) => {
   await page.goto(`/project/${data.team.id}/settings/organization`);
   await page.getByLabel("Name").fill("Northwind Ltd");
@@ -253,7 +399,8 @@ test("a person with everything that is linked", async ({ page, data, shot }) => 
   await expect(tabs.first()).toBeVisible();
   for (const tab of await tabs.all()) {
     await tab.click();
-    await expect(page.getByRole("tabpanel")).toBeVisible();
+    // The one before is still there for a moment, but inert.
+    await expect(page.locator("[role=tabpanel]:not([inert])")).toBeVisible();
     await expect(page.getByText(/went wrong|not found/i)).toHaveCount(0);
     await page.waitForLoadState("networkidle");
   }

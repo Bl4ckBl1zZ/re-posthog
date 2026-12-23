@@ -332,6 +332,32 @@ async fn definitions_and_time_zone_of_the_team() {
     );
 }
 
+/// A number is no text, and a person can lack the first one.
+#[tokio::test]
+async fn persons_have_the_name_that_the_project_chose() {
+    let names = json!({"person_display_name_properties": ["seats", "email"]});
+    let (context, engine, team) = setup(|team| team.settings = names).await;
+    sqlx::query("INSERT INTO property_definitions (project_id, type, name, property_type) VALUES ($1, 2, 'seats', 'Numeric')")
+        .bind(team.project_id)
+        .execute(&context.postgres)
+        .await
+        .unwrap();
+    insert(&context.clickhouse, "persons", &[json!({
+        "team_id": team.id, "id": person(2), "properties": "{\"email\":\"two@example.com\",\"seats\":17}",
+        "is_identified": true, "created_at": "2024-01-02 00:00:00", "version": 1, "is_deleted": 0,
+    })]).await;
+    let events = json!({"kind": "EventsQuery", "after": "all", "select": ["person_display_name"],
+        "orderBy": ["timestamp ASC"]});
+    let actors = json!({"kind": "ActorsQuery", "select": ["person_display_name"],
+        "orderBy": ["created_at ASC"]});
+    for query in [events, actors] {
+        let answer = engine.run(team.id, request(query)).await.unwrap();
+        let rows = answer.results.as_array().unwrap();
+        let shown: Vec<_> = rows.iter().map(|row| &row[0]["display_name"]).collect();
+        assert_eq!(shown, ["one@example.com", "17"]);
+    }
+}
+
 #[tokio::test]
 async fn events_query() {
     let (context, engine, team) = setup(|_| {}).await;

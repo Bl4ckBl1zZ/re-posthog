@@ -26,6 +26,8 @@ pub(crate) struct Rules<'a> {
     pub clock: Clock,
     /// See [`Environment::path_cleaning`].
     pub path_cleaning: &'a [(String, String)],
+    /// See `Team::person_names`.
+    pub person_names: &'a [String],
     pub actions: &'a [Action],
 }
 
@@ -38,6 +40,7 @@ impl<'a> Rules<'a> {
                 week_starts_monday: env.week_starts_monday,
             },
             path_cleaning: &env.path_cleaning,
+            person_names: &env.person_names,
             actions: &env.actions,
         }
     }
@@ -727,6 +730,12 @@ fn one(target: &Expr, operator: &str, value: &Value, rules: &Rules) -> Result<Ex
 fn number(value: &Value) -> Option<f64> {
     let number = match value {
         Value::Number(number) => number.as_f64(),
+        // Stored numbers above 1e308 come as text. No property is as large, so the largest
+        // number that there is gives the same answers.
+        Value::String(text) if text.trim().ends_with(|c: char| c.is_ascii_digit()) => {
+            let number = text.trim().parse::<f64>().ok();
+            number.map(|number| number.clamp(f64::MIN, f64::MAX))
+        }
         Value::String(text) => text.trim().parse().ok(),
         _ => None,
     };
@@ -829,6 +838,7 @@ mod tests {
                 week_starts_monday: false,
             },
             path_cleaning: &[],
+            person_names: &[],
             actions: &[],
         }
     }

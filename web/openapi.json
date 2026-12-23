@@ -1169,7 +1169,7 @@
         "tags": [
           "organizations"
         ],
-        "summary": "Only for those who manage the instance, and with a session.",
+        "summary": "With its first project. The caller becomes the owner. Needs a session of someone who\nmanages the instance, or a server where everyone may sign up.",
         "operationId": "createOrganization",
         "requestBody": {
           "content": {
@@ -15727,6 +15727,80 @@
         }
       }
     },
+    "/api/projects/{team_id}/logs/alert_query": {
+      "post": {
+        "summary": "Turns a filter into a query for an alert: how many logs match in the last\n`windowMinutes`, 5 if not given. `dateRange` does not count.",
+        "operationId": "getLogsAlertQuery",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Search"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertQuery"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{team_id}/logs/attributes": {
       "get": {
         "summary": "Names of attributes, for filters.",
@@ -16087,6 +16161,80 @@
         }
       }
     },
+    "/api/projects/{team_id}/logs/patterns": {
+      "post": {
+        "summary": "Groups logs that say the same with other numbers, ids and times in them.",
+        "operationId": "getLogsPatterns",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Search"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatternsAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{team_id}/logs/query": {
       "post": {
         "summary": "Finds logs. For a live view, send `liveLogsCheckpoint` of the last answer back: then only\nwhat has arrived since then is searched. Some logs can come twice, with the same `uuid`.",
@@ -16118,6 +16266,446 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/LogsPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/logs/sampling_rules": {
+      "get": {
+        "operationId": "listLogsSamplingRules",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "description": "`logs` if not given, or `spans`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SamplingRulePage"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createLogsSamplingRule",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeSamplingRule"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SamplingRule"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/logs/sampling_rules/reorder": {
+      "post": {
+        "summary": "Puts rules into a new order. All rules of this kind must be given.",
+        "operationId": "reorderLogsSamplingRules",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "description": "`logs` if not given, or `spans`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Reorder"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SamplingRulePage"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/logs/sampling_rules/{id}": {
+      "get": {
+        "operationId": "getLogsSamplingRule",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SamplingRule"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteLogsSamplingRule",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "changeLogsSamplingRule",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeSamplingRule"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SamplingRule"
                 }
               }
             }
@@ -23206,6 +23794,46 @@
           }
         }
       },
+      "delete": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Deletes the caller's account for good, with its sessions and API keys. What the user made\nstays, without a name. Fails for the only owner of an organisation, and for the only one\nwho manages the instance.",
+        "operationId": "deleteUser",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "description": "`@me`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmPassword"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
       "patch": {
         "tags": [
           "users"
@@ -23239,6 +23867,56 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/users/{user}/change_email/": {
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Changes the address to sign in with. With a mail server it counts once the link that is\nsent there was opened. Ends all other sessions. API keys stay.",
+        "operationId": "changeEmail",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "description": "`@me`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeEmail"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailChange"
                 }
               }
             }
@@ -23662,7 +24340,7 @@
         "tags": [
           "users"
         ],
-        "summary": "Confirms the address. The user of the link has to be signed in.",
+        "summary": "Confirms the address, or the new one that the link was sent to. The user of the link has\nto be signed in.",
         "operationId": "verifyEmail",
         "parameters": [
           {
@@ -24484,6 +25162,18 @@
           }
         }
       },
+      "AlertQuery": {
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "SQL for an insight, with one row and one column."
+          }
+        }
+      },
       "AlertTest": {
         "type": "object",
         "required": [
@@ -25246,6 +25936,21 @@
           }
         }
       },
+      "ChangeEmail": {
+        "type": "object",
+        "required": [
+          "email",
+          "current_password"
+        ],
+        "properties": {
+          "current_password": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          }
+        }
+      },
       "ChangeLogsSettings": {
         "type": "object",
         "properties": {
@@ -25295,6 +26000,78 @@
             "format": "int32",
             "default": null,
             "minimum": 0
+          }
+        }
+      },
+      "ChangeSamplingRule": {
+        "type": "object",
+        "properties": {
+          "config": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "See PostHog: `actions` and `always_keep`, `filter_group` or `patterns`, and\n`logs_per_second` or `kb_per_second`."
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "priority": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "default": null
+          },
+          "rule_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "scope_attribute_filters": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object"
+            },
+            "default": null
+          },
+          "scope_path_pattern": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "scope_service": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
           }
         }
       },
@@ -25849,6 +26626,13 @@
         "properties": {
           "name": {
             "type": "string"
+          },
+          "project_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Default: `Default project`."
           }
         }
       },
@@ -26689,6 +27473,18 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "EmailChange": {
+        "type": "object",
+        "required": [
+          "is_pending"
+        ],
+        "properties": {
+          "is_pending": {
+            "type": "boolean",
+            "description": "A link was sent to the new address, which counts once it is opened. False: it\ncounts already, since this server cannot send mail."
           }
         }
       },
@@ -33289,6 +34085,112 @@
           }
         }
       },
+      "Pattern": {
+        "type": "object",
+        "required": [
+          "pattern",
+          "count",
+          "estimated_count",
+          "volume_share_pct",
+          "error_count",
+          "estimated_error_count",
+          "first_seen",
+          "last_seen",
+          "services",
+          "examples"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "In what was looked at.",
+            "minimum": 0
+          },
+          "error_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "With severity error or fatal.",
+            "minimum": 0
+          },
+          "estimated_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "In the whole time.",
+            "minimum": 0
+          },
+          "estimated_error_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "examples": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "first_seen": {
+            "type": "string"
+          },
+          "last_seen": {
+            "type": "string"
+          },
+          "match_regex": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Finds these logs as a filter on the message. Null if there is none."
+          },
+          "pattern": {
+            "type": "string",
+            "description": "The text with `<num>`, `<ip>`, `<uuid>`, `<hex>`, `<email>` and `<timestamp>`."
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The most frequent first."
+          },
+          "volume_share_pct": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "PatternsAnswer": {
+        "type": "object",
+        "required": [
+          "patterns",
+          "scanned_count",
+          "total_count",
+          "sampled"
+        ],
+        "properties": {
+          "patterns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Pattern"
+            },
+            "description": "The most frequent first."
+          },
+          "sampled": {
+            "type": "boolean",
+            "description": "Whether that is only a part, so that the counts are estimates."
+          },
+          "scanned_count": {
+            "type": "integer",
+            "description": "How many logs were looked at.",
+            "minimum": 0
+          },
+          "total_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "Person": {
         "type": "object",
         "required": [
@@ -33321,7 +34223,7 @@
           },
           "name": {
             "type": "string",
-            "description": "E-mail address, name or user name, or else a distinct id."
+            "description": "The first property of `person_display_name_properties` that the person has, by default\nthe e-mail address, name or user name, or else a distinct id."
           },
           "properties": {
             "type": "object",
@@ -35166,6 +36068,120 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ErrorRule"
+            }
+          }
+        }
+      },
+      "SamplingRule": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "enabled",
+          "priority",
+          "rule_type",
+          "scope_attribute_filters",
+          "config",
+          "source",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "config": {
+            "type": "object"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Lower ones come first, and the first that fits decides."
+          },
+          "rule_type": {
+            "type": "string",
+            "description": "`severity_sampling`, `path_drop` or `rate_limit`."
+          },
+          "scope_attribute_filters": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Kept for PostHog's clients. Has no effect, as there."
+          },
+          "scope_path_pattern": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Regular expression on the path of the request."
+          },
+          "scope_service": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "description": "`logs` or `spans`."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "SamplingRulePage": {
+        "type": "object",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SamplingRule"
             }
           }
         }
@@ -38394,6 +39410,7 @@
           "name",
           "is_email_verified",
           "is_staff",
+          "can_create_organizations",
           "has_password",
           "is_2fa_enabled",
           "date_joined",
@@ -38401,6 +39418,9 @@
           "organizations"
         ],
         "properties": {
+          "can_create_organizations": {
+            "type": "boolean"
+          },
           "date_joined": {
             "type": "string",
             "format": "date-time"
@@ -38456,6 +39476,13 @@
             "items": {
               "$ref": "#/components/schemas/OrganizationBasic"
             }
+          },
+          "pending_email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Becomes `email` when the link that was sent there is opened."
           },
           "settings": {
             "type": "object",

@@ -1,7 +1,10 @@
 //! What happens to `$exception` events before they are stored: their stacks are resolved
 //! with source maps, and each gets its fingerprint and its issue.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use app_core::context::Context;
 use app_core::error::ApiError;
@@ -14,12 +17,13 @@ use sqlx::types::Json;
 use uuid::Uuid;
 
 use crate::api::issues::Severity;
+use crate::attempts;
 use crate::fingerprint::{self, Fingerprint};
 use crate::messages::{self, Change};
 use crate::releases::{self, Release, Wanted};
 use crate::rules::{self, Rule};
 use crate::stack::{self, Exception, Frame, Images, Kind, RawFrame, Spot, Stack, clean, shortened};
-use crate::symbols::{Maps, Symbols, choose};
+use crate::symbols::{Maps, Missing, Symbols, choose};
 
 pub const EVENT: &str = "$exception";
 const MAX_NAME: usize = 255;
@@ -29,6 +33,32 @@ const MAX_DESCRIPTION: usize = 255;
 const FRAMES: usize = 500;
 /// Frames of an event whose names are made readable, which takes time.
 const MAX_NAMES: usize = 1000;
+/// Events are worked on in parts of this many bytes, as they take many times as much memory
+/// meanwhile.
+const PART: usize = 2 << 20;
+/// Frames and exceptions of one call. Events with more are stored as they came.
+const MAX_FRAMES: usize = 60_000;
+/// For what maps say about the frames of one call, in bytes: a long name or some lines of code
+/// can be in many of them.
+const MAX_FOUND: usize = 48 << 20;
+/// An event is never stored with more than `ROOM` bytes and `GROWTH` times what it had when it
+/// came, nor with more than `MAX_STORED`. What would be too long loses what was found out.
+const ROOM: usize = 64 << 10;
+const GROWTH: usize = 20;
+const MAX_STORED: usize = 8 << 20;
+/// After this time the other frames of an event stay as they came. It takes some milliseconds.
+/// All these are times of a processor, as a server with much to do is slow with every event.
+const TIME: Duration = Duration::from_millis(500);
+/// The same for all events of one call.
+const ALL_TIME: Duration = Duration::from_secs(10);
+/// After this time an event is stored as it came, whatever still works on it.
+const MOST_TIME: Duration = Duration::from_millis(1500);
+/// The same by the clock, for one that waits for something.
+const MOST_WAIT: Duration = Duration::from_secs(10);
+/// How often to look at how long an event takes.
+const LOOK: Duration = Duration::from_millis(250);
+/// Threads that never came back from an event. With so many, all are stored as they came.
+const MOST_STUCK: usize = 4;
 /// Known frames, so that they are not written with every event.
 const KNOWN_FRAMES: u64 = 50_000;
 static NO_IMAGES: Images = Images::none();
@@ -49,6 +79,41 @@ pub struct Processor {
     frames: moka::sync::Cache<(TeamId, String), ()>,
     /// What rules gave to issues, so that it is not written with every event.
     tags: moka::sync::Cache<(Uuid, String), ()>,
+    /// Threads that still work on an event that was given up.
+    stuck: Arc<AtomicUsize>,
+    /// Batches that this process has begun, with their number of tries: only another start of
+    /// the server counts as one.
+    begun: moka::sync::Cache<(TeamId, Uuid), i32>,
+    /// Events that this process has marked and works on, or could not unmark.
+    marked: moka::sync::Cache<(TeamId, Uuid), ()>,
+}
+
+/// Events that a thread works on, one after the other.
+struct Queue {
+    works: VecDeque<(usize, Work)>,
+    left: Left,
+    /// Another one took over from the thread with a lower number.
+    thread: usize,
+    /// The thread, and its time when it began with its event.
+    begun: Option<(i32, Duration)>,
+}
+
+/// The time that a thread of this process has worked.
+fn time_of(thread: i32) -> Option<Duration> {
+    let text = std::fs::read_to_string(format!("/proc/self/task/{thread}/stat")).ok()?;
+    // Its name comes first and can have spaces.
+    let mut fields = text.rsplit_once(')')?.1.split_whitespace().skip(11);
+    let mut ticks = || fields.next()?.parse::<u64>().ok();
+    Some(Duration::from_millis((ticks()? + ticks()?) * 10))
+}
+
+/// The time that this thread has worked.
+fn own_time() -> Duration {
+    let time = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+    Duration::new(
+        time.tv_sec.try_into().unwrap_or(0),
+        time.tv_nsec.try_into().unwrap_or(0),
+    )
 }
 
 /// An event that is worked on. The properties that nobody looks at stay as the client
@@ -59,7 +124,11 @@ struct Work {
     is_historical: bool,
     properties: BTreeMap<String, Box<RawValue>>,
     list: Vec<Exception>,
+    /// The list was too long.
+    is_cut: bool,
     images: Images,
+    /// Bytes that it may have when it is stored.
+    most: usize,
     /// From the best to the oldest.
     fingerprints: Vec<Fingerprint>,
     /// What rules look at. Empty without rules.
@@ -117,6 +186,9 @@ impl Processor {
                 .max_capacity(KNOWN_FRAMES)
                 .time_to_live(std::time::Duration::from_secs(12 * 60 * 60))
                 .build(),
+            stuck: Arc::default(),
+            begun: moka::sync::Cache::new(KNOWN_FRAMES),
+            marked: moka::sync::Cache::new(KNOWN_FRAMES),
             context,
         }
     }
@@ -133,56 +205,234 @@ impl Processor {
     }
 
     async fn process_all(&self, team: TeamId, items: &[Item]) -> Result<Vec<Outcome>, ApiError> {
-        let mut outcomes = vec![];
-        let mut works = vec![];
-        for (at, item) in items.iter().enumerate() {
-            outcomes.push(Outcome::AsItWas);
-            match Work::read(item) {
-                Ok(work) => works.push((at, work)),
-                Err(changed) => outcomes[at] = changed.map_or(Outcome::AsItWas, Outcome::Stored),
-            }
+        let postgres = &self.context.postgres;
+        let Some(first) = items.first().map(|item| item.uuid) else {
+            return Ok(vec![]);
+        };
+        // The batch is the same after a restart.
+        let tries = match self.begun.get(&(team, first)) {
+            Some(tries) => tries,
+            None => attempts::begin(postgres, team, first).await?,
+        };
+        self.begun.insert((team, first), tries);
+        let result = self.process_again(team, items, tries).await;
+        attempts::end(postgres, team, first, true).await?;
+        self.begun.invalidate(&(team, first));
+        result
+    }
+
+    /// `tries`: with this one.
+    async fn process_again(
+        &self,
+        team: TeamId,
+        items: &[Item],
+        tries: i32,
+    ) -> Result<Vec<Outcome>, ApiError> {
+        let postgres = &self.context.postgres;
+        let mut given_up = HashSet::new();
+        if tries > 1 {
+            let all: Vec<Uuid> = items.iter().map(|item| item.uuid).collect();
+            given_up = attempts::marked(postgres, team, &all).await?;
+            given_up.retain(|event| !self.marked.contains_key(&(team, *event)));
         }
-        if !works.is_empty() {
-            let own = works.iter_mut().map(|(_, work)| work).collect();
-            let results = self.work(team, own).await?;
-            for ((at, _), outcome) in works.iter().zip(results) {
-                outcomes[*at] = outcome;
+        let mut outcomes = Vec::with_capacity(items.len());
+        let mut left = Left::default();
+        if tries >= attempts::MANY {
+            tracing::warn!(
+                tries,
+                "exceptions are worked on one by one, as one may end the server"
+            );
+            for item in items {
+                let one = std::slice::from_ref(item);
+                if !given_up.contains(&item.uuid) {
+                    self.marked.insert((team, item.uuid), ());
+                    attempts::mark(postgres, team, &[item.uuid]).await?;
+                }
+                let result = self.part(team, one, &mut left, &given_up).await;
+                // It stays marked if it took too long.
+                if self.marked.contains_key(&(team, item.uuid)) {
+                    attempts::end(postgres, team, item.uuid, false).await?;
+                    self.marked.invalidate(&(team, item.uuid));
+                }
+                outcomes.extend(result?);
             }
+            return Ok(outcomes);
+        }
+        let mut rest = items;
+        while !rest.is_empty() {
+            let mut bytes = 0;
+            let more = rest.iter().take_while(|item| {
+                let is_first = bytes == 0;
+                bytes += item.properties.len().max(1);
+                is_first || bytes <= PART
+            });
+            let (part, after) = rest.split_at(more.count());
+            rest = after;
+            outcomes.extend(self.part(team, part, &mut left, &given_up).await?);
         }
         Ok(outcomes)
     }
 
-    async fn work(
+    async fn part(
         &self,
         team: TeamId,
-        mut works: Vec<&mut Work>,
+        items: &[Item],
+        left: &mut Left,
+        given_up: &HashSet<Uuid>,
     ) -> Result<Vec<Outcome>, ApiError> {
-        let rules = rules::load(&self.context.postgres, team).await?;
-        let scripts = works.iter().flat_map(|work| work.raw_frames());
+        let mut outcomes = vec![];
+        let mut works = vec![];
+        for (at, item) in items.iter().enumerate() {
+            outcomes.push(Outcome::AsItWas);
+            if given_up.contains(&item.uuid) {
+                outcomes[at] =
+                    item.as_it_came("the server ended while it worked on this exception");
+                continue;
+            }
+            match Work::read(item, left) {
+                Ok(work) => works.push((at, work)),
+                Err(changed) => outcomes[at] = changed.map_or(Outcome::AsItWas, Outcome::Stored),
+            }
+        }
+        if works.is_empty() {
+            return Ok(outcomes);
+        }
+        let rules = Arc::new(rules::load(&self.context.postgres, team).await?);
+        let scripts = works.iter().flat_map(|(_, work)| work.raw_frames());
         let scripts = scripts.filter_map(|raw| raw.script());
         let scripts: HashSet<_> = scripts.collect();
         let scripts: Vec<_> = scripts.into_iter().collect();
         let maps = self.symbols.load(team, &scripts).await?;
-        let wanted: Vec<Wanted> = works.iter().map(|work| work.release(&maps)).collect();
+        let wanted: Vec<Wanted> = works.iter().map(|(_, work)| work.release(&maps)).collect();
         let found = releases::find(&self.context.postgres, team, &wanted).await?;
-        for (work, release) in works.iter_mut().zip(found) {
+        for ((_, work), release) in works.iter_mut().zip(found) {
             if let Some(release) = release {
                 work.set_release(&release);
             }
         }
-        for (n, work) in works.iter_mut().enumerate() {
-            if n % 20 == 19 {
-                tokio::task::yield_now().await;
+        let (mut works, late) = self.resolve(works, Arc::new(maps), &rules, left).await;
+        if !late.is_empty() {
+            let events: Vec<Uuid> = late.iter().map(|&at| items[at].uuid).collect();
+            attempts::mark(&self.context.postgres, team, &events).await?;
+            for event in events {
+                self.marked.invalidate(&(team, event));
             }
-            work.resolve(&maps);
-            work.group(&rules);
         }
+        for at in late {
+            outcomes[at] = items[at].as_it_came("the server could not work on it in time");
+        }
+        let own = works.iter_mut().map(|(_, work)| work).collect();
+        let results = self.group(team, own, &rules).await?;
+        for ((at, _), outcome) in works.iter().zip(results) {
+            outcomes[*at] = outcome;
+        }
+        Ok(outcomes)
+    }
+
+    /// Resolves the stacks on another thread, so that no event can hold this one for long. Also
+    /// gives back which ones took too long, or ended their thread.
+    async fn resolve(
+        &self,
+        works: Vec<(usize, Work)>,
+        maps: Arc<Maps>,
+        rules: &Arc<Vec<Rule>>,
+        left: &mut Left,
+    ) -> (Vec<(usize, Work)>, Vec<usize>) {
+        let mut wanted: VecDeque<usize> = works.iter().map(|(at, _)| *at).collect();
+        let queue = Arc::new(Mutex::new(Queue {
+            works: works.into(),
+            left: std::mem::take(left),
+            thread: 0,
+            begun: None,
+        }));
+        let (mut done, mut late) = (vec![], vec![]);
+        let mut thread = 0;
+        while !wanted.is_empty() {
+            if self.stuck.load(Ordering::Relaxed) >= MOST_STUCK {
+                tracing::error!(
+                    "too many exceptions took too long, others are stored as they came"
+                );
+                late.extend(wanted.drain(..));
+                break;
+            }
+            let (sender, mut results) = tokio::sync::mpsc::unbounded_channel();
+            let (own, maps, rules) = (queue.clone(), maps.clone(), rules.clone());
+            let stuck = self.stuck.clone();
+            // Not one of tokio's: the process can only end when all of those are done.
+            let work = move || {
+                while let Some((at, mut work, mut left)) = next(&own, thread) {
+                    #[cfg(test)]
+                    work.misbehave();
+                    work.resolve(&maps, &mut left);
+                    work.group(&rules);
+                    let mut queue = lock(&own);
+                    if queue.thread != thread {
+                        stuck.fetch_sub(1, Ordering::Relaxed);
+                        return;
+                    }
+                    queue.left = left;
+                    if sender.send((at, work)).is_err() {
+                        return;
+                    }
+                }
+            };
+            let begun = std::thread::Builder::new().name("exceptions".to_owned());
+            if let Err(error) = begun.spawn(work) {
+                tracing::error!(%error, "no thread for exceptions, so they are stored as they came");
+                late.extend(wanted.drain(..));
+                break;
+            }
+            let mut waited = Duration::ZERO;
+            loop {
+                match tokio::time::timeout(LOOK, results.recv()).await {
+                    Ok(Some(one)) => {
+                        waited = Duration::ZERO;
+                        wanted.pop_front();
+                        done.push(one);
+                    }
+                    // All are done, or it ended with one.
+                    Ok(None) => break,
+                    Err(_) => {
+                        let mut queue = lock(&queue);
+                        // It may have been done right now.
+                        if !results.is_empty() {
+                            continue;
+                        }
+                        waited += LOOK;
+                        let worked = queue.begun.and_then(|(thread, start)| {
+                            Some(time_of(thread)?.saturating_sub(start))
+                        });
+                        if waited < MOST_WAIT && worked.is_none_or(|time| time < MOST_TIME) {
+                            continue;
+                        }
+                        queue.thread += 1;
+                        self.stuck.fetch_add(1, Ordering::Relaxed);
+                        break;
+                    }
+                }
+            }
+            thread = lock(&queue).thread;
+            if let Some(at) = wanted.pop_front() {
+                tracing::error!("an exception took too long or ended its thread");
+                late.push(at);
+            }
+        }
+        *left = std::mem::take(&mut lock(&queue).left);
+        (done, late)
+    }
+
+    async fn group(
+        &self,
+        team: TeamId,
+        mut works: Vec<&mut Work>,
+        rules: &[Rule],
+    ) -> Result<Vec<Outcome>, ApiError> {
         self.keep_frames(team, &works).await?;
-        let dropped: Vec<bool> = works.iter().map(|work| work.is_dropped(&rules)).collect();
+        let dropped: Vec<bool> = works.iter().map(|work| work.is_dropped(rules)).collect();
         let kept = works.iter().zip(&dropped).filter(|(_, dropped)| !**dropped);
         let kept: Vec<&Work> = kept.map(|(work, _)| &**work).collect();
-        let issues = self.issues(team, &kept, &rules).await?;
-        self.tag(team, &kept, &rules, &issues).await?;
+        let issues = self.issues(team, &kept, rules).await?;
+        self.tag(team, &kept, rules, &issues).await?;
         let outcomes = works.iter_mut().zip(dropped).map(|(work, dropped)| {
             let known = work.fingerprints.iter();
             let found = known
@@ -439,9 +689,61 @@ impl Processor {
     }
 }
 
+fn lock(queue: &Mutex<Queue>) -> std::sync::MutexGuard<'_, Queue> {
+    queue.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// None if there is nothing to do any more for this thread.
+fn next(queue: &Mutex<Queue>, thread: usize) -> Option<(usize, Work, Left)> {
+    let mut queue = lock(queue);
+    if queue.thread != thread {
+        return None;
+    }
+    let (at, work) = queue.works.pop_front()?;
+    let own = rustix::thread::gettid().as_raw_pid();
+    queue.begun = time_of(own).map(|start| (own, start));
+    let left = std::mem::take(&mut queue.left);
+    // For the next thread, if this one does not give it back.
+    queue.left = Left {
+        frames: left.frames,
+        found: left.found / 2,
+        time: left.time.saturating_sub(MOST_TIME),
+        ..Left::default()
+    };
+    Some((at, work, left))
+}
+
+impl Item {
+    /// Without an issue. `reason` is for the web app.
+    fn as_it_came(&self, reason: &str) -> Outcome {
+        let properties = serde_json::from_str::<BTreeMap<String, Box<RawValue>>>(&self.properties);
+        let Ok(mut properties) = properties else {
+            return Outcome::AsItWas;
+        };
+        properties.insert("$cymbal_errors".to_owned(), raw(&json!([reason])));
+        serde_json::to_string(&properties).map_or(Outcome::AsItWas, Outcome::Stored)
+    }
+}
+
 impl Work {
+    /// What nobody has found yet.
+    #[cfg(test)]
+    fn misbehave(&self) {
+        match self.list[0].value.as_str() {
+            "takes too long" => {
+                let start = own_time();
+                while own_time() - start < MOST_TIME * 2 {}
+            }
+            "never ends" => loop {
+                std::thread::park();
+            },
+            "ends its thread" => panic!("as wanted"),
+            _ => {}
+        }
+    }
+
     /// The error is the event as it is stored without an issue. `None`: as it was.
-    fn read(item: &Item) -> Result<Self, Option<String>> {
+    fn read(item: &Item, left: &mut Left) -> Result<Self, Option<String>> {
         let properties = serde_json::from_str::<BTreeMap<String, Box<RawValue>>>(&item.properties);
         let mut properties = properties.map_err(|_| None)?;
         let mut list = read(&properties, "$exception_list").unwrap_or_default();
@@ -449,8 +751,13 @@ impl Work {
         if item.properties.contains("\\u0000") {
             without_nul(&mut list);
         }
-        let list = stack::parse(&list);
-        let mut list = match list {
+        let list = stack::parse(&list).and_then(|(list, is_cut)| {
+            let frames = list.iter().map(Exception::length).sum::<usize>() + list.len();
+            let rest = left.frames.checked_sub(frames);
+            left.frames = rest.ok_or("too many frames arrived at the same time")?;
+            Ok((list, is_cut))
+        });
+        let (mut list, is_cut) = match list {
             Ok(list) => list,
             Err(reason) => {
                 properties.insert("$cymbal_errors".to_owned(), raw(&json!([reason])));
@@ -468,7 +775,9 @@ impl Work {
             is_historical: item.is_historical,
             properties,
             list,
+            is_cut,
             images,
+            most: (ROOM + item.properties.len().saturating_mul(GROWTH)).min(MAX_STORED),
             fingerprints: vec![],
             seen: Map::new(),
             assignee: None,
@@ -520,19 +829,23 @@ impl Work {
         }
     }
 
-    fn resolve(&mut self, maps: &Maps) {
-        let mut before = 0;
+    fn resolve(&mut self, maps: &Maps, left: &mut Left) {
+        let start = own_time();
+        left.names = MAX_NAMES;
+        left.until = start + TIME.min(left.time);
+        // The other half is for what every frame has.
+        left.stored = self.most / 2;
         for (n, exception) in self.list.iter_mut().enumerate() {
             let id = Uuid::new_v5(&self.uuid, &n.to_le_bytes());
             exception.id = Some(id.to_string());
             exception.name_class(maps);
             if let Some(Stack::Raw { frames }) = &exception.stack {
                 let frames = frames.iter().map(|raw| RawFrame(raw, &self.images));
-                let frames = resolve_all(frames, maps, before);
-                before += frames.len();
+                let frames = resolve_all(frames, maps, left);
                 exception.stack = Some(Stack::Resolved { frames });
             }
         }
+        left.time = left.time.saturating_sub(own_time().saturating_sub(start));
     }
 
     fn group(&mut self, rules: &[Rule]) {
@@ -564,19 +877,51 @@ impl Work {
     }
 
     fn write(&mut self, fingerprint: &Fingerprint, issue: Uuid) -> String {
+        let lib = read_text(&self.properties, "$lib");
         let mut new = stack::summary(&self.list);
         new.insert("$exception_list".to_owned(), json!(self.list));
+        let record = fingerprint.record(&self.list, lib.as_deref());
+        new.insert("$exception_fingerprint_record".to_owned(), record);
+        let mut problems = vec![];
+        if self.is_cut {
+            problems.push("$exception_list is too long, so a part of it is missing");
+        }
+        let text = self.text(new, fingerprint, issue, &problems);
+        if text.len() <= self.most {
+            return text;
+        }
+        drop(text);
+        // As it came. It has its issue all the same.
+        problems.push("the stack is too long with what is known about it, so it is as it came");
+        self.text(Map::new(), fingerprint, issue, &problems)
+    }
+
+    /// The properties with `new` ones.
+    fn text(
+        &self,
+        mut new: Map<String, Value>,
+        fingerprint: &Fingerprint,
+        issue: Uuid,
+        problems: &[&str],
+    ) -> String {
         let mut add = |key: &str, value: Value| new.insert(key.to_owned(), value);
         add("$exception_fingerprint", json!(fingerprint.value));
-        add("$exception_fingerprint_record", fingerprint.record.clone());
+        if !problems.is_empty() {
+            add("$cymbal_errors", json!(problems));
+        }
         add("$exception_issue_id", json!(issue));
         if let Some(version) = fingerprint.version {
             add("$exception_fingerprint_version", json!(version));
         }
-        for (key, value) in &new {
-            self.properties.insert(key.clone(), raw(value));
+        let new: BTreeMap<String, Box<RawValue>> = new
+            .into_iter()
+            .map(|(key, value)| (key, raw(&value)))
+            .collect();
+        let mut all: BTreeMap<&str, &RawValue> = BTreeMap::new();
+        for (key, value) in self.properties.iter().chain(&new) {
+            all.insert(key, value);
         }
-        serde_json::to_string(&self.properties).unwrap_or_default()
+        serde_json::to_string(&all).unwrap_or_default()
     }
 }
 
@@ -594,7 +939,57 @@ fn severity(level: &str, first: &Exception) -> Option<Severity> {
     }
 }
 
+/// What one call may still use.
+struct Left {
+    frames: usize,
+    /// For what maps say.
+    found: usize,
+    time: Duration,
+    /// Of one event: when its time is over, by that of the thread.
+    until: Duration,
+    /// Of one event: names that are made readable.
+    names: usize,
+    /// Of one event: bytes of its frames.
+    stored: usize,
+    /// Frames whose code is known already. It is kept once.
+    seen: HashSet<String>,
+}
+
+impl Default for Left {
+    fn default() -> Self {
+        Self {
+            frames: MAX_FRAMES,
+            found: MAX_FOUND,
+            time: ALL_TIME,
+            until: Duration::ZERO,
+            names: MAX_NAMES,
+            stored: MAX_STORED,
+            seen: HashSet::new(),
+        }
+    }
+}
+
+impl Left {
+    fn take(&mut self, frame: &mut Frame) {
+        if frame.context.is_some() && !self.seen.insert(frame.raw_id.clone()) {
+            frame.context = None;
+        }
+        self.names = self.names.saturating_sub(1);
+        self.stored = self.stored.saturating_sub(frame.size());
+        let all = frame.size() + frame.context_size();
+        self.found = self.found.saturating_sub(all);
+    }
+}
+
 impl Exception {
+    fn length(&self) -> usize {
+        match &self.stack {
+            Some(Stack::Raw { frames }) => frames.len(),
+            Some(Stack::Resolved { frames }) => frames.len(),
+            None => 0,
+        }
+    }
+
     /// ProGuard gives the classes of exceptions short names too.
     fn name_class(&mut self, maps: &Maps) {
         let Some(Stack::Raw { frames }) = &self.stack else {
@@ -620,20 +1015,25 @@ impl Exception {
 fn resolve_all<'a>(
     frames: impl Iterator<Item = RawFrame<'a>>,
     maps: &Maps,
-    before: usize,
+    left: &mut Left,
 ) -> Vec<Frame> {
-    let mut all = vec![];
+    let mut all: Vec<Frame> = vec![];
     // The last frame that is not part of another, and whether its symbols name its parts.
     let mut lead: Option<(RawFrame<'_>, bool)> = None;
     for raw in frames {
         match &lead {
             Some((lead, has_parts)) if raw.is_inside(lead) => {
                 if !has_parts {
-                    all.push(raw.plain());
+                    let mut frame = raw.plain();
+                    left.take(&mut frame);
+                    all.push(frame);
                 }
             }
             _ => {
-                let frames = resolve(&raw, maps, before + all.len() > MAX_NAMES);
+                let has_time = own_time() < left.until;
+                let maps = (left.found > 0 && left.stored > 0 && has_time).then_some(maps);
+                let mut frames = resolve(&raw, maps, left.names == 0 || !has_time);
+                frames.iter_mut().for_each(|frame| left.take(frame));
                 lead = Some((raw, frames.len() > 1));
                 all.extend(frames);
             }
@@ -642,11 +1042,14 @@ fn resolve_all<'a>(
     all
 }
 
-fn resolve_program(raw: &RawFrame<'_>, maps: &Maps, is_late: bool) -> Vec<Frame> {
+fn resolve_program(raw: &RawFrame<'_>, maps: Option<&Maps>, is_late: bool) -> Vec<Frame> {
     let (image, address) = match raw.spot() {
         Spot::AsSent => return vec![raw.plain()],
         Spot::Unknown(reason) => return vec![raw.unknown(reason, is_late)],
         Spot::At { image, address } => (image, address),
+    };
+    let Some(maps) = maps else {
+        return vec![raw.unknown(TOO_MUCH, is_late)];
     };
     let places = match maps.get(image) {
         Some(Ok(map)) => map.find_in_program(address),
@@ -662,15 +1065,23 @@ fn resolve_program(raw: &RawFrame<'_>, maps: &Maps, is_late: bool) -> Vec<Frame>
     }
 }
 
-/// More than one if the compiler put functions into each other.
-fn resolve(raw: &RawFrame<'_>, maps: &Maps, is_late: bool) -> Vec<Frame> {
+const TOO_MUCH: &str =
+    "Too many frames with long names or much code arrived at the same time, or they took too long";
+
+/// More than one if the compiler put functions into each other. Without `maps` they have said
+/// enough.
+fn resolve(raw: &RawFrame<'_>, maps: Option<&Maps>, is_late: bool) -> Vec<Frame> {
     if let Kind::Program = raw.kind() {
         return resolve_program(raw, maps, is_late);
     }
     let Some(script) = raw.script() else {
         return vec![raw.plain()];
     };
-    let map = choose(maps, &script);
+    let too_much = Missing {
+        reason: TOO_MUCH.to_owned(),
+        may_be_plain: false,
+    };
+    let map = maps.map_or(Err(too_much), |maps| choose(maps, &script));
     let frame = match (raw.kind(), map) {
         (Kind::Java, Ok(map)) => {
             let (class, method, line, file) = raw.java();

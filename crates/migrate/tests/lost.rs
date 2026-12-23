@@ -526,10 +526,10 @@ async fn clickhouse_tables_with_similar_names() {
             "person_notes"
         ]
     );
-    expect(
-        &report,
-        &["warning tables [ClickHouse]", "nothing reads", "(4)"],
-    );
+    for name in left {
+        let item = format!("warning tables [{name}]");
+        expect(&report, &[&item, "nothing here reads"]);
+    }
     expect(&report, &["blocker tables [events]", "holds rows itself"]);
 }
 
@@ -735,7 +735,11 @@ async fn json_that_only_postgres_can_read() {
              (502, 1, 'deep', '{{\"kind\": \"TrendsQuery\", \"n\": {deep}}}', true, now()); \
              INSERT INTO posthog_featureflag (id, team_id, key, name, filters, active, has_encrypted_payloads, created_at) \
              VALUES (503, 1, 'huge', '', '{{\"groups\": [], \"payloads\": {{\"true\": 1e400}}}}', true, true, now()); \
-             INSERT INTO posthog_cohort (id, team_id, filters) VALUES (504, 1, '{{\"n\": 1e400}}')"
+             INSERT INTO posthog_featureflag (id, team_id, key, name, filters, active, created_at) VALUES \
+             (506, 1, 'uses', '', '{{\"groups\": [{{\"properties\": [{{\"type\": \"cohort\", \"key\": \"id\", \"value\": 505}}]}}]}}', true, now()); \
+             INSERT INTO posthog_cohort (id, team_id, filters) VALUES (504, 1, '{{\"n\": {deep}}}'), \
+             (505, 1, '{{\"properties\": {{\"type\": \"OR\", \"values\": [{{\"type\": \"AND\", \"values\": [ \
+               {{\"type\": \"person\", \"key\": \"n\", \"operator\": \"lt\", \"value\": 1e400}}]}}]}}}}')"
         ))
         .await;
     let report = fixture.check().await;
@@ -743,8 +747,13 @@ async fn json_that_only_postgres_can_read() {
         &report,
         &["warning insights [501, 502]", "cannot read", "(2)"],
     );
-    expect(&report, &["blocker flags [503]", "cannot read"]);
+    // These fail at PostHog too, and are copied as they are.
+    expect(&report, &["warning flags [503]", "a number above 1e308"]);
     expect(&report, &["blocker cohorts [504]", "cannot read"]);
+    let used = "warning cohorts [505, used by the flags 506]";
+    expect(&report, &[used, "a number above 1e308"]);
+    let lost = matching(&report, &["cohorts [505", "would be lost"]);
+    assert_eq!(lost.len(), 0, "{lost:?}");
     // And the others are still answered.
     expect(&report, &["blocker cohorts [5]", "cannot be converted"]);
     for section in report["sections"].as_array().unwrap() {

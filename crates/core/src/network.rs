@@ -432,6 +432,7 @@ mod tests {
             "core/src/network.rs",
             "destinations/src/export.rs",
             "ingest/src/mirror.rs",
+            "logs/src/mirror.rs",
             "migrate/src/",
             "replay/src/blob/s3.rs",
         ];

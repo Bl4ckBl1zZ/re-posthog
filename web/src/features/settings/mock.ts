@@ -92,6 +92,8 @@ export const mock: MockFeature = (world) => {
       event_retention_days: null,
       session_recording_opt_in: false,
       replay_retention_days: 30,
+      person_properties_current: true,
+      person_processing_opt_out: false,
       test_account_filters: [],
       path_cleaning_filters: [],
       app_urls: [team.id === 1 ? 'https://shop.example.com' : `https://app${team.id}.example.com`],
@@ -138,11 +140,37 @@ export const mock: MockFeature = (world) => {
       }
       world.teamId = null
     },
+    'POST /api/projects/:project/environments/': ({ params, body }) => {
+      const home = world.organizations.find(({ projects }) => projects.some(({ id }) => id === Number(params.project)))
+      const project = home?.projects.find(({ id }) => id === Number(params.project))
+      if (!home || !project) throw fail(404, 'not_found', 'Not found.')
+      requireAdmin(project.effective_membership_level)
+      const id = nextId++
+      const team = {
+        id,
+        project_id: project.id,
+        name: String(body.name),
+        api_token: `phc_environment${id}abcdefghijklmnopqrstuvwxyzAB`,
+        timezone: 'UTC',
+      }
+      world.newTeams.add(id)
+      project.environments.push(team)
+      home.teams.push(team)
+      return toSettings(String(id))
+    },
+    'DELETE /api/environments/:team/': ({ params }) => {
+      const id = Number(params.team)
+      for (const owner of world.organizations) {
+        owner.teams = owner.teams.filter((team) => team.id !== id)
+        for (const project of owner.projects) project.environments = project.environments.filter((team) => team.id !== id)
+      }
+    },
     'GET /api/environments/:team/': ({ params }) => toSettings(params.team),
     'PATCH /api/environments/:team/': ({ params, body }) => {
       const { project, team } = place(params.team)
       requireAdmin(project.effective_membership_level)
-      const { timezone, ...rest } = body as Partial<EnvironmentSettings>
+      const { timezone, name, ...rest } = body as Partial<EnvironmentSettings>
+      if (name !== undefined) team.name = name
       if (rest.app_urls?.some((url) => !/^https?:\/\//.test(url))) {
         throw fail(400, 'invalid_input', 'Each address must start with http:// or https://.', 'app_urls')
       }

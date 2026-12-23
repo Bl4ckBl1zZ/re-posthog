@@ -7,6 +7,7 @@ use app_core::http::{Page, PageQuery};
 use app_core::ids::TeamId;
 use app_core::persons::Properties;
 use app_core::query::{Freshness, QueryRequest};
+use app_core::teams::name_of;
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -38,7 +39,8 @@ const MAX_ITEMS: usize = 1_000;
 pub(crate) struct PersonBody {
     pub id: i64,
     pub uuid: Uuid,
-    /// E-mail address, name or user name, or else a distinct id.
+    /// The first property of `person_display_name_properties` that the person has, by default
+    /// the e-mail address, name or user name, or else a distinct id.
     pub name: String,
     /// The first ones: up to 10 in a list, and 2,500 for one person.
     pub distinct_ids: Vec<String>,
@@ -83,14 +85,8 @@ fn is_anonymous(id: &str) -> bool {
     id.split('-').count() == 5 && id.split('-').all(is_part)
 }
 
-fn display_name(row: &Row, distinct_ids: &[String]) -> String {
-    let from = |key: &&str| match row.properties.get(*key)? {
-        Value::String(text) if !text.is_empty() => Some(text.clone()),
-        Value::Number(number) => Some(number.to_string()),
-        _ => None,
-    };
-    let known = ["email", "name", "username"];
-    let known = known.iter().find_map(from);
+fn display_name(names: &[String], row: &Row, distinct_ids: &[String]) -> String {
+    let known = name_of(names, &row.properties);
     let known = known.or_else(|| distinct_ids.first().cloned());
     known.unwrap_or_else(|| row.uuid.to_string())
 }
@@ -114,6 +110,8 @@ async fn with_ids(
     .bind(limit)
     .fetch_all(&context.postgres)
     .await?;
+    let settings = context.teams.by_id(team).await?;
+    let names = settings.map_or(vec![], |team| team.person_names());
     let mut by_person: HashMap<i64, Vec<String>> = HashMap::new();
     for (person, id) in ids {
         by_person.entry(person).or_default().push(id);
@@ -122,7 +120,7 @@ async fn with_ids(
         let mut distinct_ids = by_person.remove(&row.id).unwrap_or_default();
         distinct_ids.sort_by_cached_key(|id| (is_anonymous(id), id.clone()));
         PersonBody {
-            name: display_name(&row, &distinct_ids),
+            name: display_name(&names, &row, &distinct_ids),
             id: row.id,
             uuid: row.uuid,
             distinct_ids,

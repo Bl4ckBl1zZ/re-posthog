@@ -46,12 +46,13 @@ async fn run() -> anyhow::Result<()> {
         }
         ["migrate", ..] => app_migrate::cli(args[1..].to_vec()).await,
         ["reset-password", email] => reset_password(email).await,
+        ["make-admin", email] => make_admin(email).await,
         ["log", "reset", "--to-copy", copy] => reset_log(copy).await,
         ["log", "accept"] => accept_log().await,
         ["sessions", "rebuild"] => rebuild_sessions().await,
         _ => bail!(
             "unknown command; use `serve`, `health`, `migrate`, `openapi`, \
-             `reset-password <email>`, `log accept`, `log reset --to-copy <directory>` or \
+             `reset-password <email>`, `make-admin <email>`, `log accept`, `log reset --to-copy <directory>` or \
              `sessions rebuild`"
         ),
     }
@@ -106,6 +107,20 @@ async fn reset_password(email: &str) -> anyhow::Result<()> {
     })?;
     writeln!(std::io::stdout(), "{link}")?;
     eprintln!("It works once, within an hour. The second factor and API keys stay.");
+    Ok(())
+}
+
+/// The first account manages the server. This is for others.
+async fn make_admin(email: &str) -> anyhow::Result<()> {
+    let config = Config::from_env()?;
+    let pool = sqlx::PgPool::connect(&config.database_url.0).await;
+    let pool = pool.context("cannot connect to DATABASE_URL")?;
+    let made = app_api::accounts::make_instance_admin(&pool, email).await;
+    made.map_err(|error| match error {
+        ApiError::NotFound => anyhow::anyhow!("no active user has this e-mail address"),
+        error => error.into(),
+    })?;
+    eprintln!("This user can manage the server now, and create organizations.");
     Ok(())
 }
 

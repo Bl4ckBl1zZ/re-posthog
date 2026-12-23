@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use app_core::error::ApiError;
 use app_core::ids::ProjectId;
+use app_core::json::Document;
 use app_query::engine::Target;
 use app_query::filters::{Scope, date_conditions};
 use app_query::hogql::ast::{CompareOp, Expr, Query};
@@ -23,17 +24,20 @@ struct Definition {
     name: String,
     is_static: bool,
     filters: Value,
+    /// A number above 1e308 is text in `filters`.
+    is_huge: bool,
 }
 
 impl Known {
     pub async fn load(postgres: &sqlx::PgPool, project: ProjectId) -> Result<Self, ApiError> {
-        let cohorts = sqlx::query_as::<_, (i64, String, bool, Value)>(
+        // One that cannot be read must only stop the cohorts that use it.
+        let cohorts = sqlx::query_as::<_, (i64, String, bool, Document)>(
             "SELECT id, name, is_static, filters FROM cohorts
              WHERE project_id = $1 AND deleted_at IS NULL",
         )
         .bind(project)
         .fetch_all(postgres);
-        let actions = sqlx::query_as(
+        let actions = sqlx::query_as::<_, (i64, Document)>(
             "SELECT id, steps FROM actions WHERE project_id = $1 AND deleted_at IS NULL",
         )
         .bind(project)
@@ -43,13 +47,16 @@ impl Known {
             let definition = Definition {
                 name,
                 is_static,
-                filters,
+                filters: filters.value,
+                is_huge: filters.is_huge,
             };
             (id, definition)
         });
         Ok(Self {
             cohorts: cohorts.collect(),
-            actions: actions.into_iter().collect(),
+            actions: { actions.into_iter() }
+                .map(|(id, steps)| (id, steps.value))
+                .collect(),
         })
     }
 
@@ -59,6 +66,7 @@ impl Known {
             name: name.to_owned(),
             is_static: false,
             filters,
+            is_huge: false,
         };
         self.cohorts.insert(id, definition);
     }
@@ -96,30 +104,46 @@ impl Known {
         found
     }
 
-    /// Whether a cohort needs events, also through others. Flags cannot use it then.
-    pub fn is_behavioural(&self, id: i64) -> bool {
+    /// The definitions of a dynamic cohort and of all others that it is made of.
+    fn parts(&self, id: i64) -> impl Iterator<Item = &Definition> {
         let mut pending = vec![id];
         let mut next = 0;
-        while let Some(id) = pending.get(next) {
-            next += 1;
-            let Some(definition) = self.cohorts.get(id).filter(|cohort| !cohort.is_static) else {
-                continue;
-            };
-            let Ok(criteria) = criteria::read(&definition.filters) else {
-                continue;
-            };
-            if criteria.root.is_behavioural() {
-                return true;
-            }
-            for id in criteria.root.cohorts() {
-                if !pending.contains(&id) {
-                    pending.push(id);
+        std::iter::from_fn(move || {
+            while let Some(id) = pending.get(next) {
+                next += 1;
+                let Some(definition) = self.cohorts.get(id).filter(|cohort| !cohort.is_static)
+                else {
+                    continue;
+                };
+                if let Ok(criteria) = criteria::read(&definition.filters) {
+                    for id in criteria.root.cohorts() {
+                        if !pending.contains(&id) {
+                            pending.push(id);
+                        }
+                    }
                 }
+                return Some(definition);
             }
-        }
-        false
+            None
+        })
+    }
+
+    /// Whether a cohort needs events, also through others. Flags cannot use it then.
+    pub fn is_behavioural(&self, id: i64) -> bool {
+        self.parts(id).any(|definition| {
+            criteria::read(&definition.filters).is_ok_and(|criteria| criteria.root.is_behavioural())
+        })
+    }
+
+    /// Whether a number above 1e308 stops its calculation, also through others. It is the
+    /// same at PostHog.
+    pub fn has_huge_number(&self, id: i64) -> bool {
+        self.parts(id).any(|definition| definition.is_huge)
     }
 }
+
+/// About a number above 1e308.
+pub const TOO_LARGE: &str = "The criteria have a number that is too large. Change it.";
 
 fn wrong(message: impl Into<String>) -> Error {
     Error::new(message, Place::default())
@@ -200,11 +224,15 @@ impl Planner<'_> {
             return Err(wrong(message));
         }
         self.path.push(id);
-        let criteria =
-            criteria::read(&definition.filters).map_err(|error| match self.path.len() {
-                1 => wrong(error),
-                _ => wrong(format!("In the cohort '{}': {error}", definition.name)),
-            })?;
+        // PostHog keeps such a cohort and fails to calculate it.
+        let criteria = match definition.is_huge {
+            true => Err(TOO_LARGE.to_owned()),
+            false => criteria::read(&definition.filters),
+        };
+        let criteria = criteria.map_err(|error| match self.path.len() {
+            1 => wrong(error),
+            _ => wrong(format!("In the cohort '{}': {error}", definition.name)),
+        })?;
         let mut all = vec![self.node(&criteria.root)?];
         if criteria.filter_test_accounts {
             // The others are about events, or could be this cohort.

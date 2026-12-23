@@ -179,6 +179,8 @@ impl Outcome {
                 "hash_key_override_error",
                 "Failed to fetch hash key override for experience continuity",
             ),
+            // Of a query that fails.
+            Failure::UnreadableCohort => ("internal_error", "Internal error: Database query error"),
             Failure::Dependency => ("dependency_failed", "Flag dependency failed to evaluate"),
             Failure::Cohort(CohortFailure::NotFound) => {
                 ("dependency_not_found_cohort", "Cohort dependency not found")
@@ -217,6 +219,7 @@ enum Failure {
     StoredIds,
     Dependency,
     TooLarge,
+    UnreadableCohort,
     Cohort(CohortFailure),
 }
 
@@ -380,6 +383,8 @@ impl<'a> Evaluator<'a> {
                 Err(Failure::Database)
             } else if self.stored.ids_failed && flag.continuity {
                 Err(Failure::StoredIds)
+            } else if flag.unreadable_cohort {
+                Err(Failure::UnreadableCohort)
             } else if flag.too_large {
                 Err(Failure::TooLarge)
             } else if flag.missing_dependency {

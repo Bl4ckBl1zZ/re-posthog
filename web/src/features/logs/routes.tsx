@@ -29,6 +29,9 @@ export interface LogsSearch extends SharedSearch {
   levels?: Level[] | undefined
   person?: string | undefined
   live?: boolean | undefined
+  /** Attributes with a column of their own, such as `attributes.user`. */
+  columns?: string[] | undefined
+  show?: 'patterns' | undefined
   /** The log next to the list. */
   open?: string | undefined
 }
@@ -54,6 +57,8 @@ const logs = createRoute({
     levels: searchJson(search.levels, isLevels),
     person: searchText(search.person),
     live: searchFlag(search.live),
+    columns: searchJson(search.columns, isTexts),
+    show: searchOneOf(search.show, ['patterns']),
     open: searchText(search.open),
   }),
   component: lazyRouteComponent(() => import('./logs-page'), 'LogsPage'),

@@ -360,6 +360,28 @@ fn fragments() -> impl Strategy<Value = String> {
     prop::collection::vec(words, 0..60).prop_map(|words| words.join(" "))
 }
 
+#[test]
+fn nothing_can_be_taken_from_an_asterisk() {
+    for text in [
+        "select * . 1 null",
+        "select *.1",
+        "select * . a",
+        "select t.* . 1 from t",
+        "select *[1]",
+        "select *::int",
+    ] {
+        assert!(parse_query(text).is_err(), "{text}");
+    }
+    for text in [
+        "select * from t",
+        "select t.*, 1 from t",
+        "select count(*)::int",
+    ] {
+        let written = parse_query(text).unwrap().to_string();
+        assert_eq!(parse_query(&written).unwrap().to_string(), written);
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 20_000, ..ProptestConfig::default() })]
 

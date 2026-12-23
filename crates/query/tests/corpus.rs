@@ -301,7 +301,7 @@ async fn property_columns_say_the_same_as_the_json() {
 /// Only looking for a property in the JSON of all takes long, not showing some events.
 #[test]
 fn queries_say_if_they_read_the_whole_json() {
-    let env = Environment::new(app_core::ids::TeamId(1));
+    let env = Environment::new(TeamId(1));
     for (query, expected) in [
         (
             "SELECT count() FROM events WHERE properties.$insert_id = 'a'",
@@ -514,7 +514,140 @@ async fn sessions_and_replays() {
         ("SELECT count() FROM events e JOIN session_replay_events r ON r.session_id = e.$session_id", "[[2]]"),
         ("SELECT session_id, argMinMerge(first_url) AS first_url, argMinMerge(r.snapshot_source) = 'web' FROM raw_session_replay_events r GROUP BY session_id",
             r#"[["s1","https://example.com/",1]]"#),
+        ("SELECT session_id, person.properties.email, person_id = person.id, click_count FROM session_replay_events WHERE start_time > '2024-03-01'",
+            r#"[["s1","one@example.com",1,5]]"#),
+        ("SELECT count() FROM session_replay_events r WHERE r.person.properties.plan = 'free' AND start_time > '2024-01-01'", "[[0]]"),
     ]).await;
+}
+
+/// Tables that PostHog has and we make from others.
+#[tokio::test]
+async fn distinct_ids_members_and_moved_times() {
+    let context = common::context().await;
+    let env = team(&context).await;
+    let (one, two) = (person(1), person(2));
+    let ids = format!(r#"[["anon","{one}"],["u1","{one}"],["u2","{two}"]]"#);
+    let member = format!(r#"[["{one}",1]]"#);
+    check(&context, &env, &[
+        ("SELECT distinct_id, person_id FROM person_distinct_ids ORDER BY distinct_id", &ids),
+        ("SELECT distinct_id, argMax(person_id, version) FROM raw_person_distinct_ids GROUP BY distinct_id HAVING argMax(is_deleted, version) = 0 ORDER BY 1", &ids),
+        ("SELECT p.properties.plan, count() FROM person_distinct_ids d JOIN persons p ON p.id = d.person_id GROUP BY 1 ORDER BY 1",
+            r#"[["free",1],["pro",2]]"#),
+        ("SELECT properties.plan, last_seen_at FROM persons ORDER BY 1",
+            r#"[["free","2024-03-02T10:00:00Z"],["pro","2024-03-01T23:30:00Z"]]"#),
+        // A missing value is found if the subquery has one too.
+        ("SELECT count() FROM events WHERE properties.$browser IN (SELECT properties.$browser FROM events WHERE event = 'purchase')", "[[2]]"),
+        ("SELECT count() FROM events WHERE properties.$browser NOT IN (SELECT properties.$browser FROM events WHERE event = 'purchase')", "[[4]]"),
+        ("SELECT count() FROM events WHERE properties.$browser NOT IN (SELECT 'Chrome')", "[[4]]"),
+        ("SELECT person_id, sum(sign) FROM raw_cohort_people WHERE cohort_id = 5 AND version = 2 GROUP BY person_id", &member),
+        ("SELECT count() FROM events WHERE timestamp >= '2024-03-08' - INTERVAL 7 DAY AND timestamp < INTERVAL 1 DAY + '2024-03-01 00:00:00'", "[[3]]"),
+    ]).await;
+}
+
+/// Nobody for a recording without events, and one person if there were several.
+#[tokio::test]
+async fn people_of_recordings() {
+    let context = common::context().await;
+    let env = Environment::new(testing::new_team(&context).await.id);
+    let block = |id: u128, session: &str, distinct_id: &str, first: &str| {
+        json!({"team_id": env.team.0, "session_id": session, "block_id": person(id), "window_id": "w",
+            "distinct_id": distinct_id, "first_timestamp": first, "last_timestamp": first, "location": "x",
+            "offset": 0, "length": 1, "event_count": 1, "click_count": 1, "keypress_count": 0,
+            "mouse_activity_count": 0, "console_log_count": 0, "console_warn_count": 0,
+            "console_error_count": 0, "active_milliseconds": 1, "first_url": "", "snapshot_source": "web",
+            "expires_at": "2100-01-01 00:00:00", "version": 1, "is_deleted": 0})
+    };
+    let blocks = [
+        block(1, "quiet", "silent", "2024-03-01 09:00:00"),
+        block(2, "two", "before", "2024-03-01 09:00:00"),
+        block(3, "two", "after", "2024-03-01 09:05:00"),
+    ];
+    insert(&context.clickhouse, "replay_blocks", &blocks).await;
+    // The event is of the day before the recording.
+    let seen = |name: &str, id| {
+        with(
+            event(env.team, "e", name, "2024-02-29 23:00:00", json!({})),
+            json!({"person_id": person(id)}),
+        )
+    };
+    let events = [seen("before", 4), seen("after", 5), seen("before", 4)];
+    insert(&context.clickhouse, "events", &events).await;
+    let expected = format!(r#"[["quiet",null,null,1],["two","{}",null,2]]"#, person(5));
+    check(&context, &env, &[(
+        "SELECT session_id, person_id, person.properties.email, click_count FROM session_replay_events \
+         WHERE start_time >= '2024-03-01' ORDER BY session_id",
+        &expected,
+    )]).await;
+}
+
+/// What PostHog's users expect to be there, and what to write in its place.
+#[test]
+fn errors_say_what_to_write() {
+    let env = Environment::new(TeamId(1));
+    for (hogql, expected) in [
+        ("SELECT day FROM events", "Write `toDate(timestamp)`."),
+        (
+            "SELECT month FROM sessions",
+            "Write `toStartOfMonth($start_timestamp)`.",
+        ),
+        ("SELECT id FROM events", "The id of an event is `uuid`."),
+        ("SELECT browser FROM events", "Write `properties.$browser`."),
+        (
+            "SELECT revenue FROM events",
+            "For a property, write `properties.revenue`.",
+        ),
+        (
+            "SELECT project_id FROM events",
+            "A query only sees its own project.",
+        ),
+        ("SELECT group_key FROM groups", "It is called `key`."),
+        ("SELECT 1 FROM teams", "There are `events`, `persons`"),
+        ("SELECT 1 FROM event", "Did you mean `events`?"),
+        (
+            "SELECT 1 FROM system.feature_flags",
+            "only the API has them",
+        ),
+        ("SELECT 'x' - INTERVAL 7 DAY", "Write a time such as"),
+        (
+            "SELECT event + INTERVAL 7 DAY FROM events",
+            "put `toDateTime(...)` around it",
+        ),
+        ("SELECT toIntervalDay('x')", "Write a number"),
+        (
+            "SELECT toStartOfWeek(timestamp, 'monday') FROM events",
+            "Write `1` for weeks",
+        ),
+        (
+            "SELECT <source> AS s FROM events",
+            "If this is a gap of a template",
+        ),
+        (
+            "SELECT 1 FROM events WHERE $session_id IN (<session ids>)",
+            "If this is a gap of a template",
+        ),
+        (
+            "SELECT 1 FROM <your corpus>",
+            "If this is a gap of a template",
+        ),
+        (
+            "SELECT 1 FROM events WHERE timestamp > %(start)s",
+            "If this is a gap of a template",
+        ),
+        (
+            "SELECT 1 FROM events WHERE team_id IN ({{team_ids}})",
+            "If this is a gap of a template",
+        ),
+    ] {
+        let made = parse_query(hogql).and_then(|query| compile(&query, &env, &Options::default()));
+        let Err(error) = made else {
+            panic!("{hogql} runs")
+        };
+        let text = error.describe(hogql);
+        assert!(
+            text.contains(expected) && text.contains("(line 1"),
+            "{hogql}\n{text}"
+        );
+    }
 }
 
 /// What PostHog's own documentation tells people to write.
@@ -776,7 +909,7 @@ async fn habits_of_posthog() {
             (
                 "SELECT <a href={f'https://example.com{properties.$pathname}'} target='_blank'>Open it {event}</a> AS link \
                  FROM events WHERE properties.$pathname = '/docs'",
-                r#"[[["__hx_tag","a","href","https://example.com/docs","target","_blank","children",["Open it","$pageview"]]]]"#,
+                r#"[[["__hx_tag","a","href","https://example.com/docs","target","_blank","children",["Open it ","$pageview"]]]]"#,
             ),
             ("SELECT <Sparkline data={[1, 2]} />, sparkline([3])",
                 r#"[[["__hx_tag","Sparkline","data",[1,2]],["__hx_tag","Sparkline","data",[3]]]]"#),

@@ -28,7 +28,7 @@ mod upload;
 mod v0;
 mod v1;
 
-pub use http::{cors, token_problem};
+pub use http::{MIRRORED, cors, is_mirrored, token_problem};
 pub use intake::Settings;
 pub use upload::{Limits as UploadLimits, UploadError, Uploads};
 

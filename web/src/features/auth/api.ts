@@ -48,6 +48,9 @@ export type Me = Pick<
   organizations: OrganizationSummary[]
   /** Runs the whole installation. */
   is_staff?: boolean
+  can_create_organizations?: boolean
+  /** Becomes the address when the link that was sent there is opened. */
+  pending_email?: string | null
   /** The environment used last. */
   team?: TeamSummary | null
 }
@@ -124,6 +127,17 @@ export const completeReset = (body: Schemas['CompleteReset']) => unwrap(api.POST
 
 export const requestEmailVerification = () =>
   unwrap(api.POST('/api/users/{user}/request_email_verification/', { params: ME }))
+
+/** With its first project. The person becomes the owner. */
+export const createOrganization = (body: Schemas['CreateOrganization']): Promise<Organization> =>
+  unwrap(api.POST('/api/organizations/', { body }))
+
+/** `is_pending`: a link was sent to the new address, which counts once it is opened. */
+export const changeEmail = (body: Schemas['ChangeEmail']) =>
+  unwrap(api.POST('/api/users/{user}/change_email/', { params: ME, body }))
+
+export const deleteAccount = (body: Schemas['ConfirmPassword']) =>
+  unwrap(api.DELETE('/api/users/{user}/', { params: ME, body }))
 
 /** Works only for the person whom the link was sent to. */
 export const verifyEmail = (token: string) =>

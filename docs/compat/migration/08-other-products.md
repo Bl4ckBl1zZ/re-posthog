@@ -1,6 +1,6 @@
 # 8. Error tracking, AI, logs, traces, metrics
 
-These are in use at the source. Error tracking is v2 and AI, logs and traces are v3 of our product, so **cutover for them must wait, and data keeps expiring at the source meanwhile**. Exact Postgres columns are in the [appendix](appendix-postgres-columns.md).
+These are in use at the source, where their data keeps expiring. Exact Postgres columns are in the [appendix](appendix-postgres-columns.md).
 
 ## 8.1 Summary
 
@@ -8,13 +8,13 @@ These are in use at the source. Error tracking is v2 and AI, logs and traces are
 | --- | --- | --- | --- | --- |
 | Error tracking | `$exception` rows in `events`; issues in Postgres; symbol sets in object storage | As events | Yes | Yes: events with the v1 copy, the rest in v2 |
 | AI | `ai_events`, with a light copy in `events` | **30 days** by default, 365 at most | Only without prompts and answers | Yes, and early: `copy --events` brings both |
-| Logs | `logs34`, older `logs32` | **14 days** by default | No | Only if sending to both takes less time than the retention |
-| Traces | `trace_spans` | **14 days** by default | No | Same |
+| Logs | `logs34`, older `logs32` | **14 days** by default | No | `copy --logs` |
+| Traces | `trace_spans` | **14 days** by default | No | `copy --logs` |
 | Metrics | `metrics4_*` | Per row expiry | No | Same. Not named by the user, but uses the same intake |
 
 What this means for the plan:
 
-1. **Turn on sending to both sides for logs and traces when v3 can store them, then wait one retention period.** After 14 days (or the team's longer setting) both sides hold the same, and no copy is needed. That is simpler and safer than a copy, since these tables have no key that identifies a row in both.
+1. **Logs and traces** are copied with `migrate copy --logs`, and the mirror sends new ones to both sides. PostHog gives a row its own id on arrival, so the mirror adds ours as an attribute (`$mirrored_uuid`).
 2. **AI content older than 30 days is already gone.** The first `copy --events` keeps what is there on that day, so do not wait with it.
 3. Traffic can be moved **per product**, since each has its own paths (8.6). The new edge can take `/i/v1/logs`, `/i/v1/traces` and AI events and pass them to the old instance only, while analytics run on the new one. So v1 can go live before v3, but the old instance has to stay up, and its interface is still needed for those products.
 
@@ -98,7 +98,7 @@ New events need nothing: they come here with all texts, and the mirror sends the
 - Attribute values lost their type at the source: `42` and `"42"` are both the text `42`. Tested on ClickHouse 26.3: `JSONExtractString` gives `42`, `true` and `[1,2]` as text. Older ClickHouse versions returned `''` for values that are not strings, so rows from before a ClickHouse upgrade may have lost them (**UNVERIFIED** from which version; `check` compares the share of empty values per key and month).
 - Side tables `log_attributes*`, `logs_volume_buckets`, `logs_pattern_buckets`, `logs_kafka_metrics`, `logs_billing_metrics`: derived, skip.
 
-**Copy method**, if it is needed: page by the whole sort key plus `uuid`, one team and one day at a time:
+**What the copy does** (`crates/migrate/src/history/logs.rs`): both sides are compared by minute, with the number and a checksum of the ids. Only minutes that differ are read, and only rows whose `uuid` is not here are stored. The first idea was to page by the whole sort key plus `uuid`, one team and one day at a time:
 
 ```sql
 ... WHERE team_id = {t} AND time_bucket = {day}

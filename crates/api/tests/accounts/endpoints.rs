@@ -139,6 +139,18 @@ fn cases() -> Vec<Case> {
             200,
         )
         .bad(wrong_password()),
+        case(
+            "POST",
+            "/api/users/{user}/change_email/",
+            json!({ "email": format!("{}@example.com", Uuid::new_v4()),
+                "current_password": PASSWORD }),
+            200,
+        )
+        .bad([
+            json!({ "email": "x@example.com" }),
+            json!({ "email": "x", "current_password": PASSWORD }),
+            json!({ "email": "x@example.com", "current_password": "wrong" }),
+        ]),
         case("GET", "/api/users/{user}/login_sessions/", empty(), 200),
         case(
             "DELETE",
@@ -153,7 +165,9 @@ fn cases() -> Vec<Case> {
             200,
         ),
         case("GET", "/api/organizations/", empty(), 200),
-        case("POST", "/api/organizations/", named(), 201).bad(no_name()),
+        case("POST", "/api/organizations/", named(), 201)
+            .bad(no_name())
+            .bad([json!({ "name": "New", "project_name": " " })]),
         case("GET", "/api/organizations/{organization}/", empty(), 200),
         case("PATCH", "/api/organizations/{organization}/", named(), 200)
             .bad(bad_name())
@@ -346,7 +360,7 @@ fn cases() -> Vec<Case> {
 }
 
 /// Tested in `login`, because they work without credentials or need more steps.
-const ELSEWHERE: [(&str, &str); 15] = [
+const ELSEWHERE: [(&str, &str); 16] = [
     ("GET", "/_preflight/"),
     ("POST", "/api/signup/"),
     ("GET", "/api/signup/{token}/"),
@@ -357,6 +371,7 @@ const ELSEWHERE: [(&str, &str); 15] = [
     ("POST", "/api/reset/"),
     ("POST", "/api/reset/check/"),
     ("POST", "/api/reset/complete/"),
+    ("DELETE", "/api/users/{user}/"),
     ("POST", "/api/users/{user}/request_email_verification/"),
     ("POST", "/api/users/{user}/verify_email/"),
     ("POST", "/api/users/{user}/two_factor_validate/"),
@@ -609,6 +624,7 @@ async fn keys_at_every_endpoint() {
             || matches!(
                 (case.method, case.path),
                 ("PATCH", "/api/users/{user}/")
+                    | ("POST", "/api/users/{user}/change_email/")
                     | ("POST", "/api/organizations/")
                     | ("DELETE", "/api/organizations/{organization}/")
                     | ("POST", "/api/organizations/{organization}/invites/")

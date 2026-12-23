@@ -20,11 +20,14 @@ mod rows;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
+use app_cohorts::health::{Broken, broken};
 use app_core::ids::TeamId;
+use app_core::json::{has_huge_number, write_exact};
 use app_flags::evaluate::{self, Evaluation, Selection, Stored, Subject};
 use app_flags::matching::{Settings, person_created_at_key};
-use app_flags::model::{CohortRow, Definitions, Flag, FlagRow};
+use app_flags::model::{CohortRow, Definitions, Flag, FlagRow, Format};
 use app_flags::store::{Deadline, read_stored};
+use app_persons::PgPersons;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
@@ -75,6 +78,7 @@ pub async fn run(
         ("persons", "Persons"),
         ("groups", "Groups"),
         ("flags", "Results of flags"),
+        ("cohorts", "Cohorts"),
         ("insights", "Insights"),
         ("sending", "What sends messages"),
         ("metrics", "Converted metrics of experiments"),
@@ -88,6 +92,7 @@ pub async fn run(
             "persons" => Box::pin(persons::compare(&ctx, target, &mut section)).await?,
             "groups" => Box::pin(groups::compare(&ctx, target, &mut section)).await?,
             "flags" => Box::pin(flags(&ctx, target, options, &mut section)).await?,
+            "cohorts" => Box::pin(cohorts(target, &mut section)).await?,
             "insights" => Box::pin(insights(&ctx, target, options, &mut section, say)).await?,
             "sending" => sending(target, &mut section).await?,
             "metrics" => metrics(target, &mut section).await?,
@@ -357,7 +362,7 @@ async fn source_rows(ctx: &Ctx<'_>, team: i64, project: i64) -> Result<Rows, Cop
         }
     }
     let flags = texts.iter().filter_map(|(text,)| {
-        let (row, _) = copy::Old::read(text)?;
+        let (row, _) = copy::Old::read_exact(text)?;
         let id = row.number("id")?;
         // The oldest form has only a percentage in a column. PostHog does not read it.
         let filters = row.get("filters").clone();
@@ -376,8 +381,8 @@ async fn source_rows(ctx: &Ctx<'_>, team: i64, project: i64) -> Result<Rows, Cop
                 .to_owned(),
             evaluation_contexts: contexts.remove(&id).unwrap_or_default(),
             has_encrypted_payloads: row.is("has_encrypted_payloads"),
+            undecodable: has_huge_number(&filters).then(|| Format::of_text(&write_exact(&filters))),
             filters,
-            undecodable: None,
         })
     });
     let flags = flags.collect();
@@ -392,7 +397,7 @@ async fn source_rows(ctx: &Ctx<'_>, team: i64, project: i64) -> Result<Rows, Cop
     );
     let texts: Vec<(String,)> = ctx.source.postgres.query(sql).bind(project).all().await?;
     let cohorts = texts.iter().filter_map(|(text,)| {
-        let (row, _) = copy::Old::read(text)?;
+        let (row, _) = copy::Old::read_exact(text)?;
         let given = |name: &str| Some(row.get(name)).filter(|value| !value.is_null());
         let is_static = row.is("is_static");
         // Only the evaluator is the same on both sides, and it reads our format.
@@ -402,11 +407,12 @@ async fn source_rows(ctx: &Ctx<'_>, team: i64, project: i64) -> Result<Rows, Cop
             query: given("query"),
             is_static,
         });
+        let filters = cohort_columns(conversion.value).0;
         Some(CohortRow {
             id: row.number("id")?,
             is_static,
-            filters: cohort_columns(conversion.value).0,
-            undecodable: false,
+            undecodable: has_huge_number(&filters),
+            filters,
         })
     });
     Ok((flags, cohorts.collect()))
@@ -423,17 +429,20 @@ async fn target_rows(pool: &PgPool, team: i64, project: i64) -> Result<Rows, Cop
         String,
         Vec<String>,
         bool,
-        Value,
+        String,
     );
     let flags: Vec<Flag> = sqlx::query_as(
         "SELECT id, key, active, ensure_experience_continuity, evaluation_runtime, \
-         bucketing_identifier, evaluation_contexts, has_encrypted_payloads, filters \
+         bucketing_identifier, evaluation_contexts, has_encrypted_payloads, filters::text \
          FROM feature_flags WHERE team_id = $1 AND deleted_at IS NULL",
     )
     .bind(team)
     .fetch_all(pool)
     .await?;
-    let flags = flags.into_iter().map(|row| FlagRow {
+    let flags = flags
+        .into_iter()
+        .map(|row| (serde_json::from_str(&row.8).ok(), row));
+    let flags = flags.map(|(filters, row)| FlagRow {
         id: row.0,
         key: row.1,
         name: String::new(),
@@ -445,22 +454,23 @@ async fn target_rows(pool: &PgPool, team: i64, project: i64) -> Result<Rows, Cop
         bucketing_identifier: row.5,
         evaluation_contexts: row.6,
         has_encrypted_payloads: row.7,
-        filters: row.8,
-        undecodable: None,
+        undecodable: filters.is_none().then(|| Format::of_text(&row.8)),
+        filters: filters.unwrap_or_default(),
     });
-    let cohorts: Vec<(i64, bool, Value)> = sqlx::query_as(
-        "SELECT id, is_static, filters FROM cohorts WHERE project_id = $1 AND deleted_at IS NULL",
+    let cohorts: Vec<(i64, bool, String)> = sqlx::query_as(
+        "SELECT id, is_static, filters::text FROM cohorts WHERE project_id = $1 AND deleted_at IS NULL",
     )
     .bind(project)
     .fetch_all(pool)
     .await?;
     let cohorts = cohorts
         .into_iter()
+        .map(|(id, is_static, filters)| (id, is_static, serde_json::from_str(&filters).ok()))
         .map(|(id, is_static, filters)| CohortRow {
             id,
             is_static,
-            filters,
-            undecodable: false,
+            undecodable: filters.is_none(),
+            filters: filters.unwrap_or_default(),
         });
     Ok((flags.collect(), cohorts.collect()))
 }
@@ -670,6 +680,7 @@ async fn flags(
         let mut at_server: BTreeMap<String, Vec<Uuid>> = BTreeMap::new();
         let mut unlike = Unlike::new();
         let mut failing: BTreeMap<i64, Vec<Uuid>> = BTreeMap::new();
+        let mut failing_there: BTreeMap<i64, Vec<Uuid>> = BTreeMap::new();
         let mut answers = 0;
         let (mut asked, mut silent) = (0, 0_i64);
         for person in &sample {
@@ -740,9 +751,17 @@ async fn flags(
                     }
                 }
             }
+            let failed_there = before.flags.iter().filter(|(_, outcome)| outcome.failed);
+            let failed_there: HashSet<i64> = failed_there
+                .map(|(index, _)| old.flags[*index].id)
+                .collect();
             for (index, outcome) in &after.flags {
                 if outcome.failed {
                     let id = new.flags[*index].id;
+                    let failing = match failed_there.contains(&id) {
+                        true => &mut failing_there,
+                        false => &mut failing,
+                    };
                     failing.entry(id).or_default().push(person.uuid);
                 }
             }
@@ -772,6 +791,11 @@ async fn flags(
                           for it. Look at its conditions and cohorts at the source";
             section.block("flags", &format!("flag {flag}"), reason, Found::of(persons));
         }
+        for (flag, persons) in failing_there {
+            let reason = "cannot be evaluated for persons of the sample, neither at the source nor \
+                          here, so apps get no result for it. Look at its conditions and cohorts";
+            section.warn("flags", &format!("flag {flag}"), reason, Found::of(persons));
+        }
         for (flag, persons) in at_server {
             let reason = "gives another result here than the old server for persons of the sample";
             section.block("flags", &format!("flag {flag}"), reason, Found::of(persons));
@@ -799,6 +823,38 @@ async fn flags(
         "results compared with it",
     ];
     section.table("Flags", &columns, table);
+    Ok(())
+}
+
+/// Cohorts that cannot be calculated here. Their pages say why.
+async fn cohorts(target: &TargetProgress, section: &mut Section) -> Result<(), CopyError> {
+    let persons = PgPersons::new(target.pool().clone());
+    let mut table = Vec::new();
+    // The environments of a project share them.
+    let mut failing_there = BTreeSet::new();
+    for (team, ..) in teams(target).await? {
+        let broken = broken(target.pool(), &persons, TeamId(team)).await;
+        let broken = broken.map_err(|error| CopyError::Stop(error.to_string()))?;
+        let item = format!("environment {team}");
+        let (as_before, broken_here): (Vec<_>, Vec<_>) =
+            { broken.iter() }.partition(|cohort| cohort.was_broken);
+        failing_there.extend(as_before.into_iter().map(|cohort| cohort.id));
+        let (used, unused): (Vec<_>, Vec<_>) =
+            { broken_here.into_iter() }.partition(|cohort| !cohort.flags.is_empty());
+        let ids = |list: Vec<&Broken>| Found::of(list.iter().map(|cohort| cohort.id));
+        let reason = "cannot be calculated here, and flags use them. Their pages say why";
+        section.block("cohorts", &item, reason, ids(used));
+        let reason = "cannot be calculated here. They keep the members that they have. Their \
+                      pages say why";
+        section.warn("cohorts", &item, reason, ids(unused));
+        let rows = broken.into_iter();
+        table.extend(rows.map(|cohort| vec![json!(team), json!(cohort.id), json!(cohort.flags)]));
+    }
+    let reason = "have a number above 1e308. They cannot be calculated, neither at the source nor \
+                  here, and flags that use them fail on both sides";
+    section.warn("cohorts", "", reason, Found::of(failing_there));
+    let columns = ["environment", "cohort", "flags that use it"];
+    section.table("Cohorts that cannot be calculated", &columns, table);
     Ok(())
 }
 
@@ -887,5 +943,5 @@ async fn insights(
     // New ones of this instance have nothing to be compared with.
     let there: HashSet<i64> = there.into_iter().map(|(id,)| id).collect();
     let saved = here.into_iter().filter(|row| there.contains(&row.id));
-    api::insights(ctx, options, saved.collect(), section, say).await
+    api::insights(ctx, target, options, saved.collect(), section, say).await
 }

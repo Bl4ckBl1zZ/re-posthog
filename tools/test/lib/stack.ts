@@ -320,12 +320,14 @@ export class Stack implements Running {
     return until(`${service} is ready`, seconds, () => this.healthy(service));
   }
 
-  kill = (service: Service) => run("docker", ["kill", "-s", "KILL", name(service)]);
-  startService = (service: Service) => run("docker", ["start", name(service)]);
+  kill = (service: Part) => run("docker", ["kill", "-s", "KILL", name(service)]);
+  /** As Compose does for an update, with the time that deploy/compose.yml gives the app. */
+  stopApp = () => run("docker", ["stop", "-t", "40", name("app")]);
+  startService = (service: Part) => run("docker", ["start", name(service)]);
   pause = (service: Service) => run("docker", ["pause", name(service)]);
   resume = (service: Service) => run("docker", ["unpause", name(service)]);
 
-  async running(service: Service): Promise<boolean> {
+  async running(service: Part): Promise<boolean> {
     return (await run("docker", ["inspect", "-f", "{{.State.Running}}", name(service)])).trim() === "true";
   }
 
@@ -358,6 +360,8 @@ export class Stack implements Running {
 
   async freeDisks() {
     await run("sudo", ["sh", "-c", `rm -f "${mount}"/*/filler* "${mount}"/*/rest*`]);
+    // Without this, a power cut in the next seconds brings the files back.
+    await this.settle();
   }
 
   /** The service runs for a tenth of the time, so everything takes about ten times as
@@ -428,6 +432,30 @@ export class Stack implements Running {
       child.on("close", () => resolve(text));
       child.on("error", () => resolve(""));
     });
+  }
+
+  /** For a person who wants to know why a service does not start. */
+  async state(): Promise<string> {
+    const parts = await Promise.all(this.parts.map(async (part) => {
+      const format = "{{.State.Status}}, exit code {{.State.ExitCode}}, killed for memory: {{.State.OOMKilled}}, restarts {{.RestartCount}}, started {{.State.StartedAt}}, health {{.State.Health.Status}}";
+      const lines = (await this.logs(part, 40)).split("\n").map((line) => line.slice(0, 400));
+      return `\n${part}: ${await quiet("docker", ["inspect", "-f", format, name(part)])}${this.memory(part)}\n${lines.join("\n")}`;
+    }));
+    const disks = await quiet("df", ["-m", ...SERVICES.map(diskOf)]);
+    const kernel = await quiet("sudo", ["sh", "-c", "dmesg | grep -i 'ext4\\|loop\\|I/O\\|oom\\|memcg\\|killed process' | tail -n 60"]);
+    return [...parts, disks, kernel].join("\n");
+  }
+
+  /** What the kernel counts for the service, which can be more than its processes use. */
+  private memory(service: Part): string {
+    try {
+      const read = (file: string) => readFileSync(join(this.paths[service] ?? "", file), "utf8");
+      const lines = `${read("memory.stat")}${read("memory.events")}`.split("\n");
+      const wanted = /^(anon|file|kernel|shmem|file_dirty|file_writeback|max|oom|oom_kill) /;
+      return `memory: current ${read("memory.current").trim()}, peak ${read("memory.peak").trim()}, ${lines.filter((line) => wanted.test(line)).join(", ")}`;
+    } catch {
+      return "memory: no cgroup, so it does not run";
+    }
   }
 
   /** Zeroes while the service is down. */

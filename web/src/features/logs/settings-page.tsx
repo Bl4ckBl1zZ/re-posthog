@@ -14,6 +14,7 @@ import { ErrorState, LoadingState } from '@/components/states'
 import { toast } from '@/components/toast'
 
 import { changeSettings, type LogsSettings, settingsQuery } from './api'
+import { SamplingRules } from './sampling-rules'
 
 export function LogsSettingsPage() {
   const { team } = useCurrentProject()
@@ -31,7 +32,10 @@ export function LogsSettingsPage() {
       {settings.error ? (
         <ErrorState error={settings.error} onRetry={() => void settings.refetch()} />
       ) : settings.data ? (
-        <Settings key={team.id} saved={settings.data} />
+        <div className="flex flex-col gap-4">
+          <Settings key={team.id} saved={settings.data} />
+          <SamplingRules key={`rules-${team.id}`} />
+        </div>
       ) : (
         <LoadingState />
       )}

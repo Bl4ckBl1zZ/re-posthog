@@ -196,6 +196,7 @@ async fn main() -> Result<()> {
         .build()?;
     let (results, inbox) = mpsc::unbounded_channel();
     let start = Instant::now();
+    let started = Utc::now().timestamp_millis();
     let shared = Arc::new(Shared {
         deadline: start + Duration::from_secs_f64(total + options.grace as f64),
         sender: Sender {
@@ -225,6 +226,7 @@ async fn main() -> Result<()> {
     report["run"] = options.run.into();
     report["seed"] = options.seed.into();
     report["seconds"] = wall.into();
+    report["started_ms"] = started.into();
     report["generator"] = json!({
         "cpu_seconds": usage.cpu,
         "cpu_percent_of_one_core": usage.cpu / wall * 100.0,
@@ -842,6 +844,8 @@ async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer)
     let mut statuses: BTreeMap<&str, BTreeMap<u16, u64>> = BTreeMap::new();
     let mut latency: BTreeMap<&str, Histogram> = BTreeMap::new();
     let mut seconds: Vec<Second> = Vec::new();
+    // Milliseconds since the start, path, events.
+    let mut unanswered: Vec<(u64, &str, u32)> = Vec::new();
     let mut violations: BTreeMap<String, u64> = BTreeMap::new();
     let (mut flags, mut errors) = (0u64, 0u64);
     let mut others: BTreeMap<&str, Vec<Uuid>> = BTreeMap::new();
@@ -870,7 +874,13 @@ async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer)
                 let second = &mut seconds[index];
                 match status {
                     200 => second.acknowledged += events,
-                    0 => second.unanswered += events,
+                    0 => {
+                        second.unanswered += events;
+                        // An outage without end shall not fill the memory.
+                        if unanswered.len() < 100_000 {
+                            unanswered.push((at.as_millis() as u64, path, events));
+                        }
+                    }
                     _ => second.refused += events,
                 }
             }
@@ -915,6 +925,7 @@ async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer)
         "violations": violations,
         "timeline_columns": ["acknowledged", "refused", "unanswered"],
         "timeline": timeline,
+        "unanswered": unanswered,
     }))
 }
 

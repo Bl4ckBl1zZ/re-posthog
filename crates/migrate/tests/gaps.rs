@@ -224,7 +224,7 @@ async fn clickhouse_tables_that_the_login_may_not_see() {
          INSERT INTO logs34 SELECT 1, now64(), now64() FROM numbers(1000)",
     );
     let report = fixture.check().await;
-    expect(&report, &["blocker products [logs]", "(1000)"]);
+    expect(&report, &["warning products [logs]", "(1000)"]);
     assert_eq!(unanswered(&report, "products"), "[]");
 
     let user = format!("{name}_ro");

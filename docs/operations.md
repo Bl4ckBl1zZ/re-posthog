@@ -106,6 +106,10 @@ is wrong, and so does the log:
 it again and again. `install`, `update` and `restore` wait 45 seconds for the disk and
 then end with an error, never with success. A full disk is not a broken one.
 
+How long that lasts depends on `LOG_MAX_BYTES`. Of the default, 20 GiB, events have two fifths,
+8 GiB: with 15 million events a month and 2 KB each, that is about 8 days. Recordings have as
+much, and logs and traces the last 4 GiB. One kind of data cannot take the room of another.
+
 If the log on disk gets full too, intake answers 503 until there is room. Keep the clock
 of the server right (NTP): when it jumps by days, events that SDKs send again just
 then are stored twice.
@@ -261,6 +265,14 @@ the server stops or a database is away, it goes on later. It waits while a migra
   events of a deleted project from there again.
 - Backups keep the data until they expire. Files that a batch export wrote elsewhere stay there.
 - The row in the list stays, with the name of the project and the id of the user.
+
+## Accounts
+- The first account manages the server. `./analytics make-admin <email>` lets another one do so too.
+- Whoever manages the server can make more organisations, with "New organisation" in the menu of projects. With `SIGNUP_ENABLED=true`,
+  everybody can.
+- `./analytics reset-password <email>` prints a link for someone who cannot sign in and gets no mail.
+- Everybody can change their e-mail address and delete their account in the settings. The only owner of an organisation, and
+  the last one who manages the server, first has to choose somebody else.
 
 ## Privacy
 - Recordings show pages of other people. The player shows only what is in the recording. Whoever watches can turn on "Load

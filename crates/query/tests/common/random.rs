@@ -23,7 +23,7 @@ impl Random {
 
     /// `s` text, `n` number, `t` time, `u` uuid.
     fn table(&mut self) -> (&'static str, &'static [(&'static str, char)]) {
-        const TABLES: [(&str, &[(&str, char)]); 6] = [
+        const TABLES: [(&str, &[(&str, char)]); 9] = [
             (
                 "events",
                 &[
@@ -76,9 +76,26 @@ impl Random {
                     ("first_url", 's'),
                 ],
             ),
+            (
+                "raw_session_replay_events",
+                &[
+                    ("session_id", 's'),
+                    ("person_id", 'u'),
+                    ("person.properties.a", 's'),
+                    ("min_first_timestamp", 't'),
+                ],
+            ),
+            (
+                "person_distinct_ids",
+                &[("distinct_id", 's'), ("person_id", 'u')],
+            ),
+            (
+                "raw_cohort_people",
+                &[("person_id", 'u'), ("version", 'n'), ("sign", 'n')],
+            ),
         ];
         // Events most of the time.
-        TABLES[self.below(12).saturating_sub(6)]
+        TABLES[self.below(18).saturating_sub(9)]
     }
 
     fn of(&mut self, columns: &Columns, kind: char) -> Option<String> {
