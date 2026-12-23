@@ -246,7 +246,7 @@ async fn persons_and_groups() {
     insert(&context.clickhouse, "persons", &persons).await;
     // Only what this person has or had is read, with the same result.
     for (id, expected) in [(1, vec!["a", "b"]), (2, vec!["c", "old"]), (3, vec![])] {
-        let is_person = eq(field(["person_id"]), person(id).parse::<uuid::Uuid>().unwrap());
+        let is_person = eq(field(["person_id"]), person(id));
         let query = select([field(["distinct_id"])])
             .from("events")
             .filter(is_person)
