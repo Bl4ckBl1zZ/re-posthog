@@ -443,7 +443,9 @@ fn public_query(query: &Value) -> Value {
     match query {
         Value::Array(items) => items.iter().map(public_query).collect(),
         Value::Object(map) => {
-            let shown = map.iter().filter(|(key, _)| !HIDDEN.contains(&key.as_str()));
+            let shown = map
+                .iter()
+                .filter(|(key, _)| !HIDDEN.contains(&key.as_str()));
             let shown = shown.map(|(key, value)| match value {
                 // `query` of a SQL query is its text.
                 Value::String(_) if key == "query" => (key.clone(), Value::from("")),
@@ -500,7 +502,10 @@ fn public_answer(query: &Value, answer: &mut Map<String, Value>) {
     if let Some(result) = answer.get_mut("result").filter(|_| !is_sql) {
         public_result(result);
     }
-    if let Some(error) = answer.get_mut("query_error").filter(|error| !error.is_null()) {
+    if let Some(error) = answer
+        .get_mut("query_error")
+        .filter(|error| !error.is_null())
+    {
         *error = json!({"code": "error", "detail": "This insight cannot be calculated now."});
     }
 }

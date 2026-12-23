@@ -880,27 +880,54 @@ async fn shared_links_keep_secrets() {
     let link = format!("/api/shared/{token}/");
     let (_, shown) = api.send(None, "GET", &link, Value::Null).await;
     let first = &shown["dashboard"]["tiles"][0]["insight"]["query"]["source"];
-    assert_eq!(first["trendsFilter"]["display"], "BoldNumber", "still drawn the same");
+    assert_eq!(
+        first["trendsFilter"]["display"], "BoldNumber",
+        "still drawn the same"
+    );
     assert_eq!(first["series"][0]["event"], "paid");
     let text = shown.to_string();
-    for secret in ["customer.example", "secret_column", "secret_variable", "internal-tag",
-        "user1@example.com", "created_by"] {
+    for secret in [
+        "customer.example",
+        "secret_column",
+        "secret_variable",
+        "internal-tag",
+        "user1@example.com",
+        "created_by",
+    ] {
         assert!(!text.contains(secret), "{secret} in {text}");
     }
     // The queries themselves run with all filters.
     for tile in shown["dashboard"]["tiles"].as_array().unwrap() {
-        let (status, _) = api.send(None, "GET", &format!("{link}tiles/{}/", tile["id"]), Value::Null).await;
+        let (status, _) = api
+            .send(
+                None,
+                "GET",
+                &format!("{link}tiles/{}/", tile["id"]),
+                Value::Null,
+            )
+            .await;
         assert_eq!(status, 200);
     }
     let asked = api.queries.requests.lock().unwrap().clone();
-    assert!(asked.iter().all(|(team, request)| *team == api.team.id
-        && request.filters_override.as_ref().unwrap()["properties"].to_string().contains("customer")));
+    assert!(asked.iter().all(|(team, request)| {
+        *team == api.team.id
+            && request.filters_override.as_ref().unwrap()["properties"]
+                .to_string()
+                .contains("customer")
+    }));
     // Visitors cannot choose what is calculated.
     let over = format!("{link}?filters_override=%7B%22date_from%22%3A%22all%22%7D");
     let (_, again) = api.send(None, "GET", &over, Value::Null).await;
     assert!(!again.to_string().contains("date_from"));
-    for (method, rest) in [("POST", ""), ("PATCH", ""), ("DELETE", ""), ("POST", "tiles/1/")] {
-        let (status, _) = api.send(None, method, &format!("{link}{rest}"), json!({})).await;
+    for (method, rest) in [
+        ("POST", ""),
+        ("PATCH", ""),
+        ("DELETE", ""),
+        ("POST", "tiles/1/"),
+    ] {
+        let (status, _) = api
+            .send(None, method, &format!("{link}{rest}"), json!({}))
+            .await;
         assert_eq!(status, 405, "{method} {rest}");
     }
 }
@@ -911,11 +938,16 @@ async fn sharing_needs_access() {
     let dashboard = api.ok("POST", "dashboards/", json!({"name": "Ours"})).await;
     let insight = api.insight("Ours").await;
     let on = json!({"enabled": true});
-    for rest in [format!("dashboards/{}/sharing/", dashboard["id"]),
-        format!("insights/{}/sharing/", insight["id"])] {
+    for rest in [
+        format!("dashboards/{}/sharing/", dashboard["id"]),
+        format!("insights/{}/sharing/", insight["id"]),
+    ] {
         let ours = format!("/api/projects/{}/{rest}", api.team.id);
         let theirs = format!("/api/projects/{}/{rest}", api.foreign.id);
-        let (owner, stranger) = (format!("Test {} readonly", api.team.id), format!("Test {}", api.foreign.id));
+        let (owner, stranger) = (
+            format!("Test {} readonly", api.team.id),
+            format!("Test {}", api.foreign.id),
+        );
         for (auth, path, expected) in [
             (None, &ours, 401),
             (Some(owner.as_str()), &ours, 403),
@@ -926,12 +958,25 @@ async fn sharing_needs_access() {
             let (status, _) = api.send(auth, "PATCH", path, on.clone()).await;
             assert_eq!(status, expected, "{auth:?} {path}");
         }
-        for (body, attr) in [(json!({"enabled": "yes"}), "enabled"), (json!({"settings": []}), "settings")] {
+        for (body, attr) in [
+            (json!({"enabled": "yes"}), "enabled"),
+            (json!({"settings": []}), "settings"),
+        ] {
             let (status, answer) = api.call("PATCH", &rest, body).await;
             assert_eq!((status, &answer["attr"]), (400, &json!(attr)));
         }
         let short = json!({"raw_password": "short"});
-        assert_eq!(api.call("POST", &format!("{rest}passwords/"), short).await.0, 400);
-        assert_eq!(api.call("DELETE", &format!("{rest}passwords/1/"), Value::Null).await.0, 404);
+        assert_eq!(
+            api.call("POST", &format!("{rest}passwords/"), short)
+                .await
+                .0,
+            400
+        );
+        assert_eq!(
+            api.call("DELETE", &format!("{rest}passwords/1/"), Value::Null)
+                .await
+                .0,
+            404
+        );
     }
 }
