@@ -10,6 +10,7 @@ use crate::dates::DateRange;
 use crate::filters::{Filters, Rules, Scope as FilterScope};
 
 use super::ast::{self, ArithmeticOp, CompareOp, Constant, Expr, ExprKind};
+use super::bots;
 use super::channel::{Entry, channel_type};
 use super::error::{Error, Result, Span};
 use super::functions::{self, Kind};
@@ -683,6 +684,11 @@ impl Compiler<'_> {
                         return Err(Error::new(message, table.span)
                             .suggest(format!("Write `WITH {text} AS (SELECT ...)`.")));
                     }
+                    None if macros::AI_EVENTS.contains(&text.as_str()) => {
+                        let (query, outputs) = self.query(&macros::ai_events()?, false)?;
+                        let binding = Binding::Query(label, name, Columns::new(outputs));
+                        (Source::Query(Box::new(query), name), binding)
+                    }
                     None => {
                         let known = |name: &str| TABLES.iter().find(|(known, ..)| *known == name);
                         // PostHog's tables before duplicates are left out.
@@ -712,6 +718,11 @@ impl Compiler<'_> {
         if name.ends_with("person_distinct_ids") {
             return error.suggest(
                 "Write `(SELECT DISTINCT distinct_id, person_id FROM events)` in its place.",
+            );
+        }
+        if name.starts_with("system.") {
+            return error.suggest(
+                "PostHog has its own objects there, such as flags. Here only the API has them.",
             );
         }
         let withs = self.withs.iter().map(|with| with.label.as_str());
@@ -1840,12 +1851,32 @@ impl Compiler<'_> {
     }
 
     fn call(&mut self, call: &ast::Call, span: Span) -> Result<Typed> {
+        if call.name == "argMinMerge"
+            && let Some(made) = macros::expand(call, span)?
+        {
+            return self.raw(&made);
+        }
         let Some((function, combinators)) = functions::find(&call.name) else {
             if call.name.eq_ignore_ascii_case("matchesAction") {
                 return self.matches_action(&call.args, span);
             }
             if call.name == "channelType" {
                 return self.channel(&call.args, span);
+            }
+            if let Some(property) = bots::function(&call.name) {
+                let [agent, ..] = call.args.as_slice() else {
+                    let message = format!("`{}` needs a user agent.", call.name);
+                    return Err(Error::new(message, span));
+                };
+                if call.args.len() > 2 {
+                    let message = format!("`{}` takes 1 or 2 arguments.", call.name);
+                    return Err(Error::new(message, span));
+                }
+                let agent = as_text(self.expr(agent)?).sql;
+                let no_sdk = Sql::Text("");
+                if let Some((sql, kind)) = bots::virtual_property(property, &agent, &no_sdk) {
+                    return Ok(Typed::new(sql, kind));
+                }
             }
             if let Some(made) = macros::expand(call, span)? {
                 return self.raw(&made);

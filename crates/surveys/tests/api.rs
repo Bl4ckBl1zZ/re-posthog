@@ -822,7 +822,14 @@ async fn pages() {
     assert!(!html.contains("<script>alert"), "{html}");
     assert!(html.contains("<title>Page &lt;/script&gt;"), "{html}");
     // Nothing of it is for the team only.
-    for private in ["created_by", "internal_targeting", "responses_limit"] {
+    for private in [
+        "created_by",
+        "_flag_key",
+        "responses_limit",
+        "conditions",
+        "schedule",
+        "start_date\":\"",
+    ] {
         assert!(!html.contains(private), "{private}: {html}");
     }
 

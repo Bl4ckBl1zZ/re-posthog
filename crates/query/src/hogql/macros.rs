@@ -1,7 +1,7 @@
 //! Functions of PostHog that stand for a longer expression.
 
-use super::ast::{Call, Constant, Expr, ExprKind};
-use super::build::{expr_template, tuple};
+use super::ast::{Call, Constant, Expr, ExprKind, Query};
+use super::build::{call, expr_template, field, query_template, tuple};
 use super::error::{Error, Result, Span};
 
 /// The expression for a call, or `None` if it is none of these functions.
@@ -10,6 +10,13 @@ pub(crate) fn expand(call: &Call, span: Span) -> Result<Option<Expr>> {
     let made = match call.name.as_str() {
         "getSurveyResponse" => survey_response(args),
         "uniqueSurveySubmissionsFilter" => survey_submissions(args),
+        "argMinMerge" => match args {
+            [value] => match first_of_recording(value) {
+                Some(made) => Ok(made),
+                None => return Ok(None),
+            },
+            _ => return Ok(None),
+        },
         "sparkline" => match args {
             [data] => Ok(tag("Sparkline", [("data", data.clone())])),
             _ => Err("`sparkline` takes 1 argument."),
@@ -29,6 +36,47 @@ pub(crate) fn expand(call: &Call, span: Span) -> Result<Option<Expr>> {
         Ok(())
     })?;
     Ok(Some(made))
+}
+
+/// In PostHog's table of recordings these are unfinished aggregates, one for each upload.
+/// Here they are values of the whole recording, so the first one is that of the first.
+fn first_of_recording(value: &Expr) -> Option<Expr> {
+    let ExprKind::Field(chain) = &value.kind else {
+        return None;
+    };
+    let (last, table) = chain.split_last()?;
+    if !["first_url", "snapshot_source"].contains(&last.as_str()) {
+        return None;
+    }
+    let time = table.iter().cloned().chain(["min_first_timestamp".into()]);
+    Some(call("argMin", [value.clone(), field(time)]))
+}
+
+/// PostHog's own table for events of AI observability.
+pub(crate) const AI_EVENTS: [&str; 2] = ["posthog.ai_events", "ai_events"];
+
+/// The same from `events`, which has all of it here.
+pub(crate) fn ai_events() -> Result<Query> {
+    const TEXTS: &str = "trace_id session_id parent_id span_id span_type generation_id \
+        experiment_id span_name trace_name prompt_name model provider framework error \
+        error_type error_normalized input output output_choices input_state output_state tools";
+    const NUMBERS: &str = "total_tokens input_tokens output_tokens reasoning_tokens \
+        cache_read_input_tokens cache_creation_input_tokens web_search_count input_cost_usd \
+        output_cost_usd total_cost_usd request_cost_usd web_search_cost_usd latency \
+        time_to_first_token";
+    let texts = TEXTS.split_whitespace();
+    let texts = texts.map(|name| format!("toString(properties.$ai_{name}) AS {name}"));
+    let numbers = NUMBERS.split_whitespace();
+    let numbers = numbers.map(|name| format!("toFloat(properties.$ai_{name}) AS {name}"));
+    let columns: Vec<String> = texts.chain(numbers).collect();
+    let text = format!(
+        "SELECT uuid, event, timestamp, distinct_id, person_id, properties, {}, \
+         toBool(ifNull(toString(properties.$ai_is_error) IN ('true', '1'), false)) AS is_error \
+         FROM events WHERE event IN ('$ai_generation', '$ai_span', '$ai_trace', '$ai_embedding', \
+         '$ai_metric', '$ai_feedback', '$ai_evaluation')",
+        columns.join(", ")
+    );
+    query_template(&text, &[])
 }
 
 type Made = std::result::Result<Expr, &'static str>;

@@ -181,6 +181,10 @@ fn errors_say_where_and_what_to_do() {
             "Expected the end of the query, but found `drop`. (line 1, column 11)",
         ),
         (
+            "select 1; select 2",
+            "A second query begins here. (line 1, column 11) Only one can run at a time.",
+        ),
+        (
             "insert into events values (1)",
             "Expected `SELECT`, but found `insert`. (line 1, column 1)",
         ),

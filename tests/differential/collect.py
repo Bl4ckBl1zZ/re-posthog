@@ -23,13 +23,14 @@ import urllib.request
 import uuid
 
 import definitions
+import sql_questions
 from broad import BROAD, Broad
 from compare import has_error
 from traffic import FULL, Barrier, fingerprint, iso, sample_step, traffic_of
 
 SECTIONS = ("events", "persons", "groups", "flags", "queries", "insights", "dashboards")
 PAGE = 50_000     # most rows PostHog returns
-ALL = (*SECTIONS, "more", "zone", *BROAD)   # these only when named
+ALL = (*SECTIONS, "more", "zone", *BROAD, "sql")   # these only when named
 LONG_AFTER = "2026-12-05"  # later times were made by the server's clock
 
 
@@ -210,6 +211,7 @@ class Run:
                 "more": lambda: self.insights(definitions.more_insights(self.ns)),
                 "zone": self.zone,
                 "dashboards": self.dashboards,
+                "sql": lambda: sql_questions.answers(self),
                 **{name: getattr(broad, name) for name in BROAD},
             }[section]))
             if self.parts.folder and has_error(answers[section]):

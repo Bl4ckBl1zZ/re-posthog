@@ -145,10 +145,10 @@ All of these give an error that says so, with its position:
 
 - Text from JSON has its escapes resolved: a quote is `"` and not `\"`.
 - `raw_events`, `raw_persons`, `raw_groups`, `raw_sessions` and `raw_session_replay_events` are the
-  same as without `raw_`: duplicates are left out, and a recording is one row. Functions such as
-  `argMinMerge(first_url)` do not fit them. `FINAL` is allowed and does nothing.
+  same as without `raw_`: duplicates are left out, and a recording is one row. `argMinMerge` of
+  `first_url` and `snapshot_source` works, other `Merge` functions do not. `FINAL` is allowed and does nothing.
 - These tables do not exist: `person_distinct_ids`, `raw_person_distinct_ids`, `raw_cohort_people`,
-  `log_entries`, `heatmaps`, `query_log`, `system.*`, `posthog.*`, and those of the data warehouse.
+  `log_entries`, `heatmaps`, `query_log`, `system.*`, and those of the data warehouse.
 - The revenue columns of sessions do not exist.
 - The property filter `element` has `text`, `href`, `tag_name` and `selector`. Selectors can have tags,
   classes, ids, attributes, `:nth-child(2)`, `:nth-of-type(2)`, `>`, spaces and commas.
@@ -165,8 +165,7 @@ All of these give an error that says so, with its position:
 - `{filters(column AS 'key')}` and `{filters.compareDate(...)}` do not exist.
 - `matchesInsight` gives an error.
 - `getSurveyResponse` and `uniqueSurveySubmissionsFilter` work as in PostHog. `explainCSPReport`,
-  `embedText`, `languageCodeToName`, `getTrafficType`, `isLikelyBot` and the like, `lookupDomainType` and
-  its relatives, `tumble`, `hop`, `percentile_cont` and the `$virt_` columns of persons do not exist.
+  `embedText`, `languageCodeToName`, `lookupDomainType` and its relatives, `tumble`, `hop`, `percentile_cont` and the `$virt_` columns of persons do not exist.
 - `convertCurrency` has other rates than PostHog from 2025 on: see `docs/insights.md`.
 - `behavioral` filters find people who did an event or action, once or so many times,
   in a time. Other behaviour needs a cohort.
@@ -175,16 +174,19 @@ All of these give an error that says so, with its position:
 
 ### How much of PostHog's SQL runs
 
-On 2026-12-23 all 367 queries on events, persons, groups, sessions and recordings that are in PostHog's
-source were run: in its documentation, templates, examples and tests, without `ee/`, on a project with made-up events. 295 run
-without an error. Their numbers were not compared with PostHog's. About 45
-of the others are no whole queries, such as templates with gaps. The rest need:
+There are 367 queries on events, persons, groups, sessions and recordings in PostHog's source: in its
+documentation, templates, examples and tests, without `ee/`. `tests/differential/sql_questions.json` has them,
+adapted to the events of a test, so that the numbers can be compared with PostHog's (`tests/differential/README.md`).
+295 run as they were written, and in the adapted form all do that were questions at all. The other 72:
 
-- tables that do not exist here: `system.*`, `posthog.ai_events`, warehouse tables, and those named above (14)
-- `issue_id` of `events` (2)
-- `$virt_bot_name` and `$virt_traffic_category` as columns: write `properties.$virt_bot_name` (2)
-- `JSONCleanPostHogEvent` (1)
-- `Merge` functions on recordings, which are one row here (2), and `person` of a recording: join `events` (1)
+| Why | How many | |
+|---|---|---|
+| Only gaps, escapes, or several queries in one text | 27 | Run when they are filled in |
+| Made-up columns or tables in a test of PostHog's web app | 18 | Not a query for PostHog either |
+| SQL for ClickHouse itself, or half a query | 9 | Not a query for PostHog either |
+| Needed something that is there now: `issue_id`, `$virt_...` as columns, `posthog.ai_events`, `argMinMerge` of a recording | 8 | |
+| `system.*`: tables of PostHog's own database, such as flags, issues and accounts | 7 | An error with the position |
+| `raw_cohort_people` with a version, `raw_person_distinct_ids`, `person` of a recording | 3 | An error that says what to write |
 
 What people save is in `crates/query/tests/saved_insights.txt`, which a test runs.
 

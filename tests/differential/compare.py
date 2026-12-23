@@ -410,7 +410,7 @@ def report(failures, limit=5):
     for path, a, b in failures:
         section, _, rest = path.partition("/")
         subject, _, field = rest.partition("/")
-        if section in ("queries", "insights", "dashboards", "more", "zone", "meta", "wide", "random", "people", "web", "experiments"):
+        if section in ("queries", "insights", "dashboards", "more", "zone", "meta", "wide", "random", "people", "web", "experiments", "sql"):
             kind = f"{section}: {subject}"
         elif not rest:
             kind = section

@@ -33,6 +33,8 @@ pub struct Environment {
     pub channel_rules: Vec<ChannelRule>,
     /// The table `sessions` has all sessions. Else they are made from the events.
     pub has_sessions: bool,
+    /// Issues of error tracking that were merged, and into which. Events keep the old one.
+    pub merged_issues: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -79,6 +81,7 @@ impl Environment {
             actions: vec![],
             channel_rules: vec![],
             has_sessions: false,
+            merged_issues: vec![],
         }
     }
 }
@@ -168,6 +171,24 @@ const EVENTS: &[ColumnInfo] = &[
         "elements_chain_elements",
         Base::Array,
         "Kinds of the elements",
+    ),
+    hidden(
+        "issue_id",
+        Base::Uuid,
+        "Issue of error tracking, after merges",
+    ),
+    hidden("$virt_is_bot", Base::Bool, "Whether a program sent it"),
+    hidden("$virt_bot_name", Base::String, "Such as Googlebot"),
+    hidden("$virt_bot_operator", Base::String, "Such as Google"),
+    hidden(
+        "$virt_traffic_type",
+        Base::String,
+        "Regular, Bot, AI Agent or Automation",
+    ),
+    hidden(
+        "$virt_traffic_category",
+        Base::String,
+        "Such as regular or search_crawler",
     ),
 ];
 
@@ -612,7 +633,8 @@ impl TableUse {
         let own = self.view.columns().iter().any(|column| column.name == name);
         let joined =
             ["person", "session", "poe", "pdi"].contains(&name) || group_index(name, env).is_some();
-        own || name == "team_id" || (self.view == View::Events && joined)
+        let replay = self.view == View::Replays && ["person", "person_id"].contains(&name);
+        own || replay || name == "team_id" || (self.view == View::Events && joined)
     }
 
     /// A column by its path, such as `["person", "properties", "email"]`.
@@ -867,6 +889,19 @@ impl TableUse {
                 _ => {}
             }
         }
+        if self.view == View::Events && first.starts_with("$virt_") {
+            let known = self.view.columns().iter().any(|info| info.name == first);
+            if known && rest.is_empty() {
+                let owner = Some(PropertyOwner::Event);
+                return Ok(self.property(shared, owner, row("properties"), path));
+            }
+        }
+        if self.view == View::Replays && ["person", "person_id"].contains(&first) {
+            let message = "Recordings do not know the person.";
+            return Err(Error::new(message, span).suggest(
+                "Join `events` on its `$session_id`, which has `person_id` and `person`.",
+            ));
+        }
         if first == "team_id" && rest.is_empty() {
             // Only ever the own one, so a condition with another finds nothing.
             return Ok((Sql::Int(env.team.0), Type::new(Base::Int)));
@@ -898,9 +933,10 @@ impl TableUse {
         }
         let kind = Type {
             base: info.base,
-            nullable: info.base == Base::String
-                && self.view == View::Sessions
-                && first.starts_with('$'),
+            nullable: first == "issue_id"
+                || info.base == Base::String
+                    && self.view == View::Sessions
+                    && first.starts_with('$'),
         };
         let sql = match self.view {
             View::Events => self.event_column(shared, first),
@@ -939,6 +975,22 @@ impl TableUse {
             "elements_chain" => row("elements_chain"),
             "created_at" => row("created_at"),
             "person_id" => self.person_id(),
+            "issue_id" => {
+                let issue = self.event_property(shared, &[Key::Name("$exception_issue_id".into())]);
+                let merged = &shared.env.merged_issues;
+                let (old, new): (Vec<_>, Vec<_>) = merged.iter().cloned().unzip();
+                let issue = match old.is_empty() {
+                    true => issue,
+                    false => {
+                        let list = |texts: Vec<String>, shared: &mut Shared| {
+                            Sql::Array(texts.iter().map(|text| shared.text(text)).collect())
+                        };
+                        let (old, new) = (list(old, shared), list(new, shared));
+                        func("transform", [issue.clone(), old, new, issue])
+                    }
+                };
+                func("toUUIDOrNull", [issue])
+            }
             "event_person_id" => row("person_id"),
             "person_mode" => func("toString", [row("person_mode")]),
             "$session_id" => row("session_id"),
