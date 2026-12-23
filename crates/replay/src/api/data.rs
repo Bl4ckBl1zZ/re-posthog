@@ -133,7 +133,7 @@ pub struct BlockPage {
 /// The blocks of a recording, to plan what to load.
 #[utoipa::path(get, path = "/api/projects/{team_id}/session_recordings/{session_id}/blocks",
     operation_id = "listRecordingBlocks", tag = "session_recordings",
-    params(("team_id" = TeamId, Path), ("session_id" = String, Path), BlockPage),
+    params(("team_id" = i64, Path), ("session_id" = String, Path), BlockPage),
     responses((status = 200, body = BlockList), (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody)))]
@@ -221,7 +221,7 @@ pub struct Times {
 /// them. Blocks whose file is lost are left out; the list of blocks names them.
 #[utoipa::path(get, path = "/api/projects/{team_id}/session_recordings/{session_id}/snapshots",
     operation_id = "getRecordingSnapshots", tag = "session_recordings",
-    params(("team_id" = TeamId, Path), ("session_id" = String, Path), Times),
+    params(("team_id" = i64, Path), ("session_id" = String, Path), Times),
     responses((status = 200, body = String, content_type = "application/x-ndjson"),
         (status = 400, body = ErrorBody), (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]

@@ -142,7 +142,9 @@ pub struct Filters {
     /// JSON list of recordings to choose from. Then there is no default for
     /// `date_from`.
     session_ids: Option<String>,
+    #[param(inline)]
     order: Order,
+    #[param(inline)]
     direction: Direction,
     /// 1 to 100, 50 if missing.
     limit: Option<u32>,
@@ -493,7 +495,7 @@ async fn read_filters(context: &Context, team: TeamId, filters: &Filters) -> Res
 /// `limit` although there are more: only `next` tells.
 #[utoipa::path(get, path = "/api/projects/{team_id}/session_recordings",
     operation_id = "listRecordings", tag = "session_recordings",
-    params(("team_id" = TeamId, Path), Filters),
+    params(("team_id" = i64, Path), Filters),
     responses((status = 200, body = RecordingList), (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody)))]
@@ -547,7 +549,7 @@ pub async fn list(
 /// One recording with its figures.
 #[utoipa::path(get, path = "/api/projects/{team_id}/session_recordings/{session_id}",
     operation_id = "getRecording", tag = "session_recordings",
-    params(("team_id" = TeamId, Path), ("session_id" = String, Path)),
+    params(("team_id" = i64, Path), ("session_id" = String, Path)),
     responses((status = 200, body = Recording), (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
 pub async fn get(
@@ -620,7 +622,7 @@ async fn delete_for(
 /// Backups keep it until they expire.
 #[utoipa::path(delete, path = "/api/projects/{team_id}/session_recordings/{session_id}",
     operation_id = "deleteRecording", tag = "session_recordings",
-    params(("team_id" = TeamId, Path), ("session_id" = String, Path)),
+    params(("team_id" = i64, Path), ("session_id" = String, Path)),
     responses((status = 204), (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
 pub async fn delete(
@@ -691,7 +693,7 @@ pub struct BulkDeleted {
 /// Backups keep them until they expire.
 #[utoipa::path(post, path = "/api/projects/{team_id}/session_recordings/bulk_delete",
     operation_id = "deleteRecordings", tag = "session_recordings",
-    params(("team_id" = TeamId, Path)), request_body = BulkDelete,
+    params(("team_id" = i64, Path)), request_body = BulkDelete,
     responses((status = 200, body = BulkDeleted), (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody)))]

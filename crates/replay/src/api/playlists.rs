@@ -110,7 +110,7 @@ async fn find(context: &Context, team: TeamId, short_id: &str) -> Result<Playlis
 /// Lists the playlists, the newest first.
 #[utoipa::path(get, path = "/api/projects/{team_id}/session_recordings/playlists",
     operation_id = "listRecordingPlaylists", tag = "session_recordings",
-    params(("team_id" = TeamId, Path)),
+    params(("team_id" = i64, Path)),
     responses((status = 200, body = PlaylistList), (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
 pub async fn list(
@@ -133,7 +133,7 @@ pub async fn list(
 /// Makes a playlist.
 #[utoipa::path(post, path = "/api/projects/{team_id}/session_recordings/playlists",
     operation_id = "createRecordingPlaylist", tag = "session_recordings",
-    params(("team_id" = TeamId, Path)), request_body = PlaylistInput,
+    params(("team_id" = i64, Path)), request_body = PlaylistInput,
     responses((status = 201, body = Playlist), (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody)))]
@@ -171,7 +171,7 @@ pub async fn create(
 /// One playlist.
 #[utoipa::path(get, path = "/api/projects/{team_id}/session_recordings/playlists/{short_id}",
     operation_id = "getRecordingPlaylist", tag = "session_recordings",
-    params(("team_id" = TeamId, Path), ("short_id" = String, Path)),
+    params(("team_id" = i64, Path), ("short_id" = String, Path)),
     responses((status = 200, body = Playlist), (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
 pub async fn get(
@@ -191,7 +191,7 @@ pub async fn get(
 /// Changes a playlist.
 #[utoipa::path(patch, path = "/api/projects/{team_id}/session_recordings/playlists/{short_id}",
     operation_id = "updateRecordingPlaylist", tag = "session_recordings",
-    params(("team_id" = TeamId, Path), ("short_id" = String, Path)),
+    params(("team_id" = i64, Path), ("short_id" = String, Path)),
     request_body = PlaylistInput,
     responses((status = 200, body = Playlist), (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
@@ -246,7 +246,7 @@ pub async fn update(
 /// Deletes a playlist. Its recordings stay until they expire.
 #[utoipa::path(delete, path = "/api/projects/{team_id}/session_recordings/playlists/{short_id}",
     operation_id = "deleteRecordingPlaylist", tag = "session_recordings",
-    params(("team_id" = TeamId, Path), ("short_id" = String, Path)),
+    params(("team_id" = i64, Path), ("short_id" = String, Path)),
     responses((status = 204), (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
 pub async fn delete(
@@ -280,7 +280,7 @@ pub async fn delete(
 #[utoipa::path(get,
     path = "/api/projects/{team_id}/session_recordings/playlists/{short_id}/recordings",
     operation_id = "listPlaylistRecordings", tag = "session_recordings",
-    params(("team_id" = TeamId, Path), ("short_id" = String, Path)),
+    params(("team_id" = i64, Path), ("short_id" = String, Path)),
     responses((status = 200, body = PlaylistRecordings), (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
 pub async fn recordings(
@@ -308,7 +308,7 @@ pub async fn recordings(
 #[utoipa::path(put,
     path = "/api/projects/{team_id}/session_recordings/playlists/{short_id}/recordings/{session_id}",
     operation_id = "addRecordingToPlaylist", tag = "session_recordings",
-    params(("team_id" = TeamId, Path), ("short_id" = String, Path), ("session_id" = String, Path)),
+    params(("team_id" = i64, Path), ("short_id" = String, Path), ("session_id" = String, Path)),
     responses((status = 204), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody), (status = 409, body = ErrorBody)))]
 pub async fn add(
@@ -366,7 +366,7 @@ pub async fn add(
 #[utoipa::path(delete,
     path = "/api/projects/{team_id}/session_recordings/playlists/{short_id}/recordings/{session_id}",
     operation_id = "removeRecordingFromPlaylist", tag = "session_recordings",
-    params(("team_id" = TeamId, Path), ("short_id" = String, Path), ("session_id" = String, Path)),
+    params(("team_id" = i64, Path), ("short_id" = String, Path), ("session_id" = String, Path)),
     responses((status = 204), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody)))]
 pub async fn remove(
