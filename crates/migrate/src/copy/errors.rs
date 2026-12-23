@@ -1,7 +1,7 @@
 //! Error tracking: issues, the fingerprints that belong to them, rules and releases.
 //! Source maps have files and are in [`super::symbols`].
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::row::Old;
 use super::tables::{Cx, Side, Spec, TEAM, given, is_blank, one, side};
