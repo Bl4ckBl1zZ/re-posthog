@@ -805,6 +805,27 @@ async fn messages_about_issues() {
     let done = s.processor.process(s.team.id, &[old]).await.unwrap();
     assert!(matches!(done[0], Outcome::Stored(_)));
     assert!(s.messages().is_empty());
+    // One that opens an issue again does it without a word too.
+    let old: Uuid = sqlx::query_scalar(
+        "UPDATE error_issues SET status = 'resolved', resolved_at = now() - interval '1 hour' \
+         WHERE team_id = $1 AND length(description) = 255 RETURNING id",
+    )
+    .bind(s.team.id)
+    .fetch_one(&s.context.postgres)
+    .await
+    .unwrap();
+    let again = Item {
+        uuid: Uuid::now_v7(),
+        timestamp: at,
+        is_historical: true,
+        properties: python("old").to_string(),
+    };
+    s.processor.process(s.team.id, &[again]).await.unwrap();
+    let old = s
+        .ask(Method::GET, &format!("issues/{old}"), Value::Null)
+        .await;
+    assert_eq!(old["status"], "active");
+    assert!(s.messages().is_empty());
     let kept: i32 =
         sqlx::query_scalar("SELECT max(length(description)) FROM error_issues WHERE team_id = $1")
             .bind(s.team.id)
@@ -957,6 +978,59 @@ async fn rules() {
     }
     let nobody = json!({"filters": filters("a", "b")});
     s.refused("rules/assignment_rules", nobody).await;
+}
+
+/// Anybody can name maps that are stored, and as many as they like.
+#[tokio::test]
+async fn stored_maps_are_read_once_and_not_all_together() {
+    let s = setup().await;
+    let chunk = Uuid::new_v4().to_string();
+    s.upload(&chunk, pack(SCRIPT, MAP).unwrap(), "one").await;
+    s.process(&browser("https://a.invalid/x.js", Some(&chunk)), Utc::now())
+        .await
+        .unwrap();
+    let keys = s.context.blobs.list("symbolsets/", "", 10).await.unwrap();
+    assert_eq!(keys.len(), 2, "{keys:?}");
+    // The file itself is not needed any more.
+    s.context.blobs.put(&keys[0], "x".into()).await.unwrap();
+    let fresh = Processor::new(s.context.clone());
+    let item = |frames: Vec<Value>| Item {
+        uuid: Uuid::now_v7(),
+        timestamp: Utc::now(),
+        is_historical: false,
+        properties: json!({"$exception_list": [{"type": "E", "value": "v",
+            "stacktrace": {"type": "raw", "frames": frames}}]})
+        .to_string(),
+    };
+    let named = |chunk: &str| {
+        json!({"platform": "web:javascript", "chunk_id": chunk, "lineno": 1, "colno": 11,
+            "function": "t", "in_app": true})
+    };
+    let read = async |processor: &Processor, frames: Vec<Value>| {
+        let done = processor.process(s.team.id, &[item(frames)]).await.unwrap();
+        match done.into_iter().next().unwrap() {
+            Outcome::Stored(properties) => serde_json::from_str::<Value>(&properties).unwrap(),
+            _ => panic!("dropped"),
+        }
+    };
+    let event = read(&fresh, vec![named(&chunk)]).await;
+    assert_eq!(frame(&event)["source"], "src/app.js", "{event}");
+
+    // Four with 45 MB of code each: the last ones have to wait.
+    let mut frames = vec![];
+    for n in 0..4 {
+        let mut map: Value = serde_json::from_str(MAP).unwrap();
+        map["sourcesContent"][1] = format!("{n}{}", "x".repeat(45 << 20)).into();
+        let chunk = Uuid::new_v4().to_string();
+        let packed = pack(SCRIPT, &map.to_string()).unwrap();
+        s.upload(&chunk, packed, &format!("large {n}")).await;
+        frames.push(named(&chunk));
+    }
+    let event = read(&fresh, frames).await;
+    let frames = &event["$exception_list"][0]["stacktrace"]["frames"];
+    let frames = frames.as_array().unwrap();
+    let resolved = frames.iter().filter(|frame| frame["resolved"] == true);
+    assert_eq!(resolved.count(), 3, "{:?}", frames[3]["resolve_failure"]);
 }
 
 #[tokio::test]
@@ -1177,8 +1251,17 @@ async fn files_that_nobody_needs_are_deleted() {
     s.upload(&chunk, pack(SCRIPT, MAP).unwrap(), "one").await;
     let old = "symbolsets/0190a0a0-0000-7000-8000-000000000001";
     let new = crate::symbols::new_key();
-    for key in [old, new.as_str()] {
-        s.context.blobs.put(key, "x".into()).await.unwrap();
+    // Used, though its name is old.
+    let used = "symbolsets/0190a0a0-0000-7000-8000-000000000002";
+    let sql = "UPDATE error_symbol_sets SET file_key = $1 WHERE team_id = $2";
+    let sql = sqlx::query(sql).bind(used).bind(s.team.id);
+    sql.execute(&s.context.postgres).await.unwrap();
+    let uploaded = s.context.blobs.list("symbolsets/", "", 10).await.unwrap();
+    s.context.blobs.delete(&uploaded[0]).await.unwrap();
+    for key in [old, new.as_str(), used] {
+        for key in [key.to_owned(), format!("{key}.quick")] {
+            s.context.blobs.put(&key, "x".into()).await.unwrap();
+        }
     }
     for (name, is_copied) in [("own/0", false), ("copied/0", true)] {
         sqlx::query(
@@ -1198,8 +1281,9 @@ async fn files_that_nobody_needs_are_deleted() {
         .await;
     done.unwrap();
     let left = s.context.blobs.list("symbolsets/", "", 10).await.unwrap();
-    assert_eq!(left.len(), 2);
-    assert!(left.contains(&new));
+    let quick = [format!("{used}.quick"), format!("{new}.quick")];
+    let [used_quick, new_quick] = quick;
+    assert_eq!(left, [used.to_owned(), used_quick, new, new_quick]);
     let frames: Vec<String> =
         sqlx::query_scalar("SELECT raw_id FROM error_frames WHERE team_id = $1")
             .bind(s.team.id)
