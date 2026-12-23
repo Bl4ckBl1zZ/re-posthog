@@ -406,6 +406,30 @@ async fn wait_for_jobs(history: &History<'_>) -> Result<()> {
     ))
 }
 
+/// Events that have arrived at the source since then, and not from us. None are expected once
+/// all clients send here.
+pub async fn direct(history: &History<'_>, since: DateTime<Utc>) -> Result<u64> {
+    #[derive(Deserialize)]
+    struct Row {
+        count: u64,
+    }
+    let Some(mirror) = &history.target.mirror else {
+        return Ok(0);
+    };
+    let table = history.events()?;
+    let sql = format!(
+        "SELECT count() AS count FROM {} \
+         WHERE {} > fromUnixTimestamp64Micro({{since:Int64}}, 'UTC') \
+         AND JSONExtractString(properties, '$mirrored_by') != {{marker:String}}",
+        table.path(),
+        arrival(table)
+    );
+    let query = history.source.clickhouse.query(sql);
+    let query = query.param("since", since.timestamp_micros());
+    let row: Row = query.param("marker", &mirror.marker).one().await?;
+    Ok(row.count)
+}
+
 pub async fn copy(history: &History<'_>) -> Result<Section> {
     let table = history.events()?;
     let pages = pages(

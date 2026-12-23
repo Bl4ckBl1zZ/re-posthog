@@ -56,24 +56,23 @@ export function drawnQuery(query: QueryNode, filters: Record<string, unknown> | 
   return query === source ? next : { ...query, source: next }
 }
 
-/** What PostHog calls its widgets, and our page with the same things if there is one. */
-const WIDGETS: Record<string, { name: string; page?: string }> = {
-  activity_events_list: { name: 'Recent events', page: 'activity/explore' },
-  session_replay_list: { name: 'Recent recordings', page: 'replay' },
-  error_tracking_list: { name: 'Top issues', page: 'error_tracking' },
-  experiments_list: { name: 'Experiments', page: 'experiments' },
-  experiment_results: { name: 'Experiment results', page: 'experiments' },
-  survey_results: { name: 'Survey results', page: 'surveys' },
-  logs_list: { name: 'Recent logs' },
-  metrics_table: { name: 'Metrics' },
-  notebook_widget: { name: 'Notebook' },
-  conversations_recent_tickets: { name: 'Recent tickets' },
-  canvas_app: { name: 'Canvas app' },
+/** PostHog's names of its widgets that have no name of their own. */
+const WIDGETS: Record<string, string> = {
+  activity_events_list: 'Recent events',
+  session_replay_list: 'Recent recordings',
+  error_tracking_list: 'Top issues',
+  experiments_list: 'Experiments',
+  experiment_results: 'Experiment results',
+  survey_results: 'Survey results',
+  logs_list: 'Recent logs',
+  metrics_table: 'Metrics',
+  notebook_widget: 'Notebook',
+  conversations_recent_tickets: 'Recent tickets',
+  canvas_app: 'Canvas app',
 }
 
-export function widgetOf({ widget_type, name }: { widget_type: string; name: string }): { name: string; page?: string } {
-  const known = Object.hasOwn(WIDGETS, widget_type) ? WIDGETS[widget_type] : undefined
-  return { ...known, name: name || known?.name || 'Widget' }
+export function widgetOf({ widget_type, name }: { widget_type: string; name: string }): { name: string } {
+  return { name: name || (Object.hasOwn(WIDGETS, widget_type) && WIDGETS[widget_type]) || 'Widget' }
 }
 
 export function tileName({ insight, text: words, button_tile, widget }: Pick<Tile, 'insight' | 'text' | 'button_tile' | 'widget'>): string {

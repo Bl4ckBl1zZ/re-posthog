@@ -616,7 +616,8 @@ async fn buttons_widgets_and_groups() {
         json!({"tiles": [{"button_tile": {"url": "javascript:alert(1)", "text": "x"}}]}),
         json!({"tiles": [{"button_tile": {"url": "//example.com", "text": "x"}}]}),
         json!({"tiles": [{"button_tile": {"url": "/x", "text": " "}}]}),
-        json!({"tiles": [{"widget": {"widget_type": "unknown"}}]}),
+        json!({"tiles": [{"widget": {"widget_type": "<b>"}}]}),
+        json!({"tiles": [{"widget": {"name": "x"}}]}),
         json!({"tiles": [{"text": {"body": "x"}, "button_tile": {"url": "/x", "text": "x"}}]}),
         json!({"tiles": [{"id": button["id"], "group_key": 5}]}),
         json!({"groups": {"a": {"color": "pink"}}}),
@@ -665,6 +666,51 @@ async fn buttons_widgets_and_groups() {
     let widget = &shown["dashboard"]["tiles"][0]["widget"];
     assert_eq!(widget["name"], "Videos");
     assert!(!shown.to_string().contains("customer-7"), "{shown}");
+}
+
+/// As a migration leaves them: kinds and settings that nothing here knows.
+#[tokio::test]
+async fn unknown_widgets_keep_their_settings() {
+    let api = Api::start().await;
+    let board = api
+        .ok("POST", "dashboards/", json!({"name": "Moved"}))
+        .await;
+    let config = json!({"limit": 5, "later": {"deep": [1, null, "ü"]}, "none": null});
+    let widget = json!({"widget_type": "made_up_later", "name": "", "description": "Why",
+        "config": config});
+    sqlx::query("INSERT INTO dashboard_tiles (team_id, dashboard_id, widget) VALUES ($1, $2, $3)")
+        .bind(api.team.id)
+        .bind(board["id"].as_i64())
+        .bind(&widget)
+        .execute(&api.context.postgres)
+        .await
+        .unwrap();
+    let path = format!("dashboards/{}/", board["id"]);
+    let widget_of = |board: &Value| {
+        let mut widget = board["tiles"][0]["widget"].clone();
+        widget.as_object_mut().unwrap().remove("id");
+        widget
+    };
+    let moved = api.ok("GET", &path, Value::Null).await;
+    assert_eq!(widget_of(&moved), widget);
+    let id = &moved["tiles"][0]["id"];
+    let change = json!({"name": "Mine", "groups": {"a": {"title": "A"}}, "tiles": [{"id": id,
+        "color": "red", "group_key": "a", "layouts": {"sm": {"x": 1, "y": 0, "w": 4, "h": 4}}}]});
+    let changed = api.ok("PATCH", &path, change).await;
+    assert_eq!(widget_of(&changed), widget);
+    let renamed = json!({"tiles": [{"id": id, "widget": {"name": "New"}}]});
+    let renamed = api.ok("PATCH", &path, renamed).await;
+    assert_eq!(widget_of(&renamed)["config"], config);
+    let copy = json!({"use_dashboard": board["id"]});
+    let copy = api.ok("POST", "dashboards/", copy).await;
+    assert_eq!(widget_of(&copy)["config"], config);
+    // Through a template, in the form that the web app sends.
+    let template = json!({"template_name": "Moved one",
+        "tiles": [{"type": "WIDGET", "widget": moved["tiles"][0]["widget"]}]});
+    api.ok("POST", "dashboard_templates/", template).await;
+    let from = json!({"use_template": "Moved one"});
+    let from = api.ok("POST", "dashboards/", from).await;
+    assert_eq!(widget_of(&from), widget);
 }
 
 #[tokio::test]

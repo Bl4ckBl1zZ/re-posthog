@@ -119,14 +119,17 @@ export const refreshIssues = (client: QueryClient, teamId: number) =>
 
 const PAGE = 50
 
+interface IssuesPage {
+  count: number
+  results: ListedIssue[]
+}
+export const listIssues = (teamId: number, query: ListQuery, limit: number, offset: number, signal: AbortSignal) =>
+  request<IssuesPage>('POST', path(teamId, 'issues/query'), { body: { ...query, limit, offset }, signal })
+
 export const issuesQuery = (teamId: number, query: ListQuery) =>
   infiniteQueryOptions({
     queryKey: key(teamId, 'issues', 'list', query),
-    queryFn: ({ pageParam, signal }) =>
-      request<{ count: number; results: ListedIssue[] }>('POST', path(teamId, 'issues/query'), {
-        body: { ...query, limit: PAGE, offset: pageParam },
-        signal,
-      }),
+    queryFn: ({ pageParam, signal }) => listIssues(teamId, query, PAGE, pageParam, signal),
     initialPageParam: 0,
     getNextPageParam: ({ count }, _, offset) => (offset + PAGE < count ? offset + PAGE : null),
     placeholderData: keepPreviousData,

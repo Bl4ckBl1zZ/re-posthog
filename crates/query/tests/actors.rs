@@ -423,6 +423,10 @@ async fn filters_of_a_dashboard() {
             variables_override: None,
             freshness: Freshness::Recalculate,
         };
+        // What is kept as a cohort finds the same persons, without the dashboard.
+        let kept = engine.with_overrides(&request).unwrap();
+        let mut people = engine.people(target.team.id, &kept).await.unwrap().ids;
+        people.sort();
         let answer = engine.run(target.team.id, request).await.unwrap();
         let mut rows: Vec<String> = answer
             .results
@@ -436,5 +440,18 @@ async fn filters_of_a_dashboard() {
             .collect();
         rows.sort();
         assert_eq!(rows.join(" "), expected, "{day} {filters}");
+        let listed: Vec<String> = expected
+            .split(' ')
+            .map(|row| person(row[..1].parse().unwrap()).to_string())
+            .collect();
+        assert_eq!(people, listed, "{day} {filters}");
     }
+    let sql = json!({"kind": "HogQLQuery", "query": "SELECT person_id FROM events"});
+    let request = QueryRequest {
+        query: sql,
+        filters_override: Some(json!({"date_from": "-7d"})),
+        variables_override: None,
+        freshness: Freshness::Recalculate,
+    };
+    assert!(engine.with_overrides(&request).is_err());
 }

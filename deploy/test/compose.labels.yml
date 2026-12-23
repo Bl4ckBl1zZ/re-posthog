@@ -2,6 +2,7 @@
 # databases the two CPUs of the smallest supported server.
 x-labels: &labels { job: rewrite, lane: pack }
 services:
+  gate: { labels: *labels, cpus: 2 }
   app: { labels: *labels, cpus: 2 }
   postgres: { labels: *labels, cpus: 2 }
   clickhouse: { labels: *labels, cpus: 2 }

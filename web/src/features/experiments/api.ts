@@ -225,13 +225,17 @@ export interface ListFilter {
   archived: boolean
   status?: Status | undefined
   search?: string | undefined
+  created_by_id?: number
+  /** A field, with `-` for the reverse. */
+  order?: string
+  limit?: number
 }
 
 export const experimentsQuery = (teamId: number, filter: ListFilter) =>
   queryOptions({
     queryKey: [...listKey(teamId), 'list', filter],
     queryFn: ({ signal }) =>
-      request<Page<Experiment>>('GET', path(teamId), { signal, query: { ...filter, limit: 500 } }),
+      request<Page<Experiment>>('GET', path(teamId), { signal, query: { limit: 500, ...filter } }),
   })
 
 export const experimentQuery = (teamId: number, id: number) =>

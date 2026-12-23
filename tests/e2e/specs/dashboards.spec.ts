@@ -88,6 +88,16 @@ test("filters, text, layout and people of a dashboard", async ({ page, data, sho
   await expect(page.getByRole("dialog")).toContainText("Shopper 4");
   await expect(page.getByRole("dialog")).not.toContainText("Shopper 5");
   await shot("dashboard-people", { phone: false });
+  // Kept as a cohort they are the same, without the filter of the dashboard anywhere near.
+  await page.getByRole("button", { name: "Save as cohort" }).click();
+  await expect(page.getByText(/changing them later does not change the cohort/)).toBeVisible();
+  await page.getByLabel("Name", { exact: true }).fill("Pro buyers");
+  await page.getByRole("button", { name: "Save cohort" }).click();
+  await expect(page.getByRole("link", { name: "Open cohort" })).toBeVisible();
+  const cohort = async () => (await (await page.request.get(`/api/projects/${data.team.id}/cohorts/`)).json()).results.find(({ name }: any) => name === "Pro buyers");
+  await expect.poll(async () => (await cohort())?.count, { timeout: 30_000 }).toBe(10);
+  await page.getByRole("dialog", { name: "Cohort saved" }).getByText("Close", { exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Cohort saved" })).toHaveCount(0);
   await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
 
   await page.getByRole("button", { name: "Add", exact: true }).click();
@@ -225,4 +235,124 @@ test("groups, buttons and widgets of a dashboard", async ({ page, data, browser,
   await expect(visitor.getByRole("link", { name: "Handbook" })).toBeVisible();
   await expect(visitor.getByText("This is only shown to people with an account.")).toBeVisible();
   await visitor.context().close();
+});
+
+test("widgets of a moved dashboard show their lists @slow", async ({ page, data, browser, baseURL, shot }) => {
+  // Uploads of recordings wait up to 30 s for others, to share a file.
+  test.setTimeout(120_000);
+  const team = data.team.id;
+  const now = Date.now();
+  const session = (n: number) => `0197c5a0-0002-7000-8000-00000000000${n}`;
+  for (const [n, clicks] of [[1, 1], [2, 3], [3, 2]] as const) {
+    const items = [
+      { type: 4, timestamp: now - 9000, data: { href: `https://shop.example.test/${n}`, width: 1280, height: 720 } },
+      ...Array.from({ length: clicks }, (_, at) => ({ type: 3, timestamp: now - 8000 + at * 500, data: { source: 2, type: 2, id: 1 } })),
+    ];
+    const properties = { token: data.team.token, distinct_id: `watcher-${n}`, $session_id: session(n), $window_id: session(n), $lib: "web", $snapshot_data: items };
+    expect((await page.request.post("/s/", { data: [{ event: "$snapshot", properties }] })).status()).toBe(200);
+  }
+  const frame = { filename: "https://shop.example.test/app.js", function: "pay", lineno: 4, colno: 7, in_app: true, platform: "web:javascript" };
+  const exception = (type: string) => ({ $exception_list: [{ type, value: "secret detail", mechanism: { handled: false, type: "generic" }, stacktrace: { type: "raw", frames: [frame] } }], $exception_level: "error" });
+  await data.capture([
+    ...[1, 2, 3].map((n) => ({ event: "$pageview", distinct_id: `watcher-${n}`, properties: { $session_id: session(n), env: n === 1 ? "test" : "live" } })),
+    ...["ann", "bob"].map((distinct_id) => ({ event: "$exception", distinct_id, properties: exception("PaymentError") })),
+    { event: "$exception", distinct_id: "ann", properties: exception("TypoError") },
+  ]);
+  const record = { timeUnixNano: `${now - 20_000}000000`, severityText: "ERROR", body: { stringValue: "payment refused" } };
+  const quiet = { ...record, severityText: "INFO", body: { stringValue: "basket opened" } };
+  const resource = { attributes: [{ key: "service.name", value: { stringValue: "checkout" } }] };
+  const logs = await page.request.post("/i/v1/logs", {
+    headers: { authorization: `Bearer ${data.team.token}` },
+    data: { resourceLogs: [{ resource, scopeLogs: [{ logRecords: [record, quiet] }] }] },
+  });
+  expect(logs.status()).toBe(200);
+  for (const n of [1, 2, 3]) {
+    await expect(async () => expect((await data.api.recording(data.team, session(n))).length).toBeGreaterThan(0)).toPass({ timeout: 60_000 });
+  }
+
+  await page.goto(`/project/${team}/home`);
+  const survey = await send(page, team, "POST", "surveys/", { name: "Checkout", type: "popover", questions: [{ type: "open", question: "How was it?" }] });
+  await send(page, team, "POST", `surveys/${survey.id}/launch/`, {});
+  await data.capture([{ event: "survey sent", distinct_id: "ann", properties: { $survey_id: survey.id, $survey_response: "Smooth" } }]);
+  const experiment = await send(page, team, "POST", "experiments/", {
+    name: "Short form", description: "", feature_flag_key: "short-form",
+    feature_flag: { filters: { groups: [{ rollout_percentage: 100 }], multivariate: { variants: [{ key: "control", rollout_percentage: 50 }, { key: "test", rollout_percentage: 50 }] } } },
+  });
+
+  const board = await send(page, team, "POST", "dashboards/", { name: "Moved over" });
+  const live = { env: { filterId: "env", propertyName: "env", optionId: "live", operator: "exact", value: "live" } };
+  const widgets: [string, string, unknown][] = [
+    ["session_replay_list", "Videos", { limit: 5, orderBy: "click_count", widgetFilters: live }],
+    ["error_tracking_list", "", { orderBy: "users" }],
+    ["activity_events_list", "Views", { eventName: "$pageview", widgetFilters: live }],
+    ["experiments_list", "Trials", {}],
+    ["experiment_results", "Trial", { experimentId: experiment.id }],
+    ["survey_results", "Answers", { surveyId: survey.id }],
+    ["logs_list", "Lines", { severityLevels: ["error"] }],
+    ["metrics_table", "Numbers", { columns: [] }],
+    ["made_up_later", "Future", { a: 1 }],
+    ["session_replay_list", "Newer", { nobodyKnows: true }],
+  ];
+  // Straight into the table, as the migration leaves them.
+  for (const [index, [widget_type, name, config]] of widgets.entries()) {
+    const widget = JSON.stringify({ widget_type, name, description: "", config });
+    const layouts = JSON.stringify({ sm: { x: (index % 2) * 6, y: Math.floor(index / 2) * 4, w: 6, h: 4 } });
+    await data.sql(`INSERT INTO dashboard_tiles (team_id, dashboard_id, widget, layouts) VALUES (${team}, ${board.id}, '${widget}', '${layouts}');`);
+  }
+  const failed = failuresOf(page);
+  await page.goto(`/project/${team}/dashboard/${board.id}`);
+  // Those with `env` live, the one with the most clicks first.
+  const people = page.getByRole("table", { name: "Videos" }).getByRole("link");
+  await expect(people).toHaveText([/watcher-2/, /watcher-3/]);
+  await expect(page.getByRole("table", { name: "Top issues" }).getByRole("link")).toHaveText([/PaymentError/, /TypoError/]);
+  await expect(page.getByRole("table", { name: "Views" }).getByRole("row")).toHaveCount(3);
+  await page.getByRole("heading", { name: "Lines" }).scrollIntoViewIfNeeded();
+  await expect(page.getByRole("table", { name: "Trials" })).toContainText("Short form");
+  await expect(page.getByText("Results are here once the experiment runs.")).toBeVisible();
+  await expect(page.getByRole("table", { name: "Responses to Checkout" })).toContainText("Smooth");
+  await expect(page.getByRole("table", { name: "Lines" })).toContainText("payment refused");
+  await expect(page.getByRole("table", { name: "Lines" })).not.toContainText("basket opened");
+  await page.getByRole("heading", { name: "Newer" }).scrollIntoViewIfNeeded();
+  await expect(page.getByText(/uses nobodyKnows, which this server cannot apply/)).toBeVisible();
+  await expect(page.getByText(/cannot show this kind of widget/)).toHaveCount(2);
+  await shot("dashboard-widgets");
+  expect(failed).toEqual([]);
+
+  // Someone with the link sees names, and the server tells nothing else.
+  const { access_token } = await send(page, team, "PATCH", `dashboards/${board.id}/sharing/`, { enabled: true });
+  const visitor = await (await browser.newContext({ baseURL })).newPage();
+  const answers: Promise<string>[] = [];
+  visitor.on("response", (answer) => {
+    if (answer.url().includes("/api/")) answers.push(answer.text().catch(() => ""));
+  });
+  await visitor.goto(`/shared/${access_token}`);
+  await expect(heading(visitor, "Videos", 2)).toBeVisible();
+  await expect(visitor.getByText("This is only shown to people with an account.")).toHaveCount(widgets.length);
+  const told = (await Promise.all(answers)).join("\n");
+  for (const secret of ["watcher-", "PaymentError", "secret detail", "Smooth", "payment refused", "nobodyKnows", session(2)]) expect(told, secret).not.toContain(secret);
+  expect((await visitor.request.get(`/api/projects/${team}/session_recordings`)).status()).toBe(401);
+  await visitor.context().close();
+});
+
+test("several dashboards are deleted from the list", async ({ page, data }) => {
+  const team = data.team.id;
+  const { insights, dashboard } = await make(page, team);
+  await send(page, team, "POST", "dashboards/", { name: "Also visitors", tiles: [{ insight: insights[0]?.id }] });
+  await send(page, team, "POST", "dashboards/", { name: "Stays", tiles: [{ insight: insights[1]?.id }] });
+  await page.goto(`/project/${team}/dashboard`);
+  await page.getByRole("checkbox", { name: "Select Shop today" }).check();
+  await page.getByRole("checkbox", { name: "Select Also visitors" }).check();
+  await page.getByRole("group", { name: "Selected dashboards" }).getByRole("button", { name: "Delete" }).click();
+  const dialog = page.getByRole("alertdialog", { name: "Delete 2 dashboards?" });
+  await dialog.getByRole("combobox", { name: "Insights on them" }).click();
+  await page.getByRole("option", { name: "Delete insights that are on no other dashboard" }).click();
+  await dialog.getByRole("button", { name: "Delete 2 dashboards" }).click();
+  await expect(page.getByText("2 dashboards deleted")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Stays" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Shop today" })).toHaveCount(0);
+  const status = async (path: string) => (await page.request.get(`/api/projects/${team}/${path}/`)).status();
+  expect(await status(`dashboards/${dashboard.id}`)).toBe(404);
+  // On both that are gone, and on the one that stays.
+  expect(await status(`insights/${insights[0]?.id}`)).toBe(404);
+  expect(await status(`insights/${insights[1]?.id}`)).toBe(200);
 });

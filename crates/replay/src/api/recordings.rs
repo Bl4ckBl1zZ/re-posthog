@@ -3,22 +3,26 @@ use std::collections::{BTreeSet, HashMap};
 use app_core::auth::TeamAccess;
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
-use app_core::ids::TeamId;
+use app_core::ids::{TeamId, UserId};
+use app_core::query::{Freshness, QueryRequest};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use super::{READ, WRITE, check_not_deleted, query_failed, record};
+use super::{READ, READ_PLAYLIST, WRITE, check_id, check_not_deleted, query_failed, record};
 use crate::jobs::{Delete, lock_playlists};
 use crate::store::{self, IDS_PER_QUERY, Sessions};
 
 const MAX_PAGE: u32 = 100;
 const MAX_DELETE: usize = 1000;
+const MAX_PROPERTIES: usize = 20;
+/// With filters on properties, how many pages are looked through for one answer.
+const ROUNDS: usize = 10;
 /// A person with more ids than this cannot be filtered on.
 const MAX_DISTINCT_IDS: usize = 1000;
 /// Recordings whose last event is newer than this may get more.
@@ -77,6 +81,7 @@ pub enum Order {
     KeypressCount,
     MouseActivityCount,
     ConsoleErrorCount,
+    ActivityScore,
 }
 
 impl Order {
@@ -90,6 +95,7 @@ impl Order {
             Self::KeypressCount => "keypresses",
             Self::MouseActivityCount => "mouse",
             Self::ConsoleErrorCount => "errors",
+            Self::ActivityScore => "score",
         }
     }
 
@@ -102,6 +108,7 @@ impl Order {
             Self::KeypressCount => row.keypresses as i64,
             Self::MouseActivityCount => row.mouse as i64,
             Self::ConsoleErrorCount => row.errors as i64,
+            Self::ActivityScore => row.score,
         }
     }
 }
@@ -142,6 +149,13 @@ pub struct Filters {
     /// JSON list of recordings to choose from. Then there is no default for
     /// `date_from`.
     session_ids: Option<String>,
+    /// Short id of a playlist to choose from, of which 500 recordings count.
+    playlist: Option<String>,
+    /// JSON list of property filters in PostHog's format. The session has an event for
+    /// each of them. For those that exclude, such as `is_not`, it has none that fits.
+    properties: Option<String>,
+    /// The filters of the project against internal and test users as well.
+    filter_test_accounts: bool,
     #[param(inline)]
     order: Order,
     #[param(inline)]
@@ -167,6 +181,8 @@ struct Row {
     warnings: u64,
     errors: u64,
     event_total: u64,
+    /// PostHog's activity score, times 100.
+    score: i64,
     blocks: u64,
     size: u64,
     source: String,
@@ -183,6 +199,10 @@ const SELECT: &str = "SELECT session_id, \
     sum(b.click_count) AS clicks, sum(b.keypress_count) AS keypresses, \
     sum(b.mouse_activity_count) AS mouse, sum(b.console_log_count) AS logs, \
     sum(b.console_warn_count) AS warnings, sum(b.console_error_count) AS errors, \
+    toInt64(round(100 * least(greatest(ifNotFinite(100 * \
+        (active_ms / 1000 + clicks + keypresses + errors) \
+        / (mouse + intDiv(end_ms - start_ms, 1000) + errors + logs + warnings), 0), 0), 100))) \
+        AS score, \
     sum(b.event_count) AS event_total, count() AS blocks, sum(b.length) AS size, \
     any(b.snapshot_source) AS source, toInt64(toUnixTimestamp(max(b.expires_at))) AS expires \
     FROM replay_blocks AS b FINAL WHERE b.team_id = {team:Int64}";
@@ -243,7 +263,7 @@ fn read_list(name: &str, json: &str, max: usize) -> Result<Vec<String>, ApiError
 }
 
 /// Conditions and their parameters. Text from users only gets into the parameters.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Sql {
     rows: String,
     recordings: Vec<String>,
@@ -415,6 +435,24 @@ async fn read_filters(context: &Context, team: TeamId, filters: &Filters) -> Res
             .push_str(" AND b.session_id IN {ids:Array(String)}");
         sql.list("ids", read_list("session_ids", ids, IDS_PER_QUERY)?);
     }
+    if let Some(playlist) = &filters.playlist {
+        let missing = || ApiError::invalid("playlist", "This playlist does not exist.");
+        check_id(playlist).map_err(|_| missing())?;
+        let ids: Option<Vec<String>> = sqlx::query_scalar(
+            "SELECT ARRAY(SELECT session_id FROM recording_playlist_items \
+                WHERE playlist_id = playlist.id ORDER BY session_id DESC LIMIT $3) \
+             FROM recording_playlists playlist \
+             WHERE team_id = $1 AND short_id = $2 AND deleted_at IS NULL",
+        )
+        .bind(team)
+        .bind(playlist)
+        .bind(IDS_PER_QUERY as i64)
+        .fetch_optional(&context.postgres)
+        .await?;
+        sql.rows
+            .push_str(" AND b.session_id IN {playlist:Array(String)}");
+        sql.list("playlist", ids.ok_or_else(missing)?);
+    }
     let numbers = [
         ("duration_min", "end_ms - start_ms >=", filters.duration_min),
         ("duration_max", "end_ms - start_ms <=", filters.duration_max),
@@ -489,6 +527,83 @@ async fn read_filters(context: &Context, team: TeamId, filters: &Filters) -> Res
     Ok(sql)
 }
 
+/// The opposite of a filter that excludes. None for others.
+fn excluded(filter: &Value) -> Option<Value> {
+    let operator = filter["operator"].as_str()?;
+    let opposite = match operator {
+        "is_not" => "exact",
+        "is_not_set" => "is_set",
+        "semver_neq" => "semver_eq",
+        other => other.strip_prefix("not_")?,
+    };
+    let mut filter = filter.clone();
+    filter["operator"] = opposite.into();
+    Some(filter)
+}
+
+/// Filters on the events of a session, and on the persons and cohorts of those.
+struct Properties(Vec<Value>);
+
+impl Properties {
+    fn read(filters: &Filters, test_accounts: &Value) -> Result<Self, ApiError> {
+        let invalid = |detail: String| ApiError::invalid("properties", detail);
+        let mut list: Vec<Value> = match &filters.properties {
+            Some(json) => serde_json::from_str(json)
+                .map_err(|_| invalid("This is not a JSON list of filters.".into()))?,
+            None => vec![],
+        };
+        if list.len() > MAX_PROPERTIES || list.iter().any(|filter| !filter.is_object()) {
+            return Err(invalid(format!("At most {MAX_PROPERTIES} filters.")));
+        }
+        if filters.filter_test_accounts {
+            list.extend(test_accounts.as_array().into_iter().flatten().cloned());
+        }
+        Ok(Self(list))
+    }
+
+    /// Those of the recordings that fit.
+    async fn matching(
+        &self,
+        context: &Context,
+        (team, user): (TeamId, Option<UserId>),
+        mut rows: Vec<Row>,
+    ) -> Result<Vec<Row>, ApiError> {
+        for filter in &self.0 {
+            // The time spares the engine from reading all events.
+            let from = rows.iter().map(|row| row.start_ms).min();
+            let to = rows.iter().map(|row| row.end_ms).max();
+            let (Some(from), Some(to)) = (from, to) else {
+                break;
+            };
+            let day = |time: i64, days| (milliseconds(time) + TimeDelta::days(days)).to_rfc3339();
+            let opposite = excluded(filter);
+            let ids: Vec<&str> = rows.iter().map(|row| row.session_id.as_str()).collect();
+            let query = json!({
+                "kind": "HogQLQuery",
+                "query": format!("SELECT DISTINCT $session_id FROM events \
+                    WHERE {{filters}} AND $session_id IN {{ids}} LIMIT {MAX_PAGE}"),
+                "values": {"ids": ids},
+                "filters": {
+                    "dateRange": {"date_from": day(from, -1), "date_to": day(to, 1),
+                        "explicitDate": true},
+                    "properties": [opposite.as_ref().unwrap_or(filter)],
+                },
+            });
+            let request = QueryRequest {
+                query,
+                filters_override: None,
+                variables_override: None,
+                freshness: Freshness::Recalculate,
+            };
+            let answer = context.query.run_for(team, user, request).await?;
+            let found = answer.results.as_array().into_iter().flatten();
+            let found: BTreeSet<&str> = found.filter_map(|row| row[0].as_str()).collect();
+            rows.retain(|row| found.contains(row.session_id.as_str()) == opposite.is_none());
+        }
+        Ok(rows)
+    }
+}
+
 /// Lists recordings.
 ///
 /// Pages stay in order while new recordings arrive. A page can have fewer results than
@@ -505,7 +620,8 @@ pub async fn list(
     headers: HeaderMap,
     filters: Result<Query<Filters>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<RecordingList>, ApiError> {
-    let team = context.auth.team(&headers, team, READ).await?.team.id;
+    let access = context.auth.team(&headers, team, READ).await?;
+    let (team, user) = (access.team.id, access.user_id);
     let Query(filters) = filters.map_err(|error| ApiError::Invalid {
         code: "invalid_input",
         detail: error.body_text(),
@@ -515,34 +631,59 @@ pub async fn list(
     if !(1..=MAX_PAGE).contains(&limit) {
         return Err(ApiError::invalid("limit", format!("Use 1 to {MAX_PAGE}.")));
     }
-    let mut sql = read_filters(&context, team, &filters).await?;
+    if filters.playlist.is_some() {
+        context.auth.team(&headers, team, READ_PLAYLIST).await?;
+    }
+    let properties = Properties::read(&filters, &access.team.test_account_filters)?;
+    let base = read_filters(&context, team, &filters).await?;
     let column = filters.order.column();
     let (compare, direction) = match filters.direction {
         Direction::Asc => (">", "ASC"),
         Direction::Desc => ("<", "DESC"),
     };
-    if let Some(after) = &filters.after {
-        let parts = after
-            .split_once(':')
-            .and_then(|(value, id)| Some((value.parse::<i64>().ok()?, id)));
-        let invalid = || ApiError::invalid("after", "Use `next` of the page before.");
-        let (value, id) = parts.ok_or_else(invalid)?;
-        sql.value("after", value);
-        sql.value("after_id", id);
-        sql.recordings.push(format!(
-            "(toInt64({column}), session_id) {compare} ({{after:Int64}}, {{after_id:String}})"
-        ));
+    let cursor = |row: &Row| format!("{}:{}", filters.order.value(row), row.session_id);
+    let mut next = filters.after.clone();
+    let mut found: Vec<Row> = Vec::new();
+    // Whether a session fits is only known after a look at its events. So pages are read
+    // until there are enough.
+    let (rounds, page) = match properties.0.is_empty() {
+        true => (1, limit),
+        false => (ROUNDS, MAX_PAGE),
+    };
+    for _ in 0..rounds {
+        let mut sql = base.clone();
+        if let Some(after) = &next {
+            let parts = after
+                .split_once(':')
+                .and_then(|(value, id)| Some((value.parse::<i64>().ok()?, id)));
+            let invalid = || ApiError::invalid("after", "Use `next` of the page before.");
+            let (value, id) = parts.ok_or_else(invalid)?;
+            sql.value("after", value);
+            sql.value("after_id", id);
+            sql.recordings.push(format!(
+                "(toInt64({column}), session_id) {compare} ({{after:Int64}}, {{after_id:String}})"
+            ));
+        }
+        let end = format!(
+            " ORDER BY toInt64({column}) {direction}, session_id {direction} LIMIT {}",
+            page + 1
+        );
+        let mut rows = sql.run(&context, team, &end).await?;
+        let has_more = rows.len() > page as usize;
+        rows.truncate(page as usize);
+        next = rows.last().filter(|_| has_more).map(cursor);
+        let mut rows = properties.matching(&context, (team, user), rows).await?;
+        let space = limit as usize - found.len();
+        if rows.len() > space {
+            rows.truncate(space);
+            next = rows.last().map(cursor);
+        }
+        found.extend(rows);
+        if next.is_none() || found.len() == limit as usize {
+            break;
+        }
     }
-    let end = format!(
-        " ORDER BY toInt64({column}) {direction}, session_id {direction} LIMIT {}",
-        limit + 1
-    );
-    let mut rows = sql.run(&context, team, &end).await?;
-    let has_more = rows.len() > limit as usize;
-    rows.truncate(limit as usize);
-    let last = rows.last().filter(|_| has_more);
-    let next = last.map(|row| format!("{}:{}", filters.order.value(row), row.session_id));
-    let results = finish(&context, team, rows).await?;
+    let results = finish(&context, team, found).await?;
     Ok(Json(RecordingList { results, next }))
 }
 

@@ -1,0 +1,143 @@
+import { screen, waitFor, within } from '@testing-library/react'
+import { beforeEach, expect, test, vi } from 'vitest'
+
+import { fail } from '@/testing/mock'
+import { renderApp } from '@/testing/render'
+import { sent, type World } from '@/testing/world'
+
+import { dashboards } from '../mock'
+
+vi.setConfig({ testTimeout: 30_000 })
+// The first widget of a kind loads its code.
+const SLOW = { timeout: 10_000 }
+
+beforeEach(() => {
+  class InSight {
+    constructor(private readonly tell: IntersectionObserverCallback) {}
+    observe(target: Element) {
+      queueMicrotask(() => this.tell([{ isIntersecting: true, target } as unknown as IntersectionObserverEntry], this as never))
+    }
+    unobserve() {}
+    disconnect() {}
+  }
+  vi.stubGlobal('IntersectionObserver', InSight)
+})
+
+type Wanted = Record<string, { type: string; config?: Record<string, unknown>; unnamed?: boolean }>
+
+/** The second dashboard, with these widgets by their names. */
+const withWidgets = (widgets: Wanted, prepare?: (world: World) => void) => (world: World) => {
+  const [, marketing] = dashboards(world).items
+  marketing?.tiles.push(
+    ...Object.entries(widgets).map(([name, { type, config = {}, unnamed }], index) => ({
+      id: index + 1, layouts: {}, color: null, text: null, insight: null, widget: { widget_type: type, name: unnamed ? '' : name, description: '', config },
+    })),
+  )
+  prepare?.(world)
+}
+const PAGE = '/project/1/dashboard/2'
+
+test('recordings, errors, experiments and logs with the settings of the widget', async () => {
+  const { world } = renderApp(
+    PAGE,
+    withWidgets({
+      Videos: { type: 'session_replay_list', config: { limit: 3, orderBy: 'click_count', widgetFilters: { a: { propertyName: 'env', operator: 'exact', value: 'live' } }, filterTestAccounts: true } },
+      Bugs: { type: 'error_tracking_list', config: { status: 'all', orderBy: 'users', limit: 4, filterTestAccounts: false } },
+      Trials: { type: 'experiments_list', config: { status: 'running' } },
+      Lines: { type: 'logs_list', config: { limit: 7, severityLevels: ['error'], orderBy: 'earliest' } },
+    }),
+  )
+  expect((await within(await screen.findByRole('table', { name: 'Videos' }, SLOW)).findAllByRole('link')).length).toBeGreaterThan(0)
+  await screen.findByRole('table', { name: 'Bugs' }, SLOW)
+  await screen.findByRole('table', { name: 'Trials' }, SLOW)
+  await screen.findByRole('table', { name: 'Lines' }, SLOW)
+  const recordings = world.requests.find(({ path }) => path.endsWith('/session_recordings'))
+  const query = new URLSearchParams(recordings?.query)
+  expect(query.get('limit')).toBe('3')
+  expect(query.get('order')).toBe('click_count')
+  expect(query.get('filter_test_accounts')).toBe('true')
+  expect(JSON.parse(query.get('properties') ?? '')).toEqual([{ type: 'event', key: 'env', operator: 'exact', value: ['live'] }])
+  expect(sent(world, 'POST', '/api/projects/1/error_tracking/issues/query')[0]).toMatchObject({ status: null, order_by: 'users', limit: 4, filter_test_accounts: false })
+  expect(sent(world, 'POST', '/api/projects/1/logs/query/')[0]).toMatchObject({ query: { limit: 7, severityLevels: ['error'], orderBy: 'earliest' } })
+  expect(world.requests.find(({ path }) => path.endsWith('/experiments/'))?.query).toContain('status=running')
+})
+
+test('events, a survey and an experiment', async () => {
+  const { world } = renderApp(
+    PAGE,
+    withWidgets({
+      Feed: { type: 'activity_events_list', config: { eventName: '$pageview', limit: 5, filterTestAccounts: false } },
+      Survey: { type: 'survey_results', config: { surveyId: '0190aaaa-0000-7000-8000-000000000001' } },
+      Trial: { type: 'experiment_results', config: { experimentId: 1 } },
+      Nobody: { type: 'survey_results' },
+      Gone: { type: 'experiment_results', config: { experimentId: 987_654 } },
+    }),
+  )
+  await screen.findByRole('table', { name: 'Feed' }, SLOW)
+  const bodies = () => world.requests.filter(({ path }) => path.endsWith('/query/')).map(({ body }) => body.query as Record<string, unknown>)
+  expect(bodies().find(({ kind }) => kind === 'EventsQuery')).toMatchObject({ event: '$pageview', limit: 5, after: '-24h' })
+  await screen.findByRole('table', { name: /^Responses to/ }, SLOW)
+  await screen.findByRole('link', { name: 'Open experiment' }, SLOW)
+  await waitFor(() => expect(bodies().filter(({ kind }) => kind === 'ExperimentQuery').length).toBeGreaterThan(0), SLOW)
+  await screen.findByText('No survey is chosen', {}, SLOW)
+  await screen.findByText('This experiment does not exist', {}, SLOW)
+})
+
+test('who may not see recordings does not see them here, and the others are still there', async () => {
+  let release = () => {}
+  const waiting = new Promise<void>((resolve) => (release = resolve))
+  const { world } = renderApp(
+    PAGE,
+    withWidgets(
+      { Videos: { type: 'session_replay_list', config: { filterTestAccounts: false } }, Bugs: { type: 'error_tracking_list', config: { filterTestAccounts: false } }, Trials: { type: 'experiments_list' } },
+      (prepared) => {
+        prepared.intercept = ({ path }) => {
+          if (path.endsWith('/session_recordings')) return fail(403, 'permission_denied', 'You may not do this.')
+          // A slow one.
+          if (path.endsWith('/issues/query')) return waiting.then(() => fail(503, 'unavailable', 'The database is busy.'))
+          return undefined
+        }
+      },
+    ),
+  )
+  await screen.findByText('You may not see this', {}, SLOW)
+  await screen.findByRole('table', { name: 'Trials' }, SLOW)
+  expect(screen.queryByRole('table', { name: 'Videos' })).toBeNull()
+  release()
+  await screen.findByText('The server is busy', {}, SLOW)
+  world.intercept = null
+})
+
+test('settings and kinds that are not known are kept and named, and nothing wrong is shown', async () => {
+  const { world } = renderApp(
+    PAGE,
+    withWidgets({
+      Videos: { type: 'session_replay_list', config: { futureFilter: { a: 1 } } },
+      Numbers: { type: 'metrics_table', config: { columns: [] } },
+      Later: { type: 'made_up_later' },
+    }),
+  )
+  await screen.findByText(/uses futureFilter, which this server cannot apply/, {}, SLOW)
+  expect(screen.getAllByText(/cannot show this kind of widget/)).toHaveLength(2)
+  expect(world.requests.some(({ path }) => path.endsWith('/session_recordings'))).toBe(false)
+})
+
+test('public pages show the name of a widget and ask for nothing', async () => {
+  const { world } = renderApp(
+    '/shared/abc',
+    withWidgets({ Videos: { type: 'session_replay_list' }, Bugs: { type: 'error_tracking_list' } }, (prepared) => {
+      prepared.signedIn = false
+      dashboards(prepared).sharing.set('dashboards/2', { enabled: true, access_token: 'abc', password_required: false, share_passwords: [], settings: {} })
+    }),
+  )
+  await screen.findByRole('heading', { name: 'Videos' })
+  expect(screen.getAllByText('This is only shown to people with an account.')).toHaveLength(2)
+  expect(world.requests.every(({ path }) => path.startsWith('/api/shared/'))).toBe(true)
+})
+
+test('kinds with the same settings and no name of their own do not get each other’s lists', async () => {
+  const config = { limit: 5, filterTestAccounts: false }
+  renderApp(PAGE, withWidgets({ a: { type: 'session_replay_list', config, unnamed: true }, b: { type: 'error_tracking_list', config, unnamed: true } }))
+  await screen.findByRole('columnheader', { name: 'Exceptions' }, SLOW)
+  expect(within(screen.getByRole('table', { name: 'Recent recordings' })).getByRole('columnheader', { name: 'Clicks' })).toBeTruthy()
+})

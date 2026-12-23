@@ -63,7 +63,6 @@ function Persons({ teamId, source, title, overrides }: PersonsProps) {
     ...overrides,
     query: { kind: 'ActorsQuery', source, select: ['actor'], orderBy: [], limit },
   })
-  const isFiltered = overrides?.filtersOverride !== undefined || overrides?.variablesOverride !== undefined
   return (
     <QueryView run={run}>
       {({ results, hasMore }) =>
@@ -75,9 +74,8 @@ function Persons({ teamId, source, title, overrides }: PersonsProps) {
               <p className="text-muted">
                 {hasMore ? `The first ${results.length}` : plural(results.length, isGroups(results) ? 'group' : 'person')}
               </p>
-              {/* A cohort is saved without the filters of a dashboard, so it would have other people. */}
-              {!isGroups(results) && !isFiltered && (
-                <SaveAsCohort teamId={teamId} name={title} query={{ kind: 'ActorsQuery', source, select: ['actor'] }} />
+              {!isGroups(results) && (
+                <SaveAsCohort teamId={teamId} name={title} filters={overrides?.filtersOverride} query={{ kind: 'ActorsQuery', source, select: ['actor'] }} />
               )}
             </div>
             <ul className="flex flex-col divide-y divide-line">

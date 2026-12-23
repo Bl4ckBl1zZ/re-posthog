@@ -82,6 +82,12 @@ const toRow = ([uuid, timestamp, event, ...values]: unknown[]): EventRow => ({
   values,
 })
 
+/** The newest events, as many as a small list has room for. */
+export async function fetchNewest(teamId: number, filters: EventFilters, columns: readonly string[], limit: number, signal: AbortSignal) {
+  const { results, hasMore } = await run(teamId, { ...toEventsQuery(filters, [...OWN, ...columns]), limit }, signal)
+  return { results: results.map(toRow), hasMore }
+}
+
 const PAGE = 100
 
 /**

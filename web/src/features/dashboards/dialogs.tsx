@@ -7,7 +7,7 @@ import { useMutation } from '@/api/mutation'
 import { useTeamId } from '@/app/session'
 import { Button } from '@/components/button'
 import { Combobox } from '@/components/combobox'
-import { Dialog, DialogActions } from '@/components/dialog'
+import { ConfirmDialog, Dialog, DialogActions } from '@/components/dialog'
 import { Field, TextArea, TextField } from '@/components/field'
 import { Form } from '@/components/form'
 import { Badge } from '@/components/badge'
@@ -212,6 +212,51 @@ export function TextDialog({ body, isNew, pending, error, onSave, open, onClose 
         </DialogActions>
       </Form>
     </Dialog>
+  )
+}
+
+interface DeleteDialogProps extends OpenProps {
+  dashboards: readonly Pick<DashboardSummary, 'id' | 'name'>[]
+  pending: boolean
+  error: Error | null
+  onConfirm: (withInsights: boolean) => void
+}
+
+/** The same for one and for many. */
+export function DeleteDialog({ open, onClose, dashboards, pending, error, onConfirm }: DeleteDialogProps) {
+  const [withInsights, setWithInsights] = useState('no')
+  const [first] = dashboards
+  const isOne = dashboards.length === 1
+  const names = dashboards.slice(0, 5).map(({ name }) => name || 'Untitled')
+  return (
+    <ConfirmDialog
+      open={open}
+      onOpenChange={(next) => !next && onClose()}
+      title={isOne ? `Delete ${first?.name || 'this dashboard'}?` : `Delete ${dashboards.length} dashboards?`}
+      confirmLabel={isOne ? 'Delete dashboard' : `Delete ${dashboards.length} dashboards`}
+      pending={pending}
+      error={error}
+      onConfirm={() => onConfirm(withInsights === 'yes')}
+    >
+      <div className="flex flex-col gap-3">
+        {!isOne && (
+          <p className="wrap-anywhere">
+            {names.join(', ')}
+            {dashboards.length > names.length && ` and ${dashboards.length - names.length} more`}
+          </p>
+        )}
+        <p>Links to {isOne ? 'it' : 'them'} stop working, and {isOne ? 'its' : 'their'} texts are gone.</p>
+        <Select
+          aria-label={isOne ? 'Insights on it' : 'Insights on them'}
+          value={withInsights}
+          onChange={setWithInsights}
+          options={[
+            { value: 'no', label: isOne ? 'Keep its insights' : 'Keep their insights' },
+            { value: 'yes', label: 'Delete insights that are on no other dashboard' },
+          ]}
+        />
+      </div>
+    </ConfirmDialog>
   )
 }
 

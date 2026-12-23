@@ -25,6 +25,8 @@ export interface LogsFilter {
   filterGroup?: AttributeFilter[]
   sessionId?: string
   personId?: string
+  /** The newest ones without it. */
+  orderBy?: 'latest' | 'earliest'
 }
 
 export interface Log {
@@ -54,6 +56,9 @@ const PAGE = 200
 
 const post = <Answer>(teamId: number, path: string, body: unknown, signal?: AbortSignal) =>
   request<Answer>('POST', projectPath(teamId, path), { body, ...(signal && { signal }) })
+
+export const listLogs = (teamId: number, filter: LogsFilter, limit: number, signal: AbortSignal) =>
+  post<LogsPage>(teamId, 'logs/query/', { query: { ...filter, limit } }, signal)
 
 export const logsQuery = (teamId: number, filter: LogsFilter) =>
   infiniteQueryOptions({

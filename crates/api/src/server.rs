@@ -45,10 +45,10 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use crate::accounts::{self, Accounts};
 use crate::disk::{self, Disk, Opened, Owner, ServerLog};
 
-/// Time for open requests to finish at shutdown. Compose gives 40 seconds in all.
-const DRAIN: Duration = Duration::from_secs(5);
-/// Then, for the background work.
+/// Time for the background work to finish at shutdown. Compose gives 40 seconds in all.
 const FINISH: Duration = Duration::from_secs(20);
+/// Then, for open requests.
+const DRAIN: Duration = Duration::from_secs(5);
 /// For clients that connect and send no request.
 const HEADER_TIME: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_secs(2);
@@ -169,16 +169,20 @@ pub async fn run_with(
         is_open,
         stop.clone(),
     ));
-    let mut early = None;
+    // Events are accepted until the background work has ended, which can take a while: some
+    // SDKs give up within a second when nobody answers. What comes now waits in the log.
+    let closing = CancellationToken::new();
     let mut broken = false;
-    {
-        let mut http = pin!(serve(listener, router, stop.clone()));
+    let ended = {
+        let mut http = pin!(serve(listener, router, closing.clone()));
+        let mut early = None;
         tokio::select! {
+            // It only ends when told to.
             () = &mut http => {}
+            () = stop.cancelled() => {}
             ended = &mut work => {
                 stop.cancel();
                 early = Some(ended);
-                http.await;
             }
             why = disk.fails() => {
                 tracing::error!(
@@ -188,20 +192,25 @@ pub async fn run_with(
                 disk.note_end();
                 broken = true;
                 stop.cancel();
-                http.await;
+                closing.cancel();
             }
         }
-    }
-    let ended = match early {
-        Some(ended) => ended,
-        None => match tokio::time::timeout(FINISH, &mut work).await {
-            Ok(ended) => ended,
-            Err(_) => {
-                tracing::warn!("background work did not end in time");
-                work.abort();
-                Ok(Ok(()))
-            }
-        },
+        let ended = async {
+            let ended = match early {
+                Some(ended) => ended,
+                None => match tokio::time::timeout(FINISH, &mut work).await {
+                    Ok(ended) => ended,
+                    Err(_) => {
+                        tracing::warn!("background work did not end in time");
+                        work.abort();
+                        Ok(Ok(()))
+                    }
+                },
+            };
+            closing.cancel();
+            ended
+        };
+        tokio::join!(ended, http).0
     };
     if broken {
         bail!("the disk failed");
@@ -321,7 +330,10 @@ fn connection(
 > + Clone {
     service_fn(move |mut request: Request<hyper::body::Incoming>| {
         request.extensions_mut().insert(ConnectInfo(peer));
-        let only_reads = request.method() == Method::GET || request.uri().path().contains("/query");
+        // Not of SDKs: they can send events with GET too.
+        let path = request.uri().path();
+        let only_reads = path.starts_with("/api/")
+            && (request.method() == Method::GET || path.contains("/query"));
         let (router, client) = (router.clone(), client.clone());
         async move {
             let answer = router.oneshot(request);

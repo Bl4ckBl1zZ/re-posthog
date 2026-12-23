@@ -17,6 +17,9 @@ the tool needs. What is read from where: [compat/migration](compat/migration).
 5. **`migrate copy`** again, as often as you like, then **`migrate verify`**.
 6. **`migrate cutover`** lists what is still open. With `--finish` it copies and compares once
    more, ends the migration, and prints how to go back: [below](#going-back-to-the-old-instance).
+   After a change of DNS some clients send to the old instance for hours or days more. If there are
+   any, it says so: run `migrate cutover --finish` once more when they have stopped, which brings
+   their events. Do not turn the old instance off before that.
 
 Every step goes on where it was interrupted.
 

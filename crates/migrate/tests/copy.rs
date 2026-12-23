@@ -1288,3 +1288,51 @@ async fn settings_of_organisations_are_kept() {
         (&json!(true), &json!([]))
     );
 }
+
+/// Every kind of widget that PostHog has, one of a newer version, and settings nobody knows.
+#[tokio::test(flavor = "multi_thread")]
+async fn widgets_keep_their_settings() {
+    let fixture = Fixture::new("copy_widgets").await;
+    let widgets = json!([
+        ["activity_events_list", {"limit": 50, "eventName": "purchase", "properties":
+            [{"key": "plan", "type": "person", "operator": "exact", "value": ["pro"]}]}],
+        ["error_tracking_list", {"orderBy": "revenue", "status": "pending_release",
+            "assignee": {"type": "role", "id": "00000000-0000-4000-8000-000000000001"}}],
+        ["session_replay_list", {"savedFilterId": "abc", "collectionId": "def", "widgetFilters":
+            {"q": {"filterId": "q", "propertyName": "env", "optionId": "o", "operator": "exact"}}}],
+        ["experiments_list", {"status": "exposure_frozen", "createdBy": 1}],
+        ["experiment_results", {"experimentId": 7}],
+        ["survey_results", {"surveyId": "00000000-0000-4000-8000-000000000002"}],
+        ["logs_list", {"severityLevels": ["error"], "wrapLines": true, "timezone": "local"}],
+        ["conversations_recent_tickets", {"assignees": ["me"], "search": "refund"}],
+        ["notebook_widget", {"notebookShortId": "n", "snapshotId": null}],
+        ["canvas_app", {}],
+        ["metrics_table", {"groupBy": ["route"], "columns": [{"label": "p95", "quantile": 0.95}]}],
+        ["made_up_later", {"deep": {"list": [1, null, "ü 🦔"]}}],
+    ]);
+    let mut sql = String::new();
+    for (n, widget) in widgets.as_array().unwrap().iter().enumerate() {
+        let id = format!("00000000-0000-4000-8000-0000000007{n:02}");
+        sql.push_str(&format!(
+            "INSERT INTO posthog_dashboardwidget VALUES ('{id}', 1, {}, NULL, 'Why', '{}'); \
+             INSERT INTO posthog_dashboardtile (id, dashboard_id, widget_id) \
+             VALUES ({}, 1, '{id}'); ",
+            widget[0].to_string().replace('"', "'"),
+            widget[1],
+            700 + n,
+        ));
+    }
+    fixture.sql(&sql).await;
+    checked(&fixture).await;
+    copied(&fixture).await;
+    let found =
+        "SELECT widget FROM dashboard_tiles WHERE id >= 700 AND widget IS NOT NULL ORDER BY id";
+    let wanted = widgets.as_array().unwrap().iter().map(|widget| {
+        json!({"widget": {"widget_type": widget[0], "name": "", "description": "Why",
+            "config": widget[1]}})
+    });
+    assert_eq!(
+        rows(&fixture, found).await,
+        json!(wanted.collect::<Vec<_>>())
+    );
+}
