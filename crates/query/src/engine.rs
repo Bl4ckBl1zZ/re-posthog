@@ -47,9 +47,10 @@ use crate::work::aside;
 /// Queries that run at the same time. ClickHouse has 1.7 GB for them, its caches and
 /// its merges.
 const RUNNING: usize = 2;
-/// Long enough for all tiles of a few dashboards. Who closes the page leaves the queue.
+/// For work that nobody looks at, which can be done again later.
 const QUEUE_TIME: Duration = Duration::from_secs(300);
-/// A long query may have to wait for a few others of its kind.
+/// For people: on a slow server, some large dashboards at once take longer than five
+/// minutes. Who closes the page leaves the queue. Also for long queries of anyone.
 const LONG_QUEUE_TIME: Duration = Duration::from_secs(900);
 /// How often a query without enough memory runs again, and how long it waits before.
 const AGAIN: [Duration; 3] = [
@@ -555,6 +556,13 @@ fn lasts(max_age: Duration, took: Duration) -> Duration {
     }
 }
 
+fn patience((_, user): Who, is_long: bool) -> Duration {
+    match is_long || user.is_some() {
+        true => LONG_QUEUE_TIME,
+        false => QUEUE_TIME,
+    }
+}
+
 /// The turns of one query. If there was no memory because of others, it gets another
 /// one, in which it runs alone. If it needs too much itself, it runs once more with one
 /// thread: each thread has groups of its own, so that needs less.
@@ -588,10 +596,7 @@ impl Tries<'_> {
             alone: is_again,
             is_long: self.is_long,
         };
-        let patience = match self.is_long {
-            true => LONG_QUEUE_TIME,
-            false => QUEUE_TIME,
-        };
+        let patience = patience(self.who, self.is_long);
         let slot = self.queue.slot(self.who, self.bytes, need, patience);
         let slot = slot.await.ok_or(RunError::Busy)?;
         if is_again {
@@ -1270,6 +1275,15 @@ pub async fn target(context: &Context, team: Arc<Team>) -> Result<Target, ApiErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A person who looks at the page gets an answer and no error, however slow it is.
+    #[test]
+    fn people_wait_as_long_as_long_queries() {
+        let (team, user) = (TeamId(1), Some(app_core::ids::UserId(1)));
+        assert_eq!(patience((team, user), false), LONG_QUEUE_TIME);
+        assert_eq!(patience((team, None), true), LONG_QUEUE_TIME);
+        assert_eq!(patience((team, None), false), QUEUE_TIME);
+    }
 
     #[test]
     fn slow_results_last_longer() {

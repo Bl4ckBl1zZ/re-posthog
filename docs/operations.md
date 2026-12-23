@@ -403,7 +403,7 @@ The rest of the configuration is only about size.
 ## When people ask for too much
 Queries never hold up events. Two queries run at a time, a third one for somebody who has nothing
 running and has waited 3 seconds, and the others wait their turn. A query over the whole JSON of
-the events runs one at a time. One query gets 700 MB and 60 seconds, and all of them together
+the events runs one at a time. People wait up to 15 minutes for their turn. One query gets 700 MB and 60 seconds, and all of them together
 1.1 GB, so that ClickHouse keeps room for events. A query that needs more runs again with one
 thread, which needs less, or alone if others had the memory, and then ends with a message that
 says so. When somebody closes the page, their queries stop within a second.
