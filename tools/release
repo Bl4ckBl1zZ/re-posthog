@@ -4,7 +4,8 @@
 #        tools/release --push <image>:<tag>         publish what was built: <tag>-arm64,
 #                                                   <tag>-amd64, and <tag> for both
 # Nothing is compiled under emulation. The builder may use 4 GB (BUILD_MEMORY) and
-# compiles 4 crates at once (CARGO_BUILD_JOBS). The first build takes about half an hour
+# compiles 3 crates at once (BUILD_JOBS): one of them can take more than 1 GB, and
+# with too little memory for all of them the build takes hours. The first build takes about half an hour
 # per architecture, later ones reuse the dependencies. With the slots of this project:
 #   dev run --mem 4 <lane> <worktree> -- tools/release
 # Running the image of the other architecture needs qemu in binfmt_misc. Without it, that
@@ -46,7 +47,7 @@ for arch in "${architectures[@]}"; do
   started=$SECONDS
   # File times in the image, so that the same sources give the same image.
   SOURCE_DATE_EPOCH=315532800 docker buildx build --builder "$builder" --platform "linux/$arch" --load --provenance=false --progress plain \
-    --build-arg CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" --label "org.opencontainers.image.revision=$commit" \
+    --build-arg CARGO_BUILD_JOBS="${BUILD_JOBS:-3}" --label "org.opencontainers.image.revision=$commit" \
     --label org.opencontainers.image.source=https://github.com/Bl4ckBl1zZ/re-posthog -t "analytics:$arch" .
   echo "==> built in $((SECONDS - started)) s"
   if [[ $arch == "$native" ]] || docker run --rm --platform "linux/$arch" "analytics:$arch" openapi > /dev/null 2>&1; then
