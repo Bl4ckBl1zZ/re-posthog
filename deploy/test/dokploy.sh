@@ -2,7 +2,8 @@
 # The stack in a real Dokploy: a domain with TLS, another stack with the same names,
 # backup from a scheduled job and from a terminal, restore, a new version and back.
 # Installs Dokploy on this machine, so only on a VM that is thrown away. As root.
-# Usage: [FORM=compose.gate] dokploy.sh <image>, with it with the optional gate
+# Usage: [FORM=compose.gate] dokploy.sh <image>, with it with the optional gate.
+# PART=move: only the change of a domain from another product to this one, and back.
 set -Eeuo pipefail
 trap 'echo "failed: line $LINENO: $BASH_COMMAND" >&2' ERR
 [[ -n ${BOAT_VM:-}${THROW_AWAY:-} ]] || { echo "only on a VM that is thrown away: THROW_AWAY=1" >&2; exit 2; }
@@ -101,6 +102,7 @@ ready() {
   fail 'not ready at its domain'
 }
 ready
+for _ in {1..20}; do if [[ $(site -o /dev/null -w '%{http_code}' http://analytics.test/_health) == 30? ]]; then break; fi; sleep 0.5; done
 [[ $(site -o /dev/null -w '%{http_code}' http://analytics.test/_health) =~ ^30[1278]$ ]] || fail 'HTTP is not redirected to HTTPS'
 check 'deployed, with a domain and TLS, next to a stack with the same names'
 for service in postgres clickhouse; do
@@ -109,7 +111,42 @@ for service in postgres clickhouse; do
   [[ -z $(docker port "$app-$service-1") ]] || fail "$service has a port"
 done
 check 'the databases are only in their own network'
+# All stacks of Dokploy, and Traefik, are in dokploy-network. The service with the domain is reachable there, so
+# the same attempt must work for it.
+reach() { # address port
+  docker run --rm --network dokploy-network busybox:1.37 nc -z -w 3 "$1" "$2" 2> /dev/null
+}
+front=$([[ ${FORM:-} == *gate ]] && echo gate || echo app)
+reach "$app-$front-1" 8000 || fail "the $front cannot be reached from the network of Dokploy, so this shows nothing"
+for service in postgres:5432 clickhouse:8123 clickhouse:9000; do
+  name=${service%:*} port=${service#*:}
+  for way in "$app-$name-1" "analytics-$name" "$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$app-$name-1")"; do
+    if reach "$way" "$port"; then fail "$name can be reached from the network of Dokploy at $way"; fi
+  done
+done
+check 'nothing in the network of Dokploy reaches the databases'
+# What Traefik made of the labels: the only way of this stack is to port 8000 of the app.
+traefik() { docker exec dokploy-traefik wget -qO- "http://127.0.0.1:8080/api/http/$1?per_page=100"; }
+routes() { # host
+  python3 - "$1" 3< <(traefik routers) 4< <(traefik services) <<'P'
+import json, os, sys
+routers, services = json.load(os.fdopen(3)), {it["name"]: it for it in json.load(os.fdopen(4))}
+for it in sorted(routers, key=lambda it: -it.get("priority", 0)):
+    if sys.argv[1] in it["rule"] and "websecure" in it["entryPoints"]:
+        service = services[it["service"] if "@" in it["service"] else it["service"] + "@" + it["provider"]]
+        print(it["name"], it["status"], it.get("priority"), " ".join(server["url"] for server in service["loadBalancer"]["servers"]))
+P
+}
+if [[ ${FORM:-} != *gate ]]; then
+  routes analytics.test | tee "$work/routes"
+  [[ $(wc -l < "$work/routes") == 2 && $(head -1 "$work/routes") == "$app-hold@docker enabled 1000 http://$app-app-1:8000" ]] ||
+    fail 'not first the way that holds requests, and then the domain of Dokploy'
+  ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "dokploy-network").IPAddress}}' "$app-app-1")
+  if cut -d' ' -f4- "$work/routes" | tr ' ' '\n' | grep -vxE "http://($app-app-1|$ip):8000"; then fail 'a route leads somewhere else'; fi
+  check 'Traefik has ways to port 8000 of the app only: the one that holds requests, and behind it the domain of Dokploy'
+fi
 
+if [[ ${PART:-} == move ]]; then source "$ROOT/deploy/test/dokploy-move.sh"; exit; fi
 grep -q analytics.test /etc/hosts || echo '127.0.0.1 analytics.test' >> /etc/hosts
 product() { INSECURE=1 python3 "$ROOT/deploy/test/real.py" "$URL" "$work/session" "$@"; }
 ids() { docker exec "$app-clickhouse-1" clickhouse-client -d analytics -q 'SELECT DISTINCT toString(uuid) FROM events' | sort > "$work/stored"; cut -d' ' -f2 "$1" | sort | comm -23 - "$work/stored" | wc -l; }
@@ -125,6 +162,58 @@ complete "$work/before"
 seen=$(docker exec "$app-postgres-1" psql -U analytics -qAtc "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'")
 ((seen > 10)) || fail 'the tables are not in our Postgres'
 check 'sign-up, events and queries at the domain'
+
+# Another installation on the same server, with only the domain in Dokploy.
+sed -e 's/analytics.test/second.test/; s/^TRAEFIK_HOST=.*/HTTP_BIND=127.0.0.1:8002\nGATE_BIND=127.0.0.1:8003/; s|^BACKUP_DIR=.*|BACKUP_DIR=/var/backups/second|' "$work/env" > "$work/env-second"
+second=$(client create second "http://$address:9419/repository" v1 "$work/env-second" second.test)
+client deploy second > /dev/null
+echo '127.0.0.1 second.test' >> /etc/hosts
+other() { INSECURE=1 python3 "$ROOT/deploy/test/real.py" https://second.test "$work/session-second" "$@"; }
+for _ in {1..60}; do if [[ $(curl -ks -o /dev/null -w '%{http_code}' https://second.test/_ready) == 200 ]]; then break; fi; sleep 2; done
+other signup
+other load "$work/second" 3
+product load "$work/before" 3
+complete "$work/before"
+stored() { docker exec "$1-clickhouse-1" clickhouse-client -d analytics -q 'SELECT DISTINCT toString(uuid) FROM events' | sort; }
+sent() { cut -d' ' -f2 "$1" | sort; }
+for _ in {1..60}; do if [[ -z $(comm -23 <(sent "$work/second") <(stored "$second")) ]]; then break; fi; sleep 1; done
+[[ -z $(comm -23 <(sent "$work/second") <(stored "$second")) ]] || fail 'events of the second installation are missing'
+[[ -z $(comm -12 <(sent "$work/second") <(stored "$app"))$(comm -12 <(sent "$work/before") <(stored "$second")) ]] || fail 'events went to the other installation'
+check 'two installations side by side, each with its own events'
+probe_for() { # name url session command...
+  local name=$1 url=$2 session=$3 probe
+  shift 3
+  python3 "$ROOT/deploy/test/gap/probe.py" "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[2])' "$session")" "$work/probe-$name" "$name=$url" & probe=$!
+  sleep 2
+  "$@"
+  sleep 6
+  kill "$probe"
+  wait "$probe" || true
+  awk -v name="$name" '{ if ($4 != 200) bad[$4]++; if ($5 > slowest) slowest = $5 } END { printf "%s: %d requests, the slowest took %.1f s", name, NR, slowest / 1000
+    for (kind in bad) printf ", %d x %s", bad[kind], kind; print "" }' "$work/probe-$name"
+}
+if [[ -d /sdk/node_modules ]]; then
+  # What pages lose that people leave at once: while nothing happens, and in a restart without TRAEFIK_HOST.
+  token=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[2])' "$work/session-second")
+  SDK_DIR=/sdk PLAYWRIGHT_BROWSERS_PATH=/browsers CLOSING=1 node "$ROOT/deploy/test/gap/browser.mjs" "$token" "$work/js-second" 18498 only-the-domain=https://second.test & pages=$!
+  sleep 5
+  begin=$(date +%s%3N)
+  sleep 12
+  echo "nothing $begin $(date +%s%3N)" > "$work/actions-second"
+  sleep 5
+  begin=$(date +%s%3N)
+fi
+probe_for only-the-domain https://second.test "$work/session-second" docker restart "$second-app-1"
+if [[ -n ${pages:-} ]]; then
+  echo "restart $begin $(date +%s%3N)" >> "$work/actions-second"
+  sleep 12
+  kill "$pages"
+  wait "$pages" || true
+  sleep 5
+  docker exec "$second-clickhouse-1" clickhouse-client -d analytics -q "SELECT JSONExtractString(properties, 'way'), JSONExtractInt(properties, 'n'), uniqExact(uuid) FROM events WHERE event = 'gap' GROUP BY 1, 2" > "$work/stored-second"
+  python3 "$ROOT/deploy/test/gap/report.py" "$work/actions-second" "$work/stored-second" "$work/js-second" "$work/probe-only-the-domain"
+fi
+docker ps -aq --filter "label=com.docker.compose.project=$second" | xargs docker rm -fv > /dev/null
 
 pid=$(docker inspect -f '{{.State.Pid}}' "$app-app-1")
 kill -9 "$pid"
@@ -167,23 +256,75 @@ sleep 1
 quietly "$code/analytics" backup
 last=$("$code/analytics" backups | tail -1 | cut -d' ' -f1)
 env_file "$newer"
-product load "$work/update" 60 & loader=$!
-token=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[2])' "$work/session")
-python3 "$ROOT/deploy/test/gap/probe.py" "$token" "$work/probe" "domain=$URL" & probe=$!
-sleep 2
-before=$(others '{{.Id}} {{.State.StartedAt}}')
-client deploy analytics v2 "$work/env" > /dev/null
-ready
-sleep 3
-docker restart "$app-app-1" > /dev/null
-sleep 5
-kill "$probe"
-wait "$probe" || true
-awk '{ if ($4 != 200) bad[$4]++; if ($5 > slowest) slowest = $5 } END { printf "%d requests during a deployment and a restart, the slowest took %.1f s", NR, slowest / 1000
-  for (kind in bad) printf ", %d x %s", bad[kind], kind; print "" }' "$work/probe"
-! awk '$4 != 200' "$work/probe" | grep -q . || fail 'requests failed during a deployment or a restart'
+product load "$work/update" 100 & loader=$!
+act() { # name command...
+  local name=$1 begin
+  shift
+  begin=$(date +%s%3N)
+  "$@" > /dev/null
+  ready
+  echo "$name $begin $(date +%s%3N)" >> "$work/actions"
+  sleep 5
+}
+crash() {
+  local old
+  old=$(docker inspect -f '{{.State.Pid}}' "$app-app-1")
+  kill -9 "$old"
+  for _ in {1..100}; do if [[ $(docker inspect -f '{{.State.Pid}}' "$app-app-1") != @(0|"$old") ]]; then return; fi; sleep 0.1; done
+  fail 'the app was not started again'
+}
+new_version() {
+  local before
+  before=$(others '{{.Id}}')
+  act nothing sleep 15
+  act deployment client deploy analytics v2 "$work/env"
+  [[ $(others '{{.Id}}') == "$before" ]] || fail 'the deployment replaced more than the app'
+  act restart docker restart "$app-app-1"
+  act with-postgres docker restart "$app-app-1" "$app-postgres-1"
+  act crash crash
+  act clickhouse docker restart "$app-clickhouse-1"
+  # The labels for Traefik are at Postgres.
+  before=$(docker inspect -f '{{.Id}}' "$app-postgres-1")
+  echo POSTGRES_MEMORY=600m >> "$work/env"
+  act postgres-replaced client deploy analytics v2 "$work/env"
+  [[ $(docker inspect -f '{{.Id}}' "$app-postgres-1") != "$before" ]] || fail 'Postgres was not replaced'
+}
+sdks=()
+if [[ -d /sdk/node_modules ]]; then
+  # The SDKs check certificates. Traefik takes new files from this folder at once.
+  dynamic=/etc/dokploy/traefik/dynamic
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=analytics.test -addext 'subjectAltName=DNS:analytics.test' -keyout "$dynamic/test.key" -out "$dynamic/test.crt" 2> /dev/null
+  printf 'tls:\n  certificates:\n    - { certFile: %s/test.crt, keyFile: %s/test.key }\n' "$dynamic" "$dynamic" > "$dynamic/test.yml"
+  for _ in {1..30}; do if curl -fs --cacert "$dynamic/test.crt" "$URL/_health" > /dev/null; then break; fi; sleep 1; done
+  curl -fsS --cacert "$dynamic/test.crt" "$URL/_health" > /dev/null || fail 'Traefik does not use the certificate of the test'
+  token=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[2])' "$work/session")
+  SDK_DIR=/sdk NODE_EXTRA_CA_CERTS=$dynamic/test.crt node "$ROOT/deploy/test/gap/node.mjs" "$token" "$work/node" "deployment-and-restart=$URL" & sdks+=($!)
+  PYTHONPATH=/python REQUESTS_CA_BUNDLE=$dynamic/test.crt SSL_CERT_FILE=$dynamic/test.crt python3 "$ROOT/deploy/test/gap/python.py" "$token" "$work/python" "deployment-and-restart=$URL" & sdks+=($!)
+  SDK_DIR=/sdk PLAYWRIGHT_BROWSERS_PATH=/browsers CLOSING=1 node "$ROOT/deploy/test/gap/browser.mjs" "$token" "$work/js" 18499 "deployment-and-restart=$URL" & sdks+=($!)
+  sleep 8
+fi
+probe_for deployment-and-restart "$URL" "$work/session" new_version
+if ((${#sdks[@]})); then
+  sleep 35 # Longer than any request hangs.
+  kill "${sdks[@]}"
+  wait "${sdks[@]}" || true
+  for _ in {1..10}; do
+    docker exec "$app-clickhouse-1" clickhouse-client -d analytics -q "SELECT JSONExtractString(properties, 'way'), JSONExtractInt(properties, 'n'), uniqExact(uuid) FROM events WHERE event = 'gap' GROUP BY 1, 2" > "$work/stored-sdk"
+    if [[ $(wc -l < "$work/stored-sdk") == "${seen_rows:-}" ]]; then break; fi
+    seen_rows=$(wc -l < "$work/stored-sdk")
+    sleep 3
+  done
+  for sdk in node python js closing; do
+    (($(grep -c "^sent [^ ]*-$sdk " "$work/${sdk/closing/js}") > 50)) || fail "$sdk did not send"
+  done
+  python3 "$ROOT/deploy/test/gap/report.py" "$work/actions" "$work/stored-sdk" "$work"/{node,python,js,probe-deployment-and-restart} | tee "$work/report"
+  [[ $(grep -cE '^(lost in all|stored twice): nothing$' "$work/report") == 2 ]] || fail 'the SDKs lost events, or some are there twice'
+  check 'posthog-node, posthog-python and posthog-js lose nothing during a deployment, restarts and a crash'
+fi
+# A crash cuts the requests that the app has at that moment. SDKs send them again.
+read -r _ from to < <(grep ^crash "$work/actions")
+if awk -v from="$from" -v to="$to" '($4 != 200 || $5 > 15000) && !($4 == 502 && $3 > from - 1000 && $3 < to)' "$work/probe-deployment-and-restart" | grep .; then fail 'requests failed or hung during a deployment or a restart'; fi
 [[ $(docker inspect -f '{{.Config.Image}}' "$app-app-1") == "$newer" ]] || fail 'not the new image'
-[[ $(others '{{.Id}} {{.State.StartedAt}}') == "$before" ]] || fail 'the deployment replaced more than the app'
 wait "$loader"
 complete "$work/update"
 [[ -n $("$code/analytics" backups) ]] || fail 'the backups are gone after a deployment'

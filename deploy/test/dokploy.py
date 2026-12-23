@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What a person does in Dokploy, over its API. State is in the file $STATE.
   signup | create <name> <git url> <tag> <env file> <host> | deploy <name> [<tag> <env file>]
-  foreign | schedule <file with the script>"""
+  domain <name> <host>|none [<service> <port>] | foreign | old <host> | schedule <file with the script>"""
 import http.cookiejar, json, os, sys, time, urllib.error, urllib.request
 
 BASE, STATE = "http://127.0.0.1:3000", os.environ["STATE"]
@@ -61,6 +61,22 @@ match sys.argv[1:]:
         if change:
             do("compose.update", composeId=state[name], customGitBranch=change[0], env=open(change[1]).read())
         print(deploy(state[name]))
+    case ["domain", name, host, *to]:
+        for domain in ask("domain.byComposeId", composeId=state[name]):
+            do("domain.delete", domainId=domain["domainId"])
+        if host != "none":
+            service, port = to or ["app", 8000]
+            do("domain.create", composeId=state[name], domainType="compose", serviceName=service, host=host, port=int(port), https=True, certificateType="none", path="/")
+    case ["old", host]:
+        # What answers in place of PostHog: 200 and its own header, to everything.
+        config = 'server { listen 8000; location / { add_header x-who old; return 200 "{}"; } }'
+        service = {"image": "mirror.gcr.io/library/nginx:1.29-alpine", "command": ["sh", "-c", f"echo '{config}' > /etc/nginx/conf.d/default.conf && exec nginx -g 'daemon off;'"]}
+        file = json.dumps({"services": {"web": service}})
+        stack = do("compose.create", name="old", description="", appName="old", environmentId=state["environment"], composeType="docker-compose", composeFile=file, sourceType="raw")
+        state["old"] = stack["composeId"]
+        do("compose.update", composeId=stack["composeId"], sourceType="raw", composeFile=file)
+        do("domain.create", composeId=stack["composeId"], domainType="compose", serviceName="web", host=host, port=8000, https=True, certificateType="none", path="/")
+        deploy(stack["composeId"])
     case ["foreign"]:
         # Another product, whose databases have the usual names in the shared network.
         service = {"image": "busybox:1.37", "command": "sh -c 'while true; do nc -l -p 5432 -e echo foreign; done'", "networks": ["dokploy-network"]}

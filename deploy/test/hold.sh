@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# The way of TRAEFIK_HOST with the labels of compose.yml, a real Traefik, a CA for tests and an app that can
+# break off: nothing is sent twice, everything arrives unchanged, the certificate of another product
+# is used and none is asked for, and what many slow connections do.
+# Needs no image of ours. Usage: hold.sh
+set -Eeuo pipefail
+trap 'echo "failed: line $LINENO: $BASH_COMMAND" >&2' ERR
+cd "$(dirname "$0")/../.."
+name=pack-hold work=$(mktemp -d) port=22495
+own=(--label job=rewrite --label lane=pack)
+end() { local code=$?; trap - EXIT; docker ps -aq --filter "name=^$name" | xargs -r docker rm -fv > /dev/null; docker network rm "$name" > /dev/null 2>&1 || true; rm -rf "$work"; exit $code; }
+trap end EXIT
+check() { echo "ok: hold: $1"; }
+fail() { echo "not ok: hold: $1" >&2; docker logs --tail 5 "$name-traefik" >&2 || true; exit 1; }
+docker network create "${own[@]}" "$name" > /dev/null
+# The labels as Compose makes them.
+labels() { # TRAEFIK_HOST
+  TRAEFIK_HOST=$1 ANALYTICS_IMAGE=x PUBLIC_URL=x SECRET_KEY=x POSTGRES_PASSWORD=x CLICKHOUSE_PASSWORD=x CLICKHOUSE_READ_PASSWORD=x \
+    COMPOSE_PROJECT_NAME=$name docker compose -f deploy/compose.yml config --format json |
+    python3 -c 'import json, sys; [print(f"{key}={value}") for key, value in json.load(sys.stdin)["services"]["postgres"]["labels"].items()]' > "$work/labels"
+}
+holder() { # TRAEFIK_HOST: the container with the labels, in no network of Traefik
+  labels "$1"
+  docker rm -f "$name-postgres-1" > /dev/null 2>&1 || true
+  docker run -d "${own[@]}" --label-file "$work/labels" --memory 20m --network none --name "$name-postgres-1" mirror.gcr.io/library/busybox:1.37 sleep 9999 > /dev/null
+}
+python() { # name options...
+  local container=$1
+  shift
+  docker run -d "${own[@]}" --memory 400m --ulimit nofile=65536:65536 --name "$container" --network "$name" -v "$PWD/deploy/test/hold.py:/hold.py:ro" "$@" \
+    mirror.gcr.io/library/python:3.13-alpine python /hold.py server > /dev/null
+}
+docker run -d "${own[@]}" --memory 100m --name "$name-ca" --network "$name" --network-alias pebble -e PEBBLE_VA_ALWAYS_VALID=1 -e PEBBLE_VA_NOSLEEP=1 -e PEBBLE_WFE_NONCEREJECT=0 \
+  ghcr.io/letsencrypt/pebble:2.8.0 -config /test/config/pebble-config.json > /dev/null
+docker cp "$name-ca:/test/certs/pebble.minica.pem" "$work/ca.pem" > /dev/null
+chmod a+rX "$work" "$work/ca.pem"
+# As Dokploy sets it up.
+docker run -d "${own[@]}" --memory 1g --name "$name-traefik" --network "$name" -p "127.0.0.1:$port:443" -v /var/run/docker.sock:/var/run/docker.sock:ro \
+  -v "$work/ca.pem:/ca.pem:ro" -e LEGO_CA_CERTIFICATES=/ca.pem mirror.gcr.io/library/traefik:v3.8.0 --providers.docker.exposedbydefault=false \
+  --entrypoints.websecure.address=:443 --certificatesresolvers.letsencrypt.acme.caserver=https://pebble:14000/dir --certificatesresolvers.letsencrypt.acme.email=a@example.com \
+  --certificatesresolvers.letsencrypt.acme.storage=/acme.json --certificatesresolvers.letsencrypt.acme.tlschallenge=true > /dev/null
+# The other product, with the domain as Dokploy writes it.
+# shellcheck disable=SC2016
+python "$name-old" --label traefik.enable=true --label 'traefik.http.routers.old.rule=Host(`old.test`)' --label traefik.http.routers.old.entrypoints=websecure \
+  --label traefik.http.routers.old.tls.certresolver=letsencrypt --label traefik.http.services.old.loadbalancer.server.port=8000
+python "$name-app-1"
+client() { python3 deploy/test/hold.py client old.test "$port" "$@"; }
+orders() { docker logs "$name-ca" 2>&1 | grep -c 'Issued certificate serial' || true; }
+for _ in {1..60}; do if [[ $(orders) == 1 ]]; then break; fi; sleep 0.5; done
+[[ $(orders) == 1 ]] || fail 'the test has no certificate'
+sleep 3
+certificate=$(client certificate)
+asks() { docker exec "$name-$1" python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/count/kinds').read().decode())"; }
+client kinds
+[[ $(asks old) == 3 && $(asks app-1) == 0 ]] || fail 'the other product does not have its address'
+
+for wrong in '' https://old.test old.test/path other.test; do
+  holder "$wrong"
+  sleep 3
+  client kinds > /dev/null
+  [[ $(asks app-1) == 0 ]] || fail "TRAEFIK_HOST='$wrong' takes the address"
+done
+check 'without TRAEFIK_HOST, or with a wrong one, the address stays where it is'
+
+holder old.test
+sleep 3
+client kinds
+[[ $(asks app-1) == 3 ]] || fail 'the address did not move'
+[[ $(client certificate) == "$certificate" ]] || fail 'another certificate'
+docker rm -f "$name-old" > /dev/null
+sleep 3
+[[ $(client certificate) == "$certificate" ]] || fail 'another certificate, after the other product is gone'
+docker restart "$name-traefik" > /dev/null
+sleep 5
+[[ $(client certificate) == "$certificate" ]] || fail 'another certificate, after Traefik was started again'
+[[ $(orders) == 1 ]] || fail "$(orders) certificates were ordered"
+check 'the address moves with its certificate, and none is ordered, also when the other product is gone and Traefik starts again'
+
+client once
+check 'nothing is sent to the app twice'
+
+for away in 1 4; do
+  (ulimit -n 20000; client burst) & sender=$!
+  sleep 3
+  docker stop -t 0 "$name-app-1" > /dev/null
+  sleep "$away"
+  docker start "$name-app-1" > /dev/null
+  echo "  the app was away for $away s"
+  wait "$sender" || fail "a server that sends 500 requests a second loses some"
+done
+check 'a server that sends 500 requests a second loses nothing while the app is away, if it tries again'
+
+used() { docker stats --no-stream --format '{{.MemUsage}}' "$name-traefik" | cut -d/ -f1; }
+echo "  memory of Traefik: $(used)"
+attack() { # connections addresses [must]
+  local place
+  for ((place = 1; place <= $2; place++)); do
+    docker run -d "${own[@]}" --memory 700m --ulimit nofile=20000:20000 --name "$name-attack-$1-$2-$place" --network "$name" -e "ADDRESS=$name-traefik" \
+      -v "$PWD/deploy/test/hold.py:/hold.py:ro" mirror.gcr.io/library/python:3.13-alpine python /hold.py client old.test 443 slow "$1" > /dev/null
+  done
+  sleep 8
+  echo "  $1 slow connections from each of $2 addresses; memory of Traefik: $(used)"
+  # Many addresses can use up what is there. Then this only measures.
+  client normal ${3:+"$3"}
+  for ((place = 1; place <= $2; place++)); do docker wait "$name-attack-$1-$2-$place" > /dev/null; docker logs "$name-attack-$1-$2-$place"; done
+}
+attack 750 1 must
+attack 3000 1 must
+check 'a few addresses with many slow connections do not stop others'
+attack 750 3 must
+attack 600 9
+sleep 3
+client normal must
+[[ $(docker inspect -f '{{.State.OOMKilled}} {{.RestartCount}}' "$name-traefik") == 'false 0' ]] || fail 'Traefik ended'
+check 'Traefik survives many addresses with slow connections, and serves normally after them'

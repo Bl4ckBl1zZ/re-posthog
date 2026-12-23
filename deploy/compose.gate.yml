@@ -24,10 +24,12 @@ services:
     cap_add: [NET_BIND_SERVICE]
     mem_limit: 192m
     pids_limit: 256
+    # Connections. More of them wait in the kernel, so that what is held fits in the memory:
+    # each takes about 0.15 MB while the app is away.
     ulimits:
-      nofile: { soft: 65536, hard: 65536 }
+      nofile: { soft: 1024, hard: 1024 }
     environment:
-      GOMEMLIMIT: 150MiB
+      GOMEMLIMIT: 100MiB
       CADDYFILE: |
         {
           admin off
@@ -45,18 +47,10 @@ services:
           reverse_proxy ${GATE_UPSTREAM:-${COMPOSE_PROJECT_NAME}-app-1}:8000 {
             # By this name, since in a panel other stacks can have an `app` in the same network.
             # A request that found no app waits for it.
-            lb_try_duration 30s
+            lb_try_duration 10s
             lb_try_interval 100ms
-            # One that broke off is sent again if that does no harm: an event keeps its
-            # uuid, and a uuid is stored once. For that, bodies up to this size are kept.
-            request_buffers 1MiB
-            lb_retry_match {
-              method GET HEAD OPTIONS
-            }
-            lb_retry_match {
-              method POST
-              path /batch /batch/ /capture /capture/ /e /e/ /track /track/ /engage /engage/ /s /s/ /i/v0/* /i/v1/* /flags /flags/ /decide /decide/
-            }
+            # Bodies are never kept: a stranger could fill the memory with them. So a POST
+            # whose connection breaks gets a 502, after which SDKs try again.
             # As the proxy in front sent it, so that TRUSTED_PROXIES is the same without a gate.
             header_up X-Forwarded-For {header.X-Forwarded-For}
             transport http {

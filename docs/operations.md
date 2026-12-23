@@ -37,55 +37,90 @@ is in a private network, which this server does not call`, allow it: set
 under *Environment* in Dokploy and deploy. See [configuration.md](configuration.md).
 
 ### Events during an update or a restart
-Two servers cannot share the disk log, so the old app stops before the new one starts. For
-about half a second nothing listens. posthog-node keeps events after a refused connection, but
-drops them after any answer with an error, and a proxy answers 502 or 404 for the app. So the
-proxy should hold requests until the app is back:
+Two servers cannot share the disk log, so the old app stops before the new one starts. For 0.5
+to 1 s nothing listens. Migrations do not make it longer: the port opens before them, and events
+are accepted while they run (tried with one of 60 s).
+
+What an SDK does then depends on the answer:
+
+| | Connection refused | 502, 503, 504 | 404 |
+|---|---|---|---|
+| posthog-js | tries 3 times more | 10 times, for more than an hour | **drops the events** |
+| posthog-node | 3 times, then keeps them for the next batch | 3 times, 3 s apart | **drops them** |
+| posthog-python | 3 times, within seconds | the same | the same |
+
+So the proxy in front should hold requests until the app is back, and must not answer 404:
 
 | Proxy | What to do |
 |---|---|
-| Traefik in Dokploy | It cannot wait either. Use the gate, below |
+| Traefik in Dokploy | Set `TRAEFIK_HOST` to the domain, see [install.md](install.md#dokploy) |
 | Caddy | The lines in [install.md](install.md#2-reverse-proxy) |
-| nginx, others | They cannot wait. Use the gate, below |
+| nginx, others | They cannot wait. Turn on the gate, below |
 
-Measured with `deploy/test/gap.sh`, with 10 events per second from each SDK and 20 requests
-per second that are never tried again. Restart / update, the range of several runs:
+Measured with `deploy/test/gap.sh`: 10 events per second from each SDK, and 20 requests per
+second that are never tried again. An update or a restart:
 
-| | Requests that failed | Lost by posthog-node | by posthog-python |
-|---|---|---|---|
-| No proxy | 8-11 / 10-20 | 0 / 0 | 0 / 0 |
-| Caddy or nginx that does not wait | 9 / 12-15 | 0 / 0-5 | 0 / 0 |
-| Traefik with only the domain of the app | 4-44 / 42-50 | 0-13 / 11-12 | 0 / 0-50 |
-| Caddy with the lines, or the gate | 0 / 0 | 0 / 0 | 0 / 0 |
+| | Requests that failed | Lost by posthog-node | by posthog-python | by posthog-js |
+|---|---|---|---|---|
+| No proxy | 8-25 refused | 0 | 0-11 | 0 |
+| Caddy or nginx that does not wait | 9-26 with 502 | 0-5 | 0-11 | 0 |
+| Traefik with only the domain in Dokploy | 40 with 404, 3-18 with 502 | 8-17 | 0-50 | 0 |
+| Traefik with `TRAEFIK_HOST` | 0 | 0 | 0 | 0 |
+| Caddy with the lines | 1-3 with 502 | 0 | 0 | 0 |
+| The gate | 0 | 0 | 0 | 0 |
 
-One restart took 4.5 s, on a busy machine. Then 35 to 50 events were lost by each server SDK
-without a proxy that waits (posthog-node without any proxy: none), and none with one.
-posthog-js lost nothing in any case. Nothing was stored twice.
+Nothing was counted twice in any run. The same in a real Dokploy with `TRAEFIK_HOST`: a deployment, restarts, a crash, a
+restart of ClickHouse, and a deployment that replaces Postgres: 0 of 1,145 requests failed, and no SDK lost anything.
+Not settled yet: of the events that posthog-js sends in the moment a page is left, that test lost some, with and without a
+deployment has not been compared.
 
-Traefik forgets the route of a container that is away and answers 404. Its `retry` middleware
-cannot repeat a request without a route.
+**How long the app may be away:** about 20 s, with `TRAEFIK_HOST` or the lines for Caddy. That lost
+nothing. After 40 s, posthog-python had lost 50 events with both, and posthog-node 5 with Caddy; with
+the gate nothing was lost. An update takes 1 s. Without a proxy that waits, posthog-python loses
+events from 5 s on.
 
-Requests that did not reach the app are sent again, for up to 30 s. If the connection broke in the
-middle, only reads and events are. That does not double events: an event has a uuid, and a uuid
-is stored once. The exception is a client that sends no uuid (the SDKs do) in the moment in
-which the app is killed after it stored the event and before it answered.
+**Traefik.** With only the domain in Dokploy, it sends requests to the address of the old container for up to
+2 s after that has stopped. In the network of Dokploy nobody answers there, not even with a refusal, so these requests
+hang for 30 s and get a 504. Then Traefik forgets the domain, and answers 404. `TRAEFIK_HOST` gives it another
+way, which goes before all domains in Dokploy and asks for the container by its name. If that is away, this fails at once, and
+Traefik tries again until the app is back. The way is a label of the Postgres container, because that one stays, but it leads to
+port 8000 of the app, and Postgres stays in its own network. It works while Postgres restarts
+too. The domain in Dokploy must stay. It needs Traefik 3.8, as in Dokploy 0.31.
+
+Traefik serves your other sites too, so at most 4,000 requests go this way at a time, 500 of them from one
+address. More get a 503, never a 429, since posthog-js drops events after that. A request that waits takes about 0.1 MB
+of Traefik's memory, and none waits longer than 10 s. Large bodies stay with the sender. A request is only tried again
+while no connection to the app was made, so nothing arrives twice. Do not add `retry.status` to the labels: Traefik
+then takes the memory for the largest body for every request, also a small one.
+
+*Behind Cloudflare or another proxy,* all visitors come from few addresses and share the 500. Tell Traefik to trust
+that proxy: in Dokploy, under *Traefik File System*, in `traefik.yml`, below `websecure`:
+
+    forwardedHeaders:
+      trustedIPs: ["<the ranges of that proxy>"]
+
+and start Traefik again. Then set `TRAEFIK_DEPTH=1` and `TRUSTED_PROXIES=2` in the environment of this service, and
+the address of the visitor counts (not tried yet with a real Cloudflare). Without the first step, `TRAEFIK_DEPTH=1` puts all visitors together.
+
+**This does not limit Traefik itself.** Many large and slow uploads take its memory for any site it
+serves, with this stack or without: 2,000 connections with 1 MB each took 780 MB without `TRAEFIK_HOST`, and less with it.
 
 What remains:
 - `docker compose down`, and a restart of Docker or of the server.
 - The first update after an upgrade of Docker Compose can replace all containers, because the new
-  version may compare them in another way. A test in Dokploy found that; it took 14 s.
-- If the app is away for longer than 30 s, or longer than the client waits (posthog-node
-  10 s, posthog-python 15 s), requests fail. posthog-js tries again for longer.
+  version may compare them in another way. It took 14 s in a test.
 
-**The gate** is a fourth service, a Caddy with 20 MB of memory, and off by default. It holds
-requests in front of the app, and an update does not replace it.
+**The gate** is an optional fourth service, a Caddy with a limit of 192 MB, usually about 20 MB. It
+holds requests in front of the app, and an update does not replace it.
 
     ./analytics install --gate 127.0.0.1:8001     # then let the proxy use this address
     ./analytics install --gate off                # after the proxy uses the app again
 
 Neither restarts the app, and both addresses work at the same time, so nothing is lost if the
-proxy is changed in between. `TRUSTED_PROXIES` stays as it is. In Dokploy, choose
-`deploy/compose.gate.yml` as the compose path and the service `gate` for the domain.
+proxy is changed in between. `TRUSTED_PROXIES` stays as it is. It has about 1,000 connections, so
+that what it holds fits in its memory; somebody who opens more while the app is away makes others
+wait. In Dokploy, choose `deploy/compose.gate.yml` as the compose path and the service `gate` for
+the domain, and leave `TRAEFIK_HOST` empty.
 
 ## When the databases do not work
 
