@@ -1,6 +1,5 @@
 import { useNavigate, useSearch } from '@tanstack/react-router'
 
-import { useCurrentProject } from '@/app/session'
 import type { PropertyFilter } from '@/components/property-filter'
 
 import type { WebSearch } from './search'
@@ -13,9 +12,7 @@ export interface WebState {
 }
 
 export function useWebState(): WebState {
-  const { team } = useCurrentProject()
-  const inAddress = useSearch({ from: '/signed-in/project/$teamId/web' })
-  const search = { ...inAddress, external: inAddress.external ?? team.test_account_filters_default_checked }
+  const search = useSearch({ from: '/signed-in/project/$teamId/web' })
   const navigate = useNavigate()
   const change = (part: Partial<WebSearch>) =>
     void navigate({ to: '.', search: (before) => ({ ...before, ...part }), replace: true })
