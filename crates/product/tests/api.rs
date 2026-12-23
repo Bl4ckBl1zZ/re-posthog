@@ -939,6 +939,7 @@ async fn search_and_home() {
         "INSERT INTO early_access_features (team_id, name, stage) VALUES ($1, 'New cart', 'beta')",
         "WITH flag AS (INSERT INTO feature_flags (team_id, key) VALUES ($1, 'exp-1') RETURNING id)
          INSERT INTO experiments (team_id, feature_flag_id, name) SELECT $1, id, 'Short cart' FROM flag",
+        "INSERT INTO surveys (id, team_id, name) VALUES (gen_random_uuid(), $1, 'Why no cart?')",
         "INSERT INTO error_issues (id, team_id, name, description)
          VALUES (gen_random_uuid(), $1, 'TypeError', 'cart is undefined')",
         "INSERT INTO ai_prompts (team_id, name, version, prompt, description)
@@ -950,7 +951,7 @@ async fn search_and_home() {
     let found = api.ok("GET", "search/?q=cart", Value::Null).await;
     let ids = found["results"].as_array().unwrap().iter();
     let ids: Vec<_> = ids.map(|row| (&row["type"], &row["result_id"])).collect();
-    assert_eq!(ids.len(), 5, "{found}");
+    assert_eq!(ids.len(), 6, "{found}");
     assert!(ids.contains(&(&json!("prompt"), &json!("cart-help"))));
     assert!(ids.contains(&(&json!("session_recording_playlist"), &json!("pl1"))));
 
