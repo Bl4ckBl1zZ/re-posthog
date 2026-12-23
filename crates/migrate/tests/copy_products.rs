@@ -340,6 +340,7 @@ async fn reports_exports_and_prompts(fixture: &Fixture, found: &[String]) {
     let expected = json!({"access_key_id": "made-up-id", "secret_access_key": "made-up-key"});
     assert_eq!(keys, expected);
     has(found, "warning batch_exports [S3]", "stay switched off");
+    has(found, "warning batch_exports [S3]", "until a day");
     has(found, "warning batch_exports [Snowflake]", "does not have");
 
     let prompts = "SELECT p.version, p.prompt, p.config, l.label FROM ai_prompts p \
@@ -592,7 +593,8 @@ async fn the_cutover(fixture: &Fixture, data: &std::path::Path, key: &str) {
         "- Alert in Slack (#alerts, project ",
         "- Channel (#general, project ",
         "- Sales (template-hubspot, project ",
-        "- To S3 (exports, project ",
+        "- To S3 (exports, until 2030-01-31 00:00 UTC, project ",
+        "not before its first day, and switch it off after its last.",
         "- To Snow (Snowflake, project ",
         "- Judged long ago (project ",
         "- On call\n",
@@ -683,7 +685,10 @@ async fn prepared(name: &str, files: &std::path::Path) -> Fixture {
         .sql(&format!(
             "INSERT INTO posthog_batchexportdestination VALUES \
              ('00000000-0000-4000-8000-000000000951', 'S3', '{config}', '2025-01-01Z'), \
-             ('00000000-0000-4000-8000-000000000952', 'Snowflake', '{{}}', '2025-01-01Z')"
+             ('00000000-0000-4000-8000-000000000952', 'Snowflake', '{{}}', '2025-01-01Z'); \
+             ALTER TABLE posthog_batchexport ADD timezone varchar(240) NOT NULL DEFAULT 'UTC', \
+                 ADD interval_offset int, ADD start_at timestamptz, ADD end_at timestamptz; \
+             UPDATE posthog_batchexport SET end_at = '2030-01-31Z' WHERE name = 'To S3'"
         ))
         .await;
     fixture
@@ -704,7 +709,8 @@ async fn newer_products_arrive_and_wait_for_the_cutover() {
     has(&found, "info destinations []", "(5)");
     has(&found, "info destinations []", "cutover --finish");
     has(&found, "info alerts []", "(2)");
-    has(&found, "warning batch_exports", "(2)");
+    has(&found, "warning batch_exports []", "(2)");
+    has(&found, "warning batch_exports [times]", "(1)");
     accept(&fixture).await;
     let found = step(&fixture, "copy").await;
 

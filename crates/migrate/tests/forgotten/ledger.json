@@ -102,12 +102,6 @@
       ]
     },
     "posthog_batchexport": {
-      "lost": {
-        "end_at": "does not run after",
-        "interval_offset": "hour or day at which it runs",
-        "start_at": "does not run before",
-        "timezone": "zone of the day of an export"
-      },
       "own": [
         "source_id",
         "last_paused_at",
@@ -291,7 +285,6 @@
       "lost": {
         "has_enriched_analytics": "more events about its use",
         "last_modified_by_id": "who has changed it last",
-        "rollback_conditions": "switches the flag off by itself when errors or a number rise",
         "usage_dashboard_id": "link to the dashboard with its use"
       },
       "own": [

@@ -232,7 +232,9 @@ open, before you finish. What is done already is not in it.
 
 1. Slack: make an app with incoming webhooks, and enter an address for each channel at the destinations,
    subscriptions and alerts that are named.
-2. Batch exports: check the bucket, the folder, the format and the access key, then switch each one on.
+2. Batch exports: check the bucket, the folder, the format and the access key. An hour, a time zone and a first
+   or last day do not come along, and the list names them: files here are for whole hours or days in UTC. Then
+   switch each one on, not before its first day, and switch it off after its last.
 3. Destinations without a template here, such as HubSpot: make them again as a webhook or an HTTP request.
    Those with something that does not exist here are off, and their page says what to change.
 4. Experiments: make the metrics again that have the note.

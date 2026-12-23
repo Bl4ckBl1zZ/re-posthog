@@ -121,6 +121,7 @@ pub async fn acting(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
                       Switch them on by hand";
         section.warn("batch_exports", "", reason, exports);
     }
+    export_times(ctx, section).await?;
 
     waiting.retain(|_, count| *count > 0);
     for (what, count) in &waiting {
@@ -133,6 +134,45 @@ pub async fn acting(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
         .map(|(what, count)| vec![json!(what), json!(count)]);
     section.table("Waits for the cutover", &["what", "on now"], rows.collect());
     by_name(ctx, section).await
+}
+
+/// Exports to S3 that do not just run for each hour or day in UTC. An older version does not
+/// have all of the columns.
+async fn export_times(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
+    const TABLE: &str = "posthog_batchexport";
+    // As `copy::batch_exports::times` reads them.
+    let settings = [
+        (
+            "timezone",
+            "(\"interval\" IN ('day', 'week') AND coalesce(nullif(timezone, ''), 'UTC') <> 'UTC')",
+        ),
+        (
+            "interval_offset",
+            "(\"interval\" IN ('day', 'week') AND coalesce(interval_offset, 0) > 0)",
+        ),
+        ("start_at", "coalesce(start_at > now(), false)"),
+        ("end_at", "end_at IS NOT NULL"),
+    ];
+    let settings = settings
+        .iter()
+        .filter(|(name, _)| ctx.schema.has(TABLE, name));
+    let settings = settings.map(|(_, sql)| *sql).collect::<Vec<_>>();
+    if settings.is_empty() {
+        return Ok(());
+    }
+    let condition = format!(
+        "NOT deleted AND NOT paused AND ({}) AND destination_id IN (SELECT id \
+         FROM posthog_batchexportdestination WHERE type IN ('S3', 'AwsS3', 'S3Compatible'))",
+        settings.join(" OR ")
+    );
+    let found = ctx.found(TABLE, &condition).await;
+    if let Some(found) = answer(section, TABLE, found)? {
+        let reason = "run at an hour of their own, in a time zone, or only from or until a day. That \
+                      is not copied: here they run for whole hours or days in UTC, until somebody \
+                      switches them off. `migrate cutover` lists them with their times";
+        section.warn("batch_exports", "times", reason, found);
+    }
+    Ok(())
 }
 
 /// What somebody has to finish by hand, with its name and channel. Only in the report of this
