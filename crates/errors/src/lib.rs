@@ -28,10 +28,11 @@ use app_core::jobs::JobHandler;
 pub use api::routes;
 pub use process::{EVENT, Item, Outcome, Patience, Processor};
 pub use reader::{COMMAND as READER, read_source_map};
+pub use rules::left_out as rules_left_out;
 
 /// Whether rules can use these filters.
 pub fn knows_filter(filters: &serde_json::Value) -> bool {
-    rules::Filter::read(filters).is_ok()
+    rules::Filter::read(filters, &mut Default::default()).is_ok()
 }
 
 /// Handlers for the background jobs of this module.

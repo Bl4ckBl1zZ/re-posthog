@@ -4,15 +4,14 @@
 //! ClickHouse, since they decide before an event is stored.
 
 use app_core::ids::TeamId;
-use regex::{Regex, RegexBuilder};
+use app_core::patterns::{self, Budget, LeftOut, MAX_STORED, Pattern};
+use futures::TryStreamExt as _;
 use serde_json::{Map, Value};
 use sqlx::types::Json;
 use uuid::Uuid;
 
 const MAX_DEPTH: usize = 5;
 const MAX_FILTERS: usize = 100;
-/// Of a compiled pattern.
-const MAX_PATTERN: usize = 1 << 20;
 
 /// Whether a user can see the project of the environment `$1`.
 macro_rules! can_see {
@@ -51,35 +50,77 @@ struct Row {
     sampling_rate: f64,
     severity: Option<String>,
     tag: Option<String>,
-    filters: Json<Value>,
+    /// None if they are too large.
+    filters: Option<Json<Value>>,
+}
+
+/// Rules of a team.
+#[derive(Default)]
+struct Loaded {
+    rules: Vec<Rule>,
+    left_out: Vec<(Uuid, LeftOut)>,
+    budget: Budget,
 }
 
 /// All rules of a team, in their order. Broken ones, such as from an older version, are
-/// left out.
+/// left out, and so are those for which there is no memory.
 pub async fn load(db: &sqlx::PgPool, team: TeamId) -> sqlx::Result<Vec<Rule>> {
+    let loaded = read(db, team, None).await?;
+    patterns::warn_left_out("exceptions", team, loaded.left_out.len());
+    Ok(loaded.rules)
+}
+
+/// Rules that do nothing.
+pub async fn left_out(db: &sqlx::PgPool, team: TeamId) -> sqlx::Result<Vec<(Uuid, LeftOut)>> {
+    let _one = patterns::one_at_a_time().await;
+    Ok(read(db, team, None).await?.left_out)
+}
+
+/// Checks the filters of a rule, new or in place of `id`, together with all other rules. The
+/// error is for the person who writes it.
+pub async fn check(
+    db: &sqlx::PgPool,
+    team: TeamId,
+    id: Option<Uuid>,
+    filters: &Value,
+) -> sqlx::Result<Result<(), String>> {
+    let _one = patterns::one_at_a_time().await;
+    let mut others = read(db, team, id).await?;
+    Ok(Filter::read(filters, &mut others.budget).map(|_| ()))
+}
+
+async fn read(db: &sqlx::PgPool, team: TeamId, without: Option<Uuid>) -> sqlx::Result<Loaded> {
     // Nobody gets new issues of a project that they cannot see any more.
-    let rows: Vec<Row> = sqlx::query_as(concat!(
+    let mut rows = sqlx::query_as::<_, Row>(concat!(
         "SELECT id, kind, CASE WHEN ",
         can_see!("assignee_id"),
-        " THEN assignee_id END AS assignee_id, sampling_rate, severity, tag, filters \
+        " THEN assignee_id END AS assignee_id, sampling_rate, severity, tag, \
+         CASE WHEN octet_length(filters::text) <= $2 THEN filters END AS filters \
          FROM error_rules \
-         WHERE team_id = $1 ORDER BY order_key, created_at, id",
+         WHERE team_id = $1 AND id IS DISTINCT FROM $3 ORDER BY order_key, created_at, id",
     ))
     .bind(team)
-    .fetch_all(db)
-    .await?;
-    let rules = rows.into_iter().filter_map(|row| {
-        Some(Rule {
-            id: row.id,
-            kind: row.kind,
-            assignee: row.assignee_id,
-            sampling_rate: row.sampling_rate,
-            severity: row.severity,
-            tag: row.tag,
-            filter: Filter::read(&row.filters.0).ok()?,
-        })
-    });
-    Ok(rules.collect())
+    .bind(MAX_STORED)
+    .bind(without)
+    // One by one, as all together can be large.
+    .fetch(db);
+    let mut loaded = Loaded::default();
+    while let Some(row) = rows.try_next().await? {
+        let filters = row.filters.map_or(Value::Null, |filters| filters.0);
+        match Filter::read(&filters, &mut loaded.budget) {
+            Ok(filter) => loaded.rules.push(Rule {
+                id: row.id,
+                kind: row.kind,
+                assignee: row.assignee_id,
+                sampling_rate: row.sampling_rate,
+                severity: row.severity,
+                tag: row.tag,
+                filter,
+            }),
+            Err(_) => loaded.left_out.push((row.id, loaded.budget.why())),
+        }
+    }
+    Ok(loaded)
 }
 
 impl Rule {
@@ -111,15 +152,16 @@ enum Test {
     Equals(Vec<String>),
     /// In lower case.
     Contains(Vec<String>),
-    Matches(Vec<Regex>),
+    Matches(Vec<Pattern>),
     Compare(std::cmp::Ordering, bool, f64),
 }
 
 impl Filter {
     /// The error is for the person who writes the rule.
-    pub fn read(filters: &Value) -> Result<Self, String> {
+    pub fn read(filters: &Value, budget: &mut Budget) -> Result<Self, String> {
+        budget.rule(filters.to_string().len())?;
         let mut count = 0;
-        let filter = Self::nested(filters, 0, &mut count)?;
+        let filter = Self::nested(filters, 0, &mut count, budget)?;
         match count {
             0 => Err("A rule needs at least one filter.".to_owned()),
             1..=MAX_FILTERS => Ok(filter),
@@ -127,15 +169,22 @@ impl Filter {
         }
     }
 
-    fn nested(filter: &Value, depth: usize, count: &mut usize) -> Result<Self, String> {
+    fn nested(
+        filter: &Value,
+        depth: usize,
+        count: &mut usize,
+        budget: &mut Budget,
+    ) -> Result<Self, String> {
         if depth > MAX_DEPTH {
             return Err("The filters are nested too deeply.".to_owned());
         }
         let Some(values) = filter.get("values").and_then(Value::as_array) else {
             *count += 1;
-            return Ok(Self::One(Condition::read(filter)?));
+            return Ok(Self::One(Condition::read(filter, budget)?));
         };
-        let all = values.iter().map(|one| Self::nested(one, depth + 1, count));
+        let all = values
+            .iter()
+            .map(|one| Self::nested(one, depth + 1, count, budget));
         let all = all.collect::<Result<Vec<_>, _>>()?;
         match filter["type"].as_str().unwrap_or("AND") {
             kind if kind.eq_ignore_ascii_case("and") => Ok(Self::All(all)),
@@ -155,7 +204,7 @@ impl Filter {
 }
 
 impl Condition {
-    fn read(filter: &Value) -> Result<Self, String> {
+    fn read(filter: &Value, budget: &mut Budget) -> Result<Self, String> {
         let kind = filter["type"].as_str().unwrap_or("event");
         if kind != "event" {
             return Err("Rules can only use properties of the event.".to_owned());
@@ -177,10 +226,8 @@ impl Condition {
                 Test::Contains(texts().iter().map(|text| text.to_lowercase()).collect())
             }
             "regex" | "not_regex" => {
-                let patterns = texts().into_iter().map(|pattern| {
-                    let pattern = RegexBuilder::new(&pattern).size_limit(MAX_PATTERN).build();
-                    pattern.map_err(|_| "This is not a valid regular expression.".to_owned())
-                });
+                let texts = texts();
+                let patterns = texts.iter().map(|text| budget.pattern(text, false));
                 Test::Matches(patterns.collect::<Result<_, _>>()?)
             }
             "gt" | "gte" | "lt" | "lte" => {
@@ -262,7 +309,7 @@ mod tests {
             {"key": key, "operator": operator, "value": value, "type": "event"}]});
         let properties = json!({"$exception_types": ["TypeError", "Error"], "n": 5,
             "url": "https://a.com/Shop", "$exception_handled": false});
-        let filter = Filter::read(&filter).unwrap();
+        let filter = Filter::read(&filter, &mut Budget::default()).unwrap();
         filter.matches(properties.as_object().unwrap())
     }
 
@@ -292,7 +339,7 @@ mod tests {
         let one = |value: &str| json!({"key": "a", "value": value, "type": "event"});
         let any = json!({"type": "OR", "values": [one("1"), {"type": "AND",
             "values": [one("2"), {"key": "b", "operator": "is_set"}]}]});
-        let filter = Filter::read(&any).unwrap();
+        let filter = Filter::read(&any, &mut Budget::default()).unwrap();
         let matches = |properties: Value| filter.matches(properties.as_object().unwrap());
         assert!(matches(json!({"a": 1})));
         assert!(!matches(json!({"a": 2})));
@@ -301,7 +348,7 @@ mod tests {
 
     #[test]
     fn what_cannot_be_saved() {
-        let read = |filter: Value| Filter::read(&filter).is_err();
+        let read = |filter: Value| Filter::read(&filter, &mut Budget::default()).is_err();
         assert!(read(json!({"type": "AND", "values": []})));
         assert!(read(json!({"key": "a", "operator": "regex", "value": "("})));
         assert!(read(json!({"key": "a", "operator": "exact"})));

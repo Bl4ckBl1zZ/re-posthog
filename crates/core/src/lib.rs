@@ -27,6 +27,7 @@ pub mod migration;
 pub mod network;
 pub mod outgoing;
 pub mod password;
+pub mod patterns;
 pub mod persons;
 pub mod query;
 pub mod schema;

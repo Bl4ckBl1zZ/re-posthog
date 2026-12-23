@@ -24,6 +24,8 @@ hmac.workspace = true
 lettre.workspace = true
 pbkdf2.workspace = true
 rand.workspace = true
+# As `regex` has them.
+regex-automata = { workspace = true, features = ["std", "syntax", "meta", "nfa", "hybrid", "unicode", "perf"] }
 reqwest.workspace = true
 scrypt.workspace = true
 serde.workspace = true

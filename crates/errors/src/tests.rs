@@ -6,6 +6,7 @@ use std::time::Duration;
 use app_core::context::Context;
 use app_core::ids::UserId;
 use app_core::jobs::JobHandler as _;
+use app_core::patterns::LeftOut;
 use app_core::teams::Team;
 use app_core::testing::{self, FakeAuth, FakeTeams, MemoryBlobs, MemoryPersons, RecordedJobs};
 use app_query::engine::Engine;
@@ -1559,6 +1560,75 @@ async fn rules() {
     }
     let nobody = json!({"filters": filters("a", "b")});
     s.refused("rules/assignment_rules", nobody).await;
+}
+
+/// A short pattern can take a megabyte, and the rules are loaded with every batch.
+#[tokio::test]
+async fn rules_have_a_limit_for_memory() {
+    let s = setup().await;
+    let many = |pattern: &str, count: usize| {
+        json!({"filters": {"type": "AND", "values": [{"type": "event", "key": "$exception_values",
+            "operator": "regex", "value": vec![pattern; count]}]}})
+    };
+    let large = |count: usize| many(r"\w{20}", count);
+    let path = "rules/suppression_rules";
+    let caller = s.team.id.0.to_string();
+    let detail = async |body: Value| {
+        let answer = s.request(Method::POST, path, &caller, body).await;
+        assert_eq!(answer.status, 400, "{}", answer.body);
+        answer.body["detail"].as_str().unwrap().to_owned()
+    };
+    let error = detail(many("^noise$", 101)).await;
+    assert!(error.contains("at most 100"), "{error}");
+    for count in [60, 1000] {
+        let error = detail(large(count)).await;
+        assert!(error.contains("too much memory"), "{error}");
+    }
+    let first = s.ask(Method::POST, path, large(10)).await;
+    // Too much only together with the first, unless it takes its place.
+    s.refused(path, large(12)).await;
+    let first = format!("{path}/{}", first["id"].as_str().unwrap());
+    s.ask(Method::PATCH, &first, large(12)).await;
+    s.ask(Method::DELETE, &first, Value::Null).await;
+    // Postgres writes it with more spaces, but what was saved is also loaded.
+    let mut long = json!({"filters": filters("$exception_values", "")});
+    long["filters"]["values"][0]["value"] = json!(vec!["a"; 24_000]);
+    let long = s.ask(Method::POST, path, long).await;
+    let left_out = crate::rules_left_out(&s.context.postgres, s.team.id).await;
+    assert_eq!(left_out.unwrap(), []);
+    let long = format!("{path}/{}", long["id"].as_str().unwrap());
+    s.ask(Method::DELETE, &long, Value::Null).await;
+
+    // As an older version stored them. The last is small, but there is no memory left.
+    let small = json!({"filters": filters("$exception_values", "noise")});
+    for (place, filters) in [large(5), many("^noise$", 300), large(60), small]
+        .iter()
+        .enumerate()
+    {
+        sqlx::query(
+            "INSERT INTO error_rules (team_id, kind, filters, order_key) \
+             VALUES ($1, 'suppression', $2, $3)",
+        )
+        .bind(s.team.id)
+        .bind(&filters["filters"])
+        .bind(place as i32)
+        .execute(&s.context.postgres)
+        .await
+        .unwrap();
+    }
+    let left_out = crate::rules_left_out(&s.context.postgres, s.team.id);
+    let left_out: Vec<LeftOut> = left_out.await.unwrap().iter().map(|one| one.1).collect();
+    let expected = [LeftOut::Unreadable, LeftOut::NoMemory, LeftOut::NoMemory];
+    assert_eq!(left_out, expected);
+    let now = Utc::now();
+    // The first still works, and the others stop nothing.
+    let long = "a".repeat(30);
+    assert!(s.process(&error_of(&long), now).await.is_none());
+    assert!(s.process(&error_of("noise"), now).await.is_some());
+}
+
+fn error_of(value: &str) -> Value {
+    json!({"$exception_list": [{"type": "E", "value": value}]})
 }
 
 /// Anybody can name maps that are stored, and as many as they like.

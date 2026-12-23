@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::issues::{Assignee, Severity, check_tag};
 use super::{Body, READ, WRITE, check_text, read_body, record};
-use crate::rules::Filter;
+use crate::rules;
 
 const SCOPE: &str = "ErrorTrackingRule";
 const MAX_RULES: i64 = 200;
@@ -100,11 +100,12 @@ impl RuleInput {
         &self,
         context: &Context,
         team: TeamId,
-        kind: Kind,
+        (kind, id): (Kind, Option<Uuid>),
     ) -> Result<Option<Option<i64>>, ApiError> {
         if let Some(filters) = &self.filters {
             let wrong = |detail| ApiError::invalid("filters", detail);
-            Filter::read(filters).map_err(wrong)?;
+            let checked = rules::check(&context.postgres, team, id, filters).await?;
+            checked.map_err(wrong)?;
             if filters.to_string().contains("\\u0000") {
                 return Err(ApiError::invalid("filters", "NUL is not allowed."));
             }
@@ -213,7 +214,7 @@ pub async fn create(
     let access = context.auth.team(&headers, team, WRITE).await?;
     let team = access.team.id;
     let input = read_body(body)?;
-    let assignee = input.check(&context, team, kind).await?.flatten();
+    let assignee = input.check(&context, team, (kind, None)).await?.flatten();
     let filters = input.filters.as_ref();
     let filters = filters.ok_or_else(|| ApiError::invalid("filters", "Add a filter."))?;
     if kind == Kind::Assignment && assignee.is_none() {
@@ -272,7 +273,7 @@ pub async fn update(
     let access = context.auth.team(&headers, team, WRITE).await?;
     let team = access.team.id;
     let input = read_body(body)?;
-    let assignee = input.check(&context, team, kind).await?;
+    let assignee = input.check(&context, team, (kind, Some(id))).await?;
     if kind == Kind::Assignment && assignee == Some(None) {
         return Err(ApiError::invalid("assignee", "Pick somebody."));
     }
