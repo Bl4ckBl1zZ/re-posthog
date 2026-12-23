@@ -101,9 +101,13 @@ jumps, and for every eighth to tenth of the other runs.
 | Clock of the app up to 3 days off, 3 seeds | `c4476fa7` | 67,500 of 67,500 | 675 of 675 | 0 | 0 |
 | Random kills of the three and power cuts, 7 seeds of 8 minutes, 301 disturbances, 53 of them power cuts | `c4476fa7` | 1,008,000 of 1,008,000 | 10,080 of 10,080 | 0 | 0 |
 | Every kind of disturbance once: hanging and slow databases, full disks, kills during a change of the schemas, and the above | master of that day | 86,700 of 86,700 | | 0 | 0 |
+| The same again, with exceptions, AI events, logs and spans (867 of 867 each) | master of that day | 86,700 of 86,700 | 867 of 867 | 0 | 0 |
+| Power cut while the disks of all three are full, 3 times, and started without space: Postgres ended each time, ClickHouse twice, until there was space | master of that day | 24,300 of 24,300 | 243 of 243 | 0 | 0 |
+| Through the optional gate, 29 disturbances, 6 of them kill the gate too; no request stayed without an answer while only the app was down | master of that day | 103,500 of 103,500 | 1,035 of 1,035 | 0 | 0 |
 
-The last two rows, and the clock jumps, ran with the settings of `deploy/compose.yml`. Two of the seven seeds first broke
+The clock jumps and all rows below them ran with the settings of `deploy/compose.yml`. Two of the seven seeds first broke
 off, and compared nothing, because the test mounted a disk again that the machine had not released. They count only as repeated.
+The last three rows ran on virtual servers with 8 cores. In the row with full disks every second event was compared.
 
 **The disk log alone** ran against a simulated disk that loses power, fails and reorders what was not synced: 3,444,000 random
 cases in 75 minutes on `b74d19ab`, 0 failures. Shorter runs before had found three ways to lose events, all fixed: an
