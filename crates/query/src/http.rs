@@ -10,7 +10,7 @@ use app_core::ids::TeamId;
 use app_core::query::{Freshness, QueryRequest, Waits};
 use axum::Json;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
@@ -197,6 +197,11 @@ async fn run(
 /// The header with the name of a request.
 const NAME: &str = "x-query-id";
 
+#[derive(Debug, Deserialize)]
+struct Named {
+    name: String,
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 struct Turn {
     /// `null` if the query runs, or if there is none.
@@ -204,13 +209,14 @@ struct Turn {
 }
 
 /// Tells what a query of the same person waits for, by the `X-Query-Id` of its request.
-#[utoipa::path(get, path = "/api/environments/{team_id}/query/{name}/turn/",
-    operation_id = "getQueryTurn", params(("team_id" = i64, Path), ("name" = String, Path)),
+#[utoipa::path(get, path = "/api/environments/{team_id}/query/turn/",
+    operation_id = "getQueryTurn", params(("team_id" = i64, Path), ("name" = String, Query)),
     responses((status = 200, body = Turn), (status = 401, body = ErrorBody),
         (status = 404, body = ErrorBody)))]
 async fn turn(
     State(context): State<Context>,
-    Path((team, name)): Path<(TeamId, String)>,
+    Path(team): Path<TeamId>,
+    Query(Named { name }): Query<Named>,
     headers: HeaderMap,
 ) -> Result<Json<Turn>, ApiError> {
     let access = context.auth.team(&headers, team, READ).await?;

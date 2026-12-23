@@ -56,7 +56,7 @@ async function findAnswer(world: World, query: QueryNode, teamId: number): Promi
 }
 
 export const queries: MockFeature = (world) => ({
-  'GET /api/environments/:team/query/:name/turn/': () => ({ waits: queryAnswers(world).waits }),
+  'GET /api/environments/:team/query/turn/': () => ({ waits: queryAnswers(world).waits }),
   'POST /api/environments/:team/query/': async ({ params, body }) => {
     const { kept } = queryAnswers(world)
     const { query, refresh, ...overrides } = body as { query?: QueryNode; refresh?: unknown }

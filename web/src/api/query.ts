@@ -103,8 +103,8 @@ function useWaitsForLong(teamId: number, hash: string, isRunning: boolean): bool
     const ask = async () => {
       const name = names.get(hash)
       if (!name) return
-      const path = environmentPath(teamId, `query/${name}/turn/`)
-      const { waits } = await request<{ waits: string | null }>('GET', path)
+      const path = environmentPath(teamId, 'query/turn/')
+      const { waits } = await request<{ waits: string | null }>('GET', path, { query: { name } })
       if (!isOver) setWaiting(waits === 'for_long' ? hash : null)
     }
     // Without an answer it only says less.

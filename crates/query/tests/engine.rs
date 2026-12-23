@@ -1255,7 +1255,7 @@ async fn schema_of_the_editor() {
 #[tokio::test]
 async fn what_a_query_waits_for() {
     let (context, _, team) = setup(|_| {}).await;
-    let path = format!("/api/environments/{}/query/a-name/turn/", team.id);
+    let path = format!("/api/environments/{}/query/turn/?name=a-name", team.id);
     let auth = format!("Test {} member readonly", team.id);
     let (status, body) = get(&context, &path, Some(&auth)).await;
     assert_eq!(status, StatusCode::OK);
