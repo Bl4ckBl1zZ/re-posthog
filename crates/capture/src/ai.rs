@@ -75,9 +75,8 @@ pub async fn handle(context: Context, intake: Arc<Intake>, request: Request) -> 
 fn token(headers: &HeaderMap) -> Result<String, Reject> {
     let value = headers.get(header::AUTHORIZATION);
     let token = value.and_then(|value| value.to_str().ok()?.strip_prefix("Bearer "));
-    let token = token.ok_or_else(|| {
-        Reject::token("send the project token as Authorization: Bearer <token>")
-    })?;
+    let token = token
+        .ok_or_else(|| Reject::token("send the project token as Authorization: Bearer <token>"))?;
     match http::token_problem(token) {
         Some(problem) => Err(Reject::token(format!("API key is not valid: {problem}"))),
         None => Ok(token.to_owned()),
@@ -105,7 +104,9 @@ async fn parts(headers: &HeaderMap, body: Bytes) -> Result<(Parts, Vec<Value>), 
         let name = field.name().unwrap_or("unknown").to_owned();
         let kind = field.content_type().map(ToString::to_string);
         let encoding = field.headers().get(header::CONTENT_ENCODING);
-        let encoding = encoding.and_then(|value| value.to_str().ok()).map(str::to_owned);
+        let encoding = encoding
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
         match (&*name, &event) {
             ("event", Some(_)) => return Err(Reject::bad("Duplicate 'event' part found")),
             ("event", None) | ("event.properties", Some(_)) => {}
@@ -121,11 +122,15 @@ async fn parts(headers: &HeaderMap, body: Bytes) -> Result<(Parts, Vec<Value>), 
             }
         }
         let data = field.bytes().await.map_err(broken)?;
-        accepted.push(json!({"name": name, "length": data.len(), "content-type": kind,
-            "content-encoding": encoding}));
+        accepted.push(
+            json!({"name": name, "length": data.len(), "content-type": kind,
+            "content-encoding": encoding}),
+        );
         if name == "event" {
             if data.len() > MAX_EVENT_PART {
-                return Err(Reject::too_large(format_args!("{MAX_EVENT_PART} bytes in 'event'")));
+                return Err(Reject::too_large(format_args!(
+                    "{MAX_EVENT_PART} bytes in 'event'"
+                )));
             }
             event = Some(data);
         } else {
@@ -196,7 +201,9 @@ fn record(
     if !matches!(model.model, Some(Value::String(name)) if !name.is_empty()) {
         return Err(Reject::bad("Event properties must contain '$ai_model'"));
     }
-    let uuid = event.uuid.ok_or_else(|| Reject::bad("Event UUID is required"))?;
+    let uuid = event
+        .uuid
+        .ok_or_else(|| Reject::bad("Event UUID is required"))?;
     let uuid: Uuid = uuid
         .parse()
         .map_err(|error| Reject::bad(format!("Invalid UUID format: {error}")))?;

@@ -3,8 +3,8 @@ import { BotMessageSquare, Cable, MessageSquareCode } from 'lucide-react'
 import type { FeatureNav } from '@/app/nav'
 
 export const nav: FeatureNav = {
-  section: 'Analyse',
-  order: 35,
+  section: 'Observe',
+  order: 30,
   items: [
     {
       label: 'AI observability',

@@ -87,7 +87,8 @@ test('publishes a prompt and moves a label', async () => {
   await user.clear(label)
   await user.type(label, 'production')
   await user.click(screen.getByRole('button', { name: 'Set label' }))
-  expect(await screen.findByText(/on version 3/)).toBeTruthy()
+  const labels = screen.getByRole('list', { name: 'Labels' })
+  await waitFor(() => expect(labels.textContent).toContain('production on version 3'))
 })
 
 test('a colleague was faster', async () => {

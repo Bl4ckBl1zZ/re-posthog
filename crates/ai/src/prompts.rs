@@ -35,7 +35,10 @@ pub fn routes() -> OpenApiRouter<Context> {
         router = router
             .route(&format!("{base}{slash}"), get(list).post(create))
             .route(&format!("{name}{slash}"), get(read).patch(publish))
-            .route(&format!("{base}/resolve/name/{{name}}{slash}"), get(resolve))
+            .route(
+                &format!("{base}/resolve/name/{{name}}{slash}"),
+                get(resolve),
+            )
             .route(
                 &format!("{name}/labels/{{label}}{slash}"),
                 put(set_label).delete(remove_label),
@@ -317,9 +320,8 @@ async fn create(
         description: new.version_description,
     };
     let added = insert(&context, &access, &new.name, 1, content).await?;
-    let prompt = added.ok_or_else(|| {
-        ApiError::invalid("name", "There is a prompt with this name already.")
-    })?;
+    let prompt = added
+        .ok_or_else(|| ApiError::invalid("name", "There is a prompt with this name already."))?;
     Ok((StatusCode::CREATED, Json(prompt)))
 }
 
@@ -339,7 +341,10 @@ async fn insert(
 ) -> Result<Option<Prompt>, ApiError> {
     let description = content.description.map(|text| text.replace('\0', ""));
     let description = description.filter(|text| !text.trim().is_empty());
-    if description.as_ref().is_some_and(|text| text.chars().count() > 400) {
+    if description
+        .as_ref()
+        .is_some_and(|text| text.chars().count() > 400)
+    {
         let text = "Must be at most 400 characters.";
         return Err(ApiError::invalid("version_description", text));
     }
@@ -548,13 +553,19 @@ async fn newest(context: &Context, team: TeamId, name: &str) -> Result<Prompt, A
 fn edited(prompt: Value, edits: &[Edit]) -> Result<Value, ApiError> {
     let invalid = |text: String| ApiError::invalid("edits", text);
     let Value::String(mut text) = prompt else {
-        return Err(invalid("Only a prompt that is a text can be edited.".into()));
+        return Err(invalid(
+            "Only a prompt that is a text can be edited.".into(),
+        ));
     };
     if edits.is_empty() {
         return Err(invalid("Give at least one edit.".into()));
     }
     for (n, Edit { old, new }) in edits.iter().enumerate() {
-        let found = if old.is_empty() { 0 } else { text.matches(old.as_str()).count() };
+        let found = if old.is_empty() {
+            0
+        } else {
+            text.matches(old.as_str()).count()
+        };
         if found != 1 {
             let text = format!("`old` of edit {n} is there {found} times and must be there once.");
             return Err(invalid(text));
@@ -589,13 +600,19 @@ async fn publish(
     }
     let prompt = match (new.prompt, new.edits) {
         (Some(_), Some(_)) => {
-            return Err(ApiError::invalid("prompt", "Give `prompt` or `edits`, not both."));
+            return Err(ApiError::invalid(
+                "prompt",
+                "Give `prompt` or `edits`, not both.",
+            ));
         }
         (Some(prompt), None) => prompt,
         (None, Some(edits)) => edited(last.prompt, &edits)?,
         (None, None) if new.config.is_some() => last.prompt,
         (None, None) => {
-            return Err(ApiError::invalid("prompt", "Give `prompt`, `edits` or `config`."));
+            return Err(ApiError::invalid(
+                "prompt",
+                "Give `prompt`, `edits` or `config`.",
+            ));
         }
     };
     check(&prompt)?;

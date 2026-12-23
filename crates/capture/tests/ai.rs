@@ -43,7 +43,10 @@ async fn an_event_in_parts() {
     let server = server(&log);
     let long = "x".repeat(3_000_000);
     let properties = json!({"$ai_model": "m", "$ai_input": long}).to_string();
-    let body = form(&[("event", event().to_string()), ("event.properties", properties.clone())]);
+    let body = form(&[
+        ("event", event().to_string()),
+        ("event.properties", properties.clone()),
+    ]);
     let (status, answer) = sent(&server, TOKEN, body).await;
     assert_eq!(status, 200, "{answer}");
     let answer: Value = serde_json::from_str(&answer).unwrap();
@@ -51,7 +54,10 @@ async fn an_event_in_parts() {
     let stored = events(&*log).await;
     assert_eq!((stored.len(), &*stored[0].event), (1, "$ai_generation"));
     assert_eq!(stored[0].properties.get(), properties);
-    assert_eq!(stored[0].timestamp.to_rfc3339(), "2025-07-01T11:00:00+00:00");
+    assert_eq!(
+        stored[0].timestamp.to_rfc3339(),
+        "2025-07-01T11:00:00+00:00"
+    );
 }
 
 #[tokio::test]
@@ -70,12 +76,24 @@ async fn wrong_forms() {
         (vec![model()], "First part must be 'event'"),
         (vec![("event", "nope".into())], "JSON object"),
         (vec![("event", event().to_string())], "missing 'properties'"),
-        (vec![("event", with("event", json!("$pageview")))], "must start with '$ai_'"),
-        (vec![("event", with("distinct_id", json!(" ")))], "distinct_id"),
+        (
+            vec![("event", with("event", json!("$pageview")))],
+            "must start with '$ai_'",
+        ),
+        (
+            vec![("event", with("distinct_id", json!(" ")))],
+            "distinct_id",
+        ),
         (vec![("event", with("uuid", json!("x")))], "Invalid UUID"),
         (vec![("event", with("properties", json!({})))], "$ai_model"),
-        (vec![("event", with("x", json!(1))), model()], "both embedded properties"),
-        (vec![("event", event().to_string()), ("other", "1".into())], "Unknown multipart field"),
+        (
+            vec![("event", with("x", json!(1))), model()],
+            "both embedded properties",
+        ),
+        (
+            vec![("event", event().to_string()), ("other", "1".into())],
+            "Unknown multipart field",
+        ),
     ] {
         let (status, answer) = sent(&server, TOKEN, form(&parts)).await;
         assert_eq!(status, 400, "{answer}");

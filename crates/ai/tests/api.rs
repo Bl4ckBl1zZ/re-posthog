@@ -45,7 +45,11 @@ impl Api {
             "" => request,
             auth => request.header("authorization", auth),
         };
-        let body = if body.is_null() { String::new() } else { body.to_string() };
+        let body = if body.is_null() {
+            String::new()
+        } else {
+            body.to_string()
+        };
         let request = request.body(Body::from(body)).unwrap();
         let response = self.router.clone().oneshot(request).await.unwrap();
         let status = response.status().as_u16();
@@ -98,46 +102,112 @@ async fn traces() {
     api.store(
         api.team,
         &[
-            (first, "$ai_generation", "ann", generation("t1", "gpt-4o", 0.25,
-                json!({"$ai_session_id": "s1", "$ai_parent_id": "span", "$ai_span_id": "g1",
-                    "$ai_tools_called": "search,read"}))),
-            (Uuid::new_v4(), "$ai_span", "ann", json!({"$ai_trace_id": "t1", "$ai_span_id": "span",
-                "$ai_parent_id": "t1", "$ai_span_name": "step", "$ai_latency": 2})),
-            (Uuid::new_v4(), "$ai_trace", "ann", json!({"$ai_trace_id": "t1",
-                "$ai_span_name": "Answer a question", "$ai_latency": 3})),
-            (Uuid::new_v4(), "$ai_generation", "bob", generation("t2", "claude-x", 1.0,
-                json!({"$ai_is_error": true, "$ai_error": {"message": "Overloaded 5"},
-                    "$ai_error_normalized": "Overloaded <N>"}))),
-            (Uuid::new_v4(), "$ai_feedback", "ann",
-                json!({"$ai_trace_id": "t1", "$ai_feedback_text": "Good"})),
-            (Uuid::new_v4(), "$ai_metric", "ann",
-                json!({"$ai_trace_id": "t1", "$ai_metric_name": "score", "$ai_metric_value": 5})),
-            (Uuid::new_v4(), "$pageview", "ann", json!({"$ai_trace_id": "t1"})),
+            (
+                first,
+                "$ai_generation",
+                "ann",
+                generation(
+                    "t1",
+                    "gpt-4o",
+                    0.25,
+                    json!({"$ai_session_id": "s1", "$ai_parent_id": "span", "$ai_span_id": "g1",
+                    "$ai_tools_called": "search,read"}),
+                ),
+            ),
+            (
+                Uuid::new_v4(),
+                "$ai_span",
+                "ann",
+                json!({"$ai_trace_id": "t1", "$ai_span_id": "span",
+                "$ai_parent_id": "t1", "$ai_span_name": "step", "$ai_latency": 2}),
+            ),
+            (
+                Uuid::new_v4(),
+                "$ai_trace",
+                "ann",
+                json!({"$ai_trace_id": "t1",
+                "$ai_span_name": "Answer a question", "$ai_latency": 3}),
+            ),
+            (
+                Uuid::new_v4(),
+                "$ai_generation",
+                "bob",
+                generation(
+                    "t2",
+                    "claude-x",
+                    1.0,
+                    json!({"$ai_is_error": true, "$ai_error": {"message": "Overloaded 5"},
+                    "$ai_error_normalized": "Overloaded <N>"}),
+                ),
+            ),
+            (
+                Uuid::new_v4(),
+                "$ai_feedback",
+                "ann",
+                json!({"$ai_trace_id": "t1", "$ai_feedback_text": "Good"}),
+            ),
+            (
+                Uuid::new_v4(),
+                "$ai_metric",
+                "ann",
+                json!({"$ai_trace_id": "t1", "$ai_metric_name": "score", "$ai_metric_value": 5}),
+            ),
+            (
+                Uuid::new_v4(),
+                "$pageview",
+                "ann",
+                json!({"$ai_trace_id": "t1"}),
+            ),
         ],
     )
     .await;
-    let foreign = (Uuid::new_v4(), "$ai_generation", "eve", generation("t9", "gpt-4o", 9.0, json!({})));
+    let foreign = (
+        Uuid::new_v4(),
+        "$ai_generation",
+        "eve",
+        generation("t9", "gpt-4o", 9.0, json!({})),
+    );
     api.store(api.foreign, std::slice::from_ref(&foreign)).await;
 
     let overview = api.get("ai/overview/").await;
     let totals = &overview["totals"];
-    assert_eq!((&totals["generations"], &totals["errors"]), (&json!(2), &json!(1)), "{overview}");
-    assert_eq!((&totals["cost"], &totals["traces"]), (&json!(1.25), &json!(2)));
-    assert_eq!((&totals["input_tokens"], &totals["output_tokens"]), (&json!(20.0), &json!(10.0)));
-    assert_eq!(overview["models"][0]["model"], "claude-x", "the most expensive first");
+    assert_eq!(
+        (&totals["generations"], &totals["errors"]),
+        (&json!(2), &json!(1)),
+        "{overview}"
+    );
+    assert_eq!(
+        (&totals["cost"], &totals["traces"]),
+        (&json!(1.25), &json!(2))
+    );
+    assert_eq!(
+        (&totals["input_tokens"], &totals["output_tokens"]),
+        (&json!(20.0), &json!(10.0))
+    );
+    assert_eq!(
+        overview["models"][0]["model"], "claude-x",
+        "the most expensive first"
+    );
     assert_eq!(overview["users"][1]["distinct_id"], "ann");
     assert_eq!(overview["errors"][0]["message"], "Overloaded <N>");
     assert_eq!(overview["errors"][0]["trace_id"], "t2");
     assert_eq!(overview["tools"].as_array().unwrap().len(), 2);
     let one = api.get("ai/overview/?model=gpt-4o").await;
     assert_eq!(one["totals"]["cost"], 0.25);
-    let old = api.get("ai/overview?date_from=2020-01-01&date_to=2020-01-02").await;
-    assert_eq!((&old["totals"]["generations"], &old["totals"]["latency_p95"]), (&json!(0), &Value::Null));
+    let old = api
+        .get("ai/overview?date_from=2020-01-01&date_to=2020-01-02")
+        .await;
+    assert_eq!(
+        (&old["totals"]["generations"], &old["totals"]["latency_p95"]),
+        (&json!(0), &Value::Null)
+    );
 
     let ids = async |query: &str| -> Vec<String> {
         let page = api.get(&format!("ai/traces/?{query}")).await;
         let rows = page["results"].as_array().unwrap().clone();
-        rows.iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect()
+        rows.iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect()
     };
     assert_eq!(ids("").await, ["t2", "t1"]);
     assert_eq!(ids("sort=latency").await, ["t1", "t2"]);
@@ -148,16 +218,28 @@ async fn traces() {
 
     let trace = api.get("ai/traces/t1/").await;
     let summary = &trace["trace"];
-    assert_eq!((&summary["name"], &summary["latency"]), (&json!("Answer a question"), &json!(3.0)));
-    assert_eq!((&summary["session_id"], &summary["events"]), (&json!("s1"), &json!(5)));
+    assert_eq!(
+        (&summary["name"], &summary["latency"]),
+        (&json!("Answer a question"), &json!(3.0))
+    );
+    assert_eq!(
+        (&summary["session_id"], &summary["events"]),
+        (&json!("s1"), &json!(5))
+    );
     let events = trace["events"].as_array().unwrap();
-    assert_eq!((&events[0]["span_id"], &events[0]["parent_id"]), (&json!("g1"), &json!("span")));
+    assert_eq!(
+        (&events[0]["span_id"], &events[0]["parent_id"]),
+        (&json!("g1"), &json!("span"))
+    );
     assert_eq!(events[0]["cost"], 0.25);
     let event = api.get(&format!("ai/events/{first}/")).await;
     assert_eq!(event["properties"]["$ai_input"][0]["content"], "Hi");
 
     let list = api.get("ai/events/?limit=1").await;
-    assert_eq!((&list["results"][0]["model"], &list["has_more"]), (&json!("claude-x"), &json!(true)));
+    assert_eq!(
+        (&list["results"][0]["model"], &list["has_more"]),
+        (&json!("claude-x"), &json!(true))
+    );
     let feedback = api.get("ai/events/?event=$ai_feedback&trace_id=t1").await;
     assert_eq!(feedback["results"][0]["text"], "Good");
     let metric = api.get("ai/events/?event=$ai_metric").await;
@@ -165,7 +247,10 @@ async fn traces() {
     let sessions = api.get("ai/sessions/").await;
     assert_eq!(sessions["results"].as_array().unwrap().len(), 1);
     let session = &sessions["results"][0];
-    assert_eq!((&session["id"], &session["cost"]), (&json!("s1"), &json!(0.25)));
+    assert_eq!(
+        (&session["id"], &session["cost"]),
+        (&json!("s1"), &json!(0.25))
+    );
 
     // Other projects, nobody, and wrong input.
     let own = format!("ai/events/{}/", foreign.0);
@@ -173,12 +258,31 @@ async fn traces() {
         assert_eq!(api.call("GET", path, Value::Null).await.0, 404, "{path}");
     }
     let stranger = format!("Test {}", api.foreign);
-    for path in ["ai/overview/", "ai/traces/", "ai/traces/t1/", "ai/events/", "ai/sessions/"] {
-        assert_eq!(api.send(&stranger, "GET", path, Value::Null).await.0, 404, "{path}");
-        assert_eq!(api.send("", "GET", path, Value::Null).await.0, 401, "{path}");
+    for path in [
+        "ai/overview/",
+        "ai/traces/",
+        "ai/traces/t1/",
+        "ai/events/",
+        "ai/sessions/",
+    ] {
+        assert_eq!(
+            api.send(&stranger, "GET", path, Value::Null).await.0,
+            404,
+            "{path}"
+        );
+        assert_eq!(
+            api.send("", "GET", path, Value::Null).await.0,
+            401,
+            "{path}"
+        );
     }
-    for path in ["ai/traces/?sort=x", "ai/overview/?date_from=yesterdayish", "ai/traces/?limit=x",
-        "ai/events/?event=$pageview", "ai/sessions/?offset=999999"] {
+    for path in [
+        "ai/traces/?sort=x",
+        "ai/overview/?date_from=yesterdayish",
+        "ai/traces/?limit=x",
+        "ai/events/?event=$pageview",
+        "ai/sessions/?offset=999999",
+    ] {
         assert_eq!(api.call("GET", path, Value::Null).await.0, 400, "{path}");
     }
 }
@@ -186,7 +290,8 @@ async fn traces() {
 #[tokio::test]
 async fn prompts() {
     let api = Api::start().await;
-    let new = json!({"name": "greeting", "prompt": "Say hello to {{name}}.", "config": {"model": "m"}});
+    let new =
+        json!({"name": "greeting", "prompt": "Say hello to {{name}}.", "config": {"model": "m"}});
     let (status, prompt) = api.call("POST", "llm_prompts/", new.clone()).await;
     assert_eq!((status, &prompt["version"]), (201, &json!(1)), "{prompt}");
     assert_eq!(prompt["created_by"]["email"], "user1@example.com");
@@ -199,40 +304,94 @@ async fn prompts() {
     assert_eq!((status, &second["version"]), (200, &json!(2)), "{second}");
     assert_eq!(second["prompt"], "Say goodbye to {{name}}.");
     assert_eq!(second["config"]["model"], "m", "stays");
-    assert_eq!(api.call("PATCH", path, next).await.0, 409, "somebody was faster");
+    assert_eq!(
+        api.call("PATCH", path, next).await.0,
+        409,
+        "somebody was faster"
+    );
     let cleared = json!({"base_version": 2, "config": null});
     let (status, third) = api.call("PATCH", path, cleared).await;
     assert_eq!((status, &third["config"]), (200, &Value::Null), "{third}");
 
-    let (status, label) = api.call("PUT", &format!("{path}labels/production/"), json!({"version": 1})).await;
+    let (status, label) = api
+        .call(
+            "PUT",
+            &format!("{path}labels/production/"),
+            json!({"version": 1}),
+        )
+        .await;
     assert_eq!((status, &label["version"]), (200, &json!(1)));
     let labelled = api.get("llm_prompts/name/greeting/?label=production").await;
-    assert_eq!((&labelled["version"], &labelled["latest_version"]), (&json!(1), &json!(3)));
-    assert_eq!(api.get("llm_prompts/name/greeting?version=2").await["version"], 2);
+    assert_eq!(
+        (&labelled["version"], &labelled["latest_version"]),
+        (&json!(1), &json!(3))
+    );
+    assert_eq!(
+        api.get("llm_prompts/name/greeting?version=2").await["version"],
+        2
+    );
     let all = api.get("llm_prompts/resolve/name/greeting/").await;
     assert_eq!(all["versions"].as_array().unwrap().len(), 3);
     assert_eq!(all["labels"][0]["name"], "production");
     assert_eq!(api.get("llm_prompts/").await["count"], 1);
 
-    let (status, copy) = api.call("POST", &format!("{path}duplicate/"), json!({"new_name": "other"})).await;
+    let (status, copy) = api
+        .call(
+            "POST",
+            &format!("{path}duplicate/"),
+            json!({"new_name": "other"}),
+        )
+        .await;
     assert_eq!((status, &copy["version"]), (201, &json!(1)));
 
     for (method, path, body) in [
-        ("POST", "llm_prompts/", json!({"name": "a b", "prompt": "x"})),
-        ("POST", "llm_prompts/", json!({"name": "new", "prompt": "x"})),
+        (
+            "POST",
+            "llm_prompts/",
+            json!({"name": "a b", "prompt": "x"}),
+        ),
+        (
+            "POST",
+            "llm_prompts/",
+            json!({"name": "new", "prompt": "x"}),
+        ),
         ("POST", "llm_prompts/", json!({"name": "ok", "prompt": " "})),
-        ("POST", "llm_prompts/", json!({"name": "ok", "prompt": "x", "config": [1]})),
-        ("POST", "llm_prompts/", json!({"name": "ok", "prompt": "a\u{0}b"})),
+        (
+            "POST",
+            "llm_prompts/",
+            json!({"name": "ok", "prompt": "x", "config": [1]}),
+        ),
+        (
+            "POST",
+            "llm_prompts/",
+            json!({"name": "ok", "prompt": "a\u{0}b"}),
+        ),
         ("PATCH", path, json!({"base_version": 3})),
-        ("PATCH", path, json!({"base_version": 3, "edits": [{"old": "nowhere", "new": ""}]})),
-        ("PUT", "llm_prompts/name/greeting/labels/latest/", json!({"version": 1})),
-        ("PUT", "llm_prompts/name/greeting/labels/Prod/", json!({"version": 1})),
+        (
+            "PATCH",
+            path,
+            json!({"base_version": 3, "edits": [{"old": "nowhere", "new": ""}]}),
+        ),
+        (
+            "PUT",
+            "llm_prompts/name/greeting/labels/latest/",
+            json!({"version": 1}),
+        ),
+        (
+            "PUT",
+            "llm_prompts/name/greeting/labels/Prod/",
+            json!({"version": 1}),
+        ),
         ("GET", "llm_prompts/name/greeting/?version=x", Value::Null),
     ] {
         let (status, answer) = api.call(method, path, body.clone()).await;
         assert_eq!(status, 400, "{method} {path} {body}: {answer}");
     }
-    let unknown = api.call("PUT", "llm_prompts/name/greeting/labels/x/", json!({"version": 9}));
+    let unknown = api.call(
+        "PUT",
+        "llm_prompts/name/greeting/labels/x/",
+        json!({"version": 9}),
+    );
     assert_eq!(unknown.await.0, 404);
 
     let stranger = format!("Test {}", api.foreign);
@@ -242,7 +401,12 @@ async fn prompts() {
     assert_eq!(api.send(&reader, "GET", path, Value::Null).await.0, 200);
     let change = json!({"base_version": 3, "prompt": "x"});
     assert_eq!(api.send(&reader, "PATCH", path, change).await.0, 403);
-    assert_eq!(api.send(&reader, "POST", &format!("{path}archive/"), Value::Null).await.0, 403);
+    assert_eq!(
+        api.send(&reader, "POST", &format!("{path}archive/"), Value::Null)
+            .await
+            .0,
+        403
+    );
 
     // SDKs use the address with `@current` and the token of the project.
     let current = async |auth: &str| {
@@ -250,14 +414,29 @@ async fn prompts() {
         let uri = format!("/api/environments/@current/llm_prompts/name/greeting/?token={token}");
         let request = Request::get(uri).header("authorization", auth);
         let request = request.body(Body::empty()).unwrap();
-        api.router.clone().oneshot(request).await.unwrap().status().as_u16()
+        api.router
+            .clone()
+            .oneshot(request)
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
     };
     assert_eq!(current(&reader).await, 200);
     assert_eq!(current(&stranger).await, 404);
 
-    assert_eq!(api.call("POST", &format!("{path}archive/"), Value::Null).await.0, 204);
+    assert_eq!(
+        api.call("POST", &format!("{path}archive/"), Value::Null)
+            .await
+            .0,
+        204
+    );
     assert_eq!(api.call("GET", path, Value::Null).await.0, 404);
     let again = json!({"name": "greeting", "prompt": "x"});
     let (status, prompt) = api.call("POST", "llm_prompts/", again).await;
-    assert_eq!((status, &prompt["labels"]), (201, &json!([])), "the name is free again");
+    assert_eq!(
+        (status, &prompt["labels"]),
+        (201, &json!([])),
+        "the name is free again"
+    );
 }

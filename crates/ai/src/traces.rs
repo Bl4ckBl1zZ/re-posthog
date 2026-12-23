@@ -283,7 +283,8 @@ impl Range {
     /// Without the model and the person, which a trace has on some events only.
     fn within() -> &'static str {
         "team_id = {team:Int64} AND startsWith(event, '$ai_') \
-         AND timestamp >= {from:DateTime64(6, 'UTC')} AND timestamp <= {to:DateTime64(6, 'UTC')}"
+         AND events.timestamp >= {from:DateTime64(6, 'UTC')} \
+         AND events.timestamp <= {to:DateTime64(6, 'UTC')}"
     }
 
     fn condition(only_errors: bool) -> String {
@@ -310,7 +311,10 @@ impl Range {
         context: &Context,
         sql: String,
     ) -> Result<Vec<T>, ApiError> {
-        self.statement(context, sql).rows().await.map_err(unreadable)
+        self.statement(context, sql)
+            .rows()
+            .await
+            .map_err(unreadable)
     }
 }
 
@@ -449,9 +453,9 @@ fn trace_columns() -> String {
     let started = iso("min(timestamp)");
     format!(
         "ai_trace_id AS id, \
-         argMinIf(name, (event != '$ai_trace', timestamp), name != '') AS name, \
+         argMinIf(called, (event != '$ai_trace', timestamp), called != '') AS name, \
          anyIf(ai_session_id, ai_session_id != '') AS session_id, \
-         argMin(distinct_id, timestamp) AS distinct_id, {started} AS started_at, \
+         argMin(person, timestamp) AS distinct_id, {started} AS started_at, \
          count() AS events, countIf({CALLS}) AS generations, countIf(ai_is_error) AS errors, \
          arraySort(groupUniqArrayIf(20)(ai_model, ai_model != '')) AS models, \
          sumIf(ifNull(ai_cost, 0), {CALLS}) AS cost, \
@@ -505,11 +509,11 @@ async fn traces(
     let errors = if filters.errors { "AND errors > 0" } else { "" };
     let sql = format!(
         "SELECT {columns} FROM (SELECT *, ai_trace_id, ai_session_id, ai_model, ai_cost, \
-             ai_input_tokens, ai_output_tokens, ai_latency, ai_is_error, {NAME} AS name \
+             ai_input_tokens, ai_output_tokens, ai_latency, ai_is_error, {NAME} AS called, distinct_id AS person \
              FROM events FINAL WHERE {within} AND ai_trace_id != '') \
          GROUP BY ai_trace_id \
          HAVING ({{model:String}} = '' OR has(models, {{model:String}})) \
-             AND ({{user:String}} = '' OR countIf(distinct_id = {{user:String}}) > 0) {errors} \
+             AND ({{user:String}} = '' OR countIf(person = {{user:String}}) > 0) {errors} \
              AND ({{search:String}} = '' \
                  OR positionCaseInsensitiveUTF8(name, {{search:String}}) > 0 \
                  OR id = {{search:String}} OR session_id = {{search:String}}) \
@@ -545,7 +549,7 @@ async fn trace(
         AND ai_trace_id = {id:String}";
     let summary = format!(
         "SELECT {} FROM (SELECT *, ai_trace_id, ai_session_id, ai_model, ai_cost, \
-             ai_input_tokens, ai_output_tokens, ai_latency, ai_is_error, {NAME} AS name \
+             ai_input_tokens, ai_output_tokens, ai_latency, ai_is_error, {NAME} AS called, distinct_id AS person \
              FROM events FINAL WHERE {condition}) GROUP BY ai_trace_id",
         trace_columns()
     );
@@ -564,8 +568,12 @@ async fn trace(
         parent = text("$ai_parent_id"),
         more = MAX_EVENTS + 1,
     );
-    let summary = statement(&context, summary).param("team", team).param("id", &id);
-    let events = statement(&context, events).param("team", team).param("id", &id);
+    let summary = statement(&context, summary)
+        .param("team", team)
+        .param("id", &id);
+    let events = statement(&context, events)
+        .param("team", team)
+        .param("id", &id);
     let (traces, mut events) =
         tokio::try_join!(summary.rows::<Trace>(), events.rows::<TraceEvent>())
             .map_err(unreadable)?;

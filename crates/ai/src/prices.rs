@@ -187,9 +187,7 @@ fn search(model: &str) -> Option<usize> {
         };
         let is_better = best.is_none_or(|(old, size)| {
             let other = &table.rows[old].0.model;
-            length > size
-                || length == size
-                    && (row.model.len(), &row.model) < (other.len(), other)
+            length > size || length == size && (row.model.len(), &row.model) < (other.len(), other)
         });
         if is_better {
             best = Some((n, length));
@@ -201,7 +199,9 @@ fn search(model: &str) -> Option<usize> {
             let has = |way: &String| wanted.iter().any(|name| way.contains(name.as_str()));
             ways.iter().any(has)
         });
-        longer.min_by_key(|(_, (row, _))| &row.model).map(|(n, _)| n)
+        longer
+            .min_by_key(|(_, (row, _))| &row.model)
+            .map(|(n, _)| n)
     })
 }
 
@@ -251,11 +251,17 @@ mod tests {
     fn the_file_can_be_read() {
         let rows: Vec<Row> = serde_json::from_str(include_str!("prices.json")).unwrap();
         assert!(rows.len() > 300);
-        let models: std::collections::HashSet<_> =
-            rows.iter().map(|row| (row.own, row.model.to_lowercase())).collect();
+        let models: std::collections::HashSet<_> = rows
+            .iter()
+            .map(|row| (row.own, row.model.to_lowercase()))
+            .collect();
         assert_eq!(models.len(), rows.len(), "each model once");
         for row in &rows {
-            assert!(row.rates.input >= 0.0 && row.rates.output >= 0.0, "{}", row.model);
+            assert!(
+                row.rates.input >= 0.0 && row.rates.output >= 0.0,
+                "{}",
+                row.model
+            );
         }
     }
 
@@ -265,8 +271,14 @@ mod tests {
         assert_eq!(model("gpt-4o-mini"), Some("openai/gpt-4o-mini"));
         assert_eq!(model("GPT-4o-mini"), Some("openai/gpt-4o-mini"));
         assert_eq!(model("openai/gpt-4o-mini"), Some("openai/gpt-4o-mini"));
-        assert_eq!(model("text-embedding-3-small"), Some("text-embedding-3-small"));
-        assert_eq!(model("x/text-embedding-3-small"), Some("text-embedding-3-small"));
+        assert_eq!(
+            model("text-embedding-3-small"),
+            Some("text-embedding-3-small")
+        );
+        assert_eq!(
+            model("x/text-embedding-3-small"),
+            Some("text-embedding-3-small")
+        );
         assert_eq!(model("my-own-model-of-nobody"), None);
         assert_eq!(model(""), None);
         assert_eq!(model(&"a".repeat(1000)), None);
@@ -276,7 +288,10 @@ mod tests {
     fn unknown_providers_have_the_usual_price() {
         let usual = find("gpt-4o-mini", None, None).unwrap();
         let other = find("gpt-4o-mini", Some("nobody"), None).unwrap();
-        assert_eq!((usual.provider.as_str(), usual.rates), ("default", other.rates));
+        assert_eq!(
+            (usual.provider.as_str(), usual.rates),
+            ("default", other.rates)
+        );
         let openai = find("gpt-4o-mini", Some("OpenAI"), None).unwrap();
         assert_eq!(openai.provider, "openai");
     }

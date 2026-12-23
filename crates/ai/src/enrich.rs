@@ -91,7 +91,9 @@ pub fn changes<'a>(
     let usage = get("$ai_usage").is_some();
     enrich(event, &mut after);
 
-    let set = after.iter().filter(|(key, value)| before.get(*key) != Some(*value));
+    let set = after
+        .iter()
+        .filter(|(key, value)| before.get(*key) != Some(*value));
     let mut changes: Vec<_> = set
         .map(|(key, value)| (key.clone(), Some(value.to_string())))
         .collect();
@@ -126,7 +128,11 @@ fn enrich(event: &str, props: &mut Map<String, Value>) {
             Some(Value::String(text)) => group_error(text),
             Some(other) => group_error(&other.to_string()),
         };
-        let text = if text.is_empty() { "Unknown error".into() } else { text };
+        let text = if text.is_empty() {
+            "Unknown error".into()
+        } else {
+            text
+        };
         props.insert("$ai_error_normalized".into(), text.into());
     }
     if !COSTED.contains(&event) {
@@ -154,14 +160,32 @@ fn enrich(event: &str, props: &mut Map<String, Value>) {
 fn group_error(text: &str) -> String {
     static RULES: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
         let rules = [
-            (r"(?i)req_[a-z0-9]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "<ID>"),
-            (r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+Z?", "<TIMESTAMP>"),
-            (r"(?i)projects/[0-9a-z-]+(/[a-z]+/[0-9a-z-]+)+", "projects/<PATH>"),
-            (r#""responseId":"[a-zA-Z0-9_-]+""#, r#""responseId":"<RESPONSE_ID>""#),
+            (
+                r"(?i)req_[a-z0-9]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                "<ID>",
+            ),
+            (
+                r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+Z?",
+                "<TIMESTAMP>",
+            ),
+            (
+                r"(?i)projects/[0-9a-z-]+(/[a-z]+/[0-9a-z-]+)+",
+                "projects/<PATH>",
+            ),
+            (
+                r#""responseId":"[a-zA-Z0-9_-]+""#,
+                r#""responseId":"<RESPONSE_ID>""#,
+            ),
             (r#""id":\s*"[a-zA-Z0-9_-]+""#, r#""id": "<ID>""#),
-            (r#"tool_call_id=['"][a-zA-Z0-9_-]+['"]"#, "tool_call_id='<TOOL_CALL_ID>'"),
+            (
+                r#"tool_call_id=['"][a-zA-Z0-9_-]+['"]"#,
+                "tool_call_id='<TOOL_CALL_ID>'",
+            ),
             (r"toolu_[a-zA-Z0-9]+", "<TOOL_ID>"),
-            (r"function call call_[a-zA-Z0-9]+", "function call call_<CALL_ID>"),
+            (
+                r"function call call_[a-zA-Z0-9]+",
+                "function call call_<CALL_ID>",
+            ),
             (r"(user_id.{0,4})user_[a-zA-Z0-9]+", "${1}user_<USER_ID>"),
             (r"0x[0-9a-fA-F]+", "<OBJECT_ID>"),
             (r#"(?i)id=['"][a-z0-9_-]+['"]"#, "id='<ID>'"),
@@ -208,8 +232,9 @@ fn add_tools(props: &mut Map<String, Value>) {
                 read_tools(choice, &mut names);
             }
         }
-        Some(Value::Array(sent)) => names.extend(sent.iter().filter_map(Value::as_str)
-            .map(str::to_owned)),
+        Some(Value::Array(sent)) => {
+            names.extend(sent.iter().filter_map(Value::as_str).map(str::to_owned))
+        }
         Some(Value::String(sent)) => names.extend(sent.split(',').map(str::to_owned)),
         Some(_) => {}
     }
@@ -217,7 +242,11 @@ fn add_tools(props: &mut Map<String, Value>) {
         let name: String = name.trim().replace(',', "_").chars().take(200).collect();
         (!name.is_empty()).then_some(name)
     };
-    let names: Vec<_> = names.into_iter().filter_map(clean).take(MAX_TOOLS).collect();
+    let names: Vec<_> = names
+        .into_iter()
+        .filter_map(clean)
+        .take(MAX_TOOLS)
+        .collect();
     if names.is_empty() {
         props.remove("$ai_tools_called");
         return;
@@ -232,7 +261,10 @@ fn add_tools(props: &mut Map<String, Value>) {
 /// Reads the shapes of OpenAI, Anthropic, Gemini, OpenTelemetry and the Vercel AI SDK.
 fn read_tools(choice: &Value, names: &mut Vec<String>) {
     let kind = |item: &Value| item["type"].as_str().unwrap_or_default().to_owned();
-    if matches!(&*kind(choice), "function_call" | "custom_tool_call" | "computer_call") {
+    if matches!(
+        &*kind(choice),
+        "function_call" | "custom_tool_call" | "computer_call"
+    ) {
         names.extend(choice["name"].as_str().map(str::to_owned));
         return;
     }
@@ -285,14 +317,25 @@ mod tests {
         let event = stored("$ai_generation", sent.clone());
         assert_eq!(event["$ai_total_cost_usd"], 0.00045);
         assert_eq!(event["$ai_model_cost_used"], "openai/gpt-4o-mini");
-        assert_eq!((&event["$ai_trace_id"], &event["own"]), (&json!("7"), &json!([1])));
-        assert_eq!((&event["$ai_temperature"], &event["$ai_max_tokens"]), (&json!(0.5), &json!(9)));
+        assert_eq!(
+            (&event["$ai_trace_id"], &event["own"]),
+            (&json!("7"), &json!([1]))
+        );
+        assert_eq!(
+            (&event["$ai_temperature"], &event["$ai_max_tokens"]),
+            (&json!(0.5), &json!(9))
+        );
         assert!(event.get("$ai_usage").is_none() && event.get("$ai_parent_id").is_none());
         // Spans have no cost, and other events stay as they are.
-        assert!(stored("$ai_span", sent.clone()).get("$ai_total_cost_usd").is_none());
+        assert!(
+            stored("$ai_span", sent.clone())
+                .get("$ai_total_cost_usd")
+                .is_none()
+        );
         assert_eq!(stored("$pageview", sent.clone()), sent);
-        // Doing it again changes nothing.
-        assert_eq!(stored("$ai_generation", event.clone()), event);
+        // Again, as for an event that a mirror sends on: the cost stays.
+        let again = stored("$ai_generation", event);
+        assert_eq!(again["$ai_total_cost_usd"], 0.00045);
     }
 
     #[test]
@@ -301,10 +344,17 @@ mod tests {
             let sent = json!({"$ai_is_error": true, "$ai_error": error});
             stored("$ai_span", sent)["$ai_error_normalized"].clone()
         };
-        assert_eq!(name(json!("Limit 500 of req_abc123  hit")), "Limit <N> of <ID> hit");
+        assert_eq!(
+            name(json!("Limit 500 of req_abc123  hit")),
+            "Limit <N> of <ID> hit"
+        );
         assert_eq!(name(json!({"message": "a"})), r#"{"message":"a"}"#);
         assert_eq!(name(Value::Null), "Unknown error");
-        assert!(stored("$ai_span", json!({"$ai_error": "a"})).get("$ai_error_normalized").is_none());
+        assert!(
+            stored("$ai_span", json!({"$ai_error": "a"}))
+                .get("$ai_error_normalized")
+                .is_none()
+        );
     }
 
     #[test]
@@ -321,9 +371,15 @@ mod tests {
             {"type": "tool_use", "name": "a"}]}]);
         assert_eq!(names(anthropic), "a");
         assert_eq!(names(json!([{"type": "function_call", "name": "a"}])), "a");
-        assert_eq!(names(json!([{"role": "assistant", "content": "a"}])), Value::Null);
+        assert_eq!(
+            names(json!([{"role": "assistant", "content": "a"}])),
+            Value::Null
+        );
         assert_eq!(names(json!("tool_use")), Value::Null);
         let sent = stored("$ai_generation", json!({"$ai_tools_called": ["a", "b"]}));
-        assert_eq!((&sent["$ai_tools_called"], &sent["$ai_tool_call_count"]), (&json!("a,b"), &json!(2)));
+        assert_eq!(
+            (&sent["$ai_tools_called"], &sent["$ai_tool_call_count"]),
+            (&json!("a,b"), &json!(2))
+        );
     }
 }

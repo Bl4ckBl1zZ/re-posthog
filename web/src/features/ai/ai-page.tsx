@@ -225,7 +225,7 @@ function OverviewTab({ data, error, onRetry, timezone, onModel }: FromOverview &
 
 function Totals({ data }: { data: Overview | undefined }) {
   const totals = data?.totals
-  const items: [string, string | undefined, string?][] = [
+  const items: [label: string, value: string | undefined, more?: string | undefined][] = [
     ['Cost', totals && formatCost(totals.cost)],
     ['Calls', totals && formatNumber(totals.generations), totals && plural(totals.traces, 'trace')],
     ['Tokens', totals && formatTokens(totals.input_tokens + totals.output_tokens), totals && `${formatTokens(totals.output_tokens)} output`],

@@ -6,11 +6,22 @@ import { searchFlag, searchNumber, searchOneOf, searchText } from '@/lib/search'
 export const VIEWS = ['overview', 'traces', 'generations', 'sessions', 'users', 'errors', 'tools', 'feedback'] as const
 export type View = (typeof VIEWS)[number]
 
+interface ListSearch {
+  view?: View | undefined
+  from?: string | undefined
+  to?: string | undefined
+  model?: string | undefined
+  user?: string | undefined
+  errors?: boolean | undefined
+  search?: string | undefined
+  sort?: 'started' | 'cost' | 'latency' | 'tokens' | undefined
+}
+
 const main = createRoute({
   getParentRoute: () => projectRoute,
   path: 'ai',
   component: lazyRouteComponent(() => import('./ai-page'), 'AiPage'),
-  validateSearch: (search: Record<string, unknown>) => ({
+  validateSearch: (search: Record<string, unknown>): ListSearch => ({
     view: searchOneOf(search.view, VIEWS),
     from: searchText(search.from),
     to: searchText(search.to),
@@ -26,7 +37,7 @@ const trace = createRoute({
   getParentRoute: () => projectRoute,
   path: 'ai/traces/$traceId',
   component: lazyRouteComponent(() => import('./trace-page'), 'TracePage'),
-  validateSearch: (search: Record<string, unknown>) => ({ event: searchText(search.event) }),
+  validateSearch: (search: Record<string, unknown>): { event?: string | undefined } => ({ event: searchText(search.event) }),
 })
 
 const prompts = createRoute({
@@ -39,7 +50,7 @@ const prompt = createRoute({
   getParentRoute: () => projectRoute,
   path: 'ai/prompts/$name',
   component: lazyRouteComponent(() => import('./prompt-page'), 'PromptPage'),
-  validateSearch: (search: Record<string, unknown>) => ({ version: searchNumber(search.version) }),
+  validateSearch: (search: Record<string, unknown>): { version?: number | undefined } => ({ version: searchNumber(search.version) }),
 })
 
 const mcp = createRoute({

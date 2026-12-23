@@ -25,14 +25,24 @@ impl Person {
         let answer = http
             .post(format!("{url}/api/signup/"))
             .header("origin", url)
-            .json(&json!({"email": format!("{name}@example.com"), "organization_name": "Test",
-                "password": "correct horse battery staple 42"}))
+            .json(
+                &json!({"email": format!("{name}@example.com"), "organization_name": "Test",
+                "password": "correct horse battery staple 42"}),
+            )
             .send()
             .await
             .unwrap();
         let cookies = answer.headers().get_all("set-cookie").iter();
         let cookies: Vec<_> = cookies
-            .map(|cookie| cookie.to_str().unwrap().split(';').next().unwrap().to_owned())
+            .map(|cookie| {
+                cookie
+                    .to_str()
+                    .unwrap()
+                    .split(';')
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            })
             .collect();
         let mut person = Self {
             http,
@@ -50,7 +60,10 @@ impl Person {
     async fn get(&self, path: &str) -> (u16, Value) {
         let request = self.http.get(format!("{}{path}", self.url));
         let answer = request.header("cookie", &self.cookie).send().await.unwrap();
-        (answer.status().as_u16(), answer.json().await.unwrap_or_default())
+        (
+            answer.status().as_u16(),
+            answer.json().await.unwrap_or_default(),
+        )
     }
 
     async fn key(&self, scopes: &[&str]) -> String {
@@ -64,7 +77,10 @@ impl Person {
             .await
             .unwrap();
         let key: Value = answer.json().await.unwrap();
-        key["value"].as_str().unwrap_or_else(|| panic!("{key}")).to_owned()
+        key["value"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{key}"))
+            .to_owned()
     }
 
     async fn mcp(&self, key: &str, method: &str, params: Value) -> (u16, Value) {
@@ -73,7 +89,10 @@ impl Person {
         // The cookie must not count.
         let request = request.header("cookie", &self.cookie).bearer_auth(key);
         let answer = request.send().await.unwrap();
-        (answer.status().as_u16(), answer.json().await.unwrap_or_default())
+        (
+            answer.status().as_u16(),
+            answer.json().await.unwrap_or_default(),
+        )
     }
 
     /// The text of the answer, and whether it is an error.
@@ -128,14 +147,21 @@ async fn from_the_sdk_to_the_assistant() {
             "$ai_trace_id": trace, "$ai_model": "gpt-4o-mini", "$ai_provider": "openai",
             "$ai_input_tokens": 1000, "$ai_output_tokens": 500, "$ai_latency": 1,
             "$ai_input": [{"role": "user", "content": "What is up?"}]}}]});
-    let answer = http.post(format!("{url}/batch/")).json(&sent).send().await.unwrap();
+    let answer = http
+        .post(format!("{url}/batch/"))
+        .json(&sent)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(answer.status(), 200);
     let now = u64::try_from(chrono::Utc::now().timestamp_nanos_opt().unwrap()).unwrap();
     let span = json!({"resourceSpans": [{"scopeSpans": [{"spans": [{
         "traceId": trace, "spanId": "00f067aa0ba902b7", "name": "agent",
         "startTimeUnixNano": (now - 2_000_000_000).to_string(), "endTimeUnixNano": now.to_string(),
         "attributes": [{"key": "gen_ai.agent.name", "value": {"stringValue": "Helper"}}]}]}]}]});
-    let otel = http.post(format!("{url}/i/v0/ai/otel/v1/traces")).bearer_auth(&ann.token);
+    let otel = http
+        .post(format!("{url}/i/v0/ai/otel/v1/traces"))
+        .bearer_auth(&ann.token);
     assert_eq!(otel.json(&span).send().await.unwrap().status(), 200);
 
     let path = format!("/api/projects/{}/ai/traces/", ann.project);
@@ -145,25 +171,38 @@ async fn from_the_sdk_to_the_assistant() {
         (page["results"][0]["events"] == 2).then(|| page["results"][0].clone())
     })
     .await;
-    assert_eq!((&row["cost"], &row["name"]), (&json!(0.00045), &json!("Helper")));
+    assert_eq!(
+        (&row["cost"], &row["name"]),
+        (&json!(0.00045), &json!("Helper"))
+    );
 
     // The assistant.
     let all = ann.key(&["*"]).await;
-    let (status, hello) = ann.mcp(&all, "initialize", json!({"protocolVersion": "2025-06-18"})).await;
-    assert_eq!((status, &hello["result"]["protocolVersion"]), (200, &json!("2025-06-18")));
+    let (status, hello) = ann
+        .mcp(&all, "initialize", json!({"protocolVersion": "2025-06-18"}))
+        .await;
+    assert_eq!(
+        (status, &hello["result"]["protocolVersion"]),
+        (200, &json!("2025-06-18"))
+    );
     let (traces, failed) = ann.tool(&all, "query-llm-traces-list", json!({})).await;
     assert!(!failed && traces.contains(trace), "{traces}");
     let sql = json!({"query": "SELECT count() FROM events WHERE event = '$ai_generation'"});
     let (rows, failed) = ann.tool(&all, "execute-sql", sql.clone()).await;
     assert!(!failed && rows.contains(r#""results":[[1]]"#), "{rows}");
-    let (persons, failed) = ann.tool(&all, "persons-list", json!({"search": "someone"})).await;
+    let (persons, failed) = ann
+        .tool(&all, "persons-list", json!({"search": "someone"}))
+        .await;
     assert!(!failed && persons.contains("someone"), "{persons}");
-    let flag = json!({"key": "from-mcp", "name": "Made by an assistant", "active": false});
+    let flag = json!({"key": "from-mcp", "name": "Made by an assistant", "active": false,
+        "filters": {"groups": [{"properties": [], "rollout_percentage": 0}]}});
     let (flag, failed) = ann.tool(&all, "create-feature-flag", flag).await;
     assert!(!failed && flag.contains("from-mcp"), "{flag}");
     let prompt = json!({"name": "greeting", "prompt": "Hello"});
     assert!(!ann.tool(&all, "llma-prompt-create", prompt).await.1);
-    let (error, failed) = ann.tool(&all, "execute-sql", json!({"query": "SELEC 1"})).await;
+    let (error, failed) = ann
+        .tool(&all, "execute-sql", json!({"query": "SELEC 1"}))
+        .await;
     assert!(failed && error.starts_with("400"), "{error}");
 
     // Only what the key may do.
@@ -174,13 +213,22 @@ async fn from_the_sdk_to_the_assistant() {
     let own = json!({"project_id": ann.project});
     let (text, failed) = ann.tool(&flags, "feature-flag-get-all", own.clone()).await;
     assert!(!failed && text.contains("from-mcp"), "{text}");
-    for name in ["create-feature-flag", "persons-list", "query-llm-traces-list"] {
+    for name in [
+        "create-feature-flag",
+        "persons-list",
+        "query-llm-traces-list",
+    ] {
         assert!(ann.tool(&flags, name, own.clone()).await.1, "{name}");
     }
 
     // Other people's projects, and no key.
     let foreign = eve.key(&["*"]).await;
-    for name in ["query-llm-traces-list", "feature-flag-get-all", "persons-list", "llma-prompt-list"] {
+    for name in [
+        "query-llm-traces-list",
+        "feature-flag-get-all",
+        "persons-list",
+        "llma-prompt-list",
+    ] {
         let (text, failed) = eve.tool(&foreign, name, own.clone()).await;
         assert!(failed && text.starts_with("404"), "{name}: {text}");
     }
@@ -188,9 +236,15 @@ async fn from_the_sdk_to_the_assistant() {
     foreign_sql["project_id"] = json!(ann.project);
     assert!(eve.tool(&foreign, "execute-sql", foreign_sql).await.1);
     assert_eq!(ann.mcp("phx_wrong", "tools/list", json!({})).await.0, 401);
-    let nobody = http.post(format!("{url}/mcp")).header("cookie", &ann.cookie);
+    let nobody = http
+        .post(format!("{url}/mcp"))
+        .header("cookie", &ann.cookie);
     let nobody = nobody.json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
-    assert_eq!(nobody.send().await.unwrap().status(), 401, "a session is not enough");
+    assert_eq!(
+        nobody.send().await.unwrap().status(),
+        401,
+        "a session is not enough"
+    );
 
     stop.cancel();
     let ended = tokio::time::timeout(Duration::from_secs(30), server).await;

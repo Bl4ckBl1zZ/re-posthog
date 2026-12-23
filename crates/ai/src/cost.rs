@@ -149,9 +149,8 @@ fn excludes_cache(props: &Props) -> bool {
     if let Some(Value::Bool(told)) = props.get("$ai_cache_reporting_exclusive") {
         return *told;
     }
-    let is = |key, name: &str| {
-        text(props, key).is_some_and(|value| value.eq_ignore_ascii_case(name))
-    };
+    let is =
+        |key, name: &str| text(props, key).is_some_and(|value| value.eq_ignore_ascii_case(name));
     let through_gateway = is("$ai_provider", "gateway") && is("$ai_framework", "vercel");
     if is_anthropic(props) && !through_gateway {
         return true;
@@ -178,7 +177,10 @@ fn apply(props: &mut Props, rates: &Rates, is_gemini: bool) {
     let request = rates.request.unwrap_or(0.0) * requests;
     let searches = tokens(props, "$ai_web_search_count");
     let search = rates.web_search.unwrap_or(0.0) * searches;
-    let has_cost = PARTS.iter().chain([&TOTAL]).any(|key| props.contains_key(*key));
+    let has_cost = PARTS
+        .iter()
+        .chain([&TOTAL])
+        .any(|key| props.contains_key(*key));
     if !has_input && !has_output && !has_cost && request <= 0.0 && search <= 0.0 {
         // Nothing is known. Zero would look like a free one.
         return;
@@ -191,7 +193,10 @@ fn apply(props: &mut Props, rates: &Rates, is_gemini: bool) {
         context += tokens(props, "$ai_cache_read_input_tokens") + short + long;
     }
     let mut rates = rates.clone();
-    if rates.long_from.is_some_and(|from| from > 0.0 && context > from) {
+    if rates
+        .long_from
+        .is_some_and(|from| from > 0.0 && context > from)
+    {
         rates.input = rates.long_input.unwrap_or(rates.input);
         rates.output = rates.long_output.unwrap_or(rates.output);
         rates.cache_read = rates.long_cache_read.or(rates.cache_read);
@@ -244,7 +249,11 @@ fn input_cost(props: &Props, rates: &Rates, exclusive: bool, is_gemini: bool) ->
     let read_rate = rates.cache_read.unwrap_or(rates.input * share);
     let mut cost = (audio - read_audio) * rates.audio.unwrap_or(rates.input)
         + (image - read_image) * rates.image.unwrap_or(rates.input)
-        + read_audio * rates.audio_cache.or(rates.cache_read).unwrap_or(rates.input * 0.5)
+        + read_audio
+            * rates
+                .audio_cache
+                .or(rates.cache_read)
+                .unwrap_or(rates.input * 0.5)
         + read_image * rates.image_cache.unwrap_or(read_rate)
         + read_text * read_rate;
 
@@ -325,7 +334,11 @@ pub fn read_usage(props: &mut Props) {
     for place in places {
         for (names, side) in [
             (
-                &["promptTokensDetails", "prompt_tokens_details", "input_tokens_by_modality"][..],
+                &[
+                    "promptTokensDetails",
+                    "prompt_tokens_details",
+                    "input_tokens_by_modality",
+                ][..],
                 "input",
             ),
             (
@@ -338,7 +351,11 @@ pub fn read_usage(props: &mut Props) {
                 "output",
             ),
             (
-                &["cacheTokensDetails", "cache_tokens_details", "cached_tokens_by_modality"],
+                &[
+                    "cacheTokensDetails",
+                    "cache_tokens_details",
+                    "cached_tokens_by_modality",
+                ],
                 "cache_read",
             ),
         ] {
@@ -362,7 +379,10 @@ pub fn read_usage(props: &mut Props) {
         for time in ["5m", "1h"] {
             let count = place.pointer(&format!("/cache_creation/ephemeral_{time}_input_tokens"));
             if let Some(count) = count.filter(|count| count.as_f64().is_some_and(|n| n >= 0.0)) {
-                found.push((format!("$ai_cache_creation_{time}_input_tokens"), count.clone()));
+                found.push((
+                    format!("$ai_cache_creation_{time}_input_tokens"),
+                    count.clone(),
+                ));
             }
         }
     }
@@ -422,7 +442,11 @@ mod tests {
             "$ai_input_tokens": 1000, "$ai_output_tokens": 500}));
         assert_eq!(found, (Some(0.00015), Some(0.0003), Some(0.00045)));
         let text = costs(json!({"$ai_model": "gpt-4o-mini", "$ai_input_tokens": "1000"}));
-        assert_eq!(text, (Some(0.00015), None, Some(0.00015)), "a number as text");
+        assert_eq!(
+            text,
+            (Some(0.00015), None, Some(0.00015)),
+            "a number as text"
+        );
     }
 
     #[test]
@@ -431,7 +455,11 @@ mod tests {
         assert_eq!(costs(json!({"$ai_input_tokens": 5})), none);
         let unknown = json!({"$ai_model": "nobodys-own", "$ai_input_tokens": 5});
         assert_eq!(costs(unknown), none);
-        assert_eq!(costs(json!({"$ai_model": "gpt-4o-mini"})), none, "no tokens");
+        assert_eq!(
+            costs(json!({"$ai_model": "gpt-4o-mini"})),
+            none,
+            "no tokens"
+        );
         assert_eq!(costs(json!({"$ai_model": 7, "$ai_input_tokens": 5})), none);
     }
 
@@ -458,11 +486,11 @@ mod tests {
         assert_eq!(costs(own(counts)).0, Some(0.07));
         let counts = json!({"$ai_input_tokens": 100, "$ai_cache_read_input_tokens": 60,
             "$ai_cache_creation_input_tokens": 10, "$ai_provider": "anthropic"});
-        assert_eq!(costs(own(counts)).0, Some(0.1 + 0.006 + 0.0125));
+        assert_eq!(costs(own(counts)).0, Some(0.1185));
         let hour = json!({"$ai_input_tokens": 100, "$ai_provider": "anthropic",
             "$ai_usage": {"cache_creation": {"ephemeral_5m_input_tokens": 10,
                 "ephemeral_1h_input_tokens": 10}}});
-        assert_eq!(costs(own(hour)).0, Some(0.1 + 0.0125 + 0.02));
+        assert_eq!(costs(own(hour)).0, Some(0.1325));
         // Fewer than cached: they cannot be included.
         let counts = json!({"$ai_input_tokens": 10, "$ai_cache_read_input_tokens": 60});
         assert_eq!(costs(own(counts)).0, Some(0.04));
@@ -479,6 +507,9 @@ mod tests {
             {"modality": "AUDIO", "tokenCount": 7}, {"modality": "TEXT", "tokenCount": 0}, 5]}});
         let props = props.as_object_mut().unwrap();
         read_usage(props);
-        assert_eq!(json!(props), json!({"$ai_audio_input_tokens": 7, "$ai_text_input_tokens": 0}));
+        assert_eq!(
+            json!(props),
+            json!({"$ai_audio_input_tokens": 7, "$ai_text_input_tokens": 0})
+        );
     }
 }

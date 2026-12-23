@@ -163,7 +163,7 @@ function Labels({ teamId, name, detail, version }: { teamId: number; name: strin
           {detail.labels.map((label) => (
             <li key={label.name} className="flex items-center gap-2">
               <span className="min-w-0 flex-1 wrap-anywhere">
-                <Badge tone={label.version === version ? 'success' : undefined}>{label.name}</Badge> on version {label.version}
+                <Badge {...(label.version === version && { tone: 'success' as const })}>{label.name}</Badge> on version {label.version}
               </span>
               <IconButton size="sm" label={`Remove ${label.name}`} icon={<X size={14} aria-hidden />} onClick={() => remove.mutate(label.name)} />
             </li>

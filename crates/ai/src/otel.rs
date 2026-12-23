@@ -189,9 +189,7 @@ async fn store(
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok()?.strip_prefix("Bearer "))
         .map(str::trim)
-        .filter(|token| {
-            !token.is_empty() && token.len() <= 64 && !token.starts_with("phx_")
-        })
+        .filter(|token| !token.is_empty() && token.len() <= 64 && !token.starts_with("phx_"))
         .ok_or_else(|| {
             let text = "send the project token as Authorization: Bearer <token>";
             Refused(StatusCode::UNAUTHORIZED, text.into())
@@ -228,7 +226,8 @@ fn records(
 ) -> Result<Vec<Bytes>, Refused> {
     let body = if is_gzip {
         let mut plain = vec![];
-        let mut reader = flate2::read::MultiGzDecoder::new(&body[..]).take(DECODED_BYTES as u64 + 1);
+        let mut reader =
+            flate2::read::MultiGzDecoder::new(&body[..]).take(DECODED_BYTES as u64 + 1);
         reader
             .read_to_end(&mut plain)
             .map_err(|_| bad("invalid gzip data"))?;
@@ -360,7 +359,10 @@ fn from_json(body: &[u8]) -> Result<Vec<(Attributes, Span)>, Refused> {
                         start: nanos(&span["startTimeUnixNano"]),
                         end: nanos(&span["endTimeUnixNano"]),
                         attributes: json_pairs(&span["attributes"]),
-                        exception: exceptions.next().map(|(_, found)| found).unwrap_or_default(),
+                        exception: exceptions
+                            .next()
+                            .map(|(_, found)| found)
+                            .unwrap_or_default(),
                         is_error: code == 2 || code == "STATUS_CODE_ERROR",
                         status: text(&span["status"]["message"]),
                     },
@@ -374,7 +376,12 @@ fn from_json(body: &[u8]) -> Result<Vec<(Attributes, Span)>, Refused> {
 fn json_pairs(pairs: &Value) -> Attributes {
     let pairs = pairs.as_array().into_iter().flatten();
     pairs
-        .filter_map(|pair| Some((pair["key"].as_str()?.to_owned(), json_value(&pair["value"])?)))
+        .filter_map(|pair| {
+            Some((
+                pair["key"].as_str()?.to_owned(),
+                json_value(&pair["value"])?,
+            ))
+        })
         .collect()
 }
 
@@ -445,8 +452,14 @@ const NAMES: [(&str, &str); 31] = [
     ("gen_ai.usage.output_tokens", "$ai_output_tokens"),
     ("gen_ai.usage.completion_tokens", "$ai_output_tokens"),
     ("ai.usage.completionTokens", "$ai_output_tokens"),
-    ("gen_ai.usage.cache_read.input_tokens", "$ai_cache_read_input_tokens"),
-    ("gen_ai.usage.cache_creation.input_tokens", "$ai_cache_creation_input_tokens"),
+    (
+        "gen_ai.usage.cache_read.input_tokens",
+        "$ai_cache_read_input_tokens",
+    ),
+    (
+        "gen_ai.usage.cache_creation.input_tokens",
+        "$ai_cache_creation_input_tokens",
+    ),
     ("gen_ai.response.model", "$ai_model"),
     ("gen_ai.request.model", "$ai_model"),
     ("ai.response.model", "$ai_model"),
@@ -501,7 +514,9 @@ fn event(
             continue;
         }
         if JSON.contains(&to)
-            && let Some(parsed) = value.as_str().and_then(|text| serde_json::from_str(text).ok())
+            && let Some(parsed) = value
+                .as_str()
+                .and_then(|text| serde_json::from_str(text).ok())
         {
             value = parsed;
         }
@@ -514,7 +529,12 @@ fn event(
     add_indexed(&mut properties, "gen_ai.prompt.", "$ai_input");
     add_indexed(&mut properties, "gen_ai.completion.", "$ai_output_choices");
     add_states(&mut properties);
-    for key in ["gen_ai.operation.name", "llm.request.type", "user.id", "posthog.distinct_id"] {
+    for key in [
+        "gen_ai.operation.name",
+        "llm.request.type",
+        "user.id",
+        "posthog.distinct_id",
+    ] {
         properties.remove(key);
     }
 
@@ -568,7 +588,11 @@ fn event(
         token: token.into(),
         uuid: Uuid::new_v5(&NOBODY, uuid.as_bytes()),
         event: name.into(),
-        distinct_id: distinct_id.replace('\0', "\u{fffd}").chars().take(200).collect(),
+        distinct_id: distinct_id
+            .replace('\0', "\u{fffd}")
+            .chars()
+            .take(200)
+            .collect(),
         timestamp: if is_usable { start } else { now },
         received_at: now,
         sent_at: None,
@@ -636,7 +660,10 @@ fn add_states(properties: &mut Attributes) {
         ("ai.response.finishReason", "$ai_stop_reason"),
         ("llm.response.finish_reason", "$ai_stop_reason"),
         ("gen_ai.response.finish_reasons", "$ai_stop_reason"),
-        ("ai.usage.outputTokenDetails.reasoningTokens", "$ai_reasoning_tokens"),
+        (
+            "ai.usage.outputTokenDetails.reasoningTokens",
+            "$ai_reasoning_tokens",
+        ),
     ] {
         let Some(mut value) = properties.remove(from) else {
             continue;
@@ -645,7 +672,9 @@ fn add_states(properties: &mut Attributes) {
             continue;
         }
         if to.ends_with("_state")
-            && let Some(parsed) = value.as_str().and_then(|text| serde_json::from_str(text).ok())
+            && let Some(parsed) = value
+                .as_str()
+                .and_then(|text| serde_json::from_str(text).ok())
         {
             value = parsed;
         }
@@ -661,7 +690,9 @@ fn add_instructions(properties: &mut Attributes) {
     let Some(value) = properties.remove("gen_ai.system_instructions") else {
         return;
     };
-    let parsed = value.as_str().and_then(|text| serde_json::from_str(text).ok());
+    let parsed = value
+        .as_str()
+        .and_then(|text| serde_json::from_str(text).ok());
     let text = match parsed.unwrap_or(value) {
         Value::String(text) => text,
         Value::Array(parts) => {
@@ -673,14 +704,21 @@ fn add_instructions(properties: &mut Attributes) {
     let input = properties.entry("$ai_input").or_insert_with(|| json!([]));
     if let Value::Array(messages) = input
         && !text.is_empty()
-        && messages.first().is_none_or(|first| first["role"] != "system")
+        && messages
+            .first()
+            .is_none_or(|first| first["role"] != "system")
     {
         messages.insert(0, json!({"role": "system", "content": text}));
     }
 }
 
 fn error_text(attributes: &Attributes) -> Option<String> {
-    let text = |key: &str| attributes.get(key)?.as_str().filter(|text| !text.is_empty());
+    let text = |key: &str| {
+        attributes
+            .get(key)?
+            .as_str()
+            .filter(|text| !text.is_empty())
+    };
     ["exception", "error"].iter().find_map(|of| {
         let message = text(&format!("{of}.message"));
         match (text(&format!("{of}.type")), message) {
@@ -758,14 +796,21 @@ mod tests {
 
     #[tokio::test]
     async fn spans_become_events() {
-        let mut failed = span(3, Some(1), vec![text("gen_ai.operation.name", "execute_tool")]);
+        let mut failed = span(
+            3,
+            Some(1),
+            vec![text("gen_ai.operation.name", "execute_tool")],
+        );
         failed.status = Some(proto::Status {
             message: "boom".into(),
             code: 2,
         });
         failed.events = vec![proto::Event {
             name: "exception".into(),
-            attributes: vec![text("exception.type", "Timeout"), text("exception.message", "slow")],
+            attributes: vec![
+                text("exception.type", "Timeout"),
+                text("exception.message", "slow"),
+            ],
         }];
         let body = export(vec![
             span(1, None, vec![text("gen_ai.operation.name", "invoke_agent")]),
@@ -777,7 +822,10 @@ mod tests {
                     text("gen_ai.request.model", "gpt-4o"),
                     text("gen_ai.response.model", "gpt-4o-mini"),
                     text("gen_ai.system", "openai"),
-                    text("gen_ai.input.messages", r#"[{"role":"user","content":"Hi"}]"#),
+                    text(
+                        "gen_ai.input.messages",
+                        r#"[{"role":"user","content":"Hi"}]"#,
+                    ),
                     text("gen_ai.system_instructions", "Be kind"),
                     text("user.id", "ann"),
                     pair("gen_ai.usage.input_tokens", proto::Any::Int(12)),
@@ -790,7 +838,8 @@ mod tests {
         assert_eq!(status, 200);
         let names: Vec<_> = events.iter().map(|event| event.event.as_str()).collect();
         assert_eq!(names, ["$ai_trace", "$ai_generation", "$ai_span"]);
-        let of = |n: usize| Value::Object(read_properties(&events[n].properties).into_iter().collect());
+        let of =
+            |n: usize| Value::Object(read_properties(&events[n].properties).into_iter().collect());
         let chat = of(1);
         assert_eq!(chat["$ai_model"], "gpt-4o-mini");
         assert_eq!(chat["$ai_provider"], "openai");
@@ -811,14 +860,14 @@ mod tests {
     #[tokio::test]
     async fn json_and_the_vercel_sdk() {
         let body = json!({"resourceSpans": [{"scopeSpans": [{"spans": [{
-            "traceId": "ABCD", "spanId": "01", "name": "ai.generateText.doGenerate",
-            "startTimeUnixNano": "1760000000000000000", "endTimeUnixNano": "1760000002000000000",
-            "attributes": [
-                {"key": "ai.operationId", "value": {"stringValue": "ai.generateText.doGenerate"}},
-                {"key": "ai.model.id", "value": {"stringValue": "gpt-4o"}},
-                {"key": "ai.response.text", "value": {"stringValue": "Hello"}},
-                {"key": "ai.usage.completionTokens", "value": {"intValue": "5"}},
-            ]}]}]}]});
+        "traceId": "ABCD", "spanId": "01", "name": "ai.generateText.doGenerate",
+        "startTimeUnixNano": "1760000000000000000", "endTimeUnixNano": "1760000002000000000",
+        "attributes": [
+            {"key": "ai.operationId", "value": {"stringValue": "ai.generateText.doGenerate"}},
+            {"key": "ai.model.id", "value": {"stringValue": "gpt-4o"}},
+            {"key": "ai.response.text", "value": {"stringValue": "Hello"}},
+            {"key": "ai.usage.completionTokens", "value": {"intValue": "5"}},
+        ]}]}]}]});
         let body = body.to_string().into_bytes();
         let (status, first) = send("application/json", "phc_test_1", body.clone()).await;
         assert_eq!((status, first.len()), (StatusCode::OK, 1));
@@ -836,15 +885,30 @@ mod tests {
     async fn refuses() {
         let status = async |kind: &str, token: &str, body: Vec<u8>| send(kind, token, body).await.0;
         assert_eq!(status("application/json", "", b"{}".to_vec()).await, 401);
-        assert_eq!(status("application/json", "phx_personal", b"{}".to_vec()).await, 401);
-        assert_eq!(status("application/json", "phc_test_1", b"{".to_vec()).await, 400);
-        assert_eq!(status("application/x-protobuf", "phc_test_1", vec![0xff; 9]).await, 400);
+        assert_eq!(
+            status("application/json", "phx_personal", b"{}".to_vec()).await,
+            401
+        );
+        assert_eq!(
+            status("application/json", "phc_test_1", b"{".to_vec()).await,
+            400
+        );
+        assert_eq!(
+            status("application/x-protobuf", "phc_test_1", vec![0xff; 9]).await,
+            400
+        );
         let many = |count| {
             let chat = || vec![text("gen_ai.operation.name", "chat")];
             export((0..count).map(|_| span(1, None, chat())).collect())
         };
-        assert_eq!(status("application/x-protobuf", "phc_test_1", many(100)).await, 200);
-        assert_eq!(status("application/x-protobuf", "phc_test_1", many(101)).await, 400);
+        assert_eq!(
+            status("application/x-protobuf", "phc_test_1", many(100)).await,
+            200
+        );
+        assert_eq!(
+            status("application/x-protobuf", "phc_test_1", many(101)).await,
+            400
+        );
         let large = vec![b' '; SENT_BYTES + 1];
         assert_eq!(status("application/json", "phc_test_1", large).await, 413);
     }

@@ -91,7 +91,11 @@ pub fn routes_with(settings: Settings) -> OpenApiRouter<Context> {
     let handle = move |State(context): State<Context>, request: Request| {
         v1::handle(context, Arc::clone(&intake), request)
     };
-    let v1 = both(OpenApiRouter::new(), "/i/v1/analytics/events", post(handle.clone()));
+    let v1 = both(
+        OpenApiRouter::new(),
+        "/i/v1/analytics/events",
+        post(handle.clone()),
+    );
     let v1 = both(v1, "/i/v1/ai/events", post(handle))
         .layer(from_fn(v1::echo_request_id))
         .layer(http::cors(http::V1_METHODS));

@@ -58,9 +58,7 @@ static TOOLS: &[Tool] = &[
         scope: "query:read",
         method: Method::POST,
         path: "/api/environments/{project_id}/query/",
-        fields: &[
-            ("query*", "string", "HogQL text"),
-        ],
+        fields: &[("query*", "string", "HogQL text")],
     },
     Tool {
         name: "query-run",
@@ -68,9 +66,7 @@ static TOOLS: &[Tool] = &[
         scope: "query:read",
         method: Method::POST,
         path: "/api/environments/{project_id}/query/",
-        fields: &[
-            ("query*", "object", "Query node with its kind"),
-        ],
+        fields: &[("query*", "object", "Query node with its kind")],
     },
     Tool {
         name: "query-trends",
@@ -78,9 +74,11 @@ static TOOLS: &[Tool] = &[
         scope: "query:read",
         method: Method::POST,
         path: "/api/environments/{project_id}/query/",
-        fields: &[
-            ("query*", "object", "Fields of a TrendsQuery: dateRange such as {\"date_from\":\"-7d\"}, properties, filterTestAccounts, series such as [{\"kind\":\"EventsNode\",\"event\":\"$pageview\",\"math\":\"dau\"}], interval, breakdownFilter, trendsFilter"),
-        ],
+        fields: &[(
+            "query*",
+            "object",
+            "Fields of a TrendsQuery: dateRange such as {\"date_from\":\"-7d\"}, properties, filterTestAccounts, series such as [{\"kind\":\"EventsNode\",\"event\":\"$pageview\",\"math\":\"dau\"}], interval, breakdownFilter, trendsFilter",
+        )],
     },
     Tool {
         name: "query-funnel",
@@ -88,9 +86,11 @@ static TOOLS: &[Tool] = &[
         scope: "query:read",
         method: Method::POST,
         path: "/api/environments/{project_id}/query/",
-        fields: &[
-            ("query*", "object", "Fields of a FunnelsQuery: dateRange such as {\"date_from\":\"-7d\"}, properties, filterTestAccounts, series, one entry per step, and funnelsFilter"),
-        ],
+        fields: &[(
+            "query*",
+            "object",
+            "Fields of a FunnelsQuery: dateRange such as {\"date_from\":\"-7d\"}, properties, filterTestAccounts, series, one entry per step, and funnelsFilter",
+        )],
     },
     Tool {
         name: "query-retention",
@@ -98,9 +98,11 @@ static TOOLS: &[Tool] = &[
         scope: "query:read",
         method: Method::POST,
         path: "/api/environments/{project_id}/query/",
-        fields: &[
-            ("query*", "object", "Fields of a RetentionQuery: dateRange such as {\"date_from\":\"-7d\"}, properties, filterTestAccounts, retentionFilter with targetEntity, returningEntity, period and totalIntervals"),
-        ],
+        fields: &[(
+            "query*",
+            "object",
+            "Fields of a RetentionQuery: dateRange such as {\"date_from\":\"-7d\"}, properties, filterTestAccounts, retentionFilter with targetEntity, returningEntity, period and totalIntervals",
+        )],
     },
     Tool {
         name: "query-stickiness",
@@ -108,9 +110,11 @@ static TOOLS: &[Tool] = &[
         scope: "query:read",
         method: Method::POST,
         path: "/api/environments/{project_id}/query/",
-        fields: &[
-            ("query*", "object", "Fields of a StickinessQuery: dateRange such as {\"date_from\":\"-7d\"}, properties, filterTestAccounts, series and interval"),
-        ],
+        fields: &[(
+            "query*",
+            "object",
+            "Fields of a StickinessQuery: dateRange such as {\"date_from\":\"-7d\"}, properties, filterTestAccounts, series and interval",
+        )],
     },
     Tool {
         name: "query-lifecycle",
@@ -118,9 +122,11 @@ static TOOLS: &[Tool] = &[
         scope: "query:read",
         method: Method::POST,
         path: "/api/environments/{project_id}/query/",
-        fields: &[
-            ("query*", "object", "Fields of a LifecycleQuery: dateRange such as {\"date_from\":\"-7d\"}, properties, filterTestAccounts, series with one entry, and interval"),
-        ],
+        fields: &[(
+            "query*",
+            "object",
+            "Fields of a LifecycleQuery: dateRange such as {\"date_from\":\"-7d\"}, properties, filterTestAccounts, series with one entry, and interval",
+        )],
     },
     Tool {
         name: "query-paths",
@@ -128,9 +134,11 @@ static TOOLS: &[Tool] = &[
         scope: "query:read",
         method: Method::POST,
         path: "/api/environments/{project_id}/query/",
-        fields: &[
-            ("query*", "object", "Fields of a PathsQuery: dateRange such as {\"date_from\":\"-7d\"}, properties, filterTestAccounts, pathsFilter"),
-        ],
+        fields: &[(
+            "query*",
+            "object",
+            "Fields of a PathsQuery: dateRange such as {\"date_from\":\"-7d\"}, properties, filterTestAccounts, pathsFilter",
+        )],
     },
     Tool {
         name: "event-definitions-list",
@@ -202,7 +210,11 @@ static TOOLS: &[Tool] = &[
         fields: &[
             ("name*", "string", "Title"),
             ("description", "string", "What it shows"),
-            ("query*", "object", "{\"kind\":\"InsightVizNode\",\"source\":<query node>}"),
+            (
+                "query*",
+                "object",
+                "{\"kind\":\"InsightVizNode\",\"source\":<query node>}",
+            ),
             ("dashboards", "array", "Ids of dashboards to put it on"),
             ("tags", "array", "List of texts"),
         ],
@@ -228,9 +240,7 @@ static TOOLS: &[Tool] = &[
         scope: "insight:write",
         method: Method::PATCH,
         path: "/api/projects/{project_id}/insights/{id}/",
-        fields: &[
-            ("id*", "string", "Id"),
-        ],
+        fields: &[("id*", "string", "Id")],
     },
     Tool {
         name: "dashboards-get-all",
@@ -290,9 +300,7 @@ static TOOLS: &[Tool] = &[
         scope: "dashboard:write",
         method: Method::PATCH,
         path: "/api/projects/{project_id}/dashboards/{id}/",
-        fields: &[
-            ("id*", "integer", "Id"),
-        ],
+        fields: &[("id*", "integer", "Id")],
     },
     Tool {
         name: "feature-flag-get-all",
@@ -313,9 +321,7 @@ static TOOLS: &[Tool] = &[
         scope: "feature_flag:read",
         method: Method::GET,
         path: "/api/projects/{project_id}/feature_flags/{id}/",
-        fields: &[
-            ("id*", "integer", "Id of the flag, not its key"),
-        ],
+        fields: &[("id*", "integer", "Id of the flag, not its key")],
     },
     Tool {
         name: "create-feature-flag",
@@ -327,7 +333,11 @@ static TOOLS: &[Tool] = &[
             ("key*", "string", "What programs ask for"),
             ("name", "string", "Description"),
             ("active", "boolean", "Whether it is on"),
-            ("filters", "object", "{\"groups\":[{\"properties\":[],\"rollout_percentage\":100}]}"),
+            (
+                "filters*",
+                "object",
+                "{\"groups\":[{\"properties\":[],\"rollout_percentage\":100}]}",
+            ),
             ("tags", "array", "List of texts"),
         ],
     },
@@ -342,7 +352,11 @@ static TOOLS: &[Tool] = &[
             ("key", "string", "What programs ask for"),
             ("name", "string", "Description"),
             ("active", "boolean", "Whether it is on"),
-            ("filters", "object", "All conditions. They replace the old ones"),
+            (
+                "filters",
+                "object",
+                "All conditions. They replace the old ones",
+            ),
             ("tags", "array", "List of texts"),
         ],
     },
@@ -352,9 +366,7 @@ static TOOLS: &[Tool] = &[
         scope: "feature_flag:write",
         method: Method::PATCH,
         path: "/api/projects/{project_id}/feature_flags/{id}/",
-        fields: &[
-            ("id*", "integer", "Id of the flag, not its key"),
-        ],
+        fields: &[("id*", "integer", "Id of the flag, not its key")],
     },
     Tool {
         name: "query-error-tracking-issues-list",
@@ -364,8 +376,16 @@ static TOOLS: &[Tool] = &[
         path: "/api/projects/{project_id}/error_tracking/issues/query/",
         fields: &[
             ("search", "string", "Part of the name or description"),
-            ("status", "string", "active, resolved or suppressed. All if left out"),
-            ("order_by", "string", "last_seen, first_seen, occurrences, users or sessions"),
+            (
+                "status",
+                "string",
+                "active, resolved or suppressed. All if left out",
+            ),
+            (
+                "order_by",
+                "string",
+                "last_seen, first_seen, occurrences, users or sessions",
+            ),
             ("date_range", "object", "{\"date_from\":\"-7d\"}"),
             ("limit", "integer", "Most rows"),
             ("offset", "integer", "Rows to skip"),
@@ -377,9 +397,7 @@ static TOOLS: &[Tool] = &[
         scope: "error_tracking:read",
         method: Method::GET,
         path: "/api/projects/{project_id}/error_tracking/issues/{id}/",
-        fields: &[
-            ("id*", "string", "Id of the issue"),
-        ],
+        fields: &[("id*", "string", "Id of the issue")],
     },
     Tool {
         name: "error-tracking-issues-partial-update",
@@ -401,7 +419,11 @@ static TOOLS: &[Tool] = &[
         method: Method::GET,
         path: "/api/projects/{project_id}/persons/",
         fields: &[
-            ("search", "string", "A whole distinct id, or part of the e-mail address or name"),
+            (
+                "search",
+                "string",
+                "A whole distinct id, or part of the e-mail address or name",
+            ),
             ("distinct_id", "string", "Exactly this one"),
             ("email", "string", "Exactly this address"),
             ("limit", "integer", "Most rows"),
@@ -413,9 +435,7 @@ static TOOLS: &[Tool] = &[
         scope: "person:read",
         method: Method::GET,
         path: "/api/projects/{project_id}/persons/{id}/",
-        fields: &[
-            ("id*", "string", "Uuid or number of the person"),
-        ],
+        fields: &[("id*", "string", "Uuid or number of the person")],
     },
     Tool {
         name: "get-llm-total-costs-for-project",
@@ -454,9 +474,7 @@ static TOOLS: &[Tool] = &[
         scope: "query:read",
         method: Method::GET,
         path: "/api/projects/{project_id}/ai/traces/{id}/",
-        fields: &[
-            ("id*", "string", "Id of the trace"),
-        ],
+        fields: &[("id*", "string", "Id of the trace")],
     },
     Tool {
         name: "query-llm-event",
@@ -464,9 +482,7 @@ static TOOLS: &[Tool] = &[
         scope: "query:read",
         method: Method::GET,
         path: "/api/projects/{project_id}/ai/events/{id}/",
-        fields: &[
-            ("id*", "string", "Uuid of the event, from query-llm-trace"),
-        ],
+        fields: &[("id*", "string", "Uuid of the event, from query-llm-trace")],
     },
     Tool {
         name: "llma-prompt-list",
@@ -485,7 +501,11 @@ static TOOLS: &[Tool] = &[
         fields: &[
             ("name*", "string", "Name"),
             ("version", "integer", "The newest if left out"),
-            ("label", "string", "Such as production, instead of a version"),
+            (
+                "label",
+                "string",
+                "Such as production, instead of a version",
+            ),
         ],
     },
     Tool {
@@ -509,9 +529,17 @@ static TOOLS: &[Tool] = &[
         path: "/api/projects/{project_id}/llm_prompts/name/{name}/",
         fields: &[
             ("name*", "string", "Name"),
-            ("base_version*", "integer", "The newest version, which you have read"),
+            (
+                "base_version*",
+                "integer",
+                "The newest version, which you have read",
+            ),
             ("prompt", "string", "The whole new text"),
-            ("edits", "array", "[{\"old\":\"text that is there once\",\"new\":\"text\"}], instead of prompt"),
+            (
+                "edits",
+                "array",
+                "[{\"old\":\"text that is there once\",\"new\":\"text\"}], instead of prompt",
+            ),
             ("config", "object", "Replaces the old one"),
             ("version_description", "string", "What has changed"),
         ],
@@ -588,30 +616,49 @@ struct Caller {
 }
 
 impl Caller {
-    async fn call(&self, method: &Method, path: &str, body: Option<&Value>) -> (StatusCode, Vec<u8>) {
+    async fn call(
+        &self,
+        method: &Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> (StatusCode, Vec<u8>) {
         let answer = self.send(method, path, body).await;
         // Some endpoints have no slash at the end. The router says so without a text.
         let (address, query) = path.split_once('?').unwrap_or((path, ""));
         match address.strip_suffix('/') {
             Some(short) if answer.0 == StatusCode::NOT_FOUND && answer.1.is_empty() => {
-                let path = if query.is_empty() { short } else { &format!("{short}?{query}") };
+                let path = if query.is_empty() {
+                    short
+                } else {
+                    &format!("{short}?{query}")
+                };
                 self.send(method, path, body).await
             }
             _ => answer,
         }
     }
 
-    async fn send(&self, method: &Method, path: &str, body: Option<&Value>) -> (StatusCode, Vec<u8>) {
+    async fn send(
+        &self,
+        method: &Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> (StatusCode, Vec<u8>) {
         let mut request = Request::builder().method(method).uri(path);
         if body.is_some() {
             request = request.header(header::CONTENT_TYPE, "application/json");
         }
         let body = body.map_or_else(Body::empty, |body| Body::from(body.to_string()));
         let Ok(mut request) = request.body(body) else {
-            return (StatusCode::BAD_REQUEST, b"The arguments make no address.".to_vec());
+            return (
+                StatusCode::BAD_REQUEST,
+                b"The arguments make no address.".to_vec(),
+            );
         };
         // Never cookies: another website could send those.
-        request.headers_mut().insert(header::AUTHORIZATION, self.key.clone());
+        request
+            .headers_mut()
+            .insert(header::AUTHORIZATION, self.key.clone());
         *request.extensions_mut() = self.extensions.clone();
         let Ok(response) = self.api.clone().oneshot(request).await;
         let status = response.status();
@@ -648,9 +695,9 @@ impl Key {
     /// `write` includes `read`.
     fn allows(&self, scope: &str) -> bool {
         let object = scope.split(':').next().unwrap_or_default();
-        self.scopes.iter().any(|own| {
-            own == "*" || own == scope || own.strip_suffix(":write") == Some(object)
-        })
+        self.scopes
+            .iter()
+            .any(|own| own == "*" || own == scope || own.strip_suffix(":write") == Some(object))
     }
 }
 
@@ -788,7 +835,9 @@ async fn run(caller: &Caller, key: &Key, tool: &Tool, arguments: &Value) -> Resu
     let text = String::from_utf8_lossy(&body);
     if !status.is_success() {
         let detail = serde_json::from_slice::<Value>(&body);
-        let detail = detail.ok().and_then(|body| body["detail"].as_str().map(str::to_owned));
+        let detail = detail
+            .ok()
+            .and_then(|body| body["detail"].as_str().map(str::to_owned));
         let detail = detail.unwrap_or_else(|| text.chars().take(500).collect());
         let detail = match detail.as_str() {
             "" => "This server has no such endpoint.",
@@ -829,12 +878,16 @@ async fn only_project(caller: &Caller) -> Result<String, String> {
     match list["results"].as_array().map(Vec::as_slice) {
         Some([only]) => Ok(plain(&only["id"])),
         Some(_) => Err("Give a project_id. projects-get has them.".into()),
-        None => Err(format!("The projects cannot be read: {status}. Give a project_id.")),
+        None => Err(format!(
+            "The projects cannot be read: {status}. Give a project_id."
+        )),
     }
 }
 
 fn plain(value: &Value) -> String {
-    value.as_str().map_or_else(|| value.to_string(), str::to_owned)
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_owned)
 }
 
 /// An argument can only be one part of the path, or one value in the query. A part that
@@ -874,7 +927,10 @@ mod tests {
                     "Bearer flags" => json!(["feature_flag:write"]),
                     _ => json!(["*"]),
                 };
-                return (StatusCode::OK, Json(json!({"scopes": scopes, "scoped_teams": null})));
+                return (
+                    StatusCode::OK,
+                    Json(json!({"scopes": scopes, "scoped_teams": null})),
+                );
             }
             if uri == "/api/projects/" {
                 let list: Vec<_> = (1..=count).map(|id| json!({"id": id})).collect();
@@ -900,7 +956,8 @@ mod tests {
 
     async fn call(name: &str, arguments: Value) -> (String, bool) {
         let parameters = json!({"name": name, "arguments": arguments});
-        let message = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": parameters});
+        let message =
+            json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": parameters});
         let (status, body) = send(Some("one"), message).await;
         assert_eq!((status, &body["id"]), (StatusCode::OK, &json!(5)));
         let text = body["result"]["content"][0]["text"].as_str().unwrap();
@@ -928,7 +985,10 @@ mod tests {
     async fn tools_ask_the_api() {
         let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
         let (_, body) = send(Some("one"), list).await;
-        assert_eq!(body["result"]["tools"].as_array().unwrap().len(), TOOLS.len());
+        assert_eq!(
+            body["result"]["tools"].as_array().unwrap().len(),
+            TOOLS.len()
+        );
 
         let asked = async |name, arguments| {
             let (text, is_error) = call(name, arguments).await;
@@ -939,20 +999,35 @@ mod tests {
         let sql = asked("execute-sql", json!({"query": "SELECT 1"})).await;
         assert!(sql.starts_with("POST /api/environments/1/query/ "), "{sql}");
         assert!(sql.contains(r#""query":"SELECT 1""#), "{sql}");
-        let flag = asked("update-feature-flag", json!({"project_id": 2, "id": 7, "active": false}));
+        let flag = asked(
+            "update-feature-flag",
+            json!({"project_id": 2, "id": 7, "active": false}),
+        );
         let flag = flag.await;
-        assert_eq!(flag, r#"PATCH /api/projects/2/feature_flags/7/ {"active":false}"#);
+        assert_eq!(
+            flag,
+            r#"PATCH /api/projects/2/feature_flags/7/ {"active":false}"#
+        );
         let gone = asked("insight-delete", json!({"id": "a"})).await;
-        assert_eq!(gone, r#"PATCH /api/projects/1/insights/a/ {"deleted":true}"#);
+        assert_eq!(
+            gone,
+            r#"PATCH /api/projects/1/insights/a/ {"deleted":true}"#
+        );
         let trends = asked("query-trends", json!({"query": {"series": []}})).await;
-        assert!(trends.ends_with(r#"{"query":{"kind":"TrendsQuery","series":[]}}"#), "{trends}");
+        assert!(
+            trends.ends_with(r#"{"query":{"kind":"TrendsQuery","series":[]}}"#),
+            "{trends}"
+        );
         // An argument cannot leave its place.
         let odd = asked("insight-get", json!({"id": "../x?y=1"})).await;
         assert_eq!(odd, "GET /api/projects/1/insights/..%2Fx%3Fy%3D1/");
         let dots = asked("insight-get", json!({"id": ".."})).await;
         assert_eq!(dots, "GET /api/projects/1/insights/%2E%2E/");
         let search = asked("insights-list", json!({"search": "a&limit=9", "limit": 3})).await;
-        assert_eq!(search, "GET /api/projects/1/insights/?limit=3&search=a%26limit%3D9");
+        assert_eq!(
+            search,
+            "GET /api/projects/1/insights/?limit=3&search=a%26limit%3D9"
+        );
     }
 
     #[tokio::test]
@@ -961,12 +1036,20 @@ mod tests {
         let (_, body) = send(Some("flags"), list).await;
         let tools = body["result"]["tools"].as_array().unwrap().clone();
         assert_eq!(tools.len(), 5, "writing includes reading");
-        assert!(tools.iter().all(|tool| tool["name"].as_str().unwrap().contains("feature-flag")));
+        assert!(
+            tools
+                .iter()
+                .all(|tool| tool["name"].as_str().unwrap().contains("feature-flag"))
+        );
         let parameters = json!({"name": "insights-list", "arguments": {"project_id": 1}});
-        let message = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": parameters});
+        let message =
+            json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": parameters});
         let (_, body) = send(Some("flags"), message).await;
         assert_eq!(body["result"]["isError"], true);
-        assert_eq!(body["result"]["content"][0]["text"], "The API key has no scope insight:read.");
+        assert_eq!(
+            body["result"]["content"][0]["text"],
+            "The API key has no scope insight:read."
+        );
     }
 
     #[tokio::test]
@@ -980,7 +1063,8 @@ mod tests {
             assert!(is_error && text.contains(says), "{text}");
         }
         let parameters = json!({"name": "insights-list"});
-        let message = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": parameters});
+        let message =
+            json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": parameters});
         let (_, body) = send(Some("two"), message).await;
         assert_eq!(body["result"]["isError"], true);
     }
