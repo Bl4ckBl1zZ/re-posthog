@@ -3,11 +3,11 @@
 //! The server accepts events as soon as the log on disk is open. The databases may come
 //! later: it waits for them, updates their schema, and then starts the background work.
 
+use std::borrow::Cow;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
@@ -32,6 +32,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
 use hyper_util::server::graceful::GracefulShutdown;
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt as _;
@@ -47,6 +48,11 @@ const FINISH: Duration = Duration::from_secs(20);
 /// For clients that connect and send no request.
 const HEADER_TIME: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_secs(2);
+/// For a schema that somebody has to repair. A failed update may have cost work.
+const STUCK_RETRY: Duration = Duration::from_secs(15);
+
+/// Why the databases cannot be used yet. `None` once their schemas are up to date.
+type Waiting = watch::Receiver<Option<String>>;
 
 /// The app has no scripts from elsewhere and none in the page itself. Styles set by
 /// scripts are allowed, because charts and lists place their parts that way.
@@ -109,9 +115,9 @@ pub async fn run(
     stop: CancellationToken,
 ) -> anyhow::Result<()> {
     let (context, accounts, log) = context(config).await?;
-    let is_migrated = Arc::new(AtomicBool::new(false));
-    let router = router(context.clone(), accounts, is_migrated.clone()).layer(Extension(log));
-    let mut work = tokio::spawn(background(context, is_migrated, stop.clone()));
+    let (tell, waiting) = watch::channel(Some("the databases are not ready yet".to_owned()));
+    let router = router(context.clone(), accounts, waiting).layer(Extension(log));
+    let mut work = tokio::spawn(background(context, tell, stop.clone()));
     let mut early = None;
     {
         let mut http = pin!(serve(listener, router, stop.clone()));
@@ -138,15 +144,15 @@ pub async fn run(
     ended.context("background work")?
 }
 
-fn router(context: Context, accounts: Arc<Accounts>, is_migrated: Arc<AtomicBool>) -> Router {
+fn router(context: Context, accounts: Arc<Accounts>, waiting: Waiting) -> Router {
     let ready = {
         let context = context.clone();
         move || {
-            let (context, is_migrated) = (context.clone(), is_migrated.clone());
+            let (context, waiting) = (context.clone(), waiting.clone());
             async move {
-                match is_ready(&context, &is_migrated).await {
-                    Ok(()) => (StatusCode::OK, "ready\n"),
-                    Err(what) => (StatusCode::SERVICE_UNAVAILABLE, what),
+                match is_ready(&context, &waiting).await {
+                    Ok(()) => (StatusCode::OK, "ready\n".to_owned()),
+                    Err(what) => (StatusCode::SERVICE_UNAVAILABLE, format!("{what}\n")),
                 }
             }
         }
@@ -164,18 +170,18 @@ fn router(context: Context, accounts: Arc<Accounts>, is_migrated: Arc<AtomicBool
         .layer(set(header::REFERRER_POLICY, "same-origin"))
 }
 
-async fn is_ready(context: &Context, is_migrated: &AtomicBool) -> Result<(), &'static str> {
-    if !is_migrated.load(Ordering::Relaxed) {
-        return Err("the databases are not ready yet\n");
+async fn is_ready(context: &Context, waiting: &Waiting) -> Result<(), Cow<'static, str>> {
+    if let Some(what) = waiting.borrow().clone() {
+        return Err(what.into());
     }
     let limit = Duration::from_secs(3);
     let postgres = sqlx::query("SELECT 1").execute(&context.postgres);
     if !matches!(tokio::time::timeout(limit, postgres).await, Ok(Ok(_))) {
-        return Err("Postgres does not answer\n");
+        return Err("Postgres does not answer".into());
     }
     let clickhouse = context.clickhouse.statement("SELECT 1").timeout(limit);
     if clickhouse.execute().await.is_err() {
-        return Err("ClickHouse does not answer\n");
+        return Err("ClickHouse does not answer".into());
     }
     Ok(())
 }
@@ -263,13 +269,14 @@ where
 /// Waits for both databases, updates them, then runs the work of all modules.
 async fn background(
     context: Context,
-    is_migrated: Arc<AtomicBool>,
+    tell: watch::Sender<Option<String>>,
     stop: CancellationToken,
 ) -> anyhow::Result<()> {
-    if stop.run_until_cancelled(migrate(&context)).await.is_none() {
+    let migrated = stop.run_until_cancelled(migrate(&context, &tell)).await;
+    if migrated.is_none() {
         return Ok(());
     }
-    is_migrated.store(true, Ordering::Relaxed);
+    tell.send_replace(None);
     tracing::info!("ready");
 
     let mut handlers = accounts::jobs();
@@ -314,24 +321,37 @@ async fn background(
     Ok(())
 }
 
-async fn migrate(context: &Context) {
+/// Until both schemas are up to date. The log on disk accepts events all the time.
+async fn migrate(context: &Context, tell: &watch::Sender<Option<String>>) {
     let mut last = String::new();
     loop {
         let result = async {
-            schema::migrate_postgres(&context.postgres)
-                .await
-                .context("Postgres")?;
-            schema::migrate_clickhouse(&context.clickhouse)
-                .await
-                .context("ClickHouse")
+            schema::migrate_postgres(&context.postgres).await?;
+            schema::migrate_clickhouse(&context.clickhouse).await
         };
         let Err(error) = result.await else { return };
-        // Once for each cause, as this repeats until the database is there.
-        let error = format!("{error:#}");
-        if error != last {
-            tracing::warn!(error, "waiting for the databases");
-            last = error;
-        }
-        tokio::time::sleep(RETRY).await;
+        tell.send_replace(Some(error.public()));
+        // Once for each cause, as this repeats until it is gone.
+        let text = error.to_string();
+        let is_new = text != last;
+        last.clone_from(&text);
+        let retry = match error {
+            schema::Error::Away { .. } => {
+                if is_new {
+                    tracing::warn!("waiting: {text}");
+                }
+                RETRY
+            }
+            schema::Error::Stuck { .. } => {
+                if is_new {
+                    tracing::error!(
+                        "NOTHING IS PROCESSED: {text}. Events are accepted and kept on disk \
+                         until this is solved"
+                    );
+                }
+                STUCK_RETRY
+            }
+        };
+        tokio::time::sleep(retry).await;
     }
 }

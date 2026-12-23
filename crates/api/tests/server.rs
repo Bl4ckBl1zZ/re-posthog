@@ -342,3 +342,59 @@ async fn events_go_in_and_come_out() {
     let ended = tokio::time::timeout(Duration::from_secs(30), server).await;
     ended.unwrap().unwrap().unwrap();
 }
+
+/// Going back to an older version, for example. Nothing is lost, and it says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_schema_stops_the_work_but_not_the_intake() {
+    let name = format!("newer_{}", uuid::Uuid::new_v4().simple());
+    let home = std::env::var("DATABASE_URL").unwrap();
+    let home = sqlx::PgPool::connect(&home).await.unwrap();
+    let create = sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}"));
+    sqlx::raw_sql(create).execute(&home).await.unwrap();
+    let options = home.connect_options().as_ref().clone().database(&name);
+    let own = sqlx::PgPool::connect_with(options.clone()).await.unwrap();
+    app_core::schema::migrate_postgres(&own).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
+         VALUES (9000, 'later', true, '', 0)",
+    )
+    .execute(&own)
+    .await
+    .unwrap();
+
+    let data = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let mut config = config(data.path(), &url);
+    config.database_url =
+        app_core::config::Hidden(sqlx::ConnectOptions::to_url_lossy(&options).to_string());
+    let stop = CancellationToken::new();
+    let server = tokio::spawn(app_api::server::run(config, listener, stop.clone()));
+    let http = Client::new();
+    let ready = async || {
+        let answer = http.get(format!("{url}/_ready")).send().await.ok()?;
+        Some((answer.status().as_u16(), answer.text().await.ok()?))
+    };
+    let problem = until("the reason", async || {
+        ready()
+            .await
+            .filter(|(_, text)| text.contains("newer version"))
+    })
+    .await;
+    assert_eq!(problem.0, 503);
+    let body = json!({"api_key": "phc_any", "event": "kept", "distinct_id": "a", "uuid": uuid::Uuid::now_v7()});
+    let answer = http.post(format!("{url}/e/")).json(&body).send().await;
+    assert_eq!(answer.unwrap().status(), 200);
+
+    let repair = "DELETE FROM _sqlx_migrations WHERE version = 9000";
+    sqlx::raw_sql(repair).execute(&own).await.unwrap();
+    until("ready", async || {
+        ready().await.filter(|(status, _)| *status == 200)
+    })
+    .await;
+    stop.cancel();
+    server.await.unwrap().unwrap();
+    own.close().await;
+    let drop = sqlx::AssertSqlSafe(format!("DROP DATABASE {name} WITH (FORCE)"));
+    sqlx::raw_sql(drop).execute(&home).await.unwrap();
+}

@@ -1,5 +1,6 @@
-// Kills, power cuts, a full disk and long outages under load. Afterwards every
-// acknowledged event must be visible exactly once.
+// Kills, power cuts, full disks, slow and absent databases, updates cut off half way and
+// a clock that jumps, all under load. Afterwards every acknowledged event must be
+// visible exactly once, with its content.
 //
 // The seed fixes the order, the kinds and the waiting times. What the server is
 // doing at the moment of a kill still differs from run to run.
@@ -7,9 +8,9 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { check, generate, judge, type LoadReport } from "../../tools/test/lib/load.ts";
-import { app, finish, minutes, only, quick, seed } from "../../tools/test/lib/options.ts";
+import { app, finish, minutes, only, outage as asked, quick, seed, standin } from "../../tools/test/lib/options.ts";
 import { LOAD_FLAGS, seedAccounts, seedFlags } from "../../tools/test/lib/seed.ts";
-import { results, SERVICES, Stack, type Service } from "../../tools/test/lib/stack.ts";
+import { results, SERVICES, Stack, until, type Service } from "../../tools/test/lib/stack.ts";
 
 /** Repeatable random numbers: mulberry32. */
 let state = seed;
@@ -26,16 +27,20 @@ interface Note {
   from: number;
   to: number;
   what: string;
-  /** The app was up and had disk space, so it must have gone on accepting. */
+  /** The app was up and had disk space, so it must have accepted everything. */
   mustAccept: boolean;
 }
 
+const RATE = 300;
+/** Needs --only, because the checks have to allow other times then. */
+const CLOCK = "clock-jumps";
 const directory = results("crash");
-const duration = (minutes ?? (quick ? 1.25 : 20)) * 60;
-const outage = quick ? 8 : Math.min(300, duration / 4);
+const chosen = only?.split(",") ?? [];
+/** Longer than every time limit of the server but the hour for a file of recordings. */
+const outage = asked ?? (quick ? 8 : 120);
 const problems: string[] = [];
 const notes: Note[] = [];
-const stack = await Stack.start({ ...app, diskGb: quick ? 3 : 6 });
+const stack = await Stack.start({ ...app, diskGb: 4, clock: chosen.includes(CLOCK) });
 let begin = Date.now();
 const now = () => (Date.now() - begin) / 1000;
 
@@ -90,43 +95,153 @@ const ACTIONS: Record<string, () => Promise<void>> = {
     await during("power cut", false, () => stack.cutPower());
     await recover();
   },
-  "disk-full": async () => {
-    await during("disk full", false, async () => {
-      await stack.fillDisk();
-      await sleep(between(3, quick ? 6 : 60) * 1000);
-      await stack.freeDisk();
-    });
-    await recover();
-  },
+  "disk-full": () => full(...SERVICES),
+  "disk-full-app": () => full("app"),
+  "disk-full-clickhouse": () => full("clickhouse"),
+  "disk-full-postgres": () => full("postgres"),
   "clickhouse-hangs": async () => {
     await stack.pause("clickhouse");
-    await during("ClickHouse hangs", true, () => sleep(outage * between(0.6, 1) * 1000));
+    await during("ClickHouse hangs", true, wait);
     await stack.resume("clickhouse");
     await recover();
   },
-  "clickhouse-away": async () => {
-    await stack.kill("clickhouse");
-    await during("ClickHouse is away", true, () => sleep(outage * between(0.6, 1) * 1000));
+  "postgres-hangs": async () => {
+    await stack.pause("postgres");
+    await during("Postgres hangs", true, wait);
+    await stack.resume("postgres");
+    await recover();
+  },
+  "clickhouse-away": () => away("clickhouse"),
+  "postgres-away": () => away("postgres"),
+  "both-away": () => away("postgres", "clickhouse"),
+  "restart-while-away": async () => {
+    await Promise.all([stack.kill("postgres"), stack.kill("clickhouse")]);
+    await sleep(2000);
+    await during("kill app while both databases are away", false, async () => {
+      await stack.kill("app");
+      await stack.startService("app");
+      await until("the app answers", 30, () => fetch(`${stack.directUrl}/_health`).then(() => true));
+    });
+    await during("both databases are away since before the start", true, wait);
+    await recover();
+  },
+  "slow-databases": async () => {
+    await during("both databases are slow", true, () => stack.slowDown(["postgres", "clickhouse"], wait));
+    await recover();
+  },
+  "kill-while-updating": async () => {
+    await during("kills during an update of the schemas", false, async () => {
+      await stack.kill("app");
+      await undoUpdates();
+      for (let time = 0; time < 5; time++) {
+        await stack.startService("app");
+        await sleep(between(20, 900));
+        const service = SERVICES[Math.floor(random() * 5)] ?? "app";
+        await stack.kill(service).catch(() => "");
+        await stack.kill("app").catch(() => "");
+        if (service !== "app") {
+          await stack.startService(service);
+          await stack.ready(service, 60);
+        }
+      }
+    });
+    await recover();
+  },
+  [CLOCK]: async () => {
+    for (const [text, seconds] of JUMPS) {
+      stack.setClock(seconds);
+      await during(`the clock is ${text}`, true, () => sleep(between(6, 12) * 1000));
+      // What was planned with one clock is finished with another.
+      if (random() < 0.5) await ACTIONS["kill-app"]();
+    }
+    stack.setClock(0);
     await recover();
   },
 };
 
+const DAY = 86_400;
+const JUMPS: [string, number][] = [
+  ["40 minutes ahead", 2400], ["40 minutes behind", -2400], ["3 days ahead", 3 * DAY], ["right", 0],
+  ["3 days behind", -3 * DAY], ["2 days ahead", 2 * DAY],
+];
+
+const wait = () => sleep(outage * between(0.7, 1) * 1000);
+
+async function away(...services: Service[]) {
+  for (const service of services) await stack.kill(service);
+  await during(`${services.join(" and ")} away`, true, wait);
+  await recover();
+}
+
+async function full(...services: Service[]) {
+  await during(`no disk space for ${services.join(", ")}`, !services.includes("app"), async () => {
+    for (const service of services) await stack.fillDisk(service);
+    await sleep(outage * between(0.5, 1) * 1000);
+    await stack.freeDisks();
+  });
+  await recover();
+}
+
+/** Takes back the last migration of each database that can be taken back with data. */
+async function undoUpdates() {
+  await stack.sql("DROP TABLE early_access_features CASCADE; DELETE FROM _sqlx_migrations WHERE version = 25;");
+  const columns = await stack.clickhouse(
+    "SELECT concat('DROP COLUMN ', name) FROM system.columns WHERE database = 'analytics' AND table = 'events' AND name LIKE 'p\\_%' FORMAT TSVRaw;",
+  );
+  await stack.clickhouse(
+    `ALTER TABLE analytics.events ${columns.trim().replaceAll("\n", ", ")} SETTINGS mutations_sync = 2;
+     DELETE FROM analytics.schema_migrations WHERE name = '0003_property_columns';`,
+  );
+}
+
+/** The first start, cut off again and again, must end with the same schemas as one that was not. */
+async function firstStart() {
+  const wanted = await stack.schema();
+  await stack.kill("app");
+  await stack.emptyDatabases();
+  for (let time = 0; time < (quick ? 8 : 25); time++) {
+    await stack.startService("app");
+    await sleep(between(20, 2500));
+    const service = SERVICES[Math.floor(random() * 6)] ?? "app";
+    await stack.kill(service);
+    if (service !== "app") {
+      await sleep(between(0, 300));
+      await stack.kill("app");
+      await stack.startService(service);
+      await stack.ready(service, 60);
+    }
+  }
+  await recover();
+  const found = await stack.schema();
+  // The sequence of the tests went with the database.
+  await stack.sql("CREATE SEQUENCE test_ids START 1000000;");
+  const lines = (text: string) => text.split("\n").filter((line) => line.trim() && !line.includes("test_ids"));
+  const different = [...lines(wanted).filter((line) => !found.includes(line)), ...lines(found).filter((line) => !wanted.includes(line))];
+  if (different.length) problems.push(`the schemas differ after a first start that was cut off: ${different.slice(0, 3).join(" | ")}`);
+  else console.log("first start: the schemas are the same");
+}
+
+const NAMES = chosen.length ? chosen : Object.keys(ACTIONS).filter((name) => name !== CLOCK);
+const unknown = NAMES.find((name) => !ACTIONS[name]);
+if (unknown) throw new Error(`unknown action ${unknown}: ${Object.keys(ACTIONS).join(", ")}`);
+/** Seconds for one of each. */
+const once = NAMES.reduce((sum, name) => sum + (/away|hangs|slow|full/.test(name) ? outage + 8 : name === CLOCK ? 70 : 12), 5);
+const duration = minutes ? minutes * 60 : quick ? once : Math.max(20 * 60, once);
+
 /** Every kind once in random order, then again. */
 function* plan(): Generator<string> {
-  const names = only ? only.split(",") : Object.keys(ACTIONS);
-  const unknown = names.find((name) => !ACTIONS[name]);
-  if (unknown) throw new Error(`unknown action ${unknown}: ${Object.keys(ACTIONS).join(", ")}`);
   for (;;) {
-    const left = [...names];
+    const left = [...NAMES];
     while (left.length) yield left.splice(Math.floor(random() * left.length), 1)[0];
   }
 }
 
-console.log(`crash: ${duration / 60} min, seed ${seed}, results in ${directory}`);
+console.log(`crash: ${(duration / 60).toFixed(1)} min, seed ${seed}, results in ${directory}`);
 let load: LoadReport;
 let checked: Awaited<ReturnType<typeof check>>;
 const done: string[] = [];
 try {
+  if (!standin && (!only || only.includes("updating"))) await firstStart();
   const accounts = await seedAccounts(stack, ["crash"]);
   const [team] = accounts.teams;
   await seedFlags(stack, team, LOAD_FLAGS);
@@ -134,13 +249,13 @@ try {
   begin = Date.now();
   // Longer than SDKs try, so that the run shows what the server does with everything.
   const options = { attempts: 100_000, "max-delay-ms": 2000, grace: 90, resend: 0.02 };
-  const loading = generate(stack, team, directory, seed, [{ seconds: duration, from: 150, to: 150 }], options);
+  const loading = generate(stack, team, directory, seed, [{ seconds: duration, from: RATE, to: RATE }], options);
   loading.catch(() => {});
   await sleep(3000);
   try {
     for (const name of plan()) {
       // In a quick run every kind comes once, also if that takes a little longer.
-      const once = done.length < (only ? only.split(",").length : Object.keys(ACTIONS).length);
+      const once = done.length < NAMES.length;
       if (now() > duration - 5 && !(quick && once)) break;
       if (quick && !once) break;
       await ACTIONS[name]();
@@ -151,7 +266,7 @@ try {
     problems.push(`after ${notes.at(-1)?.what}: ${error instanceof Error ? error.message : error}`);
   }
   load = await loading;
-  if (problems.length === 0) checked = await check(stack, accounts, team, directory, seed, quick ? 60 : 600);
+  if (problems.length === 0) checked = await check(stack, accounts, team, directory, seed, quick ? 90 : 600, chosen.includes(CLOCK) ? 3 * DAY : 0);
   for (const service of SERVICES) writeFileSync(join(directory, `${service}.log`), await stack.logs(service, 5000));
 } finally {
   await Stack.clean();
@@ -161,13 +276,16 @@ problems.push(...judge(load, checked));
 for (const note of notes.filter((note) => note.mustAccept)) {
   // Whole seconds inside the outage, without its edges.
   const inside = load.timeline.slice(Math.ceil(note.from) + 1, Math.floor(note.to));
-  const accepted = inside.reduce((sum, second) => sum + second[0], 0);
-  if (inside.length > 0 && accepted === 0) problems.push(`no event was accepted during "${note.what}" at ${note.from.toFixed(0)} s`);
+  const sum = (index: number) => inside.reduce((all, second) => all + second[index], 0);
+  // Requests can break off for reasons of their own.
+  if (inside.length > 0 && sum(0) < RATE * inside.length * 0.8) {
+    problems.push(`only ${sum(0)} of about ${RATE * inside.length} events were accepted during "${note.what}" at ${note.from.toFixed(0)} s, ${sum(1)} refused, ${sum(2)} without an answer`);
+  }
 }
 const lines = [
   "# Crashes",
   "",
-  `${new Date().toISOString()}, seed ${seed}, ${duration / 60} min, ${done.length} disturbances.`,
+  `${new Date().toISOString()}, seed ${seed}, ${(duration / 60).toFixed(1)} min, ${done.length} disturbances.`,
   "",
   problems.length ? "**Failed**" : "**Passed**",
   ...problems.map((problem) => `- ${problem}`),
@@ -175,7 +293,9 @@ const lines = [
   `Offered ${load.offered_events} events, acknowledged ${load.acknowledged_events}, open ${load.open_events}.`,
   checked
     ? `Visible ${checked.events.visible}, missing ${checked.events.missing_count}, doubled ${checked.events.doubled_count}. ` +
-      `${checked.events.stored_without_acknowledgement} more were stored without an answer.`
+      `${checked.events.stored_without_acknowledgement} more were stored without an answer. ` +
+      `${checked.compared} compared in full, ${checked.wrong_count} differences. Recordings: ${checked.replays.visible} of ${load.acknowledged_replays}. ` +
+      `All visible ${checked.seconds_until_visible.toFixed(0)} s after the end.`
     : "Not checked.",
   "",
   "| From s | To s | What |",

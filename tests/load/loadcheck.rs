@@ -57,6 +57,10 @@ struct Options {
     /// disappear.
     #[arg(long, default_value_t = 5)]
     again: u64,
+    /// How far the clock of the server was moved during the run. Times may differ by as
+    /// much, and what was sent again meanwhile may be on two days.
+    #[arg(long, default_value_t = 0)]
+    clock_ms: i64,
 }
 
 struct Sent {
@@ -304,9 +308,14 @@ impl Checker {
 
     async fn compare(&self, parts: &[u64], findings: &mut Findings) -> Result<()> {
         let list: Vec<_> = parts.iter().map(u64::to_string).collect();
+        let rows = if self.options.clock_ms > 0 {
+            "count() - uniqExact(toDate(timestamp)) + 1"
+        } else {
+            "count()"
+        };
         let rows = self
             .query(&format!(
-                "SELECT toInt(properties.lt_seq) AS number, toString(uuid) AS id, count() AS rows \
+                "SELECT toInt(properties.lt_seq) AS number, toString(uuid) AS id, {rows} AS rows \
                  FROM events WHERE properties.lt_run = '{}' \
                  AND intDiv(toInt(properties.lt_seq), {GROUP}) IN ({}) \
                  GROUP BY number, id ORDER BY number LIMIT 50000",
@@ -419,7 +428,7 @@ fn may_be_added(name: &str) -> bool {
 }
 
 /// One stored event against the one that was sent, in words. Empty: equal.
-fn differences(sent: &Value, stored: &Stored, uuid: Uuid) -> Vec<String> {
+fn differences(sent: &Value, stored: &Stored, uuid: Uuid, may_move: i64) -> Vec<String> {
     let mut wrong = Vec::new();
     let own = sent["properties"].as_object().cloned().unwrap_or_default();
     let browser = own["$lib"] == "web";
@@ -464,7 +473,7 @@ fn differences(sent: &Value, stored: &Stored, uuid: Uuid) -> Vec<String> {
         }
     }
     let apart = (stored.at_ms - time_of(uuid).timestamp_millis()).abs();
-    if apart > REQUEST_MS {
+    if apart > may_move {
         wrong.push(format!("the time moved by {apart} ms"));
     }
     wrong
@@ -493,6 +502,7 @@ impl Checker {
         let end = 1 + self.events.keys().max().copied().unwrap_or(0);
         let every = end.div_ceil(COMPARED);
         let (mut wrong, mut compared) = (Vec::new(), 0);
+        let may_move = REQUEST_MS + self.options.clock_ms;
         for start in (0..end).step_by((COMPARED_AT_ONCE * every) as usize) {
             let until = start + COMPARED_AT_ONCE * every;
             let rows = self
@@ -528,7 +538,8 @@ impl Checker {
                     .get("$lib")
                     .is_some_and(|lib| lib == "web");
                 let json = event_json(&self.sender, browser, number, sent.uuid);
-                let found = differences(&serde_json::from_str(&json)?, &stored, sent.uuid);
+                let found =
+                    differences(&serde_json::from_str(&json)?, &stored, sent.uuid, may_move);
                 wrong.extend(
                     found
                         .into_iter()
@@ -618,7 +629,14 @@ impl Checker {
                     _ => wrong.push(format!("recording {recording}: an event was changed")),
                 }
                 let known = |sent: &Sent| {
-                    event["timestamp"].as_i64() == Some(time_of(sent.uuid).timestamp_millis())
+                    let at = event["timestamp"].as_i64().unwrap_or_default();
+                    let moved = at.abs_diff(time_of(sent.uuid).timestamp_millis());
+                    // The time is corrected by how far the two clocks are apart.
+                    let may_move = match self.options.clock_ms {
+                        0 => 0,
+                        moved => REQUEST_MS + moved,
+                    };
+                    moved <= may_move.unsigned_abs()
                 };
                 if !uploads.iter().any(known) {
                     wrong.push(format!("recording {recording}: a time was changed"));
@@ -700,7 +718,10 @@ mod tests {
                 .into(),
             properties: properties.clone(),
         };
-        assert_eq!(differences(&sent, &stored(), uuid), Vec::<String>::new());
+        assert_eq!(
+            differences(&sent, &stored(), uuid, REQUEST_MS),
+            Vec::<String>::new()
+        );
         let changes: [fn(&mut Stored); 6] = [
             |stored| stored.event.push('x'),
             |stored| stored.distinct_id.clear(),
@@ -712,7 +733,7 @@ mod tests {
         for change in changes {
             let mut stored = stored();
             change(&mut stored);
-            assert_eq!(differences(&sent, &stored, uuid).len(), 1);
+            assert_eq!(differences(&sent, &stored, uuid, REQUEST_MS).len(), 1);
         }
     }
 
