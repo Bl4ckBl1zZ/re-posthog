@@ -2,6 +2,7 @@
 // people. Every person is a random one of all, so few of them are in a cache.
 import { randomUUID } from "node:crypto";
 import type { Team } from "../../tools/test/lib/seed.ts";
+import type { Sent } from "./missing.ts";
 
 const BATCH = 100;
 
@@ -10,6 +11,8 @@ export class Traffic {
   refused = 0;
   /** Sent events that no deletion touches. */
   counted = 0;
+  /** Each accepted event by its id. */
+  accepted = new Map<string, Sent>();
   private stopped = false;
   private open = new Set<Promise<void>>();
   private running: Promise<void> = Promise.resolve();
@@ -63,7 +66,9 @@ export class Traffic {
       body: JSON.stringify({ api_key: this.team.token, batch, sent_at: now }), signal: AbortSignal.timeout(20_000),
     });
     await response.arrayBuffer();
-    if (response.status === 200) [this.sent, this.counted] = [this.sent + BATCH, this.counted + 20];
-    else this.refused += BATCH;
+    if (response.status === 200) {
+      [this.sent, this.counted] = [this.sent + BATCH, this.counted + 20];
+      for (const { uuid, distinct_id } of batch) this.accepted.set(uuid, { distinctId: distinct_id, at: Date.parse(now) });
+    } else this.refused += BATCH;
   }
 }

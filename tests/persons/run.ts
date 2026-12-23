@@ -7,6 +7,7 @@ import { app, finish, millions, only, quick } from "../../tools/test/lib/options
 import { Sampler } from "../../tools/test/lib/sampler.ts";
 import { seedAccounts, seedFlags, LOAD_FLAGS } from "../../tools/test/lib/seed.ts";
 import { results, SERVICES, Stack, until } from "../../tools/test/lib/stack.ts";
+import { missing } from "./missing.ts";
 import { personUuid, seedLarge, type Size } from "./seed.ts";
 import { Traffic } from "./traffic.ts";
 
@@ -185,6 +186,7 @@ try {
   const traffic = new Traffic(stack.directUrl, team, SIZE.persons);
   traffic.start(RATE);
   let [afterDeletes, sentBefore] = [Date.now(), 0];
+  const deletedAt = new Map<string, number>();
   const start = Date.now();
   await sleep(10_000);
   say(`\n## Pages, with ${RATE} events a second\n`);
@@ -197,9 +199,20 @@ try {
     await measure("merge", 8, (n) => call("POST", `/persons/${targets[n]}/merge/`, { ids: [targets[n + 8]] }),
       (body) => (body.distinct_ids.length >= 4 ? undefined : `${body.distinct_ids.length} ids`));
     await measure("split", 8, (n) => call("POST", `/persons/${targets[n]}/split/`, { distinct_ids_to_split: [`user-${some(n + 108)}`] }));
-    await measure("delete with events", 8, (n) => call("DELETE", `/persons/${targets[n + 16]}/?delete_events=true`));
-    await measure("delete 1,000 with events", 2, (n) => call("POST", "/persons/bulk_delete/", {
-      distinct_ids: Array.from({ length: 1000 }, (_, index) => `user-${some(n * 1000 + index + 500)}`), delete_events: true }));
+    /** Notes who is deleted, and when that was answered. */
+    const deleting = async (persons: string, work: () => Promise<Answer>) => {
+      const ids = (await stack.sql(`SELECT d.distinct_id FROM person_distinct_ids d JOIN persons p ON p.team_id = d.team_id AND p.id = d.person_id
+        WHERE p.team_id = ${team.id} AND ${persons};`)).trim().split("\n").filter(Boolean);
+      const answer = await work();
+      for (const id of ids) deletedAt.set(id, Date.now());
+      return answer;
+    };
+    await measure("delete with events", 8, (n) => deleting(`p.uuid = '${targets[n + 16]}'`, () => call("DELETE", `/persons/${targets[n + 16]}/?delete_events=true`)));
+    await measure("delete 1,000 with events", 2, (n) => {
+      const distinct_ids = Array.from({ length: 1000 }, (_, index) => `user-${some(n * 1000 + index + 500)}`);
+      const persons = `p.id IN (SELECT person_id FROM person_distinct_ids WHERE team_id = ${team.id} AND distinct_id IN (${distinct_ids.map((id) => `'${id}'`).join(",")}))`;
+      return deleting(persons, () => call("POST", "/persons/bulk_delete/", { distinct_ids, delete_events: true }));
+    });
 
     [afterDeletes, sentBefore] = [Date.now(), traffic.sent];
     say("\n## Jobs, with the same events\n");
@@ -216,8 +229,8 @@ try {
       const [, failures, error] = (await state()).trim().split("|");
       if (failures !== "0") problems.push(`${kind} was tried again: ${error}`);
     };
-    const deleting = Date.now();
-    const took = () => ((Date.now() - deleting) / 1000).toFixed(0);
+    const asked = Date.now();
+    const took = () => ((Date.now() - asked) / 1000).toFixed(0);
     // Slow is a finding, but stuck or lost would be worse: so it goes on to the real end.
     const isDone = await done("persons.delete_events", 10).then(() => true, async (error) => {
       problems.push(String(error));
@@ -274,6 +287,20 @@ try {
   const live = await stack.analytics(`SELECT uniqExact(uuid), countIf(timestamp > fromUnixTimestamp64Milli(${afterDeletes})) FROM events FINAL
     WHERE team_id = ${team.id} AND timestamp > fromUnixTimestamp64Milli(${start - 60_000}) AND has(JSONExtractKeys(properties), 'live')`);
   say(`- stored of all ${traffic.sent} accepted events: ${live.trim().replace("\t", ", of these sent after the last deletion: ")} (accepted after it: about ${traffic.sent - sentBefore}); ${((Date.now() - storing) / 1000).toFixed(0)} s after the outbox`);
+  // Each one by its id. What is only late may still come.
+  const compare = async () => {
+    const ids = await stack.analytics(`SELECT DISTINCT uuid FROM events FINAL WHERE team_id = ${team.id} AND timestamp > fromUnixTimestamp64Milli(${start - 60_000}) AND has(JSONExtractKeys(properties), 'live')`);
+    return missing(traffic.accepted, new Set(ids.trim().split("\n")), deletedAt);
+  };
+  let compared = await compare();
+  for (let round = 0; compared.lost.length && round < 12; round++) {
+    await sleep(5000);
+    compared = await compare();
+  }
+  say(`- by their ids: ${traffic.accepted.size} accepted, ${compared.allowed.length} missing of deleted persons from before their deletion, ${compared.lost.length} missing for no good reason; ${deletedAt.size} distinct ids were deleted`);
+  if (traffic.accepted.size !== traffic.sent) problems.push(`${traffic.sent} events were accepted, but ${traffic.accepted.size} ids`);
+  if (compared.lost.length) problems.push(`${compared.lost.length} accepted events are lost: ${compared.lost.slice(0, 5).join("; ")}`);
+  if (!only && deletedAt.size < 1000) problems.push(`only ${deletedAt.size} distinct ids of deleted persons are known`);
   sampling = false;
   await Promise.all([watch, jobs]);
   say(`\n## Traffic\n\n- ${traffic.sent} events in ${seconds.toFixed(0)} s, ${(traffic.sent / seconds).toFixed(0)} a second, ${traffic.refused} refused`);

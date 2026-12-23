@@ -101,6 +101,7 @@ case $suite in
       sudo apt-get install -y -qq faketime >/dev/null
     fi
     trap clean EXIT
+    if [[ $suite == persons ]]; then node --test --test-reporter=dot tests/persons/missing.test.ts; fi
     node "tests/$suite/run.ts" "$@"
     ;;
   budget)
