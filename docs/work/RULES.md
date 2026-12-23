@@ -44,3 +44,5 @@ a minute) and somebody else deletes idle ones, so never wait for a slot and neve
 gets the files that Git knows or does not ignore, nothing from C:, and gives back only its output.
 The PC has 4 slots (`dev run`): only for what needs files here, the reference PostHog, or images.
 At most two jobs at once per agent. Synthetic data only.
+Scripts of yours belong in your worktree or your own scratchpad, never in the shared `$TEMP`,
+where agents overwrite each other's files.
