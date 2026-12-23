@@ -296,6 +296,26 @@ async fn whole_answers() {
             "reached_from_step_count": [3, 1, 1, 0, 0], "reached_to_step_count": [1, 1, 0, 0, 0],
         }])
     );
+    // Only a chart of steps refuses this.
+    for (kind, is_fine) in [
+        ("steps", false),
+        ("trends", true),
+        ("time_to_convert", true),
+    ] {
+        let own = json!({"funnelVizType": kind, "funnelOrderType": "unordered",
+            "breakdownAttributionType": "step", "breakdownAttributionValue": 1});
+        let browser = json!({"breakdown": "$browser", "breakdown_type": "event"});
+        let answer = ask(&engine, &target, by(browser, own)).await;
+        assert_eq!(answer.is_ok(), is_fine, "{kind}: {answer:?}");
+    }
+    let nobody = json!({"funnelVizType": "time_to_convert", "funnelWindowInterval": 1,
+        "funnelWindowIntervalUnit": "second"});
+    let answer = ask(&engine, &target, filter(nobody)).await.unwrap();
+    assert_eq!(
+        answer.results,
+        json!({"bins": [[0, 0], [60, 0]],
+        "average_conversion_time": 0.0, "median_conversion_time": null})
+    );
     let by_browser = by(
         json!({"breakdown": "$browser", "breakdown_type": "event"}),
         json!({"funnelVizType": "trends", "funnelToStep": 1}),

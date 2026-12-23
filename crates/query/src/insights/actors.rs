@@ -832,8 +832,12 @@ impl Insight<'_> {
                         let pairs = pairs.map(|(name, value)| ((*name).to_owned(), value.clone()));
                         let mut session = Value::Object(pairs.collect());
                         session["person"] = json!(owner(row).and_then(|id| owners.get(&id)));
-                        let id = session["session_id"].as_str().unwrap_or_default();
-                        known.insert(id.to_owned(), session);
+                        let id = session["session_id"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned();
+                        session["id"] = id.as_str().into();
+                        known.insert(id, session);
                     }
                 }
                 Ok(known)
@@ -881,6 +885,7 @@ impl Insight<'_> {
         };
         let mut range = whole.clone();
         let is_total = query.is_total();
+        let mut active_until = range.to;
         if !is_total {
             let start = self.point_start(&point.day, &current)?;
             let start = match point.is_previous() {
@@ -894,6 +899,7 @@ impl Insight<'_> {
                     own.unwrap_or(start)
                 }
             };
+            active_until = start;
             range.from = start.max(whole.first());
             range.to = (whole.interval.shift(start, 1) - Duration::microseconds(1)).min(whole.to);
             range.is_widened = false;
@@ -904,8 +910,18 @@ impl Insight<'_> {
             _ => 0,
         };
         if days > 0 {
-            let end = if is_total { range.to } else { range.from };
-            range.from = end.date().and_time(Default::default()) - Duration::days(days - 1);
+            range.from = match is_total || whole.interval >= Interval::Day {
+                true => {
+                    let end = if is_total { range.to } else { range.from };
+                    end.date().and_time(Default::default()) - Duration::days(days - 1)
+                }
+                // As in the chart: so many hours, and the last one is whole.
+                false => {
+                    let end = whole.interval.shift(active_until, 1);
+                    range.to = end - Duration::microseconds(1);
+                    end - Duration::days(days)
+                }
+            };
             range.is_widened = false;
         }
         let job = Job {
@@ -1197,7 +1213,7 @@ struct Row {
 fn unknown_actor(who: Who, id: &str, distinct_ids: Option<&Value>) -> Value {
     match who {
         Who::Group(index) => json!({"id": id, "group_type_index": index}),
-        Who::Session => json!({"session_id": id}),
+        Who::Session => json!({"id": id, "session_id": id}),
         _ => {
             let mut person = json!({"id": id, "is_unresolved": true});
             if let Some(ids) = distinct_ids {

@@ -32,8 +32,10 @@ async fn lines(engine: &Engine, target: &Target, changes: Value) -> String {
     let lines = answer.results.as_array().unwrap().iter().map(|line| {
         let compare = line["compare_label"].as_str().unwrap_or_default();
         match line.get("aggregated_value") {
-            Some(total) => format!("{}{compare} {total}", line["label"].as_str().unwrap()),
-            None => {
+            Some(total) if line["days"] == json!([]) => {
+                format!("{}{compare} {total}", line["label"].as_str().unwrap())
+            }
+            _ => {
                 format!(
                     "{}{compare} {} {}",
                     line["label"].as_str().unwrap(),
@@ -297,7 +299,34 @@ async fn numbers() {
         ),
         (
             json!({"trendsFilter": {"display": "SlopeGraph"}}),
-            "view [3,1] 5".into(),
+            "view [3,1] 4".into(),
+        ),
+        (
+            with(views("weekly_active"), shown("SlopeGraph")),
+            "view [2,2] 10".into(),
+        ),
+        // The last hour counts as a whole.
+        (
+            with(
+                views("weekly_active"),
+                json!({"interval": "hour",
+                    "dateRange": {"date_from": "2024-03-05T22:00:00", "date_to": "2024-03-05T23:30:00", "explicitDate": true},
+                    "properties": [{"key": "$browser", "type": "event", "operator": "is_not_set"}]}),
+            ),
+            "view [0,1] 1".into(),
+        ),
+        // Sessions without a page have no bounce.
+        (
+            by(json!({"breakdown": "$is_bounce", "breakdown_type": "session"})),
+            format!("{none} [3,0,1,0,1] 5"),
+        ),
+        // A comparison has no order of its own for no value.
+        (
+            with(
+                with(formula("A - B"), browser.clone()),
+                json!({"compareFilter": {"compare": true}}),
+            ),
+            "Formula (A - B)current [2,0,1,0,0] 3; Formula (A - B)current [0,0,0,0,1] 1; Formula (A - B)current [1,0,0,0,0] 1; Formula (A - B)current [-1,0,-3,0,0] -4; Formula (A - B)previous [0,1,0,0,0] 1".into(),
         ),
     ];
     let mut wrong = String::new();
@@ -330,6 +359,59 @@ async fn whole_answer() {
         json!({"resolved_date_range": {
             "date_from": "2024-03-01T00:00:00+01:00", "date_to": "2024-03-05T23:59:59.999999+01:00"}})
     );
+}
+
+/// As in PostHog, where it is a number.
+#[tokio::test]
+async fn bounces_are_0_and_1() {
+    let context = common::context().await;
+    let (engine, target) = setup(&context).await;
+    let page = |session: &str, time: &str| {
+        let row = event(target.team.id, "$pageview", session, time, json!({}));
+        with(row, json!({"session_id": session}))
+    };
+    let rows = [
+        page("one", "2024-03-02 10:00:00"),
+        page("two", "2024-03-02 10:00:00"),
+        page("two", "2024-03-02 10:01:00"),
+    ];
+    insert(&context.clickhouse, "events", &rows).await;
+    let changes = json!({"series": [{"kind": "EventsNode", "event": "$pageview"}],
+        "breakdownFilter": {"breakdown": "$is_bounce", "breakdown_type": "session"}});
+    assert_eq!(
+        lines(&engine, &target, changes).await,
+        "0 [0,2,0,0,0] 2; 1 [0,1,0,0,0] 1"
+    );
+}
+
+/// What the lines of a formula have besides their numbers, as in PostHog.
+#[tokio::test]
+async fn formula_lines() {
+    let context = common::context().await;
+    let (engine, target) = setup(&context).await;
+    let query = |display: &str| {
+        json!({"kind": "TrendsQuery", "interval": "week",
+            "series": [{"kind": "EventsNode", "event": "view"}, {"kind": "EventsNode", "event": "buy"}],
+            "breakdownFilter": {"breakdown": "$browser", "breakdown_type": "event"},
+            "trendsFilter": {"display": display, "formula": "A + B"},
+            "dateRange": {"date_from": "2024-03-01", "date_to": "2024-03-05"}})
+    };
+    let answer = ask(&engine, &target, query("ActionsPie")).await.unwrap();
+    assert!(answer.results[0]["data"].is_null());
+    assert_eq!(answer.results[0]["days"], json!([]));
+    let answer = ask(&engine, &target, query("ActionsBar")).await.unwrap();
+    let lines = answer.results.as_array().unwrap();
+    let names = lines.iter().map(|line| &line["breakdown_value"]);
+    // Values that the first series does not have come last.
+    let expected = [
+        "Chrome",
+        "Safari",
+        "Firefox",
+        "$$_posthog_breakdown_null_$$",
+    ];
+    assert_eq!(names.collect::<Vec<_>>(), expected);
+    assert_eq!(lines[2]["aggregated_value"], 0);
+    assert_eq!(lines[0].get("aggregated_value"), None);
 }
 
 #[tokio::test]

@@ -1,5 +1,6 @@
 //! Trends: numbers over time, for each series and each value of a breakdown.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -10,7 +11,7 @@ use futures::stream::{self, StreamExt as _, TryStreamExt as _};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::breakdown::{Breakdown, BreakdownInput, Kind, NONE, OTHER, is_none, is_other, written};
+use super::breakdown::{Breakdown, BreakdownInput, Kind, NONE, OTHER, is_other, written};
 use super::formula::Formula;
 use super::nodes::Node;
 use super::range::{DateInput, Interval, Range};
@@ -127,6 +128,8 @@ struct Item {
     count: f64,
     total: Option<f64>,
     events: Option<(f64, Option<f64>)>,
+    /// The result of a formula. `Some(true)`: the first series has no such value.
+    formula: Option<bool>,
 }
 
 struct Axis {
@@ -274,7 +277,13 @@ impl Insight<'_> {
         }
         let is_slope = query.display() == "SlopeGraph";
         let total = query.is_total();
-        let (range, previous) = self.trends_ranges(&query).await?;
+        let (mut range, previous) = self.trends_ranges(&query).await?;
+        if is_slope {
+            // Who was active needs the days between them too.
+            let actives = [Some("weekly_active"), Some("monthly_active")];
+            let mut series = node["series"].as_array().into_iter().flatten();
+            range.only_ends = !series.any(|one| actives.contains(&one["math"].as_str()));
+        }
         let compares = !is_slope && query.compares();
         let ranges = match compares {
             true => vec![(false, range.clone()), (true, previous.clone())],
@@ -460,6 +469,7 @@ impl Insight<'_> {
                     total: total.then(|| data.first().copied().unwrap_or(0.0)),
                     data: if total { vec![] } else { data },
                     events,
+                    formula: None,
                 }
             });
             series.push(items.collect());
@@ -521,6 +531,10 @@ impl Insight<'_> {
                 "monthly_active" => MONTH,
                 _ => 0,
             };
+            if days > 0 && query.is_total() {
+                range.from = range.to;
+                range.is_widened = false;
+            }
             range.from -= Duration::days(days);
             let has_group = is_group_math(&node).then_some(node.math_group_type_index);
             node.math = Some("total".to_owned());
@@ -814,6 +828,11 @@ impl Insight<'_> {
                 let origin = range.align(range.from);
                 wide.from = origin - Duration::days(days);
                 wide.is_widened = false;
+                if range.interval < Interval::Day {
+                    // The last hour counts as a whole.
+                    let next = range.interval.shift(range.align(range.to), 1);
+                    wide.to = next - Duration::microseconds(1);
+                }
                 all.extend(wide.conditions(&time()));
                 let unit = range.interval.min(Interval::Day);
                 let ticks = call(
@@ -889,7 +908,7 @@ impl Insight<'_> {
         let limits = range.conditions(&time());
         let (mut all, mut good) = (which, good);
         good.push(limits[0].clone());
-        good.extend(range.weekdays(&time()));
+        good.extend(range.gaps(&time()));
         all.push(limits[1].clone());
         let more = more.into_iter().map(|column| {
             let value = call("argMin", [column.expr, time()]);
@@ -991,7 +1010,10 @@ impl Insight<'_> {
             *found.entry(values).or_default().entry(key).or_default() += number(row.next());
         }
         let filter = query.filter();
-        let smoothing = filter.smoothing_intervals.unwrap_or(1);
+        let smoothing = match query.display() {
+            "SlopeGraph" => 1,
+            _ => filter.smoothing_intervals.unwrap_or(1),
+        };
         let is_cumulative = query.display() == "ActionsLineGraphCumulative";
         let lines = found.into_iter().map(|(values, points)| {
             if total {
@@ -1167,13 +1189,19 @@ impl Item {
         match self.total {
             Some(total) => {
                 value["aggregated_value"] = json_number(total);
-                value["data"] = json!([]);
+                value["data"] = match self.formula {
+                    Some(_) => Value::Null,
+                    None => json!([]),
+                };
                 value["days"] = json!([]);
             }
             None => {
                 value["data"] = numbers.collect();
                 value["days"] = json!(self.axis.days);
                 value["labels"] = json!(self.axis.labels);
+                if self.formula == Some(true) {
+                    value["aggregated_value"] = 0.into();
+                }
             }
         }
         if let Some(breakdown) = self.breakdown {
@@ -1207,12 +1235,15 @@ fn calculate(
     for (order, node) in formulas.iter().enumerate() {
         let formula = Formula::read(&node.formula, count).map_err(bad)?;
         for part in series.chunks(series.len() / ranges.max(1)) {
-            // Each value of the breakdown, in the order of their first line.
+            // Each value of the breakdown, sorted as people do.
             let mut keys: Vec<Option<&Value>> = vec![];
             for item in part.iter().flatten() {
                 if !keys.contains(&item.breakdown.as_ref()) {
                     keys.push(item.breakdown.as_ref());
                 }
+            }
+            if !is_cohort || sorts_cohorts {
+                keys.sort_by_cached_key(|key| key.map(natural));
             }
             let mut own: Vec<Item> = vec![];
             for key in keys {
@@ -1244,21 +1275,99 @@ fn calculate(
                     .unwrap_or_else(|| format!("Formula ({})", node.formula));
                 item.custom_name = name;
                 item.order = order;
+                item.formula = Some(rows.first().is_some_and(Option::is_none));
                 own.push(item);
             }
-            let class = |item: &Item| match &item.breakdown {
-                Some(value) if is_other(value) => 2,
-                Some(value) if is_none(value) => 1,
-                _ => 0,
-            };
-            if !is_cohort || sorts_cohorts {
+            if ranges > 1 {
+                own.sort_by(|a, b| b.count.total_cmp(&a.count));
+            } else if !is_cohort || sorts_cohorts {
+                // Lists have no place of their own for "Other" and for no value.
+                let class = |item: &Item| match item.breakdown.as_ref().and_then(Value::as_str) {
+                    Some(OTHER) => 2,
+                    Some(NONE) => 1,
+                    _ => 0,
+                };
+                let size = |item: &Item| match (item.total, item.formula) {
+                    (None, Some(true)) => 0.0,
+                    _ => item.size(),
+                };
+                let name = |item: &Item| item.breakdown.as_ref().map(quoted);
                 own.sort_by(|a, b| {
-                    let by_class = class(a).cmp(&class(b));
-                    by_class.then(b.size().total_cmp(&a.size()))
+                    let pairs = b.data.iter().zip(&a.data);
+                    let by_data = pairs.map(|(b, a)| b.total_cmp(a));
+                    class(a)
+                        .cmp(&class(b))
+                        .then(size(b).total_cmp(&size(a)))
+                        .then(b.count.total_cmp(&a.count))
+                        .then(by_data.fold(Ordering::Equal, Ordering::then))
+                        .then_with(|| name(b).cmp(&name(a)))
                 });
             }
             results.extend(own);
         }
     }
     Ok(results)
+}
+
+/// A key that sorts "item 9" before "Item 10".
+fn natural(value: &Value) -> Vec<Vec<(String, Option<u128>)>> {
+    let parts = |text: &str| {
+        let mut parts = vec![];
+        let mut rest = text;
+        while !rest.is_empty() {
+            let digits = rest.find(|c: char| c.is_ascii_digit());
+            let (word, more) = rest.split_at(digits.unwrap_or(rest.len()));
+            let end = more.find(|c: char| !c.is_ascii_digit());
+            let (number, more) = more.split_at(end.unwrap_or(more.len()));
+            let number = (!number.is_empty()).then(|| number.parse().unwrap_or(u128::MAX));
+            parts.push((word.to_lowercase(), number));
+            rest = more;
+        }
+        parts
+    };
+    let one = |value: &Value| match value.as_str() {
+        Some(text) => parts(text),
+        None => parts(&value.to_string()),
+    };
+    match value {
+        Value::Array(list) => list.iter().map(one).collect(),
+        value => vec![one(value)],
+    }
+}
+
+/// The value as Python writes it.
+fn quoted(value: &Value) -> String {
+    match value {
+        Value::String(text) => format!("'{text}'"),
+        Value::Array(list) => {
+            let list: Vec<_> = list.iter().map(quoted).collect();
+            format!("[{}]", list.join(", "))
+        }
+        value => value.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn natural_order() {
+        let mut values = [
+            json!("item 10"),
+            json!("Item 9"),
+            json!("item 9b"),
+            json!("$none"),
+            json!(["a", "2"]),
+            json!(["a", "11"]),
+            json!(12),
+            json!(7),
+            json!("item 99999999999999999999999999999999999999999999"),
+        ];
+        values.sort_by_cached_key(natural);
+        let found: Vec<_> = values.iter().map(quoted).collect();
+        let expected = "7 12 '$none' ['a', '2'] ['a', '11'] 'Item 9' 'item 9b' 'item 10' \
+            'item 99999999999999999999999999999999999999999999'";
+        assert_eq!(found.join(" "), expected);
+    }
 }
