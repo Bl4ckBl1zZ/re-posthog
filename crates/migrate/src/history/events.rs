@@ -42,7 +42,7 @@ const FORWARDED: (Severity, &str) = (Severity::Info, "left out: we have sent the
 const LOST_HERE: (Severity, &str) = (
     Severity::Blocker,
     "we have sent them there, but they are not here. They were not copied, since somebody may \
-     have deleted them here. Otherwise events were lost",
+     have deleted them here. If they are only late here, the next run finds them",
 );
 const NOT_JSON: (Severity, &str) = (
     Severity::Info,
@@ -403,13 +403,30 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
     for day in late.days {
         days.entry(day.team).or_default().push(day);
     }
+    let done = history.progress.units(DAYS).await?;
+    for (name, unit) in &done {
+        // Our own events can have arrived here after those that we sent there.
+        let cursor = unit.cursor.clone();
+        let cursor = cursor.and_then(|cursor| serde_json::from_value::<DayCursor>(cursor).ok());
+        let is_open = cursor.is_some_and(|cursor| cursor.tally.0.contains_key(LOST_HERE.1));
+        let Some((team, day)) = name.split_once('/').filter(|_| is_open) else {
+            continue;
+        };
+        let days = days.entry(team.parse().unwrap_or_default()).or_default();
+        if days.iter().all(|known| known.day != day) {
+            days.push(LateDay {
+                team: team.parse().unwrap_or_default(),
+                day: day.to_owned(),
+                events: 0,
+            });
+        }
+    }
     overrides::copy(history).await?;
     let deletes = Deletes::load(history, None).await?;
     let filter = Filter {
         history,
         deletes: &deletes,
     };
-    let done = history.progress.units(DAYS).await?;
     for (team, days) in days {
         let count = days.iter().map(|day| day.events).sum::<u64>();
         let count = i64::try_from(count).unwrap_or(i64::MAX);

@@ -248,6 +248,8 @@ async fn a_real_posthog_is_mirrored_copied_and_compared() {
     })
     .await;
     let live = "SELECT count() AS count FROM events FINAL WHERE version > 0";
+    let own = "SELECT toUInt64(sum(event_count)) AS count FROM replay_blocks FINAL";
+    until("our recording", 120, async || count(&ours, own).await == 20).await;
     until("our events", 60, async || {
         count(&ours, live).await == wanted
     })

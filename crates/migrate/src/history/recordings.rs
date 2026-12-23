@@ -70,13 +70,21 @@ const OVERLAP: (Severity, &str) = (
     "were also recorded here. Only what happened before that was copied",
 );
 
+/// Recorded so lately that our own part may still wait in the log. Copied now, it would be
+/// there twice later.
+const RECENT: (Severity, &str) = (
+    WARNING,
+    "are too recent: their part that came here may not be stored yet. A later run copies them",
+);
+const RECENT_TIME: TimeDelta = TimeDelta::hours(1);
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct DayCursor {
     /// Of the sessions of the day. Another one means that there is more.
     mark: String,
     after: String,
     tally: Tally,
-    /// Some blocks could not be read now.
+    /// Something could not be read or copied yet, so the next run does the day again.
     is_open: bool,
 }
 
@@ -94,6 +102,7 @@ struct Session {
     distinct_id: String,
     /// Milliseconds.
     start: i64,
+    end: i64,
     urls: Vec<String>,
     is_equal: u8,
     url: String,
@@ -378,6 +387,7 @@ fn session_sql(index: &ChTable) -> String {
         "session_id AS id".to_owned(),
         "anyIf(distinct_id, distinct_id != '') AS distinct_id".to_owned(),
         "toUnixTimestamp64Milli(min(min_first_timestamp)) AS start".to_owned(),
+        "toUnixTimestamp64Milli(max(max_last_timestamp)) AS end".to_owned(),
         blocks.to_owned(),
         days.to_owned(),
         first("first_url", "url", ""),
@@ -565,6 +575,17 @@ impl Copier<'_> {
             }
             let content = self.read(team, &session).await?;
             *is_open |= content.is_open;
+            let live = starts.get(&session.id);
+            let is_ours = |part: &Part| live.is_some_and(|live| live.contains_key(&part.window));
+            let recent = (Utc::now() - RECENT_TIME).timestamp_millis();
+            if self.history.target.mirror.is_some()
+                && session.end > recent
+                && !content.parts.iter().all(is_ours)
+            {
+                tally.add(RECENT, &session.id);
+                *is_open = true;
+                continue;
+            }
             for problem in content.problems {
                 tally.add(problem, &session.id);
             }
@@ -572,7 +593,6 @@ impl Copier<'_> {
                 tally.add(UNEQUAL, &session.id);
             }
             let logs = logs.remove(&session.id).unwrap_or_default();
-            let live = starts.get(&session.id);
             let (blocks, is_cut) = to_blocks(here, &session, content.parts, logs, expires, live);
             if is_cut {
                 tally.add(OVERLAP, &session.id);

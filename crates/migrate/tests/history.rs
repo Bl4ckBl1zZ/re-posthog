@@ -403,6 +403,17 @@ async fn live_events_stay_and_forwarded_ones_are_not_copied() {
         "{:#?}",
         findings(&report)
     );
+    // Ours was only late.
+    history
+        .sql(&format!(
+            "INSERT INTO events (team_id, uuid, event, distinct_id, timestamp, version) VALUES \
+             ({TWO}, '00000000-0000-7000-8000-000000000f05', '$pageview', 'bob', \
+             '2026-04-02 09:04:00', 5)"
+        ))
+        .await;
+    let (code, later) = history.report(&["copy", "--events"]).await;
+    assert_eq!(code, 3, "{:#?}", findings(&later));
+    assert!(!has(&later, "but they are not here"));
     history.end().await;
 }
 
@@ -613,5 +624,44 @@ async fn only_the_part_before_our_own_recording_is_copied() {
         .collect();
     // Three of five events of the first window came before ours.
     assert_eq!(rows, [("win-1", 3), ("win-2", 2)]);
+    history.end().await;
+}
+
+#[tokio::test]
+async fn a_recording_that_may_still_arrive_here_is_not_copied_yet() {
+    let mut history = History::new("history_recent").await;
+    history
+        .fixture
+        .set("MIRROR_URL", "https://old.example.test");
+    history.fixture.set("MIRROR_MARKER", "fixture-1");
+    history.source(
+        "INSERT INTO sharded_session_replay_events (session_id, team_id, distinct_id, \
+         min_first_timestamp, max_last_timestamp, block_first_timestamps, block_last_timestamps, \
+         block_urls) SELECT 'session-now', 1, 'alice', now(), now(), [now()], [now()], \
+         ['s3://posthog/session_recordings/30d/1760000009000-00000000000000aa?range=bytes=0-297'];",
+    );
+    let (_, report) = history.report(&["copy", "--recordings"]).await;
+    assert!(has(&report, "are too recent"), "{:#?}", findings(&report));
+    assert!(history.recordings().await.is_empty());
+
+    // Our part has arrived: the second of its two events was also recorded here.
+    history
+        .sql(&format!(
+            "INSERT INTO replay_blocks (team_id, session_id, block_id, window_id, distinct_id, \
+             first_timestamp, last_timestamp, location, version, expires_at) VALUES ({ONE}, \
+             'session-now', generateUUIDv4(), 'win-9', 'alice', \
+             fromUnixTimestamp64Milli(1760000000006), fromUnixTimestamp64Milli(1760000000006), \
+             'none', 5, now() + 1000000)"
+        ))
+        .await;
+    let (_, report) = history.report(&["copy", "--recordings"]).await;
+    assert!(!has(&report, "are too recent"), "{:#?}", findings(&report));
+    #[derive(Deserialize)]
+    struct Row {
+        events: u64,
+    }
+    let sql = "SELECT sum(event_count) AS events FROM replay_blocks FINAL \
+               WHERE session_id = 'session-now' AND version = 0";
+    assert_eq!(history.rows::<Row>(sql).await[0].events, 1);
     history.end().await;
 }
