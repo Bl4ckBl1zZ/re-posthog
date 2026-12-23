@@ -7,6 +7,7 @@ use bytes::{Bytes, BytesMut};
 use serde::de::DeserializeOwned;
 
 use crate::config::Hidden;
+use crate::deletes::Locks;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -36,6 +37,9 @@ pub enum Error {
     /// long lists in parts of up to 1,000 values. Trying again does not help.
     #[error("the parameters are too large")]
     TooLarge,
+    /// Rows were left after a delete was repeated. See `delete_rows`.
+    #[error("rows are left after a delete")]
+    NotDeleted,
     #[error("unexpected ClickHouse result: {0}")]
     Result(#[from] serde_json::Error),
 }
@@ -50,7 +54,7 @@ impl Error {
     /// The same statement can work later, for example when memory is free again.
     pub fn is_temporary(&self) -> bool {
         match self {
-            Self::Unreachable(_) => true,
+            Self::Unreachable(_) | Self::NotDeleted => true,
             // Timeouts, too many queries or parts, memory, disk space, read-only
             // tables, shutdown.
             Self::Rejected { code, .. } => matches!(
@@ -69,6 +73,7 @@ const MAX_URL: usize = 64_000;
 pub struct ClickHouse {
     http: reqwest::Client,
     config: Config,
+    deletes: Locks,
 }
 
 /// One statement. Values go in as parameters, `{name:Type}` in the SQL, and never
@@ -88,7 +93,16 @@ impl ClickHouse {
             .connect_timeout(Duration::from_secs(5))
             .build()
             .map_err(|error| Error::Unreachable(error.to_string()))?;
-        Ok(Self { http, config })
+        let deletes = Locks::default();
+        Ok(Self {
+            http,
+            config,
+            deletes,
+        })
+    }
+
+    pub(crate) fn deletes(&self) -> &Locks {
+        &self.deletes
     }
 
     pub fn database(&self) -> &str {

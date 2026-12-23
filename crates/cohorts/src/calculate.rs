@@ -360,16 +360,18 @@ async fn forget(
     if version <= 1 {
         return Ok(());
     }
-    let delete = context.clickhouse.statement(
-        "DELETE FROM cohort_members WHERE team_id = {team:Int64} AND cohort_id = {cohort:Int64} \
-         AND version < {version:UInt64}",
-    );
-    let delete = delete
-        .param("team", team)
-        .param("cohort", cohort)
-        .param("version", version)
-        .setting("lightweight_deletes_sync", 0);
-    match delete.execute().await {
+    // Waits, because deletes at the same time can get lost, and nobody would look for the
+    // members of a cohort that is gone.
+    let condition = "team_id = {team:Int64} AND cohort_id = {cohort:Int64} \
+                     AND version < {version:UInt64}";
+    let time = std::time::Duration::from_secs(600);
+    let delete = context
+        .clickhouse
+        .delete_rows("cohort_members", condition, time, |delete| {
+            let delete = delete.param("team", team).param("cohort", cohort);
+            delete.param("version", version)
+        });
+    match delete.await {
         Ok(_) => Ok(()),
         // The next calculation deletes them too. Doing all again would only add more.
         Err(error) if version != i64::MAX => {

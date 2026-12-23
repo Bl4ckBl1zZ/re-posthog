@@ -3,26 +3,33 @@ import { Ellipsis } from 'lucide-react'
 import { IconButton } from '@/components/button'
 import { Menu, MenuChoice, MenuItem, MenuSeparator } from '@/components/menu'
 
-import type { Tile, TileChange } from './api'
-import { insightName } from './names'
+import type { Customization, Tile, TileChange } from './api'
+import { groupOf } from './groups'
+import { tileName } from './names'
 import { nudge, type Placed } from './layout'
 import { TILE_COLORS } from './tile'
 
 export type TileMenuAction =
-  | { do: 'edit' | 'move' | 'copy' | 'remove' }
+  | { do: 'edit' | 'move' | 'copy' | 'remove' | 'group' }
   | { do: 'change'; change: Omit<TileChange, 'id'> }
   | { do: 'place'; places: (before: readonly Placed[]) => Placed[] }
 
 interface TileMenuProps {
   tile: Tile
+  customization?: Customization | undefined
   /** Shows the steps for those who cannot drag. */
   arranging: boolean
   onAction: (action: TileMenuAction) => void
 }
 
-export function TileMenu({ tile, arranging, onAction }: TileMenuProps) {
-  const { insight, text } = tile
-  const name = insight ? insightName(insight) : (text?.body.slice(0, 40) ?? 'text')
+/** For the choice of no group. Keys of groups are never empty. */
+const NO_GROUP = ''
+const NEW_GROUP = ' new'
+
+export function TileMenu({ tile, customization, arranging, onAction }: TileMenuProps) {
+  const { insight, text, button_tile: button } = tile
+  const name = tileName(tile)
+  const groups = Object.keys(customization?.groups ?? {})
   const place = (label: string, change: (places: readonly Placed[], now: Placed) => Placed[]) => (
     <MenuItem
       onSelect={() =>
@@ -53,6 +60,7 @@ export function TileMenu({ tile, arranging, onAction }: TileMenuProps) {
       ) : (
         <>
           {text && <MenuItem onSelect={() => onAction({ do: 'edit' })}>Edit text</MenuItem>}
+          {button && <MenuItem onSelect={() => onAction({ do: 'edit' })}>Edit button</MenuItem>}
           {insight && (
             <>
               <MenuItem onSelect={() => onAction({ do: 'change', change: { show_description: !tile.show_description } })}>
@@ -69,6 +77,19 @@ export function TileMenu({ tile, arranging, onAction }: TileMenuProps) {
               </MenuItem>
             </>
           )}
+          <MenuChoice
+            label="Group"
+            value={tile.group_key ?? NO_GROUP}
+            options={[
+              { value: NO_GROUP, label: 'No group' },
+              ...groups.map((key) => ({ value: key, label: groupOf(customization, key).title })),
+              { value: NEW_GROUP, label: 'New group…' },
+            ]}
+            onChange={(key) =>
+              onAction(key === NEW_GROUP ? { do: 'group' } : { do: 'change', change: { group_key: key === NO_GROUP ? null : key } })
+            }
+          />
+          <MenuSeparator />
           <MenuItem onSelect={() => onAction({ do: 'move' })}>Move to another dashboard</MenuItem>
           <MenuItem onSelect={() => onAction({ do: 'copy' })}>Copy to another dashboard</MenuItem>
           <MenuSeparator />

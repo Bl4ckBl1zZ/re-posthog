@@ -1,9 +1,12 @@
 //! Links that show a dashboard or an insight to people without an account.
 
-use std::sync::LazyLock;
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use app_core::auth::Scope;
+use app_core::client::ClientAddress;
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
@@ -28,13 +31,17 @@ const READ: Scope = Scope::read("sharing_configuration");
 const WRITE: Scope = Scope::write("sharing_configuration");
 /// How long somebody can look after giving the password.
 const OPEN_HOURS: i64 = 24;
+/// Wrong passwords for a link from one address, and from all together. The second is
+/// high, since whoever reaches it locks out everybody.
 const MAX_WRONG: u32 = 10;
+const MAX_WRONG_TOGETHER: u32 = 1000;
 
 static HASHER: LazyLock<Hasher> = LazyLock::new(|| Hasher::new(2));
-/// Wrong passwords in the last minutes, by link.
-static WRONG: LazyLock<Cache<String, u32>> = LazyLock::new(|| {
+type Tries = Cache<(String, Option<IpAddr>), Arc<AtomicU32>>;
+/// Wrong passwords in the last minutes, by link and address. Without an address: all.
+static WRONG: LazyLock<Tries> = LazyLock::new(|| {
     Cache::builder()
-        .max_capacity(10_000)
+        .max_capacity(100_000)
         .time_to_live(Duration::from_secs(300))
         .build()
 });
@@ -343,6 +350,7 @@ async fn add_password(
     Ok((StatusCode::CREATED, Json(answer)))
 }
 
+/// The last one takes the link with it: what was protected must not become open.
 async fn remove_password(
     kind: Kind,
     State(context): State<Context>,
@@ -352,6 +360,16 @@ async fn remove_password(
     let access = access(&context, &headers, team, WRITE).await?;
     let (id, name) = target(&context, &access, kind, &id).await?;
     let mut transaction = context.postgres.begin().await?;
+    // Locked, so that two at once see which one is the last.
+    let sql = format!(
+        "SELECT token FROM shared_links WHERE team_id = $1 AND {} = $2 FOR UPDATE",
+        kind.column()
+    );
+    let token: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(access.owner)
+        .bind(id)
+        .fetch_optional(&mut *transaction)
+        .await?;
     let sql = format!(
         "DELETE FROM shared_link_passwords p USING shared_links l
          WHERE l.token = p.token AND l.team_id = $1 AND l.{} = $2 AND p.id = $3",
@@ -366,6 +384,13 @@ async fn remove_password(
     if done.rows_affected() == 0 {
         return Err(ApiError::NotFound);
     }
+    sqlx::query(
+        "UPDATE shared_links SET enabled = false WHERE token = $1
+         AND NOT EXISTS (SELECT 1 FROM shared_link_passwords p WHERE p.token = $1)",
+    )
+    .bind(token)
+    .execute(&mut *transaction)
+    .await?;
     log(
         &mut transaction,
         &access,
@@ -473,7 +498,8 @@ fn public_result(result: &mut Value) {
 }
 
 /// Only what is needed to draw it: no people, no addresses, no filters.
-fn public_insight(insight: &Value) -> Value {
+/// `filters` are those of the dashboard with those of the tile.
+fn public_insight(insight: &Value, filters: Option<&Value>) -> Value {
     let shown = [
         "id",
         "short_id",
@@ -492,7 +518,23 @@ fn public_insight(insight: &Value) -> Value {
         .filter_map(|key| Some(((*key).to_owned(), insight.get(*key)?.clone())));
     let mut shown = fields.collect::<Map<_, _>>();
     public_answer(&insight["query"], &mut shown);
-    shown.insert("query".into(), public_query(&insight["query"]));
+    let mut query = insight["query"].clone();
+    // Filters that change how the result is drawn, which the page does not know.
+    let source = match query["source"].is_object() {
+        true => &mut query["source"],
+        false => &mut query,
+    };
+    for (from, to) in [
+        ("interval", "interval"),
+        ("compareFilter", "compareFilter"),
+        ("breakdown_filter", "breakdownFilter"),
+    ] {
+        let value = filters.and_then(|filters| filters.get(from));
+        if let Some(value) = value.filter(|_| source["kind"] != "HogQLQuery") {
+            source[to] = value.clone();
+        }
+    }
+    shown.insert("query".into(), public_query(&query));
     Value::Object(shown)
 }
 
@@ -537,8 +579,14 @@ async fn open(
             .map(|tile| {
                 json!({"id": tile["id"], "layouts": tile["layouts"], "color": tile["color"],
                 "show_description": tile["show_description"], "text": tile["text"],
+                "button_tile": tile["button_tile"], "group_key": tile["group_key"],
+                // Its settings can have filters and ids.
+                "widget": tile["widget"].is_object().then(|| json!({
+                    "widget_type": tile["widget"]["widget_type"], "name": tile["widget"]["name"],
+                    "description": tile["widget"]["description"]})),
                 "insight": if tile["insight"].is_object() {
-                    public_insight(&tile["insight"])
+                    let filters = tile_filters(&dashboard["filters"], &tile["filters_overrides"]);
+                    public_insight(&tile["insight"], filters.as_ref())
                 } else {
                     Value::Null
                 }})
@@ -546,6 +594,7 @@ async fn open(
         let tiles: Vec<_> = tiles.collect();
         shown["dashboard"] = json!({"id": id, "name": dashboard["name"],
             "description": dashboard["description"],
+            "customization": dashboard["customization"],
             "tiles": tiles});
     } else if let Some(id) = link.insight_id {
         let id = id.to_string();
@@ -558,7 +607,7 @@ async fn open(
         };
         let result = answer(&context, link.team_id, question, Refresh::Stored).await?;
         insights::merge(&mut insight, result);
-        shown["insight"] = public_insight(&insight);
+        shown["insight"] = public_insight(&insight, None);
     }
     Ok(Json(shown))
 }
@@ -607,8 +656,24 @@ async fn tile(
 }
 
 /// Takes the `password` and gives a pass for the other requests.
+/// Counts one more try. Counted before the check, so that many at once do not help.
+async fn count_try(
+    token: &str,
+    address: Option<IpAddr>,
+    most: u32,
+) -> Result<Arc<AtomicU32>, ApiError> {
+    let key = (token.to_owned(), address);
+    let tries = WRONG.get_with(key, async { Arc::default() }).await;
+    let count = |tries: u32| (tries < most).then_some(tries + 1);
+    match tries.try_update(Ordering::Relaxed, Ordering::Relaxed, count) {
+        Ok(_) => Ok(tries),
+        Err(_) => Err(ApiError::TooManyRequests),
+    }
+}
+
 async fn unlock(
     State(context): State<Context>,
+    address: ClientAddress,
     Params(token): Params<String>,
     body: Body,
 ) -> Result<Json<Value>, ApiError> {
@@ -617,12 +682,9 @@ async fn unlock(
     if link.passwords.is_empty() {
         return Ok(Json(json!({"pass": null})));
     }
-    let wrong = WRONG.get(&token).await.unwrap_or(0);
-    if wrong >= MAX_WRONG {
-        return Err(ApiError::TooManyRequests);
-    }
-    // Counted before the check, so that many at once do not help.
-    WRONG.insert(token.clone(), wrong + 1).await;
+    // The address first: what it is refused must not count for the others.
+    let own = count_try(&token, Some(address.network()), MAX_WRONG).await?;
+    let together = count_try(&token, None, MAX_WRONG_TOGETHER).await?;
     let hashes: Vec<(i64, String)> =
         sqlx::query_as("SELECT id, password_hash FROM shared_link_passwords WHERE token = $1")
             .bind(&token)
@@ -634,7 +696,8 @@ async fn unlock(
             .await?
             .matches
         {
-            WRONG.invalidate(&token).await;
+            own.store(0, Ordering::Relaxed);
+            together.fetch_sub(1, Ordering::Relaxed);
             let until = Utc::now().timestamp() + OPEN_HOURS * 3600;
             let pass = context
                 .secrets

@@ -252,7 +252,7 @@ def checks():
 
     # Content
     check("insights by form", pg("""SELECT CASE WHEN query->>'kind' IS NOT NULL THEN 'query' ELSE 'filters only' END f, count(*) FROM posthog_dashboarditem WHERE saved GROUP BY 1 ORDER BY 1"""), [["filters only", 2], ["query", 6]])
-    check("live tiles", pg("SELECT id FROM posthog_dashboardtile WHERE deleted IS NOT TRUE ORDER BY id"), [[1], [2], [3]])
+    check("live tiles", pg("SELECT id FROM posthog_dashboardtile WHERE deleted IS NOT TRUE ORDER BY id"), [[1], [2], [3], [5], [6]])
     check("insight on a dashboard without tile", pg("SELECT i.id FROM posthog_dashboarditem i WHERE i.dashboard_id IS NOT NULL AND NOT EXISTS (SELECT FROM posthog_dashboardtile t WHERE t.insight_id = i.id AND t.dashboard_id = i.dashboard_id)"), [[4]])
     check("flags without groups", pg("SELECT key FROM posthog_featureflag WHERE NOT deleted AND NOT filters ? 'groups' ORDER BY key"), [["format-two"], ["oldest"]])
     check("group index absent and null are told apart", pg("SELECT g ? 'aggregation_group_type_index' a FROM posthog_featureflag, jsonb_array_elements(filters->'groups') WITH ORDINALITY x(g, n) WHERE key = 'groups' ORDER BY n"), [[False], [True]])

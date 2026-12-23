@@ -16,7 +16,7 @@ import { InsightResult } from '@/features/insights/insight-result'
 import { PersonsPanel } from '@/features/insights/persons-panel'
 
 import { type InsightAnswer, type Tile, toInsightAnswer } from './api'
-import { insightName } from './names'
+import { drawnQuery, insightName } from './names'
 import { TileFrame, useWasSeen } from './tile'
 
 interface InsightTileProps {
@@ -35,10 +35,10 @@ export function InsightTile({ tile, spec, isStoredFor, actions, movable = false 
   const run = useQueryRun(team.id, seen ? spec : null)
   const [actors, setActors] = useState<Actors | null>(null)
   const { insight } = tile
-  // The list of persons knows nothing of filters of the dashboard, and would show others than were counted.
   const stored = isStoredFor && insight.last_refresh ? insight : null
   const answer: InsightAnswer | null = run.data ? toInsightAnswer(run.data) : stored
   const name = insightName(insight)
+  const { query: _, ...overrides } = spec
   return (
     <div ref={ref} className="h-full">
       <TileFrame
@@ -75,9 +75,9 @@ export function InsightTile({ tile, spec, isStoredFor, actions, movable = false 
           </div>
         }
       >
-        {(height) => <TileResult answer={answer} error={run.error} isStopped={run.isCancelled} onRetry={run.refresh} insight={insight} name={name} height={height} timezone={team.timezone} {...(!spec.filtersOverride && !spec.variablesOverride && { onPick: setActors })} />}
+        {(height) => <TileResult answer={answer} error={run.error} isStopped={run.isCancelled} onRetry={run.refresh} insight={{ query: drawnQuery(insight.query, spec.filtersOverride) }} name={name} height={height} timezone={team.timezone} onPick={setActors} />}
       </TileFrame>
-      <PersonsPanel teamId={team.id} actors={actors} onClose={() => setActors(null)} />
+      <PersonsPanel teamId={team.id} actors={actors} onClose={() => setActors(null)} overrides={overrides} />
     </div>
   )
 }
