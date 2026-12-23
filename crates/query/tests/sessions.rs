@@ -1,0 +1,160 @@
+//! Sessions from the stored table are those of the events, whatever happened to these.
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use app_core::context::Context;
+use app_core::testing;
+use app_query::hogql::Environment;
+use common::{event, insert, person, rows, with};
+use serde_json::{Value, json};
+
+/// Everything that the table has.
+const COLUMNS: &str = "session_id, $start_timestamp, $end_timestamp, $session_duration, $is_bounce,
+    $entry_current_url, $entry_pathname, $entry_hostname, $entry_referring_domain,
+    $entry_utm_source, $entry_utm_medium, $entry_utm_campaign, $entry_utm_term,
+    $entry_utm_content, $entry_gclid, $entry_fbclid, $entry_gad_source, $channel_type, $ad_ids,
+    $last_external_click_url, $end_current_url, $end_pathname, $end_hostname, arraySort($pages),
+    $person_id";
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % limit
+    }
+
+    fn one<T: Copy>(&mut self, list: &[T]) -> T {
+        list[self.below(list.len() as u64) as usize]
+    }
+}
+
+/// Events around the end of a month, many at the same time, and some sessions of days.
+fn events(context: &Environment, random: &mut Random) -> Vec<Value> {
+    let mut all = vec![];
+    for session in 0..150 {
+        let start = 24 * 60 + random.below(3 * 24 * 60);
+        let person_id = person(3000 + u128::from(random.below(60)));
+        let long = random.one(&[1, 1, 1, 60, 1500]);
+        for _ in 0..=random.below(7) {
+            let minute = start + random.below(4) * long;
+            let time = format!(
+                "2024-01-{:02} {:02}:{:02}:0{}",
+                28 + minute / 1440,
+                minute / 60 % 24,
+                minute % 60,
+                random.below(2)
+            );
+            let time = match time.strip_prefix("2024-01-") {
+                Some(rest) if rest[..2].parse::<u32>().unwrap() > 31 => {
+                    let day = rest[..2].parse::<u32>().unwrap() - 31;
+                    format!("2024-02-{day:02}{}", &rest[2..])
+                }
+                _ => time,
+            };
+            let mut properties = json!({});
+            for (name, values) in [
+                (
+                    "$current_url",
+                    ["https://a.com/x?y=1", "https://b.com/", "/odd"],
+                ),
+                ("$referring_domain", ["$direct", "www.google.com", ""]),
+                ("utm_source", ["google", "null", ""]),
+                ("utm_medium", ["cpc", "email", ""]),
+                ("utm_campaign", ["shopping", "video", "x"]),
+                ("utm_term", ["1", "2", "3"]),
+                ("utm_content", ["a", "b", "c"]),
+                ("gclid", ["1", "null", ""]),
+                ("fbclid", ["f", "null", ""]),
+                ("gad_source", ["1", "2", ""]),
+                ("msclkid", ["m", "n", ""]),
+                (
+                    "$external_click_url",
+                    ["https://c.com", "https://d.com", ""],
+                ),
+            ] {
+                if random.below(4) == 0 {
+                    properties[name] = random.one(&values).into();
+                }
+            }
+            let name = random.one(&["$pageview", "$pageview", "$screen", "$autocapture", "other"]);
+            let id = format!("d{session}-{}", random.below(5) / 4);
+            let session_id = match random.below(30) {
+                0 => String::new(),
+                _ => format!("s{session:03}"),
+            };
+            all.push(with(
+                event(context.team, name, &id, &time, properties),
+                json!({"session_id": session_id, "person_id": person_id}),
+            ));
+        }
+    }
+    all
+}
+
+async fn compare(context: &Context, env: &Environment, what: &str) {
+    let mut stored = env.clone();
+    stored.has_sessions = true;
+    for hogql in [
+        format!("SELECT {COLUMNS} FROM sessions ORDER BY session_id"),
+        "SELECT session_id, $start_timestamp FROM sessions \
+         WHERE $start_timestamp >= '2024-01-30' AND $start_timestamp < '2024-02-01' ORDER BY session_id"
+            .to_owned(),
+        "SELECT session.$channel_type, session.$is_bounce, count(), uniq(person_id) FROM events \
+         WHERE timestamp >= '2024-01-30' AND timestamp < '2024-02-01' GROUP BY 1, 2 ORDER BY 1, 2"
+            .to_owned(),
+        "SELECT session.$session_duration > 60, session.session_id = '', count() FROM events GROUP BY 1, 2 ORDER BY 1, 2"
+            .to_owned(),
+        // Not all of it is stored.
+        "SELECT session_id, $is_bounce, $pageview_count, $urls = [] FROM sessions ORDER BY session_id".to_owned(),
+    ] {
+        let expected = rows(context, env, &hogql).await;
+        assert!(expected.starts_with("[["), "{hogql}: {expected}");
+        assert_eq!(rows(context, &stored, &hogql).await, expected, "{what}: {hogql}");
+    }
+}
+
+#[tokio::test]
+async fn the_table_says_what_the_events_say() {
+    let context = common::context().await;
+    for seed in 1..=4 {
+        let team = testing::new_team(&context).await;
+        let other = testing::new_team(&context).await;
+        let mut random = Random(seed);
+        let mut env = Environment::new(team.id);
+        let all = events(&env, &mut random);
+        // The same ids of sessions in another project.
+        env.team = other.id;
+        insert(&context.clickhouse, "events", &events(&env, &mut random)).await;
+        env.team = team.id;
+        // Late and in any order.
+        let (late, early): (Vec<_>, Vec<_>) =
+            all.iter().cloned().partition(|_| random.below(3) == 0);
+        insert(&context.clickhouse, "events", &early).await;
+        insert(&context.clickhouse, "events", &late).await;
+        compare(&context, &env, "at first").await;
+        // Sent again, with a later version as the ingestion does it.
+        let again = all.iter().filter(|_| random.below(2) == 0);
+        let again: Vec<_> = again
+            .map(|row| with(row.clone(), json!({"version": 2})))
+            .collect();
+        insert(&context.clickhouse, "events", &again).await;
+        compare(&context, &env, "sent again").await;
+        let merges: Vec<_> = (0..40)
+            .map(|session| {
+                json!({"team_id": team.id.0, "distinct_id": format!("d{session}-0"),
+                "person_id": person(4000), "version": 1, "is_deleted": 0})
+            })
+            .collect();
+        insert(&context.clickhouse, "person_overrides", &merges).await;
+        let merged = "SELECT uniqExact($person_id) FROM sessions";
+        env.has_sessions = true;
+        let after = rows(&context, &env, merged).await;
+        env.has_sessions = false;
+        assert_ne!(after, "[[0]]");
+    }
+}

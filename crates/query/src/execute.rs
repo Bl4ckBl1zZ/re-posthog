@@ -155,6 +155,15 @@ impl Database {
             control: context.clickhouse.clone(),
         }
     }
+
+    /// The table `sessions` has every event with a session.
+    pub(crate) async fn has_sessions(&self) -> bool {
+        let ready = self
+            .control
+            .statement("SELECT 1 FROM sessions_ready LIMIT 1");
+        let ready = ready.timeout(Duration::from_secs(5)).execute().await;
+        ready.is_ok_and(|rows| !rows.is_empty())
+    }
 }
 
 /// Stops the query when it is dropped before ClickHouse has answered. ClickHouse also
@@ -539,6 +548,10 @@ fn translate(message: &str, query: &Compiled) -> Option<String> {
         "team_id",
         "FINAL",
         "person_overrides",
+        "session_key",
+        "entry_url",
+        "first_event",
+        "least_page",
         "cohort_members",
         "replay_blocks",
         "type_index",

@@ -262,6 +262,17 @@ three times in a row is a good sign:
     EOF
     docker stop lost
 
+## Sessions
+
+The ClickHouse table `sessions` makes queries about sessions fast. It is made from `events` and
+has nothing of its own. Every insert into `events` adds to it, a failure there never stops the
+insert, and a job compares the last three days with the events once a day. If it repairs
+something, the log says `sessions differed from their events and are made again`.
+
+After an update from a version without the table, and after a migration from PostHog, the server
+fills it in the background, day by day. Until that is done, queries read the events and are
+slower. To make all of it again: `docker compose exec app /analytics sessions rebuild`.
+
 ## State and numbers
 Someone who manages the installation finds "Instance" at the bottom of the menu: versions, how far ingestion is
 behind, the size of the log, disks and jobs. The same as JSON: `GET /api/instance/status`.

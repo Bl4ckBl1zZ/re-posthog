@@ -343,6 +343,33 @@ path = "persons/*/properties/$viewport_width"
 sent = true
 reason = "The same as $current_url: stored only together with another change."
 
+[[accept]]
+path = "web/*stats Page time/rows/*/4/0"
+a = 0.0
+reason = "The bounce rate of a page where no session began. PostHog shows 0 % as soon as the time on page is asked for, and nothing without that. We always show nothing: 0 % would say that everybody stayed."
+
+[[accept]]
+path = "web/*stats FrustrationMetrics/rows"
+a = []
+reason = "Without a comparison, PostHog compares (count, NULL) with (0, 0), which is never true, so its table is empty also when there were rage clicks (FrustrationMetricsStrategy in stats_table_strategies.py). With a comparison both have the same rows."
+
+[[accept]]
+path = "web/*stats Language/rows/0"
+reason = "PostHog keeps only three columns of the row and drops the share for the bar, although it names that column, and writes `ja-` for a language without a region. We send the share and `ja`."
+
+[[accept]]
+path = "web/*stats Language/rows/1"
+reason = "PostHog keeps only three columns of the row and drops the share for the bar, although it names that column, and writes `ja-` for a language without a region. We send the share and `ja`."
+
+[[accept]]
+path = "web/*stats Language/rows/2"
+reason = "PostHog keeps only three columns of the row and drops the share for the bar, although it names that column, and writes `ja-` for a language without a region. We send the share and `ja`."
+
+[[accept]]
+path = "web/*stats Page time/rows/*/3/0"
+a = 0.0
+reason = "The time on a page after which nobody opened another one, so nobody knows it. PostHog shows 0 seconds, and we show nothing."
+
 # Exactly these answers of ours, see `ours` in compare.py. The reason says which were counted again.
 
 [[accept]]
