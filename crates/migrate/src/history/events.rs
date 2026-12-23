@@ -440,6 +440,9 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
         PAGE,
     );
     app_core::migration::open(&history.postgres).await?;
+    // The server does this too, but looks only every five minutes: a short migration can be
+    // over by then.
+    app_persons::sessions::forget(&history.clickhouse).await?;
     wait_for_jobs(history).await?;
     let (mut pass, is_new) = match Pass::read(history).await? {
         Some((pass, false)) => {
@@ -543,6 +546,8 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
     let merged = overrides::copy(history).await?;
     let deletes = Deletes::load(history, pass.deletes_since()).await?;
     deletes.apply(history).await?;
+    // It may have made them again meanwhile, from events that are gone now.
+    app_persons::sessions::forget(&history.clickhouse).await?;
     history.save_notes("events_notes", STEP, &notes).await?;
     pass.save(history, true).await?;
 

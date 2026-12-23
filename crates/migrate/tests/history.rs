@@ -1643,6 +1643,8 @@ async fn hostile_ids_and_sizes_do_not_stop_the_copy() {
         "{event} SELECT toUUID('b1b1b1b1-0000-7000-8000-000000000001'), 'gone', '{{}}', \
          now() - 60, 1, {long}, now() - 60, generateUUIDv4(), 'full', now() + 5, now() + 5;"
     ));
+    let ready = "INSERT INTO sessions_ready VALUES (now64(6, 'UTC'))";
+    history.sql(ready).await;
     let (code, report) = history.report(&["copy", "--events"]).await;
     assert!([0, 3].contains(&code), "{code}: {:#?}", findings(&report));
     #[derive(Deserialize)]
@@ -1653,6 +1655,9 @@ async fn hostile_ids_and_sizes_do_not_stop_the_copy() {
     let texts = "SELECT count() AS count FROM events FINAL \
                  WHERE JSONExtractString(properties, '$ai_input') = 'kept'";
     assert_eq!(count(texts.into()).await, 700);
+    // The server has to make the sessions again.
+    let ready = "SELECT count() AS count FROM sessions_ready";
+    assert_eq!(count(ready.into()).await, 0);
     let gone = "SELECT count() AS count FROM events FINAL WHERE event = 'gone'";
     assert_eq!(count(gone.into()).await, 0);
     let (code, report) = history.report(&["verify", "--events"]).await;
