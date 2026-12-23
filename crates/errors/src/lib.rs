@@ -9,6 +9,7 @@ mod attempts;
 mod fetch;
 mod fingerprint;
 mod jobs;
+mod loader;
 mod messages;
 mod process;
 mod reader;
@@ -25,7 +26,7 @@ use std::sync::Arc;
 use app_core::jobs::JobHandler;
 
 pub use api::routes;
-pub use process::{EVENT, Item, Outcome, Processor};
+pub use process::{EVENT, Item, Outcome, Patience, Processor};
 pub use reader::{COMMAND as READER, read_source_map};
 
 /// Whether rules can use these filters.

@@ -1,5 +1,5 @@
 //! What nobody can read any more: records of the log in `ingest/unreadable`, and the rest of
-//! damaged files of parked events. It is kept for a while, so that somebody can repair it,
+//! damaged files of events that were set aside. It is kept for a while, so that somebody can repair it,
 //! and then deleted, because it can hold personal data. Records of a newer version of the
 //! server are never here: ingestion stops at them, or their file waits.
 
@@ -153,7 +153,7 @@ mod tests {
             ("ingest/unreadable/old", 31),
             ("ingest/unreadable/new", 29),
             ("ingest/parked/old.damaged", 31),
-            ("ingest/parked/new.damaged", 28),
+            ("ingest/waiting/new.damaged", 28),
             // Waits for its project, or for a newer version.
             ("ingest/parked/good", 400),
         ] {
@@ -174,7 +174,7 @@ mod tests {
             ("ingest/unreadable/old", false),
             ("ingest/unreadable/new", true),
             ("ingest/parked/old.damaged", false),
-            ("ingest/parked/new.damaged", true),
+            ("ingest/waiting/new.damaged", true),
             ("ingest/parked/good", true),
         ] {
             assert_eq!(data.join(name).exists(), is_there, "{name}");

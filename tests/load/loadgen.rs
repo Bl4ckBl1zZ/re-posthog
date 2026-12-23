@@ -63,6 +63,9 @@ struct Options {
     /// the ids of those that were acknowledged.
     #[arg(long, default_value_t = 0.0)]
     others_per_event: f64,
+    /// Where every other of these exceptions has a script of its own, which the server loads.
+    #[arg(long)]
+    scripts: Option<String>,
     /// Flags are asked for these users in turn, so that each one is checked.
     #[arg(long, default_value_t = 400)]
     flag_users: u64,
@@ -743,10 +746,19 @@ async fn send_other(shared: &Shared, kind: &'static str, number: u64) {
     let json_type = "application/json";
     let (path, content_type, body) = match kind {
         "exception" => {
+            let mut error = json!({"type": format!("Other{}", number % 10), "value": "it broke"});
+            if let Some(scripts) = options
+                .scripts
+                .as_ref()
+                .filter(|_| number.is_multiple_of(2))
+            {
+                let frame = json!({"platform": "web:javascript", "function": "a", "lineno": 1,
+                    "colno": 1, "filename": format!("{scripts}/{number}.js")});
+                error["stacktrace"] = json!({"type": "raw", "frames": [frame]});
+            }
             let body = json!({"api_key": options.token, "batch": [{
                 "event": "$exception", "distinct_id": user, "uuid": uuid, "timestamp": iso(now),
-                "properties": {"lt_others": options.run, "$exception_list": [
-                    {"type": format!("Other{}", number % 10), "value": "it broke"}]},
+                "properties": {"lt_others": options.run, "$exception_list": [error]},
             }]});
             ("/batch/", json_type, body.to_string())
         }

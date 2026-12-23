@@ -290,6 +290,7 @@ If a disk loses data, some events that wait on it can become unreadable. The ser
 still whole, before and after the damage, and stores it as usual. Only the rest is kept, as files in `DATA_DIR`:
 
 - `ingest/parked/*.damaged`: events of a project that kept failing, whose file was damaged.
+- `ingest/waiting/*.damaged`: the same for exceptions that waited for their source maps.
 - `ingest/unreadable/*`: single records of the log.
 
 **They are deleted 30 days after they were found**, because they can hold personal data. Until then the page "Instance"
@@ -300,10 +301,18 @@ To keep them, copy them to another place before that day, with their times:
 
     docker compose cp --archive app:/data/ingest/unreadable ./unreadable
     docker compose cp --archive app:/data/ingest/parked ./parked
+    docker compose cp --archive app:/data/ingest/waiting ./waiting
 
 The copy holds events of people, so protect it, and think of it when somebody asks for a deletion: the server does not
-know it. Files without the ending `damaged` in `ingest/parked` are fine and only wait. Events of a newer version of the
-server are never deleted: they wait until that version runs again.
+know it. Files without the ending `damaged` in `ingest/parked` and `ingest/waiting` are fine and only wait. Events of a newer version of
+the server are never deleted: they wait until that version runs again.
+
+## Exceptions that wait for their source maps
+Loading scripts and source maps from a slow server can take minutes. Such an exception waits in `DATA_DIR/ingest/waiting`,
+as safe as in the log, and everything else goes on. After 5 minutes, or when too many wait, it is stored with its issue but
+without source code. The page "Instance" shows how many wait and since when; for Prometheus: `ingest_exceptions_waiting`
+and `ingest_exceptions_waiting_seconds`. An alert on the number of exceptions looks at what is stored at that moment, so it
+can miss one that still waits.
 
 ## Memory
 Measured with 2 CPUs on arm64, in MB, as `docker stats` shows it. "Loaded" is after
