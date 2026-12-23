@@ -640,6 +640,13 @@ class PartsTest(unittest.TestCase):
         self.assertEqual(self.asked, [])
         with self.assertRaisesRegex(RuntimeError, "another users"):
             self.make(users=3).run()
+        run = self.make()
+        loaded = {"meta": {**run.identity(), "definitions": {}}, "sent_at": [], "missing": run.traffic.n}
+        run.count = lambda: 0
+        with self.assertRaisesRegex(RuntimeError, "another definitions"):
+            run.go_on_from(loaded)
+        with mock.patch.dict(os.environ, QUESTIONS="a"), self.assertRaisesRegex(RuntimeError, "has 0 of"):
+            run.go_on_from(loaded)
 
     def test_an_error_is_asked_again(self):
         parts = collect.Parts(self.folder)
