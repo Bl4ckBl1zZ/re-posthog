@@ -159,8 +159,8 @@ async fn run(
     let columns = response.columns.clone().unwrap_or_default();
     let types = response
         .types
-        .map(|types| types.iter().map(|kind| plain_type(kind)));
-    let types = types.map(|types| columns.into_iter().zip(types).collect());
+        .map(|types| types.iter().map(|kind| plain_type(kind)).collect::<Vec<_>>())
+        .map(|types| columns.into_iter().zip(types).collect());
     send(&QueryBodyResponse {
         results: response.results,
         columns: response.columns,
