@@ -100,23 +100,23 @@ struct Rule {
     every: u32,
 }
 
-impl Rule {
-    fn of(old: &Old) -> Self {
-        let number = |name: &str, usual: i64, most: i64| {
-            let number = old.number(name).unwrap_or(usual).clamp(1, most);
-            u32::try_from(number).unwrap_or(1)
-        };
-        let of = number("evaluation_periods", 1, 100);
-        Self {
-            is_above: old.text("threshold_operator") != Some("below"),
-            limit: old.number("threshold_count").unwrap_or(100),
-            bad: number("datapoints_to_alarm", 1, i64::from(of)),
-            of,
-            minutes: number("window_minutes", 5, 1440),
-            every: number("check_interval_minutes", 5, 1440),
-        }
+fn rule_of(old: &Old) -> Rule {
+    let number = |name: &str, usual: i64, most: i64| {
+        let number = old.number(name).unwrap_or(usual).clamp(1, most);
+        u32::try_from(number).unwrap_or(1)
+    };
+    let of = number("evaluation_periods", 1, 100);
+    Rule {
+        is_above: old.text("threshold_operator") != Some("below"),
+        limit: old.number("threshold_count").unwrap_or(100),
+        bad: number("datapoints_to_alarm", 1, i64::from(of)),
+        of,
+        minutes: number("window_minutes", 5, 1440),
+        every: number("check_interval_minutes", 5, 1440),
     }
+}
 
+impl Rule {
     /// None: our SQL cannot ask for one of the filters.
     fn query(&self, old: &Old) -> Option<String> {
         let filters = old.get("filters");
@@ -160,7 +160,7 @@ impl Rule {
 }
 
 fn insight(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
-    let (id, rule) = (old.id("id"), Rule::of(old));
+    let (id, rule) = (old.id("id"), rule_of(old));
     let Some(query) = rule.query(old) else {
         let reason = "have a filter that the new instance does not know. They are not copied: \
                       make them again on the logs page";
@@ -204,7 +204,7 @@ fn problem(old: &Old) -> Option<(&'static str, &'static str)> {
 }
 
 fn alert(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
-    let (id, rule) = (old.id("id"), Rule::of(old));
+    let (id, rule) = (old.id("id"), rule_of(old));
     if rule.query(old).is_none() {
         return Vec::new();
     }
@@ -261,7 +261,7 @@ fn alert(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
 
 fn waiting(_: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     let starts = old.is("enabled") && problem(old).is_none();
-    if !starts || Rule::of(old).query(old).is_none() {
+    if !starts || rule_of(old).query(old).is_none() {
         return Vec::new();
     }
     paused::row("alerts", &old.id("id"))
