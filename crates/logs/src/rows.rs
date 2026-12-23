@@ -1030,7 +1030,7 @@ mod tests {
         );
         assert_eq!(
             row["links"],
-            r#"[{"attributes":{"a":"1","b":"\""},"span_id":"0102030405060708","trace_id":"0102030405060708090a0b0c0d0e0f10"}]"#
+            r#"[{"attributes":{"a":"1","b":"\""},"span_id":"0102030405060708","trace_id":"0102030405060708090A0B0C0D0E0F10"}]"#
         );
         // Tiny ones are in the estimate with what they take.
         let span = &mut request["resourceSpans"][0]["scopeSpans"][0]["spans"][0];

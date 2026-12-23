@@ -698,9 +698,9 @@ async fn many_small_frames() {
         json!({"$exception_list": [{"type": "E", "value": "v",
             "stacktrace": {"type": "raw", "frames": frames}}]})
     };
-    let mut frames = vec![json!({}); 300_000];
+    let mut frames = vec![json!({}); 100_000];
     frames[0] = json!({"platform": "custom", "function": "first"});
-    frames[299_999] = json!({"platform": "custom", "function": "last"});
+    frames[99_999] = json!({"platform": "custom", "function": "last"});
     let done = s.process(&event(frames), Utc::now()).await.unwrap();
     assert!(done.to_string().len() < 2_000_000);
     assert!(
@@ -714,6 +714,14 @@ async fn many_small_frames() {
     assert_eq!(kept.len(), 2000);
     assert_eq!(kept[0]["mangled_name"], "first");
     assert_eq!(kept[1999]["mangled_name"], "last");
+
+    // Too many even to read them.
+    let huge = event(vec![json!({}); 300_000]);
+    let mut done = s.process(&huge, Utc::now()).await.unwrap();
+    let errors = done.as_object_mut().unwrap().remove("$cymbal_errors");
+    let errors = errors.unwrap();
+    assert!(errors[0].as_str().unwrap().contains("too many values"));
+    assert!(done == huge);
 
     let list = json!({"$exception_list": vec![json!({"type": "E"}); 100_000]});
     let done = s.process(&list, Utc::now()).await.unwrap();
