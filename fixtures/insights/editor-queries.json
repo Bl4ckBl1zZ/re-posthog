@@ -168,6 +168,50 @@
       "funnelVizType": "time_to_convert"
     }
   },
+  "funnel_of_values": {
+    "kind": "FunnelsQuery",
+    "series": [
+      {
+        "kind": "EventsNode",
+        "event": "$pageview"
+      },
+      {
+        "kind": "EventsNode",
+        "event": "order placed"
+      }
+    ],
+    "dateRange": {
+      "date_from": "-7d"
+    },
+    "funnelsFilter": {
+      "funnelVizType": "steps",
+      "funnelAggregateByHogQL": "distinct_id"
+    }
+  },
+  "funnel_optional": {
+    "kind": "FunnelsQuery",
+    "series": [
+      {
+        "kind": "EventsNode",
+        "event": "$pageview"
+      },
+      {
+        "kind": "EventsNode",
+        "event": "order placed",
+        "optionalInFunnel": true
+      },
+      {
+        "kind": "EventsNode",
+        "event": null
+      }
+    ],
+    "dateRange": {
+      "date_from": "-7d"
+    },
+    "funnelsFilter": {
+      "funnelVizType": "steps"
+    }
+  },
   "retention": {
     "kind": "RetentionQuery",
     "dateRange": {
@@ -189,6 +233,80 @@
       }
     }
   },
+  "retention_cumulative": {
+    "kind": "RetentionQuery",
+    "dateRange": {
+      "date_from": "-7d"
+    },
+    "retentionFilter": {
+      "period": "Day",
+      "totalIntervals": 8,
+      "retentionType": "retention_first_time",
+      "targetEntity": {
+        "id": "$pageview",
+        "name": "$pageview",
+        "type": "events"
+      },
+      "returningEntity": {
+        "id": "$pageview",
+        "name": "$pageview",
+        "type": "events"
+      },
+      "cumulative": true,
+      "minimumOccurrences": 2,
+      "retentionCustomBrackets": [
+        1,
+        3,
+        7
+      ]
+    }
+  },
+  "retention_rolling": {
+    "kind": "RetentionQuery",
+    "dateRange": {
+      "date_from": "-7d"
+    },
+    "retentionFilter": {
+      "period": "Day",
+      "totalIntervals": 8,
+      "retentionType": "retention_first_time",
+      "targetEntity": {
+        "id": "$pageview",
+        "name": "$pageview",
+        "type": "events"
+      },
+      "returningEntity": {
+        "id": "$pageview",
+        "name": "$pageview",
+        "type": "events"
+      },
+      "timeWindowMode": "24_hour_windows"
+    }
+  },
+  "retention_sum": {
+    "kind": "RetentionQuery",
+    "dateRange": {
+      "date_from": "-7d"
+    },
+    "retentionFilter": {
+      "period": "Day",
+      "totalIntervals": 8,
+      "retentionType": "retention_first_time",
+      "targetEntity": {
+        "id": "$pageview",
+        "name": "$pageview",
+        "type": "events"
+      },
+      "returningEntity": {
+        "id": "$pageview",
+        "name": "$pageview",
+        "type": "events"
+      },
+      "aggregationType": "sum",
+      "aggregationProperty": "amount",
+      "aggregationPropertyType": "event"
+    }
+  },
   "paths": {
     "kind": "PathsQuery",
     "dateRange": {
@@ -200,6 +318,58 @@
       ],
       "stepLimit": 5,
       "edgeLimit": 50
+    }
+  },
+  "paths_clean": {
+    "kind": "PathsQuery",
+    "dateRange": {
+      "date_from": "-7d"
+    },
+    "pathsFilter": {
+      "includeEventTypes": [
+        "$pageview"
+      ],
+      "stepLimit": 5,
+      "edgeLimit": 50,
+      "pathReplacements": true,
+      "stripQueryString": true
+    }
+  },
+  "paths_between": {
+    "kind": "PathsQuery",
+    "dateRange": {
+      "date_from": "-7d"
+    },
+    "pathsFilter": {
+      "includeEventTypes": [
+        "$pageview",
+        "custom_event"
+      ],
+      "stepLimit": 5,
+      "edgeLimit": 50
+    },
+    "funnelPathsFilter": {
+      "funnelPathType": "funnel_path_between_steps",
+      "funnelStep": 2,
+      "funnelSource": {
+        "kind": "FunnelsQuery",
+        "series": [
+          {
+            "kind": "EventsNode",
+            "event": "$pageview"
+          },
+          {
+            "kind": "EventsNode",
+            "event": "order placed"
+          }
+        ],
+        "dateRange": {
+          "date_from": "-7d"
+        },
+        "funnelsFilter": {
+          "funnelVizType": "steps"
+        }
+      }
     }
   },
   "stickiness": {

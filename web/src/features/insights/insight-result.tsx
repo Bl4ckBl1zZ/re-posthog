@@ -41,7 +41,15 @@ import { SqlCell } from '@/features/sql/cell'
 import { SqlChart, storedChart } from '@/features/sql/sql-chart'
 
 import { type Actors, funnelActors, lifecycleActors, pathActors, retentionActors, stickinessActors, trendActors } from './actors'
-import { displayOf, type InsightQuery, isInsightQuery, periodOf, sourceOf } from './query'
+import {
+  displayOf,
+  type InsightQuery,
+  isInsightQuery,
+  optionalSteps,
+  periodOf,
+  sourceOf,
+  sumsProperty,
+} from './query'
 
 export interface InsightResultProps {
   /** The stored query of an insight, with or without the node around it. */
@@ -142,12 +150,13 @@ function Chart(props: PartProps) {
           results={results as FunnelStepsResult}
           direction={layout === 'horizontal' ? 'down' : 'right'}
           reference={funnelStepReference === 'previous' ? 'previous' : 'first'}
+          optional={optionalSteps(query)}
           {...pick(funnelActors.step)}
         />
       )
     }
     case 'RetentionQuery': {
-      const { display, retentionReference, meanRetentionCalculation, goalLines, aggregationType } = query.retentionFilter ?? {}
+      const { display, retentionReference, meanRetentionCalculation, goalLines } = query.retentionFilter ?? {}
       const list = results as RetentionResult[]
       const shared = {
         ...chart,
@@ -156,7 +165,7 @@ function Chart(props: PartProps) {
         results: list,
         reference: retentionReference === 'previous' ? ('previous' as const) : ('total' as const),
         mean: meanRetentionCalculation === 'weighted' ? ('weighted' as const) : ('simple' as const),
-        ...((aggregationType === 'sum' || aggregationType === 'avg') && { format: { kind: 'numeric' } as const }),
+        ...(sumsProperty(query.retentionFilter) && { format: { kind: 'numeric' } as const }),
         ...pick(retentionActors(list)),
       }
       return display === 'ActionsLineGraph' ? (

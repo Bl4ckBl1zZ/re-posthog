@@ -1,6 +1,8 @@
 import { Plus, X } from 'lucide-react'
+import { useState } from 'react'
 
 import { Button, IconButton } from '@/components/button'
+import { Input } from '@/components/field'
 import { Select } from '@/components/select'
 import { EventPicker } from '@/components/series/event-picker'
 import { isEditableSeries, seriesName } from '@/components/series/series'
@@ -79,7 +81,7 @@ export function FunnelSettings(props: EditorProps) {
           <NumberBox label="Time to finish" min={1} max={1000} value={filter.funnelWindowInterval ?? 14} onChange={(funnelWindowInterval) => change({ funnelWindowInterval })} />
           <Select inline aria-label="Unit of the time to finish" options={UNITS} value={filter.funnelWindowIntervalUnit ?? 'day'} onChange={(funnelWindowIntervalUnit) => change({ funnelWindowIntervalUnit })} />
         </Setting>
-        <AggregationSetting {...props} />
+        <Counted {...props} />
         {view === 'steps' && (
           <>
             <Setting label="Percentages">
@@ -117,6 +119,56 @@ export function FunnelSettings(props: EditorProps) {
         )}
         {view === 'trends' && <Goals goals={filter.goalLines ?? []} onChange={(goals) => change({ goalLines: goals.length > 0 ? goals : undefined })} />}
       </Section>
+    </>
+  )
+}
+
+/** What PostHog writes for persons and for sessions. */
+const PERSON = 'person_id'
+const SESSION = 'properties.$session_id'
+const OTHERS = [
+  { value: 'session', label: 'Sessions' },
+  { value: 'sql', label: 'An SQL expression' },
+]
+
+/** Who goes through the funnel. */
+function Counted(props: EditorProps) {
+  const { query, onChange } = props
+  const [writing, setWriting] = useState(false)
+  const by = query.funnelsFilter?.funnelAggregateByHogQL?.trim() ? query.funnelsFilter.funnelAggregateByHogQL : PERSON
+  // A kind of group wins over the expression, as on the server.
+  const other =
+    typeof query.aggregation_group_type_index === 'number' ? undefined : writing ? 'sql' : by === PERSON ? undefined : by === SESSION ? 'session' : 'sql'
+  const count = (expression: string | undefined) => {
+    const { aggregation_group_type_index: _group, ...rest } = query
+    onChange({ ...rest, funnelsFilter: without({ ...query.funnelsFilter, funnelAggregateByHogQL: expression }) })
+  }
+  return (
+    <>
+      <AggregationSetting
+        {...props}
+        others={OTHERS}
+        other={other}
+        onOther={(value) => {
+          setWriting(value === 'sql')
+          count(value === 'session' ? SESSION : value === 'sql' ? 'distinct_id' : undefined)
+        }}
+      />
+      {other === 'sql' && (
+        <>
+          <Input
+            mono
+            aria-label="Expression that is counted"
+            placeholder="properties.order_id"
+            value={by === PERSON ? '' : by}
+            onValueChange={(text) => {
+              setWriting(true)
+              count(text.trim() === '' ? undefined : text)
+            }}
+          />
+          <p className="text-xs text-muted">Each value goes through the funnel once. Without an expression, persons are counted.</p>
+        </>
+      )}
     </>
   )
 }

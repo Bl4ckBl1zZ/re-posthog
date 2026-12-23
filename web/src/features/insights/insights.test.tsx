@@ -178,3 +178,75 @@ test('says that a copied insight lost something', async () => {
   await waitFor(() => expect(screen.queryByText(LOSS_TEXT)).toBeNull())
   expect(sent(world, 'PATCH', '/api/projects/1/insights/insight1/')).toEqual([{ import_loss: null }])
 })
+
+test('a funnel of sessions or of an expression', async () => {
+  const { world, user } = renderApp('/project/1/insights/insight2')
+  const choose = async (name: string) => {
+    await user.click(await screen.findByRole('combobox', { name: 'Who is counted' }))
+    await user.click(await screen.findByRole('option', { name }))
+  }
+  const counted = () => (lastQuery(world)?.funnelsFilter as Record<string, unknown> | undefined)?.funnelAggregateByHogQL
+  await choose('Sessions')
+  await waitFor(() => expect(counted()).toBe('properties.$session_id'))
+  await choose('An SQL expression')
+  const box = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Expression that is counted' })
+  await user.clear(box)
+  await user.type(box, 'properties.order_id')
+  await waitFor(() => expect(counted()).toBe('properties.order_id'))
+  await choose('Persons')
+  await waitFor(() => expect(counted()).toBeUndefined())
+  expect(screen.queryByRole('textbox', { name: 'Expression that is counted' })).toBeNull()
+})
+
+test('retention with other periods, more events and amounts', async () => {
+  const { world, user } = renderApp('/project/1/insights/insight3')
+  const filter = () => lastQuery(world)?.retentionFilter as Record<string, unknown> | undefined
+  const choose = async (box: string, name: string | RegExp) => {
+    await user.click(await screen.findByRole('combobox', { name: box }))
+    await user.click(await screen.findByRole('option', { name }))
+  }
+  await user.click(await screen.findByRole('switch', { name: 'Count who came back then or later' }))
+  await user.click(screen.getByRole('switch', { name: 'Periods of different lengths' }))
+  const lengths = screen.getByRole('textbox', { name: 'Lengths of the periods' })
+  await user.clear(lengths)
+  await user.type(lengths, '2, 5')
+  expect(screen.getByText('Day 0, then day 1–2, 3–7.')).toBeTruthy()
+  await waitFor(() => expect(filter()).toMatchObject({ cumulative: true, retentionCustomBrackets: [2, 5] }))
+  await user.type(lengths, ', x')
+  expect(screen.getByText(/Write whole numbers/)).toBeTruthy()
+
+  // The server cannot do both.
+  await choose('When periods begin', /From the first event/)
+  await waitFor(() => expect(filter()).toMatchObject({ timeWindowMode: '24_hour_windows' }))
+  expect(filter()).not.toHaveProperty('cumulative')
+  await choose('What is shown', 'Sum of a property')
+  expect(await screen.findByText('Until a property is chosen, people are counted.')).toBeTruthy()
+  await waitFor(() => expect(filter()).toMatchObject({ aggregationType: 'sum' }))
+  expect(filter()).not.toHaveProperty('timeWindowMode')
+})
+
+test('paths around a funnel, with clean addresses', async () => {
+  const step = (event: string) => ({ kind: 'EventsNode', event })
+  const q = {
+    kind: 'PathsQuery',
+    pathsFilter: { includeEventTypes: ['$pageview'] },
+    funnelPathsFilter: {
+      funnelPathType: 'funnel_path_before_step',
+      funnelStep: 1,
+      funnelSource: { kind: 'FunnelsQuery', series: [step('$pageview'), step('order placed')] },
+    },
+  }
+  const { world, user } = renderApp(`/project/1/insights/new?q=${encodeURIComponent(JSON.stringify(q))}`)
+  expect(await screen.findByText('$pageview → order placed')).toBeTruthy()
+  await user.click(screen.getByRole('switch', { name: 'Clean addresses' }))
+  await user.click(screen.getByRole('combobox', { name: 'Part of their way' }))
+  await user.click(await screen.findByRole('option', { name: /^Between/ }))
+  await waitFor(() =>
+    expect(lastQuery(world)).toMatchObject({
+      pathsFilter: { pathReplacements: true },
+      funnelPathsFilter: { funnelPathType: 'funnel_path_between_steps', funnelStep: 2 },
+    }),
+  )
+  await user.click(screen.getByRole('button', { name: 'Look at everyone' }))
+  await waitFor(() => expect(lastQuery(world)).not.toHaveProperty('funnelPathsFilter'))
+})

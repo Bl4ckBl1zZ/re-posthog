@@ -63,6 +63,8 @@ export interface FunnelsFilter {
   breakdownAttributionValue?: number | undefined
   funnelFromStep?: number | undefined
   funnelToStep?: number | undefined
+  /** SQL for what is counted instead of persons, such as sessions. */
+  funnelAggregateByHogQL?: string | null | undefined
   binCount?: number | string | undefined
   goalLines?: GoalLine[] | undefined
   [key: string]: unknown
@@ -87,7 +89,14 @@ export interface RetentionFilter {
   returningEntity?: RetentionEntity | undefined
   display?: string | undefined
   cumulative?: boolean | undefined
-  aggregationType?: string | undefined
+  /** Without them, one period is as long as the others. */
+  retentionCustomBrackets?: number[] | null | undefined
+  minimumOccurrences?: number | null | undefined
+  timeWindowMode?: string | null | undefined
+  /** `sum` or `avg` of a property instead of people. */
+  aggregationType?: string | null | undefined
+  aggregationProperty?: string | null | undefined
+  aggregationPropertyType?: string | null | undefined
   goalLines?: GoalLine[] | undefined
   [key: string]: unknown
 }
@@ -101,6 +110,20 @@ export interface PathsFilter {
   excludeEvents?: string[] | undefined
   pathGroupings?: string[] | undefined
   pathsHogQLExpression?: string | undefined
+  /** Applies the rules of the project for addresses. */
+  pathReplacements?: boolean | null | undefined
+  /** Rules of this insight. */
+  localPathCleaningFilters?: { regex?: string; alias?: string }[] | null | undefined
+  stripQueryString?: boolean | null | undefined
+  [key: string]: unknown
+}
+
+/** Looks only at the people of a funnel, before, after or between its steps. */
+export interface FunnelPathsFilter {
+  funnelPathType?: string | null | undefined
+  funnelSource: InsightQuery
+  /** From 1. A negative one means those who got lost before it. */
+  funnelStep?: number | null | undefined
   [key: string]: unknown
 }
 
@@ -131,9 +154,20 @@ export interface InsightQuery extends QueryNode {
   funnelsFilter?: FunnelsFilter | undefined
   retentionFilter?: RetentionFilter | undefined
   pathsFilter?: PathsFilter | undefined
+  funnelPathsFilter?: FunnelPathsFilter | null | undefined
   stickinessFilter?: StickinessFilter | undefined
   lifecycleFilter?: LifecycleFilter | undefined
 }
+
+/** Places of the steps that people can leave out. */
+export function optionalSteps({ series = [], funnelsFilter = {} }: InsightQuery): number[] {
+  if ((funnelsFilter.funnelVizType ?? 'steps') !== 'steps' || funnelsFilter.funnelOrderType === 'unordered') return []
+  return series.flatMap((node, index) => ((node as { optionalInFunnel?: unknown }).optionalInFunnel === true ? [index] : []))
+}
+
+/** Whether retention adds up a property. Without one, the server counts people. */
+export const sumsProperty = ({ aggregationType, aggregationProperty }: RetentionFilter = {}): boolean =>
+  (aggregationType === 'sum' || aggregationType === 'avg') && Boolean(aggregationProperty)
 
 export const isInsightQuery = (query: QueryNode | null | undefined): query is InsightQuery =>
   KINDS.some(({ kind }) => kind === query?.kind)
