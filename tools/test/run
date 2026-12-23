@@ -24,6 +24,22 @@ build() {
   fi
 }
 packages() { pnpm --dir "$1" install --frozen-lockfile --silent; }
+# The PC has these two, a VM of boat-run does not.
+chromium() {
+  [[ -n $(ls -d ~/.cache/ms-playwright/chromium-* 2>/dev/null) ]] ||
+    "$1/node_modules/.bin/$2" install --with-deps chromium >/dev/null
+}
+uv_tool() {
+  if command -v uv >/dev/null; then return; fi
+  local version sum file=$LANE_DIR/uv.tgz
+  version=$(sed -n 's/^UV=//p' tools/dev/provision.sh)
+  sum=$(sed -n 's/^UV_SHA=//p' tools/dev/provision.sh)
+  curl -fsSL --retry 3 -o "$file" "https://github.com/astral-sh/uv/releases/download/$version/uv-x86_64-unknown-linux-gnu.tar.gz"
+  echo "$sum  $file" | sha256sum -c --quiet
+  mkdir -p "$LANE_DIR/bin"
+  tar -xzf "$file" -C "$LANE_DIR/bin" --strip-components=1
+  export PATH=$LANE_DIR/bin:$PATH
+}
 
 case $suite in
   load | crash | persons)
@@ -34,6 +50,8 @@ case $suite in
   sdk)
     build
     packages tests/sdk
+    chromium tests/sdk playwright-core
+    uv_tool
     tests/sdk/python/install
     trap clean EXIT
     node tests/sdk/run.ts "$@"
@@ -41,12 +59,15 @@ case $suite in
   e2e)
     build
     packages tests/e2e
+    chromium tests/e2e playwright
     trap clean EXIT
     node tests/e2e/run.ts "$@"
     ;;
   faults)
     standin=1 build
     packages tests/sdk
+    chromium tests/sdk playwright-core
+    uv_tool
     tests/sdk/python/install
     trap clean EXIT
     node --test --test-reporter=dot tools/test/lib/sampler.test.ts

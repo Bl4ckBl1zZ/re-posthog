@@ -1,11 +1,11 @@
-import { autocompletion, closeBrackets, completionKeymap } from '@codemirror/autocomplete'
+import { autocompletion, closeBrackets, type CompletionSource, completionKeymap } from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { sql, type SQLNamespace } from '@codemirror/lang-sql'
 import { bracketMatching, HighlightStyle, syntaxHighlighting } from '@codemirror/language'
-import { Compartment, EditorState, type Extension } from '@codemirror/state'
-import { drawSelection, EditorView, keymap, lineNumbers, placeholder as placeholderText } from '@codemirror/view'
+import { Compartment, EditorState, type Extension, StateEffect, StateField } from '@codemirror/state'
+import { Decoration, type DecorationSet, drawSelection, EditorView, hoverTooltip, keymap, lineNumbers, placeholder as placeholderText } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
-import { useEffect, useRef } from 'react'
+import { type Ref, useEffect, useImperativeHandle, useRef } from 'react'
 
 export interface CodeEditorProps {
   value: string
@@ -21,7 +21,69 @@ export interface CodeEditorProps {
   readOnly?: boolean
   /** CSS height. Grows with the text without it. */
   height?: string
+  /** Suggests instead of `schema`, for example what the server knows. */
+  complete?: CompletionSource
+  /** Underlines a part of the text and says why. */
+  problem?: EditorProblem | null
+  ref?: Ref<EditorHandle>
 }
+
+export interface EditorProblem {
+  /** Positions in the text. When both are 0, nothing is underlined. */
+  start: number
+  end: number
+  message: string
+}
+
+export interface EditorHandle {
+  /** Writes at the cursor, over what is selected, and goes on typing there. */
+  insert: (text: string) => void
+  /** Goes to a place in the text. */
+  select: (start: number, end?: number) => void
+}
+
+const setProblem = StateEffect.define<EditorProblem | null>()
+
+/** The underlined part, which moves with the text around it. */
+const problemField = StateField.define<{ marks: DecorationSet; message: string }>({
+  create: () => ({ marks: Decoration.none, message: '' }),
+  update(value, transaction) {
+    let next = transaction.docChanged ? { ...value, marks: value.marks.map(transaction.changes) } : value
+    for (const effect of transaction.effects) {
+      if (!effect.is(setProblem)) continue
+      const { length } = transaction.state.doc
+      const { start = 0, end = 0, message = '' } = effect.value ?? {}
+      // A mistake at the end of the text has no letters to underline: take the last one.
+      const to = Math.min(Math.max(end, start + 1), length)
+      const from = Math.min(start, to - 1)
+      const isVisible = end > 0 && length > 0
+      const mark = Decoration.mark({ class: 'cm-problem', attributes: { 'aria-invalid': 'true' } })
+      next = { marks: isVisible ? Decoration.set([mark.range(from, to)]) : Decoration.none, message }
+    }
+    return next
+  },
+  provide: (field) => EditorView.decorations.from(field, ({ marks }) => marks),
+})
+
+const problemTooltip = hoverTooltip((view, position) => {
+  const { marks, message } = view.state.field(problemField)
+  let found: { pos: number; end: number } | null = null
+  marks.between(position, position, (pos, end) => {
+    found = { pos, end }
+  })
+  if (!found) return null
+  const { pos, end } = found as { pos: number; end: number }
+  return {
+    pos,
+    end,
+    create: () => {
+      const dom = document.createElement('div')
+      dom.className = 'cm-problem-text'
+      dom.textContent = message
+      return { dom }
+    },
+  }
+})
 
 const theme = EditorView.theme({
   '&': { fontSize: '0.8125rem', backgroundColor: 'var(--color-surface)', color: 'var(--color-text)', height: '100%' },
@@ -41,6 +103,9 @@ const theme = EditorView.theme({
     backgroundColor: 'var(--color-accent-soft)',
     color: 'var(--color-text)',
   },
+  '.cm-problem': { textDecoration: 'underline wavy var(--color-danger)', textUnderlineOffset: '3px' },
+  '.cm-problem-text': { padding: '0.25rem 0.5rem', maxWidth: '24rem' },
+  '.cm-completionDetail': { marginLeft: '0.75rem', fontStyle: 'normal', color: 'var(--color-muted)' },
   '.cm-placeholder': { color: 'var(--color-muted)' },
 })
 
@@ -61,7 +126,7 @@ const accessOf = ({ readOnly = false }: CodeEditorProps): Extension => [
 ]
 
 export default function CodeEditorImpl(props: CodeEditorProps) {
-  const { value, label, language, schema, readOnly, height } = props
+  const { value, label, language, schema, readOnly, height, problem = null, ref } = props
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const parts = useRef({ language: new Compartment(), access: new Compartment(), label: new Compartment() })
@@ -83,7 +148,11 @@ export default function CodeEditorImpl(props: CodeEditorProps) {
           drawSelection(),
           bracketMatching(),
           closeBrackets(),
-          autocompletion(),
+          current.complete
+            ? autocompletion({ override: [(context) => latest.current.complete?.(context) ?? null] })
+            : autocompletion(),
+          problemField,
+          problemTooltip,
           syntaxHighlighting(highlight),
           theme,
           EditorView.lineWrapping,
@@ -129,6 +198,31 @@ export default function CodeEditorImpl(props: CodeEditorProps) {
       ],
     })
   }, [language, schema, readOnly, label])
+
+  // By its content, so that an equal one does not come again and again.
+  const problemKey = JSON.stringify(problem)
+  useEffect(() => {
+    view.current?.dispatch({ effects: setProblem.of(JSON.parse(problemKey) as EditorProblem | null) })
+  }, [problemKey])
+
+  useImperativeHandle(ref, () => ({
+    insert: (text) => {
+      const editor = view.current
+      if (!editor) return
+      editor.dispatch(editor.state.replaceSelection(text), { scrollIntoView: true })
+      editor.focus()
+    },
+    select: (start, end = start) => {
+      const editor = view.current
+      if (!editor) return
+      const { length } = editor.state.doc
+      editor.dispatch({
+        selection: { anchor: Math.min(start, length), head: Math.min(end, length) },
+        scrollIntoView: true,
+      })
+      editor.focus()
+    },
+  }))
 
   return (
     <div

@@ -104,6 +104,7 @@ fn router(app: Shared) -> Router {
             .route(&format!("{path}/"), method);
     };
     both("/_health", get(health));
+    both("/_ready", get(health));
     for path in ["/e", "/i/v0/e", "/batch", "/capture", "/track", "/engage"] {
         both(path, any(capture::v0).layer(admit.clone()));
     }
@@ -123,7 +124,7 @@ fn router(app: Shared) -> Router {
         "/api/surveys",
         get(|| async { axum::Json(serde_json::json!({"surveys": []})) }),
     );
-    both("/api/projects/{team}/query", post(query::handle));
+    both("/api/environments/{team}/query", post(query::handle));
     both(
         "/api/projects/{team}/session_recordings/{session}/snapshots",
         get(query::snapshots),

@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use app_core::context::Context;
 use app_core::error::ApiError;
+use app_core::ids::TeamId;
+use app_core::live::LiveEvent;
 use app_core::query::{Freshness, QueryEngine, QueryRequest};
 use app_core::teams::Team;
 use app_core::testing::{self, FakeAuth, FakeTeams};
@@ -332,7 +334,7 @@ async fn definitions_and_time_zone_of_the_team() {
 
 #[tokio::test]
 async fn events_query() {
-    let (_, engine, team) = setup(|_| {}).await;
+    let (context, engine, team) = setup(|_| {}).await;
     let run = async |more: Value| {
         let mut node = json!({"kind": "EventsQuery", "select": ["event"], "after": "2024-01-01"});
         node.as_object_mut()
@@ -417,6 +419,14 @@ async fn events_query() {
         let error = detail(run(more.clone()).await.unwrap_err());
         assert!(error.starts_with(expected), "{more}: {error}");
     }
+    // `dStart` is the start of today, not this time of it.
+    let now = chrono::Utc::now().format("%F %T").to_string();
+    let today = event(team.id, "today", "u3", &now, json!({}));
+    insert(&context.clickhouse, "events", &[today]).await;
+    let answer = run(json!({"after": "dStart"})).await.unwrap();
+    assert_eq!(answer.results, json!([["today"]]));
+    let answer = run(json!({"after": "-1dStart", "before": "-1dEnd"}));
+    assert_eq!(answer.await.unwrap().results, json!([]));
 }
 
 /// Counts pairs of numbers, which takes minutes. `mark` makes it unlike others.
@@ -1024,4 +1034,89 @@ async fn editor() {
     );
     let expression = validate(json!({"query": "properties.a = 1", "expression": true})).await;
     assert_eq!(expression["valid"], true);
+}
+
+async fn get(context: &Context, path: &str, auth: Option<&str>) -> (StatusCode, Body) {
+    let routes = app_query::routes().split_for_parts().0;
+    let mut request = Request::get(path);
+    if let Some(auth) = auth {
+        request = request.header(header::AUTHORIZATION, auth);
+    }
+    let request = request.body(Body::empty()).unwrap();
+    let response = routes.with_state(context.clone()).oneshot(request);
+    let response = response.await.unwrap();
+    (response.status(), response.into_body())
+}
+
+#[tokio::test]
+async fn schema_of_the_editor() {
+    let (context, _, team) = setup(|_| {}).await;
+    let path = format!("/api/environments/{}/query/schema/", team.id);
+    let auth = format!("Test {} member readonly", team.id);
+    let (status, body) = get(&context, &path, Some(&auth)).await;
+    assert_eq!(status, StatusCode::OK);
+    let body = body.collect().await.unwrap().to_bytes();
+    let schema: Value = serde_json::from_slice(&body).unwrap();
+    let events = &schema["tables"][0];
+    assert_eq!(events["name"], "events");
+    let column = |name: &str| {
+        let mut columns = events["columns"].as_array().unwrap().iter();
+        columns.find(|column| column["name"] == name).unwrap()["type"].clone()
+    };
+    assert_eq!(
+        [column("event"), column("timestamp"), column("properties")],
+        ["String", "DateTime", "JSON"]
+    );
+    assert_eq!(
+        events["joins"][0],
+        json!({"name": "person", "table": "persons", "group_type_index": null})
+    );
+    assert_eq!(get(&context, &path, None).await.0, StatusCode::UNAUTHORIZED);
+    let stranger = get(&context, &path, Some("Test 1")).await.0;
+    assert_eq!(stranger, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn live_events_of_one_team() {
+    let (context, _, team) = setup(|_| {}).await;
+    let path = format!("/api/projects/{}/live_events/", team.id);
+    assert_eq!(get(&context, &path, None).await.0, StatusCode::UNAUTHORIZED);
+    let stranger = get(&context, &path, Some("Test 1")).await.0;
+    assert_eq!(stranger, StatusCode::NOT_FOUND);
+    assert!(!context.live.has_readers());
+
+    let auth = format!("Test {}", team.id);
+    let filtered = format!("{path}?event=purchase&distinct_id=u1");
+    let (status, mut all) = get(&context, &path, Some(&auth)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, mut some) = get(&context, &filtered, Some(&auth)).await;
+    let send = |team_id, event: &str, distinct_id: &str| {
+        context.live.send(LiveEvent {
+            team_id,
+            uuid: person(1),
+            event: event.into(),
+            distinct_id: distinct_id.into(),
+            timestamp: "2024-03-01T09:00:00Z".parse().unwrap(),
+            properties: r#"{"price":5}"#.into(),
+        });
+    };
+    send(TeamId(1), "purchase", "u1");
+    send(team.id, "purchase", "u2");
+    send(team.id, "purchase", "u1");
+    let next = async |body: &mut Body| {
+        let frame = tokio::time::timeout(Duration::from_secs(5), body.frame()).await;
+        let data = frame.unwrap().unwrap().unwrap().into_data().unwrap();
+        let text = String::from_utf8(data.to_vec()).unwrap();
+        let text = text.strip_prefix("data: ").unwrap();
+        serde_json::from_str::<Value>(text).unwrap()
+    };
+    let first = json!({
+        "uuid": person(1), "event": "purchase", "distinct_id": "u2",
+        "timestamp": "2024-03-01T09:00:00Z", "properties": {"price": 5},
+    });
+    assert_eq!(next(&mut all).await, first);
+    assert_eq!(next(&mut all).await["distinct_id"], "u1");
+    assert_eq!(next(&mut some).await["distinct_id"], "u1");
+    drop((all, some));
+    assert!(!context.live.has_readers());
 }

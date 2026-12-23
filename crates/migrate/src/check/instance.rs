@@ -307,6 +307,10 @@ pub const COPIED: &[&str] = &[
     "posthog_sessionrecordingplaylist",
     "posthog_sessionrecordingplaylistitem",
     "posthog_asyncdeletion",
+    "posthog_evaluationcontext",
+    "posthog_featureflagevaluationcontext",
+    "event_definitions_eventdefinitionmetadata",
+    "event_definitions_propertydefinitionmetadata",
 ];
 
 /// Without these the source is too old or not a PostHog. 2.4.

@@ -125,16 +125,19 @@ cd /data/.new
 zstd -dcq "/backups/$1/log.tar.zst" | tar -xf -
 # The app must give the restored log a new id. `copy-of` stays.
 rm -f log/id
-# Recordings that are already here are linked, not copied.
-cut -c 67- "/backups/$1/recordings.sha256" | sort > /tmp/wanted
-sizes() { (cd "$1" 2>/dev/null && find . -ignore_readdir_race -type f -printf '%P\t%s\n' | sort) || true; }
-comm -12 <(sizes /data/blobs) <(sizes /backups/recordings) | cut -f1 | comm -12 - /tmp/wanted > /tmp/same
-# But only if they are undamaged.
-awk 'NR == FNR { same[$0]; next } substr($0, 67) in same' /tmp/same "/backups/$1/recordings.sha256" > /tmp/sums
-(cd /data/blobs 2>/dev/null && sha256sum -c /tmp/sums 2>/dev/null | sed -n 's/: OK$//p') > /tmp/here || true
-(cd /data/blobs 2>/dev/null && xargs -rd '\n' cp -l --parents -t /data/.new/blobs -- < /tmp/here) || true
-(cd blobs && find . -type f -printf '%P\n') | sort > /tmp/here
-comm -13 /tmp/here /tmp/wanted | (cd /backups/recordings && xargs -rd '\n' cp --parents -t /data/.new/blobs --)
+# Recordings that the app has with the same content are linked, the others copied.
+list=/backups/$1/recordings.tsv
+(cd /data/blobs 2>/dev/null && find . -ignore_readdir_race -type f -printf '%P\t%s\n' || true) > /tmp/here
+awk -F '\t' 'NR == FNR { here[$1 FS $2]; next } ($2 FS $3) in here { print $1 "  " $2 }' /tmp/here "$list" > /tmp/sums
+: > /tmp/same
+if [[ -s /tmp/sums ]]; then (cd /data/blobs && sha256sum -c /tmp/sums 2>/dev/null | sed -n 's/: OK$//p') > /tmp/same || true; fi
+perl -MFile::Copy=cp -F'\t' -lane '
+  BEGIN { open my $same, "<", "/tmp/same"; while (<$same>) { chomp; $same{$_} = 1 } }
+  my ($sum, $name) = @F;
+  my $dir = "blobs";
+  for (split m{/}, $name =~ s{/?[^/]*$}{}r) { $dir .= "/$_"; mkdir $dir }
+  next if $same{$name} && link "/data/blobs/$name", "blobs/$name";
+  cp("/backups/recordings/" . substr($sum, 0, 2) . "/$sum", "blobs/$name") or die "$name: $!\n"' "$list"
 find blobs -type d -exec chmod 700 {} +
 chown -R "$(stat -c %u:%g /data)" /data/.new
 mv /data/.new/log /data/.new-log
@@ -149,10 +152,9 @@ END
 check_space() {
   local files
   files=$(helper needed "$1" <<'END'
-cd /backups/recordings
-cut -c 67- "/backups/$1/recordings.sha256" | while read -r name; do
-  if [[ ! -e /data/blobs/$name ]]; then echo "$name"; fi
-done | tr '\n' '\0' | { du -scB1 --files0-from=- 2>/dev/null || true; } | tail -1 | cut -f1
+while IFS=$'\t' read -r _ name size _; do
+  if [[ ! -e /data/blobs/$name ]]; then echo "$size"; fi
+done < "/backups/$1/recordings.tsv" | awk '{ bytes += $1 + 4096 } END { printf "%d", bytes }'
 END
   )
   {

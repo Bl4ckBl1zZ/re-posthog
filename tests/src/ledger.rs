@@ -15,6 +15,8 @@ pub enum Kind {
     Event = 0,
     /// The number is that of the recording.
     Replay = 1,
+    /// Two persons merged into one: all their events, or none.
+    Pair = 2,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +54,7 @@ impl Entry {
         let kind = match raw[0] {
             0 => Kind::Event,
             1 => Kind::Replay,
+            2 => Kind::Pair,
             _ => return bad("unknown kind"),
         };
         let state = match raw[1] {

@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use app_core::clickhouse::{self, ClickHouse};
 use app_core::ids::TeamId;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use siphasher::sip128::{Hasher128, SipHasher24};
 use std::hash::Hasher;
 use uuid::Uuid;
@@ -36,6 +36,14 @@ pub fn key(
     let mut hasher = SipHasher24::new();
     hasher.write(format!("{team}\0{day}\0{event}\0{id}\0{uuid}").as_bytes());
     hasher.finish128().as_bytes()
+}
+
+/// The day before or after, for a time that is within an hour of it.
+pub fn other_day(timestamp: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let hour = TimeDelta::hours(1);
+    [timestamp - hour, timestamp + hour]
+        .into_iter()
+        .find(|other| other.date_naive() != timestamp.date_naive())
 }
 
 /// Two generations. When the newer is full, the older is forgotten, so it holds
@@ -67,6 +75,10 @@ impl Window {
             self.older = std::mem::take(&mut self.newer);
         }
         true
+    }
+
+    pub fn contains(&self, key: &Key) -> bool {
+        self.newer.contains(key) || self.older.contains(key)
     }
 
     /// For an event that is not stored now, but comes again.
@@ -126,6 +138,17 @@ mod tests {
         assert!(window.insert(key(0)), "forgotten");
         assert!(!window.insert(key(1001)));
         assert!(window.len() <= 2000);
+    }
+
+    #[test]
+    fn days_that_are_near() {
+        let day = |text: &str| {
+            let near = other_day(text.parse().unwrap())?;
+            Some(near.date_naive().to_string())
+        };
+        assert_eq!(day("2025-06-15T23:59:59.5Z").unwrap(), "2025-06-16");
+        assert_eq!(day("2025-06-16T00:00:00.6Z").unwrap(), "2025-06-15");
+        assert_eq!(day("2025-06-16T12:00:00Z"), None);
     }
 
     #[test]

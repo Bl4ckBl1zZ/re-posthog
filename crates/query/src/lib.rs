@@ -17,13 +17,15 @@ pub mod filters;
 pub mod hogql;
 mod http;
 mod insights;
+mod live;
 mod queue;
 mod selector;
+mod web;
 mod work;
 
 /// All HTTP endpoints of this module.
 pub fn routes() -> OpenApiRouter<Context> {
-    http::routes()
+    http::routes().merge(live::routes())
 }
 
 /// Handlers for the background jobs of this module.

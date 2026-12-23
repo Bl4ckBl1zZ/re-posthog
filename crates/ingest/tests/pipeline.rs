@@ -1106,6 +1106,26 @@ async fn live_events_only_for_readers() {
     assert!(reader.is_empty());
 }
 
+/// The first answer got lost, and the corrected time of the repeat is after midnight.
+#[tokio::test]
+async fn a_repeat_across_midnight_is_one_event() {
+    let world = world(|_| {}).await;
+    let mut first = event(&world.team, "e", "d", 0, &json!({}));
+    first.timestamp = "2025-06-15T23:59:59.5Z".parse().unwrap();
+    let mut again = first.clone();
+    again.timestamp += chrono::Duration::milliseconds(1100);
+    // The same uuid at another time of the next day is another event, as in PostHog.
+    let mut other = first.clone();
+    other.timestamp += chrono::Duration::hours(12);
+    append(&*world.context.log, &[first.clone()]).await;
+    drain(&world.context, fast()).await;
+    // Another run, so the window comes from the table.
+    append(&*world.context.log, &[again, other]).await;
+    drain(&world.context, fast()).await;
+    let rows = stored(&world.context, &world.team).await;
+    assert_eq!(rows.len(), 2);
+}
+
 /// An event that the client sends again days later is one event for exact queries.
 #[tokio::test]
 async fn late_repeats_collapse_in_the_table() {

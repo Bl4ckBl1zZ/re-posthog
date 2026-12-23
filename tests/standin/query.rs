@@ -139,15 +139,17 @@ pub async fn snapshots(
         .param("session", session)
         .rows()
         .await?;
-    let mut all = Vec::new();
+    let mut all = String::new();
     for row in rows {
-        let items: Value = serde_json::from_str(row["items"].as_str().unwrap_or("[]"))?;
-        all.push(json!({"window_id": row["window_id"], "data": items}));
+        let items: Vec<Value> = serde_json::from_str(row["items"].as_str().unwrap_or("[]"))?;
+        for item in items {
+            all.push_str(&format!("{}\n", json!([row["window_id"], item])));
+        }
     }
     if all.is_empty() {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
-    Ok(Json(json!({"snapshots": all})).into_response())
+    Ok(([(header::CONTENT_TYPE, "application/x-ndjson")], all).into_response())
 }
 
 #[cfg(test)]

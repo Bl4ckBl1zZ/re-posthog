@@ -10,6 +10,7 @@ use crate::engine::{HogQlQuery, QueryError, Target, read};
 use crate::hogql::ast::{Expr, ExprKind};
 use crate::hogql::lexer::{Spanned, Token, tokenize_lenient};
 use crate::hogql::schema::{TABLES, View, group_index};
+use crate::hogql::types::Type;
 use crate::hogql::{self, Options, Span, build, compile, functions, parse_expr, parse_query};
 use crate::work::aside;
 
@@ -104,6 +105,62 @@ pub(crate) fn validate(request: &ValidateRequest, target: &Target) -> Result<Val
             }
         }
     })
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct SchemaTable {
+    name: &'static str,
+    about: &'static str,
+    columns: Vec<SchemaColumn>,
+    /// Other tables that can be reached with a dot, such as `person.properties`.
+    joins: Vec<SchemaJoin>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct SchemaColumn {
+    name: &'static str,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    about: &'static str,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct SchemaJoin {
+    name: String,
+    /// Name of the table.
+    table: &'static str,
+    /// The `index` of the type of group, for joins to `groups`.
+    group_type_index: Option<u8>,
+}
+
+/// Everything that `FROM` can name.
+pub(crate) fn schema(group_types: &[(String, u8)]) -> Vec<SchemaTable> {
+    let join = |name: &str, table, group_type_index| SchemaJoin {
+        name: name.to_owned(),
+        table,
+        group_type_index,
+    };
+    let tables = TABLES.iter().map(|(name, view, about)| {
+        let mut joins = vec![];
+        if *view == View::Events {
+            joins.push(join("person", "persons", None));
+            joins.push(join("session", "sessions", None));
+            let groups = group_types.iter();
+            joins.extend(groups.map(|(name, index)| join(name, "groups", Some(*index))));
+        }
+        let columns = view.columns().iter().map(|column| SchemaColumn {
+            name: column.name,
+            kind: Type::new(column.base).name(),
+            about: column.about,
+        });
+        SchemaTable {
+            name,
+            about,
+            columns: columns.collect(),
+            joins,
+        }
+    });
+    tables.collect()
 }
 
 #[derive(Debug, Deserialize, ToSchema)]

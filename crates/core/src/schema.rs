@@ -1,5 +1,8 @@
 //! Applies the schemas in `migrations/` at startup. Both can be run again.
 
+use std::io::Read as _;
+
+use flate2::read::GzDecoder;
 use sqlx::migrate::Migrator;
 
 use crate::clickhouse::{self, ClickHouse};
@@ -7,7 +10,7 @@ use crate::clickhouse::{self, ClickHouse};
 static POSTGRES: Migrator = sqlx::migrate!("../../migrations/postgres");
 
 /// In order. Never change a released file: add another one.
-const CLICKHOUSE: [(&str, &str); 3] = [
+const CLICKHOUSE: [(&str, &str); 5] = [
     (
         "0001_events",
         include_str!("../../../migrations/clickhouse/0001_events.sql"),
@@ -20,7 +23,20 @@ const CLICKHOUSE: [(&str, &str); 3] = [
         "0003_property_columns",
         include_str!("../../../migrations/clickhouse/0003_property_columns.sql"),
     ),
+    (
+        RATES,
+        include_str!("../../../migrations/clickhouse/0004_exchange_rates.sql"),
+    ),
+    (
+        "0006_ai",
+        include_str!("../../../migrations/clickhouse/0006_ai.sql"),
+    ),
 ];
+
+/// This one has rows too.
+const RATES: &str = "0004_exchange_rates";
+const RATES_ROWS: &[u8] =
+    include_bytes!("../../../migrations/clickhouse/0004_exchange_rates.tsv.gz");
 
 pub async fn migrate_postgres(pool: &sqlx::PgPool) -> Result<(), sqlx::migrate::MigrateError> {
     POSTGRES.run(pool).await
@@ -44,6 +60,13 @@ pub async fn migrate_clickhouse(clickhouse: &ClickHouse) -> Result<(), clickhous
         }
         for statement in statements(file) {
             run(&statement).await?;
+        }
+        if name == RATES {
+            let mut rows = vec![];
+            let read = GzDecoder::new(RATES_ROWS).read_to_end(&mut rows);
+            read.map_err(|error| clickhouse::Error::Unreachable(error.to_string()))?;
+            let insert = clickhouse.statement("INSERT INTO exchange_rates FORMAT TSV");
+            insert.insert(rows.into(), None).await?;
         }
         let insert =
             clickhouse.statement("INSERT INTO schema_migrations (name) VALUES ({name:String})");

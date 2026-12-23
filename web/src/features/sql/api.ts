@@ -1,0 +1,188 @@
+import type { CompletionContext, CompletionResult } from '@codemirror/autocomplete'
+import { queryOptions } from '@tanstack/react-query'
+
+import type { QueryNode } from '@/api/query'
+import { ApiError, environmentPath, type Page, projectPath, request } from '@/api/request'
+import type { PropertyFilter } from '@/components/property-filter'
+
+export interface HogQlFilters {
+  dateRange?: { date_from: string | null; date_to: string | null }
+  properties?: PropertyFilter[]
+  filterTestAccounts?: boolean
+}
+
+/** A value for `{variables.code_name}`, below the id of the variable. */
+export type QueryVariables = Record<string, { variableId: string; code_name: string; value: unknown }>
+
+/** The `kind` and what else PostHog stores in it is kept as it is. */
+export interface HogQlNode extends QueryNode {
+  query: string
+  filters?: HogQlFilters
+  variables?: QueryVariables
+}
+
+export interface SchemaColumn {
+  name: string
+  type: string
+  about: string
+}
+export interface SchemaTable {
+  name: string
+  about: string
+  columns: SchemaColumn[]
+  /** Reached with a dot, such as `person.properties`. */
+  joins: { name: string; table: string; group_type_index: number | null }[]
+}
+
+export const schemaQuery = (teamId: number) =>
+  queryOptions({
+    queryKey: ['sql-schema', teamId],
+    queryFn: ({ signal }) =>
+      request<{ tables: SchemaTable[] }>('GET', environmentPath(teamId, 'query/schema/'), { signal }),
+    select: ({ tables }) => tables,
+    staleTime: 10 * 60_000,
+  })
+
+export interface Problem {
+  message: string
+  suggestion: string | null
+  /** Positions as JavaScript counts them. Both 0: the whole text. */
+  start: number
+  end: number
+}
+
+export const validationQuery = (
+  teamId: number,
+  body: { query: string; filters?: HogQlFilters | undefined; variables?: QueryVariables | undefined },
+) =>
+  queryOptions({
+    queryKey: ['sql-validation', teamId, body],
+    queryFn: ({ signal }) =>
+      request<{ valid: boolean; errors: Problem[]; columns: string[] }>(
+        'POST',
+        environmentPath(teamId, 'query/validate/'),
+        { body, signal },
+      ),
+    enabled: body.query.trim() !== '',
+    staleTime: Infinity,
+    gcTime: 60_000,
+    retry: false,
+  })
+
+interface Suggestion {
+  label: string
+  insert: string
+  kind: 'table' | 'column' | 'property' | 'function' | 'event' | 'keyword'
+  detail: string
+  start: number
+  end: number
+}
+
+/** The icons that CodeMirror has. */
+const ICONS = {
+  table: 'class',
+  column: 'property',
+  property: 'variable',
+  function: 'function',
+  event: 'text',
+  keyword: 'keyword',
+} as const
+
+const PLACEHOLDERS: [name: string, detail: string][] = [
+  ['filters', 'Date range and filters'],
+  ['filters.dateRange.from', 'Start of the date range'],
+  ['filters.dateRange.to', 'End of the date range'],
+]
+
+/** What can be written at the cursor. `variables` are the names that `{variables.` can have. */
+export async function complete(
+  teamId: number,
+  variables: readonly string[],
+  context: CompletionContext,
+): Promise<CompletionResult | null> {
+  const placeholder = context.matchBefore(/\{\s*[\w.]*/)
+  if (placeholder) {
+    const typed = /[\w.]*$/.exec(placeholder.text)?.[0] ?? ''
+    const known = [...PLACEHOLDERS, ...variables.map((name) => [`variables.${name}`, 'Variable'] as const)]
+    return {
+      from: context.pos - typed.length,
+      options: known.map(([label, detail]) => ({ label, detail, type: 'constant' })),
+      validFor: /^[\w.]*$/,
+    }
+  }
+  if (!context.explicit && !context.matchBefore(/[\w$.'"`]$/)) return null
+  const abort = new AbortController()
+  context.addEventListener('abort', () => abort.abort())
+  const query = context.state.doc.toString()
+  try {
+    const { suggestions } = await request<{ suggestions: Suggestion[] }>(
+      'POST',
+      environmentPath(teamId, 'query/autocomplete/'),
+      { body: { query, position: context.pos }, signal: abort.signal },
+    )
+    const [first] = suggestions
+    if (!first) return null
+    return {
+      from: first.start,
+      to: first.end,
+      // The server has sorted them already.
+      filter: false,
+      options: suggestions.map(({ label, insert, kind, detail }) => ({
+        label,
+        detail,
+        type: ICONS[kind],
+        apply: insert,
+      })),
+    }
+  } catch {
+    // The text can be written without help.
+    return null
+  }
+}
+
+export interface Variable {
+  id: string
+  name: string
+  code_name: string
+  type: 'String' | 'Number' | 'Boolean' | 'List' | 'Date'
+  default_value: unknown
+  /** The choices of a `List`. */
+  values: string[] | null
+}
+
+export const variablesQuery = (teamId: number) =>
+  queryOptions({
+    queryKey: ['insight-variables', teamId],
+    queryFn: ({ signal }) =>
+      request<Page<Variable>>('GET', projectPath(teamId, 'insight_variables/'), { signal }),
+    select: ({ results }) => results,
+    staleTime: 60_000,
+  })
+
+export const createVariable = (teamId: number, body: Omit<Variable, 'id' | 'code_name'>) =>
+  request<Variable>('POST', projectPath(teamId, 'insight_variables/'), { body })
+
+export interface Insight {
+  id: number
+  short_id: string
+  name: string
+  description: string
+  query: QueryNode | null
+}
+
+const insightPath = (teamId: number, id: string) => projectPath(teamId, `insights/${encodeURIComponent(id)}/`)
+
+export async function getInsight(teamId: number, id: string): Promise<Insight> {
+  try {
+    return await request<Insight>('GET', insightPath(teamId, id))
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) throw new Error('This insight does not exist any more.')
+    throw error
+  }
+}
+
+export const createInsight = (teamId: number, body: { name: string; description: string; query: QueryNode }) =>
+  request<Insight>('POST', projectPath(teamId, 'insights/'), { body: { ...body, saved: true } })
+
+export const updateInsight = (teamId: number, id: string, body: { query: QueryNode }) =>
+  request<Insight>('PATCH', insightPath(teamId, id), { body })

@@ -24,7 +24,7 @@ done
 id=$(last_backup)
 [[ $(find "$there" -maxdepth 1 -name '2*Z' | wc -l) == 2 && -s $there/$id/SHA256SUMS ]] || fail 'retention on S3'
 find "$there/recordings" -type f -printf '%P\n' | sort > "$WORK/there"
-cat "$there"/2*Z/recordings.sha256 | cut -c 67- | sort -u | cmp - "$WORK/there" || fail 'recordings on S3'
+cat "$there"/2*Z/recordings.tsv | awk '{ print substr($1, 1, 2) "/" $1 }' | sort -u | cmp - "$WORK/there" || fail 'recordings on S3'
 check 'copies on S3, retention, interrupted uploads'
 
 (cd "$there" && find . | sort) > "$WORK/files"

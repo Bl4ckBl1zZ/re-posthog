@@ -7,7 +7,7 @@ import type { Proxy } from "./proxy.ts";
 import type { Line } from "./scenario.ts";
 
 const packages = new URL("./node_modules/", import.meta.url);
-const NAMES = { "1.467.5": "posthog-js", "1.150.0": "posthog-js-1150" } as const;
+const NAMES = { "1.467.3": "posthog-js", "1.150.0": "posthog-js-1150" } as const;
 export type Version = keyof typeof NAMES;
 const file = (version: Version, name: string) => readFileSync(new URL(`${NAMES[version]}/dist/${name}`, packages));
 

@@ -492,9 +492,9 @@ async fn tables_that_nothing_copies_are_named() {
     fixture
         .sql(
             &("CREATE TABLE posthog_revokedteamsecrettoken (id int); INSERT INTO posthog_revokedteamsecrettoken VALUES (1); \
-               CREATE TABLE posthog_evaluationcontext (id int); INSERT INTO posthog_evaluationcontext VALUES (1); \
-               CREATE TABLE posthog_featureflagevaluationcontext (id int); INSERT INTO posthog_featureflagevaluationcontext VALUES (1); \
-               CREATE TABLE event_definitions_eventdefinitionmetadata (id int); INSERT INTO event_definitions_eventdefinitionmetadata VALUES (1); \
+               CREATE TABLE posthog_buttontile (id int); INSERT INTO posthog_buttontile VALUES (1); \
+               CREATE TABLE posthog_filesystem (id int); INSERT INTO posthog_filesystem VALUES (1); \
+               CREATE TABLE posthog_datacolortheme (id int); INSERT INTO posthog_datacolortheme VALUES (1); \
                CREATE TABLE fork_project_access (id int); INSERT INTO fork_project_access VALUES (1); \
                CREATE TABLE fork_empty (id int); "
                 .to_owned()
@@ -504,9 +504,9 @@ async fn tables_that_nothing_copies_are_named() {
     let report = fixture.check().await;
     for table in [
         "posthog_revokedteamsecrettoken",
-        "posthog_evaluationcontext",
-        "posthog_featureflagevaluationcontext",
-        "event_definitions_eventdefinitionmetadata",
+        "posthog_buttontile",
+        "posthog_filesystem",
+        "posthog_datacolortheme",
     ] {
         expect(
             &report,

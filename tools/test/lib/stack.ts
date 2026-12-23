@@ -177,7 +177,7 @@ export class Stack {
       // Any image with a recent glibc runs the binary; this one is here already.
       "--entrypoint", "/server", POSTGRES_IMAGE,
     ]);
-    await this.ready("app", 60);
+    await this.ready("app", 90);
     // For seed.ts. Far above the ids that the product gives, so they never meet.
     await this.sql("CREATE SEQUENCE test_ids START 1000000;");
   }
@@ -208,7 +208,7 @@ export class Stack {
       const answer = await quiet("docker", ["exec", name(service), "pg_isready", "-h", addresses.postgres, "-U", "dev", "-d", "analytics"]);
       return answer.includes("accepting");
     }
-    const url = service === "app" ? `${this.directUrl}/_health` : `http://${addresses.clickhouse}:8123/ping`;
+    const url = service === "app" ? `${this.directUrl}/_ready` : `http://${addresses.clickhouse}:8123/ping`;
     const response = await fetch(url, { signal: AbortSignal.timeout(2000) });
     return response.ok;
   }

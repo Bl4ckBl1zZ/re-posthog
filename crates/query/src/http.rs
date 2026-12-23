@@ -23,7 +23,9 @@ use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::editor::{self, AutocompleteRequest, Suggestion, ValidateRequest, Validation};
+use crate::editor::{
+    self, AutocompleteRequest, SchemaTable, Suggestion, ValidateRequest, Validation,
+};
 use crate::engine::{self, QueryError};
 use crate::work::aside;
 
@@ -192,9 +194,31 @@ async fn autocomplete(
     Ok(Json(Suggestions { suggestions }))
 }
 
+#[derive(Debug, Serialize, ToSchema)]
+struct Schema {
+    tables: Vec<SchemaTable>,
+}
+
+/// The tables and columns that a HogQL text can use.
+#[utoipa::path(get, path = "/api/environments/{team_id}/query/schema/",
+    operation_id = "getQuerySchema", params(("team_id" = i64, Path)),
+    responses((status = 200, body = Schema), (status = 401, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+async fn schema(
+    State(context): State<Context>,
+    Path(team): Path<TeamId>,
+    headers: HeaderMap,
+) -> Result<Json<Schema>, ApiError> {
+    let access = context.auth.team(&headers, team, READ).await?;
+    let group_types = context.persons.group_types(access.team.project_id).await?;
+    let tables = editor::schema(&group_types);
+    Ok(Json(Schema { tables }))
+}
+
 pub(crate) fn routes() -> OpenApiRouter<Context> {
     OpenApiRouter::new()
         .routes(routes!(run))
         .routes(routes!(validate))
         .routes(routes!(autocomplete))
+        .routes(routes!(schema))
 }

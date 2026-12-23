@@ -51,9 +51,15 @@ async fn server(change: impl FnOnce(&mut Team), events: &[Seen<'_>]) -> Server {
                 .to_owned();
             // Persons were created with their first event in the list.
             let first = events.iter().find(|other| other.0 == *who).unwrap();
+            let session = properties["$session_id"].as_str().unwrap_or_default();
+            let about = match &properties["$person"] {
+                Value::Null => "{}".to_owned(),
+                about => about.to_string(),
+            };
             with(
                 event(team.id, name, &format!("u{who}"), time, properties.clone()),
-                json!({"person_id": person(*who), "group_0": group, "person_created_at": first.2}),
+                json!({"person_id": person(*who), "group_0": group, "person_created_at": first.2,
+                    "session_id": session, "person_properties": about}),
             )
         })
         .collect();
@@ -79,6 +85,18 @@ impl Server {
             Ok(response) => response.results,
             Err(error) => panic!("{query}: {error:?}"),
         }
+    }
+
+    /// The results with the filters of a dashboard.
+    async fn on_dashboard(&self, query: Value, filters: Value) -> Value {
+        let request = QueryRequest {
+            query,
+            filters_override: Some(filters),
+            variables_override: None,
+            freshness: Freshness::CacheAllowed,
+        };
+        let answer = self.context.query.run(self.team.id, request).await;
+        answer.unwrap().results
     }
 
     async fn error(&self, query: Value) -> String {
@@ -941,8 +959,8 @@ async fn bad_input_is_explained() {
             "Paths between the steps of a funnel are not supported yet.",
         ),
         (
-            json!({"kind": "ActorsQuery"}),
-            "An `ActorsQuery` needs a source.",
+            json!({"kind": "ActorsQuery", "source": {"kind": "InsightActorsQuery", "source": {"kind": "Nothing"}}}),
+            "The persons of a `Nothing` are not supported.",
         ),
         (
             put(
@@ -1003,6 +1021,231 @@ async fn actions_are_series_too() {
         series,
     );
     assert_eq!(server.results(query).await[0]["label"], "Pro view - new");
+}
+
+/// 1 comes on two days, and 2 only on the first.
+fn two_days() -> Vec<Seen<'static>> {
+    let seen = |company: &str, session: &str, page: &str, plan: &str| {
+        json!({"company": company, "$session_id": session, "$pathname": page,
+               "$current_url": page, "kind": plan, "$person": {"plan": plan}})
+    };
+    vec![
+        (1, A, "2024-05-01 10:00:00", seen("acme", "s1", "/a", "pro")),
+        (1, A, "2024-05-02 10:00:00", seen("acme", "s2", "/b", "pro")),
+        (
+            2,
+            A,
+            "2024-05-01 10:00:00",
+            seen("beta", "s3", "/a", "free"),
+        ),
+        (
+            2,
+            A,
+            "2024-05-01 10:01:00",
+            seen("beta", "s3", "/b", "free"),
+        ),
+    ]
+}
+
+/// The counts of each value of the breakdown.
+fn by_value(results: &Value, rows: usize) -> Vec<(String, Value)> {
+    let all = results.as_array().unwrap().chunks(rows);
+    all.map(|rows| {
+        let name = rows[0]["breakdown_value"].as_str().unwrap().to_owned();
+        (name, counts(&rows.to_vec().into()))
+    })
+    .collect()
+}
+
+#[tokio::test]
+async fn retention_by_person_group_session_and_cohort() {
+    let server = server(|_| {}, &two_days()).await;
+    let group = |key: &str, tier: &str| {
+        json!({"team_id": server.team.id, "type_index": 0, "group_key": key, "version": 1,
+            "properties": json!({"tier": tier}).to_string(), "is_deleted": 0,
+            "created_at": "2024-01-01 00:00:00"})
+    };
+    insert(
+        &server.context.clickhouse,
+        "groups",
+        &[group("acme", "gold"), group("beta", "silver")],
+    )
+    .await;
+    let query = retention("2024-05-01", "2024-05-02", json!({"totalIntervals": 2}));
+    let one = json!([[1, 1], [1, 0]]);
+    let two = json!([[1, 0], [0, 0]]);
+    for (breakdown, expected) in [
+        (
+            json!({"breakdown": "plan", "breakdown_type": "person"}),
+            vec![("pro", one.clone()), ("free", two.clone())],
+        ),
+        (
+            json!({"breakdowns": [{"property": "tier", "type": "group", "group_type_index": 0}]}),
+            vec![("gold", one.clone()), ("silver", two.clone())],
+        ),
+        // The page of the first event, also for the second one of the session.
+        (
+            json!({"breakdown": "$entry_pathname", "breakdown_type": "session"}),
+            vec![
+                ("/a", json!([[2, 0], [0, 0]])),
+                ("/b", json!([[0, 0], [1, 0]])),
+            ],
+        ),
+        (
+            json!({"breakdown": "concat('plan ', properties.kind) AS p", "breakdown_type": "hogql"}),
+            vec![("plan pro", one.clone()), ("plan free", two)],
+        ),
+    ] {
+        let results = server
+            .results(put(query.clone(), "breakdownFilter", breakdown.clone()))
+            .await;
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|(name, counts)| (name.to_owned(), counts))
+            .collect();
+        assert_eq!(by_value(&results, 2), expected, "{breakdown}");
+    }
+
+    let cohort: i64 = sqlx::query_scalar(
+        "INSERT INTO cohorts (project_id, name) VALUES ($1, 'fans') RETURNING id",
+    )
+    .bind(server.team.project_id)
+    .fetch_one(&server.context.postgres)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO cohort_calculations (cohort_id, team_id, version) VALUES ($1, $2, 3)")
+        .bind(cohort)
+        .bind(server.team.id)
+        .execute(&server.context.postgres)
+        .await
+        .unwrap();
+    // The second one is from an older calculation.
+    let member = |version: i64, who: u128| json!({"team_id": server.team.id, "cohort_id": cohort, "version": version, "person_id": person(who)});
+    insert(
+        &server.context.clickhouse,
+        "cohort_members",
+        &[member(3, 1), member(2, 2)],
+    )
+    .await;
+    let by = json!({"breakdown": ["all", cohort], "breakdown_type": "cohort"});
+    let query = put(query, "breakdownFilter", by);
+    let results = server.results(query.clone()).await;
+    let expected = [
+        ("0".to_owned(), json!([[2, 1], [1, 0]])),
+        (cohort.to_string(), one),
+    ];
+    assert_eq!(by_value(&results, 2), expected);
+    for (value, expected) in [(cohort.to_string(), vec![1]), ("0".to_owned(), vec![1, 2])] {
+        let source = json!({"kind": "InsightActorsQuery", "interval": 0, "breakdown": [value], "source": query});
+        assert_eq!(server.people(source).await, expected);
+    }
+}
+
+#[tokio::test]
+async fn filters_of_a_dashboard() {
+    let tests = json!([{"key": "kind", "value": "free", "operator": "is_not", "type": "event"}]);
+    let server = server(|team| team.test_account_filters = tests, &two_days()).await;
+    let dates = |to: &str| json!({"date_from": "2024-05-01", "date_to": to});
+    let free = json!([{"key": "kind", "value": "free", "type": "event"}]);
+    // Its own dates have no events.
+    let old = retention("2023-05-01", "2023-05-02", json!({"totalIntervals": 2}));
+    assert_eq!(
+        counts(&server.results(old.clone()).await),
+        json!([[0, 0], [0, 0]])
+    );
+    let results = server.on_dashboard(old.clone(), dates("2024-05-02")).await;
+    assert_eq!(counts(&results), json!([[2, 1], [1, 0]]));
+    let mut more = dates("2024-05-02");
+    more["properties"] = free.clone();
+    let results = server.on_dashboard(old.clone(), more).await;
+    assert_eq!(counts(&results), json!([[1, 0], [0, 0]]));
+    // Both the filter of the insight and that of the dashboard must hold.
+    let pro = json!([{"key": "kind", "value": "pro", "type": "event"}]);
+    let mut more = dates("2024-05-02");
+    more["properties"] = free;
+    let results = server
+        .on_dashboard(put(old.clone(), "properties", pro), more)
+        .await;
+    assert_eq!(counts(&results), json!([[0, 0], [0, 0]]));
+    let mut more = dates("2024-05-02");
+    more["filterTestAccounts"] = json!(true);
+    more["breakdown_filter"] = json!({"breakdown": "kind", "breakdown_type": "event"});
+    let results = server.on_dashboard(old, more).await;
+    assert_eq!(
+        by_value(&results, 2),
+        [("pro".to_owned(), json!([[1, 1], [1, 0]]))]
+    );
+
+    let mut weekly = dates("2024-05-02");
+    weekly["interval"] = json!("week");
+    let results = server
+        .on_dashboard(stickiness("2023-05-01", "2023-05-02"), weekly)
+        .await;
+    assert_eq!(
+        (&results[0]["data"], &results[0]["labels"]),
+        (&json!([2]), &json!(["1 week"]))
+    );
+    let results = server
+        .on_dashboard(
+            lifecycle("2023-05-01", "2023-05-02", "day"),
+            dates("2024-05-02"),
+        )
+        .await;
+    assert_eq!(statuses(&results)["new"], json!([2.0, 0.0]));
+    let old = json!({"kind": "PathsQuery", "dateRange": {"date_from": "2023-05-01", "date_to": "2023-05-02"}});
+    let results = server.on_dashboard(old, dates("2024-05-02")).await;
+    assert_eq!(edges(&results), ["1_/a 2_/b 1 60000"]);
+}
+
+#[tokio::test]
+async fn persons_were_last_seen() {
+    let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let server = server(
+        |_| {},
+        &[
+            (1, A, "2024-05-01 10:00:00", json!({})),
+            (1, "other", "2024-06-01 10:00:00", json!({})),
+            (2, A, "2024-05-01 10:00:00", json!({})),
+            (2, "other", &now, json!({})),
+        ],
+    )
+    .await;
+    let row = |who: u128| {
+        json!({"team_id": server.team.id, "id": person(who), "properties": "{}", "is_identified": true,
+            "created_at": "2024-01-01 00:00:00", "version": 1, "is_deleted": 0})
+    };
+    insert(&server.context.clickhouse, "persons", &[row(1), row(2)]).await;
+    let source = json!({"kind": "InsightActorsQuery", "day": 1, "source": stickiness("2024-05-01", "2024-05-01")});
+    let rows = server
+        .results(json!({"kind": "ActorsQuery", "select": ["person"], "source": source}))
+        .await;
+    assert_eq!(rows[0][0]["last_seen_at"], "2024-06-01T10:00:00Z");
+    assert_eq!(
+        rows[1][0]["last_seen_at"],
+        format!("{}Z", now.replace(' ', "T"))
+    );
+}
+
+#[tokio::test]
+async fn steps_for_recordings() {
+    let server = server(|_| {}, &two_days()).await;
+    let query = paths(json!({"pathEndKey": "2_/b", "startPoint": "/a", "endPoint": "/b"}));
+    let source = json!({"kind": "InsightActorsQuery", "includeRecordings": true, "source": query});
+    let response = server.run(source).await.unwrap();
+    assert_eq!(
+        response.columns.unwrap(),
+        ["actor_id", "event_count", "matching_events"]
+    );
+    let rows = &response.results;
+    assert_eq!(
+        (rows.as_array().unwrap().len(), &rows[0][0]),
+        (1, &json!(person(2)))
+    );
+    let event = &rows[0][2][0];
+    assert_eq!(
+        (&event[0], &event[2]),
+        (&json!("2024-05-01T10:01:00Z"), &json!("s3"))
+    );
 }
 
 #[tokio::test]

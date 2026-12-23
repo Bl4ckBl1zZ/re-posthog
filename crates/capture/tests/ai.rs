@@ -1,0 +1,143 @@
+//! `/i/v0/ai` and larger AI events.
+#![allow(clippy::unwrap_used, reason = "tests may panic")]
+
+mod common;
+
+use std::sync::Arc;
+
+use app_capture::Settings;
+use axum::Router;
+use axum::http::{Request, StatusCode};
+use common::{TOKEN, TestLog, batch_v1, events, post, post_v1, send, text};
+use serde_json::{Value, json};
+
+fn server(log: &Arc<TestLog>) -> Router {
+    common::router(&common::context(log.clone(), 0), Settings::default())
+}
+
+fn form(parts: &[(&str, String)]) -> String {
+    let part = |(name, text): &(&str, String)| {
+        format!(
+            "--b\r\ncontent-disposition: form-data; name=\"{name}\"\r\n\
+             content-type: application/json\r\n\r\n{text}\r\n"
+        )
+    };
+    parts.iter().map(part).collect::<String>() + "--b--\r\n"
+}
+
+fn event() -> Value {
+    json!({"event": "$ai_generation", "distinct_id": "d",
+        "uuid": "0197c5a0-0000-7000-8000-000000000001", "timestamp": "2025-07-01T11:00:00Z"})
+}
+
+async fn sent(server: &Router, token: &str, body: String) -> (StatusCode, String) {
+    let request = Request::post("/i/v0/ai")
+        .header("content-type", "multipart/form-data; boundary=b")
+        .header("authorization", format!("Bearer {token}"));
+    text(send(server, request.body(body.into()).unwrap()).await).await
+}
+
+#[tokio::test]
+async fn an_event_in_parts() {
+    let log = Arc::new(TestLog::default());
+    let server = server(&log);
+    let long = "x".repeat(3_000_000);
+    let properties = json!({"$ai_model": "m", "$ai_input": long}).to_string();
+    let body = form(&[
+        ("event", event().to_string()),
+        ("event.properties", properties.clone()),
+    ]);
+    let (status, answer) = sent(&server, TOKEN, body).await;
+    assert_eq!(status, 200, "{answer}");
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(answer["accepted_parts"][1]["length"], properties.len());
+    let stored = events(&*log).await;
+    assert_eq!((stored.len(), &*stored[0].event), (1, "$ai_generation"));
+    assert_eq!(stored[0].properties.get(), properties);
+    assert_eq!(
+        stored[0].timestamp.to_rfc3339(),
+        "2025-07-01T11:00:00+00:00"
+    );
+}
+
+#[tokio::test]
+async fn wrong_forms() {
+    let log = Arc::new(TestLog::default());
+    let server = server(&log);
+    let with = |key: &str, value: Value| {
+        let mut event = event();
+        event["properties"] = json!({"$ai_model": "m"});
+        event[key] = value;
+        event.to_string()
+    };
+    let model = || ("event.properties", json!({"$ai_model": "m"}).to_string());
+    for (parts, says) in [
+        (vec![], "Missing required 'event'"),
+        (vec![model()], "First part must be 'event'"),
+        (vec![("event", "nope".into())], "JSON object"),
+        (vec![("event", event().to_string())], "missing 'properties'"),
+        (
+            vec![("event", with("event", json!("$pageview")))],
+            "must start with '$ai_'",
+        ),
+        (
+            vec![("event", with("distinct_id", json!(" ")))],
+            "distinct_id",
+        ),
+        (vec![("event", with("uuid", json!("x")))], "Invalid UUID"),
+        (vec![("event", with("properties", json!({})))], "$ai_model"),
+        (
+            vec![("event", with("x", json!(1))), model()],
+            "both embedded properties",
+        ),
+        (
+            vec![("event", event().to_string()), ("other", "1".into())],
+            "Unknown multipart field",
+        ),
+    ] {
+        let (status, answer) = sent(&server, TOKEN, form(&parts)).await;
+        assert_eq!(status, 400, "{answer}");
+        assert!(answer.contains(says), "{answer}");
+    }
+    let good = || form(&[("event", with("x", json!(1)))]);
+    assert_eq!(sent(&server, "phx_personal", good()).await.0, 401);
+    assert_eq!(sent(&server, "", good()).await.0, 401);
+    let plain = post("/i/v0/ai", good());
+    assert_eq!(send(&server, plain).await.status(), 401);
+    let long = json!({"$ai_model": "m", "x": "x".repeat(9_000_000)}).to_string();
+    let body = form(&[("event", event().to_string()), ("event.properties", long)]);
+    assert_eq!(sent(&server, TOKEN, body).await.0, 413);
+    assert!(events(&*log).await.is_empty());
+}
+
+#[tokio::test]
+async fn large_ai_events_have_a_path_of_their_own() {
+    let log = Arc::new(TestLog::default());
+    let server = server(&log);
+    let batch = |name: &str| {
+        let properties = json!({"$ai_model": "m", "x": "x".repeat(2_000_000)});
+        let event = json!({"event": name, "distinct_id": "d", "properties": properties});
+        json!({"api_key": TOKEN, "batch": [event]}).to_string()
+    };
+    for (path, name, status) in [
+        ("/i/v0/ai/batch", "$ai_generation", 200),
+        ("/i/v0/ai/batch/", "$pageview", 400),
+        ("/batch", "$ai_generation", 413),
+    ] {
+        let answer = send(&server, post(path, batch(name))).await;
+        assert_eq!(answer.status(), status, "{path} {name}");
+    }
+    assert_eq!(events(&*log).await.len(), 1);
+}
+
+#[tokio::test]
+async fn new_sdks_have_another_path() {
+    let log = Arc::new(TestLog::default());
+    let server = server(&log);
+    for path in ["/i/v1/ai/events", "/i/v1/ai/events/"] {
+        let mut request = post_v1(batch_v1(&["$ai_generation"]));
+        *request.uri_mut() = path.parse().unwrap();
+        assert_eq!(send(&server, request).await.status(), 200, "{path}");
+    }
+    assert_eq!(events(&*log).await[0].event, "$ai_generation");
+}

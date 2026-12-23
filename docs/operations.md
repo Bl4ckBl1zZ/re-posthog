@@ -40,8 +40,9 @@ Settings in `.env`:
 | `BACKUP_S3_KEEP` | as `BACKUP_KEEP` | Backups to keep there |
 
 Each backup holds a full copy of the databases: with ClickHouse at 26 GB, seven of
-them need about 180 GB. Recordings never change and are stored once for all
-backups. The backup stops before it starts if the disk would get too full.
+them need about 180 GB. Recordings are stored once for all backups. Those that users
+delete, or that expire, are gone from the backups when the last backup from before is
+deleted. The backup stops before it starts if the disk would get too full.
 
 Old backups are deleted only after a new one is complete, and not if they are more
 than twice as large as the new one: then data may have been lost, and you decide. A

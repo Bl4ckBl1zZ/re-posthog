@@ -26,6 +26,7 @@ flate2.workspace = true
 form_urlencoded.workspace = true
 futures.workspace = true
 jiff.workspace = true
+multer.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 rustix.workspace = true

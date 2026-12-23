@@ -30,10 +30,11 @@ use crate::hogql::ast;
 use crate::hogql::schema::View;
 use crate::hogql::{
     self, Action, Cohort, Compiled, Environment, Input, Inputs, Options, PropertyOwner,
-    PropertyType, compile, parse_query,
+    PropertyType, channel_rules, compile, parse_query,
 };
 use crate::insights::{Insight, laid_over};
 use crate::queue::Queue;
+use crate::web;
 use crate::work::aside;
 
 /// Queries that run at the same time. ClickHouse has 1.7 GB for them, its caches and
@@ -199,7 +200,7 @@ fn general(error: &RunError) -> ApiError {
 
 /// The [`QueryEngine`] of the server.
 pub struct Engine {
-    postgres: sqlx::PgPool,
+    pub(crate) postgres: sqlx::PgPool,
     database: Database,
     teams: Arc<dyn TeamDirectory>,
     persons: Arc<dyn PersonStore>,
@@ -429,8 +430,9 @@ pub async fn load_target(
     .bind(team.project_id)
     .bind(team.id)
     .fetch_all(postgres);
-    let actions = sqlx::query_as::<_, (i64, String, Value)>(
-        "SELECT id, name, steps FROM actions WHERE project_id = $1 AND deleted_at IS NULL ORDER BY id",
+    let actions = sqlx::query_as::<_, (i64, String, Value, Option<DateTime<Utc>>)>(
+        "SELECT id, name, steps, pinned_at FROM actions \
+         WHERE project_id = $1 AND deleted_at IS NULL ORDER BY id",
     )
     .bind(team.project_id)
     .fetch_all(postgres);
@@ -446,6 +448,7 @@ pub async fn load_target(
     environment.person_properties_current = team.person_properties_current;
     environment.group_types = group_types;
     environment.path_cleaning = path_cleaning(&team.path_cleaning_filters);
+    environment.channel_rules = channel_rules(&team.settings["modifiers"]);
     environment.property_types = properties
         .into_iter()
         .filter_map(|(owner, group, name, kind)| {
@@ -469,7 +472,12 @@ pub async fn load_target(
         .collect();
     environment.actions = actions
         .into_iter()
-        .map(|(id, name, steps)| Action { id, name, steps })
+        .map(|(id, name, steps, pinned_at)| Action {
+            id,
+            name,
+            steps,
+            pinned_at,
+        })
         .collect();
     let clock = Clock {
         now: Utc::now(),
@@ -632,7 +640,12 @@ fn unwrap(mut query: &Value) -> &Value {
             query.get("kind").and_then(Value::as_str),
             query.get("source"),
         ) {
-            (Some("DataVisualizationNode" | "DataTableNode" | "InsightVizNode"), Some(source)) => {
+            (
+                Some(
+                    "DataVisualizationNode" | "DataTableNode" | "InsightVizNode" | "WebVitalsQuery",
+                ),
+                Some(source),
+            ) => {
                 query = source;
             }
             _ => break,
@@ -735,16 +748,22 @@ impl QueryEngine for Engine {
         let insight = Insight::new(self, &target, max_age);
         match kind {
             "TrendsQuery" => insight.trends(&laid_over(node, &request)?).await,
+            "CalendarHeatmapQuery" => insight.calendar(&laid_over(node, &request)?, true).await,
             "RetentionQuery" => insight.retention(&laid_over(node, &request)?).await,
             "PathsQuery" => insight.paths(&laid_over(node, &request)?).await,
             "LifecycleQuery" => insight.lifecycle(&laid_over(node, &request)?).await,
             "StickinessQuery" => insight.stickiness(&laid_over(node, &request)?).await,
-            "ActorsQuery" | "InsightActorsQuery" | "StickinessActorsQuery" => {
-                insight.actors(node).await
-            }
+            "ActorsQuery"
+            | "InsightActorsQuery"
+            | "StickinessActorsQuery"
+            | "FunnelsActorsQuery" => insight.actors(node).await,
+            "InsightActorsQueryOptions" => insight.actors_options(node).await,
             "FunnelsQuery" => insight.funnels(&laid_over(node, &request)?).await,
             "HogQLQuery" => self.hogql(&target, node, &request).await,
             "EventsQuery" => self.events(&target, node).await,
+            kind if web::KINDS.contains(&kind) => {
+                web::run(&insight, &laid_over(node, &request)?).await
+            }
             _ => Err(ApiError::invalid(
                 "query",
                 format!("Queries of kind `{kind}` are not supported."),

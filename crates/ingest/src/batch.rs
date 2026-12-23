@@ -27,7 +27,7 @@ use crate::retry::{json_cause, until_done};
 use crate::rows::{self, Row, Rows};
 use crate::rules::{self, Built, Skip, Surroundings};
 use crate::warnings::Warnings;
-use crate::window::{COOKIELESS, Key, key};
+use crate::window::{COOKIELESS, Key, key, other_day};
 
 /// Work without a pause before other tasks get a turn.
 const EVENTS_PER_TURN: usize = 100;
@@ -276,7 +276,14 @@ impl Consumer {
                 continue;
             }
             let json = clean(captured.properties.get());
-            let properties = Object::parse(&json).unwrap_or_default();
+            let mut properties = Object::parse(&json).unwrap_or_default();
+            let changes = app_ai::enrich::changes(&captured.event, |key| properties.get(key));
+            for (key, json) in changes {
+                match json {
+                    Some(json) => properties.set_raw(key, json),
+                    None => properties.remove(&key),
+                }
+            }
             let kinds = rules::group_types(captured, &properties, &team.rules);
             let may_add = !rules::only_reads(captured);
             let types = self
@@ -510,8 +517,12 @@ impl Consumer {
                 }
             }
             if skip.is_none() {
-                let key = event_key(team.id, captured);
-                if self.window.insert(key) {
+                let key = event_key(team.id, captured, captured.timestamp);
+                // An SDK that got no answer sends the same `sent_at` again, and the
+                // corrected time may then be on the next day.
+                let is_repeat = other_day(captured.timestamp)
+                    .is_some_and(|day| self.window.contains(&event_key(team.id, captured, day)));
+                if !is_repeat && self.window.insert(key) {
                     fresh.push((team.id, key));
                 } else {
                     skip = Some(Skip::Duplicate);
@@ -539,7 +550,7 @@ impl Consumer {
                 && !plan.skipped.contains_key(offset)
                 && !plan.parked.contains(offset)
             {
-                let key = event_key(team.id, captured);
+                let key = event_key(team.id, captured, captured.timestamp);
                 if self.window.insert(key) {
                     fresh.push((team.id, key));
                 }
@@ -753,13 +764,13 @@ impl Consumer {
     }
 }
 
-fn event_key(team: TeamId, event: &CapturedEvent) -> crate::window::Key {
+fn event_key(team: TeamId, event: &CapturedEvent, timestamp: DateTime<Utc>) -> Key {
     let name = rules::event_name(event);
     let distinct_id = match event.distinct_id.as_str() {
         COOKIELESS => COOKIELESS.into(),
         other => other.replace('\0', "\u{fffd}"),
     };
-    key(team, event.timestamp, name, &distinct_id, event.uuid)
+    key(team, timestamp, name, &distinct_id, event.uuid)
 }
 
 /// For an event whose person is not looked up.

@@ -57,7 +57,7 @@ const node = (version: string, name: string): Client => ({
   start: (...rest) => program("node", ["clients/node.mjs", name], ...rest),
 });
 const clients: Client[] = [
-  web("1.467.5", "npm"), web("1.467.5", "loader"), web("1.150.0", "npm"), web("1.150.0", "loader"),
+  web("1.467.3", "npm"), web("1.467.3", "loader"), web("1.150.0", "npm"), web("1.150.0", "loader"),
   node("6.13.3", "posthog-node"), node("4.18.0", "posthog-node-4"),
   python("8.20.1"), python("3.25.0"),
 ].filter((client) => !only || only.split(",").some((part) => client.name.includes(part)));

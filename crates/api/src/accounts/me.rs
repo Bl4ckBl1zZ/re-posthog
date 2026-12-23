@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use super::Accounts;
 use super::access::{Caller, Credential};
 use super::crypto::{backup_code, base32, sha256, totp_step};
 use super::http::{Body, Ids, SUCCESS, Service, Success};
@@ -20,7 +21,6 @@ use super::login::{
 };
 use super::organizations::{Organization, OrganizationBasic};
 use super::projects::EnvironmentBasic;
-use super::{Accounts, password};
 
 const BACKUP_CODES: usize = 10;
 /// Name shown in the authenticator app.
@@ -225,7 +225,7 @@ pub async fn update_me(
                 .bind(user_id)
                 .fetch_one(&accounts.pool)
                 .await?;
-            password::validate("password", &new, &email)?;
+            app_core::password::validate("password", &new, &email)?;
             accounts.limits.changes.check(user_id)?;
             Some((current, checked, accounts.hasher.hash(new).await?))
         }

@@ -2,6 +2,7 @@
 
 pub mod ast;
 pub mod build;
+mod channel;
 pub mod compile;
 mod display;
 pub mod error;
@@ -14,6 +15,7 @@ pub(crate) mod sql;
 mod stack;
 pub(crate) mod types;
 
+pub use channel::{ChannelRule, channel_rules};
 pub use compile::{Compiled, Options, compile};
 pub(crate) use compile::{local_time, parse_time, qualify};
 pub use error::{Error, Span};

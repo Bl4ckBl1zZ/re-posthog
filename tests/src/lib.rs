@@ -1,6 +1,7 @@
 //! Tests of the whole system. Shared by the generator, the checker and the
 //! stand-in server.
 
+pub mod events;
 pub mod ledger;
 
 use sha1::{Digest, Sha1};

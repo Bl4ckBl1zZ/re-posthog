@@ -19,8 +19,8 @@ use uuid::Uuid;
 use super::crypto::{key_hash, mask, sha256};
 use super::http::bearer;
 use super::login::{SESSION_DAYS, SESSION_IDLE_DAYS};
-use super::password::legacy_key_hash;
 use super::{Accounts, http};
+use app_core::password::legacy_key_hash;
 
 pub const TEAM_KEY_PREFIX: &str = "phs_";
 /// Rounds that PostHog used for personal keys, most recent first.

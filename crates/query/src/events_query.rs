@@ -75,7 +75,7 @@ fn code(column: &str) -> &str {
     column.split("--").next().unwrap_or_default().trim()
 }
 
-fn has_aggregate(expr: &Expr) -> bool {
+pub(crate) fn has_aggregate(expr: &Expr) -> bool {
     let mut found = false;
     let _ = expr.clone().visit_mut(&mut |expr| {
         if let ExprKind::Call(Call {
@@ -96,7 +96,14 @@ fn boundary(text: &str, op: CompareOp, clock: &Clock) -> Result<Expr> {
         None => (text, None),
     };
     let bad = || Error::new(format!("`{text}` is not a date."), Span::default());
-    let (time, _) = clock.parse(time).ok_or_else(bad)?;
+    let (parsed, _) = clock.parse(time).ok_or_else(bad)?;
+    // As in PostHog, `dStart` is midnight, and `-1d` this time yesterday.
+    let time = match time.trim() {
+        text if text.ends_with("Start") => clock.start_of_day(parsed),
+        text if text.ends_with("End") => clock.end_of_day(parsed),
+        _ => Some(parsed),
+    };
+    let time = time.ok_or_else(bad)?;
     let timestamp = || field(["timestamp"]);
     let Some(id) = id else {
         return Ok(compare(op, timestamp(), time));

@@ -22,11 +22,12 @@ later logs and spans. Replay data is files on disk, or S3 if configured.
 | core | ids, errors, config, traits, fakes | - |
 | api | HTTP server, auth, OpenAPI, embedded UI | all |
 | capture | SDK endpoints, decoding, disk log | core |
-| ingest | log consumers, dedup, ClickHouse writer, mirror | core |
+| ingest | log consumers, dedup, ClickHouse writer, mirror | core, ai (costs) |
 | persons | persons, groups, merges | core |
 | flags | evaluation, remote config | core |
 | query | HogQL and insights | core |
 | jobs | queue and schedules | core |
+| ai | costs, OpenTelemetry for AI, traces, prompts, MCP server | core, query |
 | replay | recording storage and reads | core |
 | migrate | migration CLI | core and the crates it writes through |
 

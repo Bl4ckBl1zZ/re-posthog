@@ -5,7 +5,7 @@
 
 | Kind | Notes |
 |---|---|
-| `TrendsQuery` | All maths, formulas, breakdowns, comparing. Not: box plots, heat maps of the calendar, converted currencies |
+| `TrendsQuery` | All maths, formulas, breakdowns, comparing, box plots, heat maps of the week, converted currencies. `CalendarHeatmapQuery` gives the heat map alone |
 | `FunnelsQuery` | Ordered, strict and unordered; exclusions, optional steps, breakdowns with all attributions, trend, time to convert, comparing |
 | `RetentionQuery` | Recurring, first time and first ever; cumulative; custom brackets; minimum occurrences; 24 hour windows; sum and average of a property; one breakdown, or several cohorts |
 | `PathsQuery` | Start and end, groupings, path cleaning, HogQL steps, limits of steps and edges |
@@ -25,6 +25,8 @@ Days and weeks are those of the project: its time zone and its first day of the 
 
 | Insight | Fields |
 |---|---|
+| Trends | `day` (none for totals), `series`, `breakdown`, `compare` |
+| Funnels | `funnelStep` (negative: who left before it), `funnelStepBreakdown`; for trends `entrancePeriodStart` and `dropOff` |
 | Retention | `interval` (the row), `breakdown` (a list). `appearances` lists the columns |
 | Lifecycle | `day`, `status` |
 | Stickiness | `day` (the number of intervals), `series`, `compare` |
@@ -34,6 +36,20 @@ Days and weeks are those of the project: its time zone and its first day of the 
 
 - Data warehouse series, `samplingFactor` and paths of funnels do not work. Sampling is
   ignored, the others are errors.
-- `matched_recordings` is always empty, and `last_seen_at` of persons is null.
+- `matched_recordings` is only there for trends, funnels and paths, but not for funnels
+  shown as a trend.
+- A `TwoDimensionalHeatmap` of trends has the data of a line, as in PostHog.
 - Persons of stickiness are those of one series, not of all.
 - Of events of one person at the same microsecond, paths take them by name.
+
+## Speed
+
+`tools/test/insight-speed` fills a ClickHouse that has the limits of the real one with 90
+million events, and measures all insights over 7, 30 and 180 days.
+
+## Currencies
+
+`convertCurrency(from, to, amount, time)` uses the rates that PostHog has in its code: one
+for each day from 2000 to 2024. Later days have the last rate, and a currency without a
+rate gives 0. They are in ClickHouse's table `exchange_rates`. PostHog gets newer rates
+from a service, which we do not have. For newer ones, add a ClickHouse migration.
