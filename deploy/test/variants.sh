@@ -6,7 +6,8 @@ cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
 trap 'rm -rf "${work:?}"' EXIT
 build() { # name folder
-  docker build --progress plain --label job=rewrite -t "analytics:$1" "$2" > "$work/log" 2>&1 || { tail -40 "$work/log"; return 1; }
+  # shellcheck disable=SC2086
+  docker build ${BUILD_OPTIONS:-} --progress plain --label job=rewrite -t "analytics:$1" "$2" > "$work/log" 2>&1 || { tail -40 "$work/log"; return 1; }
   echo "analytics:$1 after $SECONDS s, $(docker image inspect -f '{{.Size}}' "analytics:$1") bytes"
 }
 build old .
