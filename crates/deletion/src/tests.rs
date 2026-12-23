@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+use std::collections::BTreeMap;
+
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::jobs::JobError;
@@ -16,7 +18,7 @@ use crate::erase::{check, clickhouse_tables, erase, postgres_tables};
 use crate::request::{Deletion, State, What, request};
 
 /// Tables of the whole installation, or that the job empties in another way.
-const WITHOUT_TEAM: [&str; 17] = [
+const WITHOUT_TEAM: [&str; 19] = [
     "_sqlx_migrations",
     "cookieless_salts",
     "data_deletions",
@@ -29,6 +31,8 @@ const WITHOUT_TEAM: [&str; 17] = [
     "migration_finding_parts",
     "migration_findings",
     "migration_paused",
+    "migration_replaced",
+    "migration_sent_back",
     "migration_state",
     "migration_units",
     "schedules",
@@ -83,7 +87,15 @@ async fn is_live(context: &Context, team: &Team) -> bool {
 /// the rows of accounts.
 async fn fill(context: &Context, team: &Team) {
     for table in clickhouse_tables(context).await.unwrap() {
-        let insert = format!("INSERT INTO `{table}` (team_id) VALUES ({})", team.id);
+        // Recordings without a time are over. A server that another test runs at the same
+        // moment would remove them.
+        let insert = match table.starts_with("replay_") {
+            true => format!(
+                "INSERT INTO `{table}` (team_id, expires_at) SELECT {}, now() + INTERVAL 9 DAY",
+                team.id
+            ),
+            false => format!("INSERT INTO `{table}` (team_id) VALUES ({})", team.id),
+        };
         context
             .clickhouse
             .statement(insert)
@@ -315,4 +327,323 @@ async fn every_table_is_deleted_from_or_belongs_to_all() {
     let all: Vec<Value> = all.rows().await.unwrap();
     let all: Vec<&str> = all.iter().filter_map(|row| row["name"].as_str()).collect();
     assert_eq!(all, known);
+}
+
+/// A project and its environments.
+struct Tenant {
+    project: i64,
+    teams: Vec<i64>,
+}
+
+/// A row in every table of Postgres that has a team or project, with nothing else than what
+/// the table insists on. Without foreign keys, so the ids of other things are made up.
+async fn fill_postgres(context: &Context, tenant: &Tenant) {
+    let Tenant { project, teams } = tenant;
+    for team in teams {
+        let rows = format!(
+            r#"SET LOCAL session_replication_role = replica;
+            DO $$ DECLARE t text; names text; vals text; BEGIN
+            FOR t IN SELECT DISTINCT table_name FROM information_schema.columns
+                JOIN information_schema.tables USING (table_schema, table_name)
+                WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'
+                    AND column_name IN ('team_id', 'project_id') AND table_name <> 'teams'
+            LOOP
+                SELECT string_agg(quote_ident(column_name), ', '), string_agg(CASE
+                    WHEN column_name = 'project_id' THEN '{project}'
+                    WHEN column_name = 'format' THEN '''jsonl'''
+                    WHEN column_name = 'interval' THEN '''day'''
+                    WHEN column_name = 'frequency' THEN '''daily'''
+                    WHEN column_name = 'target_type' THEN '''email'''
+                    WHEN column_name = 'channel' THEN '''email'''
+                    WHEN column_name = 'stage' THEN '''draft'''
+                    WHEN column_name = 'product' THEN '''logs'''
+                    WHEN column_name = 'kind' AND t = 'error_rules' THEN '''grouping'''
+                    WHEN column_name = 'kind' AND t = 'migration_deletions' THEN '''event'''
+                    WHEN data_type IN ('bigint', 'integer', 'numeric') THEN '{team}'
+                    WHEN data_type IN ('smallint', 'double precision', 'real') THEN '1'
+                    WHEN data_type LIKE 'json%' THEN '''{{}}'''
+                    WHEN data_type LIKE 'timestamp%' OR data_type = 'date' THEN 'now()'
+                    WHEN data_type = 'uuid' THEN 'gen_random_uuid()'
+                    WHEN data_type = 'boolean' THEN 'false'
+                    WHEN data_type = 'bytea' THEN 'sha256(''{team}'')'
+                    WHEN data_type = 'ARRAY' THEN '''{{}}'''
+                    ELSE '''text of {team}''' END, ', ')
+                INTO names, vals FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = t
+                    AND is_generated = 'NEVER' AND is_identity = 'NO'
+                    AND (column_name IN ('team_id', 'project_id')
+                        OR is_nullable = 'NO' AND column_default IS NULL
+                        OR column_name = 'dashboard_id' AND t IN ('shared_links', 'subscriptions')
+                        OR column_name = 'text_body' AND t = 'dashboard_tiles'
+                        OR column_name = 'alert_id' AND t = 'outgoing_messages');
+                BEGIN
+                    EXECUTE format('INSERT INTO %I (%s) VALUES (%s) ON CONFLICT DO NOTHING',
+                        t, names, vals);
+                EXCEPTION WHEN others THEN
+                    RAISE EXCEPTION '% needs something else in this test: %', t, SQLERRM;
+                END;
+            END LOOP; END $$;
+            INSERT INTO jobs (kind, payload, run_at) VALUES
+                ('test.deletion', '{{"team_id": {team}}}', now() + interval '1 day'),
+                ('test.deletion', '{{"team": {team}}}', now() + interval '1 day');"#
+        );
+        let mut transaction = context.postgres.begin().await.unwrap();
+        let rows = sqlx::raw_sql(sqlx::AssertSqlSafe(rows));
+        rows.execute(&mut *transaction).await.unwrap();
+        transaction.commit().await.unwrap();
+    }
+}
+
+/// Three rows for each team in every table of ClickHouse, all in the same parts, and
+/// recordings that are in the same file.
+async fn fill_clickhouse(context: &Context, teams: &[i64]) {
+    #[derive(serde::Deserialize)]
+    struct Column {
+        name: String,
+        r#type: String,
+    }
+    let list = teams.iter().map(i64::to_string).collect::<Vec<_>>();
+    let list = list.join(", ");
+    for table in clickhouse_tables(context).await.unwrap() {
+        let columns = context.clickhouse.statement(
+            "SELECT name, type FROM system.columns WHERE database = currentDatabase()
+                 AND table = {table:String} AND default_kind = '' AND name <> 'team_id'",
+        );
+        let columns: Vec<Column> = columns.param("table", &table).rows().await.unwrap();
+        let mut names = vec!["team_id".to_owned()];
+        let mut values = vec!["team".to_owned()];
+        for Column { name, r#type } in columns {
+            let value = match (name.as_str(), r#type.as_str()) {
+                ("location", _) => format!("'{SHARED}'"),
+                ("offset", _) => format!("(indexOf([{list}], team) * 3 + number) * 100"),
+                ("length", _) => "100".into(),
+                ("expires_at", _) => "now() + INTERVAL 9 DAY".into(),
+                ("timestamp", _) => "now()".into(),
+                (_, "String" | "LowCardinality(String)") => {
+                    "concat('text of ', toString(team), ', row ', toString(number))".into()
+                }
+                (_, "UUID") => "generateUUIDv4()".into(),
+                _ => continue,
+            };
+            names.push(format!("`{name}`"));
+            values.push(value);
+        }
+        let insert = format!(
+            "INSERT INTO `{table}` ({}) SELECT {} FROM
+                 (SELECT arrayJoin([{list}]) AS team, number FROM numbers(3))",
+            names.join(", "),
+            values.join(", ")
+        );
+        for sql in [insert, format!("OPTIMIZE TABLE `{table}` FINAL")] {
+            context.clickhouse.statement(sql).execute().await.unwrap();
+        }
+    }
+}
+
+/// How many rows a project has in each table, and a hash of all that is in them. Also its
+/// files with their content.
+async fn content(context: &Context, tenant: &Tenant) -> BTreeMap<String, (i64, String)> {
+    let Tenant { project, teams } = tenant;
+    let mut found = BTreeMap::new();
+    let columns: Vec<(String, String)> = sqlx::query_as(
+        "SELECT table_name::text, column_name::text FROM information_schema.columns
+         JOIN information_schema.tables USING (table_schema, table_name)
+         WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'
+             AND column_name IN ('team_id', 'project_id')",
+    )
+    .fetch_all(&context.postgres)
+    .await
+    .unwrap();
+    let mut wanted: Vec<_> = columns
+        .into_iter()
+        .map(|(table, column)| {
+            let ids = match column.as_str() {
+                "project_id" => vec![*project],
+                _ => teams.clone(),
+            };
+            (
+                format!("{table} by {column}"),
+                table,
+                format!("{column} = ANY($1)"),
+                ids,
+            )
+        })
+        .collect();
+    wanted.push((
+        "projects".into(),
+        "projects".into(),
+        "id = ANY($1)".into(),
+        vec![*project],
+    ));
+    for key in ["team", "team_id"] {
+        let condition = format!("(payload->>'{key}')::bigint = ANY($1) AND kind = 'test.deletion'");
+        wanted.push((
+            format!("jobs by {key}"),
+            "jobs".into(),
+            condition,
+            teams.clone(),
+        ));
+    }
+    for (name, table, condition, ids) in wanted {
+        let sql = format!(
+            "SELECT count(*), coalesce(md5(string_agg(row::text, '|' ORDER BY row::text)), '')
+             FROM \"{table}\" AS row WHERE {condition}"
+        );
+        let content: (i64, String) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(ids)
+            .fetch_one(&context.postgres)
+            .await
+            .unwrap();
+        found.insert(name, content);
+    }
+    for table in clickhouse_tables(context).await.unwrap() {
+        let rows = context.clickhouse.statement(format!(
+            "SELECT toString(count()) AS count, toString(sum(cityHash64(toString(tuple(*))))) AS hash
+             FROM `{table}` WHERE toString(team_id) IN {{teams:Array(String)}}"
+        ));
+        let rows = rows.param_array("teams", teams.iter().map(i64::to_string));
+        let rows = rows.setting("use_query_condition_cache", 0);
+        let rows: Vec<Value> = rows.rows().await.unwrap();
+        let count = rows[0]["count"].as_str().unwrap().parse().unwrap();
+        let hash = rows[0]["hash"].as_str().unwrap().to_owned();
+        found.insert(format!("ClickHouse {table}"), (count, hash));
+    }
+    for team in teams {
+        let prefix = format!("media/{team}/");
+        let size = format!("file of {team}").len() as u64;
+        for key in context.blobs.list(&prefix, "", 100).await.unwrap() {
+            let content = context.blobs.get(&key, 0..size).await.unwrap();
+            found.insert(key, (1, String::from_utf8(content.to_vec()).unwrap()));
+        }
+    }
+    found
+}
+
+const SHARED: &str = "replay/shared-by-all";
+
+/// Ids that begin with those of the deleted project, as 1, 10, 11 and 100, and projects
+/// whose id is the one of its environment. In every table, in the same parts and files.
+#[tokio::test]
+async fn neighbours_with_similar_ids_keep_everything() {
+    // Its own tables: a server that another test runs works on all that it finds.
+    let mut context = context();
+    let schema = format!("t_{}", uuid::Uuid::new_v4().simple());
+    let create = format!("CREATE SCHEMA {schema}");
+    let create = sqlx::query(sqlx::AssertSqlSafe(create)).execute(&context.postgres);
+    create.await.unwrap();
+    let options: sqlx::postgres::PgConnectOptions = context.config.database_url.0.parse().unwrap();
+    context.postgres = sqlx::PgPool::connect_lazy_with(options.options([("search_path", &schema)]));
+    seed(&context).await;
+    let directory = tempfile::tempdir().unwrap();
+    let blobs = app_replay::blob::DiskBlobs::open(directory.path()).unwrap();
+    context.blobs = std::sync::Arc::new(blobs);
+    // A hundred times this still fits into an integer.
+    let one = 2_000_000 + i64::from(uuid::Uuid::new_v4().as_fields().0 % 9_000_000) * 2;
+    let (ten, eleven, hundred) = (one * 10, one * 10 + 1, one * 100);
+    let tenants = [
+        // Its second environment has the id of another project.
+        Tenant {
+            project: one,
+            teams: vec![one, one + 1],
+        },
+        Tenant {
+            project: one + 1,
+            teams: vec![ten],
+        },
+        Tenant {
+            project: ten,
+            teams: vec![eleven, hundred],
+        },
+        Tenant {
+            project: hundred,
+            teams: vec![hundred + 1],
+        },
+    ];
+    for Tenant { project, teams } in &tenants {
+        sqlx::query(
+            "INSERT INTO projects (id, organization_id, name)
+             VALUES ($1, '00000000-0000-0000-0000-000000000001', 'Test')",
+        )
+        .bind(project)
+        .execute(&context.postgres)
+        .await
+        .unwrap();
+        for team in teams {
+            sqlx::query(
+                "INSERT INTO teams (id, project_id, name, api_token) VALUES ($1, $2, 'Test', $3)",
+            )
+            .bind(team)
+            .bind(project)
+            .bind(format!("phc_{team}"))
+            .execute(&context.postgres)
+            .await
+            .unwrap();
+            for name in ["x", "y/z"] {
+                let key = format!("media/{team}/{name}");
+                let content = format!("file of {team}");
+                context.blobs.put(&key, content.into()).await.unwrap();
+            }
+        }
+    }
+    for tenant in &tenants {
+        fill_postgres(&context, tenant).await;
+    }
+    let all: Vec<i64> = tenants.iter().flat_map(|one| one.teams.clone()).collect();
+    fill_clickhouse(&context, &all).await;
+
+    // One after the other goes, and each time the others stay as they are.
+    for (index, gone) in tenants.iter().enumerate() {
+        let mut before = vec![];
+        for other in &tenants[index..] {
+            let content = content(&context, other).await;
+            for (table, (rows, _)) in &content {
+                assert!(*rows > 0, "nothing in {table} of {}", other.project);
+            }
+            before.push(content);
+        }
+        let asked = ask(&context, What::Project(gone.project)).await.unwrap();
+        run(&context, asked.id).await.unwrap();
+        assert_eq!(state(&context, asked.id).await.state, State::Done);
+        let mut left = content(&context, gone).await;
+        left.retain(|_, (rows, _)| *rows > 0);
+        assert_eq!(left, BTreeMap::new());
+        for (other, before) in tenants[index + 1..].iter().zip(&before[1..]) {
+            let after = content(&context, other).await;
+            println!(
+                "{} deleted, {} has {} rows in {} places, as before: {}",
+                gone.project,
+                other.project,
+                after.values().map(|(rows, _)| rows).sum::<i64>(),
+                after.len(),
+                &after == before
+            );
+            assert_eq!(
+                &after, before,
+                "of {} after {}",
+                other.project, gone.project
+            );
+        }
+        // Of the shared file of recordings only its own parts, which are 100 bytes each.
+        let first = 3 * all.iter().position(|team| *team == gone.teams[0]).unwrap() as i64 + 3;
+        let ranges: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT range_start, range_end FROM recording_removed_ranges
+             WHERE location = $2 AND range_end > $1",
+        )
+        .bind(first * 100)
+        .bind(SHARED)
+        .fetch_all(&context.postgres)
+        .await
+        .unwrap();
+        let end = (first + 3 * gone.teams.len() as i64) * 100;
+        assert!(!ranges.is_empty());
+        for (from, to) in ranges {
+            assert!(
+                from >= first * 100 && to <= end,
+                "{from} to {to} of {first} to {end}"
+            );
+        }
+    }
+    let drop = format!("DROP SCHEMA {schema} CASCADE");
+    let drop = sqlx::query(sqlx::AssertSqlSafe(drop)).execute(&context.postgres);
+    drop.await.unwrap();
 }
