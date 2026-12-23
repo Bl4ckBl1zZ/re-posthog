@@ -46,7 +46,7 @@ list)
       /^[ \t]*#\[ignore/ { skipped = 1; next }
       skipped && match($0, /fn [a-z0-9_]+/) { print package, substr($0, RSTART + 3, RLENGTH - 3); skipped = 0 }' | sort)
   [[ -n $source ]] || { echo "no skipped tests at all?" >&2; exit 1; }
-  table=$(sed -n '/^## Skipped tests/,/^## [^S]/p' docs/testing.md | grep -oE '`app-[a-z]+(::[a-z0-9_]+)? [a-z0-9_:]+`' | sort -u |
+  table=$(sed -n '/^## Skipped tests/,/^## [^S]/p' docs/testing.md | grep '^|' | grep -oE '`app-[a-z]+(::[a-z0-9_]+)? [a-z0-9_:]+`' | sort -u |
     tr -d '`' | sed -E 's/^(app-[a-z]+)(::[a-z0-9_]+)? ([a-z0-9_]+::)*/\1 /' | sort)
   wrong=$({ diff <(echo "$source") <(echo "$table") || true; } | sed -n 's/^< /not in docs\/testing.md: /p; s/^> /in docs\/testing.md, but not skipped any more: /p')
   [[ -z $wrong ]] || { echo "$wrong"; exit 1; }
