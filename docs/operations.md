@@ -116,6 +116,20 @@ then are stored twice.
 
 Only the very first start waits for Postgres before it accepts events.
 
+### After a crash of Postgres
+If Postgres is killed or the power fails, Docker starts it again, and it first repeats what it had
+not written to its tables yet. Until then the pages do not work, `/_ready` says `Postgres does not
+answer`, and events wait on disk. The log of Postgres says `redo in progress`, and at the end
+`database system is ready to accept connections`. Do not restart it in between: it would begin again.
+
+With the settings of `compose.yml`, a million persons and 2 CPUs, this took 7 to 19 seconds in 8
+kills under full write load, on a disk that writes 860 MB/s. It is mostly waiting for the disk: with
+six databases on one busy disk the longest was 144 seconds. Normally there is much less to repeat.
+
+Do not keep the data of Docker on an image file that is mounted as a loop device. Linux counts the
+memory for writing that file as memory of the container, and then ends Postgres for using too much:
+in 6 of 10 tests that wrote a lot. `losetup -l` lists such devices. With `DIO` 1 it did not happen.
+
 ## When the log is missing or another one
 
 The database knows which event log belongs to it. If the app finds no log in `/data/log`
