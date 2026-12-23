@@ -15,7 +15,7 @@ stub "$T/repo/tests/differential/record" 'echo record >>"$LOG"; [[ ! -e $T/no-ev
 stub "$T/repo/tests/reference/schema" 'echo schema >>"$LOG"; [[ ! -e $T/no-schema ]]'
 stub "$T/bin/docker" '[[ $1 == ps ]] && echo web-1 || echo "last words"'
 stub "$T/bin/dev" 'echo "export LANE=$2"'
-stub "$T/bin/python3" 'if [[ $* == *diff.py* ]]; then echo refused; elif [[ $* == *ask_flags* ]]; then echo flags; elif [[ $* == *definitions ]]; then echo "${*: -1}"; [[ ! -e $T/no-flags ]]; else echo "${*: -2}"; fi >>"$LOG"'
+stub "$T/bin/python3" 'if [[ $* == *diff.py* ]]; then echo refused; elif [[ $* == *ask_flags* ]]; then echo flags; elif [[ $* == *definitions ]]; then echo "${*: -1}"; [[ ! -e $T/no-flags ]]; elif [[ $* == *moved_issues* ]]; then echo "before ${*: -1}" | sed "s# .*/# #"; else echo "${*: -2}"; fi >>"$LOG"'
 stub "$T/move" 'echo "move $WHOLE_MOVE ${WHOLE_MOVE_FRESH:-} $LANE" >>"$LOG"; [[ $(cat "$T/break" 2>/dev/null) != "$WHOLE_MOVE" ]]'
 stub "$T/mirror" 'echo "mirror $LANE" >>"$LOG"; [[ $(cat "$T/break" 2>/dev/null) != the-test ]]'
 failed=0
@@ -23,8 +23,8 @@ go() { : >"$LOG"; MOVE=$T/move MIRROR=$T/mirror bash "$T/repo/tests/reference/se
 check() { # name, wanted code, found code, wanted log
   if [[ $2 == "$3" && $(tr '\n' ';' <"$LOG") == "$4" ]]; then echo "ok   $1"; else echo "FAIL $1: $3, $(tr '\n' ';' <"$LOG")"; cat "$T/out"; failed=1; fi
 }
-start="reference run --set rehearsal --fresh --stage load;record;--only-definitions;reference stage ask;refused;reference stage rehearsal;--only-recordings 12;reference stage databases;schema;move copy 1 g;reference stage ingest;move mirror  g;mirror ingest:22600;"
-rest="move history  g;reference stage verify;move ask  g;flags;reference stage ingest;move finish  g;move back  g;"
+start="reference run --set rehearsal --fresh --stage load;record;--only-definitions;reference stage everything;before issues.json;reference stage ask;refused;reference stage rehearsal;--only-recordings 12;reference stage databases;schema;move copy 1 g;reference stage ingest;move mirror  g;mirror ingest:22600;"
+rest="move history  g;reference stage verify;move ask  g;flags;reference stage ingest;move finish  g;move back  g;move issues  g;"
 go --fresh; check "everything, in order" 0 $? "$start$rest"
 go; check "nothing twice" 0 $? "reference run --set rehearsal --stage databases;"
 rm "$T/folder/move-finish.done"
@@ -57,8 +57,19 @@ rm "$T/break"
 rm -r "$T/folder"; touch "$T/no-flags"
 ONLY=recording go --fresh; check "only the recording" 0 $? "reference run --set rehearsal --fresh --stage load;record;--only-definitions;"
 rm "$T/no-flags"
-go; check "  the rest later, with what failed" 0 $? "reference run --set rehearsal --stage prepare;reference stage prepare;--only-definitions;${start#*--only-definitions;}$rest"
+go; check "  the rest later, with what failed" 0 $? "reference run --set rehearsal --stage everything;reference stage everything;before issues.json;reference stage prepare;--only-definitions;${start#*issues.json;}$rest"
 
 rm -r "$T/folder"; touch "$T/no-events"
 go --fresh; check "nothing without events" 1 $? "reference run --set rehearsal --fresh --stage load;record;"
+
+# The runbook: the right services for each step, and only a change of them if it needs others.
+stub "$T/program" true
+mkdir -p "$T/repo/deploy/test"
+cp "$repo/tests/reference/runbook" "$T/repo/tests/reference/"
+stub "$T/repo/deploy/test/move.sh" 'for step in $(sed -n "s/^step //p" "$T/steps"); do $HOOK $step || exit 1; done; echo "$OLD_PROJECT $OLD_URL $PORT" >>"$LOG"'
+cp "$repo/deploy/test/move.sh" "$T/steps"
+stub "$T/bin/python3" 'echo "${*: -1}"'
+: >"$LOG"; code=0
+bash "$T/repo/tests/reference/runbook" "$T/folder" "$T/program" >"$T/out" 2>&1 || code=$?
+check "the runbook" 0 "$code" "reference run --set rehearsal --stage verify;reference stage databases;reference stage verify;reference stage ingest;reference stage verify;reference stage databases;reference stage verify;reference stage databases;reference stage verify;reference stage databases;posthog-ref-rehearsal base_url 20750;"
 exit "$failed"

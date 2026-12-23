@@ -92,3 +92,7 @@ Everything is downloaded, nothing is copied into this repository or shipped.
 
 Images on Docker Hub come from Google's public mirror, because Docker Hub limits
 anonymous downloads. The digests are Docker Hub's.
+
+`runbook FOLDER <program>` follows [the runbook of the move](../../docs/move-runbook.md) literally with this PostHog
+as the old one, through `deploy/test/move.sh`, and gives each step only the services that it needs. It comes after
+`session`. With `REFERENCE_KEEP_FREE_MB=10240` a run stops when Windows has less than that for more than a minute.
