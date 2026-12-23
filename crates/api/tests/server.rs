@@ -152,8 +152,15 @@ async fn events_go_in_and_come_out() {
         "capture_console_log_opt_in": true, "capture_performance_opt_in": true,
         "session_recording_sample_rate": null, "recording_domains": null,
         "session_recording_masking_config": {"maskAllInputs": true}}});
-    let request = http.patch(format!("{url}/api/environments/{team}/")).header("cookie", &cookie);
-    let answer = request.header("origin", &url).json(&on).send().await.unwrap();
+    let request = http
+        .patch(format!("{url}/api/environments/{team}/"))
+        .header("cookie", &cookie);
+    let answer = request
+        .header("origin", &url)
+        .json(&on)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(answer.status(), 200, "{}", answer.text().await.unwrap());
     let settings = get(&format!("/api/environments/{team}/")).await;
     assert_eq!(settings["session_recording_opt_in"], true);
@@ -161,32 +168,42 @@ async fn events_go_in_and_come_out() {
     assert!(settings["replay_retention_days"].is_number());
 
     let session = uuid::Uuid::now_v7().to_string();
-    let now = i64::try_from(uuid::Uuid::now_v7().get_timestamp().unwrap().to_unix().0).unwrap() * 1000;
-    let snapshot = json!({"event": "$snapshot", "distinct_id": person, "uuid": uuid::Uuid::now_v7(),
-        "properties": {"$session_id": session, "$window_id": "w", "$snapshot_source": "web", "$snapshot_data": [
+    let now =
+        i64::try_from(uuid::Uuid::now_v7().get_timestamp().unwrap().to_unix().0).unwrap() * 1000;
+    let snapshot = json!({"event": "$snapshot",
+        "properties": {"token": token, "distinct_id": person, "$session_id": session, "$window_id": "w", "$snapshot_source": "web", "$snapshot_data": [
             {"type": 4, "timestamp": now - 3000, "data": {"href": "https://example.com/a", "width": 9, "height": 9}},
             {"type": 2, "timestamp": now - 3000, "data": {"node": {"type": 0, "id": 1, "childNodes": []}}},
             {"type": 3, "timestamp": now - 1000, "data": {"source": 2, "type": 2, "id": 1}}]}});
+    let snapshots = json!([snapshot]);
     let clicked = json!({"event": "$autocapture", "distinct_id": person, "uuid": uuid::Uuid::now_v7(),
         "properties": {"$session_id": session, "$el_text": "Buy", "$current_url": "https://example.com/a"}});
     let recordings = format!("/api/projects/{team}/session_recordings");
     let recording = until("a recording", async || {
         // The settings of a project reach the capture side a little later.
-        for (path, event) in [("s", &snapshot), ("batch", &clicked)] {
-            let body = json!({"api_key": token, "batch": [event]});
-            let request = http.post(format!("{url}/{path}/")).json(&body);
+        let events = json!({"api_key": token, "batch": [clicked]});
+        for (path, body) in [("s", &snapshots), ("batch", &events)] {
+            let request = http.post(format!("{url}/{path}/")).json(body);
             assert_eq!(request.send().await.unwrap().status(), StatusCode::OK);
         }
-        let list = get(&format!("{recordings}?date_from=-1d&order=start_time&direction=desc")).await;
+        let list = get(&format!(
+            "{recordings}?date_from=-1d&order=start_time&direction=desc"
+        ))
+        .await;
         list["results"].get(0).cloned()
     })
     .await;
     assert_eq!(recording["id"], session);
     let blocks = get(&format!("{recordings}/{session}/blocks")).await;
     assert_eq!(blocks["results"][0]["window_id"], "w");
-    let request = http.get(format!("{url}{recordings}/{session}/snapshots")).header("cookie", &cookie);
+    let request = http
+        .get(format!("{url}{recordings}/{session}/snapshots"))
+        .header("cookie", &cookie);
     let lines = request.send().await.unwrap().text().await.unwrap();
-    assert!(lines.starts_with("[\"w\",{") && lines.lines().count() >= 3, "{lines}");
+    assert!(
+        lines.starts_with("[\"w\",{") && lines.lines().count() >= 3,
+        "{lines}"
+    );
 
     // The query of the player, see `web/src/features/replay/api.ts`.
     let sql = "SELECT toString(uuid), event, toUnixTimestamp64Milli(timestamp),
@@ -195,14 +212,22 @@ async fn events_go_in_and_come_out() {
          FROM events
          WHERE $session_id = {session} AND timestamp >= toDateTime({from}) AND timestamp <= toDateTime({to})
          ORDER BY timestamp LIMIT 5000";
-    let one = "SELECT properties FROM events WHERE $session_id = {session} AND toString(uuid) = {uuid}
+    let one =
+        "SELECT properties FROM events WHERE $session_id = {session} AND toString(uuid) = {uuid}
          AND timestamp >= toDateTime({from}) AND timestamp <= toDateTime({to}) LIMIT 1";
     let query = async |sql: &str| {
         let values = json!({"session": session, "uuid": clicked["uuid"],
             "from": "2020-01-01T10:00:00.123Z", "to": "2099-01-01T10:00:00.123Z"});
         let query = json!({"query": {"kind": "HogQLQuery", "query": sql, "values": values}, "refresh": "force_blocking"});
-        let request = http.post(format!("{url}/api/environments/{team}/query/")).header("cookie", &cookie);
-        let answer = request.header("origin", &url).json(&query).send().await.unwrap();
+        let request = http
+            .post(format!("{url}/api/environments/{team}/query/"))
+            .header("cookie", &cookie);
+        let answer = request
+            .header("origin", &url)
+            .json(&query)
+            .send()
+            .await
+            .unwrap();
         let status = answer.status();
         let body: Value = answer.json().await.unwrap();
         assert_eq!(status, 200, "{body}");
@@ -210,8 +235,17 @@ async fn events_go_in_and_come_out() {
     };
     let row = until("events of the session", async || query(sql).await).await;
     assert_eq!(row[0], clicked["uuid"]);
-    assert!(row[2].as_i64().or_else(|| row[2].as_str()?.parse().ok()).is_some(), "{row}");
-    assert_eq!((&row[3], &row[4]), (&json!("https://example.com/a"), &json!("Buy")));
+    assert!(
+        row[2]
+            .as_i64()
+            .or_else(|| row[2].as_str()?.parse().ok())
+            .is_some(),
+        "{row}"
+    );
+    assert_eq!(
+        (&row[3], &row[4]),
+        (&json!("https://example.com/a"), &json!("Buy"))
+    );
     let properties = query(one).await.unwrap()[0].clone();
     assert!(properties.to_string().contains("$el_text"), "{properties}");
 
