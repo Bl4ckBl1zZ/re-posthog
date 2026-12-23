@@ -34,7 +34,7 @@ test("an experiment from the draft to the variant for everybody", async ({ page,
   await dialog.getByRole("textbox", { name: "Name" }).fill("Paid orders");
   await dialog.getByRole("combobox", { name: /^Event/ }).click();
   // No event has this name yet.
-  await page.keyboard.type("order paid");
+  await page.getByRole("combobox", { name: "Search events and actions" }).fill("order paid");
   await page.getByRole("option", { name: /^order paid/ }).click();
   await dialog.getByRole("button", { name: "Save metric" }).click();
   await expect(dialog).toHaveCount(0);
