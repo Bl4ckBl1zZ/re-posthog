@@ -37,6 +37,7 @@ app-experiments = { path = "crates/experiments" }
 app-flags = { path = "crates/flags" }
 app-ingest = { path = "crates/ingest" }
 app-jobs = { path = "crates/jobs" }
+app-logs = { path = "crates/logs" }
 app-migrate = { path = "crates/migrate" }
 app-persons = { path = "crates/persons" }
 app-product = { path = "crates/product" }

@@ -35,6 +35,10 @@ const CLICKHOUSE: [(&str, &str); 8] = [
         include_str!("../../../migrations/clickhouse/0004_errors.sql"),
     ),
     (
+        "0005_logs",
+        include_str!("../../../migrations/clickhouse/0005_logs.sql"),
+    ),
+    (
         "0006_ai",
         include_str!("../../../migrations/clickhouse/0006_ai.sql"),
     ),

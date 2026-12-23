@@ -351,6 +351,7 @@ async fn background(
     handlers.extend(app_flags::jobs());
     handlers.extend(app_ingest::jobs());
     handlers.extend(app_jobs::jobs());
+    handlers.extend(app_logs::jobs());
     handlers.extend(app_persons::jobs());
     handlers.extend(app_product::jobs());
     handlers.extend(app_query::jobs());
@@ -371,6 +372,7 @@ async fn background(
     start!("experiments", app_experiments::run);
     start!("flags", app_flags::run);
     start!("ingestion", app_ingest::run);
+    start!("logs", app_logs::run);
     start!("persons", app_persons::run);
     start!("insights", app_product::run);
     start!("queries", app_query::run);
