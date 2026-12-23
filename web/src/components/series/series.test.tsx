@@ -11,7 +11,9 @@ import { type BreakdownFilter, breakdownsOf } from './breakdown'
 import { BreakdownPicker } from './breakdown-picker'
 import {
   completeSeries,
+  type EventGroup,
   type EventsNode,
+  isEventGroup,
   isSeriesComplete,
   mathOptions,
   seriesLetter,
@@ -272,3 +274,51 @@ test('other stored forms of filter groups work too', () => {
   expect(groups).toEqual({ type: 'OR', values: [{ type: 'OR', values: [chrome] }, group] })
   expect(completeGroups(groups)).toEqual(groups)
 })
+
+test('several events are one series, with one measure and filters of their own', async () => {
+  const { user, last } = editSeries([{ ...view, math: 'dau', properties: [chrome] }], { canCombine: true })
+  await user.click(screen.getByRole('button', { name: 'More for A' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Combine with another event' }))
+  // "All events" with another one would be all events.
+  expect(await screen.findByRole('option', { name: 'Signed up' })).toBeTruthy()
+  expect(screen.queryByRole('option', { name: 'All events' })).toBeNull()
+  await user.click(screen.getByRole('option', { name: 'Signed up' }))
+  const both = [
+    { ...view, math: 'dau', properties: [chrome] },
+    { kind: 'ActionsNode', id: 32, name: 'Signed up', math: 'dau' },
+  ]
+  expect(last.value).toEqual([{ kind: 'GroupNode', operator: 'OR', name: '$pageview, Signed up', math: 'dau', nodes: both }])
+
+  await pick(user, 'Count of A', 'Total count')
+  expect(last.value).toEqual([
+    {
+      kind: 'GroupNode',
+      operator: 'OR',
+      name: '$pageview, Signed up',
+      nodes: [{ ...view, properties: [chrome] }, { kind: 'ActionsNode', id: 32, name: 'Signed up' }],
+    },
+  ])
+  await user.click(screen.getByRole('button', { name: 'Or another event' }))
+  await user.click(await screen.findByRole('option', { name: '$pageleave' }))
+  expect((last.value[0] as EventGroup).nodes).toHaveLength(3)
+  await user.click(screen.getByRole('button', { name: 'Remove event 1 of A' }))
+  await user.click(screen.getByRole('button', { name: 'Remove event 1 of A' }))
+  expect(last.value).toEqual([{ kind: 'EventsNode', event: '$pageleave' }])
+})
+
+test('a copied series of several events keeps what this app does not know', () => {
+  const stored = {
+    kind: 'GroupNode', operator: 'OR', version: 2, custom_name: 'Signs of life', math: 'sum', math_property: 'amount',
+    nodes: [view, { ...view, event: '$pageleave', version: 1 }],
+  } as unknown as EventGroup
+  expect(isEventGroup(stored)).toBe(true)
+  expect(withMath(stored, 'avg')).toEqual({
+    ...stored, math: 'avg',
+    nodes: [{ ...view, math: 'avg' }, { ...view, event: '$pageleave', version: 1, math: 'avg' }],
+  })
+  expect(isEventGroup({ ...stored, operator: 'AND' })).toBe(false)
+  expect(isEventGroup({ ...stored, nodes: [{ kind: 'DataWarehouseNode' }] })).toBe(false)
+  const unfinished = { ...stored, nodes: [{ ...view, properties: [chrome, { type: 'event', key: 'a', operator: 'exact', value: [] }] }] }
+  expect(completeSeries([unfinished as SeriesNode])).toEqual([{ ...stored, nodes: [{ ...view, properties: [chrome] }] }])
+})
+
