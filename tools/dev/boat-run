@@ -16,7 +16,7 @@ WINTAR=/mnt/c/Windows/System32/tar.exe
 GIT="/mnt/c/Program Files/Git/cmd/git.exe"
 # The user allowed any size and number on 2026-12-23, if none runs idle. The limit
 # of 100 hours for the whole job stays; a large VM uses two in an hour.
-TYPE=large RATE=2 MAX_VMS=12 MAX_HOURS=100 start=1
+TYPE=large RATE=2 MAX_VMS=20 MAX_HOURS=100 start=1
 MIN_PLAN_HOURS=300   # never start a VM below this
 TTL=3600
 MIN_LEFT=1200        # a job starts with at least this many seconds left
