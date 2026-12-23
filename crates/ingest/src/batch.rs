@@ -276,8 +276,9 @@ impl Consumer {
         if is_stuck {
             tracing::error!(
                 starts = u64::from(count) + 1,
-                "the server ended again and again with the same events, so it goes on with less in \
-                 memory. If that does not help, give it more memory until they are stored"
+                "the server was started again and again before these events were stored, so it goes \
+                 on with less in memory. If it was killed for lack of memory and this does not \
+                 help, give it more until they are stored"
             );
         }
         is_stuck
@@ -968,8 +969,9 @@ impl Consumer {
                 }));
             }
         }
-        // A later attempt can have rows of another size, from another GeoIP database.
-        if !plan.is_closed && (insert > 0 || rows.len() > limit / 2) {
+        // A later attempt can have rows of another size, from another GeoIP database, or because it
+        // shows more persons than a careful one.
+        if !plan.is_closed && (insert > 0 || rows.len() > limit / 2 || self.is_careful) {
             plan.is_closed = true;
             let save = async |_| self.plan_file.save(token, plan).await;
             until_done("plan", self.options.retry, save).await;

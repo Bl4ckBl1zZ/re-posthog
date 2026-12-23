@@ -440,8 +440,11 @@ async fn small_values_of_an_ai_event_do_not_fill_the_memory() {
 /// The same with more than a million different names, which are looked up in a map.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn many_names_of_an_ai_event_do_not_fill_the_memory() {
-    let names: Vec<_> = (0..1_250_000).map(|n| format!("\"{n:x}\":0")).collect();
-    let names = names.join(",");
+    // The list is gone before anything is measured.
+    let names = {
+        let names: Vec<_> = (0..1_250_000).map(|n| format!("\"{n:x}\":0")).collect();
+        names.join(",")
+    };
     for place in ["$set", "$set_once", "$unset", "$groups", ""] {
         println!("{place}");
         let world = world(|_| {}).await;
