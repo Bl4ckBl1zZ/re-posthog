@@ -2,6 +2,7 @@
 //! that a batch that is sent again after a crash is recognised.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::hash::{Hash as _, Hasher as _};
 
 use app_core::ids::TeamId;
@@ -23,6 +24,9 @@ pub const ORIGINAL_TIMESTAMP: &str = "posthog.original_timestamp";
 /// Longer names and values are not suggested in filters.
 const MAX_SUGGESTED: usize = 256;
 const ROW_OVERHEAD: usize = 512;
+/// Of all suggestions of a batch, once as they are and once as rows. The others come again with
+/// later logs, or are missing in the lists of filters. No log is lost by it.
+const MAX_SUGGESTIONS: usize = 32 << 20;
 
 type Attributes = BTreeMap<String, String>;
 
@@ -42,6 +46,8 @@ pub struct Rows {
     /// Limits of rules that leave out a part.
     pub buckets: Buckets,
     suggestions: BTreeMap<Suggestion, (u64, i64)>,
+    /// About the bytes of all suggestions.
+    suggested: usize,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -641,11 +647,15 @@ impl Rows {
         if key.is_empty() || key.len() > MAX_SUGGESTED {
             return;
         }
-        let value = if value.len() > MAX_SUGGESTED {
-            ""
-        } else {
-            value
+        // The name of the service is in each of them, and can have megabytes.
+        let short = |text| {
+            if str::len(text) > MAX_SUGGESTED {
+                ""
+            } else {
+                text
+            }
         };
+        let (value, service) = (short(value), short(service));
         let suggestion = Suggestion {
             team,
             kind,
@@ -654,13 +664,25 @@ impl Rows {
             value: value.into(),
             service: service.into(),
         };
-        let entry = self.suggestions.entry(suggestion).or_insert((0, 0));
+        let entry = match self.suggestions.entry(suggestion) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(place) => {
+                let texts = key.len() + value.len() + service.len();
+                let size = ROW_OVERHEAD + texts * 2;
+                if self.suggested + size > MAX_SUGGESTIONS {
+                    return;
+                }
+                self.suggested += size;
+                place.insert((0, 0))
+            }
+        };
         entry.0 += count;
         entry.1 = entry.1.max(expires_at);
     }
 
     pub fn suggestions(&mut self) -> Vec<u8> {
         let mut rows = vec![];
+        self.suggested = 0;
         for (row, (count, expires_at)) in std::mem::take(&mut self.suggestions) {
             let row = json!({
                 "team_id": row.team, "attribute_type": row.kind, "hour": row.hour,
@@ -729,4 +751,33 @@ fn level_in(body: &str) -> Option<&'static str> {
         "levelname",
     ];
     keys.iter().find_map(|key| level(body.get(key)?.as_str()?))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// A long name of a service is not repeated for each attribute.
+    #[test]
+    fn suggestions_of_a_batch_have_a_limit() {
+        let mut rows = Rows::default();
+        let service = "s".repeat(50_000);
+        for n in 0..1000 {
+            rows.count("log", TeamId(1), &service, 0, &format!("k{n}"), "v", (1, 0));
+        }
+        let bytes = rows.suggestions().len();
+        assert!((10_000..1_000_000).contains(&bytes), "{bytes}");
+
+        for n in 0..200_000 {
+            rows.count("log", TeamId(1), "s", 0, &format!("k{n}"), "v", (1, 0));
+        }
+        // One that is there is still counted.
+        rows.count("log", TeamId(1), "s", 0, "k0", "v", (1, 0));
+        let text = String::from_utf8(rows.suggestions()).unwrap();
+        assert!((10_000..200_000).contains(&text.lines().count()));
+        assert!(text.contains("\"attribute_count\":2"));
+        rows.count("log", TeamId(1), "s", 0, "new", "v", (1, 0));
+        assert!(!rows.suggestions().is_empty());
+    }
 }
