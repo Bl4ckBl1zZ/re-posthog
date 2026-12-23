@@ -22,6 +22,8 @@ export interface LoadReport {
   acknowledged_pairs: number;
   offered_errors: number;
   acknowledged_errors: number;
+  /** Ids by kind, with `others-per-event`. */
+  acknowledged_others: Record<string, string[]>;
   flags_checked: number;
   statuses: Record<string, Record<string, number>>;
   latency_of_200: Record<string, { count: number; p50_ms: number; p95_ms: number; p99_ms: number; max_ms: number }>;
