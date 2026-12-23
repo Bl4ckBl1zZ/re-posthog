@@ -194,6 +194,7 @@ async fn nobody_is_asked_twice() {
         postgres: fixture.postgres.clone(),
         clickhouse: fixture.get("MIGRATE_SOURCE_CLICKHOUSE_URL").to_owned(),
         database: fixture.name.clone(),
+        trouble: Arc::default(),
     };
     let all = || json!(SURVEYS.map(survey));
     let config = move || async move {

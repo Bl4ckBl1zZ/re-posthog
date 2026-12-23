@@ -14,17 +14,21 @@
 mod back;
 #[path = "../../migrate/tests/common/mod.rs"]
 mod common;
+#[path = "whole_move/rough.rs"]
+mod rough;
 #[path = "whole_move/surveys.rs"]
 mod surveys;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use app_core::clickhouse::{self, ClickHouse};
 use app_core::config::{Config, Hidden};
 use axum::extract::State;
+use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use reqwest::Client;
@@ -167,7 +171,12 @@ fn memory() -> u64 {
 /// One command at the terminal. Returns its exit code, output and findings.
 async fn command(environment: &[(String, String)], args: &[&str]) -> (u8, String, Vec<String>) {
     let mut out = Vec::new();
-    let say: app_migrate::cli::Say = Arc::new(|_| {});
+    let is_told = std::env::var("ROUGH_SAY").is_ok();
+    let say: app_migrate::cli::Say = Arc::new(move |text| {
+        if is_told {
+            println!("  {text}");
+        }
+    });
     memory();
     let start = Instant::now();
     let code = app_migrate::cli::run(
@@ -293,17 +302,17 @@ fn our_clickhouse(database: &str) -> ClickHouse {
 }
 
 impl World {
-    /// `source` has the settings of the old instance. `kind` keeps tests apart.
+    /// `source` has the settings of the old instance. `name` keeps tests apart.
     async fn open(
         is_real: bool,
-        kind: &str,
+        name: &str,
         source: Vec<(String, String)>,
         (old_url, token): (String, String),
     ) -> Self {
         let name = if is_real {
-            NAME.to_owned()
+            name.to_owned()
         } else {
-            format!("{NAME}_{kind}_{}", lane("CLICKHOUSE_DATABASE"))
+            format!("{name}_dry_{}", lane("CLICKHOUSE_DATABASE"))
         };
         let dir = PathBuf::from(lane("LANE_DIR")).join(&name);
         let is_fresh = !is_real || std::env::var("WHOLE_MOVE_FRESH").is_ok();
@@ -822,7 +831,7 @@ async fn real() {
         ("API_KEY", of("api_key")),
     ];
     let source = source.map(|(name, value)| (format!("MIGRATE_SOURCE_{name}"), value));
-    let world = World::open(true, "", source.to_vec(), (of("base_url"), of("token"))).await;
+    let world = World::open(true, NAME, source.to_vec(), (of("base_url"), of("token"))).await;
     let wanted = std::env::var("WHOLE_MOVE").unwrap_or_else(|_| STEPS.join(","));
     let unknown = wanted.split(',').find(|one| !STEPS.contains(one));
     assert!(
@@ -846,9 +855,32 @@ struct StandIn {
     store: PathBuf,
     /// The same store over HTTP, for `stand_in`.
     copy: Option<String>,
+    trouble: Arc<Trouble>,
+}
+
+/// What is wrong with the old server for a while.
+#[derive(Default)]
+struct Trouble {
+    /// 1: takes nothing. 2: of three requests with events, two get no answer, although one of
+    /// these is stored.
+    kind: AtomicU64,
+    requests: AtomicU64,
+    /// Milliseconds before each answer.
+    slow: AtomicU64,
 }
 
 impl StandIn {
+    /// By the clock of its database: ours can be another one.
+    async fn now(&self) -> String {
+        let ask = Client::new()
+            .post(&self.clickhouse)
+            .header("x-clickhouse-user", &self.database)
+            .header("x-clickhouse-key", common::PASSWORD)
+            .body("SELECT toString(now64(6, 'UTC'))");
+        let now = ask.send().await.unwrap().text().await.unwrap();
+        now.trim().to_owned()
+    }
+
     async fn insert(&self, table: &str, rows: String) {
         let insert = Client::new()
             .post(&self.clickhouse)
@@ -923,7 +955,18 @@ async fn take_recording(State(old): State<StandIn>, body: axum::body::Bytes) -> 
 /// Two requests must not make the same person.
 static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-async fn take(State(old): State<StandIn>, body: axum::body::Bytes) -> Json<Value> {
+async fn take(
+    State(old): State<StandIn>,
+    body: axum::body::Bytes,
+) -> Result<Json<Value>, StatusCode> {
+    let trouble = &old.trouble;
+    tokio::time::sleep(Duration::from_millis(trouble.slow.load(SeqCst))).await;
+    let request = trouble.requests.fetch_add(1, SeqCst) % 3;
+    let answer = match (trouble.kind.load(SeqCst), request) {
+        (1, _) | (2, 0) => return Err(StatusCode::SERVICE_UNAVAILABLE),
+        (2, 1) => Err(StatusCode::GATEWAY_TIMEOUT),
+        _ => Ok(Json(json!({"status": "Ok"}))),
+    };
     let body = read_json(&body);
     let mut rows = String::new();
     let _one = ONE.lock().await;
@@ -932,12 +975,14 @@ async fn take(State(old): State<StandIn>, body: axum::body::Bytes) -> Json<Value
         let id = &event["distinct_id"];
         let id = id.as_str().or(event["properties"]["distinct_id"].as_str());
         let id = id.unwrap();
+        let time = event["timestamp"].as_str().unwrap();
+        let time: chrono::DateTime<chrono::Utc> = time.parse().unwrap();
         let person: Uuid = sqlx::query_scalar(
             "WITH old AS (SELECT p.uuid FROM posthog_person p JOIN posthog_persondistinctid d \
                  ON d.person_id = p.id WHERE d.team_id = 1 AND d.distinct_id = $1), \
              made AS (INSERT INTO posthog_person (id, uuid, team_id, created_at, properties, \
                  is_identified, version, is_deleted) \
-                 SELECT (SELECT max(id) + 1 FROM posthog_person), $2, 1, now(), $3, false, 0, false \
+                 SELECT (SELECT max(id) + 1 FROM posthog_person), $2, 1, $4, $3, false, 0, false \
                  WHERE NOT EXISTS (SELECT 1 FROM old) RETURNING id, uuid), \
              named AS (INSERT INTO posthog_persondistinctid \
                  (id, distinct_id, person_id, team_id, version, is_deleted) \
@@ -951,6 +996,8 @@ async fn take(State(old): State<StandIn>, body: axum::body::Bytes) -> Json<Value
             Value::Null => json!({}),
             set => set.clone(),
         })
+        // Of the event, as there. A deletion here can be older than its arrival.
+        .bind(time)
         .fetch_one(&old.postgres)
         .await
         .unwrap();
@@ -973,11 +1020,7 @@ async fn take(State(old): State<StandIn>, body: axum::body::Bytes) -> Json<Value
             let gone = sqlx::query(gone).bind(before).bind(person);
             gone.execute(&old.postgres).await.unwrap();
         }
-        let now = chrono::Utc::now()
-            .format("%Y-%m-%d %H:%M:%S%.6f")
-            .to_string();
-        let time = event["timestamp"].as_str().unwrap();
-        let time: chrono::DateTime<chrono::Utc> = time.parse().unwrap();
+        let now = old.now().await;
         let row = json!({
             "uuid": event["uuid"], "event": event["event"], "team_id": 1, "distinct_id": id,
             "properties": event["properties"].to_string(), "person_id": person,
@@ -988,7 +1031,7 @@ async fn take(State(old): State<StandIn>, body: axum::body::Bytes) -> Json<Value
         rows += &format!("{row}\n");
     }
     old.insert("sharded_events", rows).await;
-    Json(json!({"status": "Ok"}))
+    answer
 }
 
 /// The fixtures as an old instance that answers over HTTP. Returns its address.
@@ -997,11 +1040,13 @@ async fn old_server(
     store: PathBuf,
     copy: Option<String>,
     listen: &str,
+    trouble: Arc<Trouble>,
 ) -> String {
     std::fs::create_dir_all(store.join("posthog/session_recordings/30d")).unwrap();
     let old = StandIn {
         store,
         copy,
+        trouble,
         postgres: fixture.postgres.clone(),
         clickhouse: fixture.get("MIGRATE_SOURCE_CLICKHOUSE_URL").to_owned(),
         database: fixture.name.clone(),
@@ -1043,16 +1088,25 @@ async fn stand_in() {
     let store = tempfile::tempdir().unwrap();
     let copy = std::env::var("STAND_IN_STORE").ok();
     let listen = std::env::var("STAND_IN_LISTEN").unwrap();
-    old_server(&fixture, store.path().to_owned(), copy, &listen).await;
+    old_server(
+        &fixture,
+        store.path().to_owned(),
+        copy,
+        &listen,
+        Arc::default(),
+    )
+    .await;
     println!("STAND-IN READY");
     std::future::pending::<()>().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn dry_run() {
-    let fixture = common::Fixture::real("whole_move").await;
+/// The fixtures and the stand-in, before the first step.
+async fn made_up(name: &str) -> (World, Arc<Trouble>, impl Sized) {
+    let fixture = common::Fixture::real(name).await;
     let store = tempfile::tempdir().unwrap();
-    let url = old_server(&fixture, store.path().to_owned(), None, "127.0.0.1:0").await;
+    let trouble = Arc::new(Trouble::default());
+    let path = store.path().to_owned();
+    let url = old_server(&fixture, path, None, "127.0.0.1:0", trouble.clone()).await;
 
     let mut source = fixture.environment.clone();
     source.retain(|(name, _)| name.starts_with("MIGRATE_SOURCE_"));
@@ -1064,7 +1118,13 @@ async fn dry_run() {
         source.push((format!("MIGRATE_SOURCE_STORE_3_{name}"), value));
     }
     let token = "phc_FixtureProjectTokenOne".to_owned();
-    let world = World::open(false, "dry", source, (url, token)).await;
+    let world = World::open(false, name, source, (url, token)).await;
+    (world, trouble, (store, fixture))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dry_run() {
+    let (world, _, _store) = made_up(NAME).await;
     for step in STEPS {
         world.step(step).await;
     }

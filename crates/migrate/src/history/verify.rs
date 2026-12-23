@@ -30,6 +30,13 @@ pub const LATE: (Severity, &str) = (
     Severity::Blocker,
     "events that have arrived at the source since the last copy. Run `migrate copy --events` again",
 );
+/// Only while a migration is being finished: `history::direct` counts them, and the finish says
+/// how to bring them. With clients that still send there the end would never come.
+const DIRECT: (Severity, &str) = (
+    Severity::Info,
+    "left out: clients have sent them to the source after the end of the migration had begun. \
+     The next `migrate cutover --finish` brings them",
+);
 const NOT_TEXT: (Severity, &str) = (
     Severity::Info,
     "events with bytes that are not text. Their names or ids differ, so they were not compared",
@@ -434,6 +441,10 @@ async fn look_at(
             })
             .unzip();
         let reasons = filter.reasons(team, day, &events).await?;
+        let finishing = history
+            .finishing
+            .filter(|_| history.target.mirror.is_some());
+        let finishing = finishing.map(|since| since.timestamp_micros());
         for (((key, content, person), event), reason) in keys.into_iter().zip(events).zip(reasons) {
             if let Some(ours) = here.remove(&key) {
                 if ours.newest > 0 {
@@ -457,7 +468,11 @@ async fn look_at(
                 continue;
             }
             let look = found.entry(key.0).or_default();
-            match reason {
+            let is_direct = event
+                .arrived
+                .zip(finishing)
+                .is_some_and(|(at, since)| at > since);
+            match reason.or_else(|| is_direct.then_some(DIRECT)) {
                 Some(reason) if reason.0 < Severity::Blocker => {
                     look.left_out += 1;
                     tally.add(reason, event.uuid);

@@ -171,6 +171,14 @@ is missing or gone (`tests/skipped.rs`, which calls `tools/test/skipped list`). 
 | `app-api::whole_move real` | Needs a real PostHog. The normal run has it with a stand-in: `dry_run` | `tests/reference/session` | Passed on 23 December at 09:39 and, with the way back, at 12:27, with made-up data: `PLAN.md`, and the marks that `session` leaves for each step |
 | `app-api::rehearsal a_real_posthog_is_mirrored_copied_and_compared` | Needs a real PostHog | `tools/test/reference/rehearsal`, `tests/reference/session` | Passed on 23 December at 12:20, by the marks of `session` |
 
+Two clocks: `app-api::whole_move rough::a_lost_event_is_found_whatever_the_clocks_say` runs with each full run on one
+clock. With ours 10 minutes ahead of the old server, or behind with `-600`, after `apt-get install faketime`:
+
+```sh
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="env LD_PRELOAD=$(ls /usr/lib/*/faketime/libfaketime.so.1) \
+  FAKETIME=+600 FAKETIME_DONT_FAKE_MONOTONIC=1" cargo nextest run -p app-api -E "test(a_lost_event_is_found)"
+```
+
 **Browser tests** have no `.only` and no `todo`, and two conditions:
 
 | Test | Skipped | Does it run elsewhere? |

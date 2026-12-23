@@ -17,6 +17,55 @@ pub const HISTORY: [&str; 2] = ["events", "recordings"];
 /// Logs and spans, which not every source has. The end of the migration copies them anyway.
 const LOGS: &str = "logs";
 
+/// The unit of the work of `--finish`. Not done: it was interrupted.
+const FINISHING: &str = "finishing";
+
+/// What does not let `--finish` begin. It repeats all steps, and then all counts: [`open`].
+pub async fn open_to_begin(
+    target: &TargetProgress,
+    without_history: bool,
+) -> Result<Vec<String>, CopyError> {
+    let unit = target.unit(&UnitId::new(STEP, FINISHING)).await?;
+    let returned = app_core::migration::returned_at(target.pool()).await?;
+    let began = |unit: &Unit| -> Option<DateTime<Utc>> {
+        unit.cursor.as_ref()?["began"].as_str()?.parse().ok()
+    };
+    // Before the clients went back it was the end of another move.
+    let unit = unit.filter(|unit| began(unit) > returned);
+    // Nothing kept it from its work then. All that is open now is what it had not repeated yet.
+    if unit
+        .as_ref()
+        .is_some_and(|unit| unit.completed_at.is_none())
+    {
+        return Ok(Vec::new());
+    }
+    let mut open = open(target, without_history).await?;
+    if !without_history {
+        open.retain(|one| !crate::history::says_early(one));
+    }
+    if unit.is_some() {
+        open.retain(|one| !verify::says_new(one));
+    }
+    Ok(open)
+}
+
+/// `--finish` begins its work, or it has come to its end, with whatever result.
+pub async fn note_finishing(target: &TargetProgress, is_over: bool) -> Result<(), CopyError> {
+    let id = UnitId::new(STEP, FINISHING);
+    let old = target.unit(&id).await?.and_then(|unit| unit.cursor);
+    let now = Utc::now();
+    let unit = Unit {
+        cursor: match is_over {
+            true => old,
+            false => Some(serde_json::json!({"began": now})),
+        },
+        completed_at: is_over.then_some(now),
+        ..Unit::default()
+    };
+    target.save(&id, &unit, STEP, &[]).await?;
+    Ok(())
+}
+
 /// What still stands in the way.
 pub async fn open(
     target: &TargetProgress,

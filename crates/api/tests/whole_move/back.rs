@@ -537,9 +537,11 @@ impl World {
             &["copy"][..],
             &["copy", "--events"],
             &["copy", "--recordings"],
+            &["copy", "--logs"],
             &["verify"],
             &["verify", "--events"],
             &["verify", "--recordings"],
+            &["verify", "--logs"],
         ] {
             let args = [args, &["--format", "json"]].concat();
             let (code, _, found) = command(&environment, &args).await;

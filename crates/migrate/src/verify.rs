@@ -38,7 +38,9 @@ use crate::cli::Say;
 use crate::config::Config;
 use crate::convert::{CohortRow as OldCohort, cohort_columns, convert_cohort};
 use crate::copy::{self, CopyError};
-use crate::progress::{Progress as _, TargetProgress, Unit, UnitId};
+use crate::progress::{
+    Finding, Progress as _, Severity, StoredFinding, TargetProgress, Unit, UnitId,
+};
 use crate::report::{Found, Report, Section};
 use crate::source::{Source, SourceError, ident};
 
@@ -54,6 +56,18 @@ pub struct Options {
     pub to: Option<NaiveDate>,
     /// Ask the old server for the results of flags too.
     pub old_flags: bool,
+}
+
+/// Whether the text of a finding says that something can have come or changed at the source since
+/// the copy, so that another copy brings it.
+pub fn says_new(text: &str) -> bool {
+    text.contains("since the copy?")
+}
+
+/// What stands in the way of the end, and another copy may bring.
+pub fn is_new(found: StoredFinding) -> Option<Finding> {
+    let is_open = found.accepted_at.is_none() && found.finding.severity == Severity::Blocker;
+    (is_open && says_new(&found.finding.reason)).then_some(found.finding)
 }
 
 pub async fn run(

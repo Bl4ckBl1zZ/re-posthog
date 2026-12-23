@@ -13,7 +13,7 @@ use crate::copy::{self, CopyError};
 use crate::counts;
 use crate::cutover;
 use crate::history::{self, HistoryError, Step};
-use crate::progress::{MemoryProgress, Progress, ProgressError, TargetProgress};
+use crate::progress::{Finding, MemoryProgress, Progress, ProgressError, TargetProgress};
 use crate::report::{Report, exit};
 use crate::rollback;
 use crate::source::{Gate, Source, SourceError};
@@ -448,6 +448,40 @@ async fn last_events(
     }
 }
 
+/// Compares all but the history, and copies again while there are always others that have come
+/// or changed at the source since the copy. Clients that still send there make some all the time.
+async fn last_persons(
+    config: &Config,
+    source: &Source,
+    target: &TargetProgress,
+    say: &Say,
+    cancel: &CancellationToken,
+) -> Result<(), CliError> {
+    /// Then they are reported.
+    const MOST: usize = 10;
+    let mut last = Vec::new();
+    for _ in 0..MOST {
+        let options = verify::Options::default();
+        let report = Box::pin(verify::run(config, source, target, &options, say)).await?;
+        let new: Vec<Finding> = report
+            .findings
+            .into_iter()
+            .filter_map(verify::is_new)
+            .collect();
+        // Those that a copy does not bring stay the same.
+        if new.is_empty() || new == last {
+            return Ok(());
+        }
+        last = new;
+        let text = "some persons have come or changed at the source since the copy, which is \
+                    repeated";
+        wait(config, say, cancel, text).await?;
+        let options = copy::Options::default();
+        Box::pin(copy::run(config, source, target, options, say)).await?;
+    }
+    Ok(())
+}
+
 async fn wait(
     config: &Config,
     say: &Say,
@@ -642,14 +676,15 @@ async fn work(
             without_history,
         } => {
             let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
-            let mut open = cutover::open(&target, without_history).await?;
-            if finish && !without_history {
-                // Looked at again below.
-                open.retain(|one| !history::says_early(one));
-            }
+            let mut open = if finish {
+                cutover::open_to_begin(&target, without_history).await?
+            } else {
+                cutover::open(&target, without_history).await?
+            };
             if finish && open.is_empty() {
                 let source = connect(config, say, cancel.clone()).await?;
                 let since = history::source_time(&source).await?;
+                cutover::note_finishing(&target, false).await?;
                 // The recordings first, since they can take a while.
                 if !without_history {
                     last_recordings(config, &source, &target, say, &cancel).await?;
@@ -672,16 +707,10 @@ async fn work(
                         last_events(config, &source, &target, say, &cancel, steps).await?;
                     }
                 }
-                Box::pin(verify::run(
-                    config,
-                    &source,
-                    &target,
-                    &verify::Options::default(),
-                    say,
-                ))
-                .await?;
+                last_persons(config, &source, &target, say, &cancel).await?;
                 // The last copy can have found something new.
                 open = cutover::open(&target, without_history).await?;
+                cutover::note_finishing(&target, true).await?;
                 if open.is_empty() {
                     let ours = config.target.as_ref().ok_or(CliError::Usage(NEED_TARGET))?;
                     let direct = if without_history {
@@ -695,9 +724,10 @@ async fn work(
                         writeln!(
                             out,
                             "SOME CLIENTS STILL SEND TO THE OLD INSTANCE: {direct} events have come \
-                             there directly since this began. What comes there from now on is not \
-                             here. Run this command again once they have stopped, such as a day \
-                             after a change of DNS. It brings the rest.\n"
+                             there directly since this began. The latest of them, and what comes \
+                             there from now on, are not here. Run this command again once they \
+                             have stopped, such as a day after a change of DNS. It brings the \
+                             rest.\n"
                         )?;
                     }
                     writeln!(out, "{}", rollback::kept())?;
