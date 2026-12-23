@@ -1,0 +1,35 @@
+# What the reference starts. Left out: CDP and its job database, Temporal,
+# browserless, error tracking, AI, logs, traces, heatmaps, client warnings,
+# livestream. No comparison reads them.
+db
+redis7
+zookeeper
+clickhouse
+kafka
+kafka-init
+objectstorage
+web
+worker
+capture
+replay-capture
+ingestion-analytics-processor
+ingestion-analytics-main-consumer
+ingestion-analytics-historical-consumer
+ingestion-analytics-overflow-consumer
+ingestion-sessionreplay
+recording-api
+property-defs-rs
+personhog-replica
+personhog-router
+personhog-router-leader
+personhog-leader
+personhog-writer
+personhog-identity
+personhog-publisher
+personhog-changelog-relay
+personhog-etcd-init
+personhog-tables-ready
+etcd
+feature-flags
+hypercache-server
+proxy

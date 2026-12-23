@@ -92,6 +92,8 @@ jobs:
             web/e2e/screenshots
             web/test-results
           retention-days: 7
+      - name: Test the comparison with PostHog
+        run: python3 -I -m unittest discover -s tests/differential
   release:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

@@ -1,0 +1,72 @@
+# Reference PostHog
+
+A complete self-hosted PostHog, commit 91bf421c (2026-12-09), for comparisons and
+migration rehearsals. It runs in the distro `rewrite` from PostHog's own
+`docker-compose.hobby.yml` plus `compose.override.yaml` here.
+
+    wsl -d rewrite -e bash tools/test/reference/reference <command>
+
+| Command | |
+|---|---|
+| `pull` | download the images, about 10 GB, once |
+| `prepare` | make the empty installation, once, about half an hour |
+| `run [--set NAME] [--fresh] -- <cmd>` | start, run the command, stop, also when it fails |
+| `up [--set NAME] [--fresh]` / `down` | start and keep / stop |
+| `status` | RAM per service |
+| `wipe [--set NAME]` | delete the data |
+
+Prefer `run`: it cannot be forgotten. One reference runs at a time; it holds a
+7 GB slot, and stops by itself when Windows has less than 8 GB free. Do not wrap
+it in `dev run` or `dev slot`. Do your thinking with it stopped: write a script
+that records everything in one go.
+
+Starting takes 1.5 to 3 min, `prepare` about 35 min. All services together use
+4.7 GB when idle and up to 6.7 GB under the differential runs; web 2 GB, worker 1.5 GB
+and ClickHouse 0.7 GB are the largest. Container limits are peaks per service, so
+their sum (about 11 GB) is above the 7 GB that the slot reserves.
+
+`prepare` migrates the databases, signs up, and keeps that empty installation. If
+it is interrupted, the next one goes on from there. `--fresh` starts from a copy
+of it. A set is one installation's
+data, `main` by default, and stays on disk until `wipe`.
+
+| Port on 127.0.0.1 | |
+|---|---|
+| 20700 | PostHog: app, API, capture, flags, recordings |
+| 20701 / 20702 / 20703 | its Postgres / ClickHouse HTTP / S3 |
+
+`/home/dev/reference/<set>.json` has the address, project token, personal API key
+and login. Everything in it is made up on this machine.
+
+## Migration source
+
+    wsl -d rewrite -e bash tools/test/reference/migration-source create --events 20000 --recordings 60
+    wsl -d rewrite -e bash tools/test/reference/migration-source run -- python3 -I tests/reference/check_source.py
+    wsl -d rewrite -e bash tools/test/reference/migration-source remove
+
+`create` leaves the filled databases on disk with PostHog stopped. The keys for
+direct access are in `/home/dev/reference/source.json`, and what the source
+answered in `source.expected.json`.
+
+## Limits
+- Not started: CDP, Temporal, error tracking, AI, logs, traces, heatmaps,
+  livestream, image export. `services.txt` lists what is.
+- One project per installation: PostHog sells more, and we do not work around it.
+  Licensed features are off, and no `ee/` source is read.
+- `capture`, `flags` and the other Rust and Node images carry no version tag. They
+  are pinned to builds of 2026-12-09, some hours older than the main image.
+- The images report to nobody (`OPT_OUT_CAPTURE`).
+
+## Licences
+Everything is downloaded, nothing is copied into this repository or shipped.
+
+| Image | Licence |
+|---|---|
+| `posthog/posthog` and its Node and Rust services | MIT, except the `ee/` folder inside the main image, which has PostHog's own licence. We have no licence key, so those features stay off |
+| ClickHouse (PostHog's build), ZooKeeper, etcd, SeaweedFS, Caddy | Apache 2.0 |
+| Postgres / Redis 7.2 | PostgreSQL / BSD 3-clause |
+| Redpanda | Business Source License 1.1: free to use, but not to offer as a Kafka service. **Not open source**; PostHog's compose file uses it |
+| GeoLite2 City (a file) | MaxMind's GeoLite terms, from the address PostHog's installer uses |
+
+Images on Docker Hub come from Google's public mirror, because Docker Hub limits
+anonymous downloads. The digests are Docker Hub's.

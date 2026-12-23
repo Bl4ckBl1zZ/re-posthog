@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# A populated PostHog as the source of migration rehearsals (lane G).
+#   wsl -d rewrite -e bash tools/test/reference/migration-source <command>
+#
+#   create [--events N] [--recordings N] [--seed N]   fill it, then stop it; the data stays
+#   run -- <cmd...>   start it, run the command, stop it
+#   up / down         start it and keep it until `down`
+#   remove            delete it and its data
+#
+# While it runs, /home/dev/reference/source.json has every address and key:
+# PostHog on 20700, Postgres on 20701, ClickHouse on 20702, S3 on 20703.
+# source.expected.json next to it has what the source answers.
+# Start from a copy of the data each time: `create` once, rehearse, and
+# `create` again only if the rehearsal wrote to the source.
+{ # bash reads all of this before it runs it, so an edit cannot break a running job
+set -euo pipefail
+here=$(dirname "$(readlink -f "$0")")
+reference() { bash "$here/reference" "$@"; }
+command=${1:-}
+shift || true
+case $command in
+  create) reference run --set source --fresh -- python3 -I "$here/source.py" "$@" ;;
+  run) reference run --set source "$@" ;;
+  up) reference up --set source ;;
+  down) reference down ;;
+  remove) reference wipe --set source ;;
+  *) sed -n '2,15s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac
+exit 0
+}

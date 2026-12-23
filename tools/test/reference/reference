@@ -1,0 +1,267 @@
+#!/usr/bin/env bash
+# A local PostHog to compare with. Runs in the WSL distro `rewrite`:
+#   wsl -d rewrite -e bash tools/test/reference/reference <command>
+#
+#   run [--set NAME] [--fresh] -- <cmd...>  start, run the command, always stop
+#   up [--set NAME] [--fresh]               start and keep it until `down` or Ctrl-C
+#   down                                    stop whatever reference runs
+#   status                                  containers, RAM per service
+#   pull                                    download the images
+#   prepare                                 make the empty installation, once, half an hour
+#   wipe [--set NAME]                       delete the set's data (default: all sets)
+#
+# A set is one installation's data. --fresh puts it back to the empty, already
+# migrated installation. The command gets REFERENCE_CREDENTIALS, a JSON file with
+# the address, project token and API key. Holds a 7 GB `dev slot` while it runs,
+# so other lanes wait: do not keep it up while you write code.
+{ # bash reads all of this before it runs it, so an edit cannot break a running job
+set -euo pipefail
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+
+here=$(dirname "$(readlink -f "$0")")
+repo=$(readlink -f "$here/../../..")
+SOURCE=${POSTHOG_SOURCE:-/mnt/c/Users/user/rewrite/ref/posthog}
+EXPORT=2   # raise it when the export below changes
+COMMIT=91bf421c3992a75773e7b2a5194978f76b57fa22
+HOME_DIR=/home/dev/reference
+STACK=/home/dev/reference/stack
+LOCK=/home/dev/state/reference.lock
+LIMIT_GB=7
+MIN_FREE_MB=8192
+export REFERENCE_PORT=20700 REFERENCE_SET=main REFERENCE_MIGRATE=0 GIT_NO_LAZY_FETCH=1
+
+say() { echo "reference: $*" >&2; }
+die() { say "$@"; exit 2; }
+[[ $(id -un) == dev ]] || die "run as user dev in the distro rewrite"
+
+project() { echo "posthog-ref-${1:-$REFERENCE_SET}"; }
+compose() {
+  docker compose --project-directory "$STACK" -p "$(project)" \
+    -f "$STACK/docker-compose.yml" -f "$STACK/override.yaml" "$@"
+}
+mapfile -t services < <(grep -v '^#' "$repo/tests/reference/services.txt")
+labels=(--filter label=job=rewrite --filter label=reference)
+
+# Files from PostHog's repository, straight from git: the Windows checkout has
+# CRLF line ends and no execute bits. Only the paths named here, never ee/.
+prepare() {
+  mkdir -p "$STACK"/{compose,share}
+  if [[ $(cat "$STACK/commit" 2>/dev/null) != "$COMMIT $EXPORT" ]]; then
+    rm -rf /home/dev/reference/stack/posthog
+    mkdir -p "$STACK/posthog"
+    # Left out: a policy for a role that no self-hosted installation has. It stops
+    # the first start of ClickHouse.
+    git -c "safe.directory=*" -c core.autocrlf=false -c core.eol=lf -C "$SOURCE" archive "$COMMIT" \
+      LICENSE .env.services docker-compose.base.yml docker-compose.hobby.yml \
+      docker posthog/idl posthog/user_scripts \
+      ":(exclude)docker/clickhouse/docker-entrypoint-initdb.d/autoresearch-row-policies.sql" | tar -x -C "$STACK/posthog"
+    cp "$STACK/posthog/docker-compose.base.yml" "$STACK/posthog/.env.services" "$STACK/"
+    cp "$STACK/posthog/docker-compose.hobby.yml" "$STACK/docker-compose.yml"
+    echo "$COMMIT $EXPORT" >"$STACK/commit"
+  fi
+  cp "$repo/tests/reference/compose.override.yaml" "$STACK/override.yaml"
+  # shellcheck disable=SC2016  # expanded in the container
+  printf '%s\n' '#!/bin/bash' 'set -e' 'until (</dev/tcp/clickhouse/9000 && </dev/tcp/db/5432) 2>/dev/null; do sleep 1; done' \
+    '[[ $REFERENCE_MIGRATE == 0 ]] || ./bin/migrate' 'exec ./bin/docker-server' >"$STACK/compose/start"
+  chmod +x "$STACK/compose/start"
+  if [[ ! -f $STACK/.env ]]; then write_env; fi
+  # feature-flags does not start without a GeoIP file. The synthetic traffic only
+  # uses documentation addresses, which no such file knows.
+  if [[ ! -s $STACK/share/GeoLite2-City.mmdb ]]; then
+    curl -fsSL --retry 5 https://mmdbcdn.posthog.net/ -o "$STACK/share/geo.br"
+    node -e 'const z=require("zlib"),f=require("fs"),d=process.argv[1];f.writeFileSync(d+"/geo.tmp",z.brotliDecompressSync(f.readFileSync(d+"/geo.br")))' "$STACK/share"
+    grep -qa 'MaxMind.com' "$STACK/share/geo.tmp" || die "the GeoIP download is damaged"
+    mv "$STACK/share/geo.tmp" "$STACK/share/GeoLite2-City.mmdb"
+  fi
+}
+
+# Random keys for this machine only. They never leave the distro.
+write_env() {
+  local key
+  (
+    umask 077
+    {
+      for key in POSTHOG_SECRET BROWSERLESS_SECRET INTERNAL_REQUEST_TOKEN RECORDING_API_JWT_SECRET \
+        OBJECT_STORAGE_{,REPLAY_,CYMBAL_}{ACCESS_KEY_ID,SECRET_ACCESS_KEY}; do
+        echo "$key=$(openssl rand -hex 32)"
+      done
+      echo "ENCRYPTION_SALT_KEYS=$(openssl rand -hex 16)"
+      echo "CDP_SEALED_STATE_KEYS=$(openssl rand -base64 24)"
+      echo "DOMAIN=127.0.0.1:$REFERENCE_PORT"
+      echo "CADDY_HOST=http://"
+      echo "REGISTRY_URL=ghcr.io/posthog/posthog"
+      echo "POSTHOG_APP_TAG=$COMMIT"
+      echo "OPT_OUT_CAPTURE=true"
+    } >"$STACK/.env"
+  )
+}
+
+free_mb() { dev watch-load --once 2>/dev/null | sed -n 's/^win_free=\([0-9]*\)MB$/\1/p'; }
+
+# Containers and networks of every set. Data stays in the volumes.
+stop_all() {
+  local ids name
+  mapfile -t ids < <(docker ps -aq "${labels[@]}")
+  if ((${#ids[@]})); then
+    say "stopping ${#ids[@]} containers"
+    # A service killed at its memory limit comes back and hides that data is late.
+    docker inspect --format '{{.State.OOMKilled}} {{.RestartCount}} {{.Name}}' "${ids[@]}" |
+      awk '$1 == "true" || $2 > 3 { print "reference: WARNING out of memory: " $1 ", restarts: " $2 ", " $3 }' >&2
+    # Restarts off first, or a service that fails while the others stop comes back.
+    docker update --restart=no "${ids[@]}" >/dev/null || true
+    docker stop -t 30 "${ids[@]}" >/dev/null || say "some containers did not stop in time"
+    docker rm -f -v "${ids[@]}" >/dev/null
+  fi
+  while read -r name; do docker network rm "$name" >/dev/null; done \
+    < <(docker network ls --format '{{.Name}}' "${labels[@]}")
+}
+
+volumes_of() { docker volume ls -q --filter label=job=rewrite --filter "label=reference=${1:?}"; }
+
+wipe_set() {
+  local volumes
+  mapfile -t volumes < <(volumes_of "${1:?}")
+  if ((${#volumes[@]})); then docker volume rm "${volumes[@]}" >/dev/null; fi
+  rm -f "${HOME_DIR:?}/${1:?}.json" "${HOME_DIR:?}/${1:?}.expected.json"
+}
+
+# copy_set <from> <to>: both stopped.
+copy_set() {
+  local volume target
+  wipe_set "$2"
+  while read -r volume; do
+    target=$(project "$2")_${volume#"$(project "$1")_"}
+    docker volume create --label job=rewrite --label lane=h --label "reference=$2" \
+      --label "com.docker.compose.project=$(project "$2")" \
+      --label "com.docker.compose.volume=${volume#"$(project "$1")_"}" "$target" >/dev/null
+    sudo -n cp -a "/var/lib/docker/volumes/$volume/_data/." "/var/lib/docker/volumes/$target/_data/"
+  done < <(volumes_of "$1")
+  cp "$HOME_DIR/$1.json" "$HOME_DIR/$2.json"
+}
+
+start_stack() {
+  local began=$SECONDS bad ids
+  REFERENCE_SET=$1 REFERENCE_MIGRATE=1
+  # Checking 4,000 migrations that are done takes PostHog 4 minutes.
+  if [[ -f $HOME_DIR/$1.json ]]; then REFERENCE_MIGRATE=0; fi
+  export REFERENCE_SET REFERENCE_MIGRATE
+  say "starting set $1"
+  compose up -d --no-build --quiet-pull "${services[@]}" >"$HOME_DIR/up.log" 2>&1 ||
+    { tail -30 "$HOME_DIR/up.log" >&2; return 1; }
+  until curl -fsS -o /dev/null --max-time 5 "http://127.0.0.1:$REFERENCE_PORT/_health" 2>/dev/null; do
+    ((SECONDS - began < 3600)) || { say "PostHog did not start in an hour"; return 1; }
+    sleep 2
+  done
+  # A stopped service would only show up later as missing data.
+  sleep 3
+  bad=$(compose ps -a --format '{{.Service}} {{.State}} {{.ExitCode}}' | awk '$2 != "running" && !($2 == "exited" && $3 == 0)')
+  if [[ -n $bad ]]; then say "not running: $bad"; return 1; fi
+  mapfile -t ids < <(compose ps -q)
+  docker update --restart=no "${ids[@]}" >/dev/null
+  python3 -I "$here/setup.py" "http://127.0.0.1:$REFERENCE_PORT" "$HOME_DIR/$1.json" "$STACK/.env"
+  say "ready after $((SECONDS - began)) s, credentials in $HOME_DIR/$1.json"
+}
+
+# Stops the job when Windows runs short of memory.
+watchdog() {
+  local free
+  while sleep 20; do
+    free=$(free_mb) || continue
+    if [[ -n $free ]] && ((free < MIN_FREE_MB)); then
+      say "Windows has only $free MB free, stopping"
+      kill -TERM "$1"
+      return
+    fi
+  done
+}
+
+# Inside the slot. The parent process stops the containers afterwards.
+inside() {
+  local set=$1 fresh=$2 child code=0
+  shift 2
+  prepare
+  watchdog $$ &
+  if [[ -z $(volumes_of template) || ! -f $HOME_DIR/template.json ]]; then
+    say "first use: creating the empty installation, this takes about half an hour"
+    # Continues where an interrupted first use stopped: migrations can be repeated.
+    start_stack template
+    stop_all
+  fi
+  if [[ $set == template ]]; then return; fi
+  if ((fresh)) || [[ -z $(volumes_of "$set") ]]; then copy_set template "$set"; fi
+  start_stack "$set"
+  export REFERENCE_CREDENTIALS=$HOME_DIR/$set.json
+  "$@" &
+  child=$!
+  trap 'kill -TERM "$child" 2>/dev/null' TERM INT HUP
+  wait "$child" || code=$?
+  exit "$code"
+}
+
+command=${1:-}
+shift || true
+if [[ $command == inside ]]; then inside "$@"; exit 0; fi
+fresh=0
+set=
+while (($#)); do
+  case $1 in
+    --set) set=${2:-}; shift 2; [[ $set =~ ^[a-z][a-z0-9]{0,15}$ && $set != template ]] || die "bad set name" ;;
+    --fresh) fresh=1; shift ;;
+    --) shift; break ;;
+    *) die "unknown option $1" ;;
+  esac
+done
+mkdir -p "$HOME_DIR"
+
+case $command in
+  run | up | prepare)
+    if [[ $command == up ]]; then set -- sleep infinity; fi
+    if [[ $command == prepare ]]; then set=template; set -- true; fi
+    (($#)) || die "no command"
+    exec 5>"$LOCK"
+    flock -n 5 || die "another reference is running, see: reference status"
+    stop_all   # left over after a crash
+    free=$(free_mb)
+    say "Windows has ${free:-unknown} MB free"
+    code=0
+    echo $$ >"$HOME_DIR/holder.pid"
+    trap : TERM INT HUP   # stay alive to stop the containers
+    dev slot --mem "$LIMIT_GB" --lane h --label "reference ${set:-main}: $*" -- \
+      bash "$here/reference" inside "${set:-main}" "$fresh" "$@" || code=$?
+    trap '' TERM INT HUP
+    stop_all
+    say "stopped"
+    exit "$code"
+    ;;
+  down)
+    exec 5>"$LOCK"
+    if ! flock -n 5; then
+      pid=$(cat "$HOME_DIR/holder.pid")
+      pkill -TERM -P "$pid" || true   # the slot process, which ends the job
+      flock -w 120 5 || die "the holder $pid did not stop"
+    fi
+    stop_all
+    ;;
+  status)
+    mapfile -t ids < <(docker ps -q "${labels[@]}")
+    if ((${#ids[@]} == 0)); then echo "not running"; exit 0; fi
+    docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' "${ids[@]}" | awk '
+      { v = $2 + 0; if ($2 ~ /GiB/) v *= 1024; if ($2 ~ /KiB/) v /= 1024
+        sub(/^posthog-ref-[a-z0-9]*-/, "", $1); sub(/-1$/, "", $1); total += v
+        printf "%-42s %6d MB\n", $1, v | "sort -k2 -rn" }
+      END { close("sort -k2 -rn"); printf "%-42s %6d MB\n", "total", total }'
+    ;;
+  pull) prepare; REFERENCE_SET=template compose pull --policy missing --quiet "${services[@]}" ;;
+  wipe)
+    exec 5>"$LOCK"
+    flock -n 5 || die "a reference is running"
+    stop_all
+    for name in ${set:-$(docker volume ls "${labels[@]}" --format '{{.Label "reference"}}' | sort -u)}; do
+      wipe_set "$name"
+      say "deleted set $name"
+    done
+    ;;
+  *) sed -n '2,17s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac
+exit 0
+}
