@@ -34,12 +34,12 @@ mod http;
 mod keys;
 mod limits;
 mod login;
-pub mod mail;
 mod me;
 mod organizations;
 mod projects;
 mod teams;
 
+pub use app_core::mail;
 use app_core::password::Hasher;
 use clock::{Clock, RealClock};
 pub use http::remember_peer;

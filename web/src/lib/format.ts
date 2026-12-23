@@ -1,6 +1,8 @@
 const number = new Intl.NumberFormat('en-US')
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 })
-const relative = new Intl.RelativeTimeFormat('en', { numeric: 'auto', style: 'narrow' })
+const short = new Intl.RelativeTimeFormat('en', { numeric: 'auto', style: 'narrow' })
+/** `last mo.` reads badly. */
+const long = new Intl.RelativeTimeFormat('en', { numeric: 'auto', style: 'long' })
 
 export const formatNumber = (value: number) => number.format(value)
 export const formatCompact = (value: number) => compact.format(value)
@@ -37,7 +39,9 @@ export function formatRelative(value: string | Date, now = Date.now()): string {
   if (!isDate(value)) return UNKNOWN
   const seconds = (new Date(value).getTime() - now) / 1000
   for (const [unit, size] of STEPS) {
-    if (Math.abs(seconds) >= size) return relative.format(Math.trunc(seconds / size), unit)
+    if (Math.abs(seconds) < size) continue
+    const format = unit === 'month' || unit === 'year' ? long : short
+    return format.format(Math.trunc(seconds / size), unit)
   }
   return 'just now'
 }

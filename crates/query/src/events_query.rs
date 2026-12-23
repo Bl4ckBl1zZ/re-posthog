@@ -127,7 +127,6 @@ impl EventsQuery {
     pub(crate) fn plan(&self, test_accounts: &Value, rules: &Rules) -> Result<Plan> {
         let clock = &rules.clock;
         for (given, name) in [
-            (self.action_id.is_some(), "actionId"),
             (self.action_steps.is_some(), "actionSteps"),
             (self.source.is_some(), "source"),
         ] {
@@ -187,6 +186,12 @@ impl EventsQuery {
         }
         if self.filter_test_accounts == Some(true) {
             filters.push(properties(test_accounts, Scope::Event, rules)?);
+        }
+        if let Some(id) = self.action_id.as_ref().filter(|id| !id.is_null()) {
+            let number = id.as_i64().or_else(|| id.as_str()?.parse().ok());
+            let number = number
+                .ok_or_else(|| Error::new("`actionId` must be a number.", Span::default()))?;
+            filters.push(call("matchesAction", [number.into()]));
         }
         let names = self.event.iter().chain(self.events.iter().flatten());
         let names = names
@@ -248,13 +253,9 @@ impl EventsQuery {
             };
             order_by.push(default);
         }
-        // Events with the same time must not change places between pages.
-        let by_time = matches!(
-            order_by.first().map(|(expr, _)| &expr.kind),
-            Some(ExprKind::Field(chain)) if chain == &["timestamp"]
-        );
-        if by_time && !grouped {
-            let descending = order_by[0].1;
+        // Events with the same value must not change places between pages.
+        if let Some((_, descending)) = order_by.first().filter(|_| !grouped) {
+            let descending = *descending;
             order_by.push((field(["uuid"]), descending));
         }
 

@@ -20,6 +20,8 @@ struct Person {
 
 impl Person {
     async fn sign_up(url: &str) -> Self {
+        // Or this person gets the id of the one that other tests expect.
+        app_core::testing::seed(&app_core::testing::context()).await;
         let http = Client::new();
         let name = Uuid::new_v4().simple().to_string();
         let answer = http

@@ -111,10 +111,25 @@ fn request(fixture: &Value) -> Request<Body> {
     builder.body(Body::from(body)).unwrap()
 }
 
+/// Numbers of the fixtures that PostHog does not keep as they were sent: it reads JSON without
+/// `float_roundtrip`, which can miss the last bit. We store what the SDK sent.
+const ROUNDED: [(f64, f64); 4] = [
+    (96.07, 96.070_000_000_000_01),
+    (94.1, 94.100_000_000_000_01),
+    (93.11, 93.110_000_000_000_01),
+    (93.1, 93.100_000_000_000_01),
+];
+
 /// PostHog's tools rounded large numbers when they wrote the fixtures.
 fn same(a: &Value, b: &Value) -> bool {
     match (a, b) {
-        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (Value::Number(a), Value::Number(b)) => {
+            let (a, b) = (a.as_f64(), b.as_f64());
+            a == b
+                || ROUNDED
+                    .iter()
+                    .any(|&(kept, sent)| (a, b) == (Some(kept), Some(sent)))
+        }
         (Value::Array(a), Value::Array(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
         }

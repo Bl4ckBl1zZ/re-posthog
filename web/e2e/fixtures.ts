@@ -34,21 +34,21 @@ const TYPES: Record<string, string> = {
 /** Ports of lane `f`. Change it to run the tests in another lane at the same time. */
 const BASE_PORT = Number(process.env.E2E_PORT ?? 20500)
 
-/** What the server sends with every page. A browser reports each violation as an error, which fails the test. */
+/** What `crates/api/src/server.rs` sends with every page. A browser reports each violation as an error, which fails the test. */
 const POLICY = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https:",
-  "font-src 'self' data:",
+  "font-src 'self' data: https:",
   "media-src 'self' data: blob: https:",
   "connect-src 'self'",
   "worker-src 'self' blob:",
-  "frame-src 'self' blob: about:",
+  "frame-src 'self' blob:",
   "object-src 'none'",
-  "base-uri 'self'",
+  "base-uri 'none'",
   "form-action 'self'",
-  "frame-ancestors 'none'",
+  "frame-ancestors 'self'",
 ].join('; ')
 
 /** Serves the built app the way the real server does: files, and `index.html` for pages. */

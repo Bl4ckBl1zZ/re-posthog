@@ -1,7 +1,7 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { Link, Outlet, useRouterState } from '@tanstack/react-router'
 import { Menu as MenuIcon, Search, X } from 'lucide-react'
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 
 import { Button, IconButton } from '@/components/button'
 import { isDialogOpen } from '@/components/dialog'
@@ -12,7 +12,7 @@ import { ConfirmEmailNotice, useMustConfirmEmail } from '@/features/auth/confirm
 import { AccountMenu } from './account-menu'
 import { type FeatureNav, NAV_FOOTER, NAV_GROUPS, NAV_TOP } from './nav'
 import { InFrame } from './root'
-import { useTeamId } from './session'
+import { useMe, useTeamId } from './session'
 import { ProjectSwitcher } from './switcher'
 
 const CommandPalette = lazy(() => import('./command-palette'))
@@ -112,8 +112,12 @@ export function Shell() {
 }
 
 function Sidebar({ onSearch }: { onSearch: () => void }) {
+  const entries = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    entries.current?.querySelector('[aria-current=page]')?.scrollIntoView({ block: 'nearest' })
+  }, [])
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-2">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-2">
       <div className="flex flex-col gap-2 pr-9 md:pr-0">
         <ProjectSwitcher />
       </div>
@@ -125,17 +129,18 @@ function Sidebar({ onSearch }: { onSearch: () => void }) {
           </span>
         </Button>
       </Tooltip>
-      <nav aria-label="Main" className="flex flex-1 flex-col gap-4">
-        {NAV_TOP.length > 0 && <NavList features={NAV_TOP} />}
-        {NAV_GROUPS.map((group) => (
-          <div key={group.label}>
-            <h2 className="px-2 pb-1 text-xs text-muted">{group.label}</h2>
-            <NavList features={group.features} />
-          </div>
-        ))}
-        <div className="mt-auto">
-          <NavList features={NAV_FOOTER} />
+      <nav aria-label="Main" className="flex min-h-0 flex-1 flex-col gap-2">
+        {/* Settings and the account stay in sight on low screens. */}
+        <div ref={entries} className="-mx-2 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-2 py-0.5">
+          {NAV_TOP.length > 0 && <NavList features={NAV_TOP} />}
+          {NAV_GROUPS.map((group) => (
+            <div key={group.label}>
+              <h2 className="px-2 pb-1 text-xs text-muted">{group.label}</h2>
+              <NavList features={group.features} />
+            </div>
+          ))}
         </div>
+        <NavList features={NAV_FOOTER} />
       </nav>
       <div className="border-t border-line pt-2">
         <AccountMenu />
@@ -146,10 +151,12 @@ function Sidebar({ onSearch }: { onSearch: () => void }) {
 
 function NavList({ features }: { features: FeatureNav[] }) {
   const teamId = useTeamId()
+  const { is_staff: isInstanceAdmin = false } = useMe()
   return (
     <ul className="flex flex-col gap-px">
       {features
         .flatMap((feature) => feature.items)
+        .filter((item) => !item.instanceAdmin || isInstanceAdmin)
         .map(({ label, to, icon: Icon }) => (
           <li key={to}>
             <Link

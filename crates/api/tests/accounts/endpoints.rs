@@ -269,6 +269,7 @@ fn cases() -> Vec<Case> {
                 json!({ "replay_retention_days": 0 }),
                 json!({ "test_account_filters": {} }),
                 json!({ "app_urls": ["a\nb"] }),
+                json!({ "app_urls": ["shop.example.com"] }),
                 json!({ "settings": { "api_token": "phc_mine" } }),
                 json!({ "settings": { "x": "\0" } }),
             ]),

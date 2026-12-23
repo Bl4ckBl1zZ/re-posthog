@@ -175,6 +175,32 @@ impl Clock {
 }
 
 impl Clock {
+    /// The range that starts at `text` before this one, such as `-1y`, and is as long.
+    pub fn compared_to(&self, range: &DateRange, text: &str, friendly: bool) -> Option<DateRange> {
+        let start = range.from?;
+        let end = match range.to_inclusive {
+            true => range.to?.checked_add_signed(Duration::microseconds(1))?,
+            false => range.to.unwrap_or(self.now),
+        };
+        let text = match (friendly, text.trim()) {
+            // The same days of the week.
+            (true, "-1m") => "-4w",
+            (true, "-1y") => "-52w",
+            (_, text) => text,
+        };
+        let clock = Clock {
+            now: start,
+            ..*self
+        };
+        let from = clock.parse(text)?.0;
+        let to = self.local(from) + (self.local(end) - self.local(start));
+        Some(DateRange {
+            from: Some(from),
+            to: Some(local_time(to, self.timezone)?),
+            to_inclusive: false,
+        })
+    }
+
     /// The range of the same length before `range`, which came from the same texts. For
     /// `mStart` and similar, the same part of the month before. `None` without a start.
     pub fn previous(
@@ -255,6 +281,26 @@ mod tests {
             timezone,
             week_starts_monday: true,
         }
+    }
+
+    #[test]
+    fn periods_to_compare_with() {
+        let clock = clock(Tz::Europe__Berlin);
+        let range = clock.range(Some("2024-04-01"), Some("2024-04-02"), false);
+        let range = range.unwrap();
+        for (text, friendly, expected) in [
+            // Winter time ended on 31 March.
+            ("-1w", false, "2024-03-24 23:00 2024-03-26 23:00"),
+            ("-1m", false, "2024-02-29 23:00 2024-03-02 23:00"),
+            ("-1m", true, "2024-03-03 23:00 2024-03-05 23:00"),
+            ("-1y", false, "2023-03-31 22:00 2023-04-02 22:00"),
+        ] {
+            let found = clock.compared_to(&range, text, friendly).unwrap();
+            let [from, to] = [found.from, found.to].map(|time| time.unwrap().format("%F %H:%M"));
+            assert_eq!(format!("{from} {to}"), expected, "{text}");
+        }
+        assert_eq!(clock.compared_to(&range, "soon", false), None);
+        assert_eq!(clock.compared_to(&DateRange::default(), "-1w", false), None);
     }
 
     #[test]

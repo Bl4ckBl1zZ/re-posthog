@@ -129,16 +129,16 @@ async fn endpoint_runs_hogql() {
         ])
     );
     assert_eq!(answer["columns"], json!(["event", "timestamp"]));
-    assert_eq!(
-        answer["types"][0],
-        json!(["event", "LowCardinality(String)"])
-    );
+    assert_eq!(answer["types"][0], json!(["event", "String"]));
     assert_eq!(
         (&answer["hasMore"], &answer["is_cached"]),
         (&json!(false), &json!(false))
     );
     let (_, again) = post(&context, &path, Some(&auth), good.clone()).await;
     assert_eq!(again["is_cached"], true);
+    let other = format!("/api/projects/{}/query/", team.id);
+    let (_, same) = post(&context, &other, Some(&auth), good.clone()).await;
+    assert_eq!(same["results"], answer["results"]);
     let mut forced = good.clone();
     forced["refresh"] = "force_blocking".into();
     assert_eq!(
@@ -406,9 +406,11 @@ async fn events_query() {
         ),
         (json!({"where": ["event ="]}), "In `where`, `event =`: "),
         (
-            json!({"actionId": 3}),
-            "`actionId` is not supported in an EventsQuery.",
+            json!({"actionSteps": []}),
+            "`actionSteps` is not supported in an EventsQuery.",
         ),
+        (json!({"actionId": 3}), "There is no such action."),
+        (json!({"actionId": "x"}), "`actionId` must be a number."),
         (
             json!({"personId": "x"}),
             "`personId` must be the uuid of a person.",
@@ -419,6 +421,21 @@ async fn events_query() {
         let error = detail(run(more.clone()).await.unwrap_err());
         assert!(error.starts_with(expected), "{more}: {error}");
     }
+    let action: i64 = sqlx::query_scalar(
+        "INSERT INTO actions (project_id, name, steps) \
+         VALUES ($1, 'Bought', '[{\"event\": \"purchase\"}]') RETURNING id",
+    )
+    .bind(team.project_id)
+    .fetch_one(&context.postgres)
+    .await
+    .unwrap();
+    for id in [json!(action), json!(action.to_string())] {
+        let answer = run(json!({ "actionId": id })).await.unwrap();
+        assert_eq!(answer.results, json!([["purchase"]]));
+    }
+    let person = json!({"select": ["event"], "orderBy": ["person_display_name -- Person DESC"]});
+    let answer = run(person).await.unwrap();
+    assert_eq!(answer.results, json!([["purchase"], ["$pageview"]]));
     // `dStart` is the start of today, not this time of it.
     let now = chrono::Utc::now().format("%F %T").to_string();
     let today = event(team.id, "today", "u3", &now, json!({}));
@@ -801,6 +818,70 @@ async fn previous_period_and_interval() {
         run("SELECT {filters.interval}", json!(null)).await,
         r#"[["week"]]"#
     );
+}
+
+#[tokio::test]
+async fn breakdown_and_compared_period() {
+    let (_, engine, team) = setup(|_| {}).await;
+    let run = async |query: &str, filters: Value, over: Value| {
+        let node = json!({"kind": "HogQLQuery", "query": query, "filters": filters});
+        let mut request = request(node);
+        request.filters_override = Some(over);
+        let answer = engine.run(team.id, request).await;
+        answer.map_or_else(detail, |answer| answer.results.to_string())
+    };
+    let by = "SELECT {filters.breakdown(distinct_id AS 'who', null AS nothing)} AS b, count() FROM events GROUP BY b ORDER BY b";
+    let filter =
+        |name: &str| json!({"breakdownFilter": {"breakdown": name, "breakdown_type": "event"}});
+    let none = json!(null);
+    for (filters, over, expected) in [
+        (filter("who"), &none, r#"[["u1",1],["u2",1]]"#),
+        // One group for all.
+        (json!({}), &none, "[[null,2]]"),
+        (filter("nothing"), &none, "[[null,2]]"),
+        // The dashboard wins.
+        (
+            filter("nothing"),
+            &json!({"breakdown_filter": {"breakdowns": [{"property": "who", "type": "event"}]}}),
+            r#"[["u1",1],["u2",1]]"#,
+        ),
+        (filter("plan"), &none, "has no column for `plan`"),
+        (
+            json!({"breakdownFilter": {"breakdown": [1], "breakdown_type": "cohort"}}),
+            &none,
+            "cannot break down by cohorts",
+        ),
+        (
+            json!({"breakdownFilter": {"breakdowns": [{"property": "a"}, {"property": "b"}]}}),
+            &none,
+            "one breakdown",
+        ),
+    ] {
+        let found = run(by, filters.clone(), over.clone()).await;
+        assert!(found.contains(expected), "{filters} {over}: {found}");
+    }
+    let found = run("SELECT {filters.breakdown}", json!({}), none.clone()).await;
+    assert!(found.contains("without columns"), "{found}");
+    let week = "SELECT {filters.interval('week')}";
+    assert_eq!(run(week, json!({}), none.clone()).await, r#"[["week"]]"#);
+    let day = json!({"interval": "day"});
+    assert_eq!(run(week, json!({}), day).await, r#"[["day"]]"#);
+
+    // u1 was there on 1 March, u2 on 5 March.
+    let before = "SELECT groupArray(distinct_id) FROM events WHERE {filters.previous}";
+    let compared = |to: &str| {
+        json!({"dateRange": {"date_from": "2024-03-08", "date_to": "2024-03-08"},
+            "compareFilter": {"compare": true, "compare_to": to}})
+    };
+    for (to, expected) in [
+        ("-1w", r#"[[["u1"]]]"#),
+        ("-3d", r#"[[["u2"]]]"#),
+        ("-1y", "[[[]]]"),
+        ("soon", "`soon` is not a time to compare with"),
+    ] {
+        let found = run(before, compared(to), none.clone()).await;
+        assert!(found.contains(expected), "{to}: {found}");
+    }
 }
 
 /// ClickHouse's own `ILIKE` and similar need minutes for this, whatever the limit is.

@@ -74,12 +74,12 @@ export async function generate(
 
 /** Undefined if the server could not be asked. */
 export async function check(
-  stack: Stack, accounts: Accounts, team: Team, directory: string, seed: number, settle: number,
+  stack: Stack, accounts: Accounts, team: Team, directory: string, seed: number, settle: number, clockSeconds = 0,
 ): Promise<CheckReport | undefined> {
   const report = join(directory, "check.json");
   const code = await tool(
     "loadcheck",
-    { url: stack.directUrl, team: team.id, token: team.token, run: `run-${seed}`, seed, ledger: join(directory, "ledger.bin"), report, settle },
+    { url: stack.directUrl, team: team.id, token: team.token, run: `run-${seed}`, seed, ledger: join(directory, "ledger.bin"), report, settle, "clock-ms": clockSeconds * 1000 },
     { API_KEY: accounts.apiKey },
   );
   if (code > 1 || !existsSync(report)) return undefined;

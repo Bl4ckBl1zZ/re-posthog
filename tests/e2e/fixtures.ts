@@ -91,8 +91,8 @@ export class Data {
 }
 
 interface Pictures {
-  /** Saves pictures for review, at the width of a desktop and of a phone. */
-  shot: (name: string, options?: { page?: Page; phone?: boolean }) => Promise<void>;
+  /** Saves pictures for review, at the width of a desktop and of a phone. Without `sizes` one, as the page is. */
+  shot: (name: string, options?: { page?: Page; phone?: boolean; sizes?: boolean }) => Promise<void>;
 }
 
 interface Fixtures {
@@ -106,7 +106,11 @@ export const bare = base.extend<Pictures>({
   shot: async ({ page: own }, use, info) => {
     const directory = join(process.env.E2E_RESULTS ?? info.outputDir, "screenshots");
     mkdirSync(directory, { recursive: true });
-    await use(async (name, { page = own, phone = true } = {}) => {
+    await use(async (name, { page = own, phone = true, sizes: isSized = true } = {}) => {
+      if (!isSized) {
+        await page.screenshot({ path: join(directory, `${name}.png`), animations: "disabled" });
+        return;
+      }
       const before = page.viewportSize();
       const sizes = { desktop: { width: 1440, height: 900 }, ...(phone && { phone: { width: 390, height: 844 } }) };
       for (const [size, viewport] of Object.entries(sizes)) {

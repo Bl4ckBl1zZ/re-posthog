@@ -151,6 +151,7 @@ def main():
     parser.add_argument("--sections", type=lambda text: text.split(","), help=f"{','.join(SECTIONS)}, and only when named: more,zone")
     parser.add_argument("--allow-remote", metavar="HOST", help="send to this host although it is not this machine")
     parser.add_argument("--shared-project", action="store_true", help="the project has events of other namespaces")
+    parser.add_argument("--like", help="collect: seed, events, namespace and sections of this recording")
     parser.add_argument("--accepted", default=str(HERE / "accepted.toml"))
     parser.add_argument("--only", type=lambda text: text.split(","), help="faults: which to try; compare: only paths with one of these words, like funnel")
     args = parser.parse_args()
@@ -159,6 +160,10 @@ def main():
     if args.command == "collect":
         if not (args.to and args.output):
             parser.error("collect needs --to and -o")
+        if args.like:
+            like = load(args.like)["meta"]
+            args.seed, args.events, args.ns, args.users = like["seed"], like["events"], like["namespace"], like["users"]
+            args.sections = args.sections or like["sections"]
         pathlib.Path(args.output).unlink(missing_ok=True)   # an old answer must not pass for a new one
         answers = collect(read(args.to), args)
         save(answers, args.output)

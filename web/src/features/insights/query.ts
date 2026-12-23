@@ -254,6 +254,9 @@ export const DISPLAYS = [
   { value: 'ActionsTable', label: 'Table', group: 'total' },
   { value: 'WorldMap', label: 'World map', group: 'total' },
   { value: 'SlopeGraph', label: 'Start and end', group: 'time' },
+  { value: 'BoxPlot', label: 'Spread of a number', group: 'time' },
+  { value: 'CalendarHeatmap', label: 'Hours of the week', group: 'total' },
+  { value: 'TwoDimensionalHeatmap', label: 'Periods by series', group: 'time' },
 ] as const
 
 export const displayOf = (query: InsightQuery): string => query.trendsFilter?.display || 'ActionsLineGraph'

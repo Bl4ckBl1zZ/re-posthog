@@ -30,7 +30,13 @@ const properties = createRoute({
   component: lazyRouteComponent(() => import('./properties-page'), 'PropertyDefinitionsPage'),
 })
 
-export const routes = [events, properties] as const
+const warnings = createRoute({
+  getParentRoute: () => projectRoute,
+  path: 'data-management/ingestion-warnings',
+  component: lazyRouteComponent(() => import('./warnings-page'), 'IngestionWarningsPage'),
+})
+
+export const routes = [events, properties, warnings] as const
 
 declare module '@/app/routes' {
   interface FeatureRoutes {

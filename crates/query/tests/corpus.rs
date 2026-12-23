@@ -6,7 +6,10 @@ mod common;
 use app_core::context::Context;
 use app_core::ids::TeamId;
 use app_core::testing;
-use app_query::hogql::{Cohort, Environment, PropertyOwner, PropertyType};
+use app_query::execute::{Database, Limits, execute};
+use app_query::filters::Filters;
+use app_query::hogql::{Cohort, Environment, Options, PropertyOwner, PropertyType};
+use app_query::hogql::{compile, parse_query};
 use common::{event, insert, person, rows, with};
 use serde_json::json;
 
@@ -491,4 +494,110 @@ async fn star_and_limits() {
     .unwrap();
     assert_eq!((largest.rows.len(), largest.has_more), (50_000, true));
     let _: TeamId = env.team;
+}
+
+/// What saved insights of PostHog have, apart from plain SQL.
+#[tokio::test]
+async fn habits_of_posthog() {
+    let context = common::context().await;
+    let env = team(&context).await;
+    let own = env.team.0;
+    let answer = |question: &str, properties: serde_json::Value| {
+        let time = format!("2024-03-05 1{question}:00:00");
+        event(env.team, "survey sent", "u1", &time, properties)
+    };
+    let survey = [
+        answer(
+            "0",
+            json!({"$survey_id": "s", "$survey_submission_id": "one", "$survey_response_a": "good"}),
+        ),
+        answer(
+            "1",
+            json!({"$survey_id": "s", "$survey_submission_id": "one", "$survey_response_a": "good",
+            "$survey_response_b": ["x", "y"], "$survey_questions": [{"id": "a"}, {"id": "b"}]}),
+        ),
+        answer(
+            "2",
+            json!({"$survey_id": "s", "$survey_response": "old", "$survey_response_1": ["z"]}),
+        ),
+        answer(
+            "3",
+            json!({"$survey_id": "other", "$survey_response": "no"}),
+        ),
+    ];
+    insert(&context.clickhouse, "events", &survey).await;
+    let mine = format!("[[{own}]]");
+    let of_survey = |select: &str| {
+        format!(
+            "SELECT {select} FROM events WHERE uniqueSurveySubmissionsFilter('s') ORDER BY timestamp"
+        )
+    };
+    let first = of_survey("getSurveyResponse(0, 'a')");
+    let by_position = of_survey("getSurveyResponse(0)");
+    let several = of_survey("getSurveyResponse(1, 'b', true)");
+    check(
+        &context,
+        &env,
+        &[
+            ("SELECT DISTINCT team_id FROM events", &mine),
+            ("SELECT count() FROM events WHERE team_id = 1 AND event = 'purchase'", "[[0]]"),
+            ("SELECT count() FROM persons FINAL", "[[2]]"),
+            ("SELECT count() FROM events AS e FINAL WHERE e.event = 'purchase'", "[[2]]"),
+            (
+                "SELECT DISTINCT pdi.person_id = person_id, pdi.person.properties.email FROM events \
+                 WHERE pdi.distinct_id = 'u1' AND event = 'purchase'",
+                r#"[[1,"one@example.com"]]"#,
+            ),
+            (
+                "SELECT session_id, max(is_deleted) FROM raw_session_replay_events \
+                 WHERE min_first_timestamp > '2024-01-01' AND _timestamp > '2024-01-01' GROUP BY session_id",
+                r#"[["s1",0]]"#,
+            ),
+            ("SELECT count() FROM raw_groups", "[[2]]"),
+            (&first, r#"[["good"],["old"]]"#),
+            (&by_position, r#"[["good"],["old"]]"#),
+            (&several, r#"[[["\"x\"","\"y\""]],[["\"z\""]]]"#),
+            (
+                "SELECT <a href={f'https://example.com{properties.$pathname}'} target='_blank'>Open it {event}</a> AS link \
+                 FROM events WHERE properties.$pathname = '/docs'",
+                r#"[[["__hx_tag","a","href","https://example.com/docs","target","_blank","children",["Open it","$pageview"]]]]"#,
+            ),
+            ("SELECT <Sparkline data={[1, 2]} />, sparkline([3])",
+                r#"[[["__hx_tag","Sparkline","data",[1,2]],["__hx_tag","Sparkline","data",[3]]]]"#),
+            ("SELECT recordingButton('s1')", r#"[[["__hx_tag","RecordingButton","sessionId","s1"]]]"#),
+        ],
+    )
+    .await;
+}
+
+/// Without results to compare: they are above, for each part of the language.
+#[tokio::test]
+async fn saved_insights_run() {
+    let context = common::context().await;
+    let mut env = team(&context).await;
+    env.group_types = vec![("organization".into(), 0)];
+    let mut wrong = String::new();
+    let mut count = 0;
+    for hogql in include_str!("saved_insights.txt").split("\n\n").skip(1) {
+        count += 1;
+        let options = Options {
+            filters: Some(Filters::default()),
+            ..Options::default()
+        };
+        let compiled = parse_query(hogql).and_then(|query| compile(&query, &env, &options));
+        let result = match compiled {
+            Err(error) => Err(error.describe(hogql)),
+            Ok(compiled) => {
+                let database = Database::of(&context);
+                let limits = Limits::default();
+                let result = execute(&database, &compiled, env.timezone, limits).await;
+                result.map(drop).map_err(|error| format!("{error:?}"))
+            }
+        };
+        if let Err(error) = result {
+            wrong.push_str(&format!("{hogql}\n  {error}\n"));
+        }
+    }
+    assert!(count > 40, "{count}");
+    assert!(wrong.is_empty(), "{wrong}");
 }

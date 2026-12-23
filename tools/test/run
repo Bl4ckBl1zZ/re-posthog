@@ -44,6 +44,10 @@ uv_tool() {
 case $suite in
   load | crash | persons)
     build
+    # Only for the runs that move the clock.
+    if [[ " $* " == *clock* && -z $(ls /usr/lib/*/faketime/libfaketime.so.1 2>/dev/null) ]]; then
+      sudo apt-get install -y -qq faketime >/dev/null
+    fi
     trap clean EXIT
     node "tests/$suite/run.ts" "$@"
     ;;
@@ -77,7 +81,7 @@ case $suite in
   *)
     sed -n '2,3p' "$0"
     echo "suites: sdk, load [idle|month|bursts|overload|soak], persons, crash, e2e, faults, clean"
-    echo "options: --quick --standin --faults a,b=1 --seed N --minutes N --only NAME"
+    echo "options: --quick --standin --faults a,b=1 --seed N --minutes N --outage SECONDS --only NAME"
     exit 2
     ;;
 esac

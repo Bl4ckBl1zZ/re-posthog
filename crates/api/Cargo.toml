@@ -17,8 +17,11 @@ path = "src/main.rs"
 [dependencies]
 app-ai.workspace = true
 app-core.workspace = true
+app-alerts.workspace = true
+app-errors.workspace = true
 app-capture.workspace = true
 app-definitions.workspace = true
+app-destinations.workspace = true
 app-cohorts.workspace = true
 app-flags.workspace = true
 app-ingest.workspace = true
@@ -67,11 +70,15 @@ utoipa.workspace = true
 utoipa-axum.workspace = true
 uuid.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
 tikv-jemallocator.workspace = true
 
 [dev-dependencies]
 app-core = { workspace = true, features = ["testing"] }
+flate2.workspace = true
 http-body-util.workspace = true
 proptest.workspace = true
 tempfile.workspace = true

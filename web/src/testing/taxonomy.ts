@@ -39,6 +39,25 @@ const GROUP_TYPES: GroupType[] = [
   { group_type: 'company', group_type_index: 0, name_singular: 'Company', name_plural: 'Companies' },
 ]
 
+const perDay = (count: (day: number) => number) => Array.from({ length: 30 }, (_, day) => count(day))
+const WARNINGS = [
+  {
+    type: 'cannot_merge_already_identified',
+    count: 87,
+    last_seen_at: '2026-12-22T12:58:00Z',
+    per_day: perDay((day) => (day * 7) % 6),
+    sample: { uuid: '0195cccc-0000-7000-8000-000000000004', event: '$identify', timestamp: '2026-12-22T13:00:04Z' },
+  },
+  {
+    type: 'group_key_too_long',
+    count: 1,
+    last_seen_at: '2026-12-10T08:00:00Z',
+    per_day: perDay((day) => Number(day === 17)),
+    sample: { uuid: '0195cccc-0000-7000-8000-000000000999', event: '$groupidentify', timestamp: '2026-12-10T08:00:00Z' },
+  },
+  { type: 'something_new', count: 3, last_seen_at: '2026-12-09T08:00:00Z', per_day: perDay(() => 0), sample: {} },
+]
+
 /** Changes of definitions by id. A deleted one is `null`. */
 export const definitionChanges = mockState(() => ({ byId: new Map<string, Record<string, unknown> | null>() }))
 
@@ -68,6 +87,7 @@ export const taxonomy: MockFeature = (world) => {
   const named = <T extends { name: string }>(items: T[], query: URLSearchParams) =>
     page(items.filter(({ name }) => name.toLowerCase().includes((query.get('search') ?? '').toLowerCase())))
   return {
+    'GET /api/projects/:team/ingestion_warnings/': ({ params }) => ({ results: params.team === '7' ? [] : WARNINGS }),
     'GET /api/projects/:team/event_definitions/': ({ query, params }) =>
       named(
         define(

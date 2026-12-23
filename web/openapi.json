@@ -802,6 +802,41 @@
         }
       }
     },
+    "/api/instance/status": {
+      "get": {
+        "summary": "Versions, sizes, and how far everything is behind.",
+        "operationId": "getInstanceStatus",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstanceStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/login/": {
       "post": {
         "tags": [
@@ -1965,6 +2000,1213 @@
             }
           },
           "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/alerts/": {
+      "get": {
+        "tags": [
+          "alerts"
+        ],
+        "operationId": "listAlerts",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "insight",
+            "in": "query",
+            "description": "Only alerts on the insight with this id.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "insight_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_AlertConfiguration"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "operationId": "createAlert",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlertInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertConfiguration"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/alerts/simulate/": {
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Which values of an insight these settings find unusual. Saves nothing.",
+        "operationId": "simulateAlert",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Simulation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimulationResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/alerts/{id}/": {
+      "get": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "With the latest checks.",
+        "operationId": "getAlert",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "checks_date_from",
+            "in": "query",
+            "description": "A time, or how long ago, such as `-24h` or `-7d`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "checks_date_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "checks_limit",
+            "in": "query",
+            "description": "5 if not given, or 500 with a date. At most 500.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "checks_offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertConfiguration"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Also deletes its history.",
+        "operationId": "deleteAlert",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "alerts"
+        ],
+        "operationId": "updateAlert",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlertInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertConfiguration"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/alerts/{id}/destinations/": {
+      "get": {
+        "tags": [
+          "alerts"
+        ],
+        "operationId": "listAlertDestinations",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AlertDestination"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "operationId": "createAlertDestination",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAlertDestination"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertDestinationId"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/alerts/{id}/destinations/delete/": {
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "operationId": "deleteAlertDestinations",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteAlertDestinations"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/alerts/{id}/destinations/webhook/": {
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "The same under PostHog's path for addresses.",
+        "operationId": "createAlertWebhook",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAlertDestination"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertDestinationId"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/alerts/{id}/test-delivery/": {
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Sends a message to everyone who would get one.",
+        "operationId": "testAlert",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertTest"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Nobody gets this alert",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server cannot send e-mail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/subscriptions/": {
+      "get": {
+        "tags": [
+          "subscriptions"
+        ],
+        "summary": "Those that are not deleted, the newest first.",
+        "operationId": "listSubscriptions",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "insight",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "dashboard",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "target_type",
+            "in": "query",
+            "description": "`email` or `slack`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Subscription"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "subscriptions"
+        ],
+        "operationId": "createSubscription",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Subscription"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/subscriptions/{id}/": {
+      "get": {
+        "tags": [
+          "subscriptions"
+        ],
+        "operationId": "getSubscription",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Subscription"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "subscriptions"
+        ],
+        "summary": "To delete one, set `deleted`.",
+        "operationId": "updateSubscription",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Subscription"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/subscriptions/{id}/deliveries/": {
+      "get": {
+        "tags": [
+          "subscriptions"
+        ],
+        "summary": "What was sent, the latest first.",
+        "operationId": "listSubscriptionDeliveries",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_SubscriptionDelivery"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/subscriptions/{id}/test-delivery/": {
+      "post": {
+        "tags": [
+          "subscriptions"
+        ],
+        "summary": "Sends a report now. The regular ones do not change.",
+        "operationId": "testSubscription",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "202": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It is paused, or one is on its way",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5493,6 +6735,2005 @@
         }
       }
     },
+    "/api/projects/{team_id}/error_tracking/issues/bulk": {
+      "post": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Changes many issues.",
+        "operationId": "bulkUpdateErrorIssues",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/error_tracking/issues/query": {
+      "post": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Lists issues that happened in a date range, with their counts.",
+        "operationId": "listErrorIssues",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueList"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/error_tracking/issues/{id}": {
+      "get": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Shows an issue.",
+        "operationId": "getErrorIssue",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Changes an issue.",
+        "operationId": "updateErrorIssue",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/error_tracking/issues/{id}/assign": {
+      "patch": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Assigns an issue to somebody, or to nobody.",
+        "operationId": "assignErrorIssue",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Assignment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/error_tracking/issues/{id}/events": {
+      "post": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Lists the events of an issue.",
+        "operationId": "listErrorIssueEvents",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EventQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventList"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/error_tracking/issues/{id}/merge": {
+      "post": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Merges other issues into this one.",
+        "operationId": "mergeErrorIssues",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Merge"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/error_tracking/issues/{id}/numbers": {
+      "post": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Counts the events of an issue.",
+        "operationId": "getErrorIssueNumbers",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueNumbers"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/error_tracking/issues/{id}/split": {
+      "post": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Takes fingerprints out of an issue.",
+        "operationId": "splitErrorIssue",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Split"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SplitResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/error_tracking/releases": {
+      "get": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Lists releases, the newest first.",
+        "operationId": "listErrorReleases",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseList"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Registers a release.",
+        "operationId": "createErrorRelease",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewRelease"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Release"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/error_tracking/releases/hash/{hash_id}": {
+      "get": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Finds a release by its hash.",
+        "operationId": "getErrorReleaseByHash",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "hash_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Release"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/error_tracking/rules/{kind}": {
+      "get": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Lists the rules of a kind, in the order in which they are tried.",
+        "operationId": "listErrorRules",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "grouping_rules",
+                "suppression_rules",
+                "assignment_rules"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleList"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Makes a rule. It is tried after the others.",
+        "operationId": "createErrorRule",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "grouping_rules",
+                "suppression_rules",
+                "assignment_rules"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorRule"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/error_tracking/rules/{kind}/reorder": {
+      "patch": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Changes the order in which rules are tried. The first that fits counts.",
+        "operationId": "reorderErrorRules",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "grouping_rules",
+                "suppression_rules",
+                "assignment_rules"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Reorder"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleList"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/error_tracking/rules/{kind}/{id}": {
+      "delete": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Deletes a rule.",
+        "operationId": "deleteErrorRule",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "grouping_rules",
+                "suppression_rules",
+                "assignment_rules"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Changes a rule. Events that are stored already stay as they are.",
+        "operationId": "updateErrorRule",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "grouping_rules",
+                "suppression_rules",
+                "assignment_rules"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorRule"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/error_tracking/stack_frames/batch_get": {
+      "post": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Gives the code around frames. Unknown ones are left out.",
+        "operationId": "getErrorFrames",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FrameRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrameList"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/error_tracking/symbol_sets": {
+      "get": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Lists source maps, the newest first.",
+        "operationId": "listErrorSymbolSets",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "ref",
+            "in": "query",
+            "description": "Exactly this one.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "`valid`, `invalid` or `all`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SymbolSetList"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/error_tracking/symbol_sets/bulk_check_upload": {
+      "post": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Tells which files are not there yet.",
+        "operationId": "checkErrorSymbolSets",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Uploads"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Needed"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/error_tracking/symbol_sets/bulk_finish_upload": {
+      "post": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Uses the files that have arrived.",
+        "operationId": "finishErrorSymbolSets",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Finished"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/error_tracking/symbol_sets/bulk_start_upload": {
+      "post": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Gives the addresses for the files.",
+        "operationId": "startErrorSymbolSets",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Uploads"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartedUploads"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/error_tracking/symbol_sets/{id}": {
+      "get": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Shows a source map.",
+        "operationId": "getErrorSymbolSet",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SymbolSet"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Deletes a source map. Stored events keep what it gave them.",
+        "operationId": "deleteErrorSymbolSet",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/error_tracking/symbol_sets/{id}/download": {
+      "get": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Gives an address for loading the file.",
+        "operationId": "downloadErrorSymbolSet",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Download"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{team_id}/event_definitions": {
       "get": {
         "tags": [
@@ -7205,6 +10446,74 @@
             }
           },
           "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/ingestion_warnings": {
+      "get": {
+        "tags": [
+          "ingestion_warnings"
+        ],
+        "summary": "The kinds of warnings of the last days, the latest first.",
+        "operationId": "listIngestionWarnings",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "description": "How many days, today included. At most 90; 30 if not given.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestionWarnings"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -12453,6 +15762,459 @@
           }
         }
       },
+      "AlertCheck": {
+        "type": "object",
+        "required": [
+          "id",
+          "created_at",
+          "state",
+          "targets_notified",
+          "deliveries"
+        ],
+        "properties": {
+          "anomaly_scores": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "calculated_value": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "deliveries": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Each with `channel`, `target`, `status`, `at`, `error` and `display_label`. Unlike in\nPostHog, those that failed are here too."
+          },
+          "error": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "interval": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notification_sent_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "state": {
+            "type": "string"
+          },
+          "targets_notified": {
+            "type": "boolean",
+            "description": "Whether anybody got a message about it."
+          },
+          "triggered_dates": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "triggered_metadata": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "triggered_points": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        }
+      },
+      "AlertConfiguration": {
+        "type": "object",
+        "description": "An alert, in the format of PostHog's API.",
+        "required": [
+          "id",
+          "created_at",
+          "insight",
+          "insight_short_id",
+          "insight_display_name",
+          "destination_count",
+          "name",
+          "subscribed_users",
+          "condition",
+          "state",
+          "enabled",
+          "evaluation_delay_intervals",
+          "calculation_interval",
+          "skip_weekend",
+          "checks"
+        ],
+        "properties": {
+          "calculation_interval": {
+            "type": "string"
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlertCheck"
+            },
+            "description": "The latest first. Only for a single alert."
+          },
+          "checks_total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "condition": {
+            "type": "object"
+          },
+          "config": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "destination_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "detector_config": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "evaluation_delay_intervals": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "insight": {
+            "type": "object"
+          },
+          "insight_display_name": {
+            "type": "string"
+          },
+          "insight_short_id": {
+            "type": "string"
+          },
+          "last_checked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_notified_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_value": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next_check_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "schedule_restriction": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "schedule_start_time": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "skip_weekend": {
+            "type": "boolean"
+          },
+          "snoozed_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "state": {
+            "type": "string",
+            "description": "`Firing`, `Not firing`, `Errored` or `Snoozed`."
+          },
+          "subscribed_users": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "threshold": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        }
+      },
+      "AlertDestination": {
+        "type": "object",
+        "description": "The address is a password for the channel, so it is not shown again.",
+        "required": [
+          "id",
+          "type",
+          "enabled",
+          "hears_firing",
+          "message_customized",
+          "hog_function_ids",
+          "webhook_url"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "hears_firing": {
+            "type": "boolean"
+          },
+          "hog_function_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "message_customized": {
+            "type": "boolean"
+          },
+          "type": {
+            "type": "string",
+            "description": "`slack`, `discord`, `teams` or `webhook`."
+          },
+          "webhook_url": {
+            "type": "string",
+            "description": "Only the scheme and the host."
+          }
+        }
+      },
+      "AlertDestinationId": {
+        "type": "object",
+        "required": [
+          "id",
+          "hog_function_ids"
+        ],
+        "properties": {
+          "hog_function_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "AlertInput": {
+        "type": "object",
+        "description": "A new alert, or a change of one. What is absent stays as it is.",
+        "properties": {
+          "calculation_interval": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`real_time`, `every_15_minutes`, `hourly`, `daily`, `weekly` or `monthly`.",
+            "default": null
+          },
+          "condition": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "`{\"type\": \"absolute_value\" | \"relative_increase\" | \"relative_decrease\"}`"
+          },
+          "config": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "`TrendsAlertConfig`, `HogQLAlertConfig` or `FunnelsAlertConfig`, by its `type`."
+          },
+          "detector_config": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Finds unusual values instead of comparing with limits: `{\"type\": \"zscore\" | \"mad\" |\n\"iqr\", \"threshold\", \"window\", \"preprocessing\": {\"diffs_n\"}}`."
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "evaluation_delay_intervals": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Complete periods to leave out, 0 to 100.",
+            "default": null
+          },
+          "insight": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Id of the insight. Needed for a new alert.",
+            "default": null
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "schedule_restriction": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Quiet times: `{\"blocked_windows\": [{\"start\": \"22:00\", \"end\": \"07:00\"}]}`"
+          },
+          "schedule_start_time": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`HH:MM` in the time zone of the project.",
+            "default": null
+          },
+          "skip_weekend": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "snoozed_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A time, or how long from now, such as `2h`, `1d` or `1w`. Null ends it.",
+            "default": null
+          },
+          "subscribed_users": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {},
+            "description": "Ids or UUIDs of users who get an e-mail. Needed for a new alert, but can be empty.",
+            "default": null
+          },
+          "threshold": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "`{\"configuration\": {\"type\": \"absolute\" | \"percentage\", \"bounds\": {\"lower\", \"upper\"}}}`"
+          }
+        }
+      },
+      "AlertTest": {
+        "type": "object",
+        "required": [
+          "destination_count",
+          "email_recipient_count",
+          "failed_delivery_channels"
+        ],
+        "properties": {
+          "destination_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "email_recipient_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed_delivery_channels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "Annotation": {
         "type": "object",
         "required": [
@@ -12613,6 +16375,40 @@
           "organization"
         ]
       },
+      "Assignee": {
+        "type": "object",
+        "description": "As in PostHog, though only people can be assigned.",
+        "required": [
+          "type",
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "type": {
+            "type": "string",
+            "description": "`user`"
+          }
+        }
+      },
+      "Assignment": {
+        "type": "object",
+        "properties": {
+          "assignee": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Assignee",
+                "description": "None: nobody."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "AutocompleteRequest": {
         "type": "object",
         "required": [
@@ -12747,6 +16543,66 @@
               "$ref": "#/components/schemas/BlockInfo"
             },
             "description": "By the time of their first event. Blocks can overlap."
+          }
+        }
+      },
+      "Bucket": {
+        "type": "object",
+        "required": [
+          "label",
+          "value"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Its start."
+          },
+          "value": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "BulkChange": {
+        "type": "object",
+        "description": "One of `status` and `assignee`, as `action` says.",
+        "required": [
+          "action",
+          "ids"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "`set_status` or `assign`"
+          },
+          "assignee": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Assignee"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "status": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Status"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -13272,6 +17128,26 @@
           }
         }
       },
+      "DatabaseStatus": {
+        "type": "object",
+        "properties": {
+          "size_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null if it does not answer."
+          }
+        }
+      },
       "Day": {
         "type": "object",
         "required": [
@@ -13315,6 +17191,57 @@
           "output_tokens": {
             "type": "number",
             "format": "double"
+          }
+        }
+      },
+      "DeleteAlertDestinations": {
+        "type": "object",
+        "required": [
+          "destination_ids"
+        ],
+        "properties": {
+          "destination_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        }
+      },
+      "Disk": {
+        "type": "object",
+        "required": [
+          "name",
+          "free_bytes",
+          "total_bytes"
+        ],
+        "properties": {
+          "free_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "`data` for the directory of the server, or the name in ClickHouse."
+          },
+          "total_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "Download": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Works for an hour."
           }
         }
       },
@@ -13647,6 +17574,53 @@
           }
         }
       },
+      "ErrorRule": {
+        "type": "object",
+        "required": [
+          "id",
+          "filters",
+          "description",
+          "sampling_rate",
+          "order_key",
+          "created_at"
+        ],
+        "properties": {
+          "assignee": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Assignee"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "description": {
+            "type": "string"
+          },
+          "filters": {
+            "type": "object",
+            "description": "A property group: `{\"type\": \"AND\", \"values\": [...]}`."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_key": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "sampling_rate": {
+            "type": "number",
+            "format": "double",
+            "description": "Of suppression: the part that is dropped, from 0 to 1."
+          }
+        }
+      },
       "ErrorUse": {
         "type": "object",
         "required": [
@@ -13787,6 +17761,25 @@
           }
         }
       },
+      "EventList": {
+        "type": "object",
+        "required": [
+          "results",
+          "has_more"
+        ],
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IssueEvent"
+            },
+            "description": "From the newest to the oldest."
+          }
+        }
+      },
       "EventPage": {
         "type": "object",
         "required": [
@@ -13802,6 +17795,46 @@
             "items": {
               "$ref": "#/components/schemas/EventRow"
             }
+          }
+        }
+      },
+      "EventQuery": {
+        "type": "object",
+        "properties": {
+          "date_range": {
+            "$ref": "#/components/schemas/Range",
+            "default": {
+              "date_from": null,
+              "date_to": null
+            }
+          },
+          "filter_test_accounts": {
+            "type": "boolean",
+            "default": false
+          },
+          "filters": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "default": null
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Up to 100.",
+            "default": null
+          },
+          "offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "default": null
           }
         }
       },
@@ -14056,6 +18089,25 @@
           }
         }
       },
+      "Finished": {
+        "type": "object",
+        "required": [
+          "content_hashes"
+        ],
+        "properties": {
+          "content_hashes": {
+            "type": "object",
+            "description": "By the id of the symbol set.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        }
+      },
       "FlagChange": {
         "type": "object",
         "description": "What to change. What is absent or null stays as it is.",
@@ -14195,6 +18247,27 @@
           }
         }
       },
+      "FormUpload": {
+        "type": "object",
+        "required": [
+          "url",
+          "fields"
+        ],
+        "properties": {
+          "fields": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
       "Found": {
         "type": "object",
         "required": [
@@ -14209,6 +18282,35 @@
           },
           "name": {
             "type": "object"
+          }
+        }
+      },
+      "FrameList": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StoredFrame"
+            }
+          }
+        }
+      },
+      "FrameRequest": {
+        "type": "object",
+        "required": [
+          "raw_ids"
+        ],
+        "properties": {
+          "raw_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`raw_id` of frames of an event."
           }
         }
       },
@@ -14354,6 +18456,136 @@
           }
         }
       },
+      "IngestionWarning": {
+        "type": "object",
+        "required": [
+          "type",
+          "count",
+          "last_seen_at",
+          "per_day",
+          "sample"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "In all of the days."
+          },
+          "last_seen_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "per_day": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "One number for each day in UTC, the oldest first."
+          },
+          "sample": {
+            "type": "object",
+            "description": "About the last event, such as its `uuid`."
+          },
+          "type": {
+            "type": "string"
+          }
+        }
+      },
+      "IngestionWarnings": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IngestionWarning"
+            }
+          }
+        }
+      },
+      "InstanceStatus": {
+        "type": "object",
+        "required": [
+          "version",
+          "web_version",
+          "postgres",
+          "clickhouse",
+          "log",
+          "ingestion",
+          "persons",
+          "disks",
+          "tables",
+          "can_send_mail",
+          "files_in"
+        ],
+        "properties": {
+          "can_send_mail": {
+            "type": "boolean"
+          },
+          "clickhouse": {
+            "$ref": "#/components/schemas/DatabaseStatus"
+          },
+          "disks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Disk"
+            }
+          },
+          "files_in": {
+            "type": "string",
+            "description": "Where files are kept: `disk` or `s3`."
+          },
+          "ingestion": {
+            "$ref": "#/components/schemas/Metrics"
+          },
+          "log": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LogStatus"
+            },
+            "description": "The log on disk that events and recordings wait in."
+          },
+          "log_failure": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the log refuses everything until the server is started again."
+          },
+          "persons": {
+            "$ref": "#/components/schemas/PersonStatus"
+          },
+          "postgres": {
+            "$ref": "#/components/schemas/DatabaseStatus"
+          },
+          "recordings": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RecordingStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tables": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Table"
+            },
+            "description": "The largest tables of both databases."
+          },
+          "version": {
+            "type": "string"
+          },
+          "web_version": {
+            "type": "string"
+          }
+        }
+      },
       "Invite": {
         "type": "object",
         "required": [
@@ -14417,6 +18649,251 @@
           },
           "target_email": {
             "type": "string"
+          }
+        }
+      },
+      "Issue": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "status",
+          "first_seen"
+        ],
+        "properties": {
+          "assignee": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Assignee"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "first_seen": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "resolved_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "status": {
+            "$ref": "#/components/schemas/Status"
+          }
+        }
+      },
+      "IssueChange": {
+        "type": "object",
+        "description": "What is missing stays as it is.",
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "status": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Status"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        }
+      },
+      "IssueDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Issue",
+            "description": "Another one than asked for, if that was merged into it."
+          },
+          {
+            "type": "object",
+            "required": [
+              "fingerprints"
+            ],
+            "properties": {
+              "fingerprints": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/IssueFingerprint"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "IssueEvent": {
+        "type": "object",
+        "required": [
+          "uuid",
+          "timestamp",
+          "distinct_id",
+          "has_recording",
+          "properties"
+        ],
+        "properties": {
+          "distinct_id": {
+            "type": "string"
+          },
+          "has_recording": {
+            "type": "boolean"
+          },
+          "person_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "properties": {
+            "type": "object",
+            "description": "With `$exception_list`, which has the stack."
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Of the recording, if there is one."
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "uuid": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "IssueFingerprint": {
+        "type": "object",
+        "required": [
+          "fingerprint",
+          "first_seen"
+        ],
+        "properties": {
+          "fingerprint": {
+            "type": "string"
+          },
+          "first_seen": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "IssueList": {
+        "type": "object",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListedIssue"
+            }
+          }
+        }
+      },
+      "IssueNumbers": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Numbers"
+          },
+          {
+            "type": "object",
+            "required": [
+              "breakdowns"
+            ],
+            "properties": {
+              "breakdowns": {
+                "type": "object",
+                "description": "The most frequent values of some properties, by the name of the property.",
+                "additionalProperties": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Share"
+                  }
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "last_seen": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              }
+            }
+          }
+        ]
+      },
+      "IssueQuery": {
+        "type": "object",
+        "properties": {
+          "buckets": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Up to 200.",
+            "default": null
+          },
+          "date_range": {
+            "$ref": "#/components/schemas/Range",
+            "default": {
+              "date_from": null,
+              "date_to": null
+            }
+          },
+          "filter_test_accounts": {
+            "type": "boolean",
+            "default": false
+          },
+          "filters": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "default": null
           }
         }
       },
@@ -14587,6 +19064,138 @@
           }
         }
       },
+      "Lag": {
+        "type": "object",
+        "required": [
+          "records",
+          "seconds"
+        ],
+        "properties": {
+          "records": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Age of the oldest record that waits, or 0 if none does.",
+            "minimum": 0
+          }
+        }
+      },
+      "ListQuery": {
+        "type": "object",
+        "properties": {
+          "ascending": {
+            "type": "boolean",
+            "default": false
+          },
+          "assignee": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Id of a person.",
+            "default": null
+          },
+          "date_range": {
+            "$ref": "#/components/schemas/Range",
+            "default": {
+              "date_from": null,
+              "date_to": null
+            }
+          },
+          "filter_test_accounts": {
+            "type": "boolean",
+            "default": false
+          },
+          "filters": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Property filters, as in insights.",
+            "default": null
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "default": null
+          },
+          "offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "default": null
+          },
+          "order_by": {
+            "$ref": "#/components/schemas/Order",
+            "default": "last_seen"
+          },
+          "search": {
+            "type": "string",
+            "description": "Part of the name or description.",
+            "default": ""
+          },
+          "status": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Status",
+                "description": "None: all of them."
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        }
+      },
+      "ListedIssue": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Issue"
+          },
+          {
+            "type": "object",
+            "required": [
+              "last_seen",
+              "aggregations"
+            ],
+            "properties": {
+              "aggregations": {
+                "$ref": "#/components/schemas/Numbers"
+              },
+              "last_seen": {
+                "type": "string",
+                "format": "date-time",
+                "description": "In the date range."
+              },
+              "library": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Name of the SDK of the last event."
+              },
+              "source": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "File in which it happened."
+              }
+            }
+          }
+        ]
+      },
       "LiveEventBody": {
         "type": "object",
         "required": [
@@ -14616,6 +19225,87 @@
           }
         }
       },
+      "LogConsumer": {
+        "type": "object",
+        "required": [
+          "name",
+          "lag_records",
+          "lag_seconds"
+        ],
+        "properties": {
+          "lag_records": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "lag_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "LogStatus": {
+        "type": "object",
+        "required": [
+          "stream",
+          "level",
+          "size_bytes",
+          "waiting_bytes",
+          "room_bytes",
+          "consumers",
+          "problems"
+        ],
+        "properties": {
+          "consumers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LogConsumer"
+            }
+          },
+          "level": {
+            "type": "string",
+            "description": "`ok`, `warning`, `critical` or `full`."
+          },
+          "oldest_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "room_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "stream": {
+            "type": "string",
+            "description": "`events` or `replay`."
+          },
+          "waiting_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Not yet read by everyone who has to.",
+            "minimum": 0
+          }
+        }
+      },
       "Login": {
         "type": "object",
         "required": [
@@ -14635,6 +19325,7 @@
         "type": "object",
         "required": [
           "id",
+          "user_id",
           "user",
           "level",
           "joined_at",
@@ -14659,6 +19350,177 @@
           },
           "user": {
             "$ref": "#/components/schemas/UserBasic"
+          },
+          "user_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of the user, which assignees have."
+          }
+        }
+      },
+      "Merge": {
+        "type": "object",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "They end, and all of their events belong to the issue in the address."
+          }
+        }
+      },
+      "Metrics": {
+        "type": "object",
+        "required": [
+          "events_stored",
+          "events_skipped",
+          "events_parked",
+          "parked_files_damaged",
+          "stopped",
+          "records_lost",
+          "batches",
+          "last_batch_events",
+          "last_batch_bytes",
+          "last_batch_ms",
+          "errors",
+          "ingest"
+        ],
+        "properties": {
+          "batches": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "errors": {
+            "type": "object",
+            "description": "Failed attempts by step. Each is tried again.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "events_parked": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Events set aside on disk because their project keeps failing, while others work.\nThey are stored as soon as it works again.",
+            "minimum": 0
+          },
+          "events_skipped": {
+            "type": "object",
+            "description": "By reason. `duplicate` is normal: SDKs send again when they get no answer.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "events_stored": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "ingest": {
+            "$ref": "#/components/schemas/Lag"
+          },
+          "last_batch_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Size of the insert.",
+            "minimum": 0
+          },
+          "last_batch_events": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "last_batch_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "mirror_events": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Mirror"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mirror_replay": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Mirror"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parked_files_damaged": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Files with such events that cannot be read any more, for example because the disk\nlost data. They are kept in `ingest/parked` with the ending `damaged`.",
+            "minimum": 0
+          },
+          "records_lost": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "stopped": {
+            "type": "object",
+            "description": "What does not go on until somebody does something, by part: `ingest`,\n`mirror_events` or `mirror_replay`, with the reason.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Mirror": {
+        "type": "object",
+        "required": [
+          "backlog",
+          "sent",
+          "refused",
+          "given_up"
+        ],
+        "properties": {
+          "backlog": {
+            "$ref": "#/components/schemas/Lag"
+          },
+          "given_up": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Left out because the old instance was away for too long.",
+            "minimum": 0
+          },
+          "refused": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Not taken by the old instance, and not sent again.",
+            "minimum": 0
+          },
+          "sent": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -14714,6 +19576,36 @@
             "format": "double"
           },
           "provider": {
+            "type": "string"
+          }
+        }
+      },
+      "Needed": {
+        "type": "object",
+        "required": [
+          "chunk_ids_to_upload"
+        ],
+        "properties": {
+          "chunk_ids_to_upload": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "NewAlertDestination": {
+        "type": "object",
+        "required": [
+          "type",
+          "webhook_url"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "`slack`, `discord`, `teams` or `webhook`."
+          },
+          "webhook_url": {
             "type": "string"
           }
         }
@@ -14780,6 +19672,34 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "NewRelease": {
+        "type": "object",
+        "required": [
+          "version",
+          "project"
+        ],
+        "properties": {
+          "hash_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Made up if missing."
+          },
+          "metadata": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "project": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
           }
         }
       },
@@ -14872,6 +19792,48 @@
             "format": "int64"
           }
         }
+      },
+      "Numbers": {
+        "type": "object",
+        "required": [
+          "occurrences",
+          "users",
+          "sessions",
+          "volume_buckets"
+        ],
+        "properties": {
+          "occurrences": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sessions": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "users": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "volume_buckets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Bucket"
+            }
+          }
+        }
+      },
+      "Order": {
+        "type": "string",
+        "enum": [
+          "last_seen",
+          "first_seen",
+          "occurrences",
+          "users",
+          "sessions"
+        ]
       },
       "Organization": {
         "type": "object",
@@ -15093,6 +20055,194 @@
                 "updated_at": {
                   "type": "string",
                   "format": "date-time"
+                }
+              }
+            }
+          }
+        }
+      },
+      "Page_AlertConfiguration": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the next page."
+          },
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "An alert, in the format of PostHog's API.",
+              "required": [
+                "id",
+                "created_at",
+                "insight",
+                "insight_short_id",
+                "insight_display_name",
+                "destination_count",
+                "name",
+                "subscribed_users",
+                "condition",
+                "state",
+                "enabled",
+                "evaluation_delay_intervals",
+                "calculation_interval",
+                "skip_weekend",
+                "checks"
+              ],
+              "properties": {
+                "calculation_interval": {
+                  "type": "string"
+                },
+                "checks": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AlertCheck"
+                  },
+                  "description": "The latest first. Only for a single alert."
+                },
+                "checks_total": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64"
+                },
+                "condition": {
+                  "type": "object"
+                },
+                "config": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "created_by": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "destination_count": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "detector_config": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "evaluation_delay_intervals": {
+                  "type": "integer",
+                  "format": "int32"
+                },
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "insight": {
+                  "type": "object"
+                },
+                "insight_display_name": {
+                  "type": "string"
+                },
+                "insight_short_id": {
+                  "type": "string"
+                },
+                "last_checked_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "last_notified_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "last_value": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "next_check_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "schedule_restriction": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "schedule_start_time": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "skip_weekend": {
+                  "type": "boolean"
+                },
+                "snoozed_until": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "state": {
+                  "type": "string",
+                  "description": "`Firing`, `Not firing`, `Errored` or `Snoozed`."
+                },
+                "subscribed_users": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "threshold": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
                 }
               }
             }
@@ -15909,6 +21059,7 @@
               "type": "object",
               "required": [
                 "id",
+                "user_id",
                 "user",
                 "level",
                 "joined_at",
@@ -15933,6 +21084,11 @@
                 },
                 "user": {
                   "$ref": "#/components/schemas/UserBasic"
+                },
+                "user_id": {
+                  "type": "integer",
+                  "format": "int64",
+                  "description": "Number of the user, which assignees have."
                 }
               }
             }
@@ -16252,6 +21408,297 @@
           }
         }
       },
+      "Page_Subscription": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the next page."
+          },
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A subscription, in the format of PostHog's API.",
+              "required": [
+                "id",
+                "resource_type",
+                "dashboard_export_insights",
+                "target_type",
+                "target_value",
+                "frequency",
+                "interval",
+                "start_date",
+                "summary",
+                "enabled",
+                "deleted",
+                "created_at"
+              ],
+              "properties": {
+                "bysetpos": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32"
+                },
+                "byweekday": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32"
+                },
+                "created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "created_by": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "dashboard": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64"
+                },
+                "dashboard_export_insights": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "deleted": {
+                  "type": "boolean"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "frequency": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "insight": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64"
+                },
+                "insight_short_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "integration_id": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64"
+                },
+                "interval": {
+                  "type": "integer",
+                  "format": "int32"
+                },
+                "next_delivery_date": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time",
+                  "description": "Null if there is no other one."
+                },
+                "resource_name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "resource_type": {
+                  "type": "string",
+                  "description": "`insight` or `dashboard`."
+                },
+                "start_date": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "summary": {
+                  "type": "string",
+                  "description": "Such as `sent every week on monday`."
+                },
+                "target_type": {
+                  "type": "string"
+                },
+                "target_value": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "until_date": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                }
+              }
+            }
+          }
+        }
+      },
+      "Page_SubscriptionDelivery": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the next page."
+          },
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "subscription",
+                "idempotency_key",
+                "trigger_type",
+                "target_type",
+                "target_value",
+                "status",
+                "content_snapshot",
+                "recipient_results",
+                "created_at",
+                "last_updated_at"
+              ],
+              "properties": {
+                "content_snapshot": {
+                  "type": "object",
+                  "description": "Which insights were in it, without their results."
+                },
+                "created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "error": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "finished_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "idempotency_key": {
+                  "type": "string"
+                },
+                "last_updated_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "recipient_results": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  },
+                  "description": "Each with `recipient`, `status` and `error`."
+                },
+                "scheduled_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "status": {
+                  "type": "string",
+                  "description": "`starting`, `completed`, `failed` or `skipped`."
+                },
+                "subscription": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "target_type": {
+                  "type": "string"
+                },
+                "target_value": {
+                  "type": "string"
+                },
+                "trigger_type": {
+                  "type": "string",
+                  "description": "`scheduled`, `manual` or `subscription_update`."
+                }
+              }
+            }
+          }
+        }
+      },
       "Person": {
         "type": "object",
         "required": [
@@ -16397,6 +21844,32 @@
               "null"
             ],
             "description": "Keeps this one, and gives all others persons of their own."
+          }
+        }
+      },
+      "PersonStatus": {
+        "type": "object",
+        "description": "Changes of persons that ClickHouse does not have yet.",
+        "required": [
+          "waiting_rows",
+          "lag_seconds",
+          "failures"
+        ],
+        "properties": {
+          "failures": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "lag_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "waiting_rows": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -17068,6 +22541,26 @@
           "description": "What only some kinds have, such as `resolved_date_range`."
         }
       },
+      "Range": {
+        "type": "object",
+        "description": "Dates are in PostHog's format, such as `-7d`.",
+        "properties": {
+          "date_from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "date_to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        }
+      },
       "Reason": {
         "type": "object",
         "required": [
@@ -17243,6 +22736,90 @@
           }
         }
       },
+      "RecordingStatus": {
+        "type": "object",
+        "required": [
+          "lag_records",
+          "lag_seconds",
+          "stored_bytes",
+          "errors"
+        ],
+        "properties": {
+          "errors": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "lag_records": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "lag_seconds": {
+            "type": "number",
+            "format": "double"
+          },
+          "stored_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "Release": {
+        "type": "object",
+        "required": [
+          "id",
+          "hash_id",
+          "created_at",
+          "version",
+          "project"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "hash_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "metadata": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "project": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "ReleaseList": {
+        "type": "object",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Release"
+            }
+          }
+        }
+      },
       "RemovePerson": {
         "type": "object",
         "required": [
@@ -17253,6 +22830,26 @@
             "type": "string",
             "format": "uuid",
             "description": "The uuid of the person."
+          }
+        }
+      },
+      "Reorder": {
+        "type": "object",
+        "required": [
+          "orders"
+        ],
+        "properties": {
+          "orders": {
+            "type": "object",
+            "description": "New places by the id of the rule.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "propertyNames": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         }
       },
@@ -17445,6 +23042,55 @@
               "$ref": "#/components/schemas/Prompt"
             },
             "description": "The newest first, at most 1000."
+          }
+        }
+      },
+      "RuleInput": {
+        "type": "object",
+        "description": "What is missing stays as it is.",
+        "properties": {
+          "assignee": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Assignee"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filters": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "sampling_rate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          }
+        }
+      },
+      "RuleList": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorRule"
+            }
           }
         }
       },
@@ -17730,6 +23376,23 @@
           }
         }
       },
+      "Share": {
+        "type": "object",
+        "required": [
+          "value",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "value": {
+            "type": "string"
+          }
+        }
+      },
       "SignUp": {
         "type": "object",
         "required": [
@@ -17756,6 +23419,572 @@
               "null"
             ],
             "description": "Default: `Default project`."
+          }
+        }
+      },
+      "Simulation": {
+        "type": "object",
+        "required": [
+          "insight",
+          "detector_config"
+        ],
+        "properties": {
+          "date_from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Such as `-90d`. If absent, twice the time that the settings need."
+          },
+          "detector_config": {
+            "type": "object"
+          },
+          "insight": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Id of the insight."
+          },
+          "series_index": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "SimulationResult": {
+        "type": "object",
+        "required": [
+          "data",
+          "dates",
+          "scores",
+          "triggered_indices",
+          "triggered_dates",
+          "total_points",
+          "anomaly_count"
+        ],
+        "properties": {
+          "anomaly_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "dates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "interval": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scores": {
+            "type": "array",
+            "items": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "description": "Null where there are not enough values before."
+          },
+          "total_points": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "triggered_dates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "triggered_indices": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      },
+      "Split": {
+        "type": "object",
+        "required": [
+          "fingerprints"
+        ],
+        "properties": {
+          "fingerprints": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Each becomes an issue of its own."
+          }
+        }
+      },
+      "SplitResult": {
+        "type": "object",
+        "required": [
+          "new_issue_ids"
+        ],
+        "properties": {
+          "new_issue_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        }
+      },
+      "Started": {
+        "type": "object",
+        "required": [
+          "symbol_set_id",
+          "presigned_url",
+          "presigned_put_url"
+        ],
+        "properties": {
+          "presigned_put_url": {
+            "type": "string",
+            "description": "Takes the file as the body."
+          },
+          "presigned_url": {
+            "$ref": "#/components/schemas/FormUpload",
+            "description": "For older versions of `posthog-cli`: a form with the part `file`."
+          },
+          "symbol_set_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "StartedUploads": {
+        "type": "object",
+        "required": [
+          "id_map"
+        ],
+        "properties": {
+          "id_map": {
+            "type": "object",
+            "description": "By chunk id. What is there already is missing.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Started"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Status": {
+        "type": "string",
+        "enum": [
+          "active",
+          "resolved",
+          "suppressed"
+        ]
+      },
+      "StoredFrame": {
+        "type": "object",
+        "required": [
+          "raw_id",
+          "contents"
+        ],
+        "properties": {
+          "contents": {
+            "type": "object",
+            "description": "The frame as it is in the event."
+          },
+          "context": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Lines of code: `before`, `line` and `after`."
+          },
+          "raw_id": {
+            "type": "string"
+          }
+        }
+      },
+      "Subscription": {
+        "type": "object",
+        "description": "A subscription, in the format of PostHog's API.",
+        "required": [
+          "id",
+          "resource_type",
+          "dashboard_export_insights",
+          "target_type",
+          "target_value",
+          "frequency",
+          "interval",
+          "start_date",
+          "summary",
+          "enabled",
+          "deleted",
+          "created_at"
+        ],
+        "properties": {
+          "bysetpos": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "byweekday": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "dashboard": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "dashboard_export_insights": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "frequency": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "insight": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "insight_short_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "integration_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "interval": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "next_delivery_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Null if there is no other one."
+          },
+          "resource_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resource_type": {
+            "type": "string",
+            "description": "`insight` or `dashboard`."
+          },
+          "start_date": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "summary": {
+            "type": "string",
+            "description": "Such as `sent every week on monday`."
+          },
+          "target_type": {
+            "type": "string"
+          },
+          "target_value": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "until_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "SubscriptionDelivery": {
+        "type": "object",
+        "required": [
+          "id",
+          "subscription",
+          "idempotency_key",
+          "trigger_type",
+          "target_type",
+          "target_value",
+          "status",
+          "content_snapshot",
+          "recipient_results",
+          "created_at",
+          "last_updated_at"
+        ],
+        "properties": {
+          "content_snapshot": {
+            "type": "object",
+            "description": "Which insights were in it, without their results."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "error": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "last_updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "recipient_results": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Each with `recipient`, `status` and `error`."
+          },
+          "scheduled_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "description": "`starting`, `completed`, `failed` or `skipped`."
+          },
+          "subscription": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "target_type": {
+            "type": "string"
+          },
+          "target_value": {
+            "type": "string"
+          },
+          "trigger_type": {
+            "type": "string",
+            "description": "`scheduled`, `manual` or `subscription_update`."
+          }
+        }
+      },
+      "SubscriptionInput": {
+        "type": "object",
+        "description": "A new subscription, or a change of one. What is absent stays as it is.",
+        "properties": {
+          "bysetpos": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "With weekdays and `monthly`: 1 is the first of them in the month, -1 the last.",
+            "default": null
+          },
+          "byweekday": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "default": null
+          },
+          "count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "default": null
+          },
+          "dashboard": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "default": null
+          },
+          "dashboard_export_insights": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Up to 6 insights of the dashboard. Without any, the first ones are sent.",
+            "default": null
+          },
+          "deleted": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "frequency": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`daily`, `weekly`, `monthly` or `yearly`.",
+            "default": null
+          },
+          "insight": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Id of the insight, or give a `dashboard`.",
+            "default": null
+          },
+          "interval": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "default": null
+          },
+          "send_test_now": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Sends one now as well. If absent: for a new one, and when what is sent or where to\nwas changed.",
+            "default": null
+          },
+          "start_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The first date. Its time is that of all others, in UTC.",
+            "default": null
+          },
+          "target_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`email` or `slack`.",
+            "default": null
+          },
+          "target_value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Addresses with commas between them, or the address of a Slack webhook. Of that, only\nthe host is ever shown again.",
+            "default": null
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "until_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "default": null
           }
         }
       },
@@ -17826,6 +24055,101 @@
             "items": {
               "$ref": "#/components/schemas/Suggestion"
             }
+          }
+        }
+      },
+      "SymbolSet": {
+        "type": "object",
+        "required": [
+          "id",
+          "ref",
+          "created_at",
+          "last_used",
+          "has_uploaded_file"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "failure_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_uploaded_file": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "last_used": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ref": {
+            "type": "string",
+            "description": "Chunk id, or address of the script."
+          },
+          "release_project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "release_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "SymbolSetList": {
+        "type": "object",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SymbolSet"
+            }
+          }
+        }
+      },
+      "Table": {
+        "type": "object",
+        "required": [
+          "name",
+          "rows",
+          "size_bytes"
+        ],
+        "properties": {
+          "database": {
+            "type": "string",
+            "description": "`postgres` or `clickhouse`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "rows": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -18495,6 +24819,56 @@
               "null"
             ],
             "description": "Merged into the settings. A null removes a setting."
+          }
+        }
+      },
+      "Upload": {
+        "type": "object",
+        "required": [
+          "chunk_id"
+        ],
+        "properties": {
+          "chunk_id": {
+            "type": "string"
+          },
+          "content_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "content_length": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "release_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Uploads": {
+        "type": "object",
+        "properties": {
+          "force": {
+            "type": "boolean",
+            "description": "Replaces files whose content changed."
+          },
+          "skip_on_conflict": {
+            "type": "boolean",
+            "description": "Keeps files whose content changed."
+          },
+          "symbol_sets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Upload"
+            }
           }
         }
       },

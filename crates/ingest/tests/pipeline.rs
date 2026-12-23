@@ -457,6 +457,55 @@ async fn records_lost_in_between_move_no_decision() {
     }
 }
 
+#[tokio::test]
+async fn a_team_with_events_is_marked() {
+    let world = world(|_| {}).await;
+    append(
+        &*world.context.log,
+        &[event(&world.team, "e", "d", 0, &json!({}))],
+    )
+    .await;
+    drain(&world.context, fast()).await;
+    for (team, expected) in [(&world.team, true), (&world.other, false)] {
+        let marked: bool = sqlx::query_scalar("SELECT ingested_event FROM teams WHERE id = $1")
+            .bind(team.id)
+            .fetch_one(&world.context.postgres)
+            .await
+            .unwrap();
+        assert_eq!(marked, expected);
+    }
+}
+
+/// Somebody new logs in, and the id from before belongs to another known user.
+#[tokio::test]
+async fn a_refused_merge_leaves_the_new_id_a_person_of_its_own() {
+    let world = world(|_| {}).await;
+    let login = |id: &str, n| {
+        let source = if n == 0 { "browser" } else { "first" };
+        event(
+            &world.team,
+            "$identify",
+            id,
+            n,
+            &json!({"$anon_distinct_id": source}),
+        )
+    };
+    append(
+        &*world.context.log,
+        &[login("first", 0), login("second", 1)],
+    )
+    .await;
+    drain(&world.context, fast()).await;
+    let rows = stored(&world.context, &world.team).await;
+    assert_ne!(rows[0].person_id, rows[1].person_id);
+    assert_eq!(rows[1].person_mode, "full");
+    let warnings = warnings(&world.context, &world.team).await;
+    assert_eq!(
+        warnings,
+        [("cannot_merge_already_identified".to_owned(), 1)]
+    );
+}
+
 /// PostHog looks the person up and leaves it alone.
 #[tokio::test]
 async fn exceptions_only_read_the_person() {
@@ -1104,6 +1153,27 @@ async fn live_events_only_for_readers() {
     );
     assert!(live.properties.contains("\"a\":1"));
     assert!(reader.is_empty());
+}
+
+/// The install page of a new project waits for this.
+#[tokio::test]
+async fn a_team_knows_that_events_arrive() {
+    let world = world(|_| {}).await;
+    let has_events = async || -> bool {
+        sqlx::query_scalar("SELECT ingested_event FROM teams WHERE id = $1")
+            .bind(world.team.id)
+            .fetch_one(&world.context.postgres)
+            .await
+            .unwrap()
+    };
+    assert!(!has_events().await);
+    append(
+        &*world.context.log,
+        &[event(&world.team, "e", "d", 0, &json!({}))],
+    )
+    .await;
+    drain(&world.context, fast()).await;
+    assert!(has_events().await);
 }
 
 /// The first answer got lost, and the corrected time of the repeat is after midnight.

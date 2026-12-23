@@ -9,6 +9,7 @@ pub mod error;
 pub(crate) mod functions;
 mod inputs;
 pub(crate) mod lexer;
+mod macros;
 pub mod parser;
 pub(crate) mod schema;
 pub(crate) mod sql;

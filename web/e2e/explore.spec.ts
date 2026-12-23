@@ -18,7 +18,7 @@ test('lists events and shows one', async ({ page, checkPage }) => {
 
 test('filters and columns', async ({ page, checkPage }) => {
   await page.goto(url)
-  await page.getByRole('combobox', { name: 'Event', exact: true }).click()
+  await page.getByRole('combobox', { name: 'Event or action' }).click()
   await page.getByRole('option', { name: 'order placed' }).click()
   await expect(page).toHaveURL(/event=order/)
   await expect(page.getByRole('cell', { name: '$pageview' })).toHaveCount(0)

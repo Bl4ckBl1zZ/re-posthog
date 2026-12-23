@@ -7,6 +7,7 @@ use utoipa::{OpenApi, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub mod accounts;
+mod instance;
 pub mod server;
 mod web;
 
@@ -39,10 +40,13 @@ fn base() -> OpenApiRouter {
 fn modules() -> OpenApiRouter<Context> {
     OpenApiRouter::new()
         .merge(accounts::routes())
+        .merge(instance::routes())
+        .merge(app_alerts::routes())
         .merge(app_ai::routes())
         .merge(app_capture::routes())
         .merge(app_definitions::routes())
         .merge(app_cohorts::routes())
+        .merge(app_errors::routes())
         .merge(app_flags::routes())
         .merge(app_ingest::routes())
         .merge(app_jobs::routes())

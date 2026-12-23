@@ -16,12 +16,15 @@ import {
   StickinessChart,
   BREAKDOWN_OTHER,
   TimeSeriesChart,
+  BoxPlot,
+  PeriodHeatmap,
   TimeToConvertChart,
+  WeekHeatmap,
   WorldMap,
   type FunnelStep,
   type TrendResult,
 } from '..'
-import { byBrowser, countries, days, funnel, lifecycle, paths, retention, stickiness, trend } from './data'
+import { boxes, byBrowser, countries, days, funnel, lifecycle, paths, retention, stickiness, trend, week as hoursOfWeek } from './data'
 
 const query = new URLSearchParams(location.search)
 const theme = query.get('theme')
@@ -398,6 +401,15 @@ function Shapes() {
       </Card>
       <Card name="Funnel down, compared">
         <FunnelChart title="Funnel down, compared" direction="down" results={nested} />
+      </Card>
+      <Card name="Box plot">
+        <BoxPlot {...time} title="Box plot" interval="day" results={[0, 1].flatMap((series) => boxes(['Order value', 'Basket'][series]!, series, days(14)))} />
+      </Card>
+      <Card name="Hours of the week">
+        <WeekHeatmap title="Hours of the week" result={hoursOfWeek} />
+      </Card>
+      <Card name="Periods by series">
+        <PeriodHeatmap {...time} title="Periods by series" interval="day" results={byBrowser(6, days(10))} onPointClick={() => undefined} />
       </Card>
       <Card name="Time to convert, compared">
         <TimeToConvertChart

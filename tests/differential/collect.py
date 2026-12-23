@@ -81,6 +81,13 @@ class Side:
     def api(self, method, path, body=None):
         return self.call(method, self.project + path, body, {"Authorization": f"Bearer {self.key}"})
 
+    def set_zone(self, zone):
+        """In our app an environment has a time zone, a project does not."""
+        url = self.project if self.clickhouse else self.project.replace("/projects/", "/environments/")
+        answer = self.call("PATCH", url + "/", {"timezone": zone}, {"Authorization": f"Bearer {self.key}"})
+        if answer.get("timezone") != zone:
+            raise RuntimeError(f"the time zone is {answer.get('timezone')}, not {zone}")
+
     def query(self, query):
         answer = self.api("POST", "/query/", {"query": query, "refresh": "force_blocking"})
         if answer.get("error"):
@@ -161,7 +168,7 @@ class Run:
                 "persons": lambda: self.persons(people),
                 "groups": self.groups,
                 "flags": self.flags,
-                "queries": lambda: self.queries(definitions.hogql(self.ns, self.cohort_ids)),
+                "queries": self.all_queries,
                 "insights": lambda: self.insights(definitions.insights(self.ns)),
                 "more": lambda: self.insights(definitions.more_insights(self.ns)),
                 "zone": self.zone,
@@ -239,8 +246,6 @@ class Run:
         """Persons and groups are written behind the events."""
         queries = [
             f"SELECT count(), max(created_at), sum(cityHash64(toString(properties))) FROM persons WHERE properties.run = '{self.ns}'",
-            "SELECT count(), sum(cityHash64(concat(toString(person_id), distinct_id))) FROM person_distinct_ids"
-            f" WHERE startsWith(distinct_id, '{self.ns}')",
             f"SELECT count(), sum(cityHash64(toString(person_id))) FROM events WHERE properties.run = '{self.ns}'"]
         if set(self.sections) - {"events", "persons"}:
             queries.append(f"SELECT count(), sum(cityHash64(toString(properties))) FROM groups WHERE startsWith(key, '{self.ns}')")
@@ -248,7 +253,7 @@ class Run:
         while same < 4:
             if time.monotonic() - began > limit:
                 raise RuntimeError(f"persons, groups or events still change after {limit} s")
-            state = [self.side.rows(sql) for sql in queries]
+            state = [self.people(), *(self.side.rows(sql) for sql in queries)]
             same = same + 1 if state == last else 0
             last = state
             time.sleep(2)
@@ -280,10 +285,26 @@ class Run:
 
     def people(self):
         """distinct id -> person id"""
+        if not self.side.clickhouse:
+            return self.people_of_ours()
         only = f"startsWith(distinct_id, '{self.ns}') AND " if self.shared else ""
         sql = (f"SELECT distinct_id, toString(person_id) FROM person_distinct_ids WHERE {only}"
                "distinct_id > '{after}' ORDER BY distinct_id")
         return dict(self.pages(sql))
+
+    def people_of_ours(self):
+        """Our HogQL has no table of distinct ids, but our API has them."""
+        found, address = {}, f"{self.side.project}/persons/?limit=1000"
+        headers = {"Authorization": f"Bearer {self.side.key}"}
+        while address:
+            page = self.side.call("GET", address, None, headers)
+            for person in page["results"]:
+                names = person["distinct_ids"]
+                if len(names) >= 10:   # a list has only the first ones
+                    names = self.side.api("GET", f"/persons/{person['uuid']}/")["distinct_ids"]
+                found.update({name: person["uuid"] for name in names if name.startswith(self.ns) or not self.shared})
+            address = page["next"]
+        return found
 
     def moment(self, value, sender=None):
         """A time made by the server's clock becomes seconds after sending."""
@@ -432,7 +453,10 @@ class Run:
 
     def flags(self):
         prefix = f"{self.ns[0]}_"
-        wanted = definitions.flags(self.ns, self.flag_cohort)
+        cohort = attempt(lambda: {"id": self.flag_cohort})
+        wanted = definitions.flags(self.ns, cohort.get("id"))
+        if "error" in cohort:   # the other flags can still be compared
+            del wanted["cohort"]
         for name, filters in wanted.items():
             self.side.api("POST", "/feature_flags/", {"key": prefix + name, "name": name, "active": True, "filters": filters})
 
@@ -460,6 +484,14 @@ class Run:
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
             return dict(zip([name for name, _ in asked], pool.map(lambda pair: ask(*pair), asked)))
 
+    def all_queries(self):
+        """Without cohorts, the other queries can still be compared."""
+        ids = attempt(lambda: self.cohort_ids)
+        if ids.keys() == {"error"}:
+            missing = definitions.query_names() - definitions.hogql(self.ns, {}).keys()
+            return {**self.queries(definitions.hogql(self.ns, {})), **dict.fromkeys(missing, ids)}
+        return self.queries(definitions.hogql(self.ns, ids))
+
     def queries(self, wanted):
         def ask(sql):
             answer = self.side.query({"kind": "HogQLQuery", "query": sql})
@@ -477,11 +509,11 @@ class Run:
 
     def zone(self):
         """The same questions in a project with another time zone."""
-        self.side.api("PATCH", "/", {"timezone": definitions.ZONE})
+        self.side.set_zone(definitions.ZONE)
         try:
             return {**self.insights(definitions.zone_insights(self.ns)), **self.queries(definitions.zone_hogql(self.ns))}
         finally:
-            self.side.api("PATCH", "/", {"timezone": "UTC"})
+            self.side.set_zone("UTC")
 
     def dashboards(self):
         """Also what each tile shows."""

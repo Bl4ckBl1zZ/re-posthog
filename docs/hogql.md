@@ -4,7 +4,7 @@ HogQL is the SQL of the query editor and of the API. It looks like PostHog's, an
 runs on ClickHouse. The code is in `crates/query/src/hogql`.
 
 A query sees only the data of its own environment. That cannot be changed from
-inside the query, so there is no `team_id`.
+inside the query. `team_id` can be written, and is always the id of the own one.
 
 ## Example
 
@@ -103,8 +103,9 @@ Limits: 200,000 bytes of text, and 100 levels of nesting.
 |---|---|
 | `{filters}` | Date range, property filters and test accounts, for the table of that `SELECT` |
 | `{filters.dateRange.from}`, `{filters.dateRange.to}` | The limits. Without one, a comparison with it is true |
-| `{filters.previous}`, `{filters.previous.dateRange.from}` and `.to` | The same for the period before |
-| `{filters.interval}` | The interval, `day` if none is set |
+| `{filters.previous}`, `{filters.previous.dateRange.from}` and `.to` | The same for the period before, or for the one that `compareFilter.compare_to` names, such as `-1y` |
+| `{filters.interval}`, `{filters.interval('week')}` | The interval; `day`, or the given one, if none is set |
+| `{filters.breakdown(properties.plan AS 'plan')}` | The column for the chosen breakdown, `NULL` if there is none |
 | `{variables.name}` | A variable of the insight or dashboard. A list works with `IN` |
 | `{name}` | An entry of `values` in the query node |
 
@@ -134,7 +135,7 @@ Common groups: text (`lower`, `replaceRegexpAll`, `splitByChar`, `extract`), URL
 
 All of these give an error that says so, with its position:
 
-- Anything except `SELECT`, and `SETTINGS`, `FORMAT`, `FINAL`, `SAMPLE`
+- Anything except `SELECT`, and `SETTINGS`, `FORMAT`, `SAMPLE`
 - System tables, table functions, dictionaries, and functions about the server
 - Subqueries that use columns of the query around them. Use a join.
 - `WITH RECURSIVE`, `GROUPING SETS`, `ROLLUP`, `CUBE`, `PIVOT`
@@ -143,26 +144,48 @@ All of these give an error that says so, with its position:
 ## Differences from PostHog
 
 - Text from JSON has its escapes resolved: a quote is `"` and not `\"`.
-- `pdi`, `person_distinct_ids`, `raw_*` tables, `log_entries`, `heatmaps`,
-  `query_log`, the data warehouse, logs and traces do not exist.
+- `raw_events`, `raw_persons`, `raw_groups`, `raw_sessions` and `raw_session_replay_events` are the
+  same as without `raw_`: duplicates are left out, and a recording is one row. Functions such as
+  `argMinMerge(first_url)` do not fit them. `FINAL` is allowed and does nothing.
+- These tables do not exist: `person_distinct_ids`, `raw_person_distinct_ids`, `raw_cohort_people`,
+  `log_entries`, `heatmaps`, `query_log`, `system.*`, `posthog.*`, and those of the data warehouse.
 - The revenue columns of sessions do not exist.
 - The property filter `element` has `text`, `href`, `tag_name` and `selector`. Selectors can have tags,
   classes, ids, attributes, `:nth-child(2)`, `:nth-of-type(2)`, `>`, spaces and commas.
 - `actionId`, `actionSteps` and `source` do not work in an `EventsQuery`.
 - A variable has no saved definition here: its value must be in the query.
 - A wrong date in a filter is an error. PostHog takes the current time.
-- HogQLX tags (`<Sparkline />`) and `{% %}` templates do not exist.
+- Tags such as `<a href={properties.$current_url}>Open</a>` give a list, `["__hx_tag", "a", "href", ...]`.
+  The web app draws `a`, `b`, `strong`, `em`, `i`, `Sparkline` and `RecordingButton`, and shows the content
+  of the others. Links open only if they are `https`, `http` or `mailto`.
+- `{% %}` templates do not exist.
 - `modifiers` are ignored.
 - `NULL LIKE NULL` is false when neither side is a constant.
 - A filter on `distinct_id` of persons does not find persons without events.
-- `{filters.breakdown}`, `{filters(...)}`, `{filters.interval('week')}` and
-  `compareFilter.compare_to` do not exist.
-- `matchesInsight` and `sparkline` give an error. They come later.
+- `{filters(column AS 'key')}` and `{filters.compareDate(...)}` do not exist.
+- `matchesInsight` gives an error. It comes later.
+- `getSurveyResponse` and `uniqueSurveySubmissionsFilter` work as in PostHog. `explainCSPReport`,
+  `embedText`, `languageCodeToName`, `getTrafficType`, `isLikelyBot` and the like, `lookupDomainType` and
+  its relatives, `tumble`, `hop`, `percentile_cont` and the `$virt_` columns do not exist.
 - `convertCurrency` has rates until 2024: see `docs/insights.md`.
 - `behavioral` filters find people who did an event or action, once or so many times,
   in a time. Other behaviour needs a cohort.
 - Functions that ignore the time limit do not exist: edit distances, `h3*`, `geo*`,
   `bitmap*`, `groupArrayIntersect`, `rankCorr`, `neighbor`, `runningDifference`.
+
+### How much of PostHog's SQL runs
+
+On 2026-12-23 all 367 queries on events, persons, groups, sessions and recordings that are in PostHog's
+source were run: in its documentation, templates, examples and tests, without `ee/`. 294 work. About 45
+of the others are no whole queries, such as templates with gaps. The rest need:
+
+- tables that do not exist here: `system.*`, `posthog.ai_events`, warehouse tables, and those named above (14)
+- `issue_id` of `events` (2)
+- the `$virt_` columns (2) and `JSONCleanPostHogEvent` (1)
+- `Merge` functions on recordings, which are one row here (2), and `person` of a recording: join `events` (1)
+- a smaller query: `$channel_type` can be used about four times in one (1)
+
+What people save is in `crates/query/tests/saved_insights.txt`, which a test runs.
 
 ## Web analytics
 
@@ -188,7 +211,7 @@ endpoint, with the fields and results of PostHog. The code is in `crates/query/s
 | Memory | 700 MB |
 | Rows read | 2 billion |
 | Size of the result | 10 MB, and 400,000 values (rows x columns) |
-| At the same time | 2 in all. Environments take turns, and wait up to 70 seconds |
+| At the same time | 2 in all. People take turns, and wait up to 5 minutes |
 | Kept results | 60 seconds, if not larger than 4 MB. `"refresh": "force_blocking"` runs the query again |
 
 If the client closes the connection, ClickHouse stops the query, unless another

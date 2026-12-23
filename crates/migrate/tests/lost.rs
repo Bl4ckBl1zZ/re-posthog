@@ -727,7 +727,7 @@ async fn a_block_one_byte_beyond_its_object_is_cut_short() {
 #[tokio::test(flavor = "multi_thread")]
 async fn json_that_only_postgres_can_read() {
     let fixture = Fixture::new("odd_json").await;
-    let deep = "[".repeat(200) + &"]".repeat(200);
+    let deep = "[".repeat(200) + "]".repeat(200).as_str();
     fixture
         .sql(&format!(
             "INSERT INTO posthog_dashboarditem (id, team_id, short_id, query, saved, last_modified_at) VALUES \

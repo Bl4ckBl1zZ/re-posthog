@@ -2,7 +2,7 @@ import { createRoute, lazyRouteComponent } from '@tanstack/react-router'
 
 import { projectRoute } from '@/app/routes'
 import type { PropertyFilter } from '@/components/property-filter'
-import { searchFlag, searchJson, searchText } from '@/lib/search'
+import { searchFlag, searchJson, searchNumber, searchText } from '@/lib/search'
 
 interface LiveSearch {
   event?: string | undefined
@@ -21,11 +21,17 @@ const live = createRoute({
 
 interface ExploreSearch {
   event?: string | undefined
+  /** Id of an action, instead of an event. */
+  action?: number | undefined
+  /** Shown until the list of actions is there. */
+  action_name?: string | undefined
   filters?: PropertyFilter[] | undefined
   date_from?: string | undefined
   date_to?: string | undefined
   without_tests?: boolean | undefined
-  oldest_first?: boolean | undefined
+  /** The column that the events are sorted by. The time without it. */
+  sort?: string | undefined
+  ascending?: boolean | undefined
   /** HogQL with a title: see `explore.ts`. */
   columns?: string[] | undefined
   /** Time and id of the event whose details are open. */
@@ -44,11 +50,14 @@ const explore = createRoute({
   path: 'activity/explore',
   validateSearch: (search: Record<string, unknown>): ExploreSearch => ({
     event: searchText(search.event),
+    action: searchNumber(search.action),
+    action_name: searchText(search.action_name),
     filters: searchJson(search.filters, isFilters),
     date_from: searchText(search.date_from),
     date_to: searchText(search.date_to),
     without_tests: searchFlag(search.without_tests),
-    oldest_first: searchFlag(search.oldest_first),
+    sort: searchText(search.sort),
+    ascending: searchFlag(search.ascending),
     columns: searchJson(search.columns, isColumns),
     open: searchText(search.open),
   }),

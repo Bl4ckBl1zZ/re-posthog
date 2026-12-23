@@ -276,6 +276,8 @@ const REPLAYS: &[ColumnInfo] = &[
     column("end_time", Base::UtcTime, "End of the recording"),
     hidden("min_first_timestamp", Base::UtcTime, "Same as start_time"),
     hidden("max_last_timestamp", Base::UtcTime, "Same as end_time"),
+    hidden("_timestamp", Base::UtcTime, "Same as end_time"),
+    hidden("is_deleted", Base::Int, "Always 0"),
     column("first_url", Base::String, "First URL"),
     column("click_count", Base::Int, "Number of clicks"),
     column("keypress_count", Base::Int, "Number of key presses"),
@@ -370,8 +372,8 @@ pub(crate) fn json_value(shared: &mut Shared, json: Sql, path: &[Key]) -> Sql {
 }
 
 /// Event properties that have a column of their own, which holds what [`json_value`]
-/// gives: see `migrations/clickhouse/0003_property_columns.sql`.
-pub(crate) const PROPERTY_COLUMNS: [(&str, &str); 24] = [
+/// gives: see `0003_property_columns.sql` and `0004_errors.sql` in `migrations/clickhouse`.
+pub(crate) const PROPERTY_COLUMNS: [(&str, &str); 26] = [
     ("$current_url", "p_current_url"),
     ("$pathname", "p_pathname"),
     ("$host", "p_host"),
@@ -396,6 +398,8 @@ pub(crate) const PROPERTY_COLUMNS: [(&str, &str); 24] = [
     ("$feature_flag", "p_feature_flag"),
     ("$feature_flag_response", "p_feature_flag_response"),
     ("gclid", "p_gclid"),
+    ("$exception_fingerprint", "p_exception_fingerprint"),
+    ("$exception_issue_id", "p_exception_issue_id"),
 ];
 
 /// One place in a query where a table is used. Collects the columns that the query
@@ -469,7 +473,7 @@ impl TableUse {
         let own = self.view.columns().iter().any(|column| column.name == name);
         let joined =
             ["person", "session", "poe", "pdi"].contains(&name) || group_index(name, env).is_some();
-        own || (self.view == View::Events && joined)
+        own || name == "team_id" || (self.view == View::Events && joined)
     }
 
     /// A column by its path, such as `["person", "properties", "email"]`.
@@ -638,13 +642,25 @@ impl TableUse {
                     let session = self.session.get_or_insert_with(session);
                     return session.column(shared, rest, span);
                 }
-                "pdi" => {
-                    let message = "`pdi` is not supported.";
-                    return Err(Error::new(message, span)
-                        .suggest("Use `person_id` or `person.properties`."));
-                }
+                // PostHog's join to the ids of persons.
+                "pdi" => match rest {
+                    [Key::Name(name), more @ ..] if name == "person" => {
+                        return self.person_column(shared, more, span);
+                    }
+                    [Key::Name(name)] if name == "person_id" || name == "distinct_id" => {
+                        return self.read(shared, rest, span);
+                    }
+                    _ => {
+                        let message = "`pdi` has only `person_id`, `distinct_id` and `person`.";
+                        return Err(Error::new(message, span));
+                    }
+                },
                 _ => {}
             }
+        }
+        if first == "team_id" && rest.is_empty() {
+            // Only ever the own one, so a condition with another finds nothing.
+            return Ok((Sql::Int(env.team.0), Type::new(Base::Int)));
         }
         let info = self
             .view
@@ -658,8 +674,6 @@ impl TableUse {
                     Error::new(message, span)
                         .suggest(format!("Name a column of it, such as `{first}.id`."))
                 }
-                ("team_id", _) => Error::new("`team_id` cannot be used.", span)
-                    .suggest("Remove it: queries only see their own project."),
                 _ => self.unknown(first, span, env),
             });
         };
@@ -1026,7 +1040,8 @@ fn replay_column(name: &str) -> Sql {
         "session_id" => row("session_id"),
         "distinct_id" => func("any", [row("distinct_id")]),
         "start_time" | "min_first_timestamp" => replay_start(),
-        "end_time" | "max_last_timestamp" => replay_end(),
+        "end_time" | "max_last_timestamp" | "_timestamp" => replay_end(),
+        "is_deleted" => Sql::Int(0),
         "first_url" => {
             let known = func("notEmpty", [row("first_url")]);
             func(
@@ -1055,7 +1070,10 @@ mod tests {
     /// The migration must make the columns as queries expect them.
     #[test]
     fn property_columns_are_those_of_the_migration() {
-        let file = include_str!("../../../../migrations/clickhouse/0003_property_columns.sql");
+        let file = concat!(
+            include_str!("../../../../migrations/clickhouse/0003_property_columns.sql"),
+            include_str!("../../../../migrations/clickhouse/0004_errors.sql")
+        );
         let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
         let made: Vec<String> = words(file)
             .split("ADD COLUMN IF NOT EXISTS ")

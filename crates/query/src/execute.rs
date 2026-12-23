@@ -1,6 +1,6 @@
 //! Runs compiled queries in ClickHouse, within limits.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use app_core::clickhouse::{self, ClickHouse};
 use app_core::context::Context;
@@ -102,10 +102,14 @@ pub enum RunError {
     Limit(&'static str),
     #[error("The database is busy. Try again in a moment.")]
     Busy,
+    /// There was no memory left, because of others. Alone it may work.
+    #[error("The database is busy. Try again in a moment.")]
+    Crowded,
     #[error(transparent)]
     Other(clickhouse::Error),
 }
 
+const TOO_SLOW: &str = "The query took too long. Use a shorter time range or fewer columns.";
 const TOO_LARGE: &str = "The result is too large. Use a lower limit or fewer columns.";
 
 #[derive(Deserialize)]
@@ -218,11 +222,12 @@ pub(crate) async fn fetch<H: Send + 'static>(
         control: database.control.clone(),
         query: Some((id, hold)),
     };
+    let start = Instant::now();
     let result = statement.execute().await;
     if !matches!(result, Err(clickhouse::Error::Unreachable(_))) {
         stop.query = None;
     }
-    let body = result.map_err(|error| explain(error, query))?;
+    let body = result.map_err(|error| failed(error, query, start, limits))?;
     match count_values(&body) > limits.result_values {
         true => Err(RunError::Limit(TOO_LARGE)),
         false => Ok(body),
@@ -255,6 +260,7 @@ pub(crate) async fn walk<H: Send + 'static>(
         query: Some((id, hold)),
     };
     let lines = statement.lines(|line| each(line).map_err(Stopped::Here));
+    let start = Instant::now();
     let result = lines.await;
     if matches!(
         result,
@@ -263,7 +269,7 @@ pub(crate) async fn walk<H: Send + 'static>(
         stop.query = None;
     }
     result.map_err(|error| match error {
-        Stopped::ClickHouse(error) => explain(error, query),
+        Stopped::ClickHouse(error) => failed(error, query, start, limits),
         Stopped::Here(error) => error,
     })
 }
@@ -375,6 +381,17 @@ pub(crate) fn write_time(time: DateTime<Utc>, timezone: Tz) -> String {
     }
 }
 
+/// ClickHouse does not always stop in time. Then the connection ends here, which is not
+/// the same as a database that cannot be reached.
+fn failed(error: clickhouse::Error, query: &Compiled, start: Instant, limits: Limits) -> RunError {
+    match error {
+        clickhouse::Error::Unreachable(_) if start.elapsed() >= limits.timeout => {
+            RunError::Limit(TOO_SLOW)
+        }
+        error => explain(error, query),
+    }
+}
+
 /// Says what is wrong in the words of the query. Messages of ClickHouse have names
 /// and conditions that the author did not write, so only some of them are used, and
 /// only their beginning.
@@ -390,8 +407,11 @@ fn explain(error: clickhouse::Error, query: &Compiled) -> RunError {
         clickhouse::Error::Result(_) => return RunError::Other(error),
     };
     match code {
-        159 | 160 | 209 => {
-            RunError::Limit("The query took too long. Use a shorter time range or fewer columns.")
+        159 | 160 | 209 => RunError::Limit(TOO_SLOW),
+        // The message says whose limit it was: that of the server, of all queries of
+        // people, or of this query.
+        241 if message.contains("(total)") || message.contains("User memory limit") => {
+            RunError::Crowded
         }
         241 => RunError::Limit(
             "The query needs too much memory. Use a shorter time range, or group by fewer values.",
@@ -530,6 +550,66 @@ mod tests {
         let query = parse_query(hogql).ok()?;
         let compiled = compile(&query, &Environment::new(TeamId(1)), &Options::default()).ok()?;
         translate(answer, &compiled)
+    }
+
+    #[test]
+    fn whose_memory_was_too_small() {
+        let query = parse_query("SELECT 1").unwrap();
+        let environment = Environment::new(TeamId(1));
+        let query = compile(&query, &environment, &Options::default()).unwrap();
+        let explained = |message: &str| {
+            let message = message.to_owned();
+            explain(clickhouse::Error::Rejected { code: 241, message }, &query)
+        };
+        for others in [
+            "(total) memory limit exceeded: would use 1.60 GiB",
+            "User memory limit exceeded: would use 1.10 GiB",
+        ] {
+            assert!(matches!(explained(others), RunError::Crowded), "{others}");
+        }
+        let own = "Query memory limit exceeded: would use 700.00 MiB";
+        assert!(matches!(explained(own), RunError::Limit(_)));
+    }
+
+    /// ClickHouse is there but does not answer, or is not there.
+    #[tokio::test]
+    async fn slow_is_not_busy() {
+        let query = parse_query("SELECT 1").unwrap();
+        let environment = Environment::new(TeamId(1));
+        let query = compile(&query, &environment, &Options::default()).unwrap();
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = silent.local_addr().unwrap().port();
+        let database = |port: u16| {
+            let client = ClickHouse::new(clickhouse::Config {
+                url: format!("http://127.0.0.1:{port}"),
+                database: "analytics".into(),
+                user: "reader".into(),
+                password: app_core::config::Hidden(String::new()),
+                read_only: true,
+            });
+            let client = client.unwrap();
+            Database {
+                read: client.clone(),
+                control: client,
+            }
+        };
+        let limits = Limits {
+            timeout: Duration::from_secs(1),
+            ..Limits::default()
+        };
+        let slow = database(port);
+        let (fetched, walked) = tokio::join!(
+            fetch(&slow, &query, limits, ()),
+            walk(&slow, &query, limits, (), |_| Ok(())),
+        );
+        for error in [fetched.unwrap_err(), walked.unwrap_err()] {
+            assert!(matches!(error, RunError::Limit(TOO_SLOW)), "{error:?}");
+        }
+        drop(silent);
+        let error = fetch(&database(port), &query, limits, ())
+            .await
+            .unwrap_err();
+        assert!(matches!(error, RunError::Busy), "{error:?}");
     }
 
     #[test]

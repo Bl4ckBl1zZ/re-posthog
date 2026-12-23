@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use app_core::context::Context;
 use app_core::event::{CapturedEvent, LogRecord, RecordError};
-use app_core::ids::ProjectId;
+use app_core::ids::{ProjectId, TeamId};
 use app_core::log::{Consumer as Name, DurableLog, Entry, LogError, Offset, Record, Start, Stream};
 use app_core::teams::Team;
 use chrono::{DateTime, Utc};
@@ -89,6 +89,9 @@ pub struct Consumer {
     pub options: Options,
     pub window: Window,
     pub definitions: Definitions,
+    /// Teams that are marked as having events.
+    pub marked: HashSet<TeamId>,
+    pub errors: app_errors::Processor,
     pub plan_file: PlanFile,
     /// Known group types. The index of a type never changes.
     pub group_types: HashMap<ProjectId, HashMap<String, u8>>,
@@ -148,10 +151,12 @@ impl Consumer {
         tracing::info!(events = window.len(), "ingestion starts");
         Self {
             plan_file,
+            errors: app_errors::Processor::new(context.clone()),
             context,
             options,
             window,
             definitions: Definitions::default(),
+            marked: HashSet::new(),
             group_types: HashMap::new(),
             last: None,
             unknown: HashMap::new(),

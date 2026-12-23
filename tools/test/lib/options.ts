@@ -12,6 +12,7 @@ const { values, positionals } = parseArgs({
     faults: { type: "string", default: "" },
     seed: { type: "string" },
     minutes: { type: "string" },
+    outage: { type: "string" },
     only: { type: "string" },
   },
 });
@@ -22,6 +23,8 @@ export const faults = values.faults;
 export const only = values.only;
 export const minutes = values.minutes ? Number(values.minutes) : undefined;
 export const profile = positionals[0];
+/** Seconds that a database is away in `crash`. */
+export const outage = values.outage ? Number(values.outage) : undefined;
 /** Printed at the start of a run. Give it again to repeat the run. */
 export const seed = values.seed ? Number(values.seed) : Date.now() % 1_000_000;
 

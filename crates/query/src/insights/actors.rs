@@ -365,6 +365,11 @@ impl Insight<'_> {
             ) => {
                 let chosen: Selection = read(node)?;
                 let source = &point.source;
+                if kind == "PathsQuery"
+                    && let Some(ids) = paths::funnel_actors(self, source).await?
+                {
+                    return Ok(Actors::List(ids, self.who(None)));
+                }
                 let (query, group) = match kind {
                     "RetentionQuery" => retention::actors(self, source, &chosen).await?,
                     "LifecycleQuery" => lifecycle::actors(self, source, &chosen).await?,

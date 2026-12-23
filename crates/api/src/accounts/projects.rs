@@ -830,6 +830,18 @@ impl UpdateEnvironment {
                     "Too many or invalid addresses.",
                 ));
             }
+            let is_web = |url: &String| {
+                let rest = url
+                    .strip_prefix("https://")
+                    .or_else(|| url.strip_prefix("http://"));
+                rest.is_some_and(|rest| !rest.is_empty() && !rest.contains(' '))
+            };
+            if !urls.iter().all(is_web) {
+                return Err(ApiError::invalid(
+                    "app_urls",
+                    "Each address must start with http:// or https://.",
+                ));
+            }
             target.app_urls = urls;
             changed.push("app_urls");
         }

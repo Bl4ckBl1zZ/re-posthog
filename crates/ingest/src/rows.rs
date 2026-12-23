@@ -19,7 +19,8 @@ pub struct Row<'a> {
     pub event: &'a str,
     pub distinct_id: &'a str,
     pub timestamp: DateTime<Utc>,
-    /// Also the version: the last one received stays.
+    /// The highest one stays. See [`live_version`]; copied rows have 0.
+    pub version: u64,
     pub received_at: DateTime<Utc>,
     pub properties: &'a str,
     pub elements_chain: &'a str,
@@ -46,8 +47,7 @@ impl Rows {
         self.text(row.event);
         self.text(row.distinct_id);
         self.integer(limited(row.timestamp).timestamp_micros());
-        let received = limited(row.received_at).timestamp_micros();
-        self.integer(received);
+        self.integer(limited(row.received_at).timestamp_micros());
         self.text(row.properties);
         self.text(row.elements_chain);
         self.uuid(row.person_id);
@@ -63,8 +63,7 @@ impl Rows {
         }
         self.text(row.session_id);
         self.data.push(row.historical_migration.into());
-        // 0 is for copied rows.
-        self.integer(received.max(1));
+        self.data.extend(row.version.to_le_bytes());
     }
 
     fn integer(&mut self, value: i64) {
@@ -94,6 +93,12 @@ impl Rows {
     pub fn finish(self) -> Bytes {
         self.data.into()
     }
+}
+
+/// The last event received stays. Never 0, which is for copied rows.
+pub fn live_version(received_at: DateTime<Utc>) -> u64 {
+    let micros = limited(received_at).timestamp_micros();
+    u64::try_from(micros).unwrap_or(1).max(1)
 }
 
 /// What the table can hold, as in PostHog.

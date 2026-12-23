@@ -65,6 +65,8 @@ impl Stream {
 pub enum Consumer {
     Ingest,
     Mirror,
+    /// Webhooks and other destinations. Reads only what `Ingest` has stored.
+    Destinations,
 }
 
 impl Consumer {
@@ -73,6 +75,7 @@ impl Consumer {
         match self {
             Self::Ingest => "ingest",
             Self::Mirror => "mirror",
+            Self::Destinations => "destinations",
         }
     }
 }

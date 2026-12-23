@@ -33,6 +33,8 @@ async fn until<T>(what: &str, mut check: impl AsyncFnMut() -> Option<T>) -> T {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn events_go_in_and_come_out() {
+    // Or the person below gets the id of the one that other tests expect.
+    app_core::testing::seed(&app_core::testing::context()).await;
     let data = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -56,7 +58,7 @@ async fn events_go_in_and_come_out() {
         .json(&json!({
             "email": format!("{person}@example.com"),
             "password": "correct horse battery staple 42",
-            "organization_name": "Test",
+            "organization_name": person,
         }))
         .send()
         .await
@@ -249,11 +251,153 @@ async fn events_go_in_and_come_out() {
     let properties = query(one).await.unwrap()[0].clone();
     assert!(properties.to_string().contains("$el_text"), "{properties}");
 
+    // An exception becomes an issue.
+    let mut exception = event("$exception");
+    exception["properties"]["$exception_list"] = json!([{"type": "TypeError", "value": "x"}]);
+    let batch = json!({"api_key": token, "batch": [exception]});
+    let request = http.post(format!("{url}/batch/")).json(&batch);
+    assert_eq!(request.send().await.unwrap().status(), StatusCode::OK);
+    let issue = until("issue", async || {
+        let list = format!("{url}/api/projects/{team}/error_tracking/issues/query");
+        let request = http.post(list).header("cookie", &cookie);
+        let answer = request.header("origin", &url).json(&json!({})).send().await;
+        let body: Value = answer.unwrap().json().await.unwrap();
+        body["results"].get(0).cloned()
+    })
+    .await;
+    assert_eq!(issue["name"], "TypeError");
+    assert_eq!(issue["aggregations"]["occurrences"], 1);
+
     // Without a session nobody gets in.
     let foreign = http.get(format!("{url}/api/projects/{team}/persons/"));
     assert_eq!(foreign.send().await.unwrap().status(), 401);
 
+    // The state of the installation is only for those who run it.
+    let state = async |path: &str, header: &str, value: &str| {
+        let request = http.get(format!("{url}{path}")).header(header, value);
+        let answer = request.send().await.unwrap();
+        (answer.status().as_u16(), answer.text().await.unwrap())
+    };
+    let pool = sqlx::PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let set = async |is_admin: bool| {
+        sqlx::query("UPDATE users SET is_instance_admin = $1 WHERE email = $2")
+            .bind(is_admin)
+            .bind(format!("{person}@example.com"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    let key = http
+        .post(format!("{url}/api/personal_api_keys/"))
+        .header("cookie", &cookie)
+        .header("origin", &url)
+        .json(&json!({"label": "Numbers", "scopes": ["*"]}))
+        .send()
+        .await
+        .unwrap();
+    let key: Value = key.json().await.unwrap();
+    let key = format!("Bearer {}", key["value"].as_str().unwrap());
+    set(false).await;
+    assert_eq!(
+        state("/api/instance/status", "cookie", &cookie).await.0,
+        403
+    );
+    assert_eq!(state("/_metrics", "authorization", &key).await.0, 403);
+    set(true).await;
+    let (status, body) = state("/api/instance/status", "cookie", &cookie).await;
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (status, &body["log"][0]["stream"]),
+        (200, &json!("events")),
+        "{body}"
+    );
+    assert!(body["clickhouse"]["version"].is_string() && body["postgres"]["version"].is_string());
+    assert!(body["disks"][0]["total_bytes"].as_u64().unwrap() > 0);
+    assert!(
+        body["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|table| table["name"] == "events")
+    );
+    assert_eq!(state("/_metrics", "cookie", &cookie).await.0, 401);
+    let (status, text) = state("/_metrics", "authorization", &key).await;
+    assert_eq!(status, 200, "{text}");
+    for name in [
+        "log_size_bytes{stream=\"events\"}",
+        "ingest_events_stored_total ",
+        "ingest_lag_seconds",
+        "replay_blocks_total",
+        "persons_outbox_rows",
+        "flags_old_definitions_teams",
+        // Without a kind: the server of another test may have taken the jobs.
+        "jobs_attempts_total",
+        "disk_free_bytes",
+        "postgres_up 1",
+    ] {
+        assert!(text.contains(name), "{name} is missing");
+    }
+    set(false).await;
+
     stop.cancel();
     let ended = tokio::time::timeout(Duration::from_secs(30), server).await;
     ended.unwrap().unwrap().unwrap();
+}
+
+/// Going back to an older version, for example. Nothing is lost, and it says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_schema_stops_the_work_but_not_the_intake() {
+    let name = format!("newer_{}", uuid::Uuid::new_v4().simple());
+    let home = std::env::var("DATABASE_URL").unwrap();
+    let home = sqlx::PgPool::connect(&home).await.unwrap();
+    let create = sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}"));
+    sqlx::raw_sql(create).execute(&home).await.unwrap();
+    let options = home.connect_options().as_ref().clone().database(&name);
+    let own = sqlx::PgPool::connect_with(options.clone()).await.unwrap();
+    app_core::schema::migrate_postgres(&own).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
+         VALUES (9000, 'later', true, '', 0)",
+    )
+    .execute(&own)
+    .await
+    .unwrap();
+
+    let data = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let mut config = config(data.path(), &url);
+    config.database_url =
+        app_core::config::Hidden(sqlx::ConnectOptions::to_url_lossy(&options).to_string());
+    let stop = CancellationToken::new();
+    let server = tokio::spawn(app_api::server::run(config, listener, stop.clone()));
+    let http = Client::new();
+    let ready = async || {
+        let answer = http.get(format!("{url}/_ready")).send().await.ok()?;
+        Some((answer.status().as_u16(), answer.text().await.ok()?))
+    };
+    let problem = until("the reason", async || {
+        ready()
+            .await
+            .filter(|(_, text)| text.contains("newer version"))
+    })
+    .await;
+    assert_eq!(problem.0, 503);
+    let body = json!({"api_key": "phc_any", "event": "kept", "distinct_id": "a", "uuid": uuid::Uuid::now_v7()});
+    let answer = http.post(format!("{url}/e/")).json(&body).send().await;
+    assert_eq!(answer.unwrap().status(), 200);
+
+    let repair = "DELETE FROM _sqlx_migrations WHERE version = 9000";
+    sqlx::raw_sql(repair).execute(&own).await.unwrap();
+    until("ready", async || {
+        ready().await.filter(|(status, _)| *status == 200)
+    })
+    .await;
+    stop.cancel();
+    server.await.unwrap().unwrap();
+    own.close().await;
+    let drop = sqlx::AssertSqlSafe(format!("DROP DATABASE {name} WITH (FORCE)"));
+    sqlx::raw_sql(drop).execute(&home).await.unwrap();
 }

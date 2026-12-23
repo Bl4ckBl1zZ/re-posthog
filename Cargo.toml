@@ -24,11 +24,15 @@ dbg_macro = "deny"
 todo = "deny"
 
 [workspace.dependencies]
+app-alerts = { path = "crates/alerts" }
 app-ai = { path = "crates/ai" }
+app-api = { path = "crates/api" }
 app-capture = { path = "crates/capture" }
 app-cohorts = { path = "crates/cohorts" }
 app-core = { path = "crates/core" }
 app-definitions = { path = "crates/definitions" }
+app-destinations = { path = "crates/destinations" }
+app-errors = { path = "crates/errors" }
 app-flags = { path = "crates/flags" }
 app-ingest = { path = "crates/ingest" }
 app-jobs = { path = "crates/jobs" }
@@ -94,6 +98,7 @@ siphasher = "1.0.5"
 snap = "1.1.2"
 sqlx = { version = "0.9.1", default-features = false, features = ["chrono", "json", "macros", "migrate", "postgres", "runtime-tokio", "tls-rustls-ring-webpki", "uuid"] }
 subtle = "2.6.1"
+symbolic = { version = "13.9", default-features = false, features = ["sourcemapcache"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tikv-jemallocator = "0.6"

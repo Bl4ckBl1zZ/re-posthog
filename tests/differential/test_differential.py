@@ -141,6 +141,18 @@ class CompareTest(unittest.TestCase):
         failures, fine, _ = self.check({"events": {"1": {"$lib": "x"}, "2": {"$lib": "z"}}}, {"events": {"1": {}, "2": {}}}, rule)
         self.assertEqual((len(failures), fine), (1, 1))
 
+    def test_accepted_numbers_and_times(self):
+        rules = compare.Accepted('[[accept]]\npath = "more/*/n"\nnear = 1e-7\nreason = "a long enough reason"\n'
+                                 '[[accept]]\npath = "persons/*/t"\ncut = true\nreason = "a long enough reason"')
+        for path, a, b, fine in (("more/x/n", 40.75349998474121, 40.7535, True), ("more/x/n", 40.754, 40.7535, False),
+                                 ("more/x/n", None, 40.7535, False),
+                                 ("persons/x/t", "2026-11-10T17:21:12.000+00:00", "2026-11-10T17:21:12.860+00:00", True),
+                                 ("persons/x/t", "2026-11-10T17:21:13.000+00:00", "2026-11-10T17:21:12.860+00:00", False),
+                                 ("persons/x/t", "2026-11-10T17:21:12.860+00:00", "2026-11-10T17:21:12.000+00:00", False)):
+            self.assertEqual(bool(rules.find(path, a, b)), fine, (path, a, b))
+        self.assertFalse(list(compare.differences({"has_more": None}, {"has_more": False}, "more/x")))
+        self.assertTrue(list(compare.differences({"has_more": None}, {"has_more": True}, "more/x")))
+
     def test_accepted_only_if_this_person_sent_it(self):
         rule = compare.Accepted('[[accept]]\npath = "persons/*/properties/$pathname"\nsent = true\nreason = "a long enough reason"',
                                 check.Expected(1, 1000, "r~"))
@@ -432,6 +444,7 @@ class CollectTest(unittest.TestCase):
 
     def test_settling_ends(self):
         run, numbers = self.make(), itertools.count()
+        run.people = dict
         run.side.rows = lambda sql: [[next(numbers)]]
         with mock.patch("collect.time.sleep"), self.assertRaisesRegex(RuntimeError, "still change"):
             run.settle(limit=0.01)

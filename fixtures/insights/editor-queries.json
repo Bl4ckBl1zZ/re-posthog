@@ -1,0 +1,236 @@
+{
+  "trends": {
+    "kind": "TrendsQuery",
+    "series": [
+      {
+        "kind": "EventsNode",
+        "event": "$pageview",
+        "name": "$pageview"
+      }
+    ],
+    "interval": "day",
+    "dateRange": {
+      "date_from": "-7d"
+    },
+    "trendsFilter": {
+      "display": "ActionsLineGraph"
+    }
+  },
+  "number": {
+    "kind": "TrendsQuery",
+    "series": [
+      {
+        "kind": "EventsNode",
+        "event": "$pageview",
+        "name": "$pageview"
+      }
+    ],
+    "interval": "day",
+    "dateRange": {
+      "date_from": "-7d"
+    },
+    "trendsFilter": {
+      "display": "BoldNumber"
+    }
+  },
+  "map": {
+    "kind": "TrendsQuery",
+    "series": [
+      {
+        "kind": "EventsNode",
+        "event": "$pageview",
+        "name": "$pageview"
+      }
+    ],
+    "interval": "day",
+    "dateRange": {
+      "date_from": "-7d"
+    },
+    "trendsFilter": {
+      "display": "WorldMap"
+    },
+    "breakdownFilter": {
+      "breakdown": "$geoip_country_code",
+      "breakdown_type": "person"
+    }
+  },
+  "detailed": {
+    "kind": "TrendsQuery",
+    "series": [
+      {
+        "kind": "EventsNode",
+        "event": "$pageview"
+      },
+      {
+        "kind": "EventsNode",
+        "event": "order placed"
+      }
+    ],
+    "interval": "day",
+    "dateRange": {
+      "date_from": "-7d"
+    },
+    "trendsFilter": {
+      "display": "ActionsLineGraph",
+      "formulaNodes": [
+        {
+          "formula": "A / B",
+          "custom_name": "Ratio"
+        }
+      ]
+    },
+    "breakdownFilter": {
+      "breakdowns": [
+        {
+          "property": "$browser",
+          "type": "event"
+        }
+      ]
+    },
+    "compareFilter": {
+      "compare": true
+    },
+    "filterTestAccounts": true,
+    "properties": {
+      "type": "AND",
+      "values": [
+        {
+          "type": "AND",
+          "values": [
+            {
+              "type": "event",
+              "key": "$browser",
+              "operator": "exact",
+              "value": [
+                "Firefox"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "funnel": {
+    "kind": "FunnelsQuery",
+    "series": [
+      {
+        "kind": "EventsNode",
+        "event": "$pageview"
+      },
+      {
+        "kind": "EventsNode",
+        "event": "order placed"
+      }
+    ],
+    "dateRange": {
+      "date_from": "-7d"
+    },
+    "funnelsFilter": {
+      "funnelVizType": "steps"
+    }
+  },
+  "funnel_trend": {
+    "kind": "FunnelsQuery",
+    "series": [
+      {
+        "kind": "EventsNode",
+        "event": "$pageview"
+      },
+      {
+        "kind": "EventsNode",
+        "event": "order placed"
+      }
+    ],
+    "dateRange": {
+      "date_from": "-7d"
+    },
+    "funnelsFilter": {
+      "funnelVizType": "trends"
+    },
+    "interval": "day"
+  },
+  "funnel_time": {
+    "kind": "FunnelsQuery",
+    "series": [
+      {
+        "kind": "EventsNode",
+        "event": "$pageview"
+      },
+      {
+        "kind": "EventsNode",
+        "event": "order placed"
+      }
+    ],
+    "dateRange": {
+      "date_from": "-7d"
+    },
+    "funnelsFilter": {
+      "funnelVizType": "time_to_convert"
+    }
+  },
+  "retention": {
+    "kind": "RetentionQuery",
+    "dateRange": {
+      "date_from": "-7d"
+    },
+    "retentionFilter": {
+      "period": "Day",
+      "totalIntervals": 8,
+      "retentionType": "retention_first_time",
+      "targetEntity": {
+        "id": "$pageview",
+        "name": "$pageview",
+        "type": "events"
+      },
+      "returningEntity": {
+        "id": "$pageview",
+        "name": "$pageview",
+        "type": "events"
+      }
+    }
+  },
+  "paths": {
+    "kind": "PathsQuery",
+    "dateRange": {
+      "date_from": "-7d"
+    },
+    "pathsFilter": {
+      "includeEventTypes": [
+        "$pageview"
+      ],
+      "stepLimit": 5,
+      "edgeLimit": 50
+    }
+  },
+  "stickiness": {
+    "kind": "StickinessQuery",
+    "series": [
+      {
+        "kind": "EventsNode",
+        "event": "$pageview",
+        "name": "$pageview",
+        "math": "dau"
+      }
+    ],
+    "interval": "day",
+    "dateRange": {
+      "date_from": "-30d"
+    },
+    "stickinessFilter": {}
+  },
+  "lifecycle": {
+    "kind": "LifecycleQuery",
+    "series": [
+      {
+        "kind": "EventsNode",
+        "event": "$pageview",
+        "name": "$pageview"
+      }
+    ],
+    "interval": "day",
+    "dateRange": {
+      "date_from": "-30d"
+    },
+    "lifecycleFilter": {}
+  }
+}

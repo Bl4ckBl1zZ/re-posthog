@@ -2,7 +2,9 @@
 #![allow(clippy::unwrap_used)]
 
 use app_core::activity::{Entry, record};
-use app_core::schema::{migrate_clickhouse, migrate_postgres};
+use app_core::clickhouse::{ClickHouse, Config};
+use app_core::context::Context;
+use app_core::schema::{Error, migrate_clickhouse, migrate_postgres};
 use app_core::testing::{context, new_team, seed};
 
 #[tokio::test]
@@ -130,4 +132,135 @@ async fn teams_of_parallel_tests_differ() {
     for task in tasks.collect::<Vec<_>>() {
         assert!(ids.insert(task.await.unwrap()));
     }
+}
+
+/// Two empty databases of their own.
+struct Own {
+    postgres: sqlx::PgPool,
+    clickhouse: ClickHouse,
+    home: Context,
+    name: String,
+}
+
+async fn own() -> Own {
+    let home = context();
+    let name = format!("schema_{}", uuid::Uuid::new_v4().simple());
+    let create = format!("CREATE DATABASE {name}");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(create.clone()))
+        .execute(&home.postgres)
+        .await
+        .unwrap();
+    home.clickhouse.statement(&create).execute().await.unwrap();
+    let options = home.postgres.connect_options().as_ref().clone();
+    let config = Config {
+        database: name.clone(),
+        ..home.config.clickhouse.clone()
+    };
+    Own {
+        postgres: sqlx::PgPool::connect_lazy_with(options.database(&name)),
+        clickhouse: ClickHouse::new(config).unwrap(),
+        home,
+        name,
+    }
+}
+
+impl Own {
+    async fn sql(&self, sql: &'static str) {
+        let done = sqlx::raw_sql(sql).execute(&self.postgres).await;
+        done.unwrap();
+    }
+
+    async fn postgres_problem(&self) -> String {
+        match migrate_postgres(&self.postgres).await {
+            Err(error @ Error::Stuck { .. }) => error.public(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn drop(self) {
+        self.postgres.close().await;
+        let drop = format!("DROP DATABASE {}", self.name);
+        let clickhouse = self.home.clickhouse.statement(&drop).execute().await;
+        clickhouse.unwrap();
+        let postgres = sqlx::raw_sql(sqlx::AssertSqlSafe(drop));
+        postgres.execute(&self.home.postgres).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_schema_that_does_not_fit_is_named() {
+    let own = own().await;
+    migrate_postgres(&own.postgres).await.unwrap();
+    let add = "INSERT INTO _sqlx_migrations (version, description, success, checksum, \
+               execution_time) VALUES (9000, 'later', true, '', 0)";
+    own.sql(add).await;
+    let newer = own.postgres_problem().await;
+    assert!(
+        newer.contains("newer version") && newer.contains("9000"),
+        "{newer}"
+    );
+
+    own.sql("UPDATE _sqlx_migrations SET version = 0 WHERE version = 9000")
+        .await;
+    let foreign = own.postgres_problem().await;
+    assert!(
+        foreign.contains("does not know") && foreign.contains("0000"),
+        "{foreign}"
+    );
+
+    own.sql("DELETE FROM _sqlx_migrations WHERE version = 0")
+        .await;
+    own.sql("UPDATE _sqlx_migrations SET checksum = 'x' WHERE version = 2")
+        .await;
+    let changed = own.postgres_problem().await;
+    assert!(changed.contains("migration 0002"), "{changed}");
+
+    migrate_clickhouse(&own.clickhouse).await.unwrap();
+    let add = "INSERT INTO schema_migrations (name) VALUES ('9000_later')";
+    own.clickhouse.statement(add).execute().await.unwrap();
+    match migrate_clickhouse(&own.clickhouse).await {
+        Err(error @ Error::Stuck { .. }) => {
+            let text = error.public();
+            assert!(
+                text.contains("newer version") && text.contains("9000_later"),
+                "{text}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    own.drop().await;
+}
+
+#[tokio::test]
+async fn a_failed_update_does_not_block_the_next_one() {
+    let own = own().await;
+    own.sql("CREATE TABLE organizations (id int)").await;
+    let refused = own.postgres_problem().await;
+    assert!(refused.contains("refuses migration 0001"), "{refused}");
+    own.sql("DROP TABLE organizations").await;
+    // Takes a connection of the pool, so that another one would be next.
+    let busy = own.postgres.acquire().await.unwrap();
+    let again = migrate_postgres(&own.postgres);
+    let again = tokio::time::timeout(std::time::Duration::from_secs(60), again).await;
+    again.expect("waits for its own lock").unwrap();
+    drop(busy);
+    own.drop().await;
+}
+
+#[tokio::test]
+async fn a_database_that_is_not_there_is_no_problem_of_the_schema() {
+    let home = context();
+    let options = home.postgres.connect_options().as_ref().clone();
+    let away = sqlx::PgPool::connect_lazy_with(options.clone().port(1));
+    let away = migrate_postgres(&away).await;
+    assert!(matches!(away, Err(Error::Away { .. })), "{away:?}");
+    let missing = sqlx::PgPool::connect_lazy_with(options.database("not_there"));
+    let missing = migrate_postgres(&missing).await;
+    assert!(matches!(missing, Err(Error::Stuck { .. })), "{missing:?}");
+    let config = Config {
+        url: "http://127.0.0.1:1".into(),
+        ..home.config.clickhouse.clone()
+    };
+    let away = migrate_clickhouse(&ClickHouse::new(config).unwrap()).await;
+    assert!(matches!(away, Err(Error::Away { .. })), "{away:?}");
 }

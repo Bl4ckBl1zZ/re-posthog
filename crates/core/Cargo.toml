@@ -21,6 +21,7 @@ chacha20poly1305.workspace = true
 chrono.workspace = true
 flate2.workspace = true
 hmac.workspace = true
+lettre.workspace = true
 pbkdf2.workspace = true
 rand.workspace = true
 reqwest.workspace = true

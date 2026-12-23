@@ -43,6 +43,7 @@ interface MockQuery {
   where?: string[]
   before?: string
   after?: string
+  offset?: number
   orderBy?: string[]
   limit: number
 }
@@ -81,8 +82,8 @@ export const mock: MockFeature = (world) => {
       )
       return {
         columns: query.select,
-        results: found.slice(0, query.limit).map((event) => query.select.map((column) => columnOf(event, column))),
-        hasMore: found.length > query.limit,
+        results: found.slice(query.offset ?? 0, (query.offset ?? 0) + query.limit).map((event) => query.select.map((column) => columnOf(event, column))),
+        hasMore: found.length > (query.offset ?? 0) + query.limit,
       }
     },
   })

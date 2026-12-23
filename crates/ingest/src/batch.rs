@@ -23,8 +23,8 @@ use crate::files;
 use crate::json::{Object, clean};
 use crate::metrics::COUNTERS;
 use crate::plan::{Plan, PlannedTeam};
-use crate::retry::{json_cause, until_done};
-use crate::rows::{self, Row, Rows};
+use crate::retry::{Cause, json_cause, until_done};
+use crate::rows::{self, Row, Rows, live_version};
 use crate::rules::{self, Built, Skip, Surroundings};
 use crate::warnings::Warnings;
 use crate::window::{COOKIELESS, Key, key, other_day};
@@ -33,6 +33,8 @@ use crate::window::{COOKIELESS, Key, key, other_day};
 const EVENTS_PER_TURN: usize = 100;
 /// Most text of persons that are only read, as for those that are changed.
 const MOST_READ: usize = 64 << 20;
+/// Teams that are remembered as marked.
+const MOST_MARKED: usize = 100_000;
 /// Lookups of persons at the same time.
 const LOOKUPS: usize = 4;
 
@@ -209,7 +211,7 @@ impl Consumer {
             COUNTERS.skipped(skip.name());
             if *skip != Skip::Duplicate {
                 let team = plan.teams.get(&captured.token).and_then(Option::as_ref);
-                let sample = json!({ "uuid": captured.uuid });
+                let sample = sample(captured);
                 let team = team.map(|team| team.id);
                 warnings.add(team, skip.name(), captured.received_at, 1, sample);
             }
@@ -217,7 +219,9 @@ impl Consumer {
         drop(events);
 
         // 4. ClickHouse.
+        let teams: BTreeSet<TeamId> = ready.pending.iter().map(|one| one.team).collect();
         let stored = self.insert(&token, &mut plan, ready, &mut warnings).await;
+        self.mark(&teams).await;
 
         // 5. What can be repeated.
         let postgres = &self.context.postgres;
@@ -235,6 +239,30 @@ impl Consumer {
         .await;
         COUNTERS.events_stored.fetch_add(stored, Relaxed);
         Some(stored)
+    }
+
+    /// Marks teams that have their first events. Only for the setup pages, so if it
+    /// fails, the next batch of the team does it.
+    async fn mark(&mut self, teams: &BTreeSet<TeamId>) {
+        let new = teams.iter().filter(|team| !self.marked.contains(team));
+        let new: Vec<TeamId> = new.copied().collect();
+        if new.is_empty() {
+            return;
+        }
+        let mark = sqlx::query(
+            "UPDATE teams SET ingested_event = true WHERE id = ANY($1) AND NOT ingested_event",
+        )
+        .bind(&new)
+        .execute(&self.context.postgres);
+        if let Err(error) = mark.await {
+            COUNTERS.error("first events");
+            tracing::warn!(cause = error.reason(), "cannot mark teams that have events");
+            return;
+        }
+        if self.marked.len() > MOST_MARKED {
+            self.marked.clear();
+        }
+        self.marked.extend(new);
     }
 
     async fn save_plan(&self, token: &str, plan: &Plan) {
@@ -304,6 +332,7 @@ impl Consumer {
                 .text("$group_type")
                 .and_then(|kind| *types.get(&kind)?);
             let definitions = &mut self.definitions;
+            definitions.arrived(team.id);
             let mut built = rules::build(captured, properties, &around, |properties| {
                 let (name, at) = (rules::event_name(captured), captured.received_at);
                 definitions.add(team.project_id, name, group, at, properties);
@@ -331,6 +360,8 @@ impl Consumer {
             });
         }
 
+        self.group_errors(&mut ready.pending, &wanted, &mut failing, patience)
+            .await;
         for (team, wanted) in wanted {
             if failing.contains(&team) {
                 continue;
@@ -373,6 +404,54 @@ impl Consumer {
             ready.pending.retain(|one| !failing.contains(&one.team));
         }
         (ready, failing)
+    }
+
+    /// Gives exceptions their issues. Those that nobody wants to see are left out.
+    async fn group_errors(
+        &mut self,
+        pending: &mut Vec<Pending>,
+        wanted: &BTreeMap<TeamId, Wanted>,
+        failing: &mut BTreeSet<TeamId>,
+        patience: Option<Duration>,
+    ) {
+        let mut found: BTreeMap<TeamId, Vec<usize>> = BTreeMap::new();
+        for (at, one) in pending.iter().enumerate() {
+            if one.built.event == app_errors::EVENT && !failing.contains(&one.team) {
+                found.entry(one.team).or_default().push(at);
+            }
+        }
+        let mut dropped = HashSet::new();
+        for (team, places) in found {
+            let Some(project) = wanted.get(&team).map(|wanted| wanted.project) else {
+                continue;
+            };
+            let items = places.iter().map(|&at| app_errors::Item {
+                uuid: pending[at].captured.uuid,
+                timestamp: pending[at].built.timestamp,
+                properties: std::mem::take(&mut pending[at].built.properties),
+            });
+            let items: Vec<app_errors::Item> = items.collect();
+            let work = async || self.errors.process(team, &items).await;
+            let outcomes = self.try_for("errors", project, patience, work).await;
+            let Some(outcomes) = outcomes else {
+                // They are set aside or left out, from the captured event.
+                failing.insert(team);
+                continue;
+            };
+            for ((at, item), outcome) in places.into_iter().zip(items).zip(outcomes) {
+                let one = &mut pending[at];
+                match outcome {
+                    app_errors::Outcome::AsItWas => one.built.properties = item.properties,
+                    app_errors::Outcome::Stored(properties) => one.built.properties = properties,
+                    app_errors::Outcome::Dropped => {
+                        COUNTERS.skipped("suppressed_error");
+                        dropped.insert(one.offset);
+                    }
+                }
+            }
+        }
+        // Exceptions never change a person, so no result is left over.
+        pending.retain(|one| !dropped.contains(&one.offset));
     }
 
     /// The known persons among these.
@@ -671,7 +750,9 @@ impl Consumer {
                 insert += 1;
             }
             for notice in &built.notices {
-                let sample = json!({ "uuid": captured.uuid });
+                let sample = json!({
+                    "uuid": captured.uuid, "event": built.event, "timestamp": built.timestamp,
+                });
                 warnings.add(Some(team), notice, captured.received_at, 1, sample);
             }
             let person = if built.has_person {
@@ -694,7 +775,9 @@ impl Consumer {
                 .too_large
                 .then_some("person_properties_size_violation");
             for kind in refused.into_iter().chain(too_large) {
-                let sample = json!({ "uuid": captured.uuid });
+                let sample = json!({
+                    "uuid": captured.uuid, "event": built.event, "timestamp": built.timestamp,
+                });
                 warnings.add(Some(team), kind, captured.received_at, 1, sample);
             }
             let opted_out = built.person_opt_out && person.mode == PersonMode::ForceUpgrade;
@@ -709,6 +792,7 @@ impl Consumer {
                 event: &built.event,
                 distinct_id: &built.distinct_id,
                 timestamp: built.timestamp,
+                version: live_version(captured.received_at),
                 received_at: captured.received_at,
                 properties: &built.properties,
                 elements_chain: &built.elements_chain,
@@ -762,6 +846,13 @@ impl Consumer {
         })
         .await;
     }
+}
+
+/// What a warning says about its event. Not who sent it.
+fn sample(event: &CapturedEvent) -> serde_json::Value {
+    json!({
+        "uuid": event.uuid, "event": rules::event_name(event), "timestamp": event.timestamp,
+    })
 }
 
 fn event_key(team: TeamId, event: &CapturedEvent, timestamp: DateTime<Utc>) -> Key {

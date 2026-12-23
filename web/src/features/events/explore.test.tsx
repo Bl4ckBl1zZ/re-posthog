@@ -23,7 +23,7 @@ test('columns have titles', () => {
 })
 
 test('a last day belongs to the range', () => {
-  const filters = { event: null, properties: [], withoutTests: false, oldestFirst: false }
+  const filters = { event: null, action: null, properties: [], withoutTests: false, sort: null, ascending: false }
   const query = toEventsQuery({ ...filters, range: { date_from: '2026-12-01', date_to: '2026-12-02' } }, ['event'])
   expect(query).toMatchObject({ after: '2026-12-01', before: '2026-12-02 23:59:59.999999' })
   expect(toEventsQuery({ ...filters, range: { date_from: null, date_to: null } }, ['event'])).toMatchObject({ after: 'all' })
@@ -44,7 +44,7 @@ test('lists events, and more of them from the last one on', async () => {
 test('the address has the filters, the range, the order and the columns', async () => {
   const filters = JSON.stringify([{ type: 'event', key: '$browser', operator: 'exact', value: ['Chrome'] }])
   const { world } = renderApp(
-    `${EXPLORE}?event=order%20placed&date_from=-7d&oldest_first=true&without_tests=true&columns=["event"]&filters=${encodeURIComponent(filters)}`,
+    `${EXPLORE}?event=order%20placed&date_from=-7d&ascending=true&without_tests=true&columns=["event"]&filters=${encodeURIComponent(filters)}`,
   )
   await waitFor(() => expect(rowCount()).toBe('42'))
   expect(queries(world)[0]).toMatchObject({
@@ -55,6 +55,23 @@ test('the address has the filters, the range, the order and the columns', async 
     filterTestAccounts: true,
     properties: JSON.parse(filters) as unknown,
   })
+})
+
+test('an action, and another order', async () => {
+  const { user, router, world } = renderApp(`${EXPLORE}?event=order%20placed&action=31&action_name=Checkout`)
+  await waitFor(() => expect(queries(world)[0]).toMatchObject({ actionId: 31 }))
+  expect(screen.getByRole('combobox', { name: 'Event or action' }).textContent).toContain('Checkout')
+  await user.click(await screen.findByRole('button', { name: 'Person' }))
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ sort: 'person_display_name -- Person', ascending: true }))
+  await waitFor(() => expect(queries(world).at(-1)).toMatchObject({ orderBy: ['person_display_name ASC'] }))
+  await user.click(await screen.findByRole('button', { name: 'Person' }))
+  await waitFor(() => expect(queries(world).at(-1)).toMatchObject({ orderBy: ['person_display_name DESC'] }))
+})
+
+test('other orders go on by counting', async () => {
+  const { user, world } = renderApp(`${EXPLORE}?sort=event&ascending=true`)
+  await user.click(await screen.findByRole('button', { name: 'Load more' }))
+  await waitFor(() => expect(queries(world).at(-1)).toMatchObject({ offset: 100, orderBy: ['event ASC'] }))
 })
 
 test('a broken address does not break the page', async () => {

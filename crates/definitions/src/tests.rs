@@ -366,3 +366,42 @@ async fn annotations() {
     assert_eq!(api.call("DELETE", &path, Value::Null).await.0, 204);
     assert_eq!(api.call("GET", &path, Value::Null).await.0, 404);
 }
+
+#[tokio::test]
+async fn ingestion_warnings() {
+    let api = Api::new().await;
+    let (team, other) = (api.team.id, api.other.id);
+    api.sql(&format!(
+        "INSERT INTO ingestion_warnings (team_id, day, type, count, sample, last_seen_at)
+         SELECT team, (now() AT TIME ZONE 'UTC')::date - ago, type, count, sample::jsonb,
+             now() - make_interval(days => ago)
+         FROM (VALUES
+             ({team}, 0, 'client_clock_wrong', 2, '{{\"uuid\":\"b\",\"batch\":\"x\"}}'),
+             ({team}, 2, 'client_clock_wrong', 3, '{{\"uuid\":\"a\"}}'),
+             ({team}, 1, 'invalid_group_set', 1, '{{}}'),
+             ({team}, 40, 'group_key_too_long', 1, '{{}}'),
+             ({other}, 0, 'group_type_too_long', 1, '{{}}')
+         ) AS v (team, ago, type, count, sample)"
+    ))
+    .await;
+    let found = api.get("ingestion_warnings/?days=3").await;
+    let found = found["results"].as_array().unwrap();
+    let short: Vec<_> = found
+        .iter()
+        .map(|w| json!([w["type"], w["count"], w["per_day"], w["sample"]]))
+        .collect();
+    assert_eq!(
+        json!(short),
+        json!([
+            ["client_clock_wrong", 5, [3, 0, 2], {"uuid": "b"}],
+            ["invalid_group_set", 1, [0, 1, 0], {}],
+        ])
+    );
+    let all = api.get("ingestion_warnings?days=90").await;
+    assert_eq!(all["results"].as_array().unwrap().len(), 3);
+    for days in ["0", "91", "x"] {
+        let path = format!("ingestion_warnings?days={days}");
+        assert_eq!(api.call("GET", &path, Value::Null).await.0, 400, "{days}");
+    }
+    api.denied("GET", "ingestion_warnings", Value::Null).await;
+}

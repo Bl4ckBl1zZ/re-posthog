@@ -22,6 +22,10 @@ path = "load/loadcheck.rs"
 name = "standin"
 path = "standin/main.rs"
 
+[[test]]
+name = "differential"
+path = "differential/app.rs"
+
 [dependencies]
 anyhow.workspace = true
 app-core = { workspace = true, features = ["testing"] }
@@ -48,3 +52,8 @@ tokio.workspace = true
 tokio-util.workspace = true
 uuid.workspace = true
 wiremock.workspace = true
+
+[dev-dependencies]
+app-api.workspace = true
+tracing-subscriber.workspace = true
+tracing.workspace = true

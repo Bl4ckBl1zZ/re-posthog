@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
 
+import serverQueries from '../../../../fixtures/insights/editor-queries.json'
 import { funnelActors, pathActors, retentionActors, trendActors } from './actors'
 import {
   defaultQuery,
@@ -11,6 +12,7 @@ import {
   switchKind,
   typeOf,
   whatIsMissing,
+  withDisplay,
   withSource,
 } from './query'
 
@@ -103,4 +105,39 @@ test('the persons behind a value', () => {
   const paths = pathActors(defaultQuery('PathsQuery'), { kind: 'link', link })
   expect(paths.title).toBe('/ → /pricing')
   expect(paths.source).toMatchObject({ source: { pathsFilter: { pathStartKey: '1_/', pathEndKey: '2_/pricing', stepLimit: 5 } } })
+})
+
+/** `crates/api/tests/insights.rs` sends these to the real server. */
+test('the queries that the server is tested with are those of the editor', () => {
+  const steps: InsightQuery = {
+    ...switchKind(defaultQuery('TrendsQuery'), 'FunnelsQuery'),
+    series: [
+      { kind: 'EventsNode', event: '$pageview' },
+      { kind: 'EventsNode', event: 'order placed' },
+    ],
+  }
+  const trend = defaultQuery('TrendsQuery')
+  const queries = {
+    trends: trend,
+    number: withDisplay(trend, 'BoldNumber'),
+    map: withDisplay(trend, 'WorldMap'),
+    detailed: {
+      ...trend,
+      series: steps.series,
+      trendsFilter: { ...trend.trendsFilter, formulaNodes: [{ formula: 'A / B', custom_name: 'Ratio' }] },
+      breakdownFilter: { breakdowns: [{ property: '$browser', type: 'event' }] },
+      compareFilter: { compare: true },
+      filterTestAccounts: true,
+      properties: { type: 'AND', values: [{ type: 'AND', values: [{ type: 'event', key: '$browser', operator: 'exact', value: ['Firefox'] }] }] },
+    } satisfies InsightQuery,
+    funnel: steps,
+    funnel_trend: { ...steps, funnelsFilter: { funnelVizType: 'trends' }, interval: 'day' } satisfies InsightQuery,
+    funnel_time: { ...steps, funnelsFilter: { funnelVizType: 'time_to_convert' } },
+    retention: defaultQuery('RetentionQuery'),
+    paths: defaultQuery('PathsQuery'),
+    stickiness: defaultQuery('StickinessQuery'),
+    lifecycle: defaultQuery('LifecycleQuery'),
+  }
+  const sent = Object.fromEntries(Object.entries(queries).map(([name, query]) => [name, runnable(query)]))
+  expect(sent).toEqual(serverQueries)
 })

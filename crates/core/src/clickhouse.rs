@@ -163,6 +163,20 @@ impl Statement<'_> {
         client.send(query, sql.into(), timeout, max_answer).await
     }
 
+    /// Runs it and returns the answer in parts, for answers that do not fit in memory.
+    pub async fn read(self) -> Result<Answer, Error> {
+        let request = self
+            .client
+            .request(self.query, self.sql.into(), self.timeout, true)?;
+        let mut response = self.client.start(request).await?;
+        let code = exception_code(&response);
+        if code.is_some() || !response.status().is_success() {
+            let body = body(&mut response, MAX_LINE).await?;
+            return Err(refused(code, &body));
+        }
+        Ok(Answer(response))
+    }
+
     /// Runs it and gives each line of the answer to `each` while it arrives, so that
     /// long answers need little memory. For `FORMAT JSONCompactEachRow`.
     pub async fn lines<E: From<Error>>(
@@ -237,6 +251,16 @@ impl Statement<'_> {
         } = self;
         client.send(query, data.into(), timeout, u64::MAX).await?;
         Ok(())
+    }
+}
+
+/// See [`Statement::read`].
+pub struct Answer(reqwest::Response);
+
+impl Answer {
+    /// `None` at the end.
+    pub async fn part(&mut self) -> Result<Option<Bytes>, Error> {
+        self.0.chunk().await.map_err(unreachable)
     }
 }
 

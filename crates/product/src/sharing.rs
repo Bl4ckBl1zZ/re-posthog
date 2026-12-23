@@ -554,6 +554,7 @@ async fn open(
             query: &insight["query"],
             filters: None,
             variables: None,
+            user: None,
         };
         let result = answer(&context, link.team_id, question, Refresh::Stored).await?;
         insights::merge(&mut insight, result);
@@ -597,6 +598,7 @@ async fn tile(
         query: &query,
         filters,
         variables,
+        user: None,
     };
     // Strangers cannot make us calculate again and again.
     let mut result = answer(&context, link.team_id, question, Refresh::Allowed).await?;

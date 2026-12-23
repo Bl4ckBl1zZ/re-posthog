@@ -3,11 +3,11 @@
 //! The server accepts events as soon as the log on disk is open. The databases may come
 //! later: it waits for them, updates their schema, and then starts the background work.
 
+use std::borrow::Cow;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
@@ -23,15 +23,16 @@ use app_jobs::PgQueue;
 use app_persons::PgPersons;
 use app_query::engine::Engine;
 use app_query::execute::Database;
-use axum::Router;
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::routing::get;
+use axum::{Extension, Router};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
 use hyper_util::server::graceful::GracefulShutdown;
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt as _;
@@ -47,6 +48,11 @@ const FINISH: Duration = Duration::from_secs(20);
 /// For clients that connect and send no request.
 const HEADER_TIME: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_secs(2);
+/// For a schema that somebody has to repair. A failed update may have cost work.
+const STUCK_RETRY: Duration = Duration::from_secs(15);
+
+/// Why the databases cannot be used yet. `None` once their schemas are up to date.
+type Waiting = watch::Receiver<Option<String>>;
 
 /// The app has no scripts from elsewhere and none in the page itself. Styles set by
 /// scripts are allowed, because charts and lists place their parts that way.
@@ -57,7 +63,7 @@ pub(crate) const CONTENT_POLICY: &str = "default-src 'self'; script-src 'self'; 
     form-action 'self'; frame-ancestors 'self'";
 
 /// What all modules share. Needs the log and the files, but no database yet.
-pub async fn context(config: Config) -> anyhow::Result<(Context, Arc<Accounts>)> {
+pub async fn context(config: Config) -> anyhow::Result<(Context, Arc<Accounts>, Arc<DiskLog>)> {
     let config = Arc::new(config);
     let secrets = Secrets::new(&config.secret_key.0).context("SECRET_KEY")?;
     let postgres = sqlx::postgres::PgPoolOptions::new()
@@ -68,7 +74,7 @@ pub async fn context(config: Config) -> anyhow::Result<(Context, Arc<Accounts>)>
     let clickhouse = ClickHouse::new(config.clickhouse.clone())?;
     let clickhouse_read = ClickHouse::new(config.clickhouse_read.clone())?;
     let log = disk_log::Config::new(config.data_dir.join("log"), config.log_max_bytes);
-    let log = DiskLog::open(log).await.context("the log in DATA_DIR")?;
+    let log = Arc::new(DiskLog::open(log).await.context("the log in DATA_DIR")?);
     let accounts = Arc::new(Accounts::new(postgres.clone(), &config, secrets.clone())?);
     let persons = Arc::new(PgPersons::new(postgres.clone()));
     let database = Database {
@@ -86,7 +92,7 @@ pub async fn context(config: Config) -> anyhow::Result<(Context, Arc<Accounts>)>
         secrets,
         clickhouse,
         clickhouse_read,
-        log: Arc::new(log),
+        log: log.clone(),
         blobs: app_replay::blob::open(&config)?,
         auth: accounts.clone(),
         teams: accounts.clone(),
@@ -98,7 +104,7 @@ pub async fn context(config: Config) -> anyhow::Result<(Context, Arc<Accounts>)>
         postgres,
         config,
     };
-    Ok((context, accounts))
+    Ok((context, accounts, log))
 }
 
 /// Runs until `stop`. An error in any part ends all of it, so that the process is
@@ -108,10 +114,10 @@ pub async fn run(
     listener: TcpListener,
     stop: CancellationToken,
 ) -> anyhow::Result<()> {
-    let (context, accounts) = context(config).await?;
-    let is_migrated = Arc::new(AtomicBool::new(false));
-    let router = router(context.clone(), accounts, is_migrated.clone());
-    let mut work = tokio::spawn(background(context, is_migrated, stop.clone()));
+    let (context, accounts, log) = context(config).await?;
+    let (tell, waiting) = watch::channel(Some("the databases are not ready yet".to_owned()));
+    let router = router(context.clone(), accounts, waiting).layer(Extension(log));
+    let mut work = tokio::spawn(background(context, tell, stop.clone()));
     let mut early = None;
     {
         let mut http = pin!(serve(listener, router, stop.clone()));
@@ -138,15 +144,15 @@ pub async fn run(
     ended.context("background work")?
 }
 
-fn router(context: Context, accounts: Arc<Accounts>, is_migrated: Arc<AtomicBool>) -> Router {
+fn router(context: Context, accounts: Arc<Accounts>, waiting: Waiting) -> Router {
     let ready = {
         let context = context.clone();
         move || {
-            let (context, is_migrated) = (context.clone(), is_migrated.clone());
+            let (context, waiting) = (context.clone(), waiting.clone());
             async move {
-                match is_ready(&context, &is_migrated).await {
-                    Ok(()) => (StatusCode::OK, "ready\n"),
-                    Err(what) => (StatusCode::SERVICE_UNAVAILABLE, what),
+                match is_ready(&context, &waiting).await {
+                    Ok(()) => (StatusCode::OK, "ready\n".to_owned()),
+                    Err(what) => (StatusCode::SERVICE_UNAVAILABLE, format!("{what}\n")),
                 }
             }
         }
@@ -156,7 +162,7 @@ fn router(context: Context, accounts: Arc<Accounts>, is_migrated: Arc<AtomicBool
     };
     crate::router(Some(context))
         .route("/_ready", get(ready))
-        .layer(axum::Extension(accounts))
+        .layer(Extension(accounts))
         .layer(CompressionLayer::new())
         .layer(set(header::CONTENT_SECURITY_POLICY, CONTENT_POLICY))
         .layer(set(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
@@ -164,18 +170,18 @@ fn router(context: Context, accounts: Arc<Accounts>, is_migrated: Arc<AtomicBool
         .layer(set(header::REFERRER_POLICY, "same-origin"))
 }
 
-async fn is_ready(context: &Context, is_migrated: &AtomicBool) -> Result<(), &'static str> {
-    if !is_migrated.load(Ordering::Relaxed) {
-        return Err("the databases are not ready yet\n");
+async fn is_ready(context: &Context, waiting: &Waiting) -> Result<(), Cow<'static, str>> {
+    if let Some(what) = waiting.borrow().clone() {
+        return Err(what.into());
     }
     let limit = Duration::from_secs(3);
     let postgres = sqlx::query("SELECT 1").execute(&context.postgres);
     if !matches!(tokio::time::timeout(limit, postgres).await, Ok(Ok(_))) {
-        return Err("Postgres does not answer\n");
+        return Err("Postgres does not answer".into());
     }
     let clickhouse = context.clickhouse.statement("SELECT 1").timeout(limit);
     if clickhouse.execute().await.is_err() {
-        return Err("ClickHouse does not answer\n");
+        return Err("ClickHouse does not answer".into());
     }
     Ok(())
 }
@@ -263,19 +269,22 @@ where
 /// Waits for both databases, updates them, then runs the work of all modules.
 async fn background(
     context: Context,
-    is_migrated: Arc<AtomicBool>,
+    tell: watch::Sender<Option<String>>,
     stop: CancellationToken,
 ) -> anyhow::Result<()> {
-    if stop.run_until_cancelled(migrate(&context)).await.is_none() {
+    let migrated = stop.run_until_cancelled(migrate(&context, &tell)).await;
+    if migrated.is_none() {
         return Ok(());
     }
-    is_migrated.store(true, Ordering::Relaxed);
+    tell.send_replace(None);
     tracing::info!("ready");
 
     let mut handlers = accounts::jobs();
+    handlers.extend(app_alerts::jobs());
     handlers.extend(app_ai::jobs());
     handlers.extend(app_capture::jobs());
     handlers.extend(app_cohorts::jobs());
+    handlers.extend(app_errors::jobs());
     handlers.extend(app_flags::jobs());
     handlers.extend(app_ingest::jobs());
     handlers.extend(app_jobs::jobs());
@@ -292,6 +301,7 @@ async fn background(
         };
     }
     start!("accounts", accounts::run);
+    start!("alerts", app_alerts::run);
     start!("ai", app_ai::run);
     start!("capture", app_capture::run);
     start!("flags", app_flags::run);
@@ -311,24 +321,37 @@ async fn background(
     Ok(())
 }
 
-async fn migrate(context: &Context) {
+/// Until both schemas are up to date. The log on disk accepts events all the time.
+async fn migrate(context: &Context, tell: &watch::Sender<Option<String>>) {
     let mut last = String::new();
     loop {
         let result = async {
-            schema::migrate_postgres(&context.postgres)
-                .await
-                .context("Postgres")?;
-            schema::migrate_clickhouse(&context.clickhouse)
-                .await
-                .context("ClickHouse")
+            schema::migrate_postgres(&context.postgres).await?;
+            schema::migrate_clickhouse(&context.clickhouse).await
         };
         let Err(error) = result.await else { return };
-        // Once for each cause, as this repeats until the database is there.
-        let error = format!("{error:#}");
-        if error != last {
-            tracing::warn!(error, "waiting for the databases");
-            last = error;
-        }
-        tokio::time::sleep(RETRY).await;
+        tell.send_replace(Some(error.public()));
+        // Once for each cause, as this repeats until it is gone.
+        let text = error.to_string();
+        let is_new = text != last;
+        last.clone_from(&text);
+        let retry = match error {
+            schema::Error::Away { .. } => {
+                if is_new {
+                    tracing::warn!("waiting: {text}");
+                }
+                RETRY
+            }
+            schema::Error::Stuck { .. } => {
+                if is_new {
+                    tracing::error!(
+                        "NOTHING IS PROCESSED: {text}. Events are accepted and kept on disk \
+                         until this is solved"
+                    );
+                }
+                STUCK_RETRY
+            }
+        };
+        tokio::time::sleep(retry).await;
     }
 }

@@ -66,7 +66,8 @@ test('token and snippets', async ({ page, checkPage, baseURL }) => {
 
 test('personal keys are shown once', async ({ page, checkPage }) => {
   await page.goto(settings('project'))
-  await page.goto(settings('api-keys'))
+  await expect(page.getByLabel('Name')).toBeVisible()
+  await page.getByRole('link', { name: 'Personal API keys' }).click()
   await expect(page.getByRole('cell', { name: 'Nightly export', exact: true })).toBeVisible()
   await checkPage('settings-api-keys')
   await page.getByRole('button', { name: 'New key' }).click()

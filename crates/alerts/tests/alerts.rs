@@ -1,0 +1,1071 @@
+//! Alerts and subscriptions on the lane's databases: the API, the checks, and what is sent.
+#![allow(clippy::unwrap_used)]
+
+use std::sync::{Arc, Mutex};
+
+use app_core::config::{Email, Hidden};
+use app_core::context::Context;
+use app_core::jobs::JobError;
+use app_core::teams::Team;
+use app_core::testing::{self, FakeQueries, RecordedJobs};
+use axum::Router;
+use axum::body::Body;
+use axum::http::Request;
+use http_body_util::BodyExt as _;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio_util::sync::CancellationToken;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+#[derive(Debug, Clone)]
+struct Sent {
+    to: String,
+    /// With its headers.
+    raw: String,
+}
+
+/// A mail server. The sender in `app_core` keeps the first one that a process uses, so
+/// these tests need a process each, as `nextest` does it.
+#[derive(Default)]
+struct Mails {
+    sent: Mutex<Vec<Sent>>,
+    /// The answer to the next mail. Nothing hangs up.
+    answer: Mutex<Option<&'static str>>,
+}
+
+impl Mails {
+    async fn serve(self: Arc<Self>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("smtp://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(self.clone().talk(stream));
+            }
+        });
+        url
+    }
+
+    async fn talk(self: Arc<Self>, stream: tokio::net::TcpStream) {
+        let (read, mut write) = stream.into_split();
+        let mut lines = BufReader::new(read).lines();
+        write.write_all(b"220 test\r\n").await.unwrap();
+        let (mut to, mut raw) = (String::new(), None::<String>);
+        while let Ok(Some(line)) = lines.next_line().await {
+            let reply = match (&mut raw, line.as_str()) {
+                (Some(_), ".") => {
+                    let raw = raw.take().unwrap();
+                    match self.answer.lock().unwrap().take() {
+                        Some("") => return,
+                        Some(answer) => answer,
+                        None => {
+                            self.sent.lock().unwrap().push(Sent {
+                                to: to.clone(),
+                                raw,
+                            });
+                            "250 ok"
+                        }
+                    }
+                }
+                (Some(raw), line) => {
+                    *raw += line;
+                    raw.push('\n');
+                    continue;
+                }
+                (None, "DATA") => {
+                    raw = Some(String::new());
+                    "354 go on"
+                }
+                (None, line) => {
+                    if let Some(address) = line.strip_prefix("RCPT TO:<") {
+                        to = address.split('>').next().unwrap().to_owned();
+                    }
+                    "250 ok"
+                }
+            };
+            write
+                .write_all(format!("{reply}\r\n").as_bytes())
+                .await
+                .unwrap();
+        }
+    }
+}
+
+struct Server {
+    context: Context,
+    router: Router,
+    team: Team,
+    other: Team,
+    mails: Arc<Mails>,
+    jobs: RecordedJobs,
+    insight: i64,
+}
+
+fn series(data: &[i64]) -> Value {
+    let days: Vec<_> = (1..=data.len())
+        .map(|day| format!("2026-12-{day:02}"))
+        .collect();
+    json!([{"label": "Views", "data": data, "days": days}])
+}
+
+impl Server {
+    /// The last complete day of the insight has 20 views.
+    async fn new() -> Self {
+        Self::with(series(&[10, 20, 1]), true).await
+    }
+
+    async fn with(results: Value, mail: bool) -> Self {
+        let base = testing::context();
+        testing::seed(&base).await;
+        let team = testing::new_team(&base).await;
+        let other = testing::new_team(&base).await;
+        let mails = Arc::new(Mails::default());
+        let jobs = RecordedJobs::default();
+        let mut config = (*base.config).clone();
+        // The webhooks of these tests are on this machine.
+        config.allow_private_network = true;
+        if mail {
+            config.email = Some(Email {
+                smtp_url: Hidden(mails.clone().serve().await),
+                from: "alerts@example.com".into(),
+            });
+        }
+        let fakes = testing::context_with(vec![team.clone(), other.clone()]);
+        let context = Context {
+            config: Arc::new(config),
+            jobs: Arc::new(jobs.clone()),
+            query: Arc::new(FakeQueries {
+                results,
+                ..FakeQueries::default()
+            }),
+            ..fakes
+        };
+        let router = app_alerts::routes()
+            .split_for_parts()
+            .0
+            .with_state(context.clone());
+        let mut server = Self {
+            context,
+            router,
+            team,
+            other,
+            mails,
+            jobs,
+            insight: 0,
+        };
+        server.insight = server.new_insight(server.team.id.0).await;
+        server
+    }
+
+    async fn new_insight(&self, team: i64) -> i64 {
+        let short = Uuid::new_v4().simple().to_string();
+        let query = json!({"kind": "InsightVizNode",
+            "source": {"kind": "TrendsQuery", "interval": "day", "series": []}});
+        sqlx::query_scalar(
+            "INSERT INTO insights (team_id, short_id, name, query)
+             VALUES ($1, $2, 'Views <all>', $3) RETURNING id",
+        )
+        .bind(team)
+        .bind(&short[..8])
+        .bind(query)
+        .fetch_one(&self.context.postgres)
+        .await
+        .unwrap()
+    }
+
+    async fn send_as(&self, who: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
+        let mut request = Request::builder().method(method).uri(path);
+        if !who.is_empty() {
+            request = request.header("authorization", format!("Test {who}"));
+        }
+        let body = if body.is_null() {
+            Body::empty()
+        } else {
+            Body::from(body.to_string())
+        };
+        let request = request.body(body).unwrap();
+        let answer = self.router.clone().oneshot(request).await.unwrap();
+        let status = answer.status().as_u16();
+        let body = answer.into_body().collect().await.unwrap().to_bytes();
+        let text = || Value::String(String::from_utf8_lossy(&body).into());
+        (
+            status,
+            serde_json::from_slice(&body).unwrap_or_else(|_| text()),
+        )
+    }
+
+    /// In the project of the test, as someone who has access.
+    async fn send(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
+        let team = self.team.id.0;
+        let path = format!("/api/projects/{team}/{path}");
+        self.send_as(&team.to_string(), method, &path, body).await
+    }
+
+    #[track_caller]
+    fn alert(&self, change: Value) -> Value {
+        let mut alert = json!({
+            "insight": self.insight, "name": "Many views", "subscribed_users": [1],
+            "condition": {"type": "absolute_value"},
+            "threshold": {"configuration": {"type": "absolute", "bounds": {"upper": 15}}},
+            "config": {"type": "TrendsAlertConfig", "series_index": 0},
+            "calculation_interval": "hourly",
+        });
+        for (name, value) in change.as_object().unwrap() {
+            alert[name] = value.clone();
+        }
+        alert
+    }
+
+    async fn new_alert(&self, change: Value) -> String {
+        let (status, alert) = self.send("POST", "alerts/", self.alert(change)).await;
+        assert_eq!(status, 201, "{alert}");
+        alert["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn run(&self, kind: &str, payload: Value) -> Result<(), JobError> {
+        let handlers = app_alerts::jobs();
+        let handler = handlers
+            .iter()
+            .find(|handler| handler.kind() == kind)
+            .unwrap();
+        handler
+            .run(&self.context, payload, CancellationToken::new())
+            .await
+    }
+
+    async fn check(&self, alert: &str) {
+        self.run("alerts.check", json!({"alert": alert}))
+            .await
+            .unwrap();
+    }
+
+    /// The payloads of the jobs of a kind that were added since the last call.
+    fn take(&self, kind: &str) -> Vec<Value> {
+        let mut jobs = self.jobs.0.lock().unwrap();
+        let (found, rest) = jobs.drain(..).partition(|job| job.kind == kind);
+        *jobs = rest;
+        let found: Vec<app_core::jobs::NewJob> = found;
+        found.into_iter().map(|job| job.payload).collect()
+    }
+
+    /// Runs the waiting jobs that send messages.
+    async fn send_all(&self) -> Vec<Result<(), JobError>> {
+        let mut results = vec![];
+        for payload in self.take("alerts.send") {
+            results.push(self.run("alerts.send", payload).await);
+        }
+        results
+    }
+
+    async fn make_due(&self, table: &str, column: &str, id: &str) {
+        let sql = format!(
+            "UPDATE {table} SET {column} = now() - interval '1 minute' WHERE id::text = $1"
+        );
+        let done = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(id);
+        done.execute(&self.context.postgres).await.unwrap();
+    }
+
+    /// The latest message to somebody, as it is written before it is sent.
+    async fn written(&self) -> (String, String, String) {
+        let row: (String, Value) = sqlx::query_as(
+            "SELECT subject, body FROM outgoing_messages WHERE team_id = $1 AND channel = 'email'
+             ORDER BY created_at DESC, recipient LIMIT 1",
+        )
+        .bind(self.team.id)
+        .fetch_one(&self.context.postgres)
+        .await
+        .unwrap();
+        let text = |name: &str| row.1[name].as_str().unwrap().to_owned();
+        (row.0.clone(), text("text"), text("html"))
+    }
+
+    fn mails(&self) -> usize {
+        self.mails.sent.lock().unwrap().len()
+    }
+}
+
+#[tokio::test]
+async fn an_alert_fires_and_sends_each_message_once() {
+    let server = Server::new().await;
+    let hook = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&hook)
+        .await;
+    let id = server.new_alert(json!({})).await;
+    let secret = format!("{}/services/secret", hook.uri());
+    let body = json!({"type": "slack", "webhook_url": secret});
+    let (status, _) = server
+        .send("POST", &format!("alerts/{id}/destinations/"), body)
+        .await;
+    assert_eq!(status, 201);
+
+    // The new alert is due at once.
+    server.run("alerts.find_due", json!({})).await.unwrap();
+    let due = server.take("alerts.check");
+    assert!(due.contains(&json!({"alert": id})));
+    server.check(&id).await;
+    // The job runs again, for example since its worker was thought to be dead.
+    server.check(&id).await;
+    let sends = server.take("alerts.send");
+    assert_eq!(sends.len(), 2);
+    let (subject, text, html) = server.written().await;
+    for payload in sends.iter().chain(&sends) {
+        server.run("alerts.send", payload.clone()).await.unwrap();
+    }
+    assert_eq!(server.mails(), 1);
+    let mail = server.mails.sent.lock().unwrap()[0].clone();
+    assert_eq!(mail.to, "user1@example.com");
+    assert!(mail.raw.contains("is firing"), "{}", mail.raw);
+    assert_eq!(subject, "Alert \"Many views\" is firing");
+    assert!(
+        text.contains("(20) is more than upper threshold (15)"),
+        "{text}"
+    );
+    assert!(html.contains("Views &lt;all&gt;"));
+    let requests = hook.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let sent: Value = requests[0].body_json().unwrap();
+    assert!(
+        sent["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("*Alert \"Many views\" is firing*")
+    );
+
+    let (_, alert) = server
+        .send("GET", &format!("alerts/{id}/"), Value::Null)
+        .await;
+    assert_eq!(
+        (&alert["state"], &alert["last_value"]),
+        (&json!("Firing"), &json!(20.0))
+    );
+    assert_eq!(alert["checks_total"], 1);
+    let check = &alert["checks"][0];
+    assert_eq!(check["targets_notified"], true);
+    assert_eq!(check["deliveries"].as_array().unwrap().len(), 2, "{check}");
+    assert!(
+        check["deliveries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|to| to["status"] == "accepted")
+    );
+    // The address of the webhook is a secret.
+    assert!(!alert.to_string().contains("secret"));
+    let (_, list) = server
+        .send("GET", &format!("alerts/{id}/destinations"), Value::Null)
+        .await;
+    assert_eq!(list[0]["webhook_url"], "https://127.0.0.1");
+
+    // It is not due again before the next hour, and then sends again.
+    server.check(&id).await;
+    assert!(server.take("alerts.send").is_empty());
+    server.make_due("alerts", "next_check_at", &id).await;
+    server.check(&id).await;
+    assert_eq!(server.send_all().await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_message_is_only_sent_again_if_it_surely_did_not_arrive() {
+    let server = Server::new().await;
+    for (answer, again, state) in [
+        ("451 later", true, "accepted"),
+        ("", false, "unknown"),
+        ("550 never", false, "failed"),
+    ] {
+        let id = server.new_alert(json!({})).await;
+        server.check(&id).await;
+        let before = server.mails();
+        *server.mails.answer.lock().unwrap() = Some(answer);
+        let payload = server.take("alerts.send").remove(0);
+        let first = server.run("alerts.send", payload.clone()).await;
+        assert_eq!(first.is_err(), again, "{answer}");
+        server.run("alerts.send", payload.clone()).await.unwrap();
+        server.run("alerts.send", payload).await.unwrap();
+        assert_eq!(server.mails() - before, usize::from(again), "{answer}");
+        let (_, alert) = server
+            .send("GET", &format!("alerts/{id}/"), Value::Null)
+            .await;
+        assert_eq!(alert["checks"][0]["deliveries"][0]["status"], state);
+    }
+
+    // The process ended in the middle of sending.
+    let id = server.new_alert(json!({})).await;
+    server.check(&id).await;
+    let before = server.mails();
+    let sending = "UPDATE outgoing_messages SET state = 'sending' WHERE alert_id::text = $1";
+    sqlx::query(sending)
+        .bind(&id)
+        .execute(&server.context.postgres)
+        .await
+        .unwrap();
+    assert!(server.send_all().await[0].is_ok());
+    assert_eq!(server.mails(), before);
+    let (_, alert) = server
+        .send("GET", &format!("alerts/{id}/"), Value::Null)
+        .await;
+    assert_eq!(alert["checks"][0]["deliveries"][0]["status"], "unknown");
+}
+
+#[tokio::test]
+async fn webhooks_that_are_busy_are_tried_again_and_others_not() {
+    let server = Server::new().await;
+    for (status, requests) in [(503, 2), (429, 2), (500, 1), (302, 1)] {
+        let hook = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&hook)
+            .await;
+        let id = server.new_alert(json!({"subscribed_users": []})).await;
+        let body = json!({"type": "webhook", "webhook_url": hook.uri()});
+        let path = format!("alerts/{id}/destinations/webhook/");
+        assert_eq!(server.send("POST", &path, body).await.0, 201);
+        server.check(&id).await;
+        let payload = server.take("alerts.send").remove(0);
+        for _ in 0..2 {
+            let _ = server.run("alerts.send", payload.clone()).await;
+        }
+        let received = hook.received_requests().await.unwrap();
+        assert_eq!(received.len(), requests, "{status}");
+        let sent: Value = received[0].body_json().unwrap();
+        assert_eq!(sent["alert_name"], "Many views");
+        assert_eq!(
+            (&sent["event"], &sent["is_test"]),
+            (&json!("$insight_alert_firing"), &json!(false))
+        );
+    }
+}
+
+#[tokio::test]
+async fn quiet_alerts_and_snoozed_ones_send_nothing() {
+    let server = Server::new().await;
+    let limits = json!({"configuration": {"type": "absolute", "bounds": {"upper": 50}}});
+    let quiet = server.new_alert(json!({"threshold": limits})).await;
+    server.check(&quiet).await;
+    let snoozed = server.new_alert(json!({})).await;
+    let path = format!("alerts/{snoozed}/");
+    let (status, alert) = server
+        .send("PATCH", &path, json!({"snoozed_until": "2h"}))
+        .await;
+    assert_eq!(
+        (status, &alert["state"]),
+        (200, &json!("Snoozed")),
+        "{alert}"
+    );
+    server.check(&snoozed).await;
+    let off = server.new_alert(json!({"enabled": false})).await;
+    server.check(&off).await;
+    server.run("alerts.find_due", json!({})).await.unwrap();
+    let due = server.take("alerts.check");
+    assert!(
+        due.iter()
+            .all(|due| due["alert"] != *snoozed && due["alert"] != *off)
+    );
+    assert!(server.take("alerts.send").is_empty());
+
+    let (_, alert) = server
+        .send("GET", &format!("alerts/{quiet}/"), Value::Null)
+        .await;
+    assert_eq!(
+        (&alert["state"], &alert["checks"][0]["calculated_value"]),
+        (&json!("Not firing"), &json!(20.0))
+    );
+    let (_, alert) = server
+        .send("PATCH", &path, json!({"snoozed_until": null}))
+        .await;
+    assert_eq!(
+        (&alert["state"], &alert["snoozed_until"]),
+        (&json!("Not firing"), &Value::Null)
+    );
+    server.check(&snoozed).await;
+    assert_eq!(server.take("alerts.send").len(), 1);
+}
+
+#[tokio::test]
+async fn an_alert_that_breaks_says_so_once() {
+    let server = Server::with(series(&[10, 20, 1]), true).await;
+    let id = server.new_alert(json!({})).await;
+    // Somebody turns the insight into something else.
+    sqlx::query("UPDATE insights SET query = '{\"kind\": \"PathsQuery\"}' WHERE id = $1")
+        .bind(server.insight)
+        .execute(&server.context.postgres)
+        .await
+        .unwrap();
+    for messages in [1, 0] {
+        server.make_due("alerts", "next_check_at", &id).await;
+        server.check(&id).await;
+        if messages == 1 {
+            let (subject, ..) = server.written().await;
+            assert_eq!(subject, "Alert \"Many views\" could not be checked");
+        }
+        assert_eq!(server.send_all().await.len(), messages);
+    }
+    let path = format!("alerts/{id}/");
+    let (_, alert) = server.send("GET", &path, Value::Null).await;
+    assert_eq!(alert["state"], "Errored");
+    assert!(
+        alert["checks"][0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("trends")
+    );
+    // It can still be turned off, but not on again.
+    assert_eq!(
+        server
+            .send("PATCH", &path, json!({"enabled": false}))
+            .await
+            .0,
+        200
+    );
+    let (status, error) = server.send("PATCH", &path, json!({"enabled": true})).await;
+    assert_eq!((status, &error["attr"]), (400, &json!("insight")));
+}
+
+#[tokio::test]
+async fn alerts_can_be_changed_and_deleted() {
+    let server = Server::new().await;
+    let id = server.new_alert(json!({})).await;
+    server.check(&id).await;
+    let path = format!("alerts/{id}/");
+    let change = json!({
+        "name": "Other", "schedule_start_time": "9:05", "calculation_interval": "daily",
+        "schedule_restriction": {"blocked_windows": [{"start": "22:00", "end": "06:00"}]},
+        "threshold": {"configuration": {"type": "absolute", "bounds": {"lower": 1}}},
+        "skip_weekend": true, "subscribed_users": [],
+    });
+    let (status, alert) = server.send("PATCH", &path, change).await;
+    assert_eq!(status, 200, "{alert}");
+    assert_eq!(
+        (&alert["name"], &alert["schedule_start_time"]),
+        (&json!("Other"), &json!("09:05"))
+    );
+    assert_eq!(
+        (&alert["state"], &alert["subscribed_users"]),
+        (&json!("Not firing"), &json!([]))
+    );
+    assert_eq!(alert["condition"], json!({"type": "absolute_value"}));
+    let (_, list) = server
+        .send("GET", "alerts/?search=OTH&limit=1", Value::Null)
+        .await;
+    assert_eq!(
+        (&list["count"], &list["results"][0]["id"]),
+        (&json!(1), &json!(id))
+    );
+    assert_eq!(server.send("DELETE", &path, Value::Null).await.0, 204);
+    assert_eq!(server.send("GET", &path, Value::Null).await.0, 404);
+}
+
+#[tokio::test]
+async fn bad_alerts_are_refused() {
+    let server = Server::new().await;
+    let foreign = server.new_insight(server.other.id.0).await;
+    for (change, attr) in [
+        (json!({"insight": foreign}), "insight"),
+        (json!({"insight": null}), "insight"),
+        (json!({"subscribed_users": null}), "subscribed_users"),
+        (
+            json!({"subscribed_users": [987_654_321]}),
+            "subscribed_users",
+        ),
+        (
+            json!({"subscribed_users": [Uuid::new_v4()]}),
+            "subscribed_users",
+        ),
+        (json!({"threshold": null}), "threshold"),
+        (json!({"condition": {"type": "x"}}), "condition"),
+        (json!({"config": {"type": "HogQLAlertConfig"}}), "config"),
+        (
+            json!({"detector_config": {"type": "llm"}}),
+            "detector_config",
+        ),
+        (
+            json!({"calculation_interval": "yearly"}),
+            "calculation_interval",
+        ),
+        (
+            json!({"schedule_start_time": "25:00"}),
+            "schedule_start_time",
+        ),
+        (
+            json!({"schedule_restriction": {"blocked_windows": [{}]}}),
+            "schedule_restriction",
+        ),
+        (
+            json!({"snoozed_until": "2020-01-01T00:00:00Z"}),
+            "snoozed_until",
+        ),
+        (
+            json!({"evaluation_delay_intervals": 101}),
+            "evaluation_delay_intervals",
+        ),
+        (json!({"name": "a".repeat(256)}), "name"),
+    ] {
+        let (status, error) = server
+            .send("POST", "alerts/", server.alert(change.clone()))
+            .await;
+        assert_eq!(
+            (status, &error["attr"]),
+            (400, &json!(attr)),
+            "{change} {error}"
+        );
+    }
+    let id = server.new_alert(json!({})).await;
+    let mut config = (*server.context.config).clone();
+    config.allow_private_network = false;
+    let context = Context {
+        config: Arc::new(config),
+        ..server.context.clone()
+    };
+    let router = app_alerts::routes().split_for_parts().0.with_state(context);
+    let strict = Server { router, ..server };
+    for address in [
+        "http://127.0.0.1/",
+        "http://169.254.169.254/latest",
+        "ftp://a.example",
+        "x",
+    ] {
+        let body = json!({"type": "webhook", "webhook_url": address});
+        let path = format!("alerts/{id}/destinations/");
+        let (status, error) = strict.send("POST", &path, body).await;
+        assert_eq!(
+            (status, &error["attr"]),
+            (400, &json!("webhook_url")),
+            "{address}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn others_have_no_access() {
+    let server = Server::new().await;
+    let id = server.new_alert(json!({})).await;
+    let (_, subscription) = server
+        .send("POST", "subscriptions/", server.subscription(json!({})))
+        .await;
+    let number = &subscription["id"];
+    let (team, other) = (server.team.id.0, server.other.id.0);
+    let paths = [
+        ("GET", "alerts/".to_owned()),
+        ("POST", "alerts/".to_owned()),
+        ("GET", format!("alerts/{id}/")),
+        ("PATCH", format!("alerts/{id}/")),
+        ("POST", format!("alerts/{id}/test-delivery/")),
+        ("GET", format!("alerts/{id}/destinations/")),
+        ("POST", format!("alerts/{id}/destinations/")),
+        ("POST", format!("alerts/{id}/destinations/delete/")),
+        ("DELETE", format!("alerts/{id}/")),
+        ("GET", "subscriptions/".to_owned()),
+        ("POST", "subscriptions/".to_owned()),
+        ("GET", format!("subscriptions/{number}/")),
+        ("PATCH", format!("subscriptions/{number}/")),
+        ("POST", format!("subscriptions/{number}/test-delivery/")),
+        ("GET", format!("subscriptions/{number}/deliveries/")),
+    ];
+    for (method, path) in &paths {
+        let body = match (*method, path.contains("destinations/delete")) {
+            (_, true) => json!({"destination_ids": []}),
+            ("POST", _) if path.ends_with("destinations/") => {
+                json!({"type": "slack", "webhook_url": "https://a.example"})
+            }
+            ("POST" | "PATCH", _) => json!({}),
+            _ => Value::Null,
+        };
+        let here = format!("/api/projects/{team}/{path}");
+        let send =
+            async |who: &str, path: &str| server.send_as(who, method, path, body.clone()).await.0;
+        assert_eq!(send("", &here).await, 401, "{method} {path}");
+        assert_eq!(
+            send(&other.to_string(), &here).await,
+            404,
+            "{method} {path}"
+        );
+        if *method != "GET" {
+            assert_eq!(
+                send(&format!("{team} readonly"), &here).await,
+                403,
+                "{method} {path}"
+            );
+        }
+        // Someone with a project of their own cannot reach into this one through it.
+        if path.contains(&id) || path.contains(&number.to_string()) {
+            let there = format!("/api/projects/{other}/{path}");
+            assert_eq!(
+                send(&other.to_string(), &there).await,
+                404,
+                "{method} {path}"
+            );
+        }
+    }
+    assert_eq!(
+        server
+            .send("GET", &format!("alerts/{id}/"), Value::Null)
+            .await
+            .0,
+        200
+    );
+}
+
+#[tokio::test]
+async fn people_who_left_get_nothing() {
+    let server = Server::new().await;
+    let pool = &server.context.postgres;
+    let user: i64 = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+        .bind(format!("{}@example.com", Uuid::new_v4()))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let organization = server.team.organization_id;
+    sqlx::query(
+        "INSERT INTO organization_members (organization_id, user_id, level) VALUES ($1, $2, 1)",
+    )
+    .bind(organization)
+    .bind(user)
+    .execute(pool)
+    .await
+    .unwrap();
+    let uuid: Uuid = sqlx::query_scalar("SELECT uuid FROM users WHERE id = $1")
+        .bind(user)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let id = server.new_alert(json!({"subscribed_users": [uuid]})).await;
+    server.check(&id).await;
+    // The message is written already.
+    sqlx::query("DELETE FROM organization_members WHERE user_id = $1")
+        .bind(user)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(server.send_all().await[0].is_ok());
+    assert_eq!(server.mails(), 0);
+    let (_, alert) = server
+        .send("GET", &format!("alerts/{id}/"), Value::Null)
+        .await;
+    assert_eq!(alert["checks"][0]["deliveries"][0]["status"], "skipped");
+}
+
+#[tokio::test]
+async fn tests_of_alerts() {
+    let server = Server::new().await;
+    let nobody = server.new_alert(json!({"subscribed_users": []})).await;
+    let path = |id: &str| format!("alerts/{id}/test-delivery/");
+    assert_eq!(
+        server.send("POST", &path(&nobody), Value::Null).await.0,
+        409
+    );
+    let id = server.new_alert(json!({})).await;
+    let (status, test) = server.send("POST", &path(&id), Value::Null).await;
+    assert_eq!((status, &test["email_recipient_count"]), (202, &json!(1)));
+    assert_eq!(server.written().await.0, "[Test] Alert \"Many views\"");
+    server.send_all().await;
+    assert_eq!(server.mails(), 1);
+
+    let silent = Server::with(json!([]), false).await;
+    let id = silent.new_alert(json!({})).await;
+    assert_eq!(silent.send("POST", &path(&id), Value::Null).await.0, 503);
+}
+
+#[tokio::test]
+async fn unusual_values_can_be_tried_out() {
+    let mut data: Vec<i64> = (0..40).map(|n| 100 + n * 7 % 11).collect();
+    data.extend([900, 3]);
+    let server = Server::with(series(&data), true).await;
+    let detector = json!({"type": "zscore"});
+    let body = json!({"insight": server.insight, "detector_config": detector});
+    let (status, result) = server.send("POST", "alerts/simulate/", body).await;
+    assert_eq!(
+        (status, &result["triggered_indices"][2]),
+        (200, &json!(40)),
+        "{result}"
+    );
+    let id = server
+        .new_alert(json!({"detector_config": detector, "threshold": null}))
+        .await;
+    server.check(&id).await;
+    let (_, alert) = server
+        .send("GET", &format!("alerts/{id}/"), Value::Null)
+        .await;
+    assert_eq!(
+        (&alert["state"], &alert["last_value"]),
+        (&json!("Firing"), &json!(900.0))
+    );
+    let bad = json!({"insight": server.insight, "detector_config": {}});
+    assert_eq!(server.send("POST", "alerts/simulate/", bad).await.0, 400);
+}
+
+impl Server {
+    fn subscription(&self, change: Value) -> Value {
+        let mut subscription = json!({
+            "insight": self.insight, "title": "Weekly views", "target_type": "email",
+            "target_value": "a@example.com, b@example.com, A@example.com",
+            "frequency": "weekly", "byweekday": ["monday"], "interval": 1,
+            "start_date": "2026-01-05T09:00:00Z", "send_test_now": false,
+        });
+        for (name, value) in change.as_object().unwrap() {
+            subscription[name] = value.clone();
+        }
+        subscription
+    }
+
+    async fn new_subscription(&self, change: Value) -> Value {
+        let body = self.subscription(change);
+        let (status, subscription) = self.send("POST", "subscriptions/", body).await;
+        assert_eq!(status, 201, "{subscription}");
+        subscription
+    }
+
+    async fn new_dashboard(&self, insights: &[i64]) -> i64 {
+        let pool = &self.context.postgres;
+        let dashboard = "INSERT INTO dashboards (team_id, name) VALUES ($1, 'Main') RETURNING id";
+        let dashboard: i64 = sqlx::query_scalar(dashboard)
+            .bind(self.team.id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        for insight in insights {
+            sqlx::query("INSERT INTO dashboard_tiles (team_id, dashboard_id, insight_id) VALUES ($1, $2, $3)")
+                .bind(self.team.id)
+                .bind(dashboard)
+                .bind(insight)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        dashboard
+    }
+}
+
+#[tokio::test]
+async fn a_report_goes_to_everyone_once() {
+    let server = Server::new().await;
+    let subscription = server.new_subscription(json!({})).await;
+    assert_eq!(subscription["summary"], "sent every week on monday");
+    assert_eq!(subscription["target_value"], "a@example.com,b@example.com");
+    assert!(server.take("subscriptions.deliver").is_empty());
+    let id = subscription["id"].to_string();
+    server
+        .make_due("subscriptions", "next_delivery_date", &id)
+        .await;
+    // Two servers look at the same time.
+    let look = || server.run("subscriptions.find_due", json!({}));
+    let (a, b) = tokio::join!(look(), look());
+    a.unwrap();
+    b.unwrap();
+    look().await.unwrap();
+    let mut mine = vec![];
+    for payload in server.take("subscriptions.deliver") {
+        let delivery = payload["delivery"].as_str().unwrap();
+        let owner: i64 = sqlx::query_scalar(
+            "SELECT subscription_id FROM subscription_deliveries WHERE id::text = $1",
+        )
+        .bind(delivery)
+        .fetch_one(&server.context.postgres)
+        .await
+        .unwrap();
+        if owner.to_string() == id {
+            mine.push(payload);
+        }
+    }
+    assert_eq!(mine.len(), 1);
+    for _ in 0..2 {
+        server
+            .run("subscriptions.deliver", mine[0].clone())
+            .await
+            .unwrap();
+    }
+    let (subject, text, _) = server.written().await;
+    assert_eq!(subject, "Report: Weekly views");
+    assert!(text.contains("2026-12-02  20"), "{text}");
+    assert_eq!(server.send_all().await.len(), 2);
+    assert_eq!(server.mails(), 2);
+
+    let path = format!("subscriptions/{id}/deliveries/");
+    let (_, deliveries) = server.send("GET", &path, Value::Null).await;
+    let delivery = &deliveries["results"][0];
+    assert_eq!(
+        (&delivery["status"], &delivery["trigger_type"]),
+        (&json!("completed"), &json!("scheduled"))
+    );
+    assert_eq!(delivery["recipient_results"][1]["status"], "success");
+
+    // One of them has enough. The link asks first.
+    let link = text
+        .split("Unsubscribe: ")
+        .nth(1)
+        .unwrap()
+        .trim()
+        .to_owned();
+    let link = link.strip_prefix("http://localhost:8000").unwrap();
+    let (status, page) = server.send_as("", "GET", link, Value::Null).await;
+    assert!(status == 200 && page.as_str().unwrap().contains("<form"));
+    let form = link.split('?').nth(1).unwrap().to_owned();
+    let request = Request::post("/unsubscribe")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(form))
+        .unwrap();
+    assert_eq!(
+        server
+            .router
+            .clone()
+            .oneshot(request)
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let (_, rest) = server
+        .send("GET", &format!("subscriptions/{id}/"), Value::Null)
+        .await;
+    assert_eq!(rest["target_value"], "b@example.com");
+    assert_eq!(
+        server
+            .send_as("", "GET", "/unsubscribe?token=enc1:x", Value::Null)
+            .await
+            .0,
+        404
+    );
+}
+
+#[tokio::test]
+async fn dashboards_go_to_slack() {
+    let server = Server::new().await;
+    let hook = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&hook)
+        .await;
+    let second = server.new_insight(server.team.id.0).await;
+    let dashboard = server.new_dashboard(&[server.insight, second]).await;
+    let secret = format!("{}/services/secret", hook.uri());
+    let subscription = server
+        .new_subscription(
+            json!({"insight": null, "dashboard": dashboard, "title": null,
+            "dashboard_export_insights": [second], "target_type": "slack",
+            "target_value": secret, "send_test_now": true}),
+        )
+        .await;
+    assert_eq!(
+        (
+            &subscription["target_value"],
+            &subscription["resource_name"]
+        ),
+        (&json!("127.0.0.1"), &json!("Main"))
+    );
+    for payload in server.take("subscriptions.deliver") {
+        server.run("subscriptions.deliver", payload).await.unwrap();
+    }
+    server.send_all().await;
+    let requests = hook.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let text = requests[0].body_json::<Value>().unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        text.starts_with("*Report: Main*") && text.contains("```"),
+        "{text}"
+    );
+    assert_eq!(text.matches("Views &lt;all&gt;>").count(), 1, "{text}");
+
+    // What the API shows can be sent back without losing the address.
+    let path = format!("subscriptions/{}/", subscription["id"]);
+    let change = json!({"target_type": "slack", "target_value": "127.0.0.1", "title": "New"});
+    assert_eq!(server.send("PATCH", &path, change).await.0, 200);
+    assert!(server.take("subscriptions.deliver").is_empty());
+    let test = format!("{path}test-delivery/");
+    assert_eq!(server.send("POST", &test, Value::Null).await.0, 202);
+    assert_eq!(server.send("POST", &test, Value::Null).await.0, 409);
+    for payload in server.take("subscriptions.deliver") {
+        server.run("subscriptions.deliver", payload).await.unwrap();
+    }
+    server.send_all().await;
+    assert_eq!(hook.received_requests().await.unwrap().len(), 2);
+    assert_eq!(
+        server
+            .send("PATCH", &path, json!({"enabled": false}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(server.send("POST", &test, Value::Null).await.0, 409);
+    assert_eq!(
+        server
+            .send("PATCH", &path, json!({"deleted": true}))
+            .await
+            .0,
+        200
+    );
+    let (_, list) = server.send("GET", "subscriptions/", Value::Null).await;
+    assert_eq!(list["count"], 0);
+}
+
+#[tokio::test]
+async fn bad_subscriptions_are_refused() {
+    let server = Server::new().await;
+    let foreign = server.new_insight(server.other.id.0).await;
+    let dashboard = server.new_dashboard(&[]).await;
+    for (change, attr) in [
+        (json!({"insight": foreign}), "insight"),
+        (json!({"dashboard": dashboard}), "insight"),
+        (json!({"insight": null, "dashboard": 0}), "dashboard"),
+        (
+            json!({"insight": null, "dashboard": dashboard,
+                "dashboard_export_insights": [server.insight]}),
+            "dashboard_export_insights",
+        ),
+        (json!({"target_type": "fax"}), "target_type"),
+        (json!({"target_value": ""}), "target_value"),
+        (json!({"target_value": "a@example.com, b"}), "target_value"),
+        (
+            json!({"target_type": "slack", "target_value": "#general"}),
+            "target_value",
+        ),
+        (json!({"frequency": "hourly"}), "frequency"),
+        (json!({"interval": 0}), "interval"),
+        (json!({"byweekday": ["someday"]}), "byweekday"),
+        (json!({"until_date": "2026-01-06T00:00:00Z"}), "start_date"),
+        (json!({"title": "a".repeat(101)}), "title"),
+    ] {
+        let body = server.subscription(change.clone());
+        let (status, error) = server.send("POST", "subscriptions/", body).await;
+        assert_eq!(
+            (status, &error["attr"]),
+            (400, &json!(attr)),
+            "{change} {error}"
+        );
+    }
+}
+
+/// With the real queue: the job exists only together with what it is about.
+#[tokio::test]
+async fn jobs_run_in_the_real_queue() {
+    let server = Server::new().await;
+    let context = Context {
+        jobs: Arc::new(app_jobs::PgQueue(server.context.postgres.clone())),
+        ..server.context.clone()
+    };
+    let router = app_alerts::routes()
+        .split_for_parts()
+        .0
+        .with_state(context.clone());
+    let server = Server {
+        context,
+        router,
+        ..server
+    };
+    let id = server.new_alert(json!({})).await;
+    server.check(&id).await;
+    let jobs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM jobs j JOIN outgoing_messages m ON m.id::text = j.unique_key
+         WHERE j.kind = 'alerts.send' AND m.alert_id::text = $1",
+    )
+    .bind(&id)
+    .fetch_one(&server.context.postgres)
+    .await
+    .unwrap();
+    assert_eq!(jobs, 1);
+}

@@ -7,6 +7,7 @@ mod definitions;
 mod elements;
 mod files;
 mod geoip;
+pub mod import;
 mod json;
 mod metrics;
 mod mirror;
@@ -126,7 +127,13 @@ pub async fn run(context: Context, stop: CancellationToken) -> anyhow::Result<()
             .run()
             .await;
     };
-    let mirror = run_mirror(context.clone(), MirrorOptions::default());
+    // The log gives each stream half of its space.
+    let half = context.config.log_max_bytes / 2;
+    let options = MirrorOptions {
+        log_limits: Some((half, half)),
+        ..MirrorOptions::default()
+    };
+    let mirror = run_mirror(context.clone(), options);
     // Stopping in the middle of a batch is like a crash, which is harmless.
     stop.run_until_cancelled(async { tokio::join!(ingest, mirror) })
         .await;

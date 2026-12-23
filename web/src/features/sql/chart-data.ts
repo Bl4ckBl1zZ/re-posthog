@@ -14,6 +14,15 @@ const inner = (type: string) => type.replace(/^LowCardinality\((.*)\)$/, '$1').r
 export const isNumeric = (type = '') => /^(U?Int|Float|Decimal)/.test(inner(type))
 export const isTime = (type = '') => /^Date/.test(inner(type))
 
+/** The types by the values, for results that came without. */
+export const typesOf = (columns: readonly string[], rows: Rows['rows']) =>
+  columns.map((_, at) => {
+    const values = rows.map((row) => row[at]).filter((value) => value !== null && value !== undefined)
+    if (values.length === 0) return 'String'
+    if (values.every((value) => typeof value === 'number')) return 'Float64'
+    return values.every((value) => typeof value === 'string' && /^\d{4}-\d\d-\d\d([T ]|$)/.test(value)) ? 'DateTime' : 'String'
+  })
+
 /** The columns that a chart shows. */
 export interface Choice {
   x: string | null

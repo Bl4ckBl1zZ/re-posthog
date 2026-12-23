@@ -195,6 +195,7 @@ pub async fn add_results(
                 query: &tile["insight"]["query"],
                 filters: tile_filters(filters, &tile["filters_overrides"]),
                 variables: Some(variables.clone()),
+                user: None,
             };
             answer(context, team, question, refresh).await.map(Some)
         });

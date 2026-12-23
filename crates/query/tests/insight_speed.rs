@@ -5,7 +5,8 @@
 
 mod common;
 
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use app_core::context::Context;
 use app_core::error::ApiError;
@@ -34,6 +35,9 @@ async fn write(context: &Context, sql: &str, params: &[(&str, u64)]) {
     }
     statement
         .setting("max_execution_time", 1800)
+        // These two filled 90 million events with 8 cores and 14 GB.
+        .setting("min_insert_block_size_rows", 500_000)
+        .setting("max_memory_usage", 2_500_000_000_u64)
         .execute()
         .await
         .unwrap();
@@ -247,6 +251,17 @@ fn insights() -> Vec<(&'static str, Value)> {
             "retention by session",
             with(retention(json!({})), by("$entry_pathname", "session")),
         ),
+        (
+            "funnel",
+            json!({"kind": "FunnelsQuery", "series": [view(), node("item viewed"), node("purchase")]}),
+        ),
+        (
+            "funnel by browser",
+            with(
+                json!({"kind": "FunnelsQuery", "series": [view(), node("item viewed")]}),
+                by("$browser", "event"),
+            ),
+        ),
         ("lifecycle", kind("LifecycleQuery", view())),
         ("lifecycle any event", kind("LifecycleQuery", any())),
         ("stickiness", kind("StickinessQuery", view())),
@@ -299,7 +314,7 @@ fn dated(mut query: Value, days: i64) -> Value {
             query["retentionFilter"]["period"] = if days > 60 { "Week" } else { "Day" }.into();
             query["retentionFilter"]["totalIntervals"] = json!(if days > 60 { 11 } else { 7 });
         }
-        Some("PathsQuery") => {}
+        Some("PathsQuery" | "FunnelsQuery") => {}
         _ => query["interval"] = interval.into(),
     }
     query
@@ -364,4 +379,210 @@ async fn measure() {
             );
         }
     }
+}
+
+/// The tiles of a dashboard, all of which load at once.
+const TILES: [&str; 20] = [
+    "trends count",
+    "trends any event",
+    "trends dau",
+    "trends wau",
+    "trends sessions",
+    "trends sum",
+    "trends formula",
+    "trends compare",
+    "trends by browser",
+    "trends by page",
+    "trends by person",
+    "trends session time",
+    "trends text filter",
+    "retention",
+    "retention by browser",
+    "funnel",
+    "funnel by browser",
+    "lifecycle",
+    "stickiness",
+    "paths pages",
+];
+
+struct Phase {
+    name: &'static str,
+    /// The days of the dashboard of each person.
+    people: Vec<i64>,
+    freshness: Freshness,
+}
+
+/// Five people open dashboards while 100 events come in every second. Prints what they
+/// waited, and fails if a query failed or if the events had to wait.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "slow"]
+async fn load() {
+    let context = Arc::new(common::context().await);
+    let mut team = testing::new_team(&context).await;
+    team.id = TEAM;
+    let engine = Arc::new(common::engine_of(&context, &team));
+    let stop = tokio_util::sync::CancellationToken::new();
+    let intake = tokio::spawn({
+        let (context, stop) = (context.clone(), stop.clone());
+        async move {
+            let mut waits = vec![];
+            let mut clock = tokio::time::interval(Duration::from_secs(1));
+            while !stop.is_cancelled() {
+                clock.tick().await;
+                let now = Utc::now().format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+                let rows: Vec<Value> = (0..100)
+                    .map(|n| {
+                        let who = format!("user-{n}");
+                        common::event(TEAM, "$pageview", &who, &now, json!({"$browser": "Chrome"}))
+                    })
+                    .collect();
+                let start = Instant::now();
+                common::insert(&context.clickhouse, "events", &rows).await;
+                waits.push(start.elapsed().as_millis());
+            }
+            waits
+        }
+    });
+    let cached = Freshness::CacheAllowed;
+    let phases = [
+        ("one person", vec![30], cached),
+        ("the same for five", vec![7; 5], cached),
+        ("the same again", vec![7; 5], cached),
+        ("all recalculate", vec![7; 5], Freshness::Recalculate),
+        ("each their own", vec![7, 14, 30, 60, 90], cached),
+        ("each their own again", vec![7, 14, 30, 60, 90], cached),
+    ];
+    println!(
+        "{:<24}{:>6}{:>7}{:>8}{:>9}{:>9}{:>9}{:>9}{:>9}",
+        "phase", "tiles", "cached", "failed", "queries", "MB used", "p50 ms", "p95 ms", "all ms"
+    );
+    let mut failures = 0;
+    for (name, people, freshness) in phases {
+        let phase = Phase {
+            name,
+            people,
+            freshness,
+        };
+        failures += run_phase(&context, &engine, phase).await;
+    }
+    // A small question during a large dashboard.
+    let busy = tokio::spawn({
+        let engine = engine.clone();
+        async move { tiles(&engine, 45, 0, Freshness::Recalculate).await }
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let start = Instant::now();
+    let small = json!({"kind": "HogQLQuery", "query": "SELECT count() FROM events WHERE timestamp > now() - toIntervalHour(1)"});
+    let answer = engine
+        .run(TEAM, request(small, Freshness::Recalculate))
+        .await;
+    println!(
+        "small question of another: {} ms, {}",
+        start.elapsed().as_millis(),
+        answer.is_ok()
+    );
+    busy.await.unwrap();
+    stop.cancel();
+    let mut waits = intake.await.unwrap();
+    waits.sort_unstable();
+    let at = |share: f64| waits[((waits.len() - 1) as f64 * share) as usize];
+    println!(
+        "events: {} inserts, p50 {} ms, p95 {} ms, p99 {} ms, most {} ms",
+        waits.len(),
+        at(0.5),
+        at(0.95),
+        at(0.99),
+        at(1.0)
+    );
+    assert_eq!(failures, 0, "queries failed");
+    assert!(at(0.99) < 5000, "events had to wait");
+}
+
+fn request(query: Value, freshness: Freshness) -> QueryRequest {
+    QueryRequest {
+        query,
+        filters_override: None,
+        variables_override: None,
+        freshness,
+    }
+}
+
+/// How long each tile took, whether it was kept, and what went wrong.
+async fn tiles(
+    engine: &app_query::engine::Engine,
+    days: i64,
+    person: usize,
+    freshness: Freshness,
+) -> Vec<(&'static str, u128, Result<bool, String>)> {
+    let all = insights();
+    let tiles = TILES.map(|name| {
+        let (_, query) = all.iter().find(|(other, _)| *other == name).unwrap();
+        let query = dated(query.clone(), days);
+        async move {
+            // Browsers do not send all at the same moment.
+            tokio::time::sleep(Duration::from_millis(person as u64 * 20)).await;
+            let start = Instant::now();
+            let answer = engine.run(TEAM, request(query, freshness)).await;
+            let answer = answer.map(|answer| answer.is_cached);
+            let answer = answer.map_err(|error| format!("{error:?}"));
+            (name, start.elapsed().as_millis(), answer)
+        }
+    });
+    futures::future::join_all(tiles).await
+}
+
+async fn run_phase(
+    context: &Context,
+    engine: &Arc<app_query::engine::Engine>,
+    phase: Phase,
+) -> usize {
+    let since = Utc::now().format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+    let start = Instant::now();
+    let people = phase.people.iter().enumerate().map(|(person, days)| {
+        let (engine, days, freshness) = (engine.clone(), *days, phase.freshness);
+        tokio::spawn(async move { tiles(&engine, days, person, freshness).await })
+    });
+    let done: Vec<_> = futures::future::join_all(people).await;
+    let all_ms = start.elapsed().as_millis();
+    let done: Vec<_> = done.into_iter().flat_map(Result::unwrap).collect();
+    write(context, "SYSTEM FLUSH LOGS query_log", &[]).await;
+    let cost = context.clickhouse.statement(
+        "SELECT toUInt64(max(memory_usage)) AS memory, toUInt64(count()) AS rows, toUInt64(sum(read_bytes)) AS bytes \
+         FROM system.query_log WHERE event_date >= today() - 1 AND type != 'QueryStart' \
+         AND query LIKE '%FORMAT JSONCompact%' AND event_time_microseconds >= {since:DateTime64(6, 'UTC')} \
+         SETTINGS output_format_json_quote_64bit_integers = 0",
+    );
+    let cost = cost.param("since", since).rows::<Cost>().await.unwrap();
+    let mut times: Vec<u128> = done.iter().map(|(_, ms, _)| *ms).collect();
+    times.sort_unstable();
+    let at = |share: f64| times[((times.len() - 1) as f64 * share) as usize];
+    let failed: Vec<_> = done
+        .iter()
+        .filter_map(|(name, ms, answer)| Some((name, ms, answer.as_ref().err()?)))
+        .collect();
+    println!(
+        "{:<24}{:>6}{:>7}{:>8}{:>9}{:>9}{:>9}{:>9}{:>9}",
+        phase.name,
+        done.len(),
+        done.iter()
+            .filter(|(.., answer)| *answer == Ok(true))
+            .count(),
+        failed.len(),
+        cost[0].rows,
+        cost[0].memory / 1_000_000,
+        at(0.5),
+        at(0.95),
+        all_ms
+    );
+    for (name, ms, error) in failed.iter().take(8) {
+        println!("  {name} after {ms} ms: {error}");
+    }
+    if phase.people.len() == 1 {
+        let mut slow = done.clone();
+        slow.sort_unstable_by_key(|(_, ms, _)| std::cmp::Reverse(*ms));
+        for (name, ms, _) in slow.iter().take(6) {
+            println!("  {name}: {ms} ms");
+        }
+    }
+    failed.len()
 }

@@ -1,0 +1,28 @@
+//! Error tracking: `$exception` events are grouped into issues.
+//!
+//! Ingestion calls [`Processor`] before it stores such events. Issues, rules and source
+//! maps are in Postgres and the file store; how often something happened is counted in
+//! ClickHouse.
+
+mod api;
+mod fetch;
+mod fingerprint;
+mod jobs;
+mod process;
+mod rules;
+mod stack;
+mod symbols;
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+
+use app_core::jobs::JobHandler;
+
+pub use api::routes;
+pub use process::{EVENT, Item, Outcome, Processor};
+
+/// Handlers for the background jobs of this module.
+pub fn jobs() -> Vec<Arc<dyn JobHandler>> {
+    vec![Arc::new(jobs::Clean)]
+}

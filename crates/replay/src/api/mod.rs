@@ -7,6 +7,7 @@ use app_core::auth::{Scope, TeamAccess};
 use app_core::clickhouse;
 use app_core::context::Context;
 use app_core::error::ApiError;
+use app_core::http::with_slash;
 use app_core::ids::TeamId;
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -24,20 +25,18 @@ const WRITE_PLAYLIST: Scope = Scope::write("session_recording_playlist");
 
 /// All HTTP endpoints of this module.
 pub fn routes() -> OpenApiRouter<Context> {
-    OpenApiRouter::new()
-        .routes(routes!(recordings::list))
-        .routes(routes!(recordings::get, recordings::delete))
-        .routes(routes!(recordings::bulk_delete))
-        .routes(routes!(data::blocks))
-        .routes(routes!(data::snapshots))
-        .routes(routes!(playlists::list, playlists::create))
-        .routes(routes!(
-            playlists::get,
-            playlists::update,
-            playlists::delete
-        ))
-        .routes(routes!(playlists::recordings))
-        .routes(routes!(playlists::add, playlists::remove))
+    let endpoints = [
+        routes!(recordings::list),
+        routes!(recordings::get, recordings::delete),
+        routes!(recordings::bulk_delete),
+        routes!(data::blocks),
+        routes!(data::snapshots),
+        routes!(playlists::list, playlists::create),
+        routes!(playlists::get, playlists::update, playlists::delete),
+        routes!(playlists::recordings),
+        routes!(playlists::add, playlists::remove),
+    ];
+    endpoints.into_iter().fold(OpenApiRouter::new(), with_slash)
 }
 
 fn query_failed(error: clickhouse::Error) -> ApiError {

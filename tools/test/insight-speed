@@ -3,6 +3,7 @@
 # 2 CPUs and the 2 GB of the real one. Needs 25 GB of disk. Inside a lane:
 #   insight-speed fill      # about 10 minutes on 8 cores; EVENTS=5000000 for less
 #   insight-speed measure   # RANGES=7,30  ONLY=retention
+#   insight-speed load      # five people with dashboards while events come in
 #   insight-speed sql "SELECT 1"
 #   insight-speed clean
 set -euo pipefail
@@ -25,6 +26,16 @@ P
 ready() { for _ in $(seq 60); do curl -sf "http://127.0.0.1:$port/ping" >/dev/null && return; sleep 1; done; docker logs --tail 20 "$name"; exit 1; }
 sql() { docker exec "$name" clickhouse-client --user analytics --password speed -d analytics -q "$1"; }
 size() { docker update --cpus "$1" --memory "$2" --memory-swap "$2" "$name" >/dev/null; docker restart "$name" >/dev/null; ready; }
+# Times over a table that is not full mean nothing.
+full() {
+  local stored
+  stored=$(sql "SELECT count() FROM events WHERE team_id = 900001")
+  ((stored >= ${EVENTS:-90000000})) || { echo "only $stored of ${EVENTS:-90000000} events are there"; exit 1; }
+}
+# Funnels and paths are walked in Rust: a debug build would make them look slow.
+# Without the slow linking of a real release.
+export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+timed() { cargo test -q --release -p app-query --test insight_speed -- --ignored --exact --nocapture "$1"; }
 image=$(grep -o 'clickhouse/clickhouse-server:[^ ]*' deploy/compose.yml | head -1)
 
 case ${1:-} in
@@ -33,13 +44,14 @@ fill)
   ((free >= 25)) || { echo "only $free GB of disk are free"; exit 3; }
   docker rm -fv "$name" >/dev/null 2>&1 || true
   config
-  docker run -d --name "$name" --label job=rewrite --cpus "$(nproc)" --memory 12g --memory-swap 12g --ulimit nofile=262144:262144 \
+  docker run -d --name "$name" --label job=rewrite --cpus "$(nproc)" --memory 14g --memory-swap 14g --ulimit nofile=262144:262144 \
     -e CLICKHOUSE_DB=analytics -e CLICKHOUSE_USER=analytics -e CLICKHOUSE_PASSWORD=speed -e CLICKHOUSE_READ_PASSWORD=speed \
     -e CLICKHOUSE_SKIP_USER_SETUP=1 -p "127.0.0.1:$port:8123" \
     -v "$state/clickhouse-server.xml:/etc/clickhouse-server/config.d/analytics.xml:ro" \
     -v "$state/clickhouse-users.xml:/etc/clickhouse-server/users.d/analytics.xml:ro" "$image" >/dev/null
   ready
-  cargo test -q -p app-query --test insight_speed -- --ignored --exact fill
+  timed fill
+  full
   echo "filled after $SECONDS s"
   # As after a day: older months are one part, and this one has several.
   now=$(date -u +%Y%m)
@@ -52,9 +64,10 @@ fill)
   sql "SELECT name, formatReadableSize(sum(column_data_compressed_bytes)) FROM (SELECT column AS name, column_data_compressed_bytes FROM system.parts_columns WHERE active AND table = 'events') GROUP BY 1 ORDER BY sum(column_data_compressed_bytes) DESC LIMIT 12"
   size 2 2g
   ;;
-measure) ready; cargo test -q -p app-query --test insight_speed -- --ignored --exact --nocapture measure ;;
+measure) ready; full; timed measure ;;
+load) ready; full; timed load ;;
 restart) config; size 2 2g ;;
 sql) sql "$2" ;;
 clean) docker rm -fv "$name"; rm -rf "$state" ;;
-*) sed -n 2,8p "$0"; exit 2 ;;
+*) sed -n 2,9p "$0"; exit 2 ;;
 esac

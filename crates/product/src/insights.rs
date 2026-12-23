@@ -354,6 +354,7 @@ async fn get(
         query: &insight["query"],
         filters,
         variables,
+        user: access.user,
     };
     let refresh = Refresh::read(query.refresh.as_deref());
     let result = answer(&context, access.team.id, question, refresh).await?;

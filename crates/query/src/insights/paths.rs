@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use super::breakdown::written;
 use super::places::{Common, int};
 use super::range::{Interval, Range};
+use super::walks::FunnelPaths;
 use super::{Insight, Made, bad, hogql, number, read, resolved};
 use crate::filters::escape_regex;
 use crate::hogql::Error;
@@ -17,14 +18,14 @@ use crate::hogql::build::*;
 
 const PAGE: &str = "$pageview";
 const SCREEN: &str = "$screen";
-const STEPS: u32 = 5;
+pub(super) const STEPS: u32 = 5;
 const EDGES: u32 = 50;
 /// A longer break begins a new path. In microseconds.
 const BREAK: i64 = 30 * 60 * 1_000_000;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-struct Filter {
+pub(super) struct Filter {
     include_event_types: Option<Vec<String>>,
     exclude_events: Option<Vec<String>>,
     #[serde(rename = "pathsHogQLExpression")]
@@ -33,16 +34,16 @@ struct Filter {
     path_replacements: Option<bool>,
     local_path_cleaning_filters: Option<Vec<Replacement>>,
     strip_query_string: Option<bool>,
-    start_point: Option<String>,
-    end_point: Option<String>,
-    step_limit: Option<u32>,
+    pub(super) start_point: Option<String>,
+    pub(super) end_point: Option<String>,
+    pub(super) step_limit: Option<u32>,
     edge_limit: Option<u32>,
     min_edge_weight: Option<i64>,
     max_edge_weight: Option<i64>,
     /// For the persons behind an edge.
-    path_start_key: Option<String>,
-    path_end_key: Option<String>,
-    path_dropoff_key: Option<String>,
+    pub(super) path_start_key: Option<String>,
+    pub(super) path_end_key: Option<String>,
+    pub(super) path_dropoff_key: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -51,20 +52,16 @@ struct Replacement {
     alias: Option<String>,
 }
 
-struct Paths {
+pub(super) struct Paths {
     common: Common,
-    filter: Filter,
+    pub(super) filter: Filter,
+    /// Only for the people of a funnel.
+    funnel: Option<FunnelPaths>,
 }
 
 impl Paths {
     fn read(node: &Value) -> Result<Self, ApiError> {
-        if node
-            .get("funnelPathsFilter")
-            .is_some_and(|filter| !filter.is_null())
-        {
-            let message = "Paths between the steps of a funnel are not supported yet.";
-            return Err(bad(message));
-        }
+        let funnel = read(node.get("funnelPathsFilter").unwrap_or(&Value::Null))?;
         let filter: Option<Filter> = read(&node["pathsFilter"])?;
         let common = read(node)?;
         let filter = filter.unwrap_or_default();
@@ -75,7 +72,11 @@ impl Paths {
             let message = "`stepLimit` must be between 1 and 100.";
             return Err(bad(message));
         }
-        Ok(Self { common, filter })
+        Ok(Self {
+            common,
+            filter,
+            funnel,
+        })
     }
 
     fn includes(&self) -> &[String] {
@@ -108,7 +109,7 @@ impl Paths {
     }
 
     /// Points are written like the pages: without a slash at the end.
-    fn point(&self, url: Option<&String>) -> Option<String> {
+    pub(super) fn point(&self, url: Option<&String>) -> Option<String> {
         let url = self.strip(url.filter(|url| !url.is_empty())?);
         match url.strip_suffix('/') {
             Some(short) if !short.is_empty() => Some(short.to_owned()),
@@ -177,23 +178,17 @@ impl Paths {
         }
     }
 
-    /// One row for each step of a path: `source` and `target` with their places, such as
-    /// `2_/pricing`, the microseconds between them, and the last step of the path. The
-    /// first step has no source. With `with_events`, `event_seen` is the event of the step.
-    fn steps(
+    /// The events that can be steps, with the time `at` and the name `item`.
+    pub(super) fn events(
         &self,
         insight: &Insight<'_>,
         range: &Range,
         with_events: bool,
-    ) -> Result<Query, Error> {
-        // The third part of a step, for finding it in a recording.
-        let third = |text: &'static str| if with_events { text } else { "" };
-        let template = expr_template;
-        let person = || field(["person_id"]).named("person_id");
+    ) -> Result<SelectBuilder, Error> {
         let event = || field(["event"]);
         let raw = field(["raw_item"]);
         let mut events = select([
-            person(),
+            field(["person_id"]).named("person_id"),
             call("toUnixTimestamp64Micro", [field(["timestamp"])]).named("at"),
             self.item(insight)?.named("raw_item"),
             self.grouped(&raw).named("item"),
@@ -229,7 +224,23 @@ impl Paths {
                 events = events.filter(compare(CompareOp::NotIn, field(["item"]), tuple(names)));
             }
         }
+        Ok(events)
+    }
 
+    /// One row for each step of a path: `source` and `target` with their places, such as
+    /// `2_/pricing`, the microseconds between them, and the last step of the path. The
+    /// first step has no source. With `with_events`, `event_seen` is the event of the step.
+    fn steps(
+        &self,
+        insight: &Insight<'_>,
+        range: &Range,
+        with_events: bool,
+    ) -> Result<Query, Error> {
+        // The third part of a step, for finding it in a recording.
+        let third = |text: &'static str| if with_events { text } else { "" };
+        let template = expr_template;
+        let person = || field(["person_id"]).named("person_id");
+        let events = self.events(insight, range, with_events)?;
         let of_person = select([
             person(),
             template(
@@ -373,44 +384,61 @@ pub(super) async fn run(insight: &Insight<'_>, node: &Value) -> Result<QueryResp
     let count = || field(["value"]);
     let limit = paths.filter.edge_limit.filter(|limit| *limit > 0);
     let limit = limit.unwrap_or(EDGES).min(10_000);
-    let mut query = select([
-        field(["source"]).named("source"),
-        field(["target"]).named("target"),
-        call("count", []).named("value"),
-        call("avg", [field(["duration"])]).named("duration_average"),
-    ])
-    .from_query(paths.steps(insight, &range, false).map_err(hogql)?, "steps")
-    .filter(compare(CompareOp::NotEq, field(["source"]), ""))
-    .group_by([field(["source"]), field(["target"])])
-    .order_by(count(), Order::Desc)
-    .order_by(field(["source"]), Order::Asc)
-    .order_by(field(["target"]), Order::Asc)
-    .limit(limit);
-    if let Some(least) = paths.filter.min_edge_weight.filter(|weight| *weight > 0) {
-        query = query.having(compare(CompareOp::GtEq, count(), least));
-    }
-    if let Some(most) = paths.filter.max_edge_weight.filter(|weight| *weight > 0) {
-        query = query.having(compare(CompareOp::LtEq, count(), most));
-    }
-    let answer = insight.run(&query.build(), insight.age(&range)).await?;
-    let edges: Vec<Edge> = answer
-        .rows
-        .rows
-        .iter()
-        .map(|row| Edge {
-            source: row[0].as_str().unwrap_or_default().to_owned(),
-            target: row[1].as_str().unwrap_or_default().to_owned(),
-            value: int(&row[2]),
-            microseconds: number(row.get(3)),
-        })
-        .collect();
+    let least = paths.filter.min_edge_weight.filter(|weight| *weight > 0);
+    let most = paths.filter.max_edge_weight.filter(|weight| *weight > 0);
+    let (edges, made) = if let Some(of) = &paths.funnel {
+        let (mut edges, made) = paths.funnel_edges(insight, of, &range).await?;
+        edges.retain(|edge| {
+            least.is_none_or(|least| edge.value >= least)
+                && most.is_none_or(|most| edge.value <= most)
+        });
+        edges.sort_by(|a, b| {
+            let names = |edge: &Edge| (edge.source.clone(), edge.target.clone());
+            b.value.cmp(&a.value).then_with(|| names(a).cmp(&names(b)))
+        });
+        edges.truncate(limit as usize);
+        (edges, made)
+    } else {
+        let mut query = select([
+            field(["source"]).named("source"),
+            field(["target"]).named("target"),
+            call("count", []).named("value"),
+            call("avg", [field(["duration"])]).named("duration_average"),
+        ])
+        .from_query(paths.steps(insight, &range, false).map_err(hogql)?, "steps")
+        .filter(compare(CompareOp::NotEq, field(["source"]), ""))
+        .group_by([field(["source"]), field(["target"])])
+        .order_by(count(), Order::Desc)
+        .order_by(field(["source"]), Order::Asc)
+        .order_by(field(["target"]), Order::Asc)
+        .limit(limit);
+        if let Some(least) = least {
+            query = query.having(compare(CompareOp::GtEq, count(), least));
+        }
+        if let Some(most) = most {
+            query = query.having(compare(CompareOp::LtEq, count(), most));
+        }
+        let answer = insight.run(&query.build(), insight.age(&range)).await?;
+        let edges: Vec<Edge> = answer
+            .rows
+            .rows
+            .iter()
+            .map(|row| Edge {
+                source: row[0].as_str().unwrap_or_default().to_owned(),
+                target: row[1].as_str().unwrap_or_default().to_owned(),
+                value: int(&row[2]),
+                microseconds: number(row.get(3)),
+            })
+            .collect();
+        (edges, Made::of(&answer))
+    };
     let results = connected(edges).into_iter().map(|edge| {
         json!({
             "source": edge.source, "target": edge.target, "value": edge.value,
             "average_conversion_time": edge.microseconds / 1000.0,
         })
     });
-    let mut response = Made::of(&answer).response(results.collect::<Value>());
+    let mut response = made.response(results.collect::<Value>());
     let resolved = resolved(&range);
     response
         .more
@@ -428,11 +456,11 @@ fn seen_event() -> Expr {
     ])
 }
 
-struct Edge {
-    source: String,
-    target: String,
-    value: i64,
-    microseconds: f64,
+pub(super) struct Edge {
+    pub source: String,
+    pub target: String,
+    pub value: i64,
+    pub microseconds: f64,
 }
 
 /// Only what can be reached from a first step. The limit can cut off the way there.
@@ -456,6 +484,21 @@ fn connected(edges: Vec<Edge>) -> Vec<Edge> {
         .into_iter()
         .filter(|edge| seen.contains(&edge.source))
         .collect()
+}
+
+/// The same for the people of a funnel. `None` if the paths are those of everyone.
+pub(super) async fn funnel_actors(
+    insight: &Insight<'_>,
+    node: &Value,
+) -> Result<Option<Vec<String>>, ApiError> {
+    let paths = Paths::read(node)?;
+    let Some(of) = &paths.funnel else {
+        return Ok(None);
+    };
+    let range = insight
+        .range(&paths.common.dates(), Interval::Day, &[])
+        .await?;
+    Ok(Some(paths.funnel_persons(insight, of, &range).await?))
 }
 
 /// Who went from `pathStartKey` to `pathEndKey`, or stopped at `pathDropoffKey`. With
@@ -510,6 +553,7 @@ mod tests {
     #[test]
     fn points_are_like_pages() {
         let paths = |strip| Paths {
+            funnel: None,
             common: Common::default(),
             filter: Filter {
                 strip_query_string: Some(strip),
