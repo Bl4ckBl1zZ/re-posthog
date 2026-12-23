@@ -980,3 +980,110 @@ async fn sharing_needs_access() {
         );
     }
 }
+
+/// The small endpoints that PostHog's tools use.
+#[tokio::test]
+async fn single_tiles() {
+    let api = Api::start().await;
+    let insight = api.insight("One").await;
+    let other = api
+        .ok("POST", "dashboards/", json!({"name": "Other"}))
+        .await;
+    let path = format!("dashboards/{}/", other["id"]);
+    let post =
+        async |rest: &str, body: Value| api.call("POST", &format!("{path}{rest}/"), body).await;
+
+    let add = json!({"insight_id": insight["id"]});
+    let (status, first) = post("add_insight", add.clone()).await;
+    assert_eq!((status, &first["insight"]["name"]), (200, &json!("One")));
+    assert_eq!(
+        post("add_insight", add).await.1["id"],
+        first["id"],
+        "only once"
+    );
+    let (status, text) = post("create_text_tile", json!({"body": "# Hi", "color": "blue"})).await;
+    assert_eq!(
+        (status, &text["text"]["body"], &text["color"]),
+        (201, &json!("# Hi"), &json!("blue"))
+    );
+    let change = json!({"tile_id": text["id"], "body": "Bye"});
+    let (_, changed) = post("update_text_tile", change).await;
+    assert_eq!(
+        (&changed["text"]["body"], &changed["color"]),
+        (&json!("Bye"), &json!("blue"))
+    );
+
+    let order = json!({"tile_order": [text["id"], first["id"]], "layout": "two_column"});
+    let (_, sorted) = post("reorder_tiles", order).await;
+    let places = sorted["tiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tile| &tile["layouts"]["sm"]);
+    let places: Vec<_> = places
+        .map(|place| (place["x"].clone(), place["y"].clone()))
+        .collect();
+    assert_eq!(places, [(json!(0), json!(0)), (json!(6), json!(0))]);
+    assert_eq!(sorted["tiles"][0]["id"], text["id"]);
+
+    let foreign = api
+        .ok(
+            "POST",
+            "dashboards/",
+            json!({"name": "Third", "tiles": [{"text": {"body": "x"}}]}),
+        )
+        .await;
+    let foreign = &foreign["tiles"][0]["id"];
+    for (rest, body, expected) in [
+        ("add_insight", json!({}), 400),
+        ("add_insight", json!({"insight_id": 1}), 400),
+        ("create_text_tile", json!({"body": " "}), 400),
+        (
+            "update_text_tile",
+            json!({"tile_id": first["id"], "body": "x"}),
+            400,
+        ),
+        (
+            "update_text_tile",
+            json!({"tile_id": foreign, "body": "x"}),
+            404,
+        ),
+        ("delete_tile", json!({"tile_id": foreign}), 404),
+        (
+            "reorder_tiles",
+            json!({"tile_order": [first["id"], first["id"]]}),
+            400,
+        ),
+        ("reorder_tiles", json!({"tile_order": [foreign]}), 404),
+        (
+            "reorder_tiles",
+            json!({"tile_order": [first["id"]], "layout": "round"}),
+            400,
+        ),
+        ("delete_tile", json!({"tile_id": first["id"]}), 204),
+    ] {
+        assert_eq!(post(rest, body.clone()).await.0, expected, "{rest} {body}");
+    }
+    let left = api.ok("GET", &path, Value::Null).await;
+    assert_eq!(left["tiles"].as_array().unwrap().len(), 1);
+
+    let from = json!({"fromDashboardId": other["id"], "tileId": text["id"]});
+    let target = api.ok("POST", "dashboards/", json!({"name": "Copy"})).await;
+    let copy = format!("dashboards/{}/copy_tile/", target["id"]);
+    assert_eq!(
+        api.ok("POST", &copy, from).await["tiles"][0]["text"]["body"],
+        "Bye"
+    );
+
+    let theirs = format!("/api/projects/{}/{path}delete_tile/", api.team.id);
+    let stranger = format!("Test {}", api.foreign.id);
+    let body = json!({"tile_id": text["id"]});
+    assert_eq!(
+        api.send(Some(&stranger), "POST", &theirs, body.clone())
+            .await
+            .0,
+        404
+    );
+    let reader = format!("Test {} readonly", api.team.id);
+    assert_eq!(api.send(Some(&reader), "POST", &theirs, body).await.0, 403);
+}
