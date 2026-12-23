@@ -1344,3 +1344,61 @@ async fn events_of_a_person_that_was_deleted_here_do_not_come_back() {
     assert_eq!(code, 0, "{:#?}", findings(&report));
     history.end().await;
 }
+
+/// The same, but the id has come back and was merged since, so only its hash is left.
+#[tokio::test]
+async fn events_of_an_id_that_was_deleted_here_and_came_back_stay_away() {
+    #[derive(Deserialize)]
+    struct Id {
+        id: String,
+        early: u64,
+        late: u64,
+    }
+    let history = History::new("history_hashes").await;
+    history.source(
+        "INSERT INTO sharded_events (uuid, event, properties, timestamp, team_id, distinct_id, \
+         created_at, person_id, person_mode, _timestamp, inserted_at) SELECT \
+         toUUID(concat('00000000-0000-7000-8000-000000000d0', toString(number))), 'back', '{}', \
+         toDateTime64('2026-02-01 00:00:00', 6, 'UTC') + INTERVAL number DAY AS at, 1, \
+         'back@example.com', at, '00000000-0000-4000-8000-000000000401', 'full', at, at \
+         FROM numbers(4);",
+    );
+    let target = &history.fixture.target;
+    let secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    let secrets = app_core::secrets::Secrets::new(secret).unwrap();
+    let hash = secrets.erased_id_hash(app_core::ids::TeamId(ONE), "back@example.com");
+    let erase = async || {
+        sqlx::query("INSERT INTO erased_distinct_ids VALUES ($1, $2, '2026-02-02 12:00:00+00')")
+            .bind(ONE)
+            .bind(&hash[..])
+            .execute(target)
+            .await
+            .unwrap();
+    };
+    let sql = format!(
+        "SELECT distinct_id AS id, countIf(timestamp <= '2026-02-02 12:00:00') AS early, \
+         countIf(timestamp > '2026-02-02 12:00:00') AS late \
+         FROM events FINAL WHERE team_id = {ONE} AND version = 0 AND event = 'back' GROUP BY id"
+    );
+    // Known only after the events were copied.
+    let (code, _) = history.report(&["copy", "--events"]).await;
+    assert_eq!(code, 3);
+    let all: Vec<Id> = history.rows(&sql).await;
+    assert_eq!((all[0].early, all[0].late), (2, 2), "{}", all[0].id);
+    erase().await;
+    for _ in 0..2 {
+        let (code, report) = history.report(&["copy", "--events"]).await;
+        assert_eq!(code, 3, "{:#?}", findings(&report));
+        let left: Vec<Id> = history.rows(&sql).await;
+        assert_eq!((left[0].early, left[0].late), (0, 2));
+        let (code, report) = history.report(&["verify", "--events"]).await;
+        assert_eq!(code, 0, "{:#?}", findings(&report));
+        // Known before the events are copied.
+        history.sql("TRUNCATE TABLE events").await;
+        sqlx::raw_sql("DELETE FROM migration_units")
+            .execute(target)
+            .await
+            .unwrap();
+    }
+    history.end().await;
+}
