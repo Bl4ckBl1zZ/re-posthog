@@ -10,8 +10,7 @@ test('lists, finds, pins and deletes actions', async () => {
   const { user, world } = renderApp('/project/1/actions')
   expect(await screen.findByRole('link', { name: 'Checkout started' })).toBeTruthy()
   expect(screen.getByText(/any event|\$pageview, URL contains "\/checkout"/)).toBeTruthy()
-  await user.click(screen.getByRole('button', { name: 'More for Signed up' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'Pin to the top' }))
+  await user.click(screen.getByRole('button', { name: 'Pin Signed up' }))
   expect(await screen.findByText('Pinned')).toBeTruthy()
   await user.click(screen.getByRole('button', { name: 'More for Signed up' }))
   await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
@@ -49,6 +48,16 @@ test('sends only what was changed', async () => {
     { steps: [{ event: '$pageview', url: '/checkout', url_matching: 'contains' }] },
   ])
   expect((name as HTMLInputElement).value).toBe('Checkout started')
+})
+
+test('pins from the page of an action', async () => {
+  const { user, world } = renderApp('/project/1/actions/32')
+  await user.click(await screen.findByRole('button', { name: 'Pin' }))
+  await user.click(await screen.findByRole('button', { name: 'Unpin' }))
+  expect(await screen.findByRole('button', { name: 'Pin' })).toBeTruthy()
+  const [pin, unpin] = sent(world, 'PATCH', '/api/projects/1/actions/32/')
+  expect(typeof pin?.pinned_at).toBe('string')
+  expect(unpin).toEqual({ pinned_at: null })
 })
 
 test('an action that is not there', async () => {

@@ -99,27 +99,28 @@ export function ActionsPage() {
       header: 'More',
       hideHeader: true,
       align: 'right',
-      width: '3rem',
+      width: '6rem',
       cell: (action) => (
-        <Menu
-          align="end"
-          trigger={<IconButton label={`More for ${action.name}`} icon={<Ellipsis size={16} aria-hidden />} />}
-        >
-          <MenuItem
+        <div className="flex justify-end">
+          <IconButton
+            label={`${action.pinned_at === null ? 'Pin' : 'Unpin'} ${action.name}`}
             icon={action.pinned_at === null ? <Pin size={14} aria-hidden /> : <PinOff size={14} aria-hidden />}
-            onSelect={() =>
+            onClick={() =>
               change.mutate({ id: action.id, pinned_at: action.pinned_at === null ? new Date().toISOString() : null })
             }
+          />
+          <Menu
+            align="end"
+            trigger={<IconButton label={`More for ${action.name}`} icon={<Ellipsis size={16} aria-hidden />} />}
           >
-            {action.pinned_at === null ? 'Pin to the top' : 'Unpin'}
-          </MenuItem>
-          <MenuItem icon={<Copy size={14} aria-hidden />} onSelect={() => duplicate.mutate(action.id)}>
-            Duplicate
-          </MenuItem>
-          <MenuItem danger icon={<Trash2 size={14} aria-hidden />} onSelect={() => setDeleting(action)}>
-            Delete
-          </MenuItem>
-        </Menu>
+            <MenuItem icon={<Copy size={14} aria-hidden />} onSelect={() => duplicate.mutate(action.id)}>
+              Duplicate
+            </MenuItem>
+            <MenuItem danger icon={<Trash2 size={14} aria-hidden />} onSelect={() => setDeleting(action)}>
+              Delete
+            </MenuItem>
+          </Menu>
+        </div>
       ),
     },
   ]

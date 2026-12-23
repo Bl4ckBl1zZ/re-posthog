@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
+import { Pin, PinOff } from 'lucide-react'
 import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
@@ -148,9 +149,31 @@ function EditAction({ action }: { action: Action }) {
       await queryClient.invalidateQueries({ queryKey: ['choices', teamId] })
     },
   })
+  const isPinned = action.pinned_at !== null
+  const pin = useMutation({
+    mutationFn: (pinned_at: string | null) => updateAction(teamId, action.id, { pinned_at }),
+    onSuccess: async (next) => {
+      queryClient.setQueryData(actionQuery(teamId, action.id).queryKey, next)
+      await queryClient.invalidateQueries({ queryKey: ['actions', teamId] })
+    },
+    onError: (error) => toast.error(error.message),
+  })
   return (
     <>
-      <PageHeader title={action.name} back={<Back />} {...(action.deleted && { description: 'This action is deleted.' })} />
+      <PageHeader
+        title={action.name}
+        back={<Back />}
+        {...(action.deleted && { description: 'This action is deleted.' })}
+        actions={
+          <Button
+            icon={isPinned ? <PinOff size={14} aria-hidden /> : <Pin size={14} aria-hidden />}
+            loading={pin.isPending}
+            onClick={() => pin.mutate(isPinned ? null : new Date().toISOString())}
+          >
+            {isPinned ? 'Unpin' : 'Pin'}
+          </Button>
+        }
+      />
       <ActionForm
         values={values}
         edit={edit}
