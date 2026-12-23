@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use app_core::blob::BlobStore;
+use app_core::clickhouse::ClickHouse;
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::jobs::JobError;
@@ -32,6 +33,7 @@ const WITHOUT_TEAM: [&str; 19] = [
     "migration_finding_parts",
     "migration_findings",
     "migration_paused",
+    // Goes with the row that it is about.
     "migration_replaced",
     "migration_sent_back",
     "migration_state",
@@ -176,6 +178,45 @@ async fn everything_of_a_project_goes_and_nothing_else() {
     assert_eq!(persons, 1);
     assert!(check(&context, &theirs, &theirs_ids).await.is_err());
     assert!(!postgres_tables(&context, &theirs).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn old_values_of_settings_go_with_their_project() {
+    let (context, team, other) = start().await;
+    for team in [&team, &other] {
+        sql(
+            &context,
+            "INSERT INTO cohorts (project_id, name) VALUES ($P, 'c');
+             INSERT INTO migration_replaced (entity, key, name, column_name, value)
+                 SELECT 'cohorts', json_build_object('id', id)::text, 'of $T', 'name', '\"Mine\"'::jsonb
+                 FROM cohorts WHERE project_id = $P
+                 UNION ALL SELECT 'teams', '{\"id\":$T}', 'of $T', 'name', '\"Mine\"'
+                 UNION ALL SELECT 'projects', '{\"id\":$P}', 'of $T', 'name', '\"Mine\"'
+                 -- Its row was deleted long ago, or its table is not known.
+                 UNION ALL SELECT 'cohorts', '{\"id\":-$T}', 'of $T', 'name', '\"Mine\"'
+                 UNION ALL SELECT 'no such table', '{\"id\":$T}', 'of $T', 'name', '\"Mine\"'",
+            team,
+        )
+        .await;
+    }
+    let left = async |team: &Team| -> Vec<String> {
+        sqlx::query_scalar("SELECT entity FROM migration_replaced WHERE name = $1 ORDER BY id")
+            .bind(format!("of {}", team.id))
+            .fetch_all(&context.postgres)
+            .await
+            .unwrap()
+    };
+    let all = left(&other).await;
+    assert_eq!(all.len(), 5);
+    let asked = ask(&context, What::Project(team.project_id.0));
+    let asked = asked.await.unwrap();
+    assert_eq!(left(&team).await, all);
+    run(&context, asked.id).await.unwrap();
+    assert_eq!(left(&team).await, ["cohorts", "no such table"]);
+    assert_eq!(left(&other).await, all);
+    let clean = "DELETE FROM migration_replaced WHERE name = 'of $T'";
+    sql(&context, clean, &team).await;
+    sql(&context, clean, &other).await;
 }
 
 #[tokio::test]
@@ -548,9 +589,27 @@ async fn neighbours_with_similar_ids_keep_everything_in_s3() {
     delete_one_after_the_other(std::sync::Arc::new(blobs)).await;
 }
 
+async fn own_clickhouse(context: &Context) -> ClickHouse {
+    let database = format!("deletion_{}", uuid::Uuid::new_v4().simple());
+    let create = context
+        .clickhouse
+        .statement(format!("CREATE DATABASE {database}"));
+    create.execute().await.unwrap();
+    let config = context.config.clickhouse.clone();
+    let own = ClickHouse::new(app_core::clickhouse::Config { database, ..config }).unwrap();
+    app_core::schema::migrate_clickhouse(&context.postgres, &own)
+        .await
+        .unwrap();
+    own
+}
+
 async fn delete_one_after_the_other(blobs: std::sync::Arc<dyn BlobStore>) {
-    // Its own tables: a server that another test runs works on all that it finds.
+    // Its own tables: a server that another test runs works on all that it finds. Sessions
+    // that no event has, such as those here, it takes away.
     let mut context = context();
+    let clickhouse = own_clickhouse(&context).await;
+    let shared = std::mem::replace(&mut context.clickhouse, clickhouse.clone());
+    context.clickhouse_read = clickhouse;
     let schema = format!("t_{}", uuid::Uuid::new_v4().simple());
     let create = format!("CREATE SCHEMA {schema}");
     let create = sqlx::query(sqlx::AssertSqlSafe(create)).execute(&context.postgres);
@@ -697,4 +756,6 @@ async fn delete_one_after_the_other(blobs: std::sync::Arc<dyn BlobStore>) {
     let drop = format!("DROP SCHEMA {schema} CASCADE");
     let drop = sqlx::query(sqlx::AssertSqlSafe(drop)).execute(&context.postgres);
     drop.await.unwrap();
+    let drop = format!("DROP DATABASE {} SYNC", context.clickhouse.database());
+    shared.statement(drop).execute().await.unwrap();
 }

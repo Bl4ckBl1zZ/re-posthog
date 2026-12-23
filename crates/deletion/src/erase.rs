@@ -202,6 +202,7 @@ async fn start(context: &Context, id: i64) -> sqlx::Result<Option<Deletion>> {
     .bind(&deletion.team_ids)
     .fetch_one(&mut *transaction)
     .await?;
+    let there = replaced(&mut transaction, None).await?;
     let Deletion { target, .. } = &deletion;
     sqlx::query(AssertSqlSafe(format!(
         "DELETE FROM {table} WHERE id::text = $1"
@@ -209,8 +210,46 @@ async fn start(context: &Context, id: i64) -> sqlx::Result<Option<Deletion>> {
     .bind(target)
     .execute(&mut *transaction)
     .await?;
+    let left = replaced(&mut transaction, Some(&there)).await?;
+    sqlx::query("DELETE FROM migration_replaced WHERE id = ANY($1) AND id <> ALL($2)")
+        .bind(&there)
+        .bind(&left)
+        .execute(&mut *transaction)
+        .await?;
     transaction.commit().await?;
     Ok(Some(deletion))
+}
+
+/// Old values of settings, from a copy, whose row is there now. They have no project, so
+/// those that go are found by the rows that go with it. `among`: only these.
+async fn replaced(db: &mut sqlx::PgConnection, among: Option<&[i64]>) -> sqlx::Result<Vec<i64>> {
+    // The copy has names of its own for some tables.
+    let tables: Vec<(String, String)> = sqlx::query_as(
+        "SELECT entity, quote_ident(name) FROM (
+             SELECT DISTINCT entity, CASE entity
+                 WHEN 'old_dashboard_tiles' THEN 'dashboard_tiles'
+                 WHEN 'team_secret_tokens' THEN 'team_secret_keys'
+                 WHEN 'user_places' THEN 'users'
+                 ELSE entity END AS name
+             FROM migration_replaced) e
+         WHERE to_regclass(quote_ident(name)) IS NOT NULL ORDER BY entity",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    let mut found = vec![];
+    for (entity, table) in tables {
+        let ids: Vec<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT id FROM migration_replaced r
+             WHERE entity = $1 AND ($2::bigint[] IS NULL OR id = ANY($2))
+                 AND EXISTS (SELECT FROM {table} t WHERE to_jsonb(t) @> r.key::jsonb)"
+        )))
+        .bind(entity)
+        .bind(among)
+        .fetch_all(&mut *db)
+        .await?;
+        found.extend(ids);
+    }
+    Ok(found)
 }
 
 /// Waits until what is in the log now is stored or dropped.
