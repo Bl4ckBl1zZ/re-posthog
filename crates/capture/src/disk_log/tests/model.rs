@@ -301,7 +301,37 @@ enum Step {
     Check,
 }
 
-fn steps() -> impl Strategy<Value = Vec<Step>> {
+/// On one line, since only the end of a long output may be kept.
+#[derive(Clone)]
+struct Case(Vec<Step>);
+
+impl std::fmt::Debug for Case {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}", self.0)
+    }
+}
+
+/// The first failing case, whole, in `target/disk-log-failures`. What proptest prints is
+/// a smaller one, and that can be wrong if the failure depends on the threads.
+fn keep(steps: &[Step], seed: u64, panic: &(dyn std::any::Any + Send)) {
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    FIRST.call_once(|| {
+        let text = panic.downcast_ref::<String>().map(String::as_str);
+        let text = text
+            .or(panic.downcast_ref::<&str>().copied())
+            .unwrap_or("?");
+        let program = std::env::current_exe().unwrap();
+        let mut above = program.ancestors();
+        let target = above.find(|path| path.ends_with("target"));
+        let directory = target.map_or(std::env::temp_dir(), Path::to_path_buf);
+        let path = directory.join(format!("disk-log-failures/{seed}.txt"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, format!("{text}\nseed {seed}\n{steps:?}\n")).unwrap();
+        eprintln!("the first failing case is in {}", path.display());
+    });
+}
+
+fn steps() -> impl Strategy<Value = Case> {
     let stream = 0..2_usize;
     let consumer = 0..2_usize;
     let size = prop_oneof![4 => 0..100_usize, 2 => 100..1500_usize, 1 => 1500..9000_usize];
@@ -331,12 +361,14 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
         2 => Just(Step::Reopen),
         2 => any::<Option<u64>>().prop_map(Step::Crash),
         3 => (0..12_u64, op, fault).prop_map(|(n, op, f)| Step::Fault(n, op, f)),
+        // The disk cannot store names, which the writer and the keeper both add.
+        2 => (0..3_u64).prop_map(|n| Step::Fault(n, Some(Op::SyncDir), Fault::Eio)),
         2 => (0..25_u64).prop_map(Step::CrashRecovery),
         1 => (0..2_usize, any::<usize>(), 0..3_u64)
             .prop_map(|(s, segment, block)| Step::Unreadable(s, segment, block)),
         2 => Just(Step::Check),
     ];
-    prop::collection::vec(step, 1..40)
+    prop::collection::vec(step, 1..40).prop_map(Case)
 }
 
 async fn run(steps: Vec<Step>, seed: u64) {
@@ -467,9 +499,12 @@ fn cases() -> u32 {
 proptest! {
     #![proptest_config(ProptestConfig { cases: cases(), failure_persistence: None, ..ProptestConfig::default() })]
     #[test]
-    fn random_operations_match_the_model(steps in steps(), seed in any::<u64>()) {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        runtime.block_on(run(steps, seed));
+    fn random_operations_match_the_model(Case(steps) in steps(), seed in any::<u64>()) {
+        let test = || repeat(&steps, std::iter::once(seed));
+        if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(test)) {
+            keep(&steps, seed, &*panic);
+            std::panic::resume_unwind(panic);
+        }
     }
 }
 

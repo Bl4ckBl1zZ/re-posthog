@@ -105,6 +105,7 @@ if [[ ! -s installation ]]; then
   tr -d - < /proc/sys/kernel/random/uuid > .installation.new
   sync .installation.new
   mv .installation.new installation
+  sync .
 fi
 cat installation
 END

@@ -3,6 +3,7 @@ use std::io::{self, ErrorKind, Write};
 use std::ops::Range;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use app_core::blob::{BlobError, BlobStore, validate_key};
@@ -19,6 +20,42 @@ const UNFINISHED_AGE: Duration = Duration::from_secs(24 * 3600);
 #[derive(Clone)]
 pub struct DiskBlobs {
     root: PathBuf,
+    names: Arc<Names>,
+}
+
+/// Makes the names in directories durable. Files are written side by side, and the disk
+/// reports an error only to the first one who asks, although it can have lost the names
+/// of others too. So one asks at a time, and after an error nobody is told that a file
+/// is stored until the store is opened again. Whoever wrote it keeps the data and tries
+/// again.
+#[derive(Default)]
+struct Names {
+    failed: Mutex<Option<String>>,
+}
+
+impl Names {
+    fn sync<'a>(
+        &self,
+        directories: impl Iterator<Item = &'a Path>,
+        sync: impl Fn(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(why) = &*failed {
+            return Err(io::Error::other(why.clone()));
+        }
+        for directory in directories {
+            if let Err(error) = sync(directory) {
+                let why = format!(
+                    "no more files are stored until a restart, since the disk failed to \
+                     sync a directory: {error}"
+                );
+                tracing::error!("{why}");
+                *failed = Some(why.clone());
+                return Err(io::Error::other(why));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl DiskBlobs {
@@ -41,7 +78,8 @@ impl DiskBlobs {
         if let Some(parent) = root.parent() {
             sync_directory(parent)?;
         }
-        Ok(Self { root })
+        let names = Arc::default();
+        Ok(Self { root, names })
     }
 
     /// Runs blocking work. If the caller goes away, the work still ends.
@@ -71,7 +109,7 @@ fn sync_directory(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
-fn put(root: &Path, key: &str, data: &[u8]) -> io::Result<()> {
+fn put(root: &Path, names: &Names, key: &str, data: &[u8]) -> io::Result<()> {
     let unfinished = root.join(format!("{UNFINISHED}{}", Uuid::new_v4()));
     let target = root.join(key);
     let write = || {
@@ -83,13 +121,9 @@ fn put(root: &Path, key: &str, data: &[u8]) -> io::Result<()> {
         fs::rename(&unfinished, &target)?;
         // Every level, also those that exist: whoever made them may have crashed
         // before syncing.
-        for directory in parent.ancestors() {
-            sync_directory(directory)?;
-            if directory == root {
-                break;
-            }
-        }
-        Ok(())
+        let levels = parent.ancestors();
+        let levels = levels.take_while(|directory| directory.starts_with(root));
+        names.sync(levels, sync_directory)
     };
     let result = write();
     if result.is_err() {
@@ -179,7 +213,9 @@ impl Listing<'_> {
 impl BlobStore for DiskBlobs {
     async fn put(&self, key: &str, data: Bytes) -> Result<(), BlobError> {
         check_key(key)?;
-        self.run(key, move |root, key| put(root, key, &data)).await
+        let names = self.names.clone();
+        self.run(key, move |root, key| put(root, &names, key, &data))
+            .await
     }
 
     async fn get(&self, key: &str, range: Range<u64>) -> Result<Bytes, BlobError> {
@@ -236,6 +272,22 @@ mod tests {
         crate::blob::contract::check(&open()).await;
         // The same directory opened again has the same files.
         assert_eq!(open().list("", "", 10).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn nothing_counts_as_stored_after_a_failed_sync() {
+        let directory = tempfile::tempdir().unwrap();
+        let open = || DiskBlobs::open(directory.path()).unwrap();
+        let blobs = open();
+        blobs.put("a/1", Bytes::from("x")).await.unwrap();
+        // Another one gets the error of the disk.
+        let error = |_: &Path| Err(io::Error::from_raw_os_error(5));
+        let paths = || std::iter::once(directory.path());
+        assert!(blobs.names.sync(paths(), error).is_err());
+        assert!(blobs.names.sync(paths(), |_| Ok(())).is_err());
+        assert!(blobs.clone().put("a/2", Bytes::from("y")).await.is_err());
+        assert_eq!(blobs.get("a/1", 0..1).await.unwrap(), "x");
+        open().put("a/2", Bytes::from("y")).await.unwrap();
     }
 
     #[tokio::test]

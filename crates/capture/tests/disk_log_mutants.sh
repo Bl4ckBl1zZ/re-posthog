@@ -174,6 +174,8 @@ mutant does_not_sync_deletions stream.rs 'test(space::) + test(faults::)' \
     'self.sync_dir().is_ok()' 'true'
 mutant deletes_out_of_order stream.rs 'test(space::)' \
     'let _deleting = lock(&self.deleting);' ''
+mutant only_one_thread_sees_a_failed_sync stream.rs 'test(a_failed_deletion)' \
+    'if let Some(why) = self.failure.get() {' 'if let Some(why) = None::<&str> {'
 mutant deleted_while_reading_is_lost stream.rs 'test(space::)' \
     'if file.is_err() && self.state().first > batch.next {' 'if false {'
 mutant deletes_what_one_consumer_still_needs stream.rs 'test(a_short_stress)' \

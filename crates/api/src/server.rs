@@ -116,7 +116,7 @@ pub async fn run(
 ) -> anyhow::Result<()> {
     let (context, accounts, log) = context(config).await?;
     let (tell, waiting) = watch::channel(Some("the databases are not ready yet".to_owned()));
-    let router = router(context.clone(), accounts, waiting).layer(Extension(log));
+    let router = router(context.clone(), accounts, waiting, log.clone()).layer(Extension(log));
     let mut work = tokio::spawn(background(context, tell, stop.clone()));
     let mut early = None;
     {
@@ -144,12 +144,23 @@ pub async fn run(
     ended.context("background work")?
 }
 
-fn router(context: Context, accounts: Arc<Accounts>, waiting: Waiting) -> Router {
+fn router(
+    context: Context,
+    accounts: Arc<Accounts>,
+    waiting: Waiting,
+    log: Arc<DiskLog>,
+) -> Router {
     let ready = {
         let context = context.clone();
         move || {
             let (context, waiting) = (context.clone(), waiting.clone());
+            let refuses = log.metrics().refuses_writes.is_some();
             async move {
+                if refuses {
+                    let what = "no events are accepted after an error of the disk, see the log. \
+                                Check the disk, then restart this program\n";
+                    return (StatusCode::SERVICE_UNAVAILABLE, what.to_owned());
+                }
                 match is_ready(&context, &waiting).await {
                     Ok(()) => (StatusCode::OK, "ready\n".to_owned()),
                     Err(what) => (StatusCode::SERVICE_UNAVAILABLE, format!("{what}\n")),
