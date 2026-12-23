@@ -80,6 +80,22 @@ impl Tool {
         self.does(Does::Adds("deleted", "true"))
     }
 
+    /// Whether the answer can have text that anybody sent: names of events, errors, prompts.
+    pub fn has_foreign_text(&self) -> bool {
+        let object = self.scope.split(':').next().unwrap_or_default();
+        [
+            "query",
+            "insight",
+            "dashboard",
+            "event_definition",
+            "property_definition",
+            "error_tracking",
+            "person",
+            "session_recording",
+        ]
+        .contains(&object)
+    }
+
     pub fn has_project(&self) -> bool {
         self.path.contains("{project_id}")
     }
@@ -112,7 +128,12 @@ impl Tool {
         }
         let required = self.names().filter(|name| name.2).map(|name| name.0);
         let only_reads = self.scope.ends_with(":read");
-        let adds = self.method == Method::POST && !self.name.contains("delete");
+        // The others overwrite, merge or remove something.
+        let adds = ["create", "duplicate", "create-tile", "create-feature-flag"];
+        let adds = adds.iter().any(|end| self.name.ends_with(end))
+            && !["merge-create", "split-create"]
+                .iter()
+                .any(|end| self.name.ends_with(end));
         json!({
             "name": self.name,
             "description": self.description,

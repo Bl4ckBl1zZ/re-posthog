@@ -349,6 +349,9 @@ impl JobHandler for Purge {
         _payload: Value,
         stop: CancellationToken,
     ) -> Result<(), JobError> {
+        app_core::migration::forget_deletes(&context.postgres, false)
+            .await
+            .map_err(|error| Retry::from(error).0)?;
         purge(context, &stop).await.map_err(|error| error.0)
     }
 }

@@ -205,6 +205,8 @@ impl Notes {
 pub struct Sums {
     /// Rows that the target did not allow, maybe because of one that is gone at the source.
     pub refused: i64,
+    /// Of an earlier run they can still be here, and must not be taken for gone.
+    pub unreadable: i64,
     pub read: i64,
     pub written: i64,
     pub skipped: i64,
@@ -267,8 +269,14 @@ fn refused(error: &sqlx::Error) -> bool {
 
 const TAKEN: &str = "were not copied: the new instance does not allow them, since something else \
                      there has the same unique value, or a value is out of range";
+const BAD: &str = "hold a value that the new instance cannot store, such as a number or a time out \
+                   of range. They were not copied. Repair them at the source";
 const EDITED: &str = "were changed on both sides after the last copy. The change at the new \
                       instance stays, and that of the source was not copied";
+const REPLACED: &str = "were changed on both sides. The clients were back at the old instance, so \
+                        its change counts. What was here is in the table migration_replaced";
+const STRICTER: &str = "have different rights on both sides since the last copy. The lower ones, \
+                        which they have here, stay. Look if that is right";
 const KEPT: &str = "were changed at the new instance after the last copy. That stays";
 const REMOVED: &str = "were deleted at the new instance after the last copy, and stay deleted";
 const FOREIGN: &str = "were not copied: the new instance has something else with the same number, \
@@ -280,6 +288,9 @@ pub struct Writer<'a> {
     pub source: &'a str,
     /// Names this run.
     pub run: &'a str,
+    /// The clients were back at the old instance after a cutover: of a setting that was
+    /// changed on both sides its value counts.
+    pub returned: bool,
 }
 
 /// What `migration_copied` knows about a row.
@@ -340,19 +351,16 @@ impl Writer<'_> {
             }
         }
         let mut good: Vec<bool> = made.iter().map(|one| !one.rows.is_empty()).collect();
-        let table = quoted(target.table);
-        // As the target would show them: the same numbers, times and order of keys.
-        let sql = format!(
-            "SELECT e.n - 1, to_jsonb(r)::text FROM jsonb_array_elements($1) WITH ORDINALITY e (v, n), \
-             LATERAL jsonb_populate_record(null::{table}, e.v) r ORDER BY e.n"
-        );
-        let normal: Vec<(i64, String)> = sqlx::query_as(AssertSqlSafe(sql))
-            .bind(Value::Array(all.clone()))
-            .fetch_all(&mut *db)
-            .await?;
         let mut rows: Vec<(usize, String, Row)> = Vec::new();
-        for (n, text) in normal {
-            let n = usize::try_from(n).unwrap_or_default();
+        for (n, text) in normal(db, target, &all).await?.into_iter().enumerate() {
+            let Some(text) = text else {
+                if good[from[n]] {
+                    good[from[n]] = false;
+                    sums.unreadable += 1;
+                    notes.add(Severity::Blocker, "", BAD, &made[from[n]].id);
+                }
+                continue;
+            };
             // Only the columns that we write.
             let wanted = all[n].as_object();
             let mut row = parse(&text)?;
@@ -411,14 +419,23 @@ impl Writer<'_> {
                     good[n] = false;
                 }
                 (known, Some(old)) => {
-                    let (change, hashes, edited) = merge(known, old, &row, target.quiet);
-                    match edited {
+                    let merged = merge(known, old, &row, target.quiet, self.returned);
+                    if merged.is_stricter {
+                        notes.add(Severity::Warning, "", STRICTER, id);
+                    }
+                    match merged.edited {
                         Edited::No => {}
                         Edited::Here => notes.add(Severity::Info, "", KEPT, id),
                         Edited::Both => notes.add(Severity::Warning, "", EDITED, id),
                     }
-                    if change.is_empty() || update(db, target, &row, &change).await? {
-                        copied.push((key, hashes));
+                    let change = &merged.change;
+                    if change.is_empty() || update(db, target, &row, change).await? {
+                        if !merged.replaced.is_empty() {
+                            let name = name_of(target, old);
+                            notes.add(Severity::Warning, &name, REPLACED, id);
+                            keep(db, target, &key, &name, old, &merged.replaced).await?;
+                        }
+                        copied.push((key, merged.hashes));
                     } else {
                         notes.add(Severity::Blocker, "", TAKEN, id);
                         sums.refused += 1;
@@ -611,6 +628,54 @@ impl Writer<'_> {
     }
 }
 
+/// The rows as the target would show them: the same numbers, times and order of keys. None:
+/// it cannot store a value of this one. Writes nothing.
+async fn normal(
+    db: &mut PgConnection,
+    target: &Target,
+    rows: &[Value],
+) -> Result<Vec<Option<String>>, CopyError> {
+    if let Some(all) = normal_all(db, target, rows).await? {
+        return Ok(all.into_iter().map(Some).collect());
+    }
+    // Each on its own, to keep the others.
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let found = normal_all(db, target, std::slice::from_ref(row)).await?;
+        out.push(found.and_then(|mut found| found.pop()));
+    }
+    Ok(out)
+}
+
+/// None: one of them has a bad value.
+async fn normal_all(
+    db: &mut PgConnection,
+    target: &Target,
+    rows: &[Value],
+) -> Result<Option<Vec<String>>, CopyError> {
+    let sql = format!(
+        "SELECT to_jsonb(r)::text FROM jsonb_array_elements($1) WITH ORDINALITY e (v, n), \
+         LATERAL jsonb_populate_record(null::{}, e.v) r ORDER BY e.n",
+        quoted(target.table)
+    );
+    let mut inner = db.begin().await?;
+    let found = sqlx::query_scalar(AssertSqlSafe(sql))
+        .bind(Value::Array(rows.to_vec()))
+        .fetch_all(&mut *inner)
+        .await;
+    match found {
+        Ok(found) => {
+            inner.commit().await?;
+            Ok(Some(found))
+        }
+        Err(error) if refused(&error) => {
+            inner.rollback().await?;
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// The rows with these keys as they are at the target, locked.
 async fn current(
     db: &mut PgConnection,
@@ -642,10 +707,80 @@ enum Edited {
     Both,
 }
 
-/// Which columns to change, the hashes from then on, and whether something stays that
-/// differs from the source.
-fn merge(known: Option<&Known>, old: &Row, new: &Row, quiet: &[&str]) -> (Row, Row, Edited) {
+/// What people know the row by, if that is neither an address nor a secret.
+fn name_of(target: &Target, row: &Row) -> String {
+    if target.entity == "users" {
+        return String::new();
+    }
+    let names = ["key", "name", "label", "title"];
+    let mut names = names.iter().filter_map(|name| row.get(*name)?.as_str());
+    names.find(|name| !name.is_empty()).unwrap_or("").to_owned()
+}
+
+/// Saves what was here before the old instance's value is written over it.
+async fn keep(
+    db: &mut PgConnection,
+    target: &Target,
+    key: &str,
+    name: &str,
+    row: &Row,
+    columns: &[String],
+) -> Result<(), CopyError> {
+    let is_secret = |column: &str| {
+        let parts = [
+            "password",
+            "hash",
+            "secret",
+            "sealed",
+            "token",
+            "credential",
+        ];
+        parts.iter().any(|part| column.contains(part))
+    };
+    let values = columns.iter().map(|column| match row.get(column) {
+        Some(value) if !is_secret(column) => value.clone(),
+        _ => Value::Null,
+    });
+    sqlx::query(
+        "INSERT INTO migration_replaced (entity, key, name, column_name, value) \
+         SELECT $1, $2, $3, * FROM unnest($4::text[], $5::jsonb[])",
+    )
+    .bind(target.entity)
+    .bind(key)
+    .bind(name)
+    .bind(columns)
+    .bind(values.collect::<Vec<_>>())
+    .execute(&mut *db)
+    .await?;
+    Ok(())
+}
+
+/// Rights that differ on both sides: true if those here are the lower ones.
+fn is_stricter(column: &str, here: &Value, there: &Value) -> bool {
+    match column {
+        "level" => here.as_i64() < there.as_i64(),
+        "is_active" | "is_admin" | "is_instance_admin" => here == false && there == true,
+        "is_private" => here == true && there == false,
+        _ => false,
+    }
+}
+
+struct Merged {
+    /// Columns to write.
+    change: Row,
+    /// The hashes from then on.
+    hashes: Row,
+    /// Whether something stays that differs from the source.
+    edited: Edited,
+    /// Columns where a value from here gives way.
+    replaced: Vec<String>,
+    /// Rights were changed on both sides, and those here stay.
+    is_stricter: bool,
+}
+
+fn merge(known: Option<&Known>, old: &Row, new: &Row, quiet: &[&str], returned: bool) -> Merged {
     let (mut change, mut hashes, mut edited) = (Row::new(), Row::new(), Edited::No);
+    let (mut replaced, mut stricter) = (Vec::new(), false);
     for (name, value) in new {
         let now = old.get(name).unwrap_or(&Value::Null);
         let written = known.map(|known| known.columns.get(name));
@@ -664,8 +799,19 @@ fn merge(known: Option<&Known>, old: &Row, new: &Row, quiet: &[&str]) -> (Row, R
         } else {
             // A row that was made here has its own values, and nobody has to know.
             let written = written.flatten().cloned().unwrap_or(json!(""));
-            if known.is_some() && !quiet.contains(&name.as_str()) {
-                let same_there = written == json!(hash(value));
+            let same_there = written == json!(hash(value));
+            // A password that was changed there is the one that its user knows.
+            let counts = !quiet.contains(&name.as_str()) || name == "password_hash";
+            if returned && known.is_some() && counts && !same_there {
+                if is_stricter(name, now, value) {
+                    stricter = true;
+                } else {
+                    change.insert(name.clone(), value.clone());
+                    hashes.insert(name.clone(), json!(hash(value)));
+                    replaced.push(name.clone());
+                    continue;
+                }
+            } else if known.is_some() && !quiet.contains(&name.as_str()) {
                 edited = edited.max(if same_there {
                     Edited::Here
                 } else {
@@ -675,7 +821,13 @@ fn merge(known: Option<&Known>, old: &Row, new: &Row, quiet: &[&str]) -> (Row, R
             hashes.insert(name.clone(), written);
         }
     }
-    (change, hashes, edited)
+    Merged {
+        change,
+        hashes,
+        edited,
+        replaced,
+        is_stricter: stricter,
+    }
 }
 
 /// False if the target does not allow it.
@@ -797,27 +949,61 @@ mod tests {
         let known = hashed(json!({"a": 1, "b": 1, "c": 1}));
         let old = row(json!({"a": 1, "b": 2, "c": 2, "own": 5}));
         let new = row(json!({"a": 3, "b": 3, "c": 2}));
-        let (change, hashes, edited) = merge(Some(&known), &old, &new, &[]);
-        assert_eq!(change, row(json!({"a": 3})));
-        assert_eq!(edited, Edited::Both);
+        let merged = merge(Some(&known), &old, &new, &[], false);
+        assert_eq!(merged.change, row(json!({"a": 3})));
+        assert_eq!(merged.edited, Edited::Both);
+        assert!(merged.replaced.is_empty());
         // `b` is still not ours at the next run, `c` is the same on both sides.
         let known = Known {
-            columns: hashes,
+            columns: merged.hashes,
             run: "2".into(),
         };
         let old = row(json!({"a": 3, "b": 2, "c": 2}));
         let new = row(json!({"a": 4, "b": 4, "c": 4}));
-        let (change, _, edited) = merge(Some(&known), &old, &new, &[]);
-        assert_eq!(change, row(json!({"a": 4, "c": 4})));
-        assert_eq!(edited, Edited::Both);
+        let merged = merge(Some(&known), &old, &new, &[], false);
+        assert_eq!(merged.change, row(json!({"a": 4, "c": 4})));
+        assert_eq!(merged.edited, Edited::Both);
+    }
+
+    #[test]
+    fn after_a_way_back_the_old_instance_counts() {
+        let known = hashed(json!({
+            "theirs": 1, "ours": 1, "both": 1, "used": 1, "password_hash": "a", "level": 8,
+        }));
+        let old = row(json!({
+            "theirs": 1, "ours": 2, "both": 2, "used": 2, "password_hash": "b", "level": 1,
+        }));
+        let new = row(json!({
+            "theirs": 3, "ours": 1, "both": 3, "used": 3, "password_hash": "c", "level": 15,
+        }));
+        let quiet = ["used", "password_hash"];
+        let merged = merge(Some(&known), &old, &new, &quiet, true);
+        let change = json!({"theirs": 3, "both": 3, "password_hash": "c"});
+        assert_eq!(merged.change, row(change));
+        assert_eq!(merged.replaced, ["both", "password_hash"]);
+        assert_eq!(merged.edited, Edited::Here);
+        assert!(merged.is_stricter);
+        // Higher here than there: the lower ones count again.
+        let old = row(json!({"level": 15}));
+        let merged = merge(Some(&known), &old, &row(json!({"level": 1})), &[], true);
+        assert_eq!(merged.change, row(json!({"level": 1})));
+        // The same again changes nothing.
+        let known = Known {
+            columns: merged.hashes,
+            run: "2".into(),
+        };
+        let now = row(json!({"level": 1}));
+        let merged = merge(Some(&known), &now, &now, &[], true);
+        assert!(merged.change.is_empty() && merged.replaced.is_empty());
     }
 
     #[test]
     fn a_row_that_was_made_here_gets_what_it_lacks() {
         let old = row(json!({"name": "x", "text": "", "tags": ["own"]}));
         let new = row(json!({"name": "x", "text": "new", "tags": ["a"]}));
-        let (change, _, edited) = merge(None, &old, &new, &[]);
-        assert_eq!(change, row(json!({"text": "new"})));
-        assert_eq!(edited, Edited::No);
+        let merged = merge(None, &old, &new, &[], true);
+        assert_eq!(merged.change, row(json!({"text": "new"})));
+        assert_eq!(merged.edited, Edited::No);
+        assert!(merged.replaced.is_empty());
     }
 }

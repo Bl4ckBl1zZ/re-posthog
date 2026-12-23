@@ -27,7 +27,11 @@ impl Api {
         let context = testing::context();
         testing::seed(&context).await;
         let team = testing::new_team(&context).await;
-        let foreign = testing::new_team(&context).await;
+        Self::with(&context, team).await
+    }
+
+    async fn with(context: &Context, team: Team) -> Self {
+        let foreign = testing::new_team(context).await;
         let mut context = testing::context_with(vec![team.clone(), foreign.clone()]);
         let queries = FakeQueries {
             results: json!([{"count": 7}]),
@@ -1269,4 +1273,63 @@ async fn single_tiles() {
     );
     let reader = format!("Test {} readonly", api.team.id);
     assert_eq!(api.send(Some(&reader), "POST", &theirs, body).await.0, 403);
+}
+
+#[tokio::test]
+async fn an_organisation_can_turn_links_off() {
+    let context = testing::context();
+    testing::seed(&context).await;
+    let mut team = testing::new_team(&context).await;
+    let organization = testing::own_organization(&context, &team).await;
+    team.organization_id = organization;
+    let api = Api::with(&context, team).await;
+    let insight = api.insight("Shared").await;
+    let path = format!("insights/{}/sharing/", insight["id"]);
+    let on = json!({"enabled": true});
+    let link = api.ok("PATCH", &path, on.clone()).await;
+    let link = format!("/api/shared/{}/", link["access_token"].as_str().unwrap());
+    let set = async |allowed: bool| {
+        sqlx::query("UPDATE organizations SET allow_publicly_shared_resources = $2 WHERE id = $1")
+            .bind(organization)
+            .bind(allowed)
+            .execute(&api.context.postgres)
+            .await
+            .unwrap();
+    };
+    set(false).await;
+    assert_eq!(api.send(None, "GET", &link, Value::Null).await.0, 404);
+    let now = api.ok("GET", &path, Value::Null).await;
+    assert_eq!(now["enabled"], false);
+    let (status, refused) = api.call("PATCH", &path, on).await;
+    assert_eq!(status, 403);
+    assert!(refused["detail"].as_str().unwrap().contains("Public links"));
+    set(true).await;
+    assert_eq!(api.send(None, "GET", &link, Value::Null).await.0, 200);
+    api.ok("PATCH", &path, json!({"enabled": false})).await;
+    set(false).await;
+    api.ok("PATCH", &path, json!({"enabled": false})).await;
+}
+
+/// What the copy from PostHog could not read is said until someone changes the query.
+#[tokio::test]
+async fn copied_in_part() {
+    let api = Api::start().await;
+    let query = json!({"kind": "InsightVizNode", "source": {"kind": "TrendsQuery", "series": []}});
+    let made = api.ok("POST", "insights/", json!({"query": query})).await;
+    assert_eq!(made["import_outcome"], Value::Null);
+    sqlx::query("UPDATE insights SET imported_filters = $2 WHERE id = $1")
+        .bind(made["id"].as_i64())
+        .bind(json!({"outcome": "kept_only", "query": query}))
+        .execute(&api.context.postgres)
+        .await
+        .unwrap();
+    let one = format!("insights/{}/", made["short_id"].as_str().unwrap());
+    for (change, outcome) in [
+        (json!({"name": "Visits"}), "kept_only"),
+        (json!({"query": query}), "edited"),
+    ] {
+        api.ok("PATCH", &one, change).await;
+        let opened = api.ok("GET", &one, Value::Null).await;
+        assert_eq!(opened["import_outcome"], outcome);
+    }
 }

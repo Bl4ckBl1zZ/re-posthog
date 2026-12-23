@@ -294,7 +294,12 @@ async fn prompts() {
         json!({"name": "greeting", "prompt": "Say hello to {{name}}.", "config": {"model": "m"}});
     let (status, prompt) = api.call("POST", "llm_prompts/", new.clone()).await;
     assert_eq!((status, &prompt["version"]), (201, &json!(1)), "{prompt}");
-    assert_eq!(prompt["created_by"]["email"], "user1@example.com");
+    // Another test may have made this user in an empty database.
+    let author: String = sqlx::query_scalar("SELECT email FROM users WHERE id = 1")
+        .fetch_one(&api.context.postgres)
+        .await
+        .unwrap();
+    assert_eq!(prompt["created_by"]["email"], author.as_str());
     let (status, error) = api.call("POST", "llm_prompts/", new).await;
     assert_eq!((status, &error["attr"]), (400, &json!("name")));
 

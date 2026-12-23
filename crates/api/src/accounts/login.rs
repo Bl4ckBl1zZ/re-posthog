@@ -636,6 +636,17 @@ pub async fn accept_invite(
             .may_join(&mut db, caller.user_id, &invite.email)
             .await?;
     }
+    // The domains can have changed since the invite was sent.
+    let fits = "SELECT address_allowed($2, allowed_domains) FROM organizations WHERE id = $1";
+    let fits = sqlx::query_scalar(fits)
+        .bind(invite.organization_id)
+        .bind(&invite.email);
+    let fits: bool = fits.fetch_one(&mut *db).await?;
+    if !fits {
+        return Err(ApiError::Refused(
+            "This organization only lets in people with an address of its own domains.",
+        ));
+    }
     // The second of two requests waits here and then finds nothing.
     let used = sqlx::query("DELETE FROM organization_invites WHERE token_hash = $1")
         .bind(sha256(&token))

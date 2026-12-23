@@ -1,9 +1,6 @@
-//! `migrate cutover`: the end of the migration, and the way back.
-
-use std::fmt::Write as _;
+//! `migrate cutover`: the end of the migration.
 
 use chrono::{DateTime, Utc};
-use sqlx::Row as _;
 
 use crate::copy::paused::{self, Started};
 use crate::copy::{self, CopyError};
@@ -27,7 +24,43 @@ pub async fn open(
         entities.extend(HISTORY.map(str::to_owned));
     }
     let names: Vec<&str> = entities.iter().map(String::as_str).collect();
-    Ok(obstacles(target, &names).await?)
+    let mut open = obstacles(target, &names).await?;
+    if let Some(returned) = app_core::migration::returned_at(target.pool()).await? {
+        open.extend(outdated(target, returned, without_history).await?);
+    }
+    Ok(open)
+}
+
+/// Steps whose last end was before the clients went back to the old instance. It has got
+/// more since then.
+async fn outdated(
+    target: &TargetProgress,
+    returned: DateTime<Utc>,
+    without_history: bool,
+) -> Result<Vec<String>, CopyError> {
+    const STEPS: [(&str, &str, &str); 6] = [
+        (copy::STEP, copy::RUN, "copy"),
+        ("events", "pass", "copy --events"),
+        ("recordings", "run", "copy --recordings"),
+        (verify::STEP, copy::RUN, "verify"),
+        ("events", "compared", "verify --events"),
+        ("recordings", "compared", "verify --recordings"),
+    ];
+    let mut out = Vec::new();
+    for (entity, name, command) in STEPS {
+        if without_history && HISTORY.contains(&entity) {
+            continue;
+        }
+        let unit = target.unit(&UnitId::new(entity, name)).await?;
+        // One that is not there or not done is told by `obstacles`.
+        let done = unit.and_then(|unit| unit.completed_at);
+        if done.is_some_and(|done| done < returned) {
+            out.push(format!(
+                "`migrate {command}` has not run since the clients went back to the old instance"
+            ));
+        }
+    }
+    Ok(out)
 }
 
 /// From now on nothing more is expected from the old instance.
@@ -44,6 +77,7 @@ pub async fn finish(target: &TargetProgress) -> Result<Started, CopyError> {
     target.save(&id, &unit, STEP, &[]).await?;
     Ok(started)
 }
+<<<<<<< HEAD
 
 /// What the move leaves to people, with the names. What somebody has done already is not in it.
 pub async fn by_hand(target: &TargetProgress) -> Result<String, CopyError> {
@@ -256,3 +290,5 @@ Nothing was changed at the old instance, so it can take over again:
 There is no way back once the old instance is deleted, or its disks are reused. Keep it, off
 but complete, for at least two weeks.
 ";
+=======
+>>>>>>> origin/master

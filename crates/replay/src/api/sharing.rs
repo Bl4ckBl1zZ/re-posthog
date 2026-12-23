@@ -8,6 +8,7 @@ use app_core::auth::{Scope, TeamAccess};
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::ids::TeamId;
+use app_core::teams::check_public_links;
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -60,7 +61,8 @@ async fn state(
     session_id: &str,
 ) -> sqlx::Result<RecordingSharing> {
     let found = sqlx::query_as(
-        "SELECT enabled, token AS access_token, created_at, EXISTS (SELECT FROM \
+        "SELECT enabled AND team_id IN (SELECT id FROM public_teams) AS enabled, \
+         token AS access_token, created_at, EXISTS (SELECT FROM \
          shared_link_passwords password WHERE password.token = link.token) AS password_required \
          FROM shared_links link WHERE team_id = $1 AND recording_session_id = $2 \
          AND (expires_at IS NULL OR expires_at > now()) \
@@ -136,6 +138,9 @@ async fn write(
     renew: bool,
 ) -> Result<Json<RecordingSharing>, ApiError> {
     let team = access.team.id;
+    if enabled {
+        check_public_links(&context.postgres, team).await?;
+    }
     let mut transaction = context.postgres.begin().await?;
     // Alone, so that two requests do not make two links, and none is made for a recording
     // that is being deleted.
@@ -209,7 +214,7 @@ async fn open(postgres: &PgPool, token: &str) -> Result<(TeamId, String), ApiErr
         "SELECT team_id, recording_session_id, EXISTS (SELECT FROM shared_link_passwords password \
          WHERE password.token = link.token) FROM shared_links link WHERE token = $1 AND enabled \
          AND recording_session_id IS NOT NULL AND (expires_at IS NULL OR expires_at > now()) \
-         AND team_id IN (SELECT id FROM live_teams)",
+         AND team_id IN (SELECT id FROM public_teams)",
     )
     .bind(token)
     .fetch_optional(postgres)

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use sqlx::PgExecutor;
 use uuid::Uuid;
 
 use crate::error::ApiError;
@@ -44,4 +45,17 @@ pub trait TeamDirectory: Send + Sync {
     /// After a change to these teams in this process, which then shows at once. Others
     /// see it within seconds.
     async fn forget(&self, _teams: &[TeamId]) {}
+}
+
+/// Whether the organisation of a team lets people without an account open links. A link
+/// that exists stays, and does not open while this is off.
+pub async fn check_public_links(db: impl PgExecutor<'_>, team: TeamId) -> Result<(), ApiError> {
+    let allowed = "SELECT EXISTS (SELECT FROM public_teams WHERE id = $1)";
+    let allowed: bool = sqlx::query_scalar(allowed).bind(team).fetch_one(db).await?;
+    if allowed {
+        return Ok(());
+    }
+    Err(ApiError::Refused(
+        "Public links are turned off in the settings of this organization.",
+    ))
 }

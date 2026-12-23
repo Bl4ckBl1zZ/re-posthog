@@ -388,6 +388,25 @@ pub async fn new_team(context: &Context) -> Team {
     team
 }
 
+/// Moves the project of a team to a new organization, for tests that change its settings:
+/// all other test teams share one.
+pub async fn own_organization(context: &Context, team: &Team) -> Uuid {
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO organizations (id, name, slug) \
+         SELECT id, 'Test', id::text FROM gen_random_uuid() id RETURNING id",
+    )
+    .fetch_one(&context.postgres)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE projects SET organization_id = $2 WHERE id = $1")
+        .bind(team.project_id)
+        .bind(id)
+        .execute(&context.postgres)
+        .await
+        .unwrap();
+    id
+}
+
 async fn insert_team(connection: &mut sqlx::PgConnection, team: &Team) {
     sqlx::query(
         "INSERT INTO projects (id, organization_id, name) VALUES ($1, $2, 'Test') \

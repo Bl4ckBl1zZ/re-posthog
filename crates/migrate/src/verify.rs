@@ -326,12 +326,11 @@ async fn sample(ctx: &Ctx<'_>, team: i64) -> Result<Vec<Sampled>, SourceError> {
     let rows = rows
         .into_iter()
         .map(|(id, uuid, created_at, text, distinct_id)| {
-            let (row, _) = copy::Old::read(&text)?;
             Some(Sampled {
                 id,
                 uuid,
                 created_at,
-                properties: row.0,
+                properties: copy::Sent::read(&text)?.properties,
                 distinct_id,
             })
         });
@@ -489,9 +488,8 @@ async fn known(ctx: &Ctx<'_>, team: i64, sample: &[Sampled]) -> Result<Known, Co
                    ORDER BY group_type_index, group_key";
         let rows: Vec<(i32, String, String)> = database.query(sql).bind(team).all().await?;
         for (index, key, text) in rows {
-            let properties = copy::Old::read(&text).map(|(row, _)| row.0);
-            out.groups
-                .insert(index, (key, properties.unwrap_or_default()));
+            let sent = copy::Sent::read(&text).unwrap_or_default();
+            out.groups.insert(index, (key, sent.properties));
         }
     }
     if ctx.has_table("posthog_cohortpeople") {

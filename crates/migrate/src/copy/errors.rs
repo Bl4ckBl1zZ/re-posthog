@@ -163,9 +163,11 @@ fn issue(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     let assigned = cx.side(ASSIGNED, "issue_id", old).first();
     let assigned = assigned.map(|link| Old(link.0.clone()));
     let assignee = assigned.and_then(|link| person(cx, &link, "assignee", &id, ROLE));
-    if old.text("severity").is_some() {
-        let reason = "have a severity, which the new instance does not have";
-        cx.notes.add(Info, "severity", reason, &id);
+    let severity = old.text("severity");
+    let known = severity.filter(|name| ["low", "medium", "high", "critical"].contains(name));
+    if severity.is_some() && known.is_none() {
+        let reason = "have a severity that the new instance does not know. They have none now";
+        cx.notes.add(Warning, "severity", reason, &id);
     }
     let seen = cx.side(FINGERPRINTS, "issue_id", old).iter();
     // Compared as times: the text can have fractions of a second or none.
@@ -178,6 +180,7 @@ fn issue(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "name": old.any_text(&["name"]),
         "description": old.any_text(&["description"]),
         "status": status,
+        "severity": known,
         "assignee_id": assignee,
         "first_seen": seen.map_or_else(|| old.time(&["created_at"]), |seen| json!(seen)),
         "resolved_at": (status == "resolved").then_some(resolved),
@@ -260,6 +263,8 @@ fn frame(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "contents": contents,
         "context": old.get("context"),
         "seen_at": cx.env.now,
+        // Nobody sees old ones again, so they would be cleaned up.
+        "is_copied": true,
     }))
 }
 

@@ -43,8 +43,8 @@ use uuid::Uuid;
 use self::access::Project;
 pub use self::destinations::{OUR_TEMPLATES, template_name};
 use self::env::Env;
-pub use self::row::Old;
 use self::row::plain;
+pub use self::row::{Old, Sent};
 use self::tables::{ACCOUNTS, Cx, NUMBERED, PROJECT_MEMBERS, Side, Spec, THINGS};
 use self::write::{Made, Notes, Sums, Target, Writer};
 use crate::check::{self, CheckError, Ctx};
@@ -188,6 +188,8 @@ pub struct Copy<'a> {
     env: Env,
     target: &'a TargetProgress,
     run: String,
+    /// The clients were back at the old instance after a cutover.
+    returned: bool,
     say: &'a Say,
 }
 
@@ -238,6 +240,9 @@ pub async fn run(
         env,
         target,
         run,
+        returned: app_core::migration::returned_at(target.pool())
+            .await?
+            .is_some(),
         say,
     };
     copy.everything().await?;
@@ -401,11 +406,11 @@ impl Copy<'_> {
         at.page > 0 && at.after.is_none()
     }
 
-    fn unit(at: &mut At, next: Option<Cursor>, sums: Sums, unreadable: i64) -> (UnitId, Unit) {
+    fn unit(at: &mut At, next: Option<Cursor>, sums: Sums) -> (UnitId, Unit) {
         at.page += 1;
         let unit = Unit {
             cursor: Some(json!({
-                "next": next, "refused": sums.refused, "unreadable": unreadable
+                "next": next, "refused": sums.refused, "unreadable": sums.unreadable
             })),
             read: sums.read,
             written: sums.written,
@@ -426,7 +431,7 @@ impl Copy<'_> {
         sums: Sums,
         notes: Notes,
     ) -> Result<bool, CopyError> {
-        let (id, unit) = Self::unit(at, next, sums, 0);
+        let (id, unit) = Self::unit(at, next, sums);
         let findings = notes.findings(at.entity);
         self.target.save(&id, &unit, STEP, &findings).await?;
         Ok(at.after.is_some())
@@ -519,6 +524,7 @@ impl Copy<'_> {
             let writer = Writer {
                 source: self.target.source(),
                 run: &run,
+                returned: self.returned,
             };
             while !self.all_pages(&at) {
                 self.page(spec, &pages, source, &writer, &mut at).await?;
@@ -594,7 +600,8 @@ impl Copy<'_> {
             .await?;
         sums.read += unreadable;
         sums.skipped += unreadable;
-        let (id, unit) = Self::unit(at, page.next, sums, unreadable);
+        sums.unreadable += unreadable;
+        let (id, unit) = Self::unit(at, page.next, sums);
         let findings = notes.findings(at.entity);
         self.target
             .save_in(&mut transaction, &id, &unit, STEP, &findings)
@@ -651,6 +658,7 @@ impl Copy<'_> {
         let writer = Writer {
             source: self.target.source(),
             run: &self.run,
+            returned: self.returned,
         };
         let of = |(id, project): (&i64, &Project)| {
             let rows = project.members.iter().map(|(user, is_admin)| {
@@ -678,7 +686,7 @@ impl Copy<'_> {
                     &mut notes,
                 )
                 .await?;
-            let (id, unit) = Self::unit(&mut at, None, sums, 0);
+            let (id, unit) = Self::unit(&mut at, None, sums);
             let findings = notes.findings(entity);
             self.target
                 .save_in(&mut transaction, &id, &unit, STEP, &findings)

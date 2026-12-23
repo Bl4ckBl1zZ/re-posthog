@@ -397,7 +397,7 @@ async fn duplicate(
             Ok(access) if access.team.organization_id == source.team.organization_id => {
                 targets.push(access);
             }
-            Ok(_) | Err(ApiError::NotFound | ApiError::Forbidden) => {
+            Ok(_) | Err(ApiError::NotFound | ApiError::Forbidden | ApiError::Refused(_)) => {
                 return Err(ApiError::invalid(
                     attr,
                     "One of the projects was not found.",

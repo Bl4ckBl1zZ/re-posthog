@@ -11,7 +11,7 @@ mod trap;
 
 pub use fakes::{
     FakeAuth, FakeGeoIp, FakeQueries, FakeTeams, MemoryBlobs, RecordedJobs, context, context_with,
-    new_team, seed, team, teams,
+    new_team, own_organization, seed, team, teams,
 };
 pub use log::MemoryLog;
 pub use log_contract::{assert_token, check_log_contract};

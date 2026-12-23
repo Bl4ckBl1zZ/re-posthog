@@ -1,7 +1,7 @@
 //! Which table goes where, and how a row changes on the way. `docs/compat/migration` has
 //! the reasons.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::Duration;
 use serde_json::{Map, Value, json};
@@ -195,7 +195,7 @@ pub const INSIGHT: Ref = Ref {
 pub const ACCOUNTS: &[Spec] = &[
     Spec {
         source: "posthog_organization",
-        sides: &[],
+        sides: &[side(DOMAINS, "organization_id", "id")],
         make: organisation,
         target: Target {
             entity: "organizations",
@@ -786,6 +786,8 @@ pub const NUMBERED: &[(&str, &[&str])] = &[
     ),
 ];
 
+const DOMAINS: &str = "posthog_organizationdomain";
+
 fn organisation(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     let id = old.id("id");
     if cx.env.leaving.contains(&id) {
@@ -793,8 +795,27 @@ fn organisation(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         cx.notes.add(Info, "", reason, id);
         return Vec::new();
     }
+    // At the source members can make projects only with a licence for this feature.
+    let features = old.list("available_product_features");
+    let mut features = features.iter().map(|feature| &feature["key"]);
+    let can_give_rights = features.any(|key| key == "organization_invite_settings");
+    // An older version without the column had no such limit.
+    let is_allowed = |name: &str| old.get(name).as_bool() != Some(false);
+    // An empty list lets nobody in, as at the source.
+    let domains = old.is("enforce_verified_domains").then(|| {
+        let domains = cx.side(DOMAINS, "organization_id", old).iter();
+        let domains = domains.filter(|domain| !domain.get("verified_at").is_null());
+        let domains = domains.filter_map(|domain| Some(domain.text("domain")?.to_lowercase()));
+        domains.collect::<BTreeSet<String>>()
+    });
     one(json!({
         "id": id,
+        "members_can_create_projects": can_give_rights && old.is("members_can_create_projects"),
+        "members_can_invite": old.is("members_can_invite"),
+        "members_can_use_personal_api_keys": is_allowed("members_can_use_personal_api_keys"),
+        "members_can_see_org_members": is_allowed("members_can_see_org_members"),
+        "allow_publicly_shared_resources": is_allowed("allow_publicly_shared_resources"),
+        "allowed_domains": domains,
         "name": old.any_text(&["name"]),
         "slug": old.text("slug").unwrap_or(&id),
         "enforce_2fa": old.is("enforce_2fa"),

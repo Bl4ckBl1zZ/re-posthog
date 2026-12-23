@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 /// Files of source maps that nothing refers to, maps from the web that were not used for a
-/// month, and code of frames that did not come for three.
+/// month, and code of frames that did not come for three. What was copied from PostHog stays.
 pub struct Clean;
 
 const PAGE: usize = 1000;
@@ -39,7 +39,7 @@ impl JobHandler for Clean {
         for sql in [
             "DELETE FROM error_symbol_sets \
              WHERE is_fetched AND last_used < now() - interval '30 days'",
-            "DELETE FROM error_frames WHERE seen_at < now() - interval '90 days'",
+            "DELETE FROM error_frames WHERE seen_at < now() - interval '90 days' AND NOT is_copied",
         ] {
             let done = sqlx::query(sql).execute(&context.postgres).await;
             done.map_err(retry)?;

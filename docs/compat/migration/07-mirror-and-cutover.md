@@ -156,6 +156,6 @@ Measured in December 2026 with `tools/test/history-speed`: made-up events of abo
 - **`verify --events`:** 24 seconds for 1 million and 36 for 3 million without a limit, so 6 to 7 minutes for 60 million.
 - **Recordings:** the size of their blocks divided by the same limit. 40 GB take about 45 minutes. `verify --recordings` takes about as long again.
 - **Disk:** about as much as the source uses, here 0.3 KB per event, so 20 GB for 60 million. Parts that ClickHouse has merged stay for some minutes, so leave 10 GB free beyond that.
-- **Memory:** the program used 53 MB with 1 million events and 97 MB with 3 million, the largest query at the source 43 and 107 MB. Both grow with the events per day, until a page has 20,000 events or 64 MB.
+- **Memory:** the program used 53 MB with 1 million events and 97 MB with 3 million, the largest query at the source 43 and 107 MB. Both grow with the events per day, until a page has 20,000 events or 64 MB. Hostile or very large data at the source can need more: at most about 1 GB for a recording (512 MB unpacked, and what is read ahead), and 256 MB for an AI event with its files.
 
 The figures for 60 million are calculated from the two smaller runs, not measured.

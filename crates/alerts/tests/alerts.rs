@@ -122,6 +122,15 @@ impl Server {
         testing::seed(&base).await;
         let mut team = testing::new_team(&base).await;
         team.timezone = "Europe/Berlin".into();
+        // Some tests change its rules.
+        team.organization_id = testing::own_organization(&base, &team).await;
+        sqlx::query(
+            "INSERT INTO organization_members (organization_id, user_id, level) VALUES ($1, 1, 15)",
+        )
+        .bind(team.organization_id)
+        .execute(&base.postgres)
+        .await
+        .unwrap();
         let other = testing::new_team(&base).await;
         let mails = Arc::new(Mails::default());
         let jobs = RecordedJobs::default();
@@ -769,6 +778,58 @@ async fn others_have_no_access() {
             .0,
         200
     );
+}
+
+/// A breakdown shows values of events, and anybody can send some.
+#[tokio::test]
+async fn a_label_with_nul_does_not_silence_an_alert() {
+    let mut results = series(&[10, 20, 1]);
+    results[0]["label"] = "a\0b".into();
+    let server = Server::with(results, true).await;
+    let id = server.new_alert(json!({})).await;
+    server.check(&id).await;
+    let (_, text, _) = server.written().await;
+    assert!(text.contains("a\u{fffd}b"), "{text}");
+    server.send_all().await;
+    assert_eq!(server.mails(), 1);
+}
+
+#[tokio::test]
+async fn people_whom_the_organisation_keeps_out_get_nothing() {
+    let server = Server::new().await;
+    let pool = &server.context.postgres;
+    let organization = server.team.organization_id;
+    let user: i64 = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+        .bind(format!("{}@example.net", Uuid::new_v4()))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let join = "INSERT INTO organization_members (organization_id, user_id, level)
+        VALUES ($1, $2, 1)";
+    let join = sqlx::query(join).bind(organization).bind(user);
+    join.execute(pool).await.unwrap();
+    let uuid: Uuid = sqlx::query_scalar("SELECT uuid FROM users WHERE id = $1")
+        .bind(user)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    for (rule, mails) in [
+        ("allowed_domains = '{example.com}'", 0),
+        ("allowed_domains = NULL, enforce_2fa = true", 0),
+        ("enforce_2fa = false", 1),
+    ] {
+        let set = async |rule: &str| {
+            let set = format!("UPDATE organizations SET {rule} WHERE id = $1");
+            let set = sqlx::query(sqlx::AssertSqlSafe(set)).bind(organization);
+            set.execute(pool).await.unwrap();
+        };
+        set("allowed_domains = NULL, enforce_2fa = false").await;
+        let id = server.new_alert(json!({"subscribed_users": [uuid]})).await;
+        set(rule).await;
+        server.check(&id).await;
+        server.send_all().await;
+        assert_eq!(server.mails(), mails, "{rule}");
+    }
 }
 
 #[tokio::test]

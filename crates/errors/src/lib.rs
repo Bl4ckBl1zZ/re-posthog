@@ -10,6 +10,7 @@ mod fingerprint;
 mod jobs;
 mod messages;
 mod process;
+mod reader;
 mod releases;
 mod rules;
 mod spikes;
@@ -24,6 +25,7 @@ use app_core::jobs::JobHandler;
 
 pub use api::routes;
 pub use process::{EVENT, Item, Outcome, Processor};
+pub use reader::{COMMAND as READER, read_source_map};
 
 /// Whether rules can use these filters.
 pub fn knows_filter(filters: &serde_json::Value) -> bool {

@@ -29,7 +29,8 @@ export const signedInRoute = createRoute({
   beforeLoad: async ({ context: { queryClient }, location }) => {
     try {
       const me = await queryClient.ensureQueryData(meQuery)
-      const mustSetUp = !me.organization && me.organizations.length > 0 && !me.is_2fa_enabled
+      const mustSetUp =
+        !me.organization && !me.organization_refusal && me.organizations.length > 0 && !me.is_2fa_enabled
       // A second factor needs a confirmed address, so its link has to work before.
       if (mustSetUp && !/^\/(two-factor|verify_email\/.*)$/.test(location.pathname)) throw redirect({ to: '/two-factor' })
       return { me }

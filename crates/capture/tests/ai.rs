@@ -88,6 +88,22 @@ async fn wrong_forms() {
         (vec![("event", with("uuid", json!("x")))], "Invalid UUID"),
         (vec![("event", with("properties", json!({})))], "$ai_model"),
         (
+            vec![("event", with("properties", json!({"$ai_model": ""})))],
+            "$ai_model",
+        ),
+        (
+            vec![("event", with("properties", json!({"$ai_model": ["m"]})))],
+            "$ai_model",
+        ),
+        (
+            [
+                vec![("event", event().to_string())],
+                std::iter::repeat_with(model).take(10).collect(),
+            ]
+            .concat(),
+            "More than 10 parts",
+        ),
+        (
             vec![("event", with("x", json!(1))), model()],
             "both embedded properties",
         ),

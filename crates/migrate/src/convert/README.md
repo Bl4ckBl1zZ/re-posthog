@@ -47,7 +47,7 @@ licence is in `LICENSE-posthog`.
 | `math` of a property without `math_property`, `unique_group` without an index, `hogql` without SQL, in both forms | the plain count of events, lossy | `select_aggregation` in `trends/aggregation_operations.py` |
 | Unknown key inside a source query | kept only, unless it is only a look; the names from before 2024 too | `extra="forbid"` in `posthog/schema.py`; PostHog upgrades only `showMean` and `hiddenLegendIndexes` |
 | Data warehouse series, another database, raw SQL | kept only | v1 has none of these |
-| Stickiness, lifecycle | mapped, kept only | not calculated in v1 |
+| Stickiness, lifecycle | mapped | |
 | Every other kind, or an unknown one | kept only | |
 
 ### Dashboards and tiles

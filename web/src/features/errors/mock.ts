@@ -67,6 +67,7 @@ export const mock: MockFeature = () => {
     name,
     description,
     status: 'active',
+    severity: index === 0 ? 'high' : null,
     assignee: index === 1 ? { type: 'user', id: 2 } : null,
     first_seen: at(9000 - index * 100),
     resolved_at: null,
@@ -128,6 +129,7 @@ export const mock: MockFeature = () => {
       const results = issues.filter(
         (issue) =>
           (body.status === null || issue.status === body.status) &&
+          (body.severity === null || issue.severity === body.severity) &&
           (body.assignee === null || issue.assignee?.id === body.assignee) &&
           `${issue.name} ${issue.description}`.toLowerCase().includes(search),
       )
@@ -135,7 +137,12 @@ export const mock: MockFeature = () => {
     },
     'POST /api/projects/:team/error_tracking/issues/bulk': ({ body }) => {
       const ids = body.ids as string[]
-      const change = body.action === 'assign' ? { assignee: body.assignee } : { status: body.status }
+      const change =
+        body.action === 'assign'
+          ? { assignee: body.assignee }
+          : body.action === 'set_severity'
+            ? { severity: body.severity }
+            : { status: body.status }
       for (const id of ids) Object.assign(find(id), change)
       return { success: true }
     },

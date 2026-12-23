@@ -1,6 +1,7 @@
 //! Against the lane's databases, with the real query engine.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use app_core::context::Context;
 use app_core::ids::UserId;
@@ -21,7 +22,7 @@ use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::process::{Item, Outcome, Processor};
-use crate::symbols::pack;
+use crate::symbols::{HERMES_MAP, PROGUARD, pack, pack_as};
 
 const SCRIPT: &str = "function vendor(){} function app(){}";
 const MAP: &str = r#"{"version":3,"file":"bundle.js","sources":["vendor.js","src/app.js"],
@@ -408,6 +409,159 @@ async fn uploaded_source_maps() {
         .await
         .unwrap();
     assert_eq!(frame(&gone)["resolved"], false);
+}
+
+/// Anybody can send these. One that Postgres refuses would stop the events of its project.
+#[tokio::test]
+async fn nul_in_any_field_of_a_frame() {
+    let s = setup().await;
+    for frame in [
+        json!({"platform": "web:javascript", "chunk_id": "a\0", "lineno": 1, "colno": 1}),
+        json!({"platform": "node:javascript", "chunk_id": "a\0", "lineno": 1, "colno": 1,
+            "context_line": "x"}),
+        json!({"platform": "java", "map_id": "a\0", "module": "\0", "function": "\0"}),
+        json!({"platform": "custom", "lang": "a\0", "lineno": 1, "context_line": "x"}),
+        json!({"platform": "a\0", "lineno": 1, "context_line": "x"}),
+        json!({"platform": "web:javascript", "filename": "https://a.invalid/\0.js\0",
+            "lineno": 1, "colno": 1}),
+    ] {
+        let event = json!({"$release_id": "\0", "$app_namespace": "\0", "$app_version": "\0",
+            "$issue_name": "\0", "$exception_list": [{"type": "E", "value": "v",
+                "module": "\0", "stacktrace": {"type": "raw", "frames": [frame]}}]});
+        assert!(s.process(&event, Utc::now()).await.is_some(), "{frame}");
+    }
+}
+
+#[tokio::test]
+async fn servers_that_do_not_answer_are_left_alone() {
+    let s = setup().await;
+    let server = MockServer::start().await;
+    let slow = ResponseTemplate::new(200).set_delay(Duration::from_secs(60));
+    Mock::given(path("/slow.js"))
+        .respond_with(slow)
+        .expect(1)
+        .mount(&server)
+        .await;
+    let event = browser(&format!("{}/slow.js", server.uri()), None);
+    s.process(&event, Utc::now()).await.unwrap();
+    let start = std::time::Instant::now();
+    s.process(&event, Utc::now()).await.unwrap();
+    assert!(start.elapsed() < Duration::from_secs(3));
+}
+
+#[tokio::test]
+async fn new_issues_get_a_severity() {
+    let s = setup().await;
+    for (n, (level, given, expected)) in [
+        (Some("fatal"), None, json!("critical")),
+        (Some("Error"), None, json!("high")),
+        (Some("info"), Some("HIGH"), json!("high")),
+        (Some("info"), Some("odd"), json!("low")),
+        (Some("custom"), None, Value::Null),
+        (None, None, Value::Null),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut event = error(&format!("E{n}"), "x");
+        for (key, value) in [("$exception_level", level), ("$issue_severity", given)] {
+            if let Some(value) = value {
+                event[key] = value.into();
+            }
+        }
+        let done = s.process(&event, Utc::now()).await.unwrap();
+        let path = format!("issues/{}", done["$exception_issue_id"].as_str().unwrap());
+        let issue = s.ask(Method::GET, &path, Value::Null).await;
+        assert_eq!(issue["severity"], expected, "{level:?} {given:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_app_for_android() {
+    let s = setup().await;
+    const MAPPING: &str = "com.shop.Cart -> a.a:
+# {\"id\":\"sourceFile\",\"fileName\":\"Cart.kt\"}
+    1:1:void com.shop.Money.add(int):5:5 -> a
+    1:1:void pay(int):42 -> a
+com.shop.EmptyCart -> a.b:
+";
+    let id = format!("com.shop@{}+1", Uuid::new_v4());
+    let event = json!({"$lib": "posthog-android", "$lib_version": "4.0.0", "$exception_list": [{
+        "type": "b", "module": "a", "value": "empty", "stacktrace": {"type": "raw", "frames": [
+            {"platform": "java", "module": "android.os.Looper", "function": "loop",
+                "filename": "Looper.java", "lineno": 9, "in_app": false, "map_id": id},
+            {"platform": "java", "module": "a.a", "function": "a", "filename": "SourceFile",
+                "lineno": 1, "in_app": false, "map_id": id}]}}]});
+    let before = s.process(&event, Utc::now()).await.unwrap();
+    assert_eq!(before["$exception_list"][0]["type"], "b");
+    assert_eq!(frame(&before)["resolved"], false);
+
+    let mapping = pack_as(PROGUARD, MAPPING.as_bytes()).unwrap();
+    s.upload(&id, mapping, "hash").await;
+    let after = s.process(&event, Utc::now()).await.unwrap();
+    let exception = &after["$exception_list"][0];
+    assert_eq!(
+        (&exception["type"], &exception["module"]),
+        (&json!("EmptyCart"), &json!("com.shop"))
+    );
+    let frames = exception["stacktrace"]["frames"].as_array().unwrap();
+    let names: Vec<_> = frames
+        .iter()
+        .map(|f| (f["module"].as_str().unwrap(), f["resolved_name"].as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("android.os.Looper", None),
+            ("com.shop.Money", Some("add")),
+            ("com.shop.Cart", Some("pay")),
+        ]
+    );
+    assert_eq!(frames[2]["line"], 42);
+    assert_eq!(
+        (&frames[0]["in_app"], &frames[2]["in_app"]),
+        (&json!(false), &json!(true))
+    );
+}
+
+#[tokio::test]
+async fn an_app_with_react_native() {
+    let s = setup().await;
+    // Position 0 is in vendor.js, 10 in app.js, inside of `pay`.
+    let map = json!({"version": 3, "sources": ["node_modules/vendor.js", "src/app.js"],
+        "sourcesContent": ["vendor()", "function pay() {}"], "names": [],
+        "mappings": "AAAA,UCAA",
+        "x_facebook_sources": [[{"names": ["<global>"], "mappings": "AAA"}],
+            [{"names": ["pay"], "mappings": "AAA"}]]});
+    let event = |chunk: &str, position: u32| {
+        json!({"$lib": "posthog-react-native", "$exception_list": [{"type": "Error", "value": "x",
+            "stacktrace": {"type": "raw", "frames": [{"platform": "hermes", "function": "a",
+                "filename": "main.jsbundle", "lineno": 1, "colno": position, "in_app": true,
+                "chunk_id": chunk}]}}]})
+    };
+    let chunk = Uuid::new_v4().to_string();
+    let missing = s.process(&event(&chunk, 12), Utc::now()).await.unwrap();
+    assert_eq!(frame(&missing)["resolved"], false);
+
+    let packed = pack_as(HERMES_MAP, map.to_string().as_bytes()).unwrap();
+    s.upload(&chunk, packed, "hash").await;
+    let own = s.process(&event(&chunk, 12), Utc::now()).await.unwrap();
+    let own = frame(&own);
+    assert_eq!(own["source"], "src/app.js", "{own}");
+    assert_eq!(own["resolved_name"], "pay");
+    assert_eq!((&own["line"], &own["in_app"]), (&json!(1), &json!(true)));
+    let library = s.process(&event(&chunk, 0), Utc::now()).await.unwrap();
+    assert_eq!(frame(&library)["in_app"], false);
+
+    // A map of something else.
+    let other = Uuid::new_v4().to_string();
+    let packed = pack_as(HERMES_MAP, MAP.as_bytes()).unwrap();
+    s.upload(&other, packed, "hash").await;
+    let wrong = s.process(&event(&other, 12), Utc::now()).await.unwrap();
+    assert_eq!(
+        frame(&wrong)["resolve_failure"],
+        "The source map is not from Hermes"
+    );
 }
 
 #[tokio::test]
@@ -929,7 +1083,7 @@ async fn assigning_and_changing_many() {
     let user = s.member().await;
     let mut ids = vec![];
     for name in ["a", "b"] {
-        let event = s.process(&python(name), Utc::now()).await.unwrap();
+        let event = s.capture(python(name), 1, Utc::now()).await.unwrap();
         ids.push(event["$exception_issue_id"].as_str().unwrap().to_owned());
     }
     let assign = format!("issues/{}/assign", ids[0]);
@@ -952,6 +1106,16 @@ async fn assigning_and_changing_many() {
     }
     s.refused("issues/bulk", json!({"action": "set_status", "ids": ids}))
         .await;
+    let severe = json!({"action": "set_severity", "ids": [ids[0]], "severity": "critical"});
+    s.ask(Method::POST, "issues/bulk", severe).await;
+    let found = s.issues(json!({"severity": "critical"})).await;
+    assert_eq!((found.len(), &found[0]["id"]), (1, &json!(ids[0])));
+    assert_eq!(found[0]["severity"], "critical");
+    let none = json!({"action": "set_severity", "ids": ids, "severity": null});
+    s.ask(Method::POST, "issues/bulk", none).await;
+    assert!(s.issues(json!({"severity": "critical"})).await.is_empty());
+    let wrong = json!({"action": "set_severity", "ids": ids, "severity": "bad"});
+    s.refused("issues/bulk", wrong).await;
     s.refused("issues/bulk", json!({"action": "explode", "ids": ids}))
         .await;
     let role = json!({"action": "assign", "ids": ids, "assignee": {"type": "role", "id": 1}});
@@ -1016,6 +1180,18 @@ async fn files_that_nobody_needs_are_deleted() {
     for key in [old, new.as_str()] {
         s.context.blobs.put(key, "x".into()).await.unwrap();
     }
+    for (name, is_copied) in [("own/0", false), ("copied/0", true)] {
+        sqlx::query(
+            "INSERT INTO error_frames (team_id, raw_id, contents, seen_at, is_copied) \
+             VALUES ($1, $2, '{}', now() - interval '1 year', $3)",
+        )
+        .bind(s.team.id)
+        .bind(name)
+        .bind(is_copied)
+        .execute(&s.context.postgres)
+        .await
+        .unwrap();
+    }
     let clean = crate::jobs::Clean;
     let done = clean
         .run(&s.context, json!({}), CancellationToken::new())
@@ -1024,6 +1200,13 @@ async fn files_that_nobody_needs_are_deleted() {
     let left = s.context.blobs.list("symbolsets/", "", 10).await.unwrap();
     assert_eq!(left.len(), 2);
     assert!(left.contains(&new));
+    let frames: Vec<String> =
+        sqlx::query_scalar("SELECT raw_id FROM error_frames WHERE team_id = $1")
+            .bind(s.team.id)
+            .fetch_all(&s.context.postgres)
+            .await
+            .unwrap();
+    assert_eq!(frames, ["copied/0"]);
 }
 
 #[tokio::test]

@@ -412,12 +412,6 @@ pub fn plain_count(node: &mut Map<String, Value>, path: &str, notes: &mut Notes)
 }
 
 fn unsupported_parts(query: &Value, kind: &str, path: &str, notes: &mut Notes) {
-    if matches!(kind, "StickinessQuery" | "LifecycleQuery") {
-        notes.block(
-            &join(path, "kind"),
-            format!("`{kind}` cannot be displayed yet"),
-        );
-    }
     for key in ["series", "funnelPathsFilter"] {
         warehouse_nodes(&query[key], &join(path, key), notes);
     }

@@ -114,7 +114,7 @@ function DeleteOldEvents({ saved, disabled }: { saved: number | null; disabled: 
             <TextField
               label="Delete events after, in days"
               name="event_retention_days"
-              hint="By the time of the event. Runs every day."
+              hint="By the time of the event. Runs every day, but not while data is being moved from PostHog."
               type="number"
               min={1}
               max={MAX_DAYS}
