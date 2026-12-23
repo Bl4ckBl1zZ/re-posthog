@@ -321,16 +321,56 @@ without source code. The page "Instance" shows how many wait and since when; for
 and `ingest_exceptions_waiting_seconds`. An alert on the number of exceptions looks at what is stored at that moment, so it
 can miss one that still waits.
 
-## Memory
-Measured with 2 CPUs on arm64, in MB, as `docker stats` shows it. "Loaded" is after
-3 million events (245 MB on disk) and seven typical queries. The last columns are
-the same images with their default settings. x86-64 gives nearly the same.
+## Memory and CPU
+The budget: the whole stack under 2 GB and the app under 200 MB when idle, and 500
+events a second on 2 CPUs and 4 GB. Measured on 2026-12-23 with the three services of
+`compose.yml`, held to 2 CPUs and 4 GB in all, on a virtual machine with an AMD EPYC:
 
-| | Limit | Idle, empty | Idle, loaded | Peak with page cache | Default, empty | Default, loaded |
-|---|---|---|---|---|---|---|
-| ClickHouse | 2048 | 92 | 164 | 1095 | 164 | 269 |
-| Postgres | 512 | 23 | 27 | not measured | 29 | 32 |
-| App, still without its modules | 768 | 2 | - | - | - | - |
+| 15 million events stored | ClickHouse | Postgres | App | All, highest at one time | CPU of all, average |
+|---|---|---|---|---|---|
+| Idle | 151 MB | 36 MB | 19 MB | 205 MB | 2.4 % |
+| 5.8 events a second (15 million a month), and queries | 524 MB | 55 MB | 32 MB | 586 MB | 71 % |
+| 500 events a second for 5 minutes, and queries | 472 MB | 67 MB | 70 MB | 575 MB | 100 % |
+| Idle after that | 165 MB | 66 MB | 49 MB | 280 MB | 2.4 % |
+
+Memory is without page cache, which the kernel takes back when it is needed; `docker stats`
+shows more. 100 % is one CPU of two. "Queries" is one person who opens a trend, a funnel,
+a retention and two SQL queries over all 15 million events one after the other, without
+the cache; they cause most of the CPU time. On an empty stack the same 500 events a
+second take 19 % and 335 MB.
+
+- All 150,000 events of the burst were stored exactly once. The newest one that a query
+  shows was 3.2 s old (median), at most 5.8 s.
+- Answers during the burst, p50 / p95 / p99: `/e/` 15 / 43 / 66 ms, `/flags/`
+  1.3 / 6.3 / 10.6 ms.
+- Held to the time of 0.8 CPUs, to stand for two slow ones (an assumption, not compared
+  with a slow machine), the same load also passes: nothing missing or doubled, 494 MB and
+  68 % of a CPU during the burst, newest visible event 4.1 s old (median), at most 8.3 s,
+  `/e/` 21 / 85 / 143 ms, `/flags/` 4.5 / 60 / 66 ms.
+- Queries over all 15 million events are the slow part. Longest during the burst, on 2 CPUs
+  and on 0.8: a trend by hour 1.0 and 2.3 s, a funnel 4.5 and 5.6 s, counting events and people
+  by event 11.5 and 16.8 s, the newest 100 events by SQL 7.5 and 13.8 s. The run on 0.8 has
+  a newer version, in which a query may use both CPUs.
+- With the gate (`compose.gate.yml`, off by default): 10 MB more when idle and 24 MB at
+  500 events a second, where it takes 5.5 % of a CPU.
+
+To repeat it, on a machine with nothing else to do and Docker:
+
+```
+tools/test/run budget --events 15 --minutes 5              # 45 minutes: build, fill in the events, measure
+tools/test/run budget --events 15 --minutes 5 --cpus 0.8   # like two slow CPUs
+tools/test/run budget --minutes 2 --gate                   # empty stack, with the gate
+```
+
+It fails if a budget is exceeded, an event is missing or doubled, or a request is refused.
+
+What an idle ClickHouse does with its defaults is wake up. Two settings in `compose.yml`
+are about that. Before them it took 4.9 % of a CPU (on a desktop PC), now 1.5 % (above):
+
+| Setting | Why |
+|---|---|
+| `async_insert_threads` = 0 | 16 threads that wake up 100 times a second to collect small inserts. The app collects events itself and sends `async_insert = 0` |
+| `asynchronous_metrics_update_period_s` = 60 | Statistics about itself, once a second by default |
 
 To change a limit, set `APP_MEMORY`, `POSTGRES_MEMORY` or `CLICKHOUSE_MEMORY` in
 `.env`, such as `CLICKHOUSE_MEMORY=6g`, and run `install`. ClickHouse uses up to 80 %
