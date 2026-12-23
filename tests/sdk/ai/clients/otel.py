@@ -60,6 +60,8 @@ def message(case, **more):
 
 # As in otel.mjs: PostHog counts the cache twice here.
 CACHED = {"$ai_input_tokens": 600, "$ai_total_cost_usd": 0.003735}
+# This instrumentation does not say what came from the cache, and leaves out pictures.
+WHOLE = {"$ai_cache_read_input_tokens": None, "$ai_input_cost_usd": 0.00015, "$ai_total_cost_usd": 0.00018}
 
 
 def read(stream):
@@ -68,13 +70,13 @@ def read(stream):
 
 
 chat("chat")
-expect.openai("chat")
+expect.openai("chat", WHOLE)
 read(chat("chat-stream", stream=True, stream_options={"include_usage": True}))
-expect.openai("chat-stream")
+expect.openai("chat-stream", WHOLE)
 chat("chat-tools", tools=[{"type": "function", "function": {"name": "weather", "parameters": PARAMETERS}}])
-expect.openai("chat-tools", tool=True)
+expect.openai("chat-tools", WHOLE, tool=True)
 chat("chat-image", [{"type": "text", "text": "What is this?"}, {"type": "image_url", "image_url": {"url": IMAGE}}])
-expect.openai("chat-image", image=True)
+expect.openai("chat-image", WHOLE, silent=True)
 attempt(lambda: chat("chat-error", model="missing"))
 expect.error("chat-error")
 message("claude")
