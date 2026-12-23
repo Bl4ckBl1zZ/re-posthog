@@ -386,12 +386,17 @@ async fn background(
     Ok(())
 }
 
+/// `deploy/lib.sh` waits as long as the app says this.
+const UPDATING: &str = "updating the database";
+
 /// Until both schemas are up to date. The log on disk accepts events all the time.
 async fn migrate(context: &Context, tell: &watch::Sender<Option<String>>) {
     let mut last = String::new();
     loop {
         let result = async {
             schema::migrate_postgres(&context.postgres).await?;
+            // Also while another process does it, or ClickHouse rewrites a table.
+            tell.send_replace(Some(UPDATING.into()));
             schema::migrate_clickhouse(&context.postgres, &context.clickhouse).await
         };
         let Err(error) = result.await else { return };

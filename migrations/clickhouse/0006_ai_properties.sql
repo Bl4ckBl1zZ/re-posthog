@@ -1,7 +1,6 @@
--- The AI properties that queries use most, as columns like those of 0003, so that
--- insights read them instead of the prompts. The ai_ columns of 0006_ai become other
--- ways to read these, and take no space any more.
-ALTER TABLE events DROP INDEX IF EXISTS ai_trace_id_index;
+-- The AI properties that queries use most, as columns like those of 0003, so that lists of
+-- traces and insights read them instead of the prompts. The ai_ columns are other ways to
+-- read these, with their types, and take no space.
 ALTER TABLE events
     ADD COLUMN IF NOT EXISTS p_ai_trace_id Nullable(String)
         MATERIALIZED JSONExtract(properties, '$ai_trace_id', 'Nullable(String)') CODEC(ZSTD(1)),
@@ -24,16 +23,6 @@ ALTER TABLE events
     ADD COLUMN IF NOT EXISTS p_ai_is_error Nullable(String)
         MATERIALIZED JSONExtract(properties, '$ai_is_error', 'Nullable(String)') CODEC(ZSTD(1)),
     ADD INDEX IF NOT EXISTS p_ai_trace_id_index p_ai_trace_id TYPE bloom_filter(0.01) GRANULARITY 1;
-ALTER TABLE events
-    DROP COLUMN IF EXISTS ai_trace_id,
-    DROP COLUMN IF EXISTS ai_session_id,
-    DROP COLUMN IF EXISTS ai_model,
-    DROP COLUMN IF EXISTS ai_provider,
-    DROP COLUMN IF EXISTS ai_cost,
-    DROP COLUMN IF EXISTS ai_input_tokens,
-    DROP COLUMN IF EXISTS ai_output_tokens,
-    DROP COLUMN IF EXISTS ai_latency,
-    DROP COLUMN IF EXISTS ai_is_error;
 ALTER TABLE events
     ADD COLUMN IF NOT EXISTS ai_trace_id String ALIAS ifNull(p_ai_trace_id, ''),
     ADD COLUMN IF NOT EXISTS ai_session_id String ALIAS ifNull(p_ai_session_id, ''),

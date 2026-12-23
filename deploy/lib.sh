@@ -113,6 +113,10 @@ wait_ready() {
       warn "the app keeps crashing"
       break
     fi
+    # It says so every 10 seconds. That can take long, and to stop it would not help.
+    if docker logs --since 20s "$(container app)" 2>&1 | grep -q 'parts of tables to rewrite'; then
+      deadline=$((SECONDS + $(setting READY_TIMEOUT 600)))
+    fi
     # It tries again, which helps if a database went away meanwhile, but no other way.
     if docker logs --since "$(inspect "$(container app)" '{{.State.StartedAt}}')" "$(container app)" 2>&1 | grep -qE 'executing migration|previously applied|waiting for the databases.*ClickHouse error'; then
       started=${started:-$SECONDS}
