@@ -181,6 +181,13 @@ export class Stack implements Running {
   /** Removes what this or an interrupted run left behind. */
   static async clean(): Promise<void> {
     await quiet("docker", ["rm", "-f", "-v", ...SERVICES.map(name), name("gate"), `${LANE}-test-neighbour`]);
+    // On a VM the lanes share this folder. The containers of another one that was cut off
+    // have other names, and still hold the disks here.
+    const ids = (await quiet("docker", ["ps", "-aq", "--filter", "label=job=rewrite"])).split("\n").filter(Boolean);
+    for (const id of ids) {
+      const sources = await quiet("docker", ["inspect", "-f", "{{range .Mounts}}{{println .Source}}{{end}}", id]);
+      if (sources.split("\n").some((source) => source.startsWith(`${dir}/`))) await quiet("docker", ["rm", "-f", "-v", id]);
+    }
     await quiet("docker", ["network", "rm", ...Object.values(networkOf)]);
     if (!existsSync(dir)) return;
     await unmount();
