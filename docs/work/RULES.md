@@ -36,7 +36,7 @@ actions; 0023 dashboards; 0024 alerts; 0025 early access;
 0039 erased_distinct_ids; 0040 experiment_history; the next free one is 0041: push the line here before you use it.
 ClickHouse: 0004 error tracking; 0005 logs; 0006 AI; 0007 insights speed; 0008 web analytics;
 0009 person and group index; 0010 other `$` properties (N1); 0011 exchange rates after 2024 (N7); 0012 copied logs and spans (N8);
-0013 sessions (web analytics); the next free one is 0014.
+0013 sessions (web analytics); 0014 person columns; the next free one is 0015.
 Files have the number and a name; add ClickHouse ones to `crates/core/src/schema.rs`.
 
 ## Where things go
