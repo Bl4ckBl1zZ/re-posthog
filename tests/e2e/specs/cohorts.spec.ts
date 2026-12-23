@@ -54,7 +54,7 @@ test("cohorts by criteria find the persons, and follow a change", async ({ page,
   await expect(past.nth(2).getByRole("cell", { name: "10", exact: true })).toBeVisible();
   await page.reload();
   await expect(page.getByText("30 persons")).toBeVisible();
-  await expect(page.getByRole("combobox", { name: "Property", exact: true })).toContainText("plan");
+  await expect(page.getByRole("combobox", { name: "Property of person" })).toContainText("plan");
 });
 
 test("a list of persons is uploaded, changed, used and deleted", async ({ page, data, expected, shot }) => {
