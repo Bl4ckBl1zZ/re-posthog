@@ -1,0 +1,572 @@
+//! What the contract check cannot see.
+
+use std::sync::Arc;
+
+use app_core::persons::{
+    GroupChange, ImportedPerson, MAX_PROPERTIES_BYTES, MergeKind, MergeRefusal, PersonMode,
+    PersonStore, person_uuid,
+};
+use app_core::testing::check_person_store_contract;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::support::{Setup, at, change, merge, object, personless, plain};
+use crate::edit::{self, Selection};
+
+#[tokio::test]
+async fn keeps_the_contract() {
+    let setup = Setup::new().await;
+    check_person_store_contract(&setup.store, &setup.teams).await;
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn illegal_ids_are_not_merged_and_not_identified() {
+    let setup = Setup::new().await;
+    let results = setup
+        .apply(vec![
+            merge("user", 0, "Anonymous", MergeKind::Force),
+            merge("null", 1, "user", MergeKind::Force),
+            merge("user", 2, " ", MergeKind::Safe),
+        ])
+        .await;
+    for result in &results {
+        assert_eq!(result.refused, Some(MergeRefusal::IllegalId));
+        assert_eq!(result.mode, PersonMode::Full);
+    }
+    for id in ["user", "null"] {
+        let person = setup.store.person(setup.team(), id).await.unwrap().unwrap();
+        assert_eq!(person.uuid, person_uuid(setup.team(), id));
+        assert!(!person.is_identified, "{id}");
+    }
+    assert_eq!(setup.now("Anonymous").await, None);
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn a_refused_merge_still_identifies_the_target() {
+    let setup = Setup::new().await;
+    let mut alias = merge("b", 2, "a", MergeKind::Safe);
+    alias.identify = false;
+    let mut known = change("a", 0, json!({}));
+    known.identify = true;
+    let results = setup
+        .apply(vec![known, change("b", 1, json!({})), alias])
+        .await;
+    assert_eq!(results[2].refused, Some(MergeRefusal::SourceIdentified));
+    let person = setup
+        .store
+        .person(setup.team(), "b")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(person.is_identified);
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn events_without_processing_for_a_known_person() {
+    let setup = Setup::new().await;
+    let team = setup.team();
+    let mut wants = personless("p", 100);
+    wants.set = object(json!({"x": 1}));
+    let changes = vec![
+        personless("p", 0),
+        change("p", 0, json!({"a": 1})),
+        personless("p", 60),
+        wants,
+    ];
+    let results = setup.apply(changes).await;
+    let modes: Vec<_> = results.iter().map(|result| result.mode).collect();
+    let (none, full) = (PersonMode::Propertyless, PersonMode::Full);
+    assert_eq!(modes, [none, full, none, PersonMode::ForceUpgrade]);
+    assert!(
+        results
+            .iter()
+            .all(|result| result.person_id == person_uuid(team, "p"))
+    );
+    assert!(results[3].properties.is_empty());
+    assert_eq!(results[0].created_at.timestamp(), 5, "there was no person");
+    assert_eq!(results[3].created_at, at(0));
+    assert_eq!(
+        setup.now("p").await.unwrap().1,
+        json!({"a": 1}),
+        "nothing changes"
+    );
+
+    setup
+        .execute("UPDATE teams SET person_processing_opt_out = true WHERE id = $1")
+        .await;
+    let results = setup.apply(vec![personless("p", 100)]).await;
+    assert_eq!(results[0].mode, none);
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn an_id_without_a_person_gets_an_override_when_it_is_identified() {
+    let setup = Setup::new().await;
+    let team = setup.team();
+    let first = setup.apply(vec![personless("anon", 0)]).await;
+    assert_eq!(first[0].person_id, person_uuid(team, "anon"));
+    assert_eq!(setup.outbox().await, [], "nothing is written for it");
+    setup
+        .apply(vec![merge("user", 1, "anon", MergeKind::Safe)])
+        .await;
+    let overrides = setup.latest("override", "distinct_id").await;
+    assert_eq!(overrides.len(), 1, "user has its own uuid already");
+    assert_eq!(
+        overrides["anon"]["person_id"],
+        json!(person_uuid(team, "user"))
+    );
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn changes_that_posthog_skips_are_not_written() {
+    let setup = Setup::new().await;
+    let first = json!({"$browser": "Firefox", "plan": "free"});
+    setup.apply(vec![change("p", 0, first)]).await;
+    let written = setup.outbox().await.len();
+
+    let url = json!({"$browser": "Safari"});
+    let results = setup
+        .apply(vec![change("p", 1, url), change("p", 2, json!({}))])
+        .await;
+    assert_eq!(
+        results[1].properties["$browser"], "Safari",
+        "the events have it"
+    );
+    assert!(Arc::ptr_eq(&results[0].properties, &results[1].properties));
+    assert_eq!(setup.outbox().await.len(), written);
+    assert_eq!(setup.now("p").await.unwrap().1["$browser"], "Firefox");
+    let mut once = change("p", 3, json!({}));
+    once.set_once = object(json!({"$os": "Linux"}));
+    setup.apply(vec![once]).await;
+    assert_eq!(setup.outbox().await.len(), written);
+
+    // Anything else takes it along, and an identify event is always written.
+    let both = json!({"$browser": "Chrome", "plan": "pro"});
+    setup.apply(vec![change("p", 4, both.clone())]).await;
+    assert_eq!(setup.now("p").await.unwrap().1, both);
+    let mut identify = change("p", 5, json!({"$browser": "Edge"}));
+    identify.identify = true;
+    setup.apply(vec![identify]).await;
+    assert_eq!(setup.now("p").await.unwrap().1["$browser"], "Edge");
+    // A new key counts, even a volatile one.
+    setup
+        .apply(vec![change("p", 6, json!({"$os": "Linux"}))])
+        .await;
+    assert_eq!(setup.now("p").await.unwrap().1["$os"], "Linux");
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn one_write_per_person_and_batch() {
+    let setup = Setup::new().await;
+    let changes = (0..500).map(|n| change("hot", n, json!({"n": n})));
+    let results = setup.apply(changes.collect()).await;
+    for (n, result) in results.iter().enumerate() {
+        assert_eq!(result.properties["n"], n);
+    }
+    assert_eq!(setup.outbox().await.len(), 1);
+    let quiet = (0..500).map(|n| change("hot", n, json!({})));
+    let results = setup.apply(quiet.collect()).await;
+    let first = &results[0].properties;
+    assert!(
+        results
+            .iter()
+            .all(|result| Arc::ptr_eq(first, &result.properties))
+    );
+    assert_eq!(setup.outbox().await.len(), 1);
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn copies_of_properties_are_limited() {
+    let setup = Setup::new().await;
+    // 200 different copies of 500 KB would be 100 MB.
+    let big = "x".repeat(500_000);
+    let mut changes = vec![change("p", 0, json!({"big": big}))];
+    changes.extend((1..=200).map(|n| change("p", n, json!({"n": n}))));
+    let batch = "big";
+    let results = setup
+        .store
+        .apply(setup.team(), batch, changes.clone())
+        .await
+        .unwrap();
+    let mut different: Vec<_> = results.iter().map(|r| Arc::as_ptr(&r.properties)).collect();
+    different.dedup();
+    assert!((100..150).contains(&different.len()), "{}", different.len());
+    assert_eq!(
+        setup.now("p").await.unwrap().1["n"],
+        200,
+        "the person has the last"
+    );
+    let size = setup
+        .number("SELECT length(results)::bigint FROM person_batches WHERE team_id = $1")
+        .await;
+    assert!(size < 100_000, "{size}");
+    let again = setup
+        .store
+        .apply(setup.team(), batch, changes)
+        .await
+        .unwrap();
+    assert_eq!(again, results);
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn merges_move_flag_overrides_and_cohort_members() {
+    let setup = Setup::new().await;
+    let team = setup.team();
+    let ids = ["target", "one", "two"];
+    let changes = ids.iter().map(|id| change(id, 0, json!({}))).collect();
+    setup.apply(changes).await;
+    setup
+        .execute(
+            "INSERT INTO flag_hash_key_overrides
+             SELECT $1, person_id, flag, distinct_id || '-hash' FROM person_distinct_ids,
+                 (VALUES ('target', 'both'), ('one', 'both'), ('one', 'sources'),
+                     ('two', 'sources'), ('two', 'two')) AS rows (id, flag)
+             WHERE distinct_id = id AND team_id = $1",
+        )
+        .await;
+    for id in 1..=2_i64 {
+        sqlx::query(
+            "INSERT INTO cohorts (id, project_id, name, is_static)
+             VALUES ($1, (SELECT project_id FROM teams WHERE id = $2), '', true)",
+        )
+        .bind(id)
+        .bind(team)
+        .execute(&setup.context.postgres)
+        .await
+        .unwrap();
+    }
+    for (cohort, id) in [(1_i64, "target"), (1, "one"), (2, "one"), (2, "two")] {
+        sqlx::query("INSERT INTO static_cohort_members VALUES ($1, $2, $3)")
+            .bind(cohort)
+            .bind(team)
+            .bind(person_uuid(team, id))
+            .execute(&setup.context.postgres)
+            .await
+            .unwrap();
+    }
+    // `one` comes first, and `two` through a chain of merges.
+    let merges = vec![
+        merge("target", 1, "one", MergeKind::Safe),
+        merge("new", 2, "two", MergeKind::Safe),
+        merge("target", 3, "new", MergeKind::Force),
+    ];
+    setup.apply(merges).await;
+    let flags: Vec<(String, String)> = sqlx::query_as(
+        "SELECT flag_key, hash_key FROM flag_hash_key_overrides JOIN person_distinct_ids
+             USING (team_id, person_id) WHERE distinct_id = 'target' ORDER BY flag_key",
+    )
+    .fetch_all(&setup.context.postgres)
+    .await
+    .unwrap();
+    let flag = |flag: &str, hash: &str| (flag.to_owned(), hash.to_owned());
+    let expected = [
+        flag("both", "target-hash"),
+        flag("sources", "one-hash"),
+        flag("two", "two-hash"),
+    ];
+    assert_eq!(flags, expected);
+    let members: Vec<(i64, Uuid)> =
+        sqlx::query_as("SELECT cohort_id, person_uuid FROM static_cohort_members ORDER BY 1")
+            .fetch_all(&setup.context.postgres)
+            .await
+            .unwrap();
+    let target = person_uuid(team, "target");
+    assert_eq!(members, [(1, target), (2, target)]);
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn versions_only_go_up() {
+    let setup = Setup::new().await;
+    let team = setup.team();
+    let start = chrono::Utc::now().timestamp_micros() - 5_000_000;
+    // As if the clock had been wrong: far in the future.
+    setup.apply(vec![change("p", 0, json!({}))]).await;
+    setup
+        .execute("UPDATE persons SET version = 9000000000000000 WHERE team_id = $1")
+        .await;
+    setup
+        .execute("UPDATE person_distinct_ids SET version = 9000000000000000 WHERE team_id = $1")
+        .await;
+    setup.apply(vec![change("p", 0, json!({"a": 1}))]).await;
+    let person = &setup.latest("person", "id").await[&person_uuid(team, "p").to_string()];
+    assert_eq!(person["version"], 9_000_000_000_000_001_i64);
+    setup.apply(vec![merge("q", 0, "p", MergeKind::Safe)]).await;
+    setup.apply(vec![change("r", 0, json!({}))]).await;
+    setup
+        .apply(vec![merge("r", 0, "p", MergeKind::Force)])
+        .await;
+    let overrides = setup.latest("override", "distinct_id").await;
+    assert_eq!(overrides["p"]["version"], 9_000_000_000_000_001_i64);
+    let q = overrides["q"]["version"].as_i64().unwrap();
+    assert!(
+        q > start && q < start + 60_000_000,
+        "a time in microseconds"
+    );
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn a_person_that_returns_after_a_deletion() {
+    let setup = Setup::new().await;
+    let team = setup.team();
+    let changes = vec![
+        merge("user", 0, "anon", MergeKind::Safe),
+        change("anon", 1, json!({"mail": "x"})),
+    ];
+    setup.apply(changes).await;
+    let user = person_uuid(team, "user");
+    let keys = Selection::DistinctIds(vec!["anon".into(), "unknown".into()]);
+    let deleted = edit::delete(&setup.context, &setup.access(team), keys, false)
+        .await
+        .unwrap();
+    assert_eq!(deleted, 1);
+    assert_eq!(
+        setup.jobs.0.lock().unwrap().len(),
+        0,
+        "events were not to be deleted"
+    );
+    let overrides = setup.latest("override", "distinct_id").await;
+    assert_eq!(overrides["anon"]["is_deleted"], 1);
+    let gone = setup.latest("person", "id").await[&user.to_string()].clone();
+    assert_eq!(
+        (&gone["is_deleted"], &gone["properties"]),
+        (&json!(1), &json!("{}"))
+    );
+
+    let results = setup.apply(vec![change("anon", 9, json!({"b": 1}))]).await;
+    assert_eq!(results[0].person_id, person_uuid(team, "anon"));
+    assert_eq!(plain(&results[0].properties), json!({"b": 1}));
+    assert_eq!(results[0].created_at, at(9));
+    setup.apply(vec![change("user", 9, json!({"c": 1}))]).await;
+    let persons = setup.latest("person", "id").await;
+    assert_eq!(
+        persons[&user.to_string()]["is_deleted"],
+        0,
+        "a higher version"
+    );
+    let overrides = setup.latest("override", "distinct_id").await;
+    assert_eq!(
+        overrides["anon"]["is_deleted"], 1,
+        "the old one stays hidden"
+    );
+    setup.finish().await;
+}
+
+fn copy(uuid: Uuid, second: i64, ids: &[(&str, i64)], properties: Value) -> ImportedPerson {
+    ImportedPerson {
+        uuid,
+        created_at: at(second),
+        is_identified: false,
+        version: 4,
+        properties: object(properties),
+        distinct_ids: ids
+            .iter()
+            .map(|(id, version)| ((*id).into(), *version))
+            .collect(),
+    }
+}
+
+#[tokio::test]
+async fn deleted_persons_are_not_imported() {
+    let setup = Setup::new().await;
+    let team = setup.team();
+    let (old, main) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let persons = vec![
+        copy(old, 0, &[("old", 0)], json!({"mail": "a"})),
+        copy(main, 0, &[("main", 0)], json!({"mail": "b"})),
+    ];
+    setup.store.import(team, persons.clone()).await.unwrap();
+    setup
+        .apply(vec![merge("main", 1, "old", MergeKind::Safe)])
+        .await;
+    let main_id = Selection::DistinctIds(vec!["main".into()]);
+    edit::delete(&setup.context, &setup.access(team), main_id, true)
+        .await
+        .unwrap();
+    // It came back here as well. The deleted properties must not.
+    setup.apply(vec![change("main", 5, json!({"c": 1}))]).await;
+    let report = setup.store.import(team, persons).await.unwrap();
+    assert_eq!((report.skipped, report.created, report.updated), (2, 0, 0));
+    assert_eq!(setup.now("main").await.unwrap().1, json!({"c": 1}));
+    assert_eq!(
+        setup.now("old").await,
+        None,
+        "nor the one that was merged into it"
+    );
+
+    // The same uuid made again after the deletion is another life.
+    let later = chrono::Utc::now().timestamp() - at(0).timestamp() + 100;
+    let returned = copy(main, later, &[("later", 0)], json!({"new": 1}));
+    let report = setup.store.import(team, vec![returned]).await.unwrap();
+    assert_eq!(report.created, 1);
+    let row = setup.latest("person", "id").await[&main.to_string()].clone();
+    assert_eq!(row["is_deleted"], 0, "ClickHouse sees it");
+    setup.finish().await;
+}
+
+/// Found by the random test.
+#[tokio::test]
+async fn an_id_of_a_deleted_person_that_is_imported_with_another_one() {
+    let setup = Setup::new().await;
+    setup.apply(vec![change("c", 0, json!({}))]).await;
+    let ids = Selection::DistinctIds(vec!["c".into()]);
+    edit::delete(&setup.context, &setup.access(setup.team()), ids, false)
+        .await
+        .unwrap();
+    setup.apply(vec![personless("c", 1)]).await;
+    let person = copy(Uuid::from_u128(9), 0, &[("c", 0)], json!({}));
+    setup
+        .store
+        .import(setup.team(), vec![person])
+        .await
+        .unwrap();
+    // The deleted override has the time of the deletion as its version.
+    let row = &setup.latest("override", "distinct_id").await["c"];
+    assert_eq!(row["is_deleted"], 0);
+    assert_eq!(row["person_id"], json!(Uuid::from_u128(9)));
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn imported_versions_continue() {
+    let setup = Setup::new().await;
+    let team = setup.team();
+    let uuid = Uuid::from_u128(5);
+    let person = |version| copy(uuid, 0, &[("a", 0), ("b", version)], json!({}));
+    setup.store.import(team, vec![person(3)]).await.unwrap();
+    let rows = setup.outbox().await;
+    assert_eq!(
+        rows.len(),
+        1,
+        "there are no events here that need an override"
+    );
+    assert_eq!(rows[0].1["version"], 4);
+    // Repeating it writes nothing.
+    setup.store.import(team, vec![person(3)]).await.unwrap();
+    assert_eq!(setup.outbox().await.len(), 1);
+    setup.store.import(team, vec![person(7)]).await.unwrap();
+    let version = "SELECT version FROM person_distinct_ids WHERE team_id = $1
+                   AND distinct_id = 'b'";
+    assert_eq!(setup.number(version).await, 7);
+    setup.store.import(team, vec![person(2)]).await.unwrap();
+    assert_eq!(setup.number(version).await, 7);
+
+    // Events without a person arrived before their person was copied.
+    setup.apply(vec![personless("late", 0)]).await;
+    let late = copy(Uuid::from_u128(6), 0, &[("late", 1)], json!({}));
+    setup.store.import(team, vec![late]).await.unwrap();
+    let overrides = setup.latest("override", "distinct_id").await;
+    assert_eq!(overrides["late"]["person_id"], json!(Uuid::from_u128(6)));
+    assert_eq!(overrides["late"]["version"], 1);
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn a_copied_person_is_found_by_the_uuid_of_its_first_id() {
+    let setup = Setup::new().await;
+    let team = setup.team();
+    let uuid = person_uuid(team, "first");
+    let person = copy(uuid, 0, &[("second", 0)], json!({"a": 1}));
+    setup.store.import(team, vec![person]).await.unwrap();
+    let results = setup.apply(vec![change("first", 1, json!({"b": 1}))]).await;
+    assert_eq!(results[0].person_id, uuid);
+    let expected = Some((uuid, json!({"a": 1, "b": 1})));
+    assert_eq!(setup.now("first").await, expected);
+    assert_eq!(setup.now("second").await, expected);
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn sizes_at_the_limit() {
+    let setup = Setup::new().await;
+    let big = |n: usize| "x".repeat(n);
+    let mut second = change("p", 1, json!({"a": big(400_000)}));
+    second.unset = vec!["b".into()];
+    let changes = vec![
+        change("p", 0, json!({"a": 1, "b": big(400_000)})),
+        // Too large only without the `unset`.
+        second,
+        change("p", 2, json!({"c": big(400_000)})),
+        change("q", 3, json!({"d": big(400_000), "email": "q@example.com"})),
+        merge("p", 4, "q", MergeKind::Safe),
+        change("new", 5, json!({"a": big(MAX_PROPERTIES_BYTES)})),
+    ];
+    let results = setup.apply(changes).await;
+    let too_large: Vec<_> = results.iter().map(|result| result.too_large).collect();
+    assert_eq!(too_large, [false, false, true, false, false, true]);
+    let keys: Vec<_> = results[4].properties.keys().map(String::as_str).collect();
+    // The merge is done, and only what does not fit is left out.
+    assert_eq!(keys, ["$creator_event_uuid", "a", "email"]);
+    let new: Vec<_> = results[5].properties.keys().collect();
+    assert_eq!(new, ["$creator_event_uuid"]);
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn numbers_and_depth_that_jsonb_refuses() {
+    let setup = Setup::new().await;
+    let mut deep = json!(1);
+    for _ in 0..500 {
+        deep = json!([deep]);
+    }
+    let set = json!({"huge": 1.7e308, "tiny": 5e-324, "whole": 1e18, "deep": deep, "x": 1});
+    let results = setup.apply(vec![change("p", 0, set)]).await;
+    let (_, stored) = setup.now("p").await.unwrap();
+    assert_eq!(
+        stored,
+        plain(&results[0].properties),
+        "the event has what is stored"
+    );
+    assert_eq!(
+        (&stored["x"], &stored["whole"]),
+        (&json!(1), &json!(10_i64.pow(18)))
+    );
+    let again = setup.apply(vec![change("p", 1, stored)]).await;
+    assert_eq!(again[0].properties, results[0].properties);
+    assert_eq!(
+        setup.outbox().await.len(),
+        1,
+        "the same values are no change"
+    );
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn groups_are_written_once_and_only_if_they_change() {
+    let setup = Setup::new().await;
+    let group = |key: &str, set: Value| GroupChange {
+        type_index: 1,
+        key: key.into(),
+        set: object(set),
+        timestamp: at(0),
+    };
+    let changes = vec![
+        group("b", json!({"x": 1, "y": {"z": [1]}})),
+        group("a", json!({})),
+        group("b", json!({"x": 2})),
+    ];
+    for _ in 0..2 {
+        setup
+            .store
+            .apply_groups(setup.team(), changes.clone())
+            .await
+            .unwrap();
+        // The second time `x` changes to 1 and back to 2.
+    }
+    let rows = setup.latest("group", "group_key").await;
+    assert_eq!(rows["b"]["properties"], r#"{"x":2,"y":{"z":[1]}}"#);
+    assert_eq!(rows["a"]["properties"], "{}");
+    let before = setup.outbox().await.len();
+    let same = vec![group("b", json!({"x": 2, "y": {"z": [1]}}))];
+    setup.store.apply_groups(setup.team(), same).await.unwrap();
+    assert_eq!(setup.outbox().await.len(), before);
+    setup.finish().await;
+}

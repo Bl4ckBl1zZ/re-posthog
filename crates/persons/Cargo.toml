@@ -30,6 +30,7 @@ tracing.workspace = true
 utoipa-axum.workspace = true
 utoipa.workspace = true
 uuid.workspace = true
+zstd.workspace = true
 
 [dev-dependencies]
 app-core = { workspace = true, features = ["testing"] }
