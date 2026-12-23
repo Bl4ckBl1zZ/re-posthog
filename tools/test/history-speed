@@ -9,7 +9,7 @@
 # SLOW=240 is how many seconds the copy runs with the default speed limit before it is
 # interrupted. The rest has no limit. Needs 1 GB of disk per million events, and fails at
 # MOST_DISK_MB=60000. OLD_CPUS and OLD_MEMORY make the source smaller on a machine that others
-# use too: with 1536m everything together needs less than 6 GB.
+# use too: with 2g everything together needs less than 6 GB.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 old=rewrite-$LANE-source-ch new=history-speed-$LANE app=history-speed-$LANE-app
