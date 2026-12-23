@@ -7310,7 +7310,7 @@ export interface components {
             base_version: number;
             /** @description Stays as it was if left out. `null` removes it. */
             config?: Record<string, never> | null;
-            /** @description Changes to the text, instead of `prompt`. */
+            /** @description Changes to the text, instead of `prompt`. At most 100. */
             edits?: components["schemas"]["Edit"][] | null;
             prompt?: Record<string, never> | null;
             version_description?: string | null;
@@ -8449,7 +8449,9 @@ export interface components {
             version_description?: string | null;
         };
         PromptList: {
+            /** Format: int64 */
             count: number;
+            /** @description Address of the next page. With many long texts a page has fewer than `limit`. */
             next?: string | null;
             previous?: string | null;
             results: components["schemas"]["Prompt"][];
@@ -8771,7 +8773,7 @@ export interface components {
             prompt: components["schemas"]["Prompt"];
             /** @description Prompts that contain this one, in the newest version or in one with a label. */
             referenced_by: components["schemas"]["Reference"][];
-            /** @description The newest first, at most 1000. */
+            /** @description The newest first, at most 1000, and fewer if they are long. */
             versions: components["schemas"]["Prompt"][];
         };
         Response: {

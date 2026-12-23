@@ -15044,7 +15044,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "minimum": 0
+              "format": "int64"
             }
           },
           {
@@ -15053,7 +15053,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "minimum": 0
+              "format": "int64"
             }
           },
           {
@@ -31613,7 +31613,7 @@
             "items": {
               "$ref": "#/components/schemas/Edit"
             },
-            "description": "Changes to the text, instead of `prompt`."
+            "description": "Changes to the text, instead of `prompt`. At most 100."
           },
           "prompt": {
             "type": [
@@ -35241,13 +35241,14 @@
         "properties": {
           "count": {
             "type": "integer",
-            "minimum": 0
+            "format": "int64"
           },
           "next": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Address of the next page. With many long texts a page has fewer than `limit`."
           },
           "previous": {
             "type": [
@@ -36194,7 +36195,7 @@
             "items": {
               "$ref": "#/components/schemas/Prompt"
             },
-            "description": "The newest first, at most 1000."
+            "description": "The newest first, at most 1000, and fewer if they are long."
           }
         }
       },

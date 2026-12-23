@@ -447,6 +447,71 @@ async fn prompts() {
 }
 
 #[tokio::test]
+async fn long_lists_of_prompts() {
+    let api = Api::start().await;
+    // 30 prompts with 1 MB each, and one of them with 30 versions.
+    let texts = "INSERT INTO ai_prompts (team_id, name, version, prompt, config) \
+        SELECT $1, 'long-' || lpad(n::text, 2, '0'), v, to_jsonb('No ' || n || repeat('x', 999000)), '{\"a\": 1}' \
+        FROM generate_series(1, 30) n CROSS JOIN generate_series(1, 30) v WHERE v = 1 OR n = 1";
+    sqlx::query(texts)
+        .bind(api.team)
+        .execute(&api.context.postgres)
+        .await
+        .unwrap();
+    let names = |page: &Value| -> Vec<String> {
+        let rows = page["results"].as_array().unwrap().iter();
+        rows.map(|one| one["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let first = api.get("llm_prompts/").await;
+    let shown = names(&first).len();
+    assert!((16..30).contains(&shown), "{shown} texts of 1 MB");
+    assert_eq!(first["count"], 30);
+    assert_eq!(first["results"][0]["version"], 30);
+    assert_eq!(first["results"][0]["config"]["a"], 1);
+    let next = first["next"].as_str().unwrap();
+    assert!(next.contains(&format!("offset={shown}")), "{next}");
+    let rest = api.get(&format!("llm_prompts/?offset={shown}")).await;
+    assert_eq!(names(&rest).len(), 30 - shown);
+    assert_eq!(rest["next"], Value::Null);
+
+    let none = api.get("llm_prompts/?content=none").await;
+    assert_eq!((names(&none).len(), &none["next"]), (30, &Value::Null));
+    let one = &none["results"][0];
+    assert!(one.get("prompt").is_none() && one.get("prompt_preview").is_none());
+    let some = api
+        .get("llm_prompts/?content=preview&limit=2&offset=1&search=LONG-")
+        .await;
+    assert_eq!(names(&some), ["long-02", "long-03"]);
+    assert_eq!(some["count"], 30);
+    let preview = some["results"][0]["prompt_preview"].as_str().unwrap();
+    assert!(preview.starts_with("No 2x") && preview.len() == 160);
+    let by_text = api.get("llm_prompts/?content=none&search=no%207x").await;
+    assert_eq!(names(&by_text), ["long-07"]);
+    let nothing = api.get("llm_prompts/?content=none&search=%25%25").await;
+    assert_eq!((&nothing["count"], names(&nothing).len()), (&json!(0), 0));
+    let past = api.get("llm_prompts/?content=none&offset=50").await;
+    assert_eq!((&past["count"], names(&past).len()), (&json!(30), 0));
+
+    let detail = api.get("llm_prompts/resolve/name/long-01/").await;
+    let versions = detail["versions"].as_array().unwrap();
+    assert!((16..30).contains(&versions.len()), "{}", versions.len());
+    assert_eq!(
+        (&versions[0]["version"], &detail["has_more"]),
+        (&json!(30), &json!(true))
+    );
+
+    let edits = vec![json!({"old": "No 2x", "new": "No 2x"}); 101];
+    let path = "llm_prompts/name/long-02/";
+    let many = json!({"base_version": 1, "edits": edits});
+    let (status, error) = api.call("PATCH", path, many).await;
+    assert_eq!((status, &error["attr"]), (400, &json!("edits")), "{error}");
+    let some = json!({"base_version": 1, "edits": edits[..100]});
+    assert_eq!(api.call("PATCH", path, some).await.0, 200);
+}
+
+#[tokio::test]
 async fn prompts_in_prompts() {
     let api = Api::start().await;
     let make = async |name: &str, prompt: Value| {
