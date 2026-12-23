@@ -76,10 +76,14 @@ fn parked_files(context: &Context) -> usize {
         .count()
 }
 
-/// Until the parked events are stored too.
+/// Until the parked events are stored too, after a restart.
 async fn settle(world: &World) {
+    let mut consumer = Consumer::open(world.context.clone(), impatient()).await;
+    go_on(&mut consumer, world).await;
+}
+
+async fn go_on(consumer: &mut Consumer, world: &World) {
     let work = async {
-        let mut consumer = Consumer::open(world.context.clone(), impatient()).await;
         while !is_drained(&*world.context.log).await || parked_files(&world.context) > 0 {
             consumer.step().await;
         }
@@ -314,15 +318,21 @@ async fn a_team_whose_persons_fail_holds_up_nobody_else() {
                 _ => world.team.id.0,
             };
             flaky.broken.lock().unwrap().insert((call, id));
+            // Without a restart, which would forget what the consumer has in memory.
+            let mut consumer = Consumer::open(world.context.clone(), impatient()).await;
             for n in 0..3 {
                 send_all_kinds(&world, n).await;
-                drain(&world.context, impatient()).await;
+                while !is_drained(&*world.context.log).await {
+                    consumer.step().await;
+                }
             }
             assert_eq!(stored(&world.context, &world.other).await.len(), 9);
             let early = stored(&world.context, &world.team).await;
             assert!(early.is_empty(), "{call}: {early:?}");
             flaky.broken.lock().unwrap().clear();
-            settle(&world).await;
+            go_on(&mut consumer, &world).await;
+            // Two of the three kinds of events change a person.
+            assert_eq!(persons.changes(), 12, "{call}: each once");
             let names = |rows: Vec<support::Stored>| -> Vec<_> {
                 rows.into_iter()
                     .map(|row| (row.event, row.group_0))
@@ -385,10 +395,13 @@ async fn what_is_stored_already_is_not_stored_again() {
             .lock()
             .unwrap()
             .insert(("apply", world.team.id.0));
-        drain(&world.context, impatient()).await;
+        let mut consumer = Consumer::open(world.context.clone(), impatient()).await;
+        while !is_drained(&*world.context.log).await {
+            consumer.step().await;
+        }
         assert_eq!(stored(&world.context, &world.other).await.len(), 10);
         flaky.broken.lock().unwrap().clear();
-        settle(&world).await;
+        go_on(&mut consumer, &world).await;
         for team in [&world.team, &world.other] {
             let rows = stored(&world.context, team).await;
             assert_eq!(rows.len(), 10, "{faults:?}: each once");
@@ -396,6 +409,52 @@ async fn what_is_stored_already_is_not_stored_again() {
             assert_eq!(person.properties["last"], 9);
         }
     }
+}
+
+/// A large batch needs several inserts, and the process dies after the first. Then the
+/// persons fail, so the rest is decided about again. It must not pass for a repeat of
+/// what was stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_rest_of_a_large_parked_batch_is_stored() {
+    let (mut world, teams, persons) = broken_world().await;
+    persons.allows_fewer.store(true, SeqCst);
+    let flaky = FlakyPersons::new(persons.clone());
+    world.context.persons = flaky.clone();
+    let large = json!({"$set": {"large": "x".repeat(50_000)}});
+    let mut events = vec![event(&world.team, "e", "d", 0, &large)];
+    events.extend((1..40).map(|n| event(&world.team, "e", "d", n, &json!({}))));
+    append(&*world.context.log, &events).await;
+    drain(&world.context, impatient()).await;
+    assert_eq!(parked_files(&world.context), 1);
+    teams.broken.lock().unwrap().clear();
+    let options = Options {
+        insert_bytes: 500_000,
+        ..impatient()
+    };
+    let faults = [Fault::None, Fault::Slow(Duration::from_secs(60))];
+    let proxy = Faults::start(&world.context.config.clickhouse.url, faults).await;
+    let context = support::with_clickhouse(&world.context, &proxy.url);
+    let mut consumer = Consumer::open(context, options.clone()).await;
+    tokio::select! {
+        () = go_on(&mut consumer, &world) => panic!("it is not held up"),
+        () = async {
+            while proxy.left() > 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        } => {}
+    }
+    let first = stored(&world.context, &world.team).await.len();
+    assert!((1..40).contains(&first), "{first}");
+    let broken = ("apply", world.team.id.0);
+    flaky.broken.lock().unwrap().insert(broken);
+    let calls = flaky.calls("apply");
+    let mut consumer = Consumer::open(world.context.clone(), options).await;
+    while flaky.calls("apply") == calls {
+        consumer.step().await;
+    }
+    flaky.broken.lock().unwrap().clear();
+    go_on(&mut consumer, &world).await;
+    assert_eq!(stored(&world.context, &world.team).await.len(), 40);
 }
 
 /// At the limit the log is the better place to wait.

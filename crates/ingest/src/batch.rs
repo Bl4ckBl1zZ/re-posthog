@@ -474,6 +474,7 @@ impl Consumer {
     async fn decide(&mut self, events: &[Event], found: Option<Found>) -> (Plan, Fresh) {
         let mut plan = Plan {
             decided_at: Utc::now(),
+            nonce: rand::random(),
             ..Plan::default()
         };
         let mut fresh = vec![];
@@ -626,6 +627,8 @@ impl Consumer {
         } = ready;
         let count = pending.len();
         let limit = self.options.insert_bytes;
+        let nonce = plan.nonce;
+        let part = |insert: usize| format!("{token}/{nonce:08x}/{insert}");
         let is_split = !plan.splits.is_empty();
         let mut rows = Rows::default();
         let mut insert = 0;
@@ -645,8 +648,7 @@ impl Consumer {
             // One token must always mean the same rows. So where an insert ends is kept
             // before it is sent, and later attempts follow that.
             while plan.splits.get(insert).is_some_and(|next| offset >= *next) {
-                self.send(std::mem::take(&mut rows), &format!("{token}/{insert}"))
-                    .await;
+                self.send(std::mem::take(&mut rows), &part(insert)).await;
                 insert += 1;
             }
             let is_last = !plan.is_closed && insert == plan.splits.len();
@@ -654,8 +656,7 @@ impl Consumer {
                 plan.splits.push(offset);
                 let save = async |_| self.plan_file.save(token, plan).await;
                 until_done("plan", self.options.retry, save).await;
-                self.send(std::mem::take(&mut rows), &format!("{token}/{insert}"))
-                    .await;
+                self.send(std::mem::take(&mut rows), &part(insert)).await;
                 insert += 1;
             }
             for notice in &built.notices {
@@ -729,11 +730,7 @@ impl Consumer {
             until_done("plan", self.options.retry, save).await;
         }
         let is_split = is_split || insert > 0;
-        let last = if is_split {
-            format!("{token}/{insert}")
-        } else {
-            token.into()
-        };
+        let last = if is_split { part(insert) } else { token.into() };
         self.send(rows, &last).await;
         for event in live_events {
             self.context.live.send(event);

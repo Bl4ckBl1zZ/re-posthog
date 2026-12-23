@@ -47,6 +47,9 @@ pub struct Plan {
     /// The last insert may have been sent, so it must not be split any more. Kept only
     /// for batches that come near the limit.
     pub is_closed: bool,
+    /// Random, and part of the tokens of those inserts. If the batch is decided about
+    /// again, they have other rows, which must not pass for a repeat of these.
+    pub nonce: u32,
     /// The date of what has no time of its own.
     pub decided_at: DateTime<Utc>,
 }

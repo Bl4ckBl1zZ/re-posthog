@@ -630,8 +630,9 @@ async fn an_insert_that_was_sent_never_changes() {
     let one = async |(passed, limit): (usize, usize)| {
         let world = world(|_| {}).await;
         let large = json!({"$set": {"large": "x".repeat(50_000)}});
+        // Seven inserts. The last one has enough rows to be split as well.
         let mut events = vec![event(&world.team, "e", "user", 0, &large)];
-        events.extend((1..60).map(|n| event(&world.team, "e", "user", n, &json!({}))));
+        events.extend((1..66).map(|n| event(&world.team, "e", "user", n, &json!({}))));
         append(&*world.context.log, &events).await;
         let mut faults = vec![Fault::None; passed];
         faults.extend([Fault::NoAnswer, Fault::Slow(Duration::from_secs(60))]);
@@ -655,7 +656,7 @@ async fn an_insert_that_was_sent_never_changes() {
         };
         drain(&world.context, options).await;
         let rows = stored(&world.context, &world.team).await.len();
-        assert_eq!(rows, 60, "after {passed} inserts, then {limit}");
+        assert_eq!(rows, 66, "after {passed} inserts, then {limit}");
     };
     futures::stream::iter(cases)
         .for_each_concurrent(4, one)
