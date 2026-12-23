@@ -70,7 +70,7 @@ export async function seedLarge(stack: Stack, accounts: Accounts, size: Size) {
   await stack.clickhouse(`INSERT INTO person_overrides (team_id, distinct_id, person_id, version, is_deleted)
     SELECT ${team.id}, toString(${uuidOf("anonymous")}), ${uuidOf("person")}, 1700000000000000, 0
     FROM (SELECT 2 * (number + 1) AS n FROM numbers(${size.overrides}))`);
-  const part = 2_500_000;
+  const part = 1_000_000;
   for (let from = 0; from < size.events; from += part) {
     await stack.clickhouse(`INSERT INTO events (team_id, uuid, event, distinct_id, timestamp, created_at, properties, elements_chain,
         person_id, person_created_at, person_properties, person_mode, group_0, session_id, historical_migration, version)
@@ -85,6 +85,6 @@ export async function seedLarge(stack: Stack, accounts: Accounts, size: Size) {
         concat('0197c5a0-0000-7000-8000-', leftPad(toString(n), 12, '0')) AS session, false, toUnixTimestamp64Micro(at)
       FROM (SELECT number, 1 + toUInt64(pow(cityHash64(number) % 1000000007 / 1000000007, 2) * ${size.persons - 1}) AS n,
           n % 2 = 0 AND number % 3 = 0 AS is_anonymous FROM numbers(${from}, ${Math.min(part, size.events - from)}))
-      SETTINGS max_partitions_per_insert_block = 0`);
+      SETTINGS max_partitions_per_insert_block = 0, max_threads = 3, max_block_size = 16384, min_insert_block_size_rows = 200000, min_insert_block_size_bytes = 100000000`);
   }
 }

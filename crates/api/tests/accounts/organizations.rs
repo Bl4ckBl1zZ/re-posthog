@@ -340,6 +340,7 @@ async fn environment_settings() {
         "name": "Live", "timezone": "Europe/Berlin", "week_start_day": 1, "anonymize_ips": true,
         "person_properties_current": false, "person_processing_opt_out": true,
         "cookieless_enabled": true, "drop_events_older_than_seconds": 3600,
+        "event_retention_days": 400,
         "session_recording_opt_in": true, "replay_retention_days": 90,
         "test_account_filters": [{ "key": "email" }], "path_cleaning_filters": [{ "alias": "x" }],
         "app_urls": ["https://a.example"],
@@ -353,10 +354,12 @@ async fn environment_settings() {
         assert_eq!(stored[name], *value, "{name}");
     }
     let clear = json!({
-        "drop_events_older_than_seconds": null, "settings": { "surveys_opt_in": null }
+        "drop_events_older_than_seconds": null, "event_retention_days": null,
+        "settings": { "surveys_opt_in": null }
     });
     let cleared = patch(clear).await.expect(200).body;
     assert!(cleared["drop_events_older_than_seconds"].is_null());
+    assert!(cleared["event_retention_days"].is_null());
     assert_eq!(cleared["settings"], json!({ "autocapture_opt_out": true }));
     assert_eq!(cleared["name"], "Live");
 }

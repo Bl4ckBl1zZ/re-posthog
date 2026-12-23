@@ -629,6 +629,8 @@ pub struct Environment {
     person_processing_opt_out: bool,
     cookieless_enabled: bool,
     drop_events_older_than_seconds: Option<i64>,
+    /// Older events are deleted every day. Null keeps them all.
+    event_retention_days: Option<i32>,
     /// Record sessions.
     session_recording_opt_in: bool,
     replay_retention_days: i32,
@@ -655,7 +657,7 @@ async fn environment(
              person_properties_current, person_processing_opt_out, cookieless_enabled,
              CASE WHEN isfinite(drop_events_older_than)
                  THEN extract(epoch FROM drop_events_older_than)::bigint
-             END AS drop_seconds,
+             END AS drop_seconds, event_retention_days,
              replay_enabled, replay_retention_days, test_account_filters,
              path_cleaning_filters, array_remove(app_urls, NULL) AS app_urls, ingested_event,
              settings, created_at
@@ -679,6 +681,7 @@ async fn environment(
         person_processing_opt_out: row.try_get("person_processing_opt_out")?,
         cookieless_enabled: row.try_get("cookieless_enabled")?,
         drop_events_older_than_seconds: setting(row, id, "drop_seconds", None),
+        event_retention_days: row.try_get("event_retention_days")?,
         session_recording_opt_in: row.try_get("replay_enabled")?,
         replay_retention_days: row.try_get("replay_retention_days")?,
         test_account_filters: setting(row, id, "test_account_filters", json!([])),
@@ -720,6 +723,11 @@ pub struct UpdateEnvironment {
     #[serde(default, deserialize_with = "nullable")]
     #[schema(value_type = Option<i64>)]
     drop_events_older_than_seconds: Option<Option<i64>>,
+    /// 1 to 36,500. Older events are deleted for good, the first time within a day.
+    /// Null keeps them all.
+    #[serde(default, deserialize_with = "nullable")]
+    #[schema(value_type = Option<i32>)]
+    event_retention_days: Option<Option<i32>>,
     session_recording_opt_in: Option<bool>,
     replay_retention_days: Option<i32>,
     #[schema(value_type = Option<Vec<Object>>)]
@@ -767,6 +775,13 @@ impl UpdateEnvironment {
             }
             target.drop_events_older_than_seconds = seconds;
             changed.push("drop_events_older_than_seconds");
+        }
+        if let Some(days) = self.event_retention_days {
+            if days.is_some_and(|days| !(1..=36_500).contains(&days)) {
+                return Err(ApiError::invalid("event_retention_days", "Use 1 to 36500."));
+            }
+            target.event_retention_days = days;
+            changed.push("event_retention_days");
         }
         if let Some(days) = self.replay_retention_days {
             if !(1..=3650).contains(&days) {
@@ -891,7 +906,8 @@ pub async fn update_environment(
              replay_enabled = $10, replay_retention_days = $11,
              test_account_filters = coalesce($12, test_account_filters),
              path_cleaning_filters = coalesce($13, path_cleaning_filters),
-             app_urls = coalesce($14, app_urls), settings = coalesce($15, settings)
+             app_urls = coalesce($14, app_urls), settings = coalesce($15, settings),
+             event_retention_days = $17
          WHERE id = $1",
     )
     .bind(id)
@@ -913,6 +929,7 @@ pub async fn update_environment(
     .bind(sent("app_urls").then_some(&new.app_urls))
     .bind(sent("settings").then_some(&new.settings))
     .bind(sent("drop_events_older_than_seconds"))
+    .bind(new.event_retention_days)
     .execute(&mut *db)
     .await?;
     let detail = json!({ "fields": changed });

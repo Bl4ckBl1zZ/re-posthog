@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use app_core::jobs::JobError;
 use app_core::log::{Consumer, Start, Stream};
 use app_core::migration;
 use app_core::persons::{MergeKind, PersonStore, person_uuid};
@@ -14,7 +15,7 @@ use uuid::Uuid;
 use super::outbox::rows;
 use super::support::{Setup, change, merge, personless};
 use crate::edit::{self, Selection};
-use crate::{erase, fold, outbox};
+use crate::{erase, expire, fold, outbox};
 
 pub async fn insert(setup: &Setup, events: Vec<Value>) {
     let data: Vec<_> = events.iter().map(Value::to_string).collect();
@@ -53,13 +54,66 @@ pub async fn erase_all(setup: &Setup) {
         let handler = crate::jobs()
             .into_iter()
             .find(|handler| handler.kind() == job.kind);
-        let stop = CancellationToken::new();
-        handler
-            .unwrap()
-            .run(&setup.context, job.payload, stop)
-            .await
-            .unwrap();
+        let handler = handler.unwrap();
+        // Like the worker, which tries a job again that asks for it.
+        for left in (0..5).rev() {
+            let stop = CancellationToken::new();
+            let run = handler.run(&setup.context, job.payload.clone(), stop);
+            match run.await {
+                Err(JobError::Retry(_)) if left > 0 => {}
+                done => {
+                    done.unwrap();
+                    break;
+                }
+            }
+        }
     }
+}
+
+#[tokio::test]
+async fn events_expire_only_where_someone_asked_for_it() {
+    let setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    let person = Uuid::new_v4();
+    let now: DateTime<Utc> = "2026-12-23T15:00:00Z".parse().unwrap();
+    let days = |n: i64| now - TimeDelta::days(n);
+    let events = [
+        ("old", days(11)),
+        ("last moment", "2026-12-12T23:59:59.999Z".parse().unwrap()),
+        ("first moment", "2026-12-13T00:00:00Z".parse().unwrap()),
+        ("new", days(1)),
+    ];
+    let mut rows = vec![];
+    for team in [setup.team(), setup.teams[1].id] {
+        for (name, at) in &events {
+            let mut row = event(&setup, name, "p", person, *at);
+            row["team_id"] = json!(team);
+            rows.push(row);
+        }
+    }
+    insert(&setup, rows).await;
+    let stop = CancellationToken::new();
+    let expire = async || expire::expire(&setup.context, now, &stop).await;
+    expire().await.map_err(|error| error.0).unwrap();
+    assert_eq!(names(&setup).await.len(), 4);
+
+    setup
+        .execute("UPDATE teams SET event_retention_days = 10 WHERE id = $1")
+        .await;
+    // Again changes nothing.
+    for _ in 0..2 {
+        expire().await.map_err(|error| error.0).unwrap();
+        assert_eq!(names(&setup).await, ["first moment", "new"]);
+    }
+    let other = "SELECT toInt32(count()) AS n FROM events WHERE team_id = {team:Int64}";
+    let other = setup
+        .context
+        .clickhouse
+        .statement(other)
+        .param("team", setup.teams[1].id);
+    let other: Vec<Value> = other.rows().await.unwrap();
+    assert_eq!(other, [json!({"n": 4})]);
+    setup.finish().await;
 }
 
 #[tokio::test]

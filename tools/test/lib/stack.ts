@@ -66,8 +66,8 @@ export interface Options {
   diskGb?: number;
   /** Limit for the three together. */
   limits?: { cpus: number; memoryMb: number };
-  /** Of Postgres alone. 1 GB if not given. */
-  postgresMb?: number;
+  /** Limits of single services, in MB. */
+  memory?: Partial<Record<Service, number>>;
 }
 
 export interface Usage {
@@ -77,6 +77,9 @@ export interface Usage {
   anonymousMb: number;
   writtenMb: number;
 }
+
+/** Those that the product ships. */
+const POSTGRES_SETTINGS = [...readFileSync(new URL("../../../deploy/compose.yml", import.meta.url), "utf8").matchAll(/^ +- (-c\w+=\S+)$/gm)].map((match) => match[1]);
 
 const dir = join(LANE_DIR, "stack");
 const mount = join(dir, "disk");
@@ -138,11 +141,11 @@ export class Stack {
     const config = join(dir, "clickhouse.xml");
     writeFileSync(config, readFileSync(new URL("./clickhouse.xml", import.meta.url)));
     await Promise.all([
-      this.container("postgres", `${this.options.postgresMb ?? 1024}m`, [
-        "--shm-size", "256m",
+      this.container("postgres", "1g", [
+        "--shm-size", "128m",
         "-e", "POSTGRES_USER=dev", "-e", "POSTGRES_PASSWORD=dev", "-e", "POSTGRES_DB=analytics",
         "-v", `${mount}/postgres:/var/lib/postgresql`,
-        POSTGRES_IMAGE, "postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=60",
+        POSTGRES_IMAGE, "postgres", ...POSTGRES_SETTINGS,
       ]),
       this.container("clickhouse", "3g", [
         "--ulimit", "nofile=262144:262144",
@@ -198,7 +201,7 @@ export class Stack {
   private async container(service: Service, memory: string, args: string[]) {
     const id = await run("docker", [
       "run", "-d", "--name", name(service), "--label", "job=rewrite", "--label", `lane=${LANE}`,
-      "--memory", memory, "--network", network, "--ip", addresses[service], "--cgroup-parent", slice, ...args,
+      "--memory", this.options.memory?.[service] ? `${this.options.memory[service]}m` : memory, "--network", network, "--ip", addresses[service], "--cgroup-parent", slice, ...args,
     ]);
     this.paths[service] = `/sys/fs/cgroup/${slice}/docker-${id.trim()}.scope`;
   }

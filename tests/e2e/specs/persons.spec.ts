@@ -44,10 +44,11 @@ test("changes, merges, splits and deletes a person", async ({ page, data }) => {
   await expect(page).toHaveURL(/\/persons\/[0-9a-f-]{36}/);
 
   await page.getByRole("button", { name: "Add property" }).click();
-  await page.getByLabel("Name").fill("seats");
-  await page.getByLabel("Kind").click();
+  const form = page.getByRole("dialog");
+  await form.getByRole("textbox", { name: "Name" }).fill("seats");
+  await form.getByLabel("Kind").click();
   await page.getByRole("option", { name: "Number" }).click();
-  await page.getByLabel("Value").fill("12");
+  await form.getByLabel("Value").fill("12");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByRole("row", { name: /^seats 12/ })).toBeVisible();
   await page.getByRole("button", { name: "Remove seats" }).click();
@@ -90,6 +91,12 @@ test("groups, their events and people", async ({ page, data, shot }) => {
   await page.getByRole("tab", { name: "Events" }).click();
   await expect(page.getByRole("button", { name: "order placed" })).toHaveCount(1);
   await page.getByRole("tab", { name: "People" }).click();
+  // Properties of persons reach the queries within a few seconds.
+  await expect(async () => {
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await expect(page.getByRole("link", { name: "ann@example.test" })).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 15_000 });
+  await expect(page.getByRole("link", { name: "ben@example.test" })).toBeHidden();
   await page.getByRole("link", { name: "ann@example.test" }).click();
   await expect(page.getByRole("heading", { name: "ann@example.test" })).toBeVisible();
 });

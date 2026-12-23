@@ -264,6 +264,8 @@ fn cases() -> Vec<Case> {
                 json!({ "timezone": "Mars/Base" }),
                 json!({ "week_start_day": 2 }),
                 json!({ "drop_events_older_than_seconds": 0 }),
+                json!({ "event_retention_days": 0 }),
+                json!({ "event_retention_days": 40_000 }),
                 json!({ "replay_retention_days": 0 }),
                 json!({ "test_account_filters": {} }),
                 json!({ "app_urls": ["a\nb"] }),

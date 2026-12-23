@@ -16,6 +16,8 @@ const SIZE: Size = quick
 /** Nobody waits longer than this. */
 const MOST_MS = 2000;
 const RATE = 500;
+/** As in deploy/compose.yml. */
+const MEMORY = { app: 768, postgres: 512, clickhouse: 2048 };
 const LIMITS = { cpus: 2, memoryMb: 4096 };
 
 const directory = results("persons");
@@ -28,7 +30,7 @@ const say = (line: string) => {
 const began = Date.now();
 const clock = () => `${((Date.now() - began) / 1000).toFixed(0)} s`;
 
-const stack = await Stack.start({ ...app, diskGb: 30, postgresMb: 512 });
+const stack = await Stack.start({ ...app, diskGb: 30, memory: MEMORY });
 try {
   const accounts = await seedAccounts(stack, ["Large", "Second", "Third", "Fourth"]);
   const [team] = accounts.teams;
@@ -222,7 +224,8 @@ try {
   if (traffic.sent / seconds < RATE * 0.97) problems.push("the traffic was slower than planned");
 } catch (error) {
   problems.push(String(error));
-  console.log((await stack.logs("app", 40)).slice(-6000));
+  console.log(`processes killed for lack of memory: ${stack.outOfMemoryKills()}`);
+  for (const service of SERVICES) console.log(`--- ${service}\n${(await stack.logs(service, 40)).slice(-4000)}`);
 } finally {
   for (const service of SERVICES) writeFileSync(join(directory, `${service}.log`), await stack.logs(service, 2000));
   await Stack.clean();

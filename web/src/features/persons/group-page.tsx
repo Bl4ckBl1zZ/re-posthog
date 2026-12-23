@@ -124,7 +124,7 @@ function GroupPeople({ index, group, name }: { index: number; group: string; nam
     },
   })
   const columns: Column<PersonRow>[] = [
-    { id: 'name', header: 'Person', cell: ([, email, own, id]) => <span className="font-medium wrap-anywhere">{email ?? own ?? id}</span> },
+    { id: 'name', header: 'Person', cell: ([, email, own, id]) => <span className="font-medium wrap-anywhere">{email || own || id}</span> },
     { id: 'seen', header: 'Last seen', belowOnPhone: true, cell: (row) => <TimeAgo value={row[4]} />, sortValue: (row) => row[4] },
     { id: 'events', header: 'Events', align: 'right', cell: (row) => row[5].toLocaleString('en'), sortValue: (row) => row[5] },
   ]
