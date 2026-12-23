@@ -116,13 +116,15 @@ const OPEN: [&str; 3] = [
 ];
 
 /// Change nothing, so a key that may only read can use them.
-const READS: [&str; 23] = [
+const READS: [&str; 25] = [
     "POST /api/projects/{team_id}/persons/batch_by_distinct_ids",
     "POST /api/projects/{team_id}/persons/batch_by_uuids",
     "POST /api/projects/{team_id}/logs/query",
     "POST /api/projects/{team_id}/logs/sparkline",
     "POST /api/projects/{team_id}/logs/count",
     "POST /api/projects/{team_id}/logs/facet_values",
+    "POST /api/projects/{team_id}/logs/alert_query",
+    "POST /api/projects/{team_id}/logs/patterns",
     "POST /api/projects/{team_id}/tracing/spans/query",
     "POST /api/projects/{team_id}/tracing/spans/trace/{trace_id}",
     "POST /api/projects/{team_id}/tracing/spans/sparkline",
@@ -180,6 +182,10 @@ fn body_for(route: &str) -> Option<Value> {
         }
         "POST /api/projects/{team_id}/annotations" => json!({ "content": "A note" }),
         "POST /api/projects/{team_id}/cohorts" => json!({ "name": "A list", "is_static": true }),
+        "POST /api/projects/{team_id}/logs/sampling_rules" => json!({
+            "name": "Health", "rule_type": "path_drop",
+            "config": { "patterns": ["^/health"] },
+        }),
         "POST /api/projects/{team_id}/dashboard_templates/" => {
             json!({ "template_name": "A template", "tiles": [{ "type": "TEXT", "body": "Hi" }] })
         }
