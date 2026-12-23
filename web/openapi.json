@@ -89,7 +89,7 @@
         "tags": [
           "environments"
         ],
-        "summary": "Needs an admin of the organisation. The last environment of a project can only\ngo with the project. Captured events are not removed by this.",
+        "summary": "Needs an admin of the organisation. It is gone at once, and its data is deleted after\na day, in which an instance admin can bring it back. The first environment of a\nproject has the dashboards and insights of all, so it can only go with the project,\nlike the last one.",
         "operationId": "deleteEnvironment",
         "parameters": [
           {

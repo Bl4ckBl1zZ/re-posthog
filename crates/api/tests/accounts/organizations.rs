@@ -294,16 +294,17 @@ async fn projects_and_environments() {
     assert_eq!(paged["results"][0]["id"], second["id"]);
     assert_eq!(paged["count"], 2);
 
-    // Two at the same time: one environment stays.
+    // Two at the same time: the first environment stays.
     let one = format!("/api/environments/{id}/");
     let two = format!("/api/environments/{}/", second["id"]);
     let (a, b) = tokio::join!(
         server.call(who, "DELETE", &one, Value::Null),
         server.call(who, "DELETE", &two, Value::Null),
     );
-    let mut statuses = [a.status.as_u16(), b.status.as_u16()];
-    statuses.sort_unstable();
-    assert_eq!(statuses, [204, 409]);
+    // The first one, because dashboards belong to it, or because it is the only one by now.
+    assert!([400, 409].contains(&a.status.as_u16()), "{}", a.body);
+    b.expect(204);
+    server.get(who, &one).await.expect(200);
     server
         .call(who, "DELETE", &path, Value::Null)
         .await
