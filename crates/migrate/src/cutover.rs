@@ -147,6 +147,8 @@ pub async fn by_hand(target: &TargetProgress) -> Result<String, CopyError> {
          AND (t.team_id IS NULL OR teams.id IS NOT NULL) \
          AND NOT EXISTS (SELECT 1 FROM alerts x WHERE t.entity IN ('alerts', 'logs_alerts') \
              AND x.id::text = t.id AND x.moved_note IS NULL) \
+         AND NOT EXISTS (SELECT 1 FROM users x WHERE t.entity = 'users' \
+             AND x.id::text = t.id AND x.password_hash IS NOT NULL) \
          AND NOT EXISTS (SELECT 1 FROM subscriptions x WHERE t.entity = 'subscriptions' \
              AND x.id::text = t.id AND (x.moved_note IS NULL OR x.deleted)) \
          AND NOT EXISTS (SELECT 1 FROM destinations x WHERE t.entity = 'destinations' \

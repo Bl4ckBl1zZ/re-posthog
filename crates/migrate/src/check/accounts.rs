@@ -875,6 +875,15 @@ pub async fn sign_in(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
     }];
     look(ctx, section, &list).await?;
 
+    let only_passkey = only_passkey(ctx, section).await?;
+    let mut users = users;
+    for user in users
+        .iter_mut()
+        .filter(|user| only_passkey.contains(&user.0))
+    {
+        // The copy leaves it out.
+        user.1 = "!".into();
+    }
     let mut passkeys: BTreeSet<i64> = BTreeSet::new();
     if ctx.has_table("posthog_webauthncredential") {
         let verified = column(ctx, "posthog_webauthncredential", "verified", "true");
@@ -908,15 +917,6 @@ pub async fn sign_in(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
         .iter()
         .map(|(provider, users)| vec![json!(provider), json!(users.len())]);
     section.table("Social logins", &["provider", "users"], rows.collect());
-    let only_passkey = only_passkey(ctx, section).await?;
-    let mut users = users;
-    for user in users
-        .iter_mut()
-        .filter(|user| only_passkey.contains(&user.0))
-    {
-        // The copy leaves it out.
-        user.1 = "!".into();
-    }
     without_password(section, &users, &social, &passkeys);
     if ctx
         .schema
