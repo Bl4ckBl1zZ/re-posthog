@@ -495,6 +495,41 @@ async fn accepted_findings_stop_no_more() {
     assert_eq!((run.code, ids(&run.report()).len()), (4, 2));
 }
 
+/// They must not hide in the long list of tables that we do not know.
+#[tokio::test(flavor = "multi_thread")]
+async fn rules_that_stay_behind_have_a_name() {
+    let fixture = Fixture::new("rules_behind").await;
+    let make = "CREATE TABLE posthog_approvalpolicy (id int, enabled boolean NOT NULL); \
+                INSERT INTO posthog_approvalpolicy VALUES (1, false); \
+                CREATE TABLE posthog_eventfilterconfig (id int); \
+                INSERT INTO posthog_eventfilterconfig VALUES (1); \
+                CREATE TABLE posthog_messagesuppression (id int); \
+                CREATE TABLE posthog_teameventsretentionconfig (team_id int); \
+                INSERT INTO posthog_teameventsretentionconfig VALUES (1)";
+    fixture.sql(make).await;
+    let found = async || {
+        let report = fixture.run(&["check", "--format", "json"]).await.report();
+        let list = report["findings"].as_array().unwrap().clone();
+        let of = list.into_iter().filter_map(|one| {
+            let item = one["item"].as_str()?.to_owned();
+            let names = ["approvalpolicy", "eventfilter", "suppression", "retention"];
+            let is_one = names.iter().any(|name| item.contains(name));
+            is_one.then(|| format!("{} {item}", one["severity"].as_str().unwrap()))
+        });
+        of.collect::<std::collections::BTreeSet<_>>()
+    };
+    let mut wanted = std::collections::BTreeSet::from([
+        "warning posthog_eventfilterconfig".to_owned(),
+        "warning posthog_teameventsretentionconfig".to_owned(),
+    ]);
+    assert_eq!(found().await, wanted, "one that is off changes nothing");
+    fixture
+        .sql("INSERT INTO posthog_approvalpolicy VALUES (2, true)")
+        .await;
+    wanted.insert("blocker posthog_approvalpolicy".into());
+    assert_eq!(found().await, wanted);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn products_in_use_stop() {
     let fixture = Fixture::new("products").await;

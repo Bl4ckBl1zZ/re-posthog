@@ -136,12 +136,47 @@ const LEFT: &[(&str, &str)] = &[
         "groups of properties",
     ),
     (
+        "posthog_eventfilterconfig",
+        "filters that drop events when they arrive. The new instance stores such events: stop \
+         sending them, or drop them in front of it",
+    ),
+    (
+        "posthog_eventfilterpipelineoverride",
+        "switches that drop all events of an environment. The new instance stores them",
+    ),
+    (
+        "posthog_messagesuppression",
+        "addresses that must not get messages. Export the list before you send any elsewhere",
+    ),
+    (
+        "posthog_messagerecipientpreference",
+        "what people want to get, and who has opted out. Export the list before you send \
+         messages elsewhere",
+    ),
+    (
+        "posthog_teameventsretentionconfig",
+        "how long environments keep events. The new instance would keep them longer than you \
+         may have promised: set it there",
+    ),
+    (
+        "posthog_organizationeventsretentionconfig",
+        "how long organizations keep events. The new instance would keep them longer than you \
+         may have promised: set it there",
+    ),
+    (
+        "feature_flags_teamfeatureflagpolicyconfig",
+        "rules for flags: tags that they need, and the hosts that may ask for them",
+    ),
+    (
         "posthog_sessionrecordingviewed",
         "who has seen which recording",
     ),
 ];
 
 /// Mapped tables that nobody misses: made again from the events, or technical.
+/// Who must agree to a change. Without it somebody can do alone what they must not.
+const APPROVALS: &str = "posthog_approvalpolicy";
+
 const MADE_AGAIN: &[&str] = &["posthog_eventproperty", "posthog_materializedcolumnslot"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -257,6 +292,11 @@ pub async fn postgres(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
         } else {
             ""
         };
+        let own = if name == APPROVALS && schema.main.has(&name, "enabled") {
+            "WHERE enabled"
+        } else {
+            own
+        };
         let sql = format!(
             "SELECT count(*) FROM (SELECT 1 FROM {path} {own} LIMIT {}) t",
             ENOUGH + 1
@@ -281,6 +321,13 @@ pub async fn postgres(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
                 section.skip(&name, "nothing copies it", rows);
             }
             Some(_) => section.info("tables", &name, "is not copied, but made again", rows),
+            None if name == APPROVALS => {
+                let reason = "rules that say who must approve a change, such as one of a flag. The \
+                              new instance has no such rules, so everybody who may edit could \
+                              change it alone. Take the right to edit from those people, or accept it";
+                section.block("tables", &name, reason, rows);
+                section.skip(&name, "nothing copies it", rows);
+            }
             None => {
                 if sounds_like_access(&name) && !is_technical(&name) {
                     let reason = "is not in our map and sounds like rules for access, which would \
