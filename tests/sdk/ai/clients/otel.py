@@ -58,6 +58,10 @@ def message(case, **more):
         model="claude-sonnet-4-5", max_tokens=100, messages=[{"role": "user", "content": "Hello"}], **more)
 
 
+# As in otel.mjs: PostHog counts the cache twice here.
+CACHED = {"$ai_input_tokens": 600, "$ai_total_cost_usd": 0.003735}
+
+
 def read(stream):
     for _ in stream:
         pass
@@ -74,10 +78,11 @@ expect.openai("chat-image", image=True)
 attempt(lambda: chat("chat-error", model="missing"))
 expect.error("chat-error")
 message("claude")
-expect.anthropic("claude")
+expect.anthropic("claude", CACHED)
 read(message("claude-stream", stream=True))
-expect.anthropic("claude-stream")
+# The instrumentation adds the first count of a stream to the last.
+expect.anthropic("claude-stream", {**CACHED, "$ai_output_tokens": 51, "$ai_total_cost_usd": 0.00375})
 message("claude-tools", tools=[{"name": "weather", "input_schema": PARAMETERS}])
-expect.anthropic("claude-tools", tool=True)
+expect.anthropic("claude-tools", CACHED, tool=True)
 provider.shutdown()
 say(done=True)
