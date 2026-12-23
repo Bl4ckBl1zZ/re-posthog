@@ -7,6 +7,8 @@ use axum::extract::{Form, Query, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse as _, Response};
 use serde::{Deserialize, Serialize};
+use sqlx::PgConnection;
+use uuid::Uuid;
 
 use crate::subscriptions::addresses;
 
@@ -83,6 +85,79 @@ pub async fn confirm(State(context): State<Context>, Form(form): Form<Token>) ->
     }
 }
 
+/// The list without one address.
+fn without(target: &str, address: &str) -> String {
+    let rest = addresses(target).filter(|one| !one.eq_ignore_ascii_case(address));
+    rest.collect::<Vec<_>>().join(",")
+}
+
+/// Takes the address of a deleted account out of all subscriptions, and out of what waits or
+/// was sent. `among`: only in these organisations. Alerts go to accounts, so they need nothing.
+pub async fn forget_address(
+    db: &mut PgConnection,
+    address: &str,
+    among: Option<&[Uuid]>,
+) -> sqlx::Result<()> {
+    // First the subscriptions: a report that is being written holds the row of its own.
+    let found: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT id, target_value FROM subscriptions
+         WHERE target_type = 'email' AND strpos(lower(target_value), lower($1)) > 0
+             AND team_id IN (SELECT t.id FROM teams t JOIN projects p ON p.id = t.project_id
+                 WHERE $2::uuid[] IS NULL OR p.organization_id = ANY($2))
+         ORDER BY id FOR UPDATE",
+    )
+    .bind(address)
+    .bind(among)
+    .fetch_all(&mut *db)
+    .await?;
+    for (id, target) in found {
+        // Without anybody left, it is over.
+        sqlx::query(
+            "UPDATE subscriptions SET target_value = $2, deleted = deleted OR $2 = ''
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(without(&target, address))
+        .execute(&mut *db)
+        .await?;
+    }
+    let found: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT d.id, d.target_value FROM subscription_deliveries d
+         JOIN subscriptions s ON s.id = d.subscription_id
+         JOIN teams t ON t.id = s.team_id JOIN projects p ON p.id = t.project_id
+         WHERE d.target_type = 'email' AND strpos(lower(d.target_value), lower($1)) > 0
+             AND ($2::uuid[] IS NULL OR p.organization_id = ANY($2))",
+    )
+    .bind(address)
+    .bind(among)
+    .fetch_all(&mut *db)
+    .await?;
+    for (id, target) in found {
+        sqlx::query("UPDATE subscription_deliveries SET target_value = $2 WHERE id = $1")
+            .bind(id)
+            .bind(without(&target, address))
+            .execute(&mut *db)
+            .await?;
+    }
+    // The error of a mail server can name the address.
+    sqlx::query(
+        "UPDATE outgoing_messages m SET recipient = '',
+             state = CASE WHEN m.state = 'waiting' THEN 'skipped' ELSE m.state END,
+             body = CASE WHEN m.state = 'waiting' THEN '{}' ELSE m.body END,
+             finished_at = CASE WHEN m.state = 'waiting' THEN now() ELSE m.finished_at END,
+             error = CASE WHEN m.state = 'waiting' OR m.error IS NOT NULL
+                 THEN 'This account was deleted.' END
+         FROM teams t JOIN projects p ON p.id = t.project_id
+         WHERE t.id = m.team_id AND m.channel = 'email' AND lower(m.recipient) = lower($1)
+             AND ($2::uuid[] IS NULL OR p.organization_id = ANY($2))",
+    )
+    .bind(address)
+    .bind(among)
+    .execute(&mut *db)
+    .await?;
+    Ok(())
+}
+
 async fn remove(context: &Context, who: &Who) -> Result<(), ApiError> {
     let mut db = context.postgres.begin().await?;
     let found: Option<String> = sqlx::query_scalar(
@@ -93,8 +168,7 @@ async fn remove(context: &Context, who: &Who) -> Result<(), ApiError> {
     .fetch_optional(&mut *db)
     .await?;
     let Some(target) = found else { return Ok(()) };
-    let rest = addresses(&target).filter(|address| !address.eq_ignore_ascii_case(&who.address));
-    let rest = rest.collect::<Vec<_>>().join(",");
+    let rest = without(&target, &who.address);
     // Without anybody left, it is over.
     sqlx::query(
         "UPDATE subscriptions SET target_value = CASE WHEN $2 = '' THEN target_value ELSE $2 END,

@@ -270,6 +270,171 @@ async fn an_account_is_deleted() {
     delete(&next.cookie, password()).await.expect(409);
 }
 
+/// Rows without a foreign key to the user. What others have stays. An address that was never
+/// confirmed can be that of somebody else, who keeps what other organisations have of it.
+#[tokio::test]
+async fn nothing_names_a_deleted_account() {
+    let server = Server::new(false).await;
+    for is_verified in [true, false] {
+        let (own, foreign) = (server.organization().await, server.organization().await);
+        let person = server.member(own, 1).await;
+        let other = server.member(own, 15).await;
+        let (_, teams) = server.project(own, false, 1).await;
+        let (_, others) = server.project(foreign, false, 1).await;
+        sqlx::query(
+            "UPDATE users SET email_verified_at = CASE WHEN $2 THEN now() END WHERE id = $1",
+        )
+        .bind(person.id)
+        .bind(is_verified)
+        .execute(&server.pool)
+        .await
+        .unwrap();
+        // With the letters that a person types.
+        let shown = person.email.to_uppercase();
+        for (organization, team) in [(own, teams[0]), (foreign, others[0])] {
+            for target in [
+                shown.clone(),
+                format!("x{0}, {shown};{1}", person.email, other.email),
+            ] {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "WITH insight AS (
+                         INSERT INTO insights (team_id, short_id, query)
+                         VALUES ({team}, gen_random_uuid()::text, '{{}}') RETURNING id),
+                     subscription AS (
+                         INSERT INTO subscriptions (team_id, insight_id, target_type, target_value,
+                             frequency, start_date)
+                         SELECT {team}, id, 'email', '{target}', 'daily', now() FROM insight
+                         RETURNING id),
+                     delivery AS (
+                         INSERT INTO subscription_deliveries (subscription_id, idempotency_key,
+                             trigger_type, target_type, target_value)
+                         SELECT id, 'k', 'manual', 'email', '{target}' FROM subscription RETURNING id)
+                     INSERT INTO outgoing_messages (team_id, delivery_id, channel, recipient, subject,
+                         body, state, error)
+                     SELECT {team}, id, 'email', recipient, 's', '{{\"a\": 1}}', state, error
+                     FROM delivery, (VALUES ('{shown}', 'waiting', NULL),
+                         ('{shown}', 'failed', 'no mailbox {shown}'),
+                         ('{1}', 'waiting', NULL)) AS m (recipient, state, error);
+                     INSERT INTO organization_invites (organization_id, email, level, token_hash,
+                         expires_at)
+                     SELECT '{organization}', email, 1, sha256(gen_random_uuid()::text::bytea), now()
+                     FROM (VALUES ('{0}'), ('x{0}')) AS i (email);",
+                    person.email, other.email
+                )))
+                .execute(&server.pool)
+                .await
+                .unwrap();
+            }
+        }
+        server.personal_key(person.id, &["*"], None, None).await;
+        // The first of each is of the person.
+        let replaced = "INSERT INTO migration_replaced (entity, key, name, column_name, value)
+             SELECT 'users', jsonb_build_object('id', id)::text, '', 'email', to_jsonb(email)
+                 FROM users WHERE id IN ($1, $2)
+             UNION ALL SELECT 'project_members',
+                 jsonb_build_object('project_id', 1, 'user_id', id)::text, '', 'level', '1'
+                 FROM users WHERE id IN ($1, $2)
+             UNION ALL SELECT 'organization_members', jsonb_build_object('id', id)::text, '',
+                 'level', '1' FROM organization_members WHERE user_id IN ($1, $2)
+             UNION ALL SELECT 'personal_api_keys', jsonb_build_object('id', id)::text, 'Key',
+                 'label', '\"Key\"' FROM personal_api_keys WHERE user_id = $1
+             UNION ALL SELECT 'subscriptions', '{\"id\": 1}', '', 'target_value', to_jsonb($3::text)
+             UNION ALL SELECT 'insights', jsonb_build_object('id', $1)::text, 'i', 'name', '\"i\"'";
+        sqlx::query(replaced)
+            .bind(person.id)
+            .bind(other.id)
+            .bind(format!("a@b.test,{shown}"))
+            .execute(&server.pool)
+            .await
+            .unwrap();
+
+        let password = json!({ "current_password": PASSWORD });
+        let gone = server.call(&person.cookie, "DELETE", ME, password).await;
+        gone.expect(204);
+
+        // Whole addresses only: the one with an x before it is of somebody else.
+        let rest = format!("x{},{}", person.email, other.email);
+        let count = async |sql: &'static str, organization: Uuid| -> i64 {
+            sqlx::query_scalar(sql)
+                .bind(organization)
+                .bind(&shown)
+                .bind(&rest)
+                .fetch_one(&server.pool)
+                .await
+                .unwrap()
+        };
+        let changed = [
+            // Subscriptions that are over, and those that go on without the person.
+            "SELECT count(*) FROM subscriptions s JOIN live_teams t ON t.id = s.team_id
+             WHERE t.organization_id = $1 AND $2::text <> ''
+                 AND ((s.deleted AND s.target_value = '')
+                     OR (NOT s.deleted AND s.target_value = $3::text))",
+            "SELECT count(*) FROM subscription_deliveries d
+             JOIN subscriptions s ON s.id = d.subscription_id JOIN live_teams t ON t.id = s.team_id
+             WHERE t.organization_id = $1 AND $2::text <> '' AND d.target_value IN ('', $3::text)",
+            "SELECT count(*) FROM outgoing_messages m JOIN live_teams t ON t.id = m.team_id
+             WHERE t.organization_id = $1 AND $2::text <> $3::text AND m.recipient = ''
+                 AND m.state = 'skipped' AND m.body = '{}'",
+            "SELECT count(*) FROM outgoing_messages m JOIN live_teams t ON t.id = m.team_id
+             WHERE t.organization_id = $1 AND $2::text <> $3::text AND m.recipient = ''
+                 AND m.state = 'failed' AND m.error = 'This account was deleted.'",
+            "SELECT 2 - count(*) FROM organization_invites
+             WHERE organization_id = $1 AND lower(email) = lower($2) AND $3::text <> ''",
+        ];
+        for sql in changed {
+            assert_eq!(count(sql, own).await, 2, "{sql}");
+            let elsewhere = if is_verified { 2 } else { 0 };
+            assert_eq!(count(sql, foreign).await, elsewhere, "{sql}");
+        }
+        for organization in [own, foreign] {
+            let others = "SELECT count(*) FROM outgoing_messages m
+                 JOIN live_teams t ON t.id = m.team_id
+                 WHERE t.organization_id = $1 AND $2::text <> $3::text AND m.recipient <> ''
+                     AND lower(m.recipient) <> lower($2) AND m.state = 'waiting'";
+            assert_eq!(count(others, organization).await, 2);
+            let invites = "SELECT count(*) FROM organization_invites WHERE organization_id = $1
+                 AND lower(email) = lower('x' || $2::text) AND $3::text <> ''";
+            assert_eq!(count(invites, organization).await, 2);
+        }
+        let left: Vec<String> = sqlx::query_scalar(
+            "SELECT entity FROM migration_replaced
+             WHERE key::jsonb->>'id' IN ($1::bigint::text, $2::bigint::text)
+                 OR key::jsonb->>'user_id' IN ($1::bigint::text, $2::bigint::text)
+                 OR strpos(lower(value::text), lower($3)) > 0
+                 OR (entity = 'organization_members' AND key::jsonb->>'id' IN
+                     (SELECT id::text FROM organization_members WHERE user_id = $2))
+             ORDER BY entity",
+        )
+        .bind(person.id)
+        .bind(other.id)
+        .bind(&shown)
+        .fetch_all(&server.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            left,
+            [
+                "insights",
+                "organization_members",
+                "project_members",
+                "users"
+            ]
+        );
+        // The log keeps who left as a number.
+        let log = format!("/api/organizations/{own}/activity_log/");
+        let log = server.get(&other.cookie, &log).await.expect(200).body;
+        let entries = log["results"].as_array().unwrap();
+        let entry = entries.iter().find(|entry| entry["activity"] == "left");
+        assert_eq!(entry.unwrap()["item_id"], person.id.to_string());
+        assert_eq!(entry.unwrap()["user"], Value::Null);
+        assert!(
+            !log.to_string()
+                .to_lowercase()
+                .contains(&person.email.to_lowercase())
+        );
+    }
+}
+
 #[tokio::test]
 async fn both_owners_delete_their_accounts_at_the_same_time() {
     let server = Server::new(false).await;
