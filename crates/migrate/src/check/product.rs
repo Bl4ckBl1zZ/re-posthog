@@ -503,11 +503,7 @@ pub async fn flags(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErro
     );
     let stored: Vec<StoredFlag> = ctx.pg(TABLE, sql).all().await?;
     section.whole_list("flags", &stored, MOST);
-    let mut old = OldForms::default();
-    if ctx.has_table("django_migrations") {
-        let names: Vec<(String,)> = ctx.pg("django_migrations", OldForms::SQL).all().await?;
-        old = OldForms::of(names.iter().map(|(name,)| name.as_str()));
-    }
+    let old = OldForms::read(ctx).await?;
     let mut formats = Formats::default();
     let (mut flags, mut unreadable) = (Vec::<Flag>::new(), Vec::new());
     for (id, filters, column, active, runtime, bucket, keeps, encrypted) in stored {

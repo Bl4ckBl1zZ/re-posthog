@@ -452,7 +452,31 @@ pub const PRODUCT: &[Spec] = &[
                 },
                 AUTHOR,
             ],
-            quiet: &["executed_at", "last_error"],
+            quiet: &["executed_at", "last_error", "last_executed_at"],
+            ..PLAIN
+        },
+    },
+    Spec {
+        source: "posthog_earlyaccessfeature",
+        sides: &[side(
+            "posthog_earlyaccessfeature",
+            "feature_flag_id",
+            "feature_flag_id",
+        )],
+        make: early_access_feature,
+        target: Target {
+            entity: "early_access_features",
+            table: "early_access_features",
+            refs: &[
+                TEAM,
+                Ref {
+                    column: "flag_id",
+                    table: "feature_flags",
+                    to: ("id", "bigint"),
+                    need: Need::Never,
+                },
+                AUTHOR,
+            ],
             ..PLAIN
         },
     },
@@ -1184,6 +1208,7 @@ fn flag(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         filters: old.get("filters"),
         rollout_percentage: old.number("rollout_percentage").map(|n| n as f64),
         has_encrypted_payloads: encrypted,
+        old: cx.env.old_flags,
     });
     let mut filters = or_empty(cx.converted(&id, conversion));
     let payloads = filters.get_mut("payloads").and_then(Value::as_object_mut);
@@ -1277,16 +1302,10 @@ fn scheduled_change(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         return Vec::new();
     }
     let id = old.id("id");
-    let mut lost = None;
-    if old.is("is_recurring") || old.text("cron_expression").is_some() {
-        lost = Some("are repeated, which the new instance does not know. They were not copied");
-    }
     let flag = cx.side("posthog_featureflag", "id", old).first();
     let has_payloads = !is_blank(&old.get("payload")["value"]["payloads"]);
     if has_payloads && flag.is_none_or(|flag| flag.is("has_encrypted_payloads")) {
-        lost = Some("change encrypted payloads. They were not copied: plan them again");
-    }
-    if let Some(reason) = lost {
+        let reason = "change encrypted payloads. They were not copied: plan them again";
         cx.notes.add(Warning, "", reason, id);
         return Vec::new();
     }
@@ -1296,6 +1315,51 @@ fn scheduled_change(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "change": old.get("payload"),
         "run_at": old.get("scheduled_at"),
         "created_by": old.get("created_by_id"),
+        "is_recurring": old.is("is_recurring"),
+        "recurrence_interval": old.text("recurrence_interval").filter(|text| !text.is_empty()),
+        "cron_expression": old.text("cron_expression").filter(|text| !text.is_empty()),
+        "timezone": old.get("timezone"),
+        "end_date": old.get("end_date"),
+        "last_executed_at": old.get("last_executed_at"),
+    }))
+}
+
+fn early_access_feature(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
+    const STAGES: [&str; 6] = [
+        "draft",
+        "concept",
+        "alpha",
+        "beta",
+        "general-availability",
+        "archived",
+    ];
+    let id = old.id("id");
+    let stage = old.text("stage").unwrap_or_default();
+    if !STAGES.contains(&stage) {
+        let reason = "have a stage that the new instance does not know. They are drafts now";
+        cx.notes.add(Warning, "", reason, &id);
+    }
+    let twins = cx.side("posthog_earlyaccessfeature", "feature_flag_id", old);
+    let is_first = twins.iter().all(|twin| twin.id("id") >= id);
+    if !is_first {
+        let reason = "share a flag with another early access feature, which keeps it. They have \
+                      none now";
+        cx.notes.add(Warning, "", reason, &id);
+    }
+    let name = old.text("name").filter(|name| !name.is_empty());
+    let flag = old.get("feature_flag_id");
+    one(json!({
+        "id": old.get("id"),
+        "team_id": old.get("team_id"),
+        "flag_id": if is_first { flag.clone() } else { Value::Null },
+        "name": name.unwrap_or("Without a name"),
+        "description": old.any_text(&["description"]),
+        "stage": if STAGES.contains(&stage) { stage } else { "draft" },
+        "documentation_url": old.any_text(&["documentation_url"]),
+        "image_url": old.any_text(&["image_url"]),
+        "payload": or_empty(old.get("payload").clone()),
+        "created_by": old.get("created_by_id"),
+        "created_at": old.time(&["created_at"]),
     }))
 }
 

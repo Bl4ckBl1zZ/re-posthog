@@ -16,6 +16,8 @@ use serde_json::{Map, Value, json};
 use super::fields::{free_key, is_blank, join};
 use super::nodes::quoted;
 use super::{Conversion, Notes, deep_failure, too_deep};
+use crate::check::Ctx;
+use crate::source::SourceError;
 
 /// The columns of `posthog_featureflag` that decide how a flag evaluates.
 #[derive(Clone, Copy)]
@@ -39,8 +41,15 @@ pub struct OldForms {
 }
 
 impl OldForms {
-    /// The names in `django_migrations` that [`OldForms::of`] needs.
-    pub const SQL: &str = "SELECT name::text FROM django_migrations WHERE app = 'posthog'";
+    pub async fn read(ctx: &Ctx<'_>) -> Result<Self, SourceError> {
+        const TABLE: &str = "django_migrations";
+        if !ctx.has_table(TABLE) {
+            return Ok(Self::default());
+        }
+        let sql = "SELECT name::text FROM django_migrations WHERE app = 'posthog'";
+        let names: Vec<(String,)> = ctx.pg(TABLE, sql).all().await?;
+        Ok(Self::of(names.iter().map(|(name,)| name.as_str())))
+    }
 
     /// From the names of the migrations of the app `posthog` that the source has run.
     pub fn of<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {

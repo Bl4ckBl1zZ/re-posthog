@@ -288,6 +288,7 @@ pub const COPIED: &[&str] = &[
     "posthog_featureflag",
     "posthog_featureflaghashkeyoverride",
     "posthog_scheduledchange",
+    "posthog_earlyaccessfeature",
     "posthog_dashboard",
     "posthog_dashboarditem",
     "posthog_dashboardtile",
