@@ -278,6 +278,24 @@ pub fn is_token(text: &str) -> bool {
     bytes.is_ok_and(|bytes| bytes.len() >= 73 && (bytes.len() - 57).is_multiple_of(16))
 }
 
+/// Long texts that are made of the characters of a token and do not start like one. In a
+/// column for encrypted values that is plain text, or a token that is damaged at its start.
+pub fn unlike_tokens(value: &Value) -> Vec<&str> {
+    /// The shortest token.
+    const SHORTEST: usize = 100;
+    let of_token = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'=');
+    match value {
+        Value::String(text)
+            if text.len() >= SHORTEST && !looks_encrypted(text) && text.bytes().all(of_token) =>
+        {
+            vec![text]
+        }
+        Value::Array(items) => items.iter().flat_map(unlike_tokens).collect(),
+        Value::Object(map) => map.values().flat_map(unlike_tokens).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// All texts in a JSON value that look like tokens, also damaged ones.
 pub fn tokens(value: &Value) -> Vec<&str> {
     match value {

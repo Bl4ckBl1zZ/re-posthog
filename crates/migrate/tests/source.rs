@@ -306,13 +306,15 @@ async fn progress_is_kept_the_same_way_in_both_stores() {
         };
         store.save(&id, &unit, "copy", &[worse]).await.unwrap();
         assert!(store.findings().await.unwrap()[0].accepted_at.is_none());
-        store.retain_findings("other", &[]).await.unwrap();
-        assert_eq!(store.findings().await.unwrap().len(), 1);
-        store.retain_findings("copy", &[]).await.unwrap();
-        assert!(store.findings().await.unwrap().is_empty());
+        // It stays for as long as its unit is there, and until the step is done again.
+        store.finish("copy").await.unwrap();
         assert_eq!(store.units("events").await.unwrap().len(), 1);
         store.forget(&["events"]).await.unwrap();
         assert!(store.units("events").await.unwrap().is_empty());
+        store.finish("other").await.unwrap();
+        assert_eq!(store.findings().await.unwrap().len(), 1);
+        store.finish("copy").await.unwrap();
+        assert!(store.findings().await.unwrap().is_empty());
     }
 }
 

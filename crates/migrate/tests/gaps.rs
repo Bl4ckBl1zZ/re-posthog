@@ -353,8 +353,8 @@ async fn a_page_with_a_value_that_is_not_text() {
     );
     assert_eq!(page.unreadable.len(), 1);
     let bad = &page.unreadable[0];
-    assert_eq!(bad.columns["distinct_id"], "FF41");
-    assert_eq!(bad.columns["a"], "32", "2 as text, in hex");
+    assert_eq!(bad.columns["distinct_id"].as_deref(), Some("FF41"));
+    assert_eq!(bad.columns["a"].as_deref(), Some("32"), "2 as text, in hex");
     assert!(page.next.is_none());
 }
 
@@ -660,6 +660,8 @@ async fn postgres_and_stores_wait_for_the_load_too() {
     let store = &source.stores[0];
     let list = store.list("posthog", "session_recordings", 10, Duration::from_secs(5));
     assert!(matches!(list.await, Err(SourceError::Busy(_))));
+    let size = store.size("posthog", "session_recordings/30d/a").await;
+    assert!(matches!(size, Err(SourceError::Busy(_))), "{size:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

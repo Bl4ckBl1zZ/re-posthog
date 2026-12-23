@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -132,8 +133,8 @@ impl Keyset {
         sql
     }
 
-    /// Reads one page. A page that is too large or slow is tried again with fewer
-    /// rows.
+    /// Reads one page. It ends early when its rows are large, and is tried again with
+    /// fewer rows when it is too slow.
     pub async fn page(
         &self,
         source: &ReadOnlyPostgres,
@@ -143,7 +144,7 @@ impl Keyset {
             .get_or_try_init(|| self.check_key(source))
             .await?;
         let mut size = self.size;
-        let rows = loop {
+        let (rows, more) = loop {
             let mut query = source.query(self.sql(after, size));
             for (_, _, value) in &self.equal {
                 query = query.bind(value.clone());
@@ -151,12 +152,17 @@ impl Keyset {
             for value in after.into_iter().flatten() {
                 query = query.bind(value.clone());
             }
-            match query.rows().await {
+            match query.page(PAGE_BYTES).await {
                 Err(error) if error.is_limit() && size > 1 => size = (size / 4).max(1),
-                result => break result?,
+                Err(error) => return Err(error),
+                // As many as were asked for this time, which can be less than `self.size`.
+                Ok((rows, cut)) => {
+                    let more = cut || rows.len() >= size;
+                    break (rows, more);
+                }
             }
         };
-        let next = match rows.last().filter(|_| rows.len() == size) {
+        let next = match rows.last().filter(|_| more) {
             None => None,
             Some(last) => {
                 let key = (0..self.key.len())
@@ -223,13 +229,15 @@ impl<T> Keyed<T> {
     }
 }
 
+/// Every selected column as text, in hex. None is `NULL`.
+pub type Hexed = BTreeMap<String, Option<String>>;
+
 /// An event with bytes that are not UTF-8, so it does not fit into JSON. It must be
 /// reported: it is not in the rows of the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnreadableEvent {
     pub key: EventCursor,
-    /// Every selected column as text, in hex.
-    pub columns: BTreeMap<String, String>,
+    pub columns: Hexed,
 }
 
 pub struct EventPage<T> {
@@ -239,6 +247,22 @@ pub struct EventPage<T> {
     pub older_versions: usize,
     /// `None`: the day is complete.
     pub next: Option<EventCursor>,
+}
+
+/// A day of one team, as [`EventPages::days`] names it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct LateDay {
+    pub team: i64,
+    pub day: String,
+    /// Of them, how many are new.
+    pub events: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LateDays {
+    pub days: Vec<LateDay>,
+    /// For the next call.
+    pub watermark: String,
 }
 
 const EVENT_ORDER: &str =
@@ -310,6 +334,44 @@ impl EventPages {
         Ok(days.into_iter().map(|row| row.day).collect())
     }
 
+    /// Days with events that arrived after `since`, which is the watermark of an earlier
+    /// call, for one team or for all. Copy these days again, and save the new watermark
+    /// only when that is done.
+    ///
+    /// The clock is that of the source. An event is stamped before it can be read, so the
+    /// new watermark lies `overlap` in the past, and some days come up twice.
+    pub async fn late_days(
+        &self,
+        source: &ReadOnlyClickHouse,
+        arrival: &str,
+        since: Option<&str>,
+        overlap: Duration,
+    ) -> Result<LateDays, SourceError> {
+        #[derive(Deserialize)]
+        struct Clock {
+            now: String,
+        }
+        // Before the search: what arrives during it is for the next call.
+        let sql = "SELECT toString(now64(6, 'UTC') - toIntervalSecond({overlap:UInt32})) AS now";
+        let clock: Clock = source
+            .query(sql)
+            .param("overlap", overlap.as_secs())
+            .one()
+            .await?;
+        let since = since.unwrap_or("1970-01-01 00:00:00.000000");
+        let sql = format!(
+            "SELECT team_id AS team, toString(toDate(timestamp)) AS day, count() AS events \
+             FROM {} WHERE {arrival} > toDateTime64({{since:String}}, 6, 'UTC') \
+             GROUP BY team, day ORDER BY team, day",
+            self.table
+        );
+        let days = source.query(sql).param("since", since).all().await?;
+        Ok(LateDays {
+            days,
+            watermark: clock.now,
+        })
+    }
+
     fn query<'a>(
         &self,
         day: &Day<'a>,
@@ -347,7 +409,7 @@ impl EventPages {
         rest: &str,
         key: &EventCursor,
         size: usize,
-    ) -> Result<Vec<Keyed<Result<T, BTreeMap<String, String>>>>, SourceError> {
+    ) -> Result<Vec<Keyed<Result<T, Hexed>>>, SourceError> {
         let query = self.query(day, &self.columns, rest, key);
         let error = match query.max_rows(size as u64).all::<Keyed<T>>().await {
             Ok(rows) => {
@@ -360,7 +422,7 @@ impl EventPages {
         let columns = split_columns(&self.columns);
         let good: Vec<String> = columns
             .iter()
-            .map(|(value, _)| format!("isValidUTF8(toString({value}))"))
+            .map(|(value, _)| format!("ifNull(isValidUTF8(toString({value})), 1)"))
             .collect();
         let good = format!("({})", good.join(" AND "));
         let mut select = vec![format!("toUInt8({good}) AS __good")];
@@ -374,12 +436,12 @@ impl EventPages {
             .collect();
         let hex = hex.join(", ");
         select.push(format!(
-            "if({good}, CAST([] AS Array(String)), [{hex}]) AS __hex"
+            "if({good}, [], CAST([{hex}] AS Array(Nullable(String)))) AS __hex"
         ));
         #[derive(Deserialize)]
         struct Checked {
             __good: u8,
-            __hex: Vec<String>,
+            __hex: Vec<Option<String>>,
             #[serde(flatten)]
             row: Map<String, Value>,
         }
@@ -478,7 +540,7 @@ impl EventPages {
         &self,
         day: &Day<'_>,
         key: &EventCursor,
-    ) -> Result<(Vec<Keyed<Result<T, BTreeMap<String, String>>>>, usize), SourceError> {
+    ) -> Result<(Vec<Keyed<Result<T, Hexed>>>, usize), SourceError> {
         const KEY: &str = "AND event = unhex({e:String}) \
              AND cityHash64(distinct_id) = {h1:UInt64} AND cityHash64(uuid) = {h2:UInt64}";
         #[derive(Deserialize)]

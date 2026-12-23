@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::accounts::ids;
 use super::{CheckError, Ctx, answer, row_id};
-use crate::crypto::{KeyKind, KeyRing, OpenError, Opened, tokens};
+use crate::crypto::{KeyKind, KeyRing, OpenError, Opened, tokens, unlike_tokens};
 use crate::report::{Found, Section};
 use crate::source::ident;
 
@@ -39,6 +39,8 @@ struct Tally {
     failed: Vec<String>,
     /// Rows with values that are not whole.
     damaged: Vec<String>,
+    /// Rows with long values that do not even start like an encrypted one.
+    unlike: Vec<String>,
 }
 
 impl Tally {
@@ -56,12 +58,12 @@ impl Tally {
     }
 
     fn failures(&self) -> usize {
-        self.failed.len() + self.damaged.len()
+        self.failed.len() + self.damaged.len() + self.unlike.len()
     }
 
     /// Why values do not open. If the keys open others of the same column, they are the
     /// right ones.
-    fn reasons(&self) -> [(&'static str, &Vec<String>); 2] {
+    fn reasons(&self) -> [(&'static str, &Vec<String>); 3] {
         let no_key = if self.opened.is_empty() {
             "values that no given key opens. What needs them must be set up again, or give the \
              right key"
@@ -71,7 +73,13 @@ impl Tally {
         };
         let damaged = "encrypted values that are not whole, such as cut ones. They are lost at \
                        the source too";
-        [(no_key, &self.failed), (damaged, &self.damaged)]
+        let unlike = "long values that do not start like encrypted ones: plain text, or damaged \
+                      at their start. Look at these rows";
+        [
+            (no_key, &self.failed),
+            (damaged, &self.damaged),
+            (unlike, &self.unlike),
+        ]
     }
 }
 
@@ -130,7 +138,7 @@ pub async fn secrets(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
         if tally.failures() > 0 {
             section.fact(
                 format!("{question}, ids that do not open"),
-                ids(tally.failed.iter().chain(&tally.damaged)),
+                ids(tally.reasons().into_iter().flat_map(|(_, ids)| ids)),
             );
         }
         report(section, &mut rows, &question, &tally, cut);
@@ -268,8 +276,15 @@ async fn open_column(
     let Some(shape) = ctx.schema.postgres(table) else {
         return Ok((tally, false));
     };
+    // Where encrypted values belong, also those that have lost their start.
+    let unlike = if known {
+        format!("OR {}::text ~ '[A-Za-z0-9_=-]{{100}}'", ident(column))
+    } else {
+        String::new()
+    };
     let sql = format!(
-        "SELECT {}, {column}::text FROM {} WHERE {column}::text LIKE '%gAAAAA%' LIMIT {MOST}",
+        "SELECT {}, {column}::text FROM {} WHERE {column}::text LIKE '%gAAAAA%' {unlike} \
+         LIMIT {MOST}",
         row_id(shape),
         ident(table),
         column = ident(column),
@@ -279,7 +294,10 @@ async fn open_column(
         // One token, or JSON with tokens as leaves.
         let value = serde_json::from_str(text).unwrap_or_else(|_| Value::from(text.as_str()));
         let tokens = tokens(&value);
-        if tokens.is_empty() && known {
+        if known && !unlike_tokens(&value).is_empty() {
+            tally.values += 1;
+            tally.unlike.push(id.clone());
+        } else if tokens.is_empty() && known {
             // Something of a token is in there, but not where it belongs.
             tally.values += 1;
             tally.damaged.push(id.clone());
@@ -303,14 +321,19 @@ async fn flag_payloads(
         return Ok(());
     }
     let sql = format!(
-        "SELECT id::text, coalesce(filters->'payloads', 'null') FROM {TABLE} \
+        "SELECT id::text, coalesce((filters->'payloads')::text, 'null') FROM {TABLE} \
          WHERE has_encrypted_payloads AND NOT coalesce(deleted, false) ORDER BY id LIMIT {MOST_FLAGS}"
     );
-    let flags: Vec<(String, Value)> = ctx.pg(TABLE, sql).all().await?;
+    let flags: Vec<(String, String)> = ctx.pg(TABLE, sql).all().await?;
     section.whole_list("flags with encrypted payloads", &flags, MOST_FLAGS);
     let mut tally = Tally::default();
     let (mut plain, mut placeholder, mut odd) = (Vec::new(), Vec::new(), Vec::new());
+    let mut unreadable = Vec::new();
     for (id, payloads) in &flags {
+        let Ok(payloads) = serde_json::from_str::<Value>(payloads) else {
+            unreadable.push(id);
+            continue;
+        };
         let payloads = payloads
             .as_object()
             .into_iter()
@@ -346,6 +369,9 @@ async fn flag_payloads(
         let list = tally.failed.iter().chain(&tally.damaged);
         section.fact("flags whose payload does not open", ids(list));
     }
+    let reason = "payloads of flags are JSON that this program cannot read, so nobody knows \
+                  whether the keys open them";
+    section.block("secrets", ITEM, reason, Found::of(unreadable));
     let reason = "payloads of encrypted flags are stored in plain text";
     section.warn("secrets", ITEM, reason, Found::of(plain));
     let reason = "payloads were overwritten with the placeholder for hidden values and are lost";

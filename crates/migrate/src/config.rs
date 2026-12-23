@@ -34,7 +34,7 @@ Settings, from the environment or a file given with --config (the environment wi
   MIGRATE_MAX_THREADS [2], MIGRATE_MAX_MEMORY_MB [1024], MIGRATE_QUERY_SECONDS [120]
                                       limits of each query at the source
   MIGRATE_COUNT_SECONDS [20]          limit of one count in Postgres, up to 60
-  MIGRATE_MAX_OBJECTS [2000000], MIGRATE_LISTING_SECONDS [180]
+  MIGRATE_MAX_OBJECTS [50000000], MIGRATE_LISTING_SECONDS [180]
                                       limits of one listing of an object store
   MIGRATE_MAX_LOAD [1.0]              pause while the load per core of the source is higher
   MIGRATE_MAX_MERGES [20]             pause while ClickHouse runs more merges than this
@@ -51,7 +51,7 @@ Logins that can read everything and write nothing:
     CREATE USER migrate IDENTIFIED BY '...' SETTINGS readonly = 2;
     GRANT SELECT ON posthog.* TO migrate;
     GRANT SELECT ON system.* TO migrate;
-    GRANT SHOW TABLES, SHOW COLUMNS ON *.* TO migrate;
+    GRANT SHOW TABLES, SHOW COLUMNS, SHOW ROW POLICIES ON *.* TO migrate;
   ClickHouse hides tables from a login that may not read them, so `check` calls a question
   unanswered if a right is missing.
 
@@ -124,7 +124,7 @@ impl Default for Limits {
             max_memory_bytes: 1024 << 20,
             query_time: Duration::from_secs(120),
             count_time: Duration::from_secs(20),
-            max_objects: 2_000_000,
+            max_objects: 50_000_000,
             listing_time: Duration::from_secs(180),
             min_free_memory_bytes: 3072 << 20,
             max_load: 1.0,
@@ -455,6 +455,11 @@ impl Config {
     /// Changes with every setting that can change an answer, secrets included. It can
     /// be stored: without the target's `SECRET_KEY` nobody can test a guess with it.
     pub fn fingerprint(&self) -> String {
+        self.fingerprint_for(env!("MIGRATE_CODE"))
+    }
+
+    /// `code` stands for the sources of this program: other code asks other questions.
+    fn fingerprint_for(&self, code: &str) -> String {
         let key = self.target.as_ref().map(|target| &target.secret_key.0);
         let key = key.map_or(&[][..], |key| key.as_bytes());
         let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key)
@@ -488,7 +493,7 @@ impl Config {
             ]);
         }
         parts.sort_unstable();
-        parts.push(("tool", "version", env!("CARGO_PKG_VERSION")));
+        parts.push(("tool", "code", code));
         for (kind, name, value) in parts {
             for text in [kind, name, value] {
                 mac.update(&(text.len() as u64).to_le_bytes());
@@ -595,6 +600,17 @@ mod tests {
             .redactor()
             .clean("x hidden-pw y s@cret-ch old-secret-key");
         assert_eq!(clean, "x [secret] y [secret] [secret]");
+    }
+
+    #[test]
+    fn other_code_has_another_fingerprint() {
+        let config = Config::load(vars(&MINIMUM), None, None).unwrap();
+        assert_eq!(
+            config.fingerprint(),
+            config.fingerprint_for(env!("MIGRATE_CODE"))
+        );
+        assert_ne!(config.fingerprint(), config.fingerprint_for("other"));
+        assert_eq!(env!("MIGRATE_CODE").len(), 16);
     }
 
     #[test]

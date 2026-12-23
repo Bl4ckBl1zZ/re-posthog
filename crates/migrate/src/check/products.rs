@@ -18,7 +18,7 @@ pub struct Product {
     pub name: &'static str,
     since: &'static str,
     /// Which ClickHouse tables hold its data.
-    tables: fn(&str) -> bool,
+    pub tables: fn(&str) -> bool,
     /// SQL condition on `event`, for the part in the events table.
     events: Option<&'static str>,
     /// Which Postgres tables hold its settings and its other rows.
@@ -26,7 +26,8 @@ pub struct Product {
     left_behind: &'static str,
 }
 
-fn numbered(name: &str, prefix: &str) -> bool {
+/// A table that PostHog replaces by one with the next number, such as `logs34`.
+pub fn numbered(name: &str, prefix: &str) -> bool {
     let rest = name.strip_prefix(prefix);
     rest.is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()))
 }
@@ -79,8 +80,11 @@ pub const PRODUCTS: &[Product] = &[
         name: "metrics",
         since: "later",
         tables: |name| {
-            name.starts_with("metrics") && name.ends_with("_samples")
-                || matches!(name, "metrics1" | "metrics2" | "metric_samples1")
+            let samples = name.strip_suffix("_samples");
+            matches!(name, "metrics" | "metric_samples")
+                || samples.is_some_and(|start| numbered(start, "metrics"))
+                || numbered(name, "metrics")
+                || numbered(name, "metric_samples")
         },
         events: None,
         postgres: |name| name.starts_with("metrics_"),

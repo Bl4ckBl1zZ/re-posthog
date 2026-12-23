@@ -1,6 +1,6 @@
 //! Connections, versions, and how the schema differs from what we know.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::{CheckError, Ctx, answer};
 use crate::report::Section;
-use crate::schema::{Column, KNOWN, TypeChange, compare_type};
+use crate::schema::{Column, KNOWN, PERSON_TABLES, PostgresSchema, TypeChange, compare_type};
 use crate::source::{ident, postgres::ReadOnlyPostgres};
 
 /// Can we read everything, and does the server treat us as a reader?
@@ -64,6 +64,7 @@ pub async fn connections(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Che
                       source while this runs";
         section.warn("clickhouse", what, reason, 1);
     }
+    hidden_rows(ctx, section).await?;
     let rights = ctx.schema.clickhouse.rights;
     if rights.database && !rights.server {
         let reason = "this login does not see the other databases of the server. PostHog has all \
@@ -138,21 +139,112 @@ async fn postgres(section: &mut Section, database: &ReadOnlyPostgres) -> Result<
     Ok(())
 }
 
-/// With two databases, both can have a person table. Only one of them is live.
+/// A row policy leaves rows out of every answer without an error. Postgres refuses such
+/// queries, since they are sent with `row_security = off`.
+async fn hidden_rows(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
+    #[derive(Deserialize)]
+    struct Row {
+        name: String,
+    }
+    // A policy for others can also hide all rows from a login that has none.
+    let query = ctx
+        .ch(
+            "SELECT DISTINCT if(table = '', '*', table) AS name FROM system.row_policies \
+             WHERE database IN ({database:String}, '') ORDER BY name",
+        )
+        .param("database", &ctx.schema.clickhouse.database);
+    let rows = answer(section, "row policies", query.all::<Row>().await)?;
+    for row in rows.into_iter().flatten() {
+        let problem = "a row policy can hide rows of it from this login. Compare its number of \
+                       rows with what an administrator sees";
+        section.unanswered(&format!("rows of {}", row.name), &problem);
+    }
+    Ok(())
+}
+
+/// With two databases, both can have tables about persons. Only those of the persons
+/// database are read.
 async fn persons_location(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     let table = &ctx.schema.person_table;
     if !ctx.source.has_own_persons_database() {
         return Ok(());
     }
-    let here = ctx.schema.main.tables.contains_key(table);
     if !ctx.schema.persons_apart {
         let reason = "the persons database has no person table; the main one is used";
         section.block("persons", table, reason, 1);
         return Ok(());
     }
-    if !here {
-        return Ok(());
+    let (main, apart) = (&ctx.source.postgres, &ctx.source.persons);
+    let names = PERSON_TABLES
+        .iter()
+        .copied()
+        .filter(|name| *name != "_sqlx_migrations");
+    let names: BTreeSet<&str> = names.chain([table.as_str()]).collect();
+    for name in names {
+        let holds_rows = |schema: &PostgresSchema| {
+            let table = schema.tables.get(name);
+            table.is_some_and(|table| matches!(table.relkind.as_str(), "r" | "p"))
+        };
+        if !holds_rows(&ctx.schema.main) {
+            continue;
+        }
+        let any = format!("SELECT EXISTS (SELECT 1 FROM {})", ident(name));
+        let here = main.query(&any).scalar::<bool>().await;
+        if answer(section, &format!("{name} in the main database"), here)? != Some(true) {
+            continue;
+        }
+        if !ctx.schema.persons.tables.contains_key(name) {
+            let reason = "has rows in the main database, and the persons database has no such \
+                          table. Persons are read from there only, so these rows would be lost. \
+                          The source is moved in part: finish that first";
+            section.block("persons", name, reason, 1);
+            continue;
+        }
+        let there = apart.query(&any).scalar::<bool>().await;
+        let question = format!("{name} in the persons database");
+        match answer(section, &question, there)? {
+            Some(true) if name == table => newest_person(ctx, section, name).await?,
+            Some(true) => compare_rows(ctx, section, name).await?,
+            Some(false) => {
+                let reason = "has rows in the main database, and is empty in the persons \
+                              database. Persons are read from there only, so these rows would be \
+                              lost. The source is moved in part: finish that first";
+                section.block("persons", name, reason, 1);
+            }
+            None => {}
+        }
     }
+    Ok(())
+}
+
+/// Fewer rows where we read than in the copy that was left behind.
+async fn compare_rows(ctx: &Ctx<'_>, section: &mut Section, table: &str) -> Result<(), CheckError> {
+    let sql = format!("SELECT count(*) FROM {}", ident(table));
+    let mut counts = Vec::new();
+    for database in [&ctx.source.postgres, &ctx.source.persons] {
+        let query = database.query(&sql).time(ctx.config.limits.count_time);
+        let question = format!("rows of {table} in both databases");
+        let Some(count) = answer(section, &question, query.scalar::<i64>().await)? else {
+            return Ok(());
+        };
+        counts.push(count);
+    }
+    if counts[0] > counts[1] {
+        let reason = "has more rows in the main database than in the persons database, which is \
+                      the one that is read";
+        section.warn("persons", table, reason, counts[0] - counts[1]);
+    } else {
+        let reason = "the main database has an old copy, which is not read";
+        section.info("persons", table, reason, counts[0]);
+    }
+    Ok(())
+}
+
+async fn newest_person(
+    ctx: &Ctx<'_>,
+    section: &mut Section,
+    table: &str,
+) -> Result<(), CheckError> {
     let sql = format!(
         "SELECT max(id)::bigint, max(created_at)::text FROM (SELECT id, created_at FROM {} \
          ORDER BY id DESC LIMIT 1000) t",
@@ -161,9 +253,6 @@ async fn persons_location(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Ch
     type Newest = (Option<i64>, Option<String>);
     let main: Newest = ctx.source.postgres.query(&sql).one().await?;
     let apart: Newest = ctx.source.persons.query(&sql).one().await?;
-    if main.0.is_none() {
-        return Ok(());
-    }
     section.fact("newest person in the main database", main.1.clone());
     section.fact("newest person in the persons database", apart.1.clone());
     // Postgres prints times in one zone, so the text can be compared.

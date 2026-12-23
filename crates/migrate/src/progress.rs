@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgPoolOptions, PgRow};
 use sqlx::{Connection as _, PgConnection, PgPool, Postgres, Row as _, Transaction};
 
 use crate::config::Config;
@@ -165,13 +165,65 @@ impl Extent {
     }
 
     /// Whether accepting `self` also covers `now`. Other things than before must be
-    /// looked at again, also if there are as many of them.
+    /// looked at again, also if there are as many of them. So must things that are only
+    /// known on one side: nobody can tell whether they are the same.
     fn covers(&self, now: &Self) -> bool {
         now.severity <= self.severity
             && match (self.ids, now.ids) {
-                (Some(accepted), Some(now)) => accepted == now,
-                _ => now.count <= self.count,
+                (None, None) => now.count <= self.count,
+                (accepted, now) => accepted == now,
             }
+    }
+}
+
+/// Sum over the parts of a finding. Parts can be put in and taken out in any order.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Total {
+    parts: i64,
+    blockers: i64,
+    warnings: i64,
+    without_ids: i64,
+    count: i64,
+    ids: u64,
+}
+
+impl Total {
+    fn change(&mut self, part: &Extent, by: i64) {
+        self.parts += by;
+        self.blockers += by * i64::from(part.severity == Severity::Blocker);
+        self.warnings += by * i64::from(part.severity == Severity::Warning);
+        self.without_ids += by * i64::from(part.ids.is_none());
+        self.count = self.count.wrapping_add(part.count.wrapping_mul(by));
+        let ids = part.ids.map_or(0, |ids| ids.0);
+        self.ids = if by > 0 {
+            self.ids.wrapping_add(ids)
+        } else {
+            self.ids.wrapping_sub(ids)
+        };
+    }
+
+    /// A unit has now `new` where it had `old`.
+    fn replace(&mut self, old: Option<&Extent>, new: Option<&Extent>) {
+        if let Some(old) = old {
+            self.change(old, -1);
+        }
+        if let Some(new) = new {
+            self.change(new, 1);
+        }
+    }
+
+    /// The worst part decides how severe the finding is.
+    fn extent(&self) -> Extent {
+        let severity = match (self.blockers, self.warnings) {
+            (0, 0) => Severity::Info,
+            (0, _) => Severity::Warning,
+            _ => Severity::Blocker,
+        };
+        Extent {
+            severity,
+            count: self.count,
+            ids: (self.without_ids == 0).then_some(Fingerprint(self.ids)),
+        }
     }
 }
 
@@ -194,6 +246,30 @@ pub struct StoredFinding {
     #[serde(flatten)]
     pub finding: Finding,
     pub accepted_at: Option<DateTime<Utc>>,
+}
+
+impl StoredFinding {
+    fn new(
+        id: i64,
+        step: String,
+        name: &Finding,
+        total: &Total,
+        accepted: Option<(Extent, DateTime<Utc>)>,
+    ) -> Self {
+        let now = total.extent();
+        let accepted = accepted.filter(|(accepted, _)| accepted.covers(&now));
+        Self {
+            id,
+            step,
+            finding: Finding {
+                severity: now.severity,
+                count: now.count,
+                ids: now.ids,
+                ..name.clone()
+            },
+            accepted_at: accepted.map(|(_, at)| at),
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -242,13 +318,16 @@ pub trait Progress: Send + Sync {
         findings: &[Finding],
     ) -> Result<(), ProgressError>;
 
-    /// Removes the units of the entities, to start again.
+    /// Removes the units of the entities, to start again. What they have found stays
+    /// until each of them is saved again or the step is done: until then nobody knows
+    /// better.
     async fn forget(&self, entities: &[&str]) -> Result<(), ProgressError>;
 
     async fn findings(&self) -> Result<Vec<StoredFinding>, ProgressError>;
 
-    /// Removes the findings of a step that are not in `keep`: they are solved.
-    async fn retain_findings(&self, step: &str, keep: &[Finding]) -> Result<(), ProgressError>;
+    /// To be called when a step is done. What units have found that no longer exist is
+    /// solved.
+    async fn finish(&self, step: &str) -> Result<(), ProgressError>;
 
     /// Accepts findings. Returns how many there were.
     async fn accept(&self, ids: &[i64]) -> Result<u64, ProgressError>;
@@ -307,6 +386,7 @@ impl TargetProgress {
                 "the target database has no migration tables; start the new server once",
             ));
         }
+        clickhouse_is_ours(config, target).await?;
         Ok(Some(Self::new(pool, &config.source_name)))
     }
 
@@ -349,8 +429,6 @@ impl TargetProgress {
         self.save_findings(transaction, id, step, findings).await
     }
 
-    /// The parts of each finding are rows of `migration_units` too: entity
-    /// `finding:<key>`, one per unit. `unit_findings` says which ones a unit has.
     async fn save_findings(
         &self,
         transaction: &mut Transaction<'_, Postgres>,
@@ -358,155 +436,70 @@ impl TargetProgress {
         step: &str,
         findings: &[Finding],
     ) -> Result<(), ProgressError> {
-        let unit = format!("{}/{}", id.entity, id.unit);
-        let old: Option<Option<Value>> = sqlx::query_scalar(
-            "SELECT cursor FROM migration_units \
-             WHERE source = $1 AND entity = 'unit_findings' AND unit = $2",
+        let rows = sqlx::query(
+            "SELECT f.id, f.step, f.entity, f.item, f.reason, p.severity, p.count, \
+             p.ids::text AS ids FROM migration_finding_parts p \
+             JOIN migration_findings f ON f.id = p.finding_id \
+             WHERE f.source = $1 AND p.entity = $2 AND p.unit = $3",
         )
         .bind(&self.source)
-        .bind(&unit)
-        .fetch_optional(&mut **transaction)
+        .bind(&id.entity)
+        .bind(&id.unit)
+        .fetch_all(&mut **transaction)
         .await?;
-        let old: Vec<String> = old
-            .flatten()
-            .and_then(|list| serde_json::from_value(list).ok())
-            .unwrap_or_default();
-        // In the order of the key, so that two units cannot wait for each other.
-        let new = by_key(step, findings);
-        let mut keys: Vec<&String> = new.keys().chain(&old).collect();
-        keys.sort();
-        keys.dedup();
-        if keys.is_empty() {
-            return Ok(());
+        let mut old = BTreeMap::new();
+        for row in &rows {
+            let extent = read_extent(row)?;
+            let name = Finding {
+                severity: extent.severity,
+                entity: row.try_get("entity")?,
+                item: row.try_get("item")?,
+                reason: row.try_get("reason")?,
+                count: 0,
+                ids: None,
+            };
+            let key = name.key(row.try_get("step")?);
+            old.insert(key, (row.try_get::<i64, _>("id")?, extent));
         }
+        let new = by_key(step, findings);
+        // In the order of the key, so that two units cannot wait for each other.
+        let keys: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
         for key in keys {
-            let entity = format!("finding:{key}");
-            if let Some((finding, extent)) = new.get(key) {
-                // This locks the row, so the sum below sees what others have saved.
-                sqlx::query(
+            let before = old.get(key);
+            let after = new.get(key);
+            let finding = if let Some((finding, _)) = after {
+                // This also locks the row, so the sums hold what others have saved.
+                let row: (i64,) = sqlx::query_as(
                     "INSERT INTO migration_findings (source, step, severity, entity, item, \
-                     reason, count) VALUES ($1, $2, $3, $4, $5, $6, $7) \
+                     reason, count) VALUES ($1, $2, 'info', $3, $4, $5, 0) \
                      ON CONFLICT (source, step, entity, item, reason) \
-                     DO UPDATE SET severity = excluded.severity",
+                     DO UPDATE SET source = excluded.source RETURNING id",
                 )
                 .bind(&self.source)
                 .bind(step)
-                .bind(extent.severity.as_str())
                 .bind(&finding.entity)
                 .bind(&finding.item)
                 .bind(&finding.reason)
-                .bind(extent.count)
-                .execute(&mut **transaction)
+                .fetch_one(&mut **transaction)
                 .await?;
-                // Names the finding again, for a unit that no longer has it.
-                let mut part = serde_json::to_value(extent).unwrap_or_default();
-                part["name"] = serde_json::json!([finding.entity, finding.item, finding.reason]);
-                self.note(transaction, &entity, &unit, &part).await?;
+                row.0
             } else {
-                sqlx::query(
-                    "DELETE FROM migration_findings f USING migration_units u \
-                     WHERE u.source = $1 AND u.entity = $2 AND u.unit = $3 \
-                     AND f.source = $1 AND f.step = $4 AND f.entity = u.cursor->'name'->>0 \
-                     AND f.item = u.cursor->'name'->>1 AND f.reason = u.cursor->'name'->>2 \
-                     AND NOT EXISTS (SELECT 1 FROM migration_units o \
-                       WHERE o.source = $1 AND o.entity = $2 AND o.unit <> $3)",
-                )
-                .bind(&self.source)
-                .bind(&entity)
-                .bind(&unit)
-                .bind(step)
-                .execute(&mut **transaction)
-                .await?;
-                sqlx::query(
-                    "UPDATE migration_units SET cursor = cursor || '{\"count\": 0}' \
-                     WHERE source = $1 AND entity = $2 AND unit = $3",
-                )
-                .bind(&self.source)
-                .bind(&entity)
-                .bind(&unit)
-                .execute(&mut **transaction)
-                .await?;
-            }
-            sqlx::query(
-                "UPDATE migration_findings f SET count = s.count FROM \
-                 (SELECT sum((cursor->>'count')::numeric)::bigint AS count, \
-                  (array_agg(cursor->'name'))[1] AS name FROM migration_units \
-                  WHERE source = $1 AND entity = $2) s \
-                 WHERE f.source = $1 AND f.step = $3 AND f.entity = s.name->>0 \
-                 AND f.item = s.name->>1 AND f.reason = s.name->>2",
+                before.map_or(0, |(finding, _)| *finding)
+            };
+            change_part(
+                transaction,
+                finding,
+                id,
+                before.map(|before| &before.1),
+                after.map(|after| &after.1),
             )
-            .bind(&self.source)
-            .bind(&entity)
-            .bind(step)
-            .execute(&mut **transaction)
             .await?;
-            if !new.contains_key(key) {
-                sqlx::query(
-                    "DELETE FROM migration_units WHERE source = $1 AND entity = $2 AND unit = $3",
-                )
-                .bind(&self.source)
-                .bind(&entity)
-                .bind(&unit)
-                .execute(&mut **transaction)
-                .await?;
-            }
         }
-        let keys = serde_json::json!(new.keys().collect::<Vec<_>>());
-        self.note(transaction, "unit_findings", &unit, &keys).await
-    }
-
-    /// Keeps a value of our own beside the units.
-    async fn note(
-        &self,
-        connection: &mut PgConnection,
-        entity: &str,
-        unit: &str,
-        value: &Value,
-    ) -> Result<(), ProgressError> {
-        sqlx::query(
-            "INSERT INTO migration_units (source, entity, unit, cursor) VALUES ($1, $2, $3, $4) \
-             ON CONFLICT (source, entity, unit) \
-             DO UPDATE SET cursor = excluded.cursor, updated_at = now()",
-        )
-        .bind(&self.source)
-        .bind(entity)
-        .bind(unit)
-        .bind(value)
-        .execute(connection)
-        .await?;
         Ok(())
     }
 
-    /// What is known of each finding now, and what was accepted, by key.
-    async fn extents(
-        &self,
-    ) -> Result<(BTreeMap<String, Extent>, BTreeMap<String, Extent>), ProgressError> {
-        let rows: Vec<(String, String, Value)> = sqlx::query_as(
-            "SELECT entity, unit, cursor FROM migration_units WHERE source = $1 \
-             AND (entity = 'accepted' OR entity LIKE 'finding:%') AND cursor IS NOT NULL",
-        )
-        .bind(&self.source)
-        .fetch_all(&self.pool)
-        .await?;
-        let (mut now, mut accepted): (BTreeMap<String, Extent>, BTreeMap<String, Extent>) =
-            Default::default();
-        for (entity, unit, cursor) in rows {
-            let Ok(extent) = serde_json::from_value::<Extent>(cursor) else {
-                continue;
-            };
-            if let Some(key) = entity.strip_prefix("finding:") {
-                now.entry(key.to_owned())
-                    .and_modify(|sum| *sum = sum.and(extent))
-                    .or_insert(extent);
-            } else {
-                accepted.insert(unit, extent);
-            }
-        }
-        Ok((now, accepted))
-    }
-
-    /// Only one command at a time may work on a source with this progress table. Waits a moment for one that
-    /// is just ending.
+    /// Only one command at a time may work on a source with this progress table. Waits a
+    /// moment for one that is just ending.
     pub async fn lock(&self) -> Result<RunLock, ProgressError> {
         let mut connection = self.pool.acquire().await?.detach();
         let key = format!("migrate {}", self.source);
@@ -529,6 +522,61 @@ impl TargetProgress {
     }
 }
 
+/// The ClickHouse of the target must not be the source: one server can have two addresses,
+/// so its tables decide.
+async fn clickhouse_is_ours(
+    config: &Config,
+    target: &app_core::config::Config,
+) -> Result<(), ProgressError> {
+    /// Every PostHog has some of these, and we never make one.
+    const POSTHOG: [&str; 9] = [
+        "sharded_events",
+        "infi_clickhouse_orm_migrations",
+        "person",
+        "person_distinct_id",
+        "person_distinct_id2",
+        "person_distinct_id_overrides",
+        "person_static_cohort",
+        "session_replay_events",
+        "sharded_session_replay_events",
+    ];
+    let (ours, source) = (&target.clickhouse, &config.clickhouse);
+    let address = |url: &str| url.trim_end_matches('/').to_ascii_lowercase();
+    if address(&ours.url) == address(&source.url) && ours.database == source.database {
+        return Err(ProgressError::WrongTarget("CLICKHOUSE_URL is the source"));
+    }
+    // Without what it says: that can hold data.
+    let failed = |error: app_core::clickhouse::Error| {
+        let what = match error {
+            app_core::clickhouse::Error::Unreachable(_) => "is not reachable".to_owned(),
+            app_core::clickhouse::Error::Rejected { code, .. } => format!("answers error {code}"),
+            _ => "gives an unexpected answer".to_owned(),
+        };
+        ProgressError::Target(format!("ClickHouse {what}"))
+    };
+    #[derive(Deserialize)]
+    struct Row {
+        posthog: u64,
+    }
+    let client = app_core::clickhouse::ClickHouse::new(ours.clone()).map_err(failed)?;
+    let rows: Vec<Row> = client
+        .statement(
+            "SELECT count() AS posthog FROM system.tables \
+             WHERE database = currentDatabase() AND has({names:Array(String)}, name)",
+        )
+        .param_array("names", POSTHOG)
+        .timeout(std::time::Duration::from_secs(20))
+        .rows()
+        .await
+        .map_err(failed)?;
+    if rows.iter().any(|row| row.posthog > 0) {
+        return Err(ProgressError::WrongTarget(
+            "the target ClickHouse holds tables of PostHog, so it looks like the source",
+        ));
+    }
+    Ok(())
+}
+
 /// Held for as long as a command runs. The server also frees it when we are gone.
 pub struct RunLock(PgConnection);
 
@@ -541,10 +589,104 @@ impl RunLock {
     }
 }
 
+fn number_of(text: Option<String>) -> Option<u64> {
+    text.and_then(|text| text.parse().ok())
+}
+
+/// From the columns `severity`, `count` and `ids`, the last one as text.
+fn read_extent(row: &PgRow) -> Result<Extent, sqlx::Error> {
+    Ok(Extent {
+        severity: Severity::parse(row.try_get("severity")?),
+        count: row.try_get("count")?,
+        ids: number_of(row.try_get("ids")?).map(Fingerprint),
+    })
+}
+
+fn read_total(row: &PgRow) -> Result<Total, sqlx::Error> {
+    Ok(Total {
+        parts: row.try_get("parts")?,
+        blockers: row.try_get("blockers")?,
+        warnings: row.try_get("warnings")?,
+        without_ids: row.try_get("without_ids")?,
+        count: row.try_get("count")?,
+        ids: number_of(row.try_get("ids")?).unwrap_or_default(),
+    })
+}
+
+/// Replaces the part that a unit has in a finding, together with the sums. A finding
+/// that no unit has is solved.
+async fn change_part(
+    transaction: &mut Transaction<'_, Postgres>,
+    finding: i64,
+    id: &UnitId,
+    before: Option<&Extent>,
+    after: Option<&Extent>,
+) -> Result<(), ProgressError> {
+    let row = sqlx::query(
+        "SELECT parts, blockers, warnings, without_ids, count, ids::text AS ids \
+         FROM migration_findings WHERE id = $1 FOR UPDATE",
+    )
+    .bind(finding)
+    .fetch_optional(&mut **transaction)
+    .await?;
+    let Some(row) = row else { return Ok(()) };
+    let mut total = read_total(&row)?;
+    total.replace(before, after);
+    if total.parts <= 0 {
+        // With its parts and its acceptance.
+        sqlx::query("DELETE FROM migration_findings WHERE id = $1")
+            .bind(finding)
+            .execute(&mut **transaction)
+            .await?;
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE migration_findings SET parts = $2, blockers = $3, warnings = $4, \
+         without_ids = $5, count = $6, ids = $7::text::numeric, severity = $8 WHERE id = $1",
+    )
+    .bind(finding)
+    .bind(total.parts)
+    .bind(total.blockers)
+    .bind(total.warnings)
+    .bind(total.without_ids)
+    .bind(total.count)
+    .bind(total.ids.to_string())
+    .bind(total.extent().severity.as_str())
+    .execute(&mut **transaction)
+    .await?;
+    if let Some(part) = after {
+        sqlx::query(
+            "INSERT INTO migration_finding_parts (finding_id, entity, unit, severity, count, ids) \
+             VALUES ($1, $2, $3, $4, $5, $6::text::numeric) \
+             ON CONFLICT (finding_id, entity, unit) DO UPDATE SET severity = excluded.severity, \
+             count = excluded.count, ids = excluded.ids",
+        )
+        .bind(finding)
+        .bind(&id.entity)
+        .bind(&id.unit)
+        .bind(part.severity.as_str())
+        .bind(part.count)
+        .bind(part.ids.map(|ids| ids.0.to_string()))
+        .execute(&mut **transaction)
+        .await?;
+    } else {
+        sqlx::query(
+            "DELETE FROM migration_finding_parts \
+             WHERE finding_id = $1 AND entity = $2 AND unit = $3",
+        )
+        .bind(finding)
+        .bind(&id.entity)
+        .bind(&id.unit)
+        .execute(&mut **transaction)
+        .await?;
+    }
+    Ok(())
+}
+
 const UNIT_COLUMNS: &str = "unit, cursor, rows_read, rows_written, rows_skipped, \
      checksum::text AS checksum, completed_at";
 
-fn read_unit(row: &sqlx::postgres::PgRow) -> Result<(String, Unit), sqlx::Error> {
+fn read_unit(row: &PgRow) -> Result<(String, Unit), sqlx::Error> {
     let checksum: Option<String> = row.try_get("checksum")?;
     let unit = Unit {
         cursor: row.try_get("cursor")?,
@@ -604,122 +746,109 @@ impl Progress for TargetProgress {
             .bind(entities)
             .execute(&self.pool)
             .await?;
-        // What these units found counts no more. The findings stay until the next run
-        // is done, with what was accepted.
-        sqlx::query(
-            "DELETE FROM migration_units WHERE source = $1 \
-             AND (entity = 'unit_findings' OR entity LIKE 'finding:%') \
-             AND split_part(unit, '/', 1) = ANY($2)",
-        )
-        .bind(&self.source)
-        .bind(entities)
-        .execute(&self.pool)
-        .await?;
         Ok(())
     }
 
     async fn findings(&self) -> Result<Vec<StoredFinding>, ProgressError> {
-        let (now, accepted) = self.extents().await?;
         let rows = sqlx::query(
-            "SELECT id, step, severity, entity, item, reason, count, accepted_at \
-             FROM migration_findings WHERE source = $1 ORDER BY id",
+            "SELECT f.id, f.step, f.entity, f.item, f.reason, f.parts, f.blockers, f.warnings, \
+             f.without_ids, f.count, f.ids::text AS ids, f.accepted_at, \
+             a.severity AS accepted_severity, a.count AS accepted_count, \
+             a.ids::text AS accepted_ids \
+             FROM migration_findings f LEFT JOIN migration_acceptances a ON a.finding_id = f.id \
+             WHERE f.source = $1 ORDER BY f.id",
         )
         .bind(&self.source)
         .fetch_all(&self.pool)
         .await?;
         let rows = rows.iter().map(|row| {
-            let step: String = row.try_get("step")?;
-            let mut finding = Finding {
-                severity: Severity::parse(row.try_get("severity")?),
+            let severity: Option<String> = row.try_get("accepted_severity")?;
+            let accepted = match severity {
+                Some(severity) => Some(Extent {
+                    severity: Severity::parse(&severity),
+                    count: row.try_get("accepted_count")?,
+                    ids: number_of(row.try_get("accepted_ids")?).map(Fingerprint),
+                }),
+                None => None,
+            };
+            let name = Finding {
+                severity: Severity::Info,
                 entity: row.try_get("entity")?,
                 item: row.try_get("item")?,
                 reason: row.try_get("reason")?,
-                count: row.try_get("count")?,
+                count: 0,
                 ids: None,
             };
-            let key = finding.key(&step);
-            finding.ids = now.get(&key).and_then(|extent| extent.ids);
-            let accepted_at: Option<DateTime<Utc>> = row.try_get("accepted_at")?;
-            let covered = accepted
-                .get(&key)
-                .is_some_and(|accepted| accepted.covers(&Extent::of(&finding)));
-            Ok(StoredFinding {
-                id: row.try_get("id")?,
-                step,
-                finding,
-                accepted_at: accepted_at.filter(|_| covered),
-            })
+            let accepted = accepted.zip(row.try_get("accepted_at")?);
+            Ok(StoredFinding::new(
+                row.try_get("id")?,
+                row.try_get("step")?,
+                &name,
+                &read_total(row)?,
+                accepted,
+            ))
         });
         Ok(rows.collect::<Result<_, sqlx::Error>>()?)
     }
 
-    async fn retain_findings(&self, step: &str, keep: &[Finding]) -> Result<(), ProgressError> {
-        let keep: BTreeSet<String> = keep.iter().map(|finding| finding.key(step)).collect();
-        let (mut solved, mut reopened, mut keys) = (Vec::new(), Vec::new(), Vec::new());
-        for old in self.findings().await? {
-            let key = old.finding.key(step);
-            if old.step == step && !keep.contains(&key) {
-                solved.push(old.id);
-                keys.push(key);
-            } else if old.accepted_at.is_none() {
-                reopened.push(old.id);
-            }
-        }
+    async fn finish(&self, step: &str) -> Result<(), ProgressError> {
         let mut transaction = self.pool.begin().await?;
-        sqlx::query("DELETE FROM migration_findings WHERE source = $1 AND id = ANY($2)")
-            .bind(&self.source)
-            .bind(&solved)
-            .execute(&mut *transaction)
-            .await?;
-        // For whoever reads the table itself.
-        sqlx::query(
-            "UPDATE migration_findings SET accepted_at = NULL WHERE source = $1 \
-             AND id = ANY($2) AND accepted_at IS NOT NULL",
+        let gone = sqlx::query(
+            "SELECT p.finding_id, p.entity, p.unit, p.severity, p.count, p.ids::text AS ids \
+             FROM migration_finding_parts p JOIN migration_findings f ON f.id = p.finding_id \
+             WHERE f.source = $1 AND f.step = $2 AND NOT EXISTS (SELECT 1 FROM migration_units u \
+               WHERE u.source = f.source AND u.entity = p.entity AND u.unit = p.unit) \
+             ORDER BY p.finding_id",
         )
         .bind(&self.source)
-        .bind(&reopened)
-        .execute(&mut *transaction)
+        .bind(step)
+        .fetch_all(&mut *transaction)
         .await?;
-        sqlx::query(
-            "DELETE FROM migration_units WHERE source = $1 AND (entity = 'accepted' \
-             AND unit = ANY($2) OR entity = ANY($3))",
-        )
-        .bind(&self.source)
-        .bind(&keys)
-        .bind(
-            keys.iter()
-                .map(|key| format!("finding:{key}"))
-                .collect::<Vec<_>>(),
-        )
-        .execute(&mut *transaction)
-        .await?;
+        for row in &gone {
+            let id = UnitId::new(
+                row.try_get::<String, _>("entity")?,
+                row.try_get::<String, _>("unit")?,
+            );
+            let finding = row.try_get("finding_id")?;
+            let part = read_extent(row)?;
+            change_part(&mut transaction, finding, &id, Some(&part), None).await?;
+        }
         transaction.commit().await?;
+        // For whoever reads the table itself.
+        let findings = self.findings().await?;
+        let open = findings.iter().filter(|found| found.accepted_at.is_none());
+        sqlx::query(
+            "UPDATE migration_findings SET accepted_at = NULL \
+             WHERE id = ANY($1) AND accepted_at IS NOT NULL",
+        )
+        .bind(open.map(|found| found.id).collect::<Vec<_>>())
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
     async fn accept(&self, ids: &[i64]) -> Result<u64, ProgressError> {
-        let findings = self.findings().await?;
-        let mut done = 0;
-        let mut transaction = self.pool.begin().await?;
-        for finding in findings.iter().filter(|finding| ids.contains(&finding.id)) {
-            done += 1;
-            if finding.accepted_at.is_some() {
-                continue;
-            }
-            let extent = serde_json::to_value(Extent::of(&finding.finding)).unwrap_or_default();
-            let key = finding.finding.key(&finding.step);
-            self.note(&mut transaction, "accepted", &key, &extent)
-                .await?;
-            sqlx::query(
-                "UPDATE migration_findings SET accepted_at = now() WHERE source = $1 AND id = $2",
-            )
-            .bind(&self.source)
-            .bind(finding.id)
-            .execute(&mut *transaction)
-            .await?;
-        }
-        transaction.commit().await?;
-        Ok(done)
+        // What is stored now is accepted, also if it has changed since it was shown last:
+        // the lock of the command keeps others from changing it meanwhile.
+        let done = sqlx::query(
+            "INSERT INTO migration_acceptances (finding_id, severity, count, ids) \
+             SELECT id, severity, count, CASE WHEN without_ids = 0 THEN ids END \
+             FROM migration_findings WHERE source = $1 AND id = ANY($2) \
+             ON CONFLICT (finding_id) DO UPDATE SET severity = excluded.severity, \
+             count = excluded.count, ids = excluded.ids",
+        )
+        .bind(&self.source)
+        .bind(ids)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(
+            "UPDATE migration_findings SET accepted_at = now() WHERE source = $1 AND id = ANY($2)",
+        )
+        .bind(&self.source)
+        .bind(ids)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected())
     }
 
     fn is_durable(&self) -> bool {
@@ -727,31 +856,35 @@ impl Progress for TargetProgress {
     }
 }
 
-/// Progress of one run only: for `check` before there is a target, and for tests.
+/// Progress of one run only: for `check` before there is a target, and for tests. The
+/// rules are the same: [`Total`], [`Extent::covers`] and [`by_key`] decide in both.
 #[derive(Default)]
 pub struct MemoryProgress(Mutex<Memory>);
 
 #[derive(Default)]
 struct Memory {
     units: BTreeMap<UnitId, Unit>,
-    findings: Vec<StoredFinding>,
-    /// By key of the finding and name of the unit.
-    parts: BTreeMap<String, BTreeMap<UnitId, Extent>>,
-    accepted: BTreeMap<String, Extent>,
+    /// By key.
+    findings: BTreeMap<String, Remembered>,
     last_id: i64,
 }
 
-impl Memory {
-    /// Takes what one unit found out of the sums.
-    fn remove_part(&mut self, unit: &UnitId) {
-        for units in self.parts.values_mut() {
-            units.remove(unit);
-        }
-    }
+struct Remembered {
+    id: i64,
+    step: String,
+    name: Finding,
+    parts: BTreeMap<UnitId, Extent>,
+    total: Total,
+    accepted: Option<(Extent, DateTime<Utc>)>,
+}
 
-    fn sum(&self, key: &str) -> Option<Extent> {
-        let units = self.parts.get(key)?;
-        units.values().copied().reduce(Extent::and)
+impl Remembered {
+    fn change_part(&mut self, id: &UnitId, after: Option<Extent>) {
+        let before = match after {
+            Some(part) => self.parts.insert(id.clone(), part),
+            None => self.parts.remove(id),
+        };
+        self.total.replace(before.as_ref(), after.as_ref());
     }
 }
 
@@ -783,88 +916,82 @@ impl Progress for MemoryProgress {
         findings: &[Finding],
     ) -> Result<(), ProgressError> {
         let mut state = self.state();
-        state.units.insert(id.clone(), unit.clone());
-        let old: Vec<String> = state
-            .parts
-            .iter()
-            .filter(|(_, units)| units.contains_key(id))
-            .map(|(key, _)| key.clone())
-            .collect();
-        state.remove_part(id);
-        for (key, (finding, extent)) in by_key(step, findings) {
-            state
-                .parts
-                .entry(key.clone())
-                .or_default()
-                .insert(id.clone(), extent);
-            let known = |old: &StoredFinding| old.finding.key(&old.step) == key;
-            if !state.findings.iter().any(known) {
-                state.last_id += 1;
-                let stored = StoredFinding {
-                    id: state.last_id,
-                    step: step.into(),
-                    finding,
-                    accepted_at: None,
-                };
-                state.findings.push(stored);
+        let Memory {
+            units,
+            findings: known,
+            last_id,
+        } = &mut *state;
+        units.insert(id.clone(), unit.clone());
+        let new = by_key(step, findings);
+        for (key, old) in known.iter_mut() {
+            if !new.contains_key(key) {
+                old.change_part(id, None);
             }
         }
-        // Solved in this unit, and no other one has it.
-        let solved: Vec<String> = old
-            .into_iter()
-            .filter(|key| state.sum(key).is_none())
-            .collect();
-        state
-            .findings
-            .retain(|old| !solved.contains(&old.finding.key(&old.step)));
+        for (key, (name, extent)) in new {
+            let finding = known.entry(key).or_insert_with(|| {
+                *last_id += 1;
+                Remembered {
+                    id: *last_id,
+                    step: step.into(),
+                    name,
+                    parts: BTreeMap::new(),
+                    total: Total::default(),
+                    accepted: None,
+                }
+            });
+            finding.change_part(id, Some(extent));
+        }
+        known.retain(|_, finding| finding.total.parts > 0);
         Ok(())
     }
 
     async fn forget(&self, entities: &[&str]) -> Result<(), ProgressError> {
-        let keep = |id: &UnitId| !entities.contains(&id.entity.as_str());
-        let mut state = self.state();
-        state.units.retain(|id, _| keep(id));
-        for units in state.parts.values_mut() {
-            units.retain(|id, _| keep(id));
-        }
+        let forgotten = |id: &UnitId| entities.contains(&id.entity.as_str());
+        self.state().units.retain(|id, _| !forgotten(id));
         Ok(())
     }
 
     async fn findings(&self) -> Result<Vec<StoredFinding>, ProgressError> {
         let state = self.state();
-        let findings = state.findings.iter().cloned().map(|mut stored| {
-            let key = stored.finding.key(&stored.step);
-            if let Some(sum) = state.sum(&key) {
-                stored.finding.severity = sum.severity;
-                stored.finding.count = sum.count;
-                stored.finding.ids = sum.ids;
-            }
-            let now = Extent::of(&stored.finding);
-            let covered = state.accepted.get(&key).is_some_and(|old| old.covers(&now));
-            stored.accepted_at = stored.accepted_at.filter(|_| covered);
-            stored
+        let findings = state.findings.values().map(|finding| {
+            StoredFinding::new(
+                finding.id,
+                finding.step.clone(),
+                &finding.name,
+                &finding.total,
+                finding.accepted,
+            )
         });
-        Ok(findings.collect())
+        let mut findings: Vec<StoredFinding> = findings.collect();
+        findings.sort_by_key(|finding| finding.id);
+        Ok(findings)
     }
 
-    async fn retain_findings(&self, step: &str, keep: &[Finding]) -> Result<(), ProgressError> {
-        let keep: BTreeSet<String> = keep.iter().map(|finding| finding.key(step)).collect();
-        let solved =
-            |old: &StoredFinding| old.step == step && !keep.contains(&old.finding.key(step));
-        self.state().findings.retain(|old| !solved(old));
+    async fn finish(&self, step: &str) -> Result<(), ProgressError> {
+        let mut state = self.state();
+        let Memory {
+            units, findings, ..
+        } = &mut *state;
+        for finding in findings.values_mut().filter(|old| old.step == step) {
+            let parts = finding.parts.keys();
+            let gone: Vec<UnitId> = parts
+                .filter(|id| !units.contains_key(id))
+                .cloned()
+                .collect();
+            gone.iter().for_each(|id| finding.change_part(id, None));
+        }
+        findings.retain(|_, finding| finding.total.parts > 0);
         Ok(())
     }
 
     async fn accept(&self, ids: &[i64]) -> Result<u64, ProgressError> {
-        let findings = self.findings().await?;
         let mut state = self.state();
         let mut done = 0;
-        for finding in findings.iter().filter(|finding| ids.contains(&finding.id)) {
-            done += 1;
-            let key = finding.finding.key(&finding.step);
-            state.accepted.insert(key, Extent::of(&finding.finding));
-            if let Some(old) = state.findings.iter_mut().find(|old| old.id == finding.id) {
-                old.accepted_at.get_or_insert_with(Utc::now);
+        for finding in state.findings.values_mut() {
+            if ids.contains(&finding.id) {
+                done += 1;
+                finding.accepted = Some((finding.total.extent(), Utc::now()));
             }
         }
         Ok(done)
@@ -872,5 +999,98 @@ impl Progress for MemoryProgress {
 
     fn is_durable(&self) -> bool {
         false
+    }
+}
+
+/// Why the cutover must not go on. Empty: it may. This is the only place that decides
+/// it, for every command.
+///
+/// `copied` names the entities that must be at the target.
+pub async fn obstacles(
+    progress: &dyn Progress,
+    copied: &[&str],
+) -> Result<Vec<String>, ProgressError> {
+    let mut out = Vec::new();
+    let check = UnitId::new(crate::check::CHECKS, crate::check::RUN);
+    let checked = progress.unit(&check).await?;
+    if checked.is_none_or(|unit| unit.completed_at.is_none()) {
+        out.push("`migrate check` has not run to its end".to_owned());
+    }
+    for entity in copied {
+        let units = progress.units(entity).await?;
+        if units.is_empty() {
+            out.push(format!("{entity}: nothing is copied yet"));
+        }
+        let open = units.values().filter(|unit| unit.completed_at.is_none());
+        let open = open.count();
+        if open > 0 {
+            out.push(format!(
+                "{entity}: {open} of {} parts are not done",
+                units.len()
+            ));
+        }
+        let lost = |unit: &&Unit| {
+            unit.completed_at.is_some() && unit.read != unit.written.saturating_add(unit.skipped)
+        };
+        for (name, unit) in units.iter().filter(|(_, unit)| lost(unit)) {
+            out.push(format!(
+                "{entity} {name}: read {}, but wrote {} and skipped {}",
+                unit.read, unit.written, unit.skipped
+            ));
+        }
+    }
+    for found in progress.findings().await? {
+        if found.finding.severity == Severity::Blocker && found.accepted_at.is_none() {
+            let Finding { entity, item, .. } = &found.finding;
+            out.push(format!(
+                "#{} is neither solved nor accepted: {entity} [{item}] {}",
+                found.id, found.finding.reason
+            ));
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(severity: Severity, count: i64, ids: Option<u64>) -> Extent {
+        Extent {
+            severity,
+            count,
+            ids: ids.map(Fingerprint),
+        }
+    }
+
+    #[test]
+    fn the_worst_part_decides() {
+        let blocker = part(Severity::Blocker, 1, Some(u64::MAX));
+        let warning = part(Severity::Warning, 2, Some(5));
+        let info = part(Severity::Info, 4, None);
+        let mut total = Total::default();
+        total.replace(None, Some(&blocker));
+        total.replace(None, Some(&warning));
+        assert_eq!(total.extent(), part(Severity::Blocker, 3, Some(4)));
+        total.replace(None, Some(&info));
+        assert_eq!(total.extent(), part(Severity::Blocker, 7, None));
+        total.replace(Some(&blocker), None);
+        total.replace(Some(&info), None);
+        assert_eq!(total.extent(), warning);
+        total.replace(Some(&warning), None);
+        assert_eq!(total, Total::default());
+    }
+
+    #[test]
+    fn covers_only_what_was_accepted() {
+        let known = part(Severity::Warning, 2, Some(1));
+        let unknown = part(Severity::Warning, 2, None);
+        assert!(known.covers(&known));
+        assert!(!known.covers(&part(Severity::Warning, 2, Some(2))));
+        assert!(!known.covers(&part(Severity::Blocker, 2, Some(1))));
+        assert!(!unknown.covers(&known), "now they are known");
+        assert!(!known.covers(&unknown), "now they are not known");
+        assert!(unknown.covers(&part(Severity::Info, 1, None)));
+        assert!(!unknown.covers(&part(Severity::Warning, 3, None)));
     }
 }

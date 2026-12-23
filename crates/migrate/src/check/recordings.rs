@@ -1,6 +1,6 @@
 //! Recordings: the index in ClickHouse, and in which store their blocks are. 5.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -9,8 +9,12 @@ use super::events::partitions;
 use super::{CheckError, Ctx, answer};
 use crate::report::{Found, Section, bytes};
 use crate::schema::ChTable;
-use crate::source::objects::Listing;
+use crate::source::objects::Object;
 
+/// Objects that block urls may name.
+const MOST_REFERENCED: u64 = 2_000_000;
+/// Rows of each Postgres list about recordings and files.
+const MOST_ROWS: usize = 100_000;
 /// Sessions without blocks that are looked for in the older format.
 const MOST_SESSIONS: usize = 500_000;
 /// Of those that are not found there, how many are looked up once more.
@@ -97,20 +101,27 @@ pub fn decode_block(data: &[u8]) -> Result<usize, &'static str> {
 }
 
 pub async fn recordings(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
-    pinned(ctx, section).await?;
+    old_formats(ctx, section).await?;
+    let mut files = Files::default();
+    pinned(ctx, section, &mut files).await?;
+    media(ctx, section, &mut files).await?;
     let Some(index) = ctx.schema.clickhouse.data("session_replay_events") else {
         section.fact("recordings", "the source has no index of recordings");
+        let listings = list_stores(ctx, section, &BTreeSet::new(), &files).await?;
+        find_files(section, &listings, &files);
         return Ok(());
     };
     let v2 = index.has("block_urls");
     if !v2 {
         section.fact("recordings", "from before the format v2: no block urls");
     }
+    let mut found = read_index(ctx, section, index).await?;
+    let kept = playlists(ctx, section, index, &files, &mut found).await?;
     let Index {
         sessions,
         objects,
         bare,
-    } = read_index(ctx, section, index).await?;
+    } = found;
     let total: i64 = sessions.iter().map(|month| month.sessions).sum();
     section.fact("sessions", total);
     let mut by_month: BTreeMap<(i64, u32), [i64; 5]> = BTreeMap::new();
@@ -147,18 +158,24 @@ pub async fn recordings(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Chec
     section.table("Recordings", &columns, rows.collect());
     let sum = |at: usize| by_month.values().map(|counts| counts[at]).sum::<i64>();
     section.skip("recordings", "deleted at the source", sum(3));
-    section.skip("recordings", "older than their retention", sum(4));
+    let expired = (sum(4) - kept).max(0);
+    section.skip("recordings", "older than their retention", expired);
     let reason =
         "sessions whose lists of blocks have different lengths. They are copied as incomplete";
     section.warn("recordings", "", reason, sum(2));
 
     if ctx.source.stores.is_empty() {
-        if total > 0 {
+        if total > 0 || !files.is_empty() {
             section.unanswered("where the recordings are", &"no object store is configured");
         }
         return Ok(());
     }
-    let listings = list_stores(ctx, section).await?;
+    let wanted = objects
+        .iter()
+        .map(|object| object.object.as_str())
+        .collect();
+    let listings = list_stores(ctx, section, &wanted, &files).await?;
+    find_files(section, &listings, &files);
     without_blocks(ctx, section, index, &listings, bare).await?;
     find_blocks(ctx, section, &objects, &listings).await
 }
@@ -232,20 +249,16 @@ async fn read_index(
         if !index.has("block_urls") {
             continue;
         }
-        let sql = format!(
-            "SELECT extract(url, '^s3://([^?]+)') AS object, count() AS blocks, \
-             max(toUInt64OrZero(extract(url, 'bytes=[0-9]+-([0-9]+)$'))) AS last, \
-             min(toYYYYMM(min_first_timestamp)) AS month, any(url) AS sample \
-             FROM {path} ARRAY JOIN block_urls AS url \
-             WHERE _partition_id IN {{partitions:Array(String)}} AND url != '' \
+        let sql = referenced(&format!(
+            "SELECT * FROM {path} WHERE _partition_id IN {{partitions:Array(String)}} \
              AND (team_id, session_id) NOT IN ({deleted}) \
-             AND toDate(min_first_timestamp) + {} >= today() GROUP BY object",
+             AND toDate(min_first_timestamp) + {} >= today()",
             retention.replace("max(retention_period_days)", "retention_period_days")
-        );
+        ));
         let query = ctx
             .ch(sql)
             .param_array("partitions", batch.partitions.clone())
-            .max_rows(ctx.config.limits.max_objects as u64);
+            .max_rows(MOST_REFERENCED);
         let name = format!("blocks/{}", batch.name());
         let rows = answer(section, &name, query.all::<Referenced>().await)?;
         out.objects.extend(rows.unwrap_or_default());
@@ -254,10 +267,261 @@ async fn read_index(
     Ok(out)
 }
 
-/// What one store has: `<bucket>/<key>` and size, by prefix.
+/// The objects that these rows of the index name.
+fn referenced(rows: &str) -> String {
+    format!(
+        "SELECT extract(url, '^s3://([^?]+)') AS object, count() AS blocks, \
+         max(toUInt64OrZero(extract(url, 'bytes=[0-9]+-([0-9]+)$'))) AS last, \
+         min(toYYYYMM(min_first_timestamp)) AS month, any(url) AS sample \
+         FROM ({rows}) ARRAY JOIN block_urls AS url WHERE url != '' GROUP BY object"
+    )
+}
+
+/// Files that rows of Postgres name, and what they are needed for.
+#[derive(Default)]
+struct Files {
+    /// Key and session of pinned recordings.
+    pinned: Vec<(String, Bare)>,
+    /// Key and id of uploaded images.
+    media: Vec<(String, String)>,
+}
+
+impl Files {
+    fn is_empty(&self) -> bool {
+        self.pinned.is_empty() && self.media.is_empty()
+    }
+
+    fn keys(&self) -> BTreeSet<&str> {
+        let pinned = self.pinned.iter().map(|(key, _)| key.as_str());
+        pinned
+            .chain(self.media.iter().map(|(key, _)| key.as_str()))
+            .collect()
+    }
+}
+
+/// The key in a path or url of an object: `s3://bucket/key?range=...` or `key`.
+fn key_of(path: &str) -> &str {
+    let key = path
+        .strip_prefix("s3://")
+        .and_then(|rest| rest.split_once('/'));
+    let key = key.map_or(path, |(_, key)| key);
+    key.split('?').next().unwrap_or(key).trim_matches('/')
+}
+
+/// Recordings that somebody has pinned have copies of their own, which never expire. 5.5.
+async fn pinned(ctx: &Ctx<'_>, section: &mut Section, files: &mut Files) -> Result<(), CheckError> {
+    const TABLE: &str = "posthog_sessionrecording";
+    for column in ["object_storage_path", "full_recording_v2_path"] {
+        if !ctx.schema.has(TABLE, column) {
+            continue;
+        }
+        let sql = format!(
+            "SELECT {column}::text, team_id::bigint, session_id::text FROM {TABLE} \
+             WHERE {column} <> '' AND NOT coalesce(deleted, false) ORDER BY id LIMIT {MOST_ROWS}"
+        );
+        let rows: Vec<(String, i64, String)> = ctx.pg(TABLE, sql).all().await?;
+        section.whole_list("pinned recordings", &rows, MOST_ROWS);
+        files.pinned.extend(
+            rows.into_iter()
+                .map(|(path, team, session)| (key_of(&path).to_owned(), Bare { team, session })),
+        );
+    }
+    Ok(())
+}
+
+/// Images in text cards and notebooks.
+async fn media(ctx: &Ctx<'_>, section: &mut Section, files: &mut Files) -> Result<(), CheckError> {
+    const TABLE: &str = "posthog_uploadedmedia";
+    if !ctx.schema.has(TABLE, "media_location") {
+        return Ok(());
+    }
+    let sql = format!(
+        "SELECT id::text, coalesce(media_location, '')::text FROM {TABLE} ORDER BY id \
+         LIMIT {MOST_ROWS}"
+    );
+    let rows: Vec<(String, String)> = ctx.pg(TABLE, sql).all().await?;
+    section.whole_list("uploaded media", &rows, MOST_ROWS);
+    section.fact("uploaded media", rows.len());
+    let (named, none): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| !row.1.is_empty());
+    let reason = "uploaded media without the name of a file. They are already lost at the source";
+    let none = Found::of(none.into_iter().map(|row| row.0));
+    section.warn("files", "uploaded media", reason, none);
+    let named = named.into_iter();
+    files.media = named
+        .map(|(id, path)| (key_of(&path).to_owned(), id))
+        .collect();
+    Ok(())
+}
+
+/// Says which files of `Files` are in no store.
+fn find_files(section: &mut Section, listings: &[StoreListing], files: &Files) {
+    if files.is_empty() || listings.is_empty() {
+        return;
+    }
+    let is_there = |key: &str| listings.iter().any(|listing| listing.files.contains(key));
+    let pinned = files.pinned.iter().filter(|(key, _)| !is_there(key));
+    let pinned: Vec<String> = pinned
+        .map(|(_, one)| format!("{}/{}", one.team, one.session))
+        .collect();
+    let media = files.media.iter().filter(|(key, _)| !is_there(key));
+    let media: Vec<&String> = media.map(|(_, id)| id).collect();
+    section.fact(
+        "pinned recordings with a file of their own",
+        files.pinned.len(),
+    );
+    let cut = listings.iter().any(|listing| listing.cut);
+    for (item, missing, reason) in [
+        (
+            "pinned recordings",
+            Found::of(pinned),
+            "their files are in none of the stores and buckets. Is there another one? Otherwise \
+             these recordings are lost, although somebody wanted to keep them",
+        ),
+        (
+            "uploaded media",
+            Found::of(media),
+            "their files are in none of the stores and buckets. Is there another one? Otherwise \
+             these images are lost",
+        ),
+    ] {
+        if cut && missing.count > 0 {
+            let problem = "some files were not found, but not all objects could be listed";
+            section.unanswered(item, &problem);
+        } else {
+            section.block("files", item, reason, missing);
+        }
+    }
+}
+
+/// Recordings in playlists: somebody wants to keep them, so they are copied also when they
+/// are older than their retention. Adds those to `found`, and returns how many there are.
+async fn playlists(
+    ctx: &Ctx<'_>,
+    section: &mut Section,
+    index: &ChTable,
+    files: &Files,
+    found: &mut Index,
+) -> Result<i64, CheckError> {
+    const ITEMS: &str = "posthog_sessionrecordingplaylistitem";
+    if !ctx.has_table(ITEMS) || !ctx.has_table("posthog_sessionrecordingplaylist") {
+        return Ok(0);
+    }
+    // The column has changed its name.
+    let names = ["recording_id", "session_id"];
+    let names = names.into_iter().filter(|name| ctx.schema.has(ITEMS, name));
+    let names: Vec<String> = names.map(|name| format!("i.{name}::text")).collect();
+    let live = |table: &str, name: &str| {
+        if ctx.schema.has(table, "deleted") {
+            format!("NOT coalesce({name}.deleted, false)")
+        } else {
+            "true".to_owned()
+        }
+    };
+    let sql = format!(
+        "SELECT DISTINCT p.team_id::bigint, coalesce({}) FROM {ITEMS} i \
+         JOIN posthog_sessionrecordingplaylist p ON p.id = i.playlist_id \
+         WHERE coalesce({}) <> '' AND {} AND {} ORDER BY 1, 2 LIMIT {MOST_ROWS}",
+        names.join(", "),
+        names.join(", "),
+        live(ITEMS, "i"),
+        live("posthog_sessionrecordingplaylist", "p"),
+    );
+    let rows: Vec<(i64, String)> = ctx.pg(ITEMS, sql).all().await?;
+    section.whole_list("recordings in playlists", &rows, MOST_ROWS);
+    section.fact("recordings in playlists", rows.len());
+    #[derive(Deserialize)]
+    struct Row {
+        team: i64,
+        session: String,
+        blocks: u64,
+        gone: u8,
+        expired: u8,
+    }
+    let has_blocks = index.has("block_urls");
+    let column = |name: &str, value: &str, instead: &str| {
+        let value = if index.has(name) { value } else { instead };
+        value.to_owned()
+    };
+    let sql = format!(
+        "SELECT team_id AS team, session_id AS session, {} AS blocks, {} AS gone, \
+         toUInt8(toDate(minIf(min_first_timestamp, distinct_id != '')) + {} < today()) AS expired \
+         FROM {} WHERE session_id IN (SELECT arrayJoin({{sessions:Array(String)}})) \
+         GROUP BY team, session",
+        column(
+            "block_urls",
+            "sum(length(arrayFilter(url -> url != '', block_urls)))",
+            "toUInt64(0)"
+        ),
+        column("is_deleted", "toUInt8(max(is_deleted))", "toUInt8(0)"),
+        column(
+            "retention_period_days",
+            "coalesce(max(retention_period_days), 30)",
+            "30"
+        ),
+        index.path(),
+    );
+    let own_file: HashSet<&Bare> = files.pinned.iter().map(|(_, one)| one).collect();
+    let (mut lost, mut expired) = (Vec::new(), Vec::new());
+    for chunk in rows.chunks(1000) {
+        let sessions = || chunk.iter().map(|(_, session)| session.clone());
+        let query = ctx.ch(sql.clone()).param_array("sessions", sessions());
+        let known = answer(section, "recordings in playlists", query.all::<Row>().await)?;
+        let Some(known) = known else { return Ok(0) };
+        let mut old = Vec::new();
+        for (team, session) in chunk {
+            let one = Bare {
+                team: *team,
+                session: session.clone(),
+            };
+            let row = known
+                .iter()
+                .find(|row| row.team == *team && row.session == *session);
+            match row {
+                None if !own_file.contains(&one) => lost.push(format!("{team}/{session}")),
+                Some(row) if row.gone == 0 && row.expired == 1 => {
+                    expired.push(format!("{team}/{session}"));
+                    if row.blocks > 0 {
+                        old.push(session.clone());
+                    } else if !own_file.contains(&one) {
+                        found.bare.push(one);
+                    }
+                }
+                // Deleted on purpose, or an ordinary one.
+                _ => {}
+            }
+        }
+        if has_blocks && !old.is_empty() {
+            let sql = referenced(&format!(
+                "SELECT * FROM {} WHERE session_id IN \
+                 (SELECT arrayJoin({{sessions:Array(String)}}))",
+                index.path()
+            ));
+            let query = ctx.ch(sql).param_array("sessions", old);
+            let rows = answer(section, "blocks of playlists", query.all().await)?;
+            found.objects.extend(rows.unwrap_or_default());
+        }
+    }
+    let reason = "are in a playlist, and the source has no entry and no file of them any more";
+    section.warn("recordings", "playlists", reason, Found::of(lost));
+    let reason = "are in a playlist and older than their retention. They are copied, since a \
+                  playlist protects them";
+    let kept = i64::try_from(expired.len()).unwrap_or(i64::MAX);
+    section.info("recordings", "playlists", reason, Found::of(expired));
+    Ok(kept)
+}
+
+/// What one store has of the things we look for. The rest of its objects is only counted,
+/// so a store can have any number of them.
 struct StoreListing {
     name: String,
-    objects: HashMap<String, (u64, Option<String>)>,
+    /// Sizes of the referenced ones, by `<bucket>/<key>`.
+    objects: HashMap<String, u64>,
+    /// Keys of [`Files`] that exist, as an object or as the start of some.
+    files: HashSet<String>,
+    /// Sessions with files in the format v1.
+    v1: HashSet<Bare>,
+    /// Number and size of blocks that nothing refers to.
+    unused: (i64, u64),
     /// Some prefix has more objects than were listed.
     cut: bool,
 }
@@ -265,42 +529,67 @@ struct StoreListing {
 async fn list_stores(
     ctx: &Ctx<'_>,
     section: &mut Section,
+    wanted: &BTreeSet<&str>,
+    files: &Files,
 ) -> Result<Vec<StoreListing>, CheckError> {
     let mut out = Vec::new();
     let mut rows = Vec::new();
+    let keys = files.keys();
+    let mut prefixes: BTreeSet<&str> = PREFIXES.into();
+    prefixes.extend(keys.iter().filter_map(|key| key.split('/').next()));
     for store in &ctx.source.stores {
         let mut all = StoreListing {
             name: store.name().to_owned(),
             objects: HashMap::new(),
+            files: HashSet::new(),
+            v1: HashSet::new(),
+            unused: (0, 0),
             cut: false,
         };
         for bucket in store.buckets() {
-            for prefix in PREFIXES {
+            for prefix in &prefixes {
                 ctx.say(&format!("  listing {prefix} in {}/{bucket}", store.name()));
-                let limits = &ctx.config.limits;
-                let (most, time) = (limits.max_objects, limits.listing_time);
-                let listing = store.list(bucket, prefix, most, time).await;
-                let question = format!("{prefix} in {}/{bucket}", store.name());
-                let Some(Listing { objects, cut }) = answer(section, &question, listing)? else {
-                    all.cut = true;
-                    continue;
-                };
-                if cut {
-                    all.cut = true;
-                    let problem = "too many objects to list all of them. Raise MIGRATE_MAX_OBJECTS \
-                                   and MIGRATE_LISTING_SECONDS";
-                    section.unanswered(&question, &problem);
-                }
                 // Number, size, first and last time.
                 type Sum = (i64, u64, Option<i64>, Option<i64>);
                 let mut kinds: BTreeMap<&str, Sum> = BTreeMap::new();
-                for object in &objects {
+                let see = |object: Object| {
                     let (kind, time) = classify(prefix, &object.key);
                     let sum = kinds.entry(kind).or_insert((0, 0, time, time));
                     sum.0 += 1;
                     sum.1 += object.size;
                     sum.2 = sum.2.into_iter().chain(time).min();
                     sum.3 = sum.3.into_iter().chain(time).max();
+                    // The key itself, or a directory above it.
+                    let ends = object.key.match_indices('/').map(|(at, _)| at);
+                    for end in ends.chain([object.key.len()]) {
+                        if keys.contains(&object.key[..end]) {
+                            all.files.insert(object.key[..end].to_owned());
+                        }
+                    }
+                    let name = format!("{bucket}/{}", object.key);
+                    if let Some(session) = session_of(&name) {
+                        all.v1.insert(session);
+                    }
+                    if wanted.contains(name.as_str()) {
+                        all.objects.insert(name, object.size);
+                    } else if kind == "v2" {
+                        all.unused.0 += 1;
+                        all.unused.1 += object.size;
+                    }
+                };
+                let limits = &ctx.config.limits;
+                let (most, time) = (limits.max_objects, limits.listing_time);
+                let cut = store.each(bucket, prefix, most, time, see).await;
+                let question = format!("{prefix} in {}/{bucket}", store.name());
+                match answer(section, &question, cut)? {
+                    Some(false) => {}
+                    Some(true) => {
+                        all.cut = true;
+                        let problem = "too many objects to list all of them. Raise \
+                                       MIGRATE_MAX_OBJECTS and MIGRATE_LISTING_SECONDS";
+                        section.unanswered(&question, &problem);
+                    }
+                    None => all.cut = true,
                 }
                 for (kind, (count, size, first, last)) in kinds {
                     rows.push(vec![
@@ -313,13 +602,6 @@ async fn list_stores(
                         json!(last.map(day)),
                     ]);
                 }
-                let objects = objects.into_iter();
-                all.objects.extend(objects.map(|object| {
-                    (
-                        format!("{bucket}/{}", object.key),
-                        (object.size, object.etag),
-                    )
-                }));
             }
         }
         out.push(all);
@@ -333,7 +615,7 @@ async fn list_stores(
         "first day",
         "last day",
     ];
-    section.table("Objects of recordings", &columns, rows);
+    section.table("Objects of recordings and files", &columns, rows);
     Ok(out)
 }
 
@@ -344,6 +626,9 @@ fn day(milliseconds: i64) -> String {
 
 /// Format of an object and the time in its key. 5.3 to 5.5.
 fn classify<'a>(prefix: &str, key: &str) -> (&'a str, Option<i64>) {
+    if !PREFIXES.contains(&prefix) {
+        return ("files", None);
+    }
     if prefix == "session_recordings_lts" {
         return ("LTS", None);
     }
@@ -364,10 +649,7 @@ async fn without_blocks(
     listings: &[StoreListing],
     bare: Vec<Bare>,
 ) -> Result<(), CheckError> {
-    let mut v1: HashSet<Bare> = HashSet::new();
-    for key in listings.iter().flat_map(|listing| listing.objects.keys()) {
-        v1.extend(session_of(key));
-    }
+    let v1: HashSet<&Bare> = listings.iter().flat_map(|listing| &listing.v1).collect();
     if !v1.is_empty() {
         section.fact("sessions with files in the format v1", v1.len());
     }
@@ -441,14 +723,14 @@ async fn find_blocks(
     let (mut missing, mut short) = (Vec::new(), Vec::new());
     let mut samples: BTreeMap<(usize, u32), Vec<&str>> = BTreeMap::new();
     for object in objects {
-        let copies: Vec<(usize, &(u64, Option<String>))> = listings
+        let copies: Vec<(usize, u64)> = listings
             .iter()
             .enumerate()
-            .filter_map(|(n, listing)| Some((n, listing.objects.get(&object.object)?)))
+            .filter_map(|(n, listing)| Some((n, *listing.objects.get(&object.object)?)))
             .collect();
         let whole: Vec<_> = copies
             .iter()
-            .filter(|(_, (size, _))| *size > object.last)
+            .filter(|(_, size)| *size > object.last)
             .collect();
         for (n, _) in &whole {
             in_store[*n] += object.blocks;
@@ -469,7 +751,7 @@ async fn find_blocks(
             ([(n, _)], _) => only_here[*n] += object.blocks,
             _ => {}
         }
-        differ += i64::from(copies.windows(2).any(|pair| pair[0].1.0 != pair[1].1.0));
+        differ += i64::from(copies.windows(2).any(|pair| pair[0].1 != pair[1].1));
     }
     let share = |count: i64| {
         #[allow(clippy::cast_precision_loss)]
@@ -517,22 +799,12 @@ async fn find_blocks(
     let reason = "objects with another size in each store. The copy takes the one that is complete";
     section.info("recordings", "", reason, differ);
     if !incomplete {
-        let used: HashSet<&str> = objects
-            .iter()
-            .map(|object| object.object.as_str())
-            .collect();
-        let mut rows = Vec::new();
-        for listing in listings {
-            let unused = listing.objects.iter().filter(|(key, _)| {
-                !used.contains(key.as_str()) && !key.contains("/team_id/") && !key.contains("_lts/")
-            });
-            let (count, size) = unused.fold((0, 0), |sum: (i64, u64), (_, (size, _))| {
-                (sum.0 + 1, sum.1 + size)
-            });
-            if count > 0 {
-                rows.push(vec![json!(listing.name), json!(count), json!(bytes(size))]);
-            }
-        }
+        let rows = listings.iter().filter(|listing| listing.unused.0 > 0);
+        let rows = rows.map(|listing| {
+            let (count, size) = listing.unused;
+            vec![json!(listing.name), json!(count), json!(bytes(size))]
+        });
+        let rows = rows.collect();
         let title = "Objects that no recording needs (expired, deleted, or their entry is lost)";
         section.table(title, &["store", "objects", "size"], rows);
     }
@@ -583,7 +855,7 @@ async fn decode_samples(
 }
 
 /// Formats that need Postgres or the old ClickHouse table. 5.5.
-async fn pinned(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
+async fn old_formats(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     const TABLE: &str = "posthog_sessionrecording";
     const VERSIONS: usize = 50;
     if ctx.schema.has(TABLE, "storage_version") {
@@ -659,6 +931,18 @@ mod tests {
         assert!(decode_block(&data[298..700]).is_err());
         assert!(decode_block(&data[299..787]).is_err());
         assert!(decode_block(b"").is_err());
+    }
+
+    #[test]
+    fn finds_the_key_of_a_file() {
+        for path in [
+            "a/b",
+            "s3://bucket/a/b?range=bytes=0-1",
+            "s3://bucket/a/b",
+            "/a/b/",
+        ] {
+            assert_eq!(key_of(path), "a/b", "{path}");
+        }
     }
 
     #[test]

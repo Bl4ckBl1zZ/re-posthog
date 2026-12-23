@@ -9,7 +9,7 @@ use super::instance::EVENT_KEY;
 use super::{CheckError, Ctx, answer};
 use crate::report::{Found, Section};
 use crate::schema::ChTable;
-use crate::source::SourceError;
+use crate::source::{ReadOnlyClickHouse, SourceError};
 
 /// A query looks at whole partitions, together up to about this many rows. Only one
 /// partition can be larger.
@@ -311,10 +311,10 @@ async fn unfinished(
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-struct Keys {
-    team: i64,
-    keys: i64,
-    rows: i64,
+pub struct Keys {
+    pub team: i64,
+    pub keys: i64,
+    pub rows: i64,
 }
 
 /// Rows with the same key are versions of one event. The same uuid with another day,
@@ -391,14 +391,16 @@ async fn count_keys(
     events: &ChTable,
     batch: &Batch,
 ) -> Result<Vec<Keys>, SourceError> {
-    match count_keys_in(ctx, events, batch, 1).await {
-        Err(error) if error.is_limit() => count_keys_in(ctx, events, batch, 8).await,
+    let source = &ctx.source.clickhouse;
+    match count_keys_in(source, events, batch, 1).await {
+        Err(error) if error.is_limit() => count_keys_in(source, events, batch, 8).await,
         result => result,
     }
 }
 
-async fn count_keys_in(
-    ctx: &Ctx<'_>,
+/// The number of `parts` must not change the sums.
+pub async fn count_keys_in(
+    source: &ReadOnlyClickHouse,
     events: &ChTable,
     batch: &Batch,
     parts: u64,
@@ -413,8 +415,8 @@ async fn count_keys_in(
               GROUP BY {EVENT_KEY}) GROUP BY team",
             events.path()
         );
-        let query = ctx
-            .ch(sql)
+        let query = source
+            .query(sql)
             .param_array("partitions", batch.partitions.clone())
             .param("parts", parts)
             .param("part", part)

@@ -115,6 +115,17 @@ pub fn start_postgres() {
             "-e",
             &password,
             PG_IMAGE,
+            // Its files are in memory and count for the limit, the log of changes too.
+            "-c",
+            "max_wal_size=64MB",
+            "-c",
+            "min_wal_size=32MB",
+            "-c",
+            "wal_level=minimal",
+            "-c",
+            "max_wal_senders=0",
+            "-c",
+            "shared_buffers=64MB",
         ],
     );
 }
@@ -264,6 +275,29 @@ pub async fn pool(url: &str) -> PgPool {
         .connect(url)
         .await
         .unwrap()
+}
+
+/// Finished databases would fill the memory of the containers.
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let name = &self.name;
+        let sql = format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+        let postgres = name_of("pg");
+        docker(&["exec", &postgres, "psql", "-U", "posthog", "-c", &sql]);
+        let clickhouse = name_of("ch");
+        let sql = format!("DROP DATABASE IF EXISTS {name} SYNC");
+        docker(&[
+            "exec",
+            &clickhouse,
+            "clickhouse-client",
+            "-u",
+            "posthog",
+            "--password",
+            PASSWORD,
+            "-q",
+            &sql,
+        ]);
+    }
 }
 
 impl Fixture {

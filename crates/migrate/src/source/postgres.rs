@@ -3,14 +3,19 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::TryStreamExt as _;
 use sqlx::postgres::{PgArguments, PgConnectOptions, PgPoolOptions, PgRow};
 use sqlx::{
-    Arguments as _, AssertSqlSafe, ConnectOptions as _, FromRow, PgPool, Postgres, Row as _,
+    Arguments as _, AssertSqlSafe, ConnectOptions as _, Connection as _, FromRow, PgPool, Postgres,
+    Row as _,
 };
 
 use super::{Gate, SourceError, reads, without_values};
 use crate::config::Limits;
 use crate::secret::{Redactor, Secret};
+
+/// No answer is larger than this. Whoever expects more reads in pages.
+const LARGEST_ANSWER: u64 = 256 << 20;
 
 /// Each query runs in its own `READ ONLY` transaction with limits for time and
 /// locks. The pool stays private, so nothing else can be sent.
@@ -144,18 +149,32 @@ impl ReadOnlyPostgres {
         }
     }
 
-    async fn run(&self, query: PgQuery<'_>) -> Result<Vec<PgRow>, SourceError> {
+    /// Tells whether two connections lead to the same database, whatever its address is.
+    pub(super) async fn identity(&self) -> Result<String, SourceError> {
+        self.query(
+            "SELECT concat_ws('/', extract(epoch FROM pg_postmaster_start_time())::text, \
+             (SELECT oid::text FROM pg_database WHERE datname = current_database()), \
+             pg_is_in_recovery()::text)",
+        )
+        .scalar()
+        .await
+    }
+
+    /// Reads no more rows once they have `limit` bytes. Then the second value is true.
+    async fn run(&self, query: PgQuery<'_>, limit: u64) -> Result<(Vec<PgRow>, bool), SourceError> {
         let inner = &self.inner;
         if !reads(&query.sql) {
             return Err(SourceError::NotARead);
         }
-        query.bound.map_err(|detail| SourceError::Answer {
+        query.bound.clone().map_err(|detail| SourceError::Answer {
             server: inner.name.into(),
             detail,
         })?;
         inner.gate.wait().await?;
+        // Without `row_security` the server refuses to answer instead of leaving rows out.
         let mut settings = format!(
             "SET LOCAL statement_timeout = {}; SET LOCAL lock_timeout = 2000; \
+             SET LOCAL row_security = off; \
              SET LOCAL idle_in_transaction_session_timeout = 60000; \
              SET LOCAL max_parallel_workers_per_gather = 0; SET LOCAL work_mem = '32MB';",
             query.time.as_millis()
@@ -165,25 +184,42 @@ impl ReadOnlyPostgres {
             settings.push_str(" SET LOCAL client_connection_check_interval = 5000;");
         }
         let request = async {
-            let mut transaction = inner
-                .pool
+            let mut connection = inner.pool.acquire().await?;
+            let mut transaction = connection
                 .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 .await?;
             sqlx::raw_sql(AssertSqlSafe(settings))
                 .execute(&mut *transaction)
                 .await?;
             let sql = AssertSqlSafe(query.sql);
-            let rows = sqlx::query_with::<Postgres, _>(sql, query.arguments)
-                .persistent(false)
-                .fetch_all(&mut *transaction)
-                .await?;
-            transaction.rollback().await?;
-            Ok(rows)
+            let (mut rows, mut total) = (Vec::new(), 0);
+            let is_whole = {
+                let query = sqlx::query_with::<Postgres, _>(sql, query.arguments);
+                let mut stream = query.persistent(false).fetch(&mut *transaction);
+                loop {
+                    let Some(row) = stream.try_next().await? else {
+                        break true;
+                    };
+                    total += size(&row);
+                    rows.push(row);
+                    if total >= limit {
+                        break false;
+                    }
+                }
+            };
+            if is_whole {
+                transaction.rollback().await?;
+            } else {
+                // The rest would still be sent to a connection that goes on.
+                drop(transaction);
+                connection.close_on_drop();
+            }
+            Ok((rows, !is_whole))
         };
         let request = async { request.await.map_err(|error| self.error(&error)) };
-        let rows = inner.gate.run(request).await?;
+        let (rows, cut) = inner.gate.run(request).await?;
         inner.gate.pay(rows.iter().map(size).sum()).await?;
-        Ok(rows)
+        Ok((rows, cut))
     }
 }
 
@@ -212,12 +248,24 @@ impl<'a> PgQuery<'a> {
     }
 
     pub async fn rows(self) -> Result<Vec<PgRow>, SourceError> {
-        self.source.run(self).await
+        let source = self.source;
+        match source.run(self, LARGEST_ANSWER).await? {
+            (rows, false) => Ok(rows),
+            _ => Err(SourceError::TooLarge {
+                server: source.name().into(),
+            }),
+        }
+    }
+
+    /// The first rows, until they have so many `bytes`. Then the second value is true, and
+    /// more rows can follow.
+    pub async fn page(self, bytes: u64) -> Result<(Vec<PgRow>, bool), SourceError> {
+        self.source.run(self, bytes).await
     }
 
     pub async fn all<T: for<'r> FromRow<'r, PgRow>>(self) -> Result<Vec<T>, SourceError> {
         let source = self.source;
-        let rows = source.run(self).await?;
+        let rows = self.rows().await?;
         let rows = rows.iter().map(T::from_row).collect::<Result<_, _>>();
         rows.map_err(|error| source.error(&error))
     }

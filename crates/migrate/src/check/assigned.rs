@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use super::instance::COPIED;
-use super::products::{OTHERS, PRODUCTS};
+use super::products::{OTHERS, PRODUCTS, numbered};
 use super::{CheckError, Ctx, answer};
 use crate::report::{Found, Section};
 use crate::source::{SourceError, ident};
@@ -259,34 +259,84 @@ pub async fn postgres(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
     Ok(())
 }
 
-/// Starts of names of ClickHouse tables that a check reads, or that PostHog fills again
-/// from others. 3.1.
-const CLICKHOUSE: &[&str] = &[
+/// ClickHouse tables that a check or the copy reads, without `sharded_`. 3.1. Always the
+/// whole name: a fork can add `events_archive`, and nobody would miss it here.
+const READ: &[&str] = &[
     "events",
-    "person",
-    "groups",
-    "cohort",
+    "events_json",
     "adhoc_events_deletion",
+    "person",
+    "person_overrides",
+    "person_distinct_id_overrides",
+    "person_static_cohort",
     "session_replay_events",
     "session_recording_events",
-    "ai_events",
     "heatmaps",
-    "logs",
-    "trace_spans",
-    "metric",
-    // Derived.
-    "sessions",
-    "raw_sessions",
-    "property_values",
-    "property_definitions",
-    "app_metrics",
-    "ingestion_warnings",
-    "precalculated_",
-    "preaggregation",
-    "web_",
-    "query_log_archive",
     "infi_clickhouse_orm_migrations",
 ];
+
+/// Tables that PostHog fills from others, so nothing is lost with them.
+const DERIVED: &[&str] = &[
+    "app_metrics",
+    "app_metrics2",
+    "channel_definition",
+    "cohortpeople",
+    "conversion_goal_attributed_preaggregated",
+    "events_json_recent",
+    "events_recent",
+    "experiment_exposures_preaggregated",
+    "experiment_metric_events_preaggregated",
+    "groups",
+    "ingestion_warnings",
+    "ingestion_warnings_v2",
+    "marketing_conversions_preaggregated",
+    "marketing_costs_preaggregated",
+    "marketing_touchpoints_preaggregated",
+    "person_distinct_id",
+    "person_distinct_id2",
+    "person_group_membership",
+    "person_group_membership_config",
+    "preaggregation_results",
+    "precalculated_events",
+    "precalculated_person_properties",
+    "precalculated_person_property",
+    "property_definitions",
+    "property_values",
+    "query_log_archive",
+    "query_log_archive_v3",
+    "raw_sessions",
+    "raw_sessions_v3",
+    "series_values_preaggregated",
+    "sessions",
+    "web_bot_definition",
+    "web_bounces_dimensional_preaggregated",
+    "web_goals_preaggregated",
+    "web_overview_preaggregated",
+    "web_pre_aggregated_bounces",
+    "web_pre_aggregated_stats",
+    "web_pre_aggregated_teams",
+    "web_sessions_dimensional_preaggregated",
+    "web_stats_dimensional_preaggregated",
+    "web_stats_frustration_preaggregated",
+    "web_stats_paths_preaggregated",
+    "web_stats_paths_preaggregated_pathkey",
+    "web_stats_preaggregated",
+    "web_vitals_paths_preaggregated",
+];
+
+/// Lists of the attributes of logs, traces and metrics, made from those. They get a new
+/// number with each version.
+const DERIVED_NUMBERED: &[&str] = &["log_attributes", "trace_attributes", "metric_attributes"];
+
+fn is_known_in_clickhouse(name: &str) -> bool {
+    let name = name.strip_prefix("sharded_").unwrap_or(name);
+    READ.contains(&name)
+        || DERIVED.contains(&name)
+        || DERIVED_NUMBERED
+            .iter()
+            .any(|start| name == *start || numbered(name, start))
+        || PRODUCTS.iter().any(|product| (product.tables)(name))
+}
 
 /// The same for ClickHouse, with what the whole server has.
 pub fn clickhouse(ctx: &Ctx<'_>, section: &mut Section) {
@@ -297,20 +347,34 @@ pub fn clickhouse(ctx: &Ctx<'_>, section: &mut Section) {
         .filter(|table| table.stores_rows() && table.rows != Some(0))
         .collect();
     tables.sort_by_key(|table| std::cmp::Reverse(table.bytes));
-    let known = |name: &str| {
-        let name = name.strip_prefix("sharded_").unwrap_or(name);
-        CLICKHOUSE.iter().any(|start| name.starts_with(start)) || name.ends_with("_preaggregated")
-    };
-    let own = tables
+    let own: Vec<&String> = tables
         .iter()
-        .filter(|table| table.database == schema.database);
-    let unknown: Vec<&String> = own
-        .filter(|table| !known(&table.name))
+        .filter(|table| table.database == schema.database)
         .map(|table| &table.name)
+        .collect();
+    let unknown: Vec<&String> = own
+        .iter()
+        .copied()
+        .filter(|name| !is_known_in_clickhouse(name))
         .collect();
     for name in unknown.iter().filter(|name| **name == "log_entries") {
         let reason = "is not copied: console messages of recordings, and logs of plugins";
         section.warn("tables", name, reason, 1);
+    }
+    // An old install that was made into a sharded one keeps what it had, if nobody has
+    // moved it.
+    for name in &own {
+        let sharded = format!("sharded_{name}");
+        if own.contains(&&sharded) {
+            let reason = "holds rows itself, and so does the table of the same name with \
+                          `sharded_`. Only that one is read, so these rows would be lost. Move \
+                          them there, or accept it if they are in both";
+            if READ.contains(&name.as_str()) {
+                section.block("tables", name, reason, 1);
+            } else {
+                section.warn("tables", name, reason, 1);
+            }
+        }
     }
     let reason = "tables with rows that nothing reads, marked below. They are not copied";
     section.warn("tables", "ClickHouse", reason, Found::of(&unknown));
@@ -366,6 +430,28 @@ mod tests {
                 other => panic!("{other}"),
             };
             assert!(source.contains(table), "{table} in {check}");
+        }
+    }
+
+    #[test]
+    fn a_similar_name_is_another_table() {
+        for name in [
+            "events",
+            "sharded_events",
+            "logs34",
+            "sharded_raw_sessions",
+            "log_attributes2",
+        ] {
+            assert!(is_known_in_clickhouse(name), "{name}");
+        }
+        for name in [
+            "events_archive",
+            "persons_vip",
+            "logs_old",
+            "web_orders",
+            "metrics_kept",
+        ] {
+            assert!(!is_known_in_clickhouse(name), "{name}");
         }
     }
 

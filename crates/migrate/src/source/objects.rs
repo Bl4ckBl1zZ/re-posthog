@@ -126,7 +126,46 @@ impl ReadOnlyStore {
         })
     }
 
-    /// Lists all keys under a prefix, up to `max` and for at most `time`.
+    /// Shows every object under a prefix to `see`, up to `max` and for at most `time`.
+    /// Returns true if there are more.
+    pub async fn each(
+        &self,
+        bucket: &str,
+        prefix: &str,
+        max: usize,
+        time: Duration,
+        mut see: impl FnMut(Object) + Send,
+    ) -> Result<bool, SourceError> {
+        /// Between two looks at the load of the source: one answer of the server.
+        const AT_ONCE: usize = 1000;
+        self.0.gate.wait().await?;
+        let client = self.client(bucket)?;
+        let prefix = Path::parse(prefix).map_err(|_| self.unreachable("invalid prefix"))?;
+        let end = Instant::now() + time;
+        let mut objects = client.list(Some(&prefix));
+        let mut seen = 0;
+        loop {
+            let next = async { Ok(objects.next().await) };
+            let Some(object) = self.0.gate.run(next).await? else {
+                return Ok(false);
+            };
+            let object = object.map_err(|error| self.error(&error))?;
+            if seen >= max || Instant::now() > end {
+                return Ok(true);
+            }
+            seen += 1;
+            if seen.is_multiple_of(AT_ONCE) {
+                self.0.gate.wait().await?;
+            }
+            see(Object {
+                key: object.location.to_string(),
+                size: object.size,
+                etag: object.e_tag,
+            });
+        }
+    }
+
+    /// The objects under a prefix, for short lists.
     pub async fn list(
         &self,
         bucket: &str,
@@ -134,32 +173,15 @@ impl ReadOnlyStore {
         max: usize,
         time: Duration,
     ) -> Result<Listing, SourceError> {
-        self.0.gate.wait().await?;
-        let client = self.client(bucket)?;
-        let prefix = Path::parse(prefix).map_err(|_| self.unreachable("invalid prefix"))?;
-        let end = Instant::now() + time;
-        let request = async {
-            let mut listing = Listing::default();
-            let mut objects = client.list(Some(&prefix));
-            while let Some(object) = objects.next().await {
-                let object = object.map_err(|error| self.error(&error))?;
-                if listing.objects.len() >= max || Instant::now() > end {
-                    listing.cut = true;
-                    break;
-                }
-                listing.objects.push(Object {
-                    key: object.location.to_string(),
-                    size: object.size,
-                    etag: object.e_tag,
-                });
-            }
-            Ok(listing)
-        };
-        self.0.gate.run(request).await
+        let mut objects = Vec::new();
+        let see = |object| objects.push(object);
+        let cut = self.each(bucket, prefix, max, time, see).await?;
+        Ok(Listing { objects, cut })
     }
 
     /// The size of an object, or `None` if this store does not have it.
     pub async fn size(&self, bucket: &str, key: &str) -> Result<Option<u64>, SourceError> {
+        self.0.gate.wait().await?;
         let client = self.client(bucket)?;
         let path = Path::parse(key).map_err(|_| self.unreachable("invalid key"))?;
         let request = async {

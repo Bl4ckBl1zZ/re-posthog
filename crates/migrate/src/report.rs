@@ -88,10 +88,21 @@ pub struct Section {
     pub skipped: Vec<Skipped>,
     pub findings: Vec<Finding>,
     /// Questions without an answer. A section with any of them is not done.
-    pub unanswered: Vec<String>,
+    pub unanswered: Vec<Unanswered>,
     pub seconds: f64,
 }
 
+/// A question that got no answer. There is a blocker for each: accepting that one makes
+/// this a warning, for as long as the problem is the same.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unanswered {
+    pub question: String,
+    pub problem: String,
+    #[serde(default)]
+    pub accepted: bool,
+}
+
+const NOT_CHECKED: &str = "could not be checked";
 const LONGEST_TABLE: usize = 200;
 
 impl Section {
@@ -131,7 +142,14 @@ impl Section {
         });
     }
 
-    fn find(&mut self, severity: Severity, entity: &str, item: &str, reason: &str, found: Found) {
+    pub fn find(
+        &mut self,
+        severity: Severity,
+        entity: &str,
+        item: &str,
+        reason: &str,
+        found: Found,
+    ) {
         let Found { count, ids } = found;
         if count == 0 {
             return;
@@ -190,13 +208,22 @@ impl Section {
 
     /// A question that got no answer. It is never taken for a good answer.
     pub fn unanswered(&mut self, question: &str, error: &impl std::fmt::Display) {
-        self.unanswered.push(format!("{question}: {error}"));
-        self.block(&self.id.clone(), question, "could not be checked", 1);
+        let problem = error.to_string();
+        let same = Found::of([&problem]);
+        self.block(&self.id.clone(), question, NOT_CHECKED, same);
+        self.unanswered.push(Unanswered {
+            question: question.into(),
+            problem,
+            accepted: false,
+        });
     }
 
     pub fn result(&self) -> &'static str {
-        if !self.unanswered.is_empty() {
+        if self.unanswered.iter().any(|open| !open.accepted) {
             return "INCOMPLETE";
+        }
+        if !self.unanswered.is_empty() {
+            return "NOT CHECKED, ACCEPTED";
         }
         match self.findings.iter().map(|finding| finding.severity).max() {
             Some(Severity::Blocker) => "STOP",
@@ -224,8 +251,9 @@ impl Section {
             finding.item = redactor.clean(&finding.item);
             finding.reason = redactor.clean(&finding.reason);
         }
-        for text in &mut self.unanswered {
-            *text = redactor.clean(text);
+        for open in &mut self.unanswered {
+            open.question = redactor.clean(&open.question);
+            open.problem = redactor.clean(&open.problem);
         }
     }
 }
@@ -254,18 +282,35 @@ impl Report {
         step: &str,
         source: &str,
         started_at: DateTime<Utc>,
-        sections: Vec<Section>,
-        findings: Vec<StoredFinding>,
+        mut sections: Vec<Section>,
+        mut findings: Vec<StoredFinding>,
     ) -> Self {
-        let mut findings: Vec<StoredFinding> = findings;
         findings.sort_by_key(|finding| (std::cmp::Reverse(finding.finding.severity), finding.id));
+        for section in &mut sections {
+            for open in &mut section.unanswered {
+                open.accepted = findings.iter().any(|found| {
+                    let Finding {
+                        entity,
+                        item,
+                        reason,
+                        ..
+                    } = &found.finding;
+                    let names = (entity, item, reason.as_str());
+                    found.accepted_at.is_some()
+                        && names == (&section.id, &open.question, NOT_CHECKED)
+                });
+            }
+        }
+        let questions = || sections.iter().flat_map(|section| &section.unanswered);
         let skipped = sections.iter().flat_map(|section| section.skipped.clone());
         let open = findings
             .iter()
             .filter(|finding| finding.accepted_at.is_none())
             .map(|finding| finding.finding.severity)
             .max();
-        let (result, exit_code) = if sections.iter().any(|s| !s.unanswered.is_empty()) {
+        // An accepted question is still one that nobody has answered.
+        let open = open.max(questions().next().map(|_| Severity::Warning));
+        let (result, exit_code) = if questions().any(|open| !open.accepted) {
             ("incomplete", exit::FAILED)
         } else {
             match open {
@@ -342,8 +387,14 @@ impl Report {
                 section.result(),
                 section.seconds
             );
-            for text in &section.unanswered {
-                let _ = writeln!(out, "  NOT CHECKED  {text}");
+            for Unanswered {
+                question,
+                problem,
+                accepted,
+            } in &section.unanswered
+            {
+                let accepted = if *accepted { ", accepted" } else { "" };
+                let _ = writeln!(out, "  NOT CHECKED{accepted}  {question}: {problem}");
             }
             for (name, value) in &section.facts {
                 let _ = writeln!(out, "  {name}: {}", show(value));
@@ -472,6 +523,16 @@ mod tests {
         assert_eq!(section.result(), "INCOMPLETE");
         let report = Report::new("check", "s", Utc::now(), vec![section], Vec::new());
         assert_eq!(report.exit_code, exit::FAILED);
+    }
+
+    #[test]
+    fn a_full_list_is_a_question() {
+        let mut section = Section::new("x", "X");
+        section.whole_list("things", &[1, 2], 3);
+        assert!(section.unanswered.is_empty());
+        section.whole_list("things", &[1, 2, 3], 3);
+        assert_eq!(section.unanswered[0].question, "things");
+        assert_eq!(section.result(), "INCOMPLETE");
     }
 
     #[test]

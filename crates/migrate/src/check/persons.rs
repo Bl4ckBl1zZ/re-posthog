@@ -1,13 +1,14 @@
 //! Persons, distinct ids, groups and static cohorts. Postgres is the truth.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{CheckError, Ctx, answer};
+use super::{CheckError, Ctx, Look, answer, look};
+use crate::progress::Severity;
 use crate::report::{Found, Section};
-use crate::source::ident;
+use crate::source::{SourceError, ident};
 
 pub async fn persons(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     let name = ctx.schema.person_table.as_str();
@@ -64,13 +65,10 @@ pub async fn persons(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
         };
     clickhouse_persons(ctx, section, postgres.as_ref()).await?;
 
-    // In the order of the index on (team_id, uuid), so nothing is sorted on disk.
-    let sql = format!(
-        "SELECT count(*) FROM (SELECT 1 FROM {person} WHERE {live} GROUP BY team_id, uuid \
-         HAVING count(*) > 1) t"
-    );
-    let twins = ctx.pg(name, sql).scalar::<i64>().await;
-    if let Some(twins) = answer(section, "persons with the same uuid", twins)? {
+    strangers(ctx, section, &person, postgres.as_ref()).await?;
+    let keys = keys(ctx, name, ("team_id", "uuid", "uuid"), live, &[]).await;
+    if let Some(keys) = answer(section, "persons with the same uuid", keys)? {
+        let twins: i64 = keys.values().map(|keys| keys.repeated).sum();
         let reason = "uuids used by more than one person of a project. They become one person \
                       with all their distinct ids";
         section.warn("persons", name, reason, twins);
@@ -80,6 +78,149 @@ pub async fn persons(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
     groups(ctx, section).await?;
     static_cohorts(ctx, section).await?;
     overrides(ctx, section).await
+}
+
+/// Persons of environments that Postgres does not know. They are not copied.
+async fn strangers(
+    ctx: &Ctx<'_>,
+    section: &mut Section,
+    person: &str,
+    counts: Option<&BTreeMap<i64, (i64, i64)>>,
+) -> Result<(), CheckError> {
+    let teams: Vec<(i64,)> = ctx
+        .pg("posthog_team", "SELECT id::bigint FROM posthog_team")
+        .all()
+        .await?;
+    let teams: BTreeSet<i64> = teams.into_iter().map(|team| team.0).collect();
+    let found: BTreeMap<i64, i64> = if let Some(counts) = counts {
+        counts
+            .iter()
+            .map(|(team, (live, _))| (*team, *live))
+            .collect()
+    } else {
+        // Jumps from one to the next in the index on (team_id, ...), so it is quick for
+        // tables that are too large to count.
+        let sql = format!(
+            "WITH RECURSIVE t (team) AS (SELECT min(team_id)::bigint FROM {person} UNION ALL \
+             SELECT (SELECT min(p.team_id)::bigint FROM {person} p WHERE p.team_id > t.team) \
+             FROM t WHERE t.team IS NOT NULL) SELECT team FROM t WHERE team IS NOT NULL"
+        );
+        let rows: Result<Vec<(i64,)>, _> = ctx.pg(&ctx.schema.person_table, sql).all().await;
+        let rows = answer(section, "environments of persons", rows)?;
+        let rows = rows.unwrap_or_default().into_iter();
+        // At least one.
+        rows.map(|row| (row.0, 1)).collect()
+    };
+    for (team, count) in found {
+        if count > 0 && !teams.contains(&team) {
+            let reason = "persons of an environment that no longer exists. They are not copied";
+            section.warn("persons", &format!("environment {team}"), reason, count);
+            section.skip("persons", "their environment no longer exists", count);
+        }
+    }
+    Ok(())
+}
+
+/// Different second values of a key, for one first value.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Keys {
+    distinct: i64,
+    /// Those that occur more than once.
+    repeated: i64,
+}
+
+/// Counts different keys of two columns, by the first one, in ranges of the key. A single
+/// query would sort or hash them all, and Postgres does that on its disk.
+///
+/// With an index on both columns each range is read once. Without one, each range reads
+/// the table and keeps only its own rows in memory.
+async fn keys(
+    ctx: &Ctx<'_>,
+    table: &str,
+    (first, second, second_type): (&str, &str, &str),
+    condition: &str,
+    only: &[i64],
+) -> Result<BTreeMap<i64, Keys>, SourceError> {
+    /// Rows of one range: 10 to 20 MB, less than `work_mem`.
+    const RANGE: i64 = 100_000;
+    let only_sql = if only.is_empty() {
+        "true".to_owned()
+    } else {
+        format!("{first} = ANY($3)")
+    };
+    let mut out: BTreeMap<i64, Keys> = BTreeMap::new();
+    let mut after: Option<(i64, String)> = None;
+    loop {
+        // From the last key on, since more rows with it can follow.
+        let from = if after.is_some() {
+            format!("({first}, {second}) >= ($1, $2::text::{second_type})")
+        } else {
+            "$1::bigint IS NULL AND $2::text IS NULL".to_owned()
+        };
+        let sql = format!(
+            "WITH range AS (SELECT {first}::bigint AS a, {second} AS b FROM {} WHERE {condition} \
+             AND {only_sql} AND {from} ORDER BY {first}, {second} LIMIT {RANGE}), \
+             last AS (SELECT a, b FROM range ORDER BY a DESC, b DESC LIMIT 1), \
+             full_range AS (SELECT count(*) = {RANGE} AS is_full FROM range), \
+             keys AS (SELECT a, b, count(*) AS n FROM range GROUP BY a, b) \
+             SELECT k.a, count(*) FILTER (WHERE NOT (f.is_full AND (k.a, k.b) = (l.a, l.b))), \
+             count(*) FILTER (WHERE n > 1 AND NOT (f.is_full AND (k.a, k.b) = (l.a, l.b))), \
+             f.is_full, l.a, l.b::text FROM keys k, last l, full_range f \
+             GROUP BY k.a, f.is_full, l.a, l.b",
+            ident(table)
+        );
+        let (a, b) = after.clone().unzip();
+        let mut query = ctx.pg(table, sql).bind(a).bind(b);
+        if !only.is_empty() {
+            query = query.bind(only.to_vec());
+        }
+        let rows: Vec<(i64, i64, i64, bool, i64, String)> = query.all().await?;
+        for (a, distinct, repeated, ..) in &rows {
+            let sum = out.entry(*a).or_default();
+            sum.distinct += distinct;
+            sum.repeated += repeated;
+        }
+        let Some((_, _, _, true, a, b)) = rows.into_iter().next() else {
+            return Ok(out);
+        };
+        let next = Some((a, b));
+        if next == after {
+            return Err(SourceError::Answer {
+                server: "Postgres".into(),
+                detail: format!("one key of {table} has more than {RANGE} rows"),
+            });
+        }
+        after = next;
+        ctx.say(&format!("  {table}, up to {first} {a}"));
+    }
+}
+
+/// Distinct ids whose person does not exist, in ranges of the primary key. The person is
+/// looked up in its index for each one: a join of both tables would go over the disk.
+async fn orphans(
+    ctx: &Ctx<'_>,
+    person: &str,
+    own_live: &str,
+    live: &str,
+) -> Result<i64, CheckError> {
+    const TABLE: &str = "posthog_persondistinctid";
+    const RANGE: i64 = 50_000;
+    let live = live.replace("is_deleted", "p.is_deleted");
+    let sql = format!(
+        "SELECT max(d.id)::bigint, count(*) FILTER (WHERE {own_live} AND \
+         (SELECT 1 FROM {person} p WHERE p.team_id = d.team_id AND p.id = d.person_id AND {live} \
+          LIMIT 1) IS NULL) \
+         FROM (SELECT * FROM {TABLE} WHERE id > $1 ORDER BY id LIMIT {RANGE}) d"
+    );
+    let (mut after, mut total) = (i64::MIN, 0);
+    loop {
+        let query = ctx.pg(TABLE, sql.clone()).bind(after);
+        let range = format!("distinct ids/{after}");
+        let (last, found): (Option<i64>, i64) = ctx.part(&range, query.one()).await?;
+        total += found;
+        let Some(last) = last else { return Ok(total) };
+        after = last;
+    }
 }
 
 async fn clickhouse_persons(
@@ -152,12 +293,7 @@ async fn distinct_ids(
                 gone.map_or(0, |c| c.rows),
             );
         }
-        let live = live.replace("is_deleted", "p.is_deleted");
-        let sql = format!(
-            "SELECT count(*) FROM {TABLE} d WHERE {own_live} AND NOT EXISTS (SELECT 1 FROM \
-             {person} p WHERE p.team_id = d.team_id AND p.id = d.person_id AND {live})"
-        );
-        let orphans = ctx.pg(TABLE, sql).scalar::<i64>().await;
+        let orphans = orphans(ctx, person, own_live, live).await;
         if let Some(orphans) = answer(section, "distinct ids without a person", orphans)? {
             section.skip("distinct ids", "they belong to no person", orphans);
             section.info(
@@ -187,34 +323,43 @@ async fn distinct_ids(
 
 /// Work of the source that has not reached the person tables yet. 1.1.
 async fn waiting(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
-    for (table, condition, reason) in [
-        (
+    let waits = |table, condition, reason| Look {
+        table,
+        column: "",
+        condition,
+        severity: Severity::Warning,
+        entity: "persons",
+        reason,
+    };
+    let list = [
+        waits(
             "lifecycle_op",
             "completed_at IS NULL",
             "merges or deletes of persons are not finished. They must be done before the last copy",
         ),
-        (
+        waits(
             "person_publish_outbox",
             "true",
             "changes of persons wait to be sent. The queue must be empty before the last copy",
         ),
-        (
+        waits(
             "person_tombstone_publish_queue",
             "true",
             "deletes of persons wait to be sent. The queue must be empty before the last copy",
         ),
-        (
+        waits(
             "person_pg_cleanup_queue",
             "true",
             "persons wait to be cleaned up. The queue must be empty before the last copy",
         ),
-    ] {
-        if ctx.has_table(table) {
-            section.warn("persons", table, reason, ctx.found(table, condition).await?);
-        }
-    }
-    Ok(())
+        waits("posthog_personoverride", "true", OLD_MERGES),
+        waits("posthog_flatpersonoverride", "true", OLD_MERGES),
+        waits("posthog_pendingpersonoverride", "true", OLD_MERGES),
+    ];
+    look(ctx, section, &list).await
 }
+
+const OLD_MERGES: &str = "rows in an older table of merged persons, which must be applied too";
 
 async fn groups(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     if ctx.has_table("posthog_group") {
@@ -252,14 +397,13 @@ async fn static_cohorts(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Chec
     let list: Vec<i64> = cohorts.iter().map(|cohort| cohort.0).collect();
     let mut postgres = BTreeMap::new();
     if ctx.has_table("posthog_cohortpeople") {
-        let sql = "SELECT cohort_id::bigint, count(DISTINCT person_id) FROM posthog_cohortpeople \
-                   WHERE cohort_id = ANY($1) GROUP BY 1";
-        let rows = ctx
-            .pg("posthog_cohortpeople", sql)
-            .bind(list.clone())
-            .all::<(i64, i64)>()
-            .await;
-        postgres.extend(answer(section, "members of static cohorts", rows)?.unwrap_or_default());
+        let columns = ("cohort_id", "person_id", "bigint");
+        let rows = keys(ctx, "posthog_cohortpeople", columns, "true", &list).await;
+        let rows = answer(section, "members of static cohorts", rows)?.unwrap_or_default();
+        postgres.extend(
+            rows.into_iter()
+                .map(|(cohort, keys)| (cohort, keys.distinct)),
+        );
     }
     #[derive(Deserialize)]
     struct Row {
@@ -302,19 +446,9 @@ async fn static_cohorts(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Chec
 
 /// Merges that are not written back into events. 3.5.
 async fn overrides(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
-    let reason = "rows in an older table of merged persons, which must be applied too";
     if let Some(table) = ctx.schema.clickhouse.data("person_overrides") {
         let rows = ctx.rows(section, table);
-        section.warn("persons", "person_overrides", reason, rows);
-    }
-    for table in [
-        "posthog_personoverride",
-        "posthog_flatpersonoverride",
-        "posthog_pendingpersonoverride",
-    ] {
-        if ctx.has_table(table) {
-            section.warn("persons", table, reason, ctx.found(table, "true").await?);
-        }
+        section.warn("persons", "person_overrides", OLD_MERGES, rows);
     }
     let Some(table) = ctx.schema.clickhouse.data("person_distinct_id_overrides") else {
         section.info(

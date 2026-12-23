@@ -7,7 +7,12 @@ use serde_json::{Map, Value, json};
 use sqlx::Row as _;
 
 use super::accounts::ids;
+use super::formats::Formats;
 use super::{CheckError, Ctx};
+use crate::convert::{
+    CohortRow, FlagRow, convert_action, convert_cohort, convert_dashboard_filters, convert_flag,
+    convert_insight, convert_tile_overrides,
+};
 use crate::report::{Found, Section};
 use crate::source::paging::Keyset;
 
@@ -163,6 +168,8 @@ pub async fn insights(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
     let mut types = Tally::default();
     let mut warehouse_users = BTreeSet::new();
     let mut other_databases = BTreeSet::new();
+    let mut formats = Formats::default();
+    let mut unreadable = Vec::new();
     loop {
         let page = pages.page(&ctx.source.postgres, after.as_ref()).await?;
         for row in &page.rows {
@@ -187,10 +194,13 @@ pub async fn insights(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
                 continue;
             }
             live += 1;
-            let query: Option<Value> = row.try_get("query").unwrap_or_default();
-            let query = query.unwrap_or_default();
-            let old: Option<Value> = row.try_get("filters").unwrap_or_default();
-            let old = old.unwrap_or_default();
+            let (Ok(query), Ok(old)) = (json_in(row, "query"), json_in(row, "filters")) else {
+                unreadable.push(id);
+                continue;
+            };
+            let result = convert_insight(query.as_ref(), old.as_ref());
+            formats.add("insights", id, &result);
+            let (query, old) = (query.unwrap_or_default(), old.unwrap_or_default());
             let has_old = old.get("insight").is_some()
                 || old.get("events").is_some()
                 || old.get("actions").is_some();
@@ -238,6 +248,12 @@ pub async fn insights(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
         }
     }
     section.fact("insights", live);
+    section.warn(
+        "insights",
+        &ids(&unreadable),
+        UNREADABLE,
+        Found::of(&unreadable),
+    );
     section.skip("insights", "deleted at the source", deleted);
     section.skip(
         "insights",
@@ -297,8 +313,22 @@ pub async fn insights(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
         "Operators in insights",
         ["operator", "insights", "ids"],
     );
-    dashboards(ctx, section).await
+    dashboards(ctx, section, &mut formats).await?;
+    formats.report(section);
+    Ok(())
 }
+
+/// JSON that Postgres takes and we do not is an error: numbers above 1e308, deep nesting.
+/// An older source can lack the column.
+fn json_in(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<Value>, sqlx::Error> {
+    match row.try_get(column) {
+        Err(sqlx::Error::ColumnNotFound(_)) => Ok(None),
+        value => value,
+    }
+}
+
+const UNREADABLE: &str = "have JSON that this program cannot read: a number above 1e308, or more \
+                          than 128 levels. They cannot be converted";
 
 fn note_filters(value: &Value, id: i64, operators: &mut Tally, types: &mut Tally) {
     let mut found = Vec::new();
@@ -348,7 +378,52 @@ async fn warehouse_tables(ctx: &Ctx<'_>, section: &mut Section) -> Result<Vec<St
     Ok(names)
 }
 
-async fn dashboards(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
+/// Reads one JSON column. The second list has the ids of rows that cannot be read.
+async fn json_of(
+    ctx: &Ctx<'_>,
+    section: &mut Section,
+    table: &str,
+    column: &str,
+) -> Result<(Vec<(i64, Value)>, Vec<i64>), CheckError> {
+    if !ctx.schema.has(table, column) {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let sql = format!(
+        "SELECT id::bigint, {column}::text FROM {table} WHERE NOT coalesce(deleted, false) \
+         AND {column} IS NOT NULL ORDER BY id LIMIT {MOST}"
+    );
+    let rows: Vec<(i64, String)> = ctx.pg(table, sql).all().await?;
+    section.whole_list(&format!("{table}.{column}"), &rows, MOST);
+    let (mut good, mut bad) = (Vec::new(), Vec::new());
+    for (id, text) in rows {
+        match serde_json::from_str(&text) {
+            Ok(value) => good.push((id, value)),
+            Err(_) => bad.push(id),
+        }
+    }
+    Ok((good, bad))
+}
+
+async fn dashboards(
+    ctx: &Ctx<'_>,
+    section: &mut Section,
+    formats: &mut Formats,
+) -> Result<(), CheckError> {
+    let list = json_of(ctx, section, "posthog_dashboard", "filters").await?;
+    for (id, filters) in &list.0 {
+        formats.add("dashboards", *id, &convert_dashboard_filters(filters));
+    }
+    section.warn("dashboards", &ids(&list.1), UNREADABLE, Found::of(&list.1));
+    let list = json_of(ctx, section, "posthog_dashboardtile", "filters_overrides").await?;
+    for (id, overrides) in &list.0 {
+        formats.add("dashboard tiles", *id, &convert_tile_overrides(overrides));
+    }
+    section.warn(
+        "dashboard tiles",
+        &ids(&list.1),
+        UNREADABLE,
+        Found::of(&list.1),
+    );
     let live = ctx
         .count("posthog_dashboard", "NOT coalesce(deleted, false)")
         .await?;
@@ -401,6 +476,7 @@ async fn dashboards(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
 const MOST: usize = 20_000;
 
 type Flag = (i64, Value, Option<i64>, bool, String, String, bool);
+type StoredFlag = (i64, String, Option<i64>, bool, String, String, bool, bool);
 
 pub async fn flags(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     const TABLE: &str = "posthog_featureflag";
@@ -415,16 +491,41 @@ pub async fn flags(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErro
     let deleted = ctx.count(TABLE, &has("deleted", "false")).await?;
     section.skip("flags", "deleted at the source", deleted.rows);
     let sql = format!(
-        "SELECT id::bigint, coalesce(filters, 'null'), {}::bigint, active, \
-         coalesce({}::text, 'all'), coalesce({}::text, 'distinct_id'), coalesce({}, false) \
+        "SELECT id::bigint, coalesce(filters::text, 'null'), {}::bigint, active, \
+         coalesce({}::text, 'all'), coalesce({}::text, 'distinct_id'), coalesce({}, false), \
+         coalesce({}, false) \
          FROM {TABLE} WHERE {live} ORDER BY id LIMIT {MOST}",
         has("rollout_percentage", "NULL"),
         has("evaluation_runtime", "'all'"),
         has("bucketing_identifier", "'distinct_id'"),
         has("ensure_experience_continuity", "false"),
+        has("has_encrypted_payloads", "false"),
     );
-    let flags: Vec<Flag> = ctx.pg(TABLE, sql).all().await?;
-    section.whole_list("flags", &flags, MOST);
+    let stored: Vec<StoredFlag> = ctx.pg(TABLE, sql).all().await?;
+    section.whole_list("flags", &stored, MOST);
+    let mut formats = Formats::default();
+    let (mut flags, mut unreadable) = (Vec::<Flag>::new(), Vec::new());
+    for (id, filters, column, active, runtime, bucket, keeps, encrypted) in stored {
+        let Ok(filters) = serde_json::from_str::<Value>(&filters) else {
+            unreadable.push(id);
+            continue;
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let row = FlagRow {
+            filters: &filters,
+            rollout_percentage: column.map(|percentage| percentage as f64),
+            has_encrypted_payloads: encrypted,
+        };
+        formats.add("flags", id, &convert_flag(row));
+        flags.push((id, filters, column, active, runtime, bucket, keeps));
+    }
+    section.block(
+        "flags",
+        &ids(&unreadable),
+        UNREADABLE,
+        Found::of(&unreadable),
+    );
+    formats.report(section);
     section.fact("flags", flags.len());
     section.fact("active flags", flags.iter().filter(|flag| flag.3).count());
     section.fact(
@@ -452,7 +553,7 @@ pub async fn flags(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErro
         (
             FORM_TWO,
             true,
-            "flags in format 2, which the new instance does not know",
+            "flags with filters in version 2 (rules), which the new instance does not evaluate",
         ),
         (FORM_ODD, true, "flags whose filters have an unknown form"),
         (
@@ -516,6 +617,57 @@ pub async fn flags(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErro
     Ok(())
 }
 
+async fn actions(
+    ctx: &Ctx<'_>,
+    section: &mut Section,
+    formats: &mut Formats,
+) -> Result<(), CheckError> {
+    const STEPS: &str = "posthog_actionstep";
+    let mut old: BTreeMap<i64, Vec<Value>> = BTreeMap::new();
+    if ctx.has_table(STEPS) {
+        let sql = format!(
+            "SELECT action_id::bigint, to_jsonb(s)::text FROM {STEPS} s ORDER BY id LIMIT {MOST}"
+        );
+        let rows: Vec<(i64, String)> = ctx.pg(STEPS, sql).all().await?;
+        section.whole_list("steps of actions", &rows, MOST);
+        for (action, step) in rows {
+            let step = serde_json::from_str(&step).unwrap_or_default();
+            old.entry(action).or_default().push(step);
+        }
+    }
+    let sql = format!(
+        "SELECT id::bigint, {}::text FROM posthog_action WHERE NOT coalesce(deleted, false) \
+         ORDER BY id LIMIT {MOST}",
+        if ctx.schema.has("posthog_action", "steps_json") {
+            "steps_json"
+        } else {
+            "NULL"
+        }
+    );
+    let rows: Vec<(i64, Option<String>)> = ctx.pg("posthog_action", sql).all().await?;
+    section.whole_list("actions", &rows, MOST);
+    let mut unreadable = Vec::new();
+    for (id, steps) in rows {
+        let Ok(steps) = steps
+            .as_deref()
+            .map(serde_json::from_str::<Value>)
+            .transpose()
+        else {
+            unreadable.push(id);
+            continue;
+        };
+        let legacy = old.get(&id).map_or(&[][..], Vec::as_slice);
+        formats.add("actions", id, &convert_action(steps.as_ref(), legacy));
+    }
+    section.block(
+        "actions",
+        &ids(&unreadable),
+        UNREADABLE,
+        Found::of(&unreadable),
+    );
+    Ok(())
+}
+
 /// Cohorts that a value names anywhere.
 fn cohorts_in(value: &Value) -> Vec<i64> {
     let mut found = Vec::new();
@@ -571,13 +723,17 @@ async fn behavioural(
     };
     // Members of a static one are a list, whatever its filters say.
     let sql = format!(
-        "SELECT id::bigint, coalesce(filters, 'null'), coalesce({groups}, 'null') \
+        "SELECT id::bigint, coalesce(filters::text, 'null'), coalesce({groups}::text, 'null') \
          FROM {TABLE} WHERE NOT is_static ORDER BY id LIMIT {MOST}"
     );
-    let rows: Vec<(i64, Value, Value)> = ctx.pg(TABLE, sql).all().await?;
+    let rows: Vec<(i64, String, String)> = ctx.pg(TABLE, sql).all().await?;
     section.whole_list("cohorts in flags", &rows, MOST);
-    let cohorts: BTreeMap<i64, (bool, Vec<i64>)> = rows
+    // One that cannot be read is a blocker of its own, in the check of the cohorts.
+    let read = |text: String| serde_json::from_str::<Value>(&text).unwrap_or_default();
+    let rows = rows
         .into_iter()
+        .map(|(id, filters, groups)| (id, read(filters), read(groups)));
+    let cohorts: BTreeMap<i64, (bool, Vec<i64>)> = rows
         .map(|(id, filters, groups)| {
             let mut refers = cohorts_in(&filters);
             refers.extend(cohorts_in(&groups));
@@ -753,16 +909,40 @@ pub async fn cohorts(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
     let deleted = ctx.count(TABLE, "deleted").await?;
     section.skip("cohorts", "deleted at the source", deleted.rows);
     let sql = format!(
-        "SELECT id::bigint, coalesce(filters, 'null'), coalesce({}, 'null'), \
-         coalesce({}, 'null'), is_static, coalesce({}, 0)::bigint FROM {TABLE} \
+        "SELECT id::bigint, coalesce(filters::text, 'null'), coalesce({}::text, 'null'), \
+         coalesce({}::text, 'null'), is_static, coalesce({}, 0)::bigint FROM {TABLE} \
          WHERE NOT coalesce(deleted, false) ORDER BY id LIMIT {MOST}",
         has("groups", "NULL::jsonb"),
         has("query", "NULL::jsonb"),
         has("errors_calculating", "0"),
     );
-    type Cohort = (i64, Value, Value, Value, bool, i64);
-    let cohorts: Vec<Cohort> = ctx.pg(TABLE, sql).all().await?;
-    section.whole_list("cohorts", &cohorts, MOST);
+    type Stored = (i64, String, String, String, bool, i64);
+    let stored: Vec<Stored> = ctx.pg(TABLE, sql).all().await?;
+    section.whole_list("cohorts", &stored, MOST);
+    let mut formats = Formats::default();
+    let (mut cohorts, mut unreadable) = (Vec::new(), Vec::new());
+    for (id, filters, groups, query, is_static, errors) in stored {
+        let read = |text: &str| serde_json::from_str::<Value>(text);
+        let (Ok(filters), Ok(groups), Ok(query)) = (read(&filters), read(&groups), read(&query))
+        else {
+            unreadable.push(id);
+            continue;
+        };
+        let row = CohortRow {
+            filters: Some(&filters),
+            groups: Some(&groups),
+            query: Some(&query),
+            is_static,
+        };
+        formats.add("cohorts", id, &convert_cohort(row));
+        cohorts.push((id, filters, groups, query, is_static, errors));
+    }
+    section.block(
+        "cohorts",
+        &ids(&unreadable),
+        UNREADABLE,
+        Found::of(&unreadable),
+    );
     section.fact("cohorts", cohorts.len());
     let mut forms = Tally::default();
     let mut kinds = Tally::default();
@@ -840,6 +1020,8 @@ pub async fn cohorts(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
         ["condition", "cohorts", "ids"],
     );
 
+    actions(ctx, section, &mut formats).await?;
+    formats.report(section);
     if ctx.schema.has("posthog_action", "steps_json") {
         section.fact(
             "actions",

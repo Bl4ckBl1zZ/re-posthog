@@ -7,11 +7,17 @@
 //!   `MIGRATE_COUNT_SECONDS` each, one at a time. If a table is too long to count,
 //!   the estimate of the statistics is shown as such, never for access rules.
 //! - Lists of rows: with `LIMIT`, or page by page.
+//! - Memory of Postgres: 32 MB per sort or hash (`work_mem`), and no parallel workers.
+//!   What needs more goes to temporary files on the disk of the source. So keys of
+//!   persons and distinct ids are counted in ranges of an index, which stay below it.
+//!   What is left are open rows of `posthog_asyncdeletion`: from about 200,000 on they are
+//!   sorted on the disk, in 20 MB per 200,000 rows. The same holds for the ranges if a fork has
+//!   dropped the index: then each of them reads the whole table, and still sorts in memory.
 //! - ClickHouse: one query at a time with the limits of [`crate::source`], over a few
 //!   partitions with up to [`events::ROWS_PER_QUERY`] rows, and only the columns
 //!   it needs. JSON is read only for a sample.
-//! - Object stores: one listing per prefix with limits for number and time, and a few
-//!   blocks per month and store.
+//! - Object stores: one listing per prefix with limits for number and time, of which only
+//!   sums and what something refers to stay in memory, and a few blocks per month and store.
 //!
 //! A question without an answer is a blocker of its own, never a pass. That holds for
 //! tables that are locked or that the login may not see, and for lists that were cut.
@@ -22,6 +28,7 @@ mod accounts;
 mod assigned;
 mod deletes;
 pub mod events;
+mod formats;
 mod instance;
 mod persons;
 mod product;
@@ -37,7 +44,7 @@ use serde_json::{Value, json};
 
 use crate::cli::Say;
 use crate::config::Config;
-use crate::progress::{Fingerprint, Progress, ProgressError, Unit, UnitId};
+use crate::progress::{Fingerprint, Progress, ProgressError, Severity, Unit, UnitId};
 use crate::report::{Found, Report, Section};
 use crate::schema::{ChTable, SourceSchema, Table};
 use crate::secret::Redactor;
@@ -48,7 +55,9 @@ use crate::source::{Source, SourceError, ident};
 /// Step name in `migration_findings`.
 pub const STEP: &str = "check";
 /// Entities in `migration_units`: one unit per check, and one per part of a check.
-const CHECKS: &str = "check";
+pub const CHECKS: &str = "check";
+/// The unit of [`CHECKS`] that stands for the whole run.
+pub const RUN: &str = "run";
 const PARTS: &str = "check_part";
 /// An interrupted run goes on only for so long. After that the source has changed.
 const RESUME_HOURS: i64 = 24;
@@ -159,7 +168,7 @@ pub async fn run(
     fresh: bool,
     say: &Say,
 ) -> Result<Report, CheckError> {
-    let this_run = UnitId::new(CHECKS, "run");
+    let this_run = UnitId::new(CHECKS, RUN);
     // Another version or configuration could answer differently.
     let settings = config.fingerprint();
     let old = progress.unit(&this_run).await?;
@@ -231,8 +240,6 @@ pub async fn run(
         progress.save(&id, &unit, STEP, &section.findings).await?;
         sections.push(section);
     }
-    let found: Vec<_> = sections.iter().flat_map(|s| s.findings.clone()).collect();
-    progress.retain_findings(STEP, &found).await?;
     // Done, also with open questions: the next run asks everything again. Only a run
     // that was cut off is gone on with.
     let unit = Unit {
@@ -241,6 +248,7 @@ pub async fn run(
         ..Unit::default()
     };
     progress.save(&this_run, &unit, STEP, &[]).await?;
+    progress.finish(STEP).await?;
     let mut findings = progress.findings().await?;
     findings.retain(|finding| finding.step == STEP);
     let mut report = Report::new(STEP, &config.source_name, started, sections, findings);
@@ -379,6 +387,41 @@ impl<'a> Ctx<'a> {
     pub fn say(&self, text: &str) {
         (self.say)(text);
     }
+}
+
+/// A question of the simplest kind: rows of a Postgres table that match a condition.
+pub struct Look {
+    pub table: &'static str,
+    /// Without this column there is nothing to ask. Empty: the table is enough.
+    pub column: &'static str,
+    pub condition: &'static str,
+    pub severity: Severity,
+    pub entity: &'static str,
+    pub reason: &'static str,
+}
+
+/// Asks all questions of a list.
+pub async fn look(ctx: &Ctx<'_>, section: &mut Section, list: &[Look]) -> Result<(), CheckError> {
+    for one in list {
+        let there = if one.column.is_empty() {
+            ctx.has_table(one.table)
+        } else {
+            ctx.schema.has(one.table, one.column)
+        };
+        if !there {
+            continue;
+        }
+        // A changed rule for access is another one, also with the same key.
+        let found = if one.entity == "access" && !one.table.starts_with("posthog_") {
+            ctx.found_rules(one.table, one.condition).await
+        } else {
+            ctx.found(one.table, one.condition).await
+        };
+        if let Some(found) = answer(section, one.table, found)? {
+            section.find(one.severity, one.entity, one.table, one.reason, found);
+        }
+    }
+    Ok(())
 }
 
 /// SQL that gives the primary key of a row as text.

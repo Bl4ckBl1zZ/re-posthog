@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use super::{CheckError, Ctx, answer};
+use super::{CheckError, Ctx, Look, look};
 use crate::hashes::{ApiKey, Password};
+use crate::progress::Severity;
 use crate::report::{Found, Section};
 
 /// Lists are read up to these numbers. If one is full, the question stays open.
@@ -210,7 +211,10 @@ async fn modes(
 #[derive(Debug, Clone)]
 struct Rule {
     id: String,
+    /// The environment that the rule is about.
     team: i64,
+    /// The one that it is stored under. For access to a project they can differ.
+    stored: i64,
     resource: String,
     resource_id: Option<String>,
     level: String,
@@ -359,17 +363,20 @@ pub async fn access(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
         section.whole_list("access rules", &rows, MOST);
         rules = rows
             .into_iter()
-            .map(
-                |(id, team, resource, resource_id, level, member, role)| Rule {
+            .map(|(id, stored, resource, resource_id, level, member, role)| {
+                // A rule for access to a project names the environment itself.
+                let about = resource_id.as_deref().filter(|_| resource == "project");
+                Rule {
                     id,
-                    team,
+                    team: about.and_then(|id| id.parse().ok()).unwrap_or(stored),
+                    stored,
                     resource,
                     resource_id,
                     level,
                     member,
                     role,
-                },
-            )
+                }
+            })
             .collect();
     }
     section.fact("access rules", rules.len());
@@ -496,10 +503,20 @@ fn judge_rules(section: &mut Section, rules: &[Rule]) {
         // The whole rule: a change makes it another one, which nobody has accepted.
         let this = Found::of([format!("{} {rule:?}", rule.id)]);
         let environment = format!("environment {}", rule.team);
+        if rule.stored != rule.team {
+            let reason = "a rule for access to this environment is stored under another one. It \
+                          is read here as a rule for this one. Look at both, and store it again";
+            section.block("access", &environment, reason, this);
+        }
         if rule.resource == "project" {
             if project_level(&rule.level).is_none() {
                 let item = format!("{environment}, project, level {}", rule.level);
                 section.block("access", &item, "unknown access level", this);
+            }
+            if rule.role.is_none() && rule.member.is_none() && rule.level == "member" {
+                let reason = "every member of the organisation may enter, by a rule and not only \
+                              by default. It is the same at the new instance";
+                section.info("access", &environment, reason, this);
             }
             if rule.role.is_some() {
                 let reason = "roles give access to projects. The new instance has no roles: their \
@@ -539,105 +556,112 @@ fn judge_rules(section: &mut Section, rules: &[Rule]) {
 /// Older ways to limit access, and rules for single properties. If any of them holds
 /// rows, a person has to look at it.
 async fn old_rules(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
-    for (table, condition, what) in [
-        (
+    let list = [
+        rule(
             "ee_explicitteammembership",
+            "",
             "true",
-            "members of private projects, old form",
+            "members of private projects, old form. The new instance has no such rules, so access could widen",
         ),
-        (
+        rule(
             "ee_dashboardprivilege",
+            "",
             "true",
-            "rights on single dashboards, old form",
+            "rights on single dashboards, old form. The new instance has no such rules, so access could widen",
         ),
-        (
+        rule(
             "ee_featureflagroleaccess",
+            "",
             "true",
-            "rights of roles on flags, old form",
+            "rights of roles on flags, old form. The new instance has no such rules, so access could widen",
         ),
-        (
+        rule(
             "ee_organizationresourceaccess",
+            "",
             "access_level < 37",
-            "limits for flags and other resources, old form",
+            "limits for flags and other resources, old form. The new instance has no such rules, so access could widen",
         ),
-        (
+        rule(
             "access_control_propertyaccesscontrol",
+            "",
             "true",
-            "properties hidden from some people",
+            "properties hidden from some people. The new instance has no such rules, so access could widen",
         ),
-        (
+        rule(
             "posthog_dashboard",
+            "restriction_level",
             "NOT deleted AND restriction_level > 21",
-            "dashboards that only some may edit, old form",
+            "dashboards that only some may edit, old form. The new instance has no such rules, so access could widen",
         ),
-        (
+        rule(
             "posthog_team",
             "access_control",
-            "private projects, old form",
+            "access_control",
+            "private projects, old form. The new instance has no such rules, so access could widen",
         ),
-    ] {
-        let exists = match table {
-            "posthog_dashboard" => ctx.schema.has(table, "restriction_level"),
-            "posthog_team" => ctx.schema.has(table, "access_control"),
-            _ => ctx.has_table(table),
-        };
-        if exists {
-            let rows = if table.starts_with("posthog_") {
-                ctx.found(table, condition).await
-            } else {
-                ctx.found_rules(table, condition).await
-            };
-            let rows = answer(section, table, rows)?;
-            let reason =
-                format!("{what}. The new instance has no such rules, so access could widen");
-            section.block("access", table, &reason, rows.unwrap_or(Found::from(0)));
-        }
+    ];
+    look(ctx, section, &list).await
+}
+
+/// Something of the source that limits what people may do.
+fn rule(
+    table: &'static str,
+    column: &'static str,
+    condition: &'static str,
+    reason: &'static str,
+) -> Look {
+    Look {
+        table,
+        column,
+        condition,
+        severity: Severity::Blocker,
+        entity: "access",
+        reason,
     }
-    Ok(())
 }
 
 /// Switches of an organisation that forbid something to its members.
 async fn organisation_limits(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     const TABLE: &str = "posthog_organization";
-    for (column, condition, what) in [
-        (
+    let list = [
+        rule(
+            TABLE,
             "members_can_invite",
             "members_can_invite = false",
-            "members may not invite others",
+            "members may not invite others. The new instance has no such switch",
         ),
-        (
+        rule(
+            TABLE,
             "members_can_create_projects",
             "members_can_create_projects = false",
-            "members may not make projects",
+            "members may not make projects. The new instance has no such switch",
         ),
-        (
+        rule(
+            TABLE,
             "members_can_use_personal_api_keys",
             "members_can_use_personal_api_keys = false",
-            "members may not use personal API keys",
+            "members may not use personal API keys. The new instance has no such switch",
         ),
-        (
+        rule(
+            TABLE,
             "members_can_see_org_members",
             "members_can_see_org_members = false",
-            "members may not see each other",
+            "members may not see each other. The new instance has no such switch",
         ),
-        (
+        rule(
+            TABLE,
             "allow_publicly_shared_resources",
             "allow_publicly_shared_resources = false",
-            "public links are off",
+            "public links are off. The new instance has no such switch",
         ),
-        (
+        rule(
+            TABLE,
             "enforce_verified_domains",
             "enforce_verified_domains",
-            "only addresses of verified domains may join",
+            "only addresses of verified domains may join. The new instance has no such switch",
         ),
-    ] {
-        if ctx.schema.has(TABLE, column) {
-            let count = ctx.found(TABLE, condition).await?;
-            let reason = format!("{what}. The new instance has no such switch");
-            section.block("access", TABLE, &reason, count);
-        }
-    }
-    Ok(())
+    ];
+    look(ctx, section, &list).await
 }
 
 pub async fn sign_in(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
@@ -693,6 +717,17 @@ pub async fn sign_in(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
             Found::of(&broken),
         );
     }
+
+    let list = [Look {
+        table: "posthog_user",
+        column: "is_email_verified",
+        condition: "is_active AND is_email_verified IS NULL",
+        severity: Severity::Info,
+        entity: "users",
+        reason: "were never asked to confirm their address. They count as confirmed at the new \
+                 instance",
+    }];
+    look(ctx, section, &list).await?;
 
     let host = |url: &Option<String>| {
         let rest = url.as_deref()?.split_once("://")?.1;
@@ -1069,6 +1104,7 @@ mod tests {
         Rule {
             id: "x".into(),
             team,
+            stored: team,
             resource: "project".into(),
             resource_id: Some(team.to_string()),
             level: level.into(),

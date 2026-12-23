@@ -33,7 +33,7 @@ pub static KNOWN: LazyLock<BTreeMap<String, KnownTable>> = LazyLock::new(|| {
 });
 
 /// Tables that live in the persons database.
-const PERSON_TABLES: [&str; 18] = [
+pub const PERSON_TABLES: [&str; 18] = [
     "posthog_person",
     "posthog_person_new",
     "posthog_persondistinctid",
@@ -90,48 +90,79 @@ pub struct PostgresSchema {
 impl PostgresSchema {
     pub async fn read(source: &ReadOnlyPostgres) -> Result<Self, SourceError> {
         type Relation = (String, String, bool, String, f32, i64, Vec<String>);
-        let relations: Vec<Relation> = source
-            .query(
+        // The size of a table needs a lock on it. If something else holds one, what the
+        // statistics say will do: the rest of the check must not fail for that.
+        let ask = async |size: &str| {
+            let sql = format!(
                 "SELECT n.nspname::text, c.relname::text, pg_table_is_visible(c.oid), \
                  c.relkind::text, c.reltuples, \
-                 CASE WHEN c.relkind IN ('r', 'm') THEN pg_total_relation_size(c.oid) ELSE 0 END, \
+                 CASE WHEN c.relkind IN ('r', 'm') THEN {size} ELSE 0 END, \
                  coalesce((SELECT array_agg(a.attname::text ORDER BY k.n) FROM pg_index i, \
                    unnest(i.indkey::int[]) WITH ORDINALITY k (attnum, n), pg_attribute a \
                    WHERE i.indrelid = c.oid AND i.indisprimary AND a.attrelid = c.oid \
-                   AND a.attnum = k.attnum), '{}') \
+                   AND a.attnum = k.attnum), '{{}}') \
                  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
                  WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND NOT c.relispartition \
                  AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
-                 AND n.nspname NOT LIKE 'pg\\_%' ORDER BY 1, 2",
-            )
-            .all()
-            .await?;
+                 AND n.nspname NOT LIKE 'pg\\_%' ORDER BY 1, 2"
+            );
+            source.query(sql).all::<Relation>().await
+        };
+        let (mut size, pages) = ("pg_total_relation_size", "relpages::bigint * 8192");
+        let relations = match ask("pg_total_relation_size(c.oid)").await {
+            Err(SourceError::Locked { .. }) => {
+                size = "";
+                ask(&format!("c.{pages}")).await?
+            }
+            result => result?,
+        };
+        let size = if size.is_empty() {
+            format!("p.{pages}")
+        } else {
+            format!("{size}(p.oid)")
+        };
         // The size of a partitioned table is that of its partitions.
         let partitions: Vec<(String, f64, i64)> = source
-            .query(
+            .query(format!(
                 "SELECT c.relname::text, sum(greatest(p.reltuples, 0))::float8, \
-                 sum(pg_total_relation_size(p.oid))::bigint \
+                 sum({size})::bigint \
                  FROM pg_class c JOIN pg_inherits i ON i.inhparent = c.oid \
                  JOIN pg_class p ON p.oid = i.inhrelid \
-                 WHERE c.relkind = 'p' AND pg_table_is_visible(c.oid) GROUP BY 1",
-            )
+                 WHERE c.relkind = 'p' AND pg_table_is_visible(c.oid) GROUP BY 1"
+            ))
             .all()
             .await?;
         type Attribute = (String, String, String, bool, Option<String>);
-        let columns: Vec<Attribute> = source
-            .query(
+        let ask = async |default: &str| {
+            let sql = format!(
                 "SELECT c.relname::text, a.attname::text, format_type(a.atttypid, a.atttypmod), \
-                 NOT a.attnotnull, pg_get_expr(d.adbin, d.adrelid) \
+                 NOT a.attnotnull, {default} \
                  FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
                  JOIN pg_namespace n ON n.oid = c.relnamespace \
                  LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
                  WHERE a.attnum > 0 AND NOT a.attisdropped AND NOT c.relispartition \
                  AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND pg_table_is_visible(c.oid) \
                  AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
-                 AND n.nspname NOT LIKE 'pg\\_%'",
-            )
-            .all()
-            .await?;
+                 AND n.nspname NOT LIKE 'pg\\_%'"
+            );
+            source.query(sql).all::<Attribute>().await
+        };
+        // This needs a lock too. A default that is not known only means that more columns
+        // of a fork are named.
+        const DEFAULT: &str = "pg_get_expr(d.adbin, d.adrelid)";
+        let columns = match ask(DEFAULT).await {
+            Err(SourceError::Locked { .. }) => {
+                let others = format!(
+                    "CASE WHEN d.adrelid NOT IN (SELECT relation FROM pg_locks \
+                     WHERE relation IS NOT NULL AND mode = 'AccessExclusiveLock') THEN {DEFAULT} END"
+                );
+                match ask(&others).await {
+                    Err(SourceError::Locked { .. }) => ask("NULL::text").await?,
+                    result => result?,
+                }
+            }
+            result => result?,
+        };
         let mut schema = Self::default();
         for (namespace, name, visible, relkind, rows, bytes, primary_key) in relations {
             if !visible {

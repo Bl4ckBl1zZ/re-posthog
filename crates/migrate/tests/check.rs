@@ -73,7 +73,8 @@ async fn finds_everything_in_the_fixtures() {
             &["blocker access [environment 2]", "roles give access"],
             &["blocker access [environment 1, single dashboard, viewer]"],
             &["blocker users [users 2, 5]", "e-mail"],
-            &["blocker flags [7]", "format 2"],
+            &["blocker flags [7]", "version 2", "does not evaluate"],
+            &["blocker files [pinned recordings]", "(1)"],
             &["blocker cohorts [5]", "cannot be converted"],
             &["blocker recordings", "in none of the stores", "(1)"],
             &[

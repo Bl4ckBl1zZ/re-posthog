@@ -85,7 +85,13 @@ impl Source {
         let postgres = open(&config.postgres.url, "Postgres").await?;
         let persons = match &config.persons {
             Some(persons) if persons.url != config.postgres.url => {
-                open(&persons.url, "Postgres (persons)").await?
+                let persons = open(&persons.url, "Postgres (persons)").await?;
+                // One database can have two addresses.
+                if persons.identity().await? == postgres.identity().await? {
+                    postgres.clone()
+                } else {
+                    persons
+                }
             }
             _ => postgres.clone(),
         };
