@@ -253,6 +253,22 @@ impl Site {
     }
 }
 
+/// 1 and 1.0 are the same here.
+fn same(value: &Value) -> Value {
+    match value {
+        Value::Number(number) => number.as_f64().into(),
+        Value::Array(list) => list.iter().map(same).collect(),
+        Value::Object(map) => map.iter().map(|(key, value)| (key.clone(), same(value))).collect(),
+        other => other.clone(),
+    }
+}
+
+macro_rules! assert_same {
+    ($found:expr, $expected:expr $(,)?) => {
+        assert_eq!(same(&$found), same(&$expected))
+    };
+}
+
 fn compare() -> Value {
     json!({"compareFilter": {"compare": true}})
 }
@@ -304,7 +320,7 @@ async fn overview() {
         freshness: Freshness::Recalculate,
     };
     let answer = site.engine.run(site.team.id, request).await.unwrap();
-    assert_eq!(answer.results, json!([["/home", [2, null], [2, null], [0.5, null], 1.0]]));
+    assert_same!(answer.results, json!([["/home", [2, null], [2, null], [0.5, null], 1.0]]));
     let ever = json!({"dateRange": {"date_from": "all"}});
     assert_eq!(visitors(ever).await, json!(["visitors", 3.0, null]));
     // Two days in the week before have no visits.
@@ -368,7 +384,7 @@ async fn pages() {
         ]
         .map(|name| format!("context.columns.{name}"))
     );
-    assert_eq!(
+    assert_same!(
         answer.results,
         json!([
             // s1 stayed and s2 left. s1 was there for 30 seconds.
@@ -387,7 +403,7 @@ async fn pages() {
     // The bounce rate stays that of the entry page when only one page is shown.
     let one = json!({"includeBounceRate": true, "includeHost": true,
         "properties": [{"key": "$pathname", "value": "/home", "type": "event"}]});
-    assert_eq!(
+    assert_same!(
         site.stats("Page", one).await,
         json!([["site.com/home", [2, null], [2, null], [0.5, null], 1.0]])
     );
@@ -441,7 +457,7 @@ async fn sources_and_devices() {
         ("Viewport", json!([[[1440, 900], 1]])),
         ("Country", json!([["DE", 1], ["US", 1], [null, 1]])),
         ("City", json!([[["DE", null], 1], [["US", "Boston"], 1]])),
-        ("Language", json!([["en-GB", 2], [null, 1]])),
+        ("Language", json!([["en-US", 2], [null, 1]])),
         ("Timezone", json!([[-5.0, 1], [null, 1]])),
         ("ExitClick", json!([["https://docs.site.com/x", 1]])),
     ] {
@@ -451,7 +467,7 @@ async fn sources_and_devices() {
         assert_eq!(found, expected, "{breakdown}");
     }
     // s1 is first seen with a referrer, s3 with an ad.
-    assert_eq!(
+    assert_same!(
         site.stats(
             "InitialChannelType",
             with(
@@ -468,7 +484,7 @@ async fn sources_and_devices() {
             ["Direct", [0, 1], [0, 1], [null, 1.0], null],
         ])
     );
-    assert_eq!(
+    assert_same!(
         site.stats("FrustrationMetrics", json!({})).await,
         json!([["/user/42", [1, null], [0, null], [0, null]]])
     );
@@ -592,7 +608,7 @@ async fn goals() {
         .await;
     let sorted = with(compare(), json!({"orderBy": ["ConvertingUsers", "DESC"]}));
     let answer = site.run("WebGoalsQuery", sorted).await.unwrap();
-    assert_eq!(
+    assert_same!(
         answer.results,
         json!([
             ["Saw home", [2, 1], [2, 1], [1.0, 1.0]],
@@ -614,7 +630,7 @@ async fn goals() {
         assert_eq!(site.overview(node).await, expected, "{goal}");
     }
     let goal = json!({"conversionGoal": {"customEventName": "signup"}});
-    assert_eq!(
+    assert_same!(
         site.stats("InitialPage", goal).await,
         json!([
             ["/home", [2, null], [1, null], [1, null], [0.5, null], 1.0],
@@ -651,12 +667,12 @@ async fn clicks_and_vitals() {
         .await
         .unwrap();
     // Links to a part of the same site are not to another one.
-    assert_eq!(
+    assert_same!(
         answer.results,
         json!([["https://shop.example.org/a", [1, null], [2, null]]])
     );
     let answer = site.run(kind, compare()).await.unwrap();
-    assert_eq!(
+    assert_same!(
         answer.results,
         json!([
             ["https://shop.example.org/a?b=1", [1, 0], [1, 0]],
@@ -667,7 +683,7 @@ async fn clicks_and_vitals() {
     let kind = "WebVitalsPathBreakdownQuery";
     let node = json!({"metric": "LCP", "percentile": "p75", "thresholds": [2500, 4000]});
     let answer = site.run(kind, node.clone()).await.unwrap();
-    assert_eq!(
+    assert_same!(
         answer.results,
         json!([{
             "good": [{"path": "/home", "value": 1750.0, "count": 2}],

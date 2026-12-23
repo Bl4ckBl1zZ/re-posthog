@@ -5,6 +5,7 @@ import { PageHeader } from '@/components/page'
 import { formatNumber } from '@/lib/format'
 
 import { useOnline } from './api'
+import { useWebState } from './use-search'
 
 const PAGES = [
   { label: 'Overview', to: '/project/$teamId/web' },
@@ -16,6 +17,7 @@ const PAGES = [
 export function WebLayout() {
   const teamId = useTeamId()
   const online = useOnline(teamId)
+  const { search } = useWebState()
   return (
     <>
       <PageHeader
@@ -38,7 +40,7 @@ export function WebLayout() {
               <Link
                 to={to}
                 params={{ teamId }}
-                search={(before) => before}
+                search={search}
                 activeOptions={{ exact: true, includeSearch: false }}
                 className="flex h-9 items-center border-b-2 border-transparent whitespace-nowrap text-muted outline-offset-[-2px] hover:text-text aria-[current=page]:border-accent aria-[current=page]:font-medium aria-[current=page]:text-text"
               >
