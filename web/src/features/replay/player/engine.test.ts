@@ -152,6 +152,8 @@ describe('playing', () => {
     expect(log.at(-1)).toBe('play 79500')
     for (let n = 0; n < 40; n++) player.tick(1000)
     expect(player.getState()).toMatchObject({ isEnded: true, isPlaying: false, time: 100_000 })
+    // Past the last event, or its change would be missing.
+    expect(log.at(-1)).toBe('pause 100001')
     player.play()
     expect(player.getState()).toMatchObject({ isEnded: false, isPlaying: true, time: 0 })
   })

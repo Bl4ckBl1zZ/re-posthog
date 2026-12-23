@@ -65,7 +65,8 @@ chat services, values are escaped, so that an event cannot mention everybody.
 
 ## Batch exports
 One file in S3 for each hour or day in UTC: `<folder>/2026/12/22/13/<from>--<to>.parquet`, or
-`.jsonl.gz`. An event is in the file of the time when it was received. JSON columns are text.
+`.jsonl.gz`. Parquet of more than about 500,000 events is in several files, with `.part-2.parquet`
+and so on. An event is in the file of the time when it was received. JSON columns are text.
 
 - A file is written once ingestion has stored everything that was received in its time. Events that
   were set aside because their project kept failing can be missing: export that day again.
