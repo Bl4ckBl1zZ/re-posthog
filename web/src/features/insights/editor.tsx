@@ -1,5 +1,6 @@
 import { Plus, X } from 'lucide-react'
 
+import type { TrendResult } from '@/charts'
 import { Button, IconButton } from '@/components/button'
 import { DateRangePicker } from '@/components/date-range-picker'
 import { Input } from '@/components/field'
@@ -13,6 +14,7 @@ import { Checkbox, Switch } from '@/components/switch'
 
 import { FunnelSettings } from './funnel-settings'
 import { type EditorProps, Goals, NumberBox, Section, Setting } from './parts'
+import { isStacked as isStack } from './looks'
 import { PathSettings } from './path-settings'
 import {
   displayOf,
@@ -20,11 +22,13 @@ import {
   formulasOf,
   type InsightQuery,
   isTotal,
+  movingAverageOf,
   type QueryInterval,
   type TrendsFilter,
   without,
   withFormulas,
 } from './query'
+import { ResultLooks } from './result-looks'
 import { RetentionSettings } from './retention-settings'
 
 const NO_BREAKDOWN = {}
@@ -140,12 +144,27 @@ const SMOOTHING = [
   { value: '28', label: '28 days' },
 ]
 
-function TrendsLook({ query, onChange }: EditorProps) {
+const SUMMARIES = [
+  { value: 'total', label: 'Total' },
+  { value: 'average', label: 'Average' },
+  { value: 'latest', label: 'Latest value' },
+]
+
+/** Displays without a series for each result. */
+const WITHOUT_LOOKS = ['BoldNumber', 'Metric', 'BoxPlot', 'CalendarHeatmap', 'TwoDimensionalHeatmap', 'WorldMap']
+
+function TrendsLook({ query, onChange, results }: EditorProps) {
   const filter = query.trendsFilter ?? {}
   const change = (next: Partial<TrendsFilter>) => onChange({ ...query, trendsFilter: without({ ...filter, ...next }) })
   const display = displayOf(query)
   const overTime = !isTotal(display)
-  const isStacked = display === 'ActionsBar' || display === 'ActionsAreaGraph' || display === 'ActionsStackedBar'
+  const isStacked = isStack(display)
+  const isLines = overTime && !isStacked && !display.includes('Bar') && !WITHOUT_LOOKS.includes(display)
+  const hasAxes = overTime && !WITHOUT_LOOKS.includes(display)
+  const isLog = filter.yAxisScaleType === 'log10'
+  const fromZero = filter.yAxisStartAtZero !== false
+  const isShares = isStacked && filter.showPercentStackView === true
+  const hasRange = hasAxes && !display.includes('Bar') && !isLog && !isShares
   return (
     <Section title="Look">
       <Setting label="Values">
@@ -161,6 +180,8 @@ function TrendsLook({ query, onChange }: EditorProps) {
       </Setting>
       <Setting label="Decimals">
         <NumberBox label="Decimals" optional min={0} max={10} placeholder="Auto" value={filter.decimalPlaces} onChange={(decimalPlaces) => change({ decimalPlaces })} />
+        <span className="text-muted">at least</span>
+        <NumberBox label="Fewest decimals" optional min={0} max={10} placeholder="Auto" value={filter.minDecimalPlaces} onChange={(minDecimalPlaces) => change({ minDecimalPlaces })} />
       </Setting>
       {overTime && (query.interval ?? 'day') === 'day' && (
         <Setting label="Smoothing">
@@ -171,9 +192,55 @@ function TrendsLook({ query, onChange }: EditorProps) {
         <Switch label="Show shares of 100%" checked={filter.showPercentStackView ?? false} onChange={(showPercentStackView) => change({ showPercentStackView })} />
       )}
       {overTime && !isStacked && (
-        <Switch label="Logarithmic scale" checked={filter.yAxisScaleType === 'log10'} onChange={(log) => change({ yAxisScaleType: log ? 'log10' : undefined })} />
+        <Switch label="Logarithmic scale" checked={isLog} onChange={(log) => change({ yAxisScaleType: log ? 'log10' : undefined })} />
+      )}
+      {hasAxes && (
+        <Switch label="Show values on the chart" checked={filter.showValuesOnSeries ?? false} onChange={(on) => change({ showValuesOnSeries: on || undefined })} />
+      )}
+      {hasAxes && !isStacked && (
+        <Switch label="Own axes for results of other sizes" checked={filter.showMultipleYAxes ?? false} onChange={(on) => change({ showMultipleYAxes: on || undefined })} />
+      )}
+      {isLines && !isLog && (
+        <>
+          <Switch label="Show trend lines" checked={filter.showTrendLines ?? false} onChange={(on) => change({ showTrendLines: on || undefined })} />
+          <Switch label="Show a moving average" checked={filter.showMovingAverage ?? false} onChange={(on) => change({ showMovingAverage: on || undefined })} />
+          {filter.showMovingAverage && (
+            <Setting label="Average of">
+              <NumberBox label="Periods of the moving average" min={2} max={100} value={movingAverageOf(query)} onChange={(movingAverageIntervals) => change({ movingAverageIntervals })} />
+              <span className="text-muted">periods</span>
+            </Setting>
+          )}
+        </>
+      )}
+      {hasRange && (
+        <>
+          <Switch label="Start the axis at zero" checked={fromZero} onChange={(on) => change({ yAxisStartAtZero: on ? undefined : false })} />
+          <Setting label="Axis">
+            {!fromZero && <NumberBox label="Lowest value of the axis" optional whole={false} placeholder="From" value={filter.yAxisMin} onChange={(yAxisMin) => change({ yAxisMin })} />}
+            <NumberBox label="Highest value of the axis" optional whole={false} placeholder="To" value={filter.yAxisMax} onChange={(yAxisMax) => change({ yAxisMax })} />
+          </Setting>
+        </>
+      )}
+      {hasAxes && (
+        <Setting label="Axis names">
+          <div className="w-24">
+            <Input aria-label="Name of the horizontal axis" placeholder="Below" value={filter.xAxisLabel ?? ''} onValueChange={(text) => change({ xAxisLabel: text || undefined })} />
+          </div>
+          <div className="w-24">
+            <Input aria-label="Name of the vertical axis" placeholder="Beside" value={filter.yAxisLabel ?? ''} onValueChange={(text) => change({ yAxisLabel: text || undefined })} />
+          </div>
+        </Setting>
+      )}
+      {display === 'Metric' && (
+        <>
+          <Setting label="Number">
+            <Select inline aria-label="What the number is" options={SUMMARIES} value={filter.metricSummary ?? 'total'} onChange={(value) => change({ metricSummary: value === 'total' ? undefined : value })} />
+          </Setting>
+          <Switch label="Show the change" checked={filter.metricShowChange !== false} onChange={(on) => change({ metricShowChange: on ? undefined : false })} />
+        </>
       )}
       {overTime && <Goals goals={filter.goalLines ?? []} onChange={(goals) => change({ goalLines: goals.length > 0 ? goals : undefined })} />}
+      {Array.isArray(results) && !WITHOUT_LOOKS.includes(display) && <ResultLooks query={query} onChange={onChange} results={results as TrendResult[]} />}
     </Section>
   )
 }

@@ -77,6 +77,32 @@ test('changes are saved, and only what was changed', async () => {
   expect(await screen.findByText(/Robin Example updated this: name/)).toBeTruthy()
 })
 
+test('the look of a result is stored, and nothing is calculated again', async () => {
+  const { world, user } = renderApp('/project/1/insights/insight1')
+  const looks = within(await screen.findByRole('group', { name: 'Look of each result' }))
+  const before = sent(world, 'POST', '/api/environments/1/query/').length
+  await user.click(looks.getByRole('button', { name: /^Colour of/ }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Green' }))
+  await user.type(looks.getByRole('textbox'), 'Visits')
+  await user.click(screen.getByRole('switch', { name: 'Show values on the chart' }))
+  await user.click(screen.getByRole('switch', { name: 'Start the axis at zero' }))
+  await user.type(screen.getByRole('spinbutton', { name: 'Lowest value of the axis' }), '5')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(sent(world, 'PATCH', '/api/projects/1/insights/insight1/')).toHaveLength(1))
+  expect(sent(world, 'PATCH', '/api/projects/1/insights/insight1/')[0]?.query).toMatchObject({
+    source: {
+      trendsFilter: {
+        display: 'ActionsLineGraph',
+        showValuesOnSeries: true,
+        yAxisStartAtZero: false,
+        yAxisMin: 5,
+        resultCustomizations: { '{"series":0}': { assignmentBy: 'value', color: 'preset-6', label: 'Visits' } },
+      },
+    },
+  })
+  expect(sent(world, 'POST', '/api/environments/1/query/')).toHaveLength(before)
+})
+
 test('going back to a kind brings its settings back', async () => {
   const { user } = renderApp('/project/1/insights/insight3')
   await user.click(await screen.findByRole('button', { name: 'Trends' }))

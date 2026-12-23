@@ -18,12 +18,16 @@ interface FormatOptions {
   compact?: boolean
 }
 
-function plain(value: number, decimals: number | undefined, { locale = DEFAULT_LOCALE, compact }: FormatOptions): string {
+function plain(value: number, { decimals, minDecimals }: Partial<ValueFormat> = {}, { locale = DEFAULT_LOCALE, compact }: FormatOptions): string {
   const size = Math.abs(value)
   // Compact notation has no letter past trillions.
   if (size >= 1e15) return number(locale, { notation: 'scientific', maximumFractionDigits: 2 }).format(value)
   if (compact && !(decimals === undefined && size > 0 && size < 1)) {
     return number(locale, { notation: 'compact', maximumFractionDigits: decimals ?? 2 }).format(value)
+  }
+  if (minDecimals !== undefined) {
+    const most = Math.max(decimals ?? 2, minDecimals)
+    return number(locale, { minimumFractionDigits: minDecimals, maximumFractionDigits: most }).format(value)
   }
   if (decimals !== undefined) {
     return number(locale, { minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(value)
@@ -68,7 +72,6 @@ export function formatValue(
   options: FormatOptions = {},
 ): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return NO_VALUE
-  const { decimals } = format
   let text: string
   switch (format.kind) {
     case 'duration':
@@ -78,19 +81,19 @@ export function formatValue(
       text = formatDuration(value / 1000, options.locale)
       break
     case 'percentage':
-      text = `${plain(value, decimals, options)}%`
+      text = `${plain(value, format, options)}%`
       break
     case 'percentage_scaled':
-      text = `${plain(value * 100, decimals, options)}%`
+      text = `${plain(value * 100, format, options)}%`
       break
     case 'currency':
       text = currency(value, format, options)
       break
     case 'short':
-      text = plain(value, decimals, { ...options, compact: true })
+      text = plain(value, format, { ...options, compact: true })
       break
     default:
-      text = plain(value, decimals, options)
+      text = plain(value, format, options)
   }
   return `${format.prefix ?? ''}${text}${format.postfix ?? ''}`
 }

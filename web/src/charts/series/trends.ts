@@ -1,4 +1,4 @@
-import type { BreakdownValue } from '../types'
+import type { BreakdownValue, ResultLook } from '../types'
 import { breakdownLabel } from '../core/format'
 import type { ChartSeries } from './layout'
 
@@ -8,6 +8,7 @@ interface Named {
   order?: number
   breakdown_value?: BreakdownValue
   compare_label?: 'current' | 'previous'
+  look?: ResultLook
 }
 
 /** PostHog sends a single breakdown as "Chrome" in some results and as ["Chrome"] in others. */
@@ -31,7 +32,7 @@ export function slots(results: readonly Named[]): number[] {
   return results.map((result) => {
     const key = seriesKey(result)
     if (!known.has(key)) known.set(key, known.size)
-    return known.get(key)!
+    return result.look?.slot ?? known.get(key)!
   })
 }
 
@@ -110,6 +111,7 @@ export function seriesNames(results: readonly Named[]): SeriesNames {
   return {
     queries,
     labels: results.map((result) => {
+      if (result.look?.label) return result.look.label
       const name = queries.get(queryKey(result))!
       const { value } = parts.get(result)!
       return !broken ? name : several ? `${name} · ${value}` : value
@@ -134,6 +136,7 @@ export function toSeries(results: readonly (Named & { data: readonly (number | n
     slot: slot[index]!,
     data: result.data,
     previous: result.compare_label === 'previous',
+    ...(result.look?.axis !== undefined && { axis: result.look.axis }),
   }))
 }
 
@@ -141,4 +144,46 @@ export function toSeries(results: readonly (Named & { data: readonly (number | n
 export function cumulate(data: readonly (number | null)[], hold = false): (number | null)[] {
   let total = 0
   return data.map((value) => (value === null ? (hold ? total : null) : (total += value)))
+}
+
+/** The straight line closest to the first `complete` values, over all periods. */
+export function trendLine(data: readonly (number | null)[], complete: number): (number | null)[] {
+  const points = data.slice(0, complete).flatMap((value, index) => (value === null ? [] : [[index, value] as const]))
+  if (points.length < 2) return data.map(() => null)
+  const middle = points.reduce((sum, [index]) => sum + index, 0) / points.length
+  const mean = points.reduce((sum, [, value]) => sum + value, 0) / points.length
+  const spread = points.reduce((sum, [index]) => sum + (index - middle) ** 2, 0)
+  const slope = points.reduce((sum, [index, value]) => sum + (index - middle) * (value - mean), 0) / spread
+  return data.map((_, index) => mean + slope * (index - middle))
+}
+
+/** The mean of each value and those before it, as soon as there are `window` of them. */
+export function movingAverage(data: readonly (number | null)[], window: number): (number | null)[] {
+  return data.map((_, index) => {
+    const part = data.slice(Math.max(0, index + 1 - window), index + 1)
+    if (part.length < window || part.includes(null)) return null
+    return (part as number[]).reduce((sum, value) => sum + value, 0) / window
+  })
+}
+
+const MOST_AXES = 4
+
+/**
+ * An axis for each result, so that small values can be read next to large ones: those of a similar
+ * size share one. They part where the largest values are ten times apart or more, as in PostHog.
+ */
+export function axesBySize(results: readonly { data: readonly (number | null)[] }[]): number[] {
+  const size = results.map(({ data }) => Math.log10(data.reduce<number>((most, value) => Math.max(most, Math.abs(value ?? 0)), 0)))
+  const sorted = [...results.keys()].filter((index) => size[index] !== -Infinity).sort((a, b) => size[a]! - size[b]!)
+  const cuts = sorted
+    .map((index, at) => ({ at, gap: at === 0 ? 0 : size[index]! - size[sorted[at - 1]!]! }))
+    .filter(({ gap }) => gap >= 1)
+    .sort((a, b) => b.gap - a.gap)
+    .slice(0, MOST_AXES - 1)
+    .map(({ at }) => at)
+  const groups = results.map(() => 0)
+  sorted.forEach((index, at) => (groups[index] = cuts.filter((cut) => cut <= at).length))
+  // The first result has the axis on the left.
+  const order = [...new Set(groups)]
+  return groups.map((group) => order.indexOf(group))
 }

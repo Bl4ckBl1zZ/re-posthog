@@ -42,6 +42,25 @@ export interface TrendResult {
   compare_label?: 'current' | 'previous'
   /** Position of the series in the query. Decides the colour, so keep it stable. */
   order?: number
+  /** What somebody chose for this result, in place of what the charts choose. */
+  look?: ResultLook
+}
+
+export interface ResultLook {
+  /** Colour, dash and marker: 0 to 7 are the eight colours. */
+  slot?: number
+  label?: string
+  /** The axis of a line or of bars side by side. 0, the first, is on the left. */
+  axis?: number
+}
+
+/** The first axis. With a log scale or shares of 100% it always covers all values. */
+export interface ValueRange {
+  /** Bars always start at zero. Default true. */
+  fromZero?: boolean
+  /** Only without `fromZero`. The axis ends at round numbers around these. */
+  min?: number | undefined
+  max?: number | undefined
 }
 
 export interface TrendsResponse {
@@ -176,6 +195,8 @@ export interface ValueFormat {
   prefix?: string
   postfix?: string
   decimals?: number
+  /** At least as many, such as 2 for 5.00. */
+  minDecimals?: number
 }
 
 export interface GoalLine {

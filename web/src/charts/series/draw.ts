@@ -7,7 +7,7 @@ import {
   slotTexture,
 } from '../core/slots'
 import type { Theme } from '../core/theme'
-import type { ChartSeries, Display, Layout } from './layout'
+import type { AxisNames, ChartSeries, Display, Layout } from './layout'
 
 export interface DrawInput {
   layout: Layout
@@ -17,6 +17,9 @@ export interface DrawInput {
   stacked: boolean
   incompleteFrom: number
   highlight: string | null
+  names?: AxisNames | undefined
+  /** The text of each value, to write it at its point. */
+  valueText?: ((series: number, index: number) => string) | undefined
 }
 
 const paths = new Map<string, Path2D>()
@@ -44,6 +47,7 @@ export function drawSeries(
 
   const { layout, series, display } = input
   drawGrid(context, theme, layout)
+  drawAxes(context, theme, layout, height, input.names)
   context.save()
   context.beginPath()
   // A little room, so that lines and markers at the edges are not cut.
@@ -60,9 +64,12 @@ export function drawSeries(
       else drawLine(context, theme, input, s)
     })
   }
+  context.globalAlpha = 1
+  drawOverlays(context, theme, input)
   context.restore()
   if (display !== 'bar') drawGoals(context, theme, layout, false)
   drawGoals(context, theme, layout, true)
+  if (input.valueText) drawValues(context, theme, input, input.valueText)
   context.textAlign = 'left'
   context.textBaseline = 'middle'
   context.fillStyle = theme.text
@@ -91,6 +98,76 @@ function drawGrid(context: CanvasRenderingContext2D, theme: Theme, layout: Layou
     const x = Math.min(Math.max(layout.x(index), half), Math.max(half, right + 12 - half))
     context.fillText(label, x, bottom + 8)
   })
+}
+
+/** The axes on the right, and the names of the axes. */
+function drawAxes(context: CanvasRenderingContext2D, theme: Theme, layout: Layout, height: number, names: AxisNames | undefined) {
+  const { left, right, top, bottom } = layout
+  context.textAlign = 'left'
+  context.textBaseline = 'middle'
+  for (const { y, labels, x, slot } of layout.rightAxes) {
+    // In the colour of its line, which says whose axis it is.
+    context.fillStyle = slot === null ? theme.muted : theme.series[slot % theme.series.length]!
+    y.ticks.forEach((tick, index) => context.fillText(labels[index]!, x, y.at(tick)))
+  }
+  context.fillStyle = theme.muted
+  context.textAlign = 'center'
+  if (names?.x) context.fillText(names.x, (left + right) / 2, height - 8)
+  if (names?.y) {
+    context.save()
+    context.translate(8, (top + bottom) / 2)
+    context.rotate(-Math.PI / 2)
+    context.fillText(names.y, 0, 0)
+    context.restore()
+  }
+}
+
+function drawOverlays(context: CanvasRenderingContext2D, theme: Theme, { layout, series, highlight, count }: DrawInput) {
+  context.save()
+  for (const { series: s, kind, y } of layout.overlays) {
+    context.globalAlpha = highlight !== null && highlight !== series[s]!.key ? 0.15 : 0.8
+    context.strokeStyle = theme.series[series[s]!.slot % theme.series.length]!
+    context.lineWidth = 1.5
+    context.setLineDash(kind === 'trend' ? [8, 4] : [])
+    context.beginPath()
+    trace(context, layout, y, 0, count)
+    context.stroke()
+  }
+  context.restore()
+}
+
+/** Values at their points, as many as fit beside each other. */
+function drawValues(context: CanvasRenderingContext2D, theme: Theme, input: DrawInput, text: (series: number, index: number) => string) {
+  const { layout, series, display, stacked, count } = input
+  const taken: { x: number; y: number; half: number }[] = []
+  context.save()
+  context.textAlign = 'center'
+  context.textBaseline = 'middle'
+  context.lineWidth = 4
+  context.lineJoin = 'round'
+  context.strokeStyle = theme.surface
+  context.fillStyle = theme.text
+  // The newest matter most, so they are the last to be left out.
+  for (let index = count - 1; index >= 0; index--) {
+    for (const s of series.keys()) {
+      const to = layout.high[s]![index]!
+      if (Number.isNaN(to) || series[s]!.previous) continue
+      const from = layout.low[s]![index]!
+      const inside = display === 'bar' && stacked
+      // A part of a stack that is too thin has no room for its value.
+      if (inside && Math.abs(to - from) < 14) continue
+      const label = text(s, index)
+      const half = context.measureText(label).width / 2 + 2
+      const center = display === 'bar' ? layout.barX(s, index) + layout.barWidth / 2 : layout.x(index)
+      const x = Math.min(Math.max(center, layout.left + half), Math.max(layout.left + half, layout.right + 12 - half))
+      const y = inside ? (from + to) / 2 : to <= from ? to - 11 : to + 11
+      if (taken.some((one) => Math.abs(one.x - x) < one.half + half && Math.abs(one.y - y) < 13)) continue
+      taken.push({ x, y, half })
+      context.strokeText(label, x, y)
+      context.fillText(label, x, y)
+    }
+  }
+  context.restore()
 }
 
 function drawGoals(context: CanvasRenderingContext2D, theme: Theme, layout: Layout, names: boolean) {

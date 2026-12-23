@@ -115,6 +115,8 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
 
   const spec = isInsightQuery(settled) ? runnable(settled) : settled
   const run = useQueryRun(teamId, spec && { query: spec })
+  // Only of what is shown in the editor, which may be ahead.
+  const isOfDraft = !run.isOutdated && isInsightQuery(source) && same(runnable(source), spec)
   const [actors, setActors] = useState<Actors | null>(null)
   const [open, setOpen] = useState<Open>(null)
   const close = () => setOpen(null)
@@ -255,7 +257,7 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
           <div className="order-2 min-w-0 lg:order-1">
             {isInsightQuery(source) ? (
               <Panel>
-                <QueryEditor teamId={teamId} query={source} onChange={change} />
+                <QueryEditor teamId={teamId} query={source} onChange={change} results={isOfDraft ? run.data?.results : undefined} />
               </Panel>
             ) : source.kind === 'HogQLQuery' ? (
               <SqlEditor teamId={teamId} shortId={insight?.short_id} query={source} onChange={change} />
