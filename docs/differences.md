@@ -45,7 +45,7 @@ These are others:
 4. **Transformations** and apps that change events when they arrive.
 5. **Destinations** for CRMs, ads and data stores, and batch exports to anything but S3.
 6. **CSV files** of persons, of cohort members and of the people behind a number.
-7. **Charts:** no numbers on the chart, second axis, trend line, hidden weekends or colours of your own. Funnels have no correlation analysis.
+7. **Charts:** no confidence intervals, no lines at the limits of alerts, and no choice of single days of the week. Funnels have no correlation analysis.
 8. **Accounts:** no SSO, no passkeys and no roles.
 9. **Summaries by AI** of answers, issues and recordings, and evaluations of AI calls.
 10. **SQL** on tables of PostHog itself, such as flags and accounts, and on those of a data warehouse.
@@ -91,7 +91,7 @@ These are others:
 | SQL functions that do not exist: `matchesInsight`, `embedText`, `languageCodeToName`, `explainCSPReport`, `tumble`, `hop`, edit distances, `geo*`, `h3*`, `bitmap*`; also `{% %}` templates, `$virt_revenue` and `$virt_mrr` | Not built, or they ignore the time limit | An error that names the function | [hogql.md](hogql.md#differences-from-posthog) |
 | A subquery in SQL cannot use columns of the query around it | Not built | An error | A join |
 | Insights cannot use tables of a data warehouse | No data warehouse | Such a series is an error | Send the data as events |
-| Charts: no values on the chart, no second axis, no trend line, no hidden weekends, no colours and names per result | Not built | They are missing in the editor | Goal lines, a table, or an insight for each unit |
+| Charts: no confidence intervals, no lines at the limits of alerts, and no choice of single days of the week | Not built in the editor | Copied settings are kept. The days of the week still count in the numbers; the other two are not drawn | A goal line at the limit of the alert |
 | Funnels have no correlation analysis | Not built | No list of the events and properties that go with converting or not | Break the funnel down by a property, or open the paths of those who got lost |
 | Paths of funnels do not name recordings | Not built | No link to a recording | Open the person |
 | No breakdown for a whole dashboard | Not built | Its filters are the time and properties | A breakdown in each insight |
@@ -177,5 +177,5 @@ Whole products. Nothing in the menu points to them. `migrate check` lists what t
 | Assistant in the app (PostHog AI, Max) | The [MCP server](ai.md#mcp-server) with an assistant of yours |
 | Metrics of OpenTelemetry | Logs and traces work |
 | Conversations, support, user interviews, links, live debugger, endpoints | - |
-| Managed proxies, billing, approvals of changes, sidebar folders, own colours for charts | A proxy of yours |
+| Managed proxies, billing, approvals of changes, sidebar folders, palettes of colours for all charts | A proxy of yours |
 | Site apps: code that runs in the browser of visitors | Put it in your site |
