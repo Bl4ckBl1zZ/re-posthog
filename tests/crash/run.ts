@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { check, generate, judge, type LoadReport } from "../../tools/test/lib/load.ts";
 import { app, finish, gate, minutes, only, outage as asked, quick, seed, standin } from "../../tools/test/lib/options.ts";
+import { part, share } from "../../tools/test/lib/part.ts";
 import { LOAD_FLAGS, seedAccounts, seedFlags } from "../../tools/test/lib/seed.ts";
 import { results, SERVICES, Stack, until, type Service } from "../../tools/test/lib/stack.ts";
 
@@ -324,12 +325,18 @@ const WITH_GATE = [
   "restart-app-gate", "restart-app-gate", "restart-app-gate",
   "kill-while-recovering", "kill-while-updating", "kill-app-clickhouse", "kill-app-postgres", "kill-all", "power-cut", "restart-while-away",
 ];
-const NAMES = chosen.length ? chosen : gate ? WITH_GATE : DEFAULT;
+const WANTED = chosen.length ? chosen : gate ? WITH_GATE : DEFAULT;
+const FIRST = "first-start";
+const timeOf = (name: string) => (/away|hangs|slow|full/.test(name) ? outage + 8 : name === CLOCK ? 70 : name === FIRST ? 90 : 12);
+/** PART=1/4: each kind is in one of the parts, as long and under as much load as in a whole run. */
+const OWN = share(!standin && (!only || only.includes("updating")) ? [...WANTED, FIRST] : WANTED, timeOf);
+const NAMES = OWN.filter((name) => name !== FIRST);
+if (!NAMES.length) throw new Error("this part has nothing to do: take fewer parts");
 const unknown = NAMES.find((name) => !ACTIONS[name]);
 if (unknown) throw new Error(`unknown action ${unknown}: ${Object.keys(ACTIONS).join(", ")}`);
 /** Seconds for one of each. */
-const once = NAMES.reduce((sum, name) => sum + (/away|hangs|slow|full/.test(name) ? outage + 8 : name === CLOCK ? 70 : 12), 5);
-const duration = minutes ? minutes * 60 : quick ? once : Math.max(20 * 60, once);
+const once = NAMES.reduce((sum, name) => sum + timeOf(name), 5);
+const duration = minutes ? minutes * 60 : quick || part.count > 1 ? once : Math.max(20 * 60, once);
 
 /** Every kind once in random order, then again. */
 function* plan(): Generator<string> {
@@ -339,13 +346,14 @@ function* plan(): Generator<string> {
   }
 }
 
+if (part.count > 1) console.log(`crash: part ${part.index} of ${part.count}: ${OWN.join(", ")}`);
 console.log(`crash: ${(duration / 60).toFixed(1)} min, seed ${seed}, results in ${directory}`);
 let isUp = true;
 let load: LoadReport;
 let checked: Awaited<ReturnType<typeof check>>;
 const done: string[] = [];
 try {
-  if (!standin && (!only || only.includes("updating"))) await firstStart();
+  if (OWN.includes(FIRST)) await firstStart();
   const accounts = await seedAccounts(stack, ["crash"]);
   const [team] = accounts.teams;
   await seedFlags(stack, team, LOAD_FLAGS);
@@ -361,9 +369,9 @@ try {
   await sleep(3000);
   try {
     for (const name of plan()) {
-      // In a quick run every kind comes once, also if that takes a little longer.
+      // In a quick run or a part every kind comes once, also if that takes a little longer.
       const once = done.length < NAMES.length;
-      if (now() > duration - 5 && !(quick && once)) break;
+      if (now() > duration - 5 && !((quick || part.count > 1) && once)) break;
       if (quick && !once) break;
       await ACTIONS[name]();
       done.push(name);

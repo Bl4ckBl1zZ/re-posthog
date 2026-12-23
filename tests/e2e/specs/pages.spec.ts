@@ -3,7 +3,7 @@
 // and nothing wider than the screen.
 import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import { type Data, expect, test as base } from "../fixtures.ts";
+import { type Data, expect, patient, test as base } from "../fixtures.ts";
 
 const VIEWS = [
   { name: "light", width: 1440, height: 900, colorScheme: "light" },
@@ -11,42 +11,51 @@ const VIEWS = [
   { name: "phone", width: 390, height: 844, colorScheme: "light" },
 ] as const;
 
-/** Opens the page in all views and takes pictures. What is wrong is told at the end of the test, all at once. */
+/** Opens the page in all views, at the same time, and takes pictures. What is wrong is told at the end of the test, all at once. */
 const test = base.extend<{ look: (name: string, path: string) => Promise<void> }>({
-  look: async ({ page, shot }, use) => {
-    const problems: string[] = [];
+  look: async ({ page: own, context, shot }, use) => {
     let where = "";
-    page.on("pageerror", (error) => problems.push(`${where}: ${error}`));
-    page.on("console", (message) => message.type() === "error" && problems.push(`${where}: ${message.text()}`));
-    page.on("response", (answer) => {
-      if (answer.status() >= 400) problems.push(`${where}: ${answer.status()} ${answer.request().method()} ${new URL(answer.url()).pathname}`);
-    });
+    const listen = (page: Page) => {
+      const problems: string[] = [];
+      page.on("pageerror", (error) => problems.push(`${where}: ${error}`));
+      page.on("console", (message) => message.type() === "error" && problems.push(`${where}: ${message.text()}`));
+      page.on("response", (answer) => {
+        if (answer.status() >= 400) problems.push(`${where}: ${answer.status()} ${answer.request().method()} ${new URL(answer.url()).pathname}`);
+      });
+      return problems;
+    };
+    const ofTest = listen(own);
+    const tabs: { page: Page; view: (typeof VIEWS)[number]; problems: string[] }[] = [];
+    for (const { colorScheme, ...view } of VIEWS) {
+      const page = patient(await context.newPage());
+      await page.setViewportSize({ width: view.width, height: view.height });
+      await page.emulateMedia({ colorScheme });
+      tabs.push({ page, view: { colorScheme, ...view } as (typeof VIEWS)[number], problems: listen(page) });
+    }
     await use(async (name, path) => {
       where = name;
-      const open = async ({ name: view, colorScheme, ...size }: (typeof VIEWS)[number]) => {
-        await page.setViewportSize(size);
-        await page.emulateMedia({ colorScheme });
-        await page.goto(path);
-        await expect(page.getByRole("heading", { level: 1 }).first(), name).toBeVisible();
-        // Live pages never fall silent.
-        await page.waitForLoadState("networkidle", { timeout: 3000 }).catch(() => undefined);
-        const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-        if (wide > 0) problems.push(`${name}: ${wide} px too wide (${view})`);
-        if ((await page.getByText(/went wrong|not found/i).count()) > 0) problems.push(`${name}: shows an error (${view})`);
-        await shot(`page-${name}-${view}`, { sizes: false });
-      };
-      for (const view of VIEWS) {
+      await Promise.all(tabs.map(async ({ page, view: { name: view }, problems }) => {
+        const open = async () => {
+          await page.goto(path);
+          await expect(page.getByRole("heading", { level: 1 }).first(), name).toBeVisible();
+          // Live pages never fall silent.
+          await page.waitForLoadState("networkidle", { timeout: 3000 }).catch(() => undefined);
+          const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+          if (wide > 0) problems.push(`${name}: ${wide} px too wide (${view})`);
+          if ((await page.getByText(/went wrong|not found/i).count()) > 0) problems.push(`${name}: shows an error (${view})`);
+          await shot(`page-${name}-${view}`, { page, sizes: false });
+        };
         const before = problems.length;
-        await open(view);
+        await open();
         // Containers that start on this computer change its network, and Chromium then drops what is
         // under way. That is not the fault of the page: look again. What stays is told.
         for (let again = 0; again < 3 && problems.slice(before).some((problem) => problem.includes("ERR_NETWORK_CHANGED")); again++) {
           problems.length = before;
-          await open(view);
+          await open();
         }
-      }
+      }));
     });
-    expect(problems).toEqual([]);
+    expect([ofTest, ...tabs.map(({ problems }) => problems)].flat()).toEqual([]);
   },
 });
 

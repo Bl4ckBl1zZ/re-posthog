@@ -17,6 +17,21 @@ for argument in "$@"; do
   case $argument in --standin | --faults | --faults=*) standin=1 ;; esac
 done
 
+# What a round costs, for docs/testing.md.
+timed() {
+  local name=$1 begin=$SECONDS
+  shift
+  "$@"
+  echo "time: $name $((SECONDS - begin)) s"
+}
+# Each argument is a function or a command with its arguments, all at the same time.
+together() {
+  local work pids=() failed=0
+  for work in "$@"; do ( set -e; eval "$work" ) & pids+=($!); done
+  for work in "${pids[@]}"; do wait "$work" || failed=1; done
+  return "$failed"
+}
+
 # BUILT: do not compile. 1 when the programs are in target/release already, as on a runner of
 # GitHub, or a directory that has them. `analytics` contains the web app.
 ready() {
@@ -27,7 +42,8 @@ ready() {
     [[ -x $target/$program ]] || { echo "BUILT is set, but $target/$program is missing" >&2; exit 2; }
   done
 }
-build() {
+build() { timed "the programs" programs; }
+programs() {
   if [[ -n ${BUILT:-} ]]; then
     if [[ -n $standin ]]; then ready loadgen loadcheck standin; else ready loadgen loadcheck analytics; fi
     return
@@ -40,15 +56,30 @@ build() {
     cargo build --quiet --release --bin analytics
   fi
 }
-generator() {
+generator() { timed "the programs" only_generator; }
+only_generator() {
   if [[ -n ${BUILT:-} ]]; then ready loadgen loadcheck; return; fi
   cargo build --quiet --release -p app-tests --bin loadgen --bin loadcheck
 }
 packages() { pnpm --dir "$1" install --frozen-lockfile --silent; }
-# The PC has these two, a VM of boat-run does not.
+# The PC has these two, a new VM of boat-run does not.
 chromium() {
-  [[ -n $(ls -d ~/.cache/ms-playwright/chromium-* 2>/dev/null) ]] ||
-    "$1/node_modules/.bin/$2" install --with-deps chromium >/dev/null
+  local program
+  "$1/node_modules/.bin/$2" install --only-shell chromium >/dev/null
+  # Asking apt takes minutes, and the image of the VMs has most libraries.
+  for program in ~/.cache/ms-playwright/chromium_headless_shell-*/*/*headless*shell; do
+    if [[ -x $program && $(ldd "$program") == *"not found"* ]]; then
+      sudo env "PATH=$PATH" "$1/node_modules/.bin/$2" install-deps chromium >/dev/null
+      break
+    fi
+  done
+}
+browser_in() { packages "$1"; chromium "$1" "$2"; }
+python_sdks() { uv_tool; tests/sdk/python/install; }
+python_ai() {
+  uv_tool
+  [[ -x $LANE_DIR/python/ai/bin/python ]] || uv venv -q --python 3.13 "$LANE_DIR/python/ai"
+  uv pip install -q --python "$LANE_DIR/python/ai/bin/python" -r tests/sdk/ai/python.txt
 }
 uv_tool() {
   if command -v uv >/dev/null; then return; fi
@@ -102,35 +133,26 @@ case $suite in
     fi
     # The part with real SDKs.
     if [[ " $* " != *" --only "* || " $* " == *backend* ]]; then
-      packages tests/sdk
-      uv_tool
-      tests/sdk/python/install
+      timed "packages" together "packages tests/sdk" python_sdks
     fi
     trap clean EXIT
     node tests/attack/run.ts "$@"
     ;;
   sdk)
     build
-    packages tests/sdk
-    chromium tests/sdk playwright-core
-    uv_tool
-    tests/sdk/python/install
+    timed "packages and browser" together "browser_in tests/sdk playwright-core" python_sdks
     trap clean EXIT
     node tests/sdk/run.ts "$@"
     ;;
   sdk-ai)
     build
-    packages tests/sdk/ai
-    uv_tool
-    [[ -x $LANE_DIR/python/ai/bin/python ]] || uv venv -q --python 3.13 "$LANE_DIR/python/ai"
-    uv pip install -q --python "$LANE_DIR/python/ai/bin/python" -r tests/sdk/ai/python.txt
+    timed "packages" together "packages tests/sdk/ai" python_ai
     trap clean EXIT
     node tests/sdk/ai/run.ts "$@"
     ;;
   e2e)
     build
-    packages tests/e2e
-    chromium tests/e2e playwright
+    timed "packages and browser" browser_in tests/e2e playwright
     trap clean EXIT
     node tests/e2e/run.ts "$@"
     ;;
@@ -141,12 +163,8 @@ case $suite in
     ;;
   faults)
     standin=1 build
-    packages tests/sdk
-    packages tests/e2e
-    chromium tests/e2e playwright
-    chromium tests/sdk playwright-core
-    uv_tool
-    tests/sdk/python/install
+    # Both have the same browser, so only one of them brings it.
+    timed "packages and browser" together "browser_in tests/e2e playwright" "packages tests/sdk" python_sdks
     trap clean EXIT
     node --test --test-reporter=dot tools/test/lib/sampler.test.ts tools/test/lib/awake.test.ts
     node tools/test/faults.ts "$@"

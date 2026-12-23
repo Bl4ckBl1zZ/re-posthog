@@ -1,10 +1,11 @@
 // Proves the tools: a correct stand-in must pass every quick suite, and each fault
 // must be found, for the right reason. All cases take about 20 minutes; `--cases 0,1`
-// runs some of them, by their place in the list below.
+// runs some of them, by their place in the list below, and PART=1/4 a quarter of them.
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { share } from "./lib/part.ts";
 import { results } from "./lib/stack.ts";
 
 interface Case {
@@ -46,12 +47,15 @@ const directory = results("faults");
 const rows: string[] = [];
 let failed = 0;
 const numbers = values.cases?.split(",").map(Number);
-const chosen = CASES.filter((_, index) => !numbers || numbers.includes(index)).filter((one) => !values.only || `${one.suite.join(" ")} ${one.faults ?? "none"}`.includes(values.only));
+/** Seconds, as measured. */
+const timeOf = ({ suite, faults }: Case) => (suite === overload ? 260 : suite === crash ? 330 : suite === sdk ? 55 : suite === e2e ? 10 : faults ? 115 : 60);
+const chosen = share(CASES.filter((_, index) => !numbers || numbers.includes(index)).filter((one) => !values.only || `${one.suite.join(" ")} ${one.faults ?? "none"}`.includes(values.only)), timeOf);
 for (const [index, { suite, faults, finds, why }] of chosen.entries()) {
   const begin = Date.now();
   const args = [...suite, "--standin", "--seed", values.seed, ...(faults ? [`--faults=${faults}`] : [])];
   const { code, output } = await new Promise<{ code: number; output: string }>((resolve) => {
-    const child = spawn("node", args);
+    // The cases themselves are whole.
+    const child = spawn("node", args, { env: { ...process.env, PART: "" } });
     let output = "";
     child.stdout.on("data", (data) => (output += data));
     child.stderr.on("data", (data) => (output += data));

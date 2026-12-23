@@ -168,8 +168,10 @@ export class Stack implements Running {
   static async start(options: Options): Promise<Stack> {
     await Stack.clean();
     const stack = new Stack(options);
+    const begin = Date.now();
     try {
       await stack.create();
+      console.log(`time: starting the stack ${((Date.now() - begin) / 1000).toFixed(1)} s`);
     } catch (error) {
       console.error(await stack.logs("app", 20));
       await Stack.clean();

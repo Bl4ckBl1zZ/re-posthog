@@ -1,11 +1,39 @@
 // Starts the built binary with new databases and runs the Playwright tests on it.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, globSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { app, finish, only, quick, standin } from "../../tools/test/lib/options.ts";
+import { part, share } from "../../tools/test/lib/part.ts";
 import { results, SERVICES, Stack } from "../../tools/test/lib/stack.ts";
+import { secondsOf } from "./times.ts";
 
 const directory = results("e2e");
+const playwright = "node_modules/.bin/playwright";
+
+interface Suite { title: string; file: string; suites?: Suite[]; specs: { title: string; file: string }[] }
+
+/** Playwright passes if a list fits no test. */
+let expected = 0;
+
+/** A file with the tests of this part. The set-up belongs to each of them. */
+function ownTests(): string {
+  const options = { cwd: import.meta.dirname, encoding: "utf8", maxBuffer: 1e8, env: { ...process.env, E2E_RESULTS: directory } } as const;
+  const files = (JSON.parse(execFileSync(playwright, ["test", "--list", "--reporter=json"], options)) as { suites: Suite[] }).suites;
+  const all = new Map<string, number>();
+  const collect = (suite: Suite, above: string[]) => {
+    for (const spec of suite.specs) all.set([spec.file, ...above, spec.title].join(" › "), secondsOf(spec.title));
+    for (const inner of suite.suites ?? []) collect(inner, [...above, inner.title]);
+  };
+  for (const file of files) collect(file, []);
+  const isSetup = (test: string) => test.startsWith("setup.spec.ts") || test.includes("/setup.spec.ts");
+  const tests = [...all.keys()].filter((test) => !isSetup(test));
+  const own = share(tests, (test) => all.get(test) ?? 0);
+  console.log(`e2e: part ${part.index} of ${part.count}, ${own.length} of ${tests.length} tests and the set-up`);
+  expected = own.length;
+  const list = join(directory, "tests.txt");
+  writeFileSync(list, [...[...all.keys()].filter(isSetup), ...own].join("\n"));
+  return list;
+}
 console.log(`e2e: results in ${directory}`);
 // The receiver of the webhooks has a private address.
 const stack = await Stack.start({ ...app, env: { ...app.env, ALLOW_PRIVATE_NETWORK: "true" } });
@@ -13,11 +41,10 @@ let code: number;
 const problems: string[] = [];
 try {
   // The set-up runs in any case: the others depend on it. E2E_NO_SETUP=1 leaves it out.
-  // E2E_SHARD=1/4 runs the first of four parts, each on a stack of its own.
-  const filter = [...(only ? ["--grep", `${only}|sets the server up`] : []), ...(quick ? ["--grep-invert", "@slow"] : []), ...(process.env.E2E_NO_SETUP ? ["--no-deps"] : []), ...(process.env.E2E_SHARD ? [`--shard=${process.env.E2E_SHARD}`] : [])];
+  const filter = [...(only ? ["--grep", `${only}|sets the server up`] : []), ...(quick ? ["--grep-invert", "@slow"] : []), ...(process.env.E2E_NO_SETUP ? ["--no-deps"] : []), ...(part.count > 1 ? [`--test-list=${ownTests()}`] : [])];
   const receiver = await stack.neighbour(join(import.meta.dirname, "receiver.mjs"));
   code = await new Promise((resolve, reject) => {
-    const child = spawn("node_modules/.bin/playwright", ["test", ...filter], {
+    const child = spawn(playwright, ["test", ...filter], {
       cwd: import.meta.dirname,
       stdio: "inherit",
       // The stand-in has two pages of its own and none of the product.
@@ -33,6 +60,8 @@ try {
 } finally {
   await Stack.clean();
 }
+const ran = existsSync(join(directory, "times.json")) ? Object.keys(JSON.parse(readFileSync(join(directory, "times.json"), "utf8")) as object).length : 0;
+if (ran < expected) problems.push(`only ${ran} of ${expected} tests of this part ran`);
 // All that comes back from a VM is the output.
 if (code !== 0) {
   for (const file of globSync(join(directory, "traces/*/error-context.md"))) {
