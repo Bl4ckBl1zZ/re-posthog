@@ -20,11 +20,11 @@ def call(path, body=None):
     return json.loads(answer.read() or b"null")
 
 
-def do(name, **values):
+def do(name, /, **values):
     return call(f"/api/trpc/{name}", {"json": values})["result"]["data"]["json"]
 
 
-def ask(name, **values):
+def ask(name, /, **values):
     query = urllib.parse.quote(json.dumps({"json": values}))
     return call(f"/api/trpc/{name}?input={query}")["result"]["data"]["json"]
 
