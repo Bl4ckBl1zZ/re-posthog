@@ -181,7 +181,7 @@ pub async fn left_behind(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Che
             }
         }
         if product.is_copied && objects == 0 {
-            let reason = "is in use. All that it has here is copied";
+            let reason = "has data, and all that it has here is copied";
             section.info("products", product.name, reason, Found::about(all, &users));
         } else if recent > 0 {
             let reason = format!(

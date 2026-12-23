@@ -23,7 +23,7 @@ use std::time::Duration;
 use app_core::ids::TeamId;
 use app_flags::evaluate::{self, Evaluation, Selection, Stored, Subject};
 use app_flags::matching::{Settings, person_created_at_key};
-use app_flags::model::{CohortRow, Definitions, FlagRow};
+use app_flags::model::{CohortRow, Definitions, Flag, FlagRow};
 use app_flags::store::{Deadline, read_stored};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::{Map, Value, json};
@@ -479,7 +479,7 @@ fn shown(enabled: bool, variant: Option<&str>, reason: &str) -> String {
 /// Persons with another result, by flag, what it was compared with, and both answers.
 type Unlike = BTreeMap<(i64, &'static str, String, String), Vec<Uuid>>;
 
-fn show_unlike(section: &mut Section, unlike: Unlike, flags: &[FlagRow]) {
+fn show_unlike(section: &mut Section, unlike: Unlike, flags: &[Flag]) {
     /// Persons that are named.
     const NAMED: usize = 5;
     if unlike.is_empty() {

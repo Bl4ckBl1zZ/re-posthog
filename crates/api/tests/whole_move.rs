@@ -796,6 +796,7 @@ async fn take(State(old): State<StandIn>, body: axum::body::Bytes) -> Json<Value
                  SELECT (SELECT max(id) + 1 FROM posthog_person), $2, 1, now(), $3, false, 0, false \
                  WHERE NOT EXISTS (SELECT 1 FROM old) RETURNING id, uuid), \
              named AS (INSERT INTO posthog_persondistinctid \
+                 (id, distinct_id, person_id, team_id, version, is_deleted) \
                  SELECT (SELECT max(id) + 1 FROM posthog_persondistinctid), $1, id, 1, 0, false \
                  FROM made) \
              SELECT uuid FROM old UNION ALL SELECT uuid FROM made",
