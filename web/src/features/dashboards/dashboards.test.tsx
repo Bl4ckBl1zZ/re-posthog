@@ -7,6 +7,7 @@ import { sent, type World } from '@/testing/world'
 import { tileFilters } from './api'
 import { Markdown } from './markdown'
 import { dashboards } from './mock'
+import { drawnQuery } from './names'
 
 vi.setConfig({ testTimeout: 20_000 })
 
@@ -229,4 +230,12 @@ test('text tiles cannot run anything', () => {
   expect(screen.queryByRole('link')).toBeNull()
   expect(document.querySelector('img')).toBeNull()
   expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual(['one', 'two'])
+})
+
+test('an insight is drawn with the interval of its dashboard', () => {
+  const query = { kind: 'InsightVizNode', source: { kind: 'TrendsQuery', interval: 'day' } }
+  expect(drawnQuery(query, { interval: 'week', date_from: '-7d' })).toEqual({ ...query, source: { kind: 'TrendsQuery', interval: 'week' } })
+  expect(drawnQuery(query, { interval: null })).toBe(query)
+  const paths = { kind: 'PathsQuery' }
+  expect(drawnQuery(paths, { interval: 'week' })).toBe(paths)
 })

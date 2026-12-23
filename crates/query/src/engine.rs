@@ -833,6 +833,27 @@ impl HogQlQuery {
     }
 }
 
+/// Lays the filters of a dashboard over the insight inside a query for the people behind
+/// it, so that they are those who were counted.
+fn laid_under(node: &Value, request: &QueryRequest) -> Result<Value, ApiError> {
+    let mut node = node.clone();
+    let mut inner = &mut node;
+    // The list, the data point, the insight, and nodes that only say how to show it.
+    for _ in 0..8 {
+        if inner["source"]["kind"].is_string() {
+            inner = &mut inner["source"];
+        } else {
+            break;
+        }
+    }
+    let kind = inner["kind"].as_str().unwrap_or_default();
+    // A list of all people, or one from SQL, has no insight.
+    if !kind.contains("Actors") && kind != "HogQLQuery" {
+        *inner = laid_over(inner, request)?;
+    }
+    Ok(node)
+}
+
 /// The query inside the nodes that only say how to show it.
 fn unwrap(mut query: &Value) -> &Value {
     for _ in 0..5 {
@@ -966,8 +987,11 @@ impl QueryEngine for Engine {
             "ActorsQuery"
             | "InsightActorsQuery"
             | "StickinessActorsQuery"
-            | "FunnelsActorsQuery" => insight.actors(node).await,
-            "InsightActorsQueryOptions" => insight.actors_options(node).await,
+            | "FunnelsActorsQuery" => insight.actors(&laid_under(node, &request)?).await,
+            "InsightActorsQueryOptions" => {
+                let node = laid_under(node, &request)?;
+                insight.actors_options(&node).await
+            }
             "FunnelsQuery" => insight.funnels(&laid_over(node, &request)?).await,
             "HogQLQuery" => self.hogql(&target, node, &request).await,
             "EventsQuery" => self.events(&target, node).await,

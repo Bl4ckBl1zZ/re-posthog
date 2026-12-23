@@ -34,3 +34,22 @@ export function insightName({ name, query }: { name: string; query: QueryNode })
   const known = names.filter((item) => item !== undefined)
   return known.length > 0 ? `${kindOf(query)}: ${known.slice(0, 3).join(', ')}` : `Untitled ${kindOf(query).toLowerCase()}`
 }
+
+/** The parts of an insight that filters of a dashboard replace and that change how it is drawn. */
+const DRAWN: Record<string, { to: string; kinds: readonly string[] }> = {
+  interval: { to: 'interval', kinds: ['TrendsQuery', 'FunnelsQuery', 'LifecycleQuery', 'StickinessQuery'] },
+  compareFilter: { to: 'compareFilter', kinds: ['TrendsQuery', 'FunnelsQuery', 'StickinessQuery'] },
+  breakdown_filter: { to: 'breakdownFilter', kinds: ['TrendsQuery', 'FunnelsQuery', 'RetentionQuery'] },
+}
+
+/** The query with what the server has replaced in it. Without it, weeks would be drawn as days. */
+export function drawnQuery(query: QueryNode, filters: Record<string, unknown> | undefined): QueryNode {
+  const source = innerQuery(query)
+  const changed = Object.entries(DRAWN).flatMap(([from, { to, kinds }]) => {
+    const value = filters?.[from]
+    return value === undefined || value === null || !kinds.includes(source.kind) ? [] : [[to, value] as const]
+  })
+  if (changed.length === 0) return query
+  const next: QueryNode = { ...source, ...Object.fromEntries(changed), kind: source.kind }
+  return query === source ? next : { ...query, source: next }
+}

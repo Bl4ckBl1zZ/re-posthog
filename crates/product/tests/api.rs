@@ -872,7 +872,7 @@ async fn shared_links_keep_secrets() {
             "filters_overrides": {"properties": person}}));
     }
     let body = json!({"name": "Public", "tiles": tiles, "tags": ["internal-tag"],
-        "filters": {"properties": person}});
+        "filters": {"properties": person, "interval": "week"}});
     let dashboard = api.ok("POST", "dashboards/", body).await;
     let path = format!("dashboards/{}/sharing/", dashboard["id"]);
     let on = api.ok("PATCH", &path, json!({"enabled": true})).await;
@@ -884,6 +884,7 @@ async fn shared_links_keep_secrets() {
         first["trendsFilter"]["display"], "BoldNumber",
         "still drawn the same"
     );
+    assert_eq!(first["interval"], "week", "as the dashboard has it");
     assert_eq!(first["series"][0]["event"], "paid");
     let text = shown.to_string();
     for secret in [

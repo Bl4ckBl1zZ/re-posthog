@@ -473,7 +473,8 @@ fn public_result(result: &mut Value) {
 }
 
 /// Only what is needed to draw it: no people, no addresses, no filters.
-fn public_insight(insight: &Value) -> Value {
+/// `filters` are those of the dashboard with those of the tile.
+fn public_insight(insight: &Value, filters: Option<&Value>) -> Value {
     let shown = [
         "id",
         "short_id",
@@ -492,7 +493,23 @@ fn public_insight(insight: &Value) -> Value {
         .filter_map(|key| Some(((*key).to_owned(), insight.get(*key)?.clone())));
     let mut shown = fields.collect::<Map<_, _>>();
     public_answer(&insight["query"], &mut shown);
-    shown.insert("query".into(), public_query(&insight["query"]));
+    let mut query = insight["query"].clone();
+    // Filters that change how the result is drawn, which the page does not know.
+    let source = match query["source"].is_object() {
+        true => &mut query["source"],
+        false => &mut query,
+    };
+    for (from, to) in [
+        ("interval", "interval"),
+        ("compareFilter", "compareFilter"),
+        ("breakdown_filter", "breakdownFilter"),
+    ] {
+        let value = filters.and_then(|filters| filters.get(from));
+        if let Some(value) = value.filter(|_| source["kind"] != "HogQLQuery") {
+            source[to] = value.clone();
+        }
+    }
+    shown.insert("query".into(), public_query(&query));
     Value::Object(shown)
 }
 
@@ -538,7 +555,8 @@ async fn open(
                 json!({"id": tile["id"], "layouts": tile["layouts"], "color": tile["color"],
                 "show_description": tile["show_description"], "text": tile["text"],
                 "insight": if tile["insight"].is_object() {
-                    public_insight(&tile["insight"])
+                    let filters = tile_filters(&dashboard["filters"], &tile["filters_overrides"]);
+                    public_insight(&tile["insight"], filters.as_ref())
                 } else {
                     Value::Null
                 }})
@@ -558,7 +576,7 @@ async fn open(
         };
         let result = answer(&context, link.team_id, question, Refresh::Stored).await?;
         insights::merge(&mut insight, result);
-        shown["insight"] = public_insight(&insight);
+        shown["insight"] = public_insight(&insight, None);
     }
     Ok(Json(shown))
 }
