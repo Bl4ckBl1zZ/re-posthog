@@ -263,6 +263,14 @@ pub async fn left_behind(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Che
         &columns,
         settings_left,
     );
+    if ctx.schema.has("posthog_team", "heatmaps_opt_in") {
+        let sql = "SELECT id::bigint FROM posthog_team WHERE heatmaps_opt_in ORDER BY id";
+        let teams: Vec<(i64,)> = ctx.pg("posthog_team", sql).all().await?;
+        let reason = "have heatmaps turned on. The new instance has none, and tells browsers not \
+                      to send their data";
+        let teams = Found::of(teams.into_iter().map(|(id,)| id));
+        section.warn("teams", "heatmaps", reason, teams);
+    }
     if let Some(table) = ctx.schema.clickhouse.data("heatmaps") {
         let rows = ctx.rows(section, table);
         section.warn(

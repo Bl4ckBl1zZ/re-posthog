@@ -1,3 +1,4 @@
+import type { PropertyFilter } from '@/components/property-filter'
 import { isAbsoluteDate } from '@/lib/date-range'
 import { searchFlag, searchNumber, searchOneOf, searchText } from '@/lib/search'
 
@@ -23,6 +24,10 @@ export interface Filters {
   active?: boolean | undefined
   /** The session has all of them. */
   events?: string[] | undefined
+  /** The session has an event for each of them. */
+  properties?: PropertyFilter[] | undefined
+  /** Without internal and test users, as the project says who they are. */
+  withoutTests?: boolean | undefined
   /** Only with console errors. */
   errors?: boolean | undefined
   /** Text in a console message. */
@@ -36,9 +41,15 @@ export interface Filters {
   direction?: 'asc' | 'desc' | undefined
 }
 
+/** The server takes no more. */
+export const MAX_PROPERTIES = 20
+
 export function readFilters(search: Record<string, unknown>): Filters {
-  const { events } = search
+  const { events, properties } = search
   const names = Array.isArray(events) ? events.filter((name) => typeof name === 'string' && name !== '') : []
+  const isFilter = (item: unknown) =>
+    typeof item === 'object' && item !== null && 'type' in item && 'key' in item && typeof item.type === 'string' && typeof item.key === 'string'
+  const conditions = Array.isArray(properties) ? (properties.filter(isFilter) as PropertyFilter[]).slice(0, MAX_PROPERTIES) : []
   return {
     from: searchText(search.from),
     to: searchText(search.to),
@@ -46,6 +57,8 @@ export function readFilters(search: Record<string, unknown>): Filters {
     max: searchNumber(search.max),
     active: searchFlag(search.active) || undefined,
     events: names.length > 0 ? (names.slice(0, 10) as string[]) : undefined,
+    properties: conditions.length > 0 ? conditions : undefined,
+    withoutTests: searchFlag(search.withoutTests) || undefined,
     errors: searchFlag(search.errors) || undefined,
     console: searchText(search.console),
     person: searchText(search.person),
@@ -57,8 +70,8 @@ export function readFilters(search: Record<string, unknown>): Filters {
 }
 
 /** How many filters are set, without the dates and the order. */
-export const countFilters = ({ from: _f, to: _t, order: _o, direction: _d, active: _a, ...rest }: Filters) =>
-  Object.values(rest).filter((value) => value !== undefined).length
+export const countFilters = ({ from: _f, to: _t, order: _o, direction: _d, active: _a, properties = [], ...rest }: Filters) =>
+  properties.length + Object.values(rest).filter((value) => value !== undefined).length
 
 // --- Dates ---------------------------------------------------------------------------------
 

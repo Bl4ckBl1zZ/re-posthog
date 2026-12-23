@@ -35,7 +35,7 @@ export function BarChart({ results, orientation = 'horizontal', format, onPointC
     const names = seriesNames(results)
     return { labels: names.labels, queries: [...names.queries] }
   }, [results])
-  const slotOf = (result: TrendResult) => queries.findIndex(([key]) => key === queryKey(result))
+  const slotOf = (result: TrendResult) => result.look?.slot ?? queries.findIndex(([key]) => key === queryKey(result))
 
   // A row is a value and, below it, its previous period. Either can be missing.
   const rows = useMemo(() => {

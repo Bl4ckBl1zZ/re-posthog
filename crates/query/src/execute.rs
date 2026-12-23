@@ -54,8 +54,8 @@ impl Limits {
     /// Some properties are only in the whole JSON, and half a year of it takes longer than
     /// other queries may.
     fn for_query(mut self, query: &Compiled) -> Self {
-        if self.timeout == Self::default().timeout && query.reads_whole_json() {
-            self.timeout = JSON_TIMEOUT;
+        if self.timeout >= Self::default().timeout && query.reads_whole_json() {
+            self.timeout = JSON_TIMEOUT.max(self.timeout);
         }
         self
     }

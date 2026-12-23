@@ -19,10 +19,10 @@ export interface CohortFilter {
 
 /**
  * One condition, stored as PostHog does, so saved filters work unchanged. Kinds that the
- * editor cannot change (`hogql`, `element`, `session`, ...) are shown and kept as they are.
+ * editor cannot change (`hogql`, `element`, ...) are shown and kept as they are.
  */
 export type PropertyFilter =
-  | (BaseFilter & { type: 'event' | 'person' })
+  | (BaseFilter & { type: 'event' | 'person' | 'session' })
   | (BaseFilter & { type: 'group'; group_type_index: number })
   | CohortFilter
   /** Depends on another flag. The key is the id of that flag. */
@@ -30,18 +30,18 @@ export type PropertyFilter =
   | OtherFilter
 
 export interface OtherFilter {
-  type: 'hogql' | 'element' | 'session' | 'feature' | 'recording' | 'event_metadata' | 'person_metadata'
+  type: 'hogql' | 'element' | 'feature' | 'recording' | 'event_metadata' | 'person_metadata'
   key: string
   operator?: string
   value?: unknown
 }
 
-export type FilterType = 'event' | 'person' | 'group' | 'cohort' | 'flag'
+export type FilterType = 'event' | 'person' | 'session' | 'group' | 'cohort' | 'flag'
 
 /** Also false for an operator that this app does not know. */
 export function isEditable(filter: PropertyFilter): filter is Exclude<PropertyFilter, OtherFilter> {
   const isKnown = !filter.operator || Object.hasOwn(OPERATORS, filter.operator)
-  return isKnown && ['event', 'person', 'group', 'cohort', 'flag'].includes(filter.type)
+  return isKnown && ['event', 'person', 'session', 'group', 'cohort', 'flag'].includes(filter.type)
 }
 
 /** Filters that were saved through the API can lack the operator. */

@@ -55,6 +55,7 @@ export interface RecordingSearch {
 export function listRecordings(teamId: number, search: Filters | RecordingSearch, timezone: string, after: string | null, signal: AbortSignal) {
   const { filters, limit, properties = [], withoutTests, playlist }: RecordingSearch = 'filters' in search ? search : { filters: search }
   const { from, to, events, active, min, max, errors, ...rest } = filters
+  const conditions = [...(filters.properties ?? []), ...properties]
   const length = active ? 'active_seconds' : 'duration'
   return request<RecordingPage>('GET', path(teamId), {
     query: {
@@ -72,8 +73,8 @@ export function listRecordings(teamId: number, search: Filters | RecordingSearch
       direction: rest.direction,
       after,
       limit,
-      properties: properties.length > 0 ? JSON.stringify(properties) : null,
-      filter_test_accounts: withoutTests || null,
+      properties: conditions.length > 0 ? JSON.stringify(conditions) : null,
+      filter_test_accounts: withoutTests || filters.withoutTests || null,
       playlist,
     },
     signal,
@@ -369,7 +370,35 @@ export interface RecordingOptions {
   session_recording_network_payload_capture_config?: { recordHeaders?: boolean; recordBody?: boolean } | null
   session_recording_masking_config?: { maskAllInputs?: boolean; maskTextSelector?: string } | null
   session_replay_config?: { record_canvas?: boolean } | null
+  session_recording_url_trigger_config?: UrlRule[] | null
+  session_recording_url_blocklist_config?: UrlRule[] | null
+  session_recording_event_trigger_config?: string[] | null
+  /** `all` if missing. */
+  session_recording_trigger_match_type_config?: 'any' | 'all' | null
+  session_recording_linked_flag?: LinkedFlag | null
+  /** Newer than the five above. SDKs that know them look at nothing else. */
+  session_recording_trigger_groups?: { version?: number; groups?: TriggerGroup[] } | null
   recording_domains?: string[] | null
+}
+
+/** `url` is a regular expression of JavaScript, searched in the whole address. */
+export interface UrlRule {
+  url: string
+  matching: 'regex'
+}
+
+export interface LinkedFlag {
+  id: number
+  key: string
+  variant?: string | null
+}
+
+export interface TriggerGroup {
+  id?: string
+  name?: string
+  sampleRate?: number
+  minDurationMs?: number
+  conditions?: { matchType?: string; events?: unknown[]; urls?: Partial<UrlRule>[]; flag?: unknown }
 }
 
 export interface RecordingSettings {

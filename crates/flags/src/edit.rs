@@ -778,8 +778,7 @@ impl<'a> Edit<'a> {
             };
             if *deleted {
                 let detail = format!(
-                    "Cohort '{name}' has been deleted. Restore the cohort, choose another cohort, \
-                     or remove this condition."
+                    "Cohort '{name}' has been deleted. Choose another cohort, or remove this condition."
                 );
                 return fail("cohort_does_not_exist", detail);
             }

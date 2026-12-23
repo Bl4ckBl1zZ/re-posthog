@@ -295,6 +295,13 @@ fn cases() -> Vec<Case> {
                 json!({ "settings": { "autocapture_opt_out": "yes" } }),
                 json!({ "settings": { "session_recording_sample_rate": "1.5" } }),
                 json!({ "settings": { "recording_domains": [1] } }),
+                json!({ "settings": { "session_recording_url_trigger_config": ["/a"] } }),
+                json!({ "settings": { "session_recording_url_blocklist_config":
+                    [{ "url": "/a", "matching": "exact" }] } }),
+                json!({ "settings": { "session_recording_event_trigger_config": [{}] } }),
+                json!({ "settings": { "session_recording_trigger_match_type_config": "or" } }),
+                json!({ "settings": { "session_recording_linked_flag": { "id": 1, "key": "" } } }),
+                json!({ "settings": { "session_recording_trigger_groups": { "version": 2 } } }),
             ]),
         case("DELETE", "/api/environments/{environment}/", empty(), 204),
         case(

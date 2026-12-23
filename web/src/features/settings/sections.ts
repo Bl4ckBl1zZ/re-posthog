@@ -31,13 +31,13 @@ export const SECTIONS: Section[] = [
     group: 'Project',
     label: 'Autocapture',
     to: '/project/$teamId/settings/autocapture',
-    keywords: 'clicks heatmaps web vitals performance errors exceptions dead clicks',
+    keywords: 'clicks web vitals performance errors exceptions dead clicks',
   },
   {
     group: 'Project',
     label: 'Recordings',
     to: '/project/$teamId/settings/recordings',
-    keywords: 'session replay sample masking privacy console canvas domains',
+    keywords: 'session replay sample masking privacy console canvas domains triggers url event flag minimum length',
   },
   {
     group: 'Project',

@@ -12,6 +12,8 @@ export interface EditorProps {
   teamId: number
   query: InsightQuery
   onChange: (query: InsightQuery) => void
+  /** What the query gave, if that is known. Some settings are about single results. */
+  results?: unknown
 }
 
 /** One topic of the editor. */

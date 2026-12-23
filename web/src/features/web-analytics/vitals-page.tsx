@@ -116,7 +116,7 @@ export function VitalsPage() {
           <QueryView run={chart} minHeight="20rem">
             {({ results, last_refresh }) => {
               if (results.every(({ data }) => data.every((value) => !value))) {
-                return <EmptyState title="No web vitals in this time">The SDK sends them if web vitals are on in its settings.</EmptyState>
+                return <EmptyState title="No web vitals in this time">The web SDK sends them if “Web vitals” is on in the settings of the project, under Autocapture.</EmptyState>
               }
               // Trends give 0 for a period without measurements. Only a shift can really be 0.
               const gaps = metric === 'CLS' ? results : results.map((line) => ({ ...line, data: line.data.map((value) => value || null) }))

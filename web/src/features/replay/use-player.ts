@@ -2,7 +2,7 @@ import { type RefObject, useEffect, useMemo, useRef, useSyncExternalStore } from
 
 import type { Block, Recording } from './api'
 import { PlayerController } from './player/controller'
-import { readSnapshots } from './player/events'
+import { newRoom, readSnapshots } from './player/events'
 import { allowsOutside, useOutside } from './player/outside'
 import { createScreen } from './player/screen'
 import { planChunks } from './player/store'
@@ -15,17 +15,19 @@ export function usePlayer(getSnapshots: LoadSnapshots, recording: Pick<Recording
   const start = Math.min(Date.parse(recording.start_time), ...blocks.slice(0, 1).map((block) => Date.parse(block.first_timestamp)))
   const end = Math.max(Date.parse(recording.end_time), start + 1)
   const controller = useMemo(
-    () =>
-      new PlayerController({
+    () => {
+      const room = newRoom()
+      return new PlayerController({
         chunks: planChunks(blocks),
         start,
         end,
-        load: async (range, signal) => readSnapshots(await getSnapshots(range, signal)),
+        load: async (range, signal) => readSnapshots(await getSnapshots(range, signal), room),
         createScreen: (events, onSize) => {
           if (!screen.current) throw new Error('The player is not on the page.')
           return createScreen(screen.current, events, onSize, allowsOutside())
         },
-      }),
+      })
+    },
     // A session that goes on gets longer with each look at it. That must not start it again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [blocks],

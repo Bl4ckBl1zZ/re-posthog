@@ -278,6 +278,9 @@ the server stops or a database is away, it goes on later. It waits while a migra
 - Recordings show pages of other people. The player shows only what is in the recording. Whoever watches can turn on "Load
   pictures and fonts from other servers" in their browser. Then the servers that the recorded page names see the IP address
   of whoever watches, but not which recording it is.
+- Whoever has the link of a shared recording sees the recorded page, its console messages and its requests, but no events
+  and nothing about the person. PostHog's page shows no events either: its server refuses that question for a link
+  (`sharing_enabled_actions` in `posthog/api/query.py`, version of the reference, read and not run).
 - Anybody can ask for a new password for an address that they know. An address gets at most 10 such mails at once, then one
   every 5 minutes. While somebody uses them up, its owner has to wait too, unless they have signed in from that place
   before. An admin of the organisation can make a link at any time.

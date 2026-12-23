@@ -35,19 +35,18 @@ These are others:
 4. **Large dashboards** fill up tile by tile, since two queries run at a time.
 5. **Recordings** show no pictures and fonts from other servers until you press a button.
 6. **Reports by mail** have tables of numbers and no pictures of charts.
-7. **Persons** are always named by e-mail, name, user name or id, also if you chose another property in PostHog.
-8. **Issues** belong to people and not to roles.
+7. **Issues** belong to people and not to roles.
 
 ### Things that are missing
 
 1. **Countries and cities** of new events, until you set up a file for them: [install.md](install.md#3-countries-and-cities).
 2. **Whole products:** heatmaps and the toolbar, data warehouse, notebooks, workflows, the AI assistant in the app. [All of them](#not-built).
-3. **Recordings** cannot be filtered by country, browser, cohort or other properties. Saved filters from PostHog open empty. No comments.
+3. **Recordings** have no comments. Of saved filters from PostHog some parts are left out, and the playlist names them.
 4. **Transformations** and apps that change events when they arrive.
 5. **Destinations** for CRMs, ads and data stores, and batch exports to anything but S3.
 6. **CSV files** of persons, of cohort members and of the people behind a number.
 7. **Charts:** no numbers on the chart, second axis, trend line, hidden weekends or colours of your own. Funnels have no correlation analysis.
-8. **Accounts:** no SSO, no roles, no page for a second organisation, and nobody can change their e-mail address.
+8. **Accounts:** no SSO, no passkeys and no roles.
 9. **Summaries by AI** of answers, issues and recordings, and evaluations of AI calls.
 10. **SQL** on tables of PostHog itself, such as flags and accounts, and on those of a data warehouse.
 
@@ -84,10 +83,9 @@ These are others:
 |---|---|---|---|
 | The place of an address needs a file (`GEOIP_DATABASE`). PostHog has one built in | Its licence | No countries, cities and world map for new events without it. Copied events keep theirs | [Set it up](install.md#3-countries-and-cities) |
 | Events are not changed when they arrive: no transformations, plugins or apps. Only the place of the address is added | Not built | Events arrive as the SDK sent them, with what a transformation would have removed | Change or drop them in `before_send` of the SDK |
-| Heatmap data is not stored | No page shows it | The switch "Heatmaps" in the settings has no use, and a warning `heatmap_not_stored` under "Ingestion warnings"; other events are fine | Turn heatmaps off in the SDK |
+| No heatmaps, and their data is not stored | Not built | There is no switch for them, and the web SDK is told not to send their data. If your code turns them on (`enable_heatmaps`), there is a warning `heatmap_not_stored` under "Ingestion warnings"; other events are fine. `migrate check` names the projects that have them on | Take the option out of your code |
 | No switch for tracking without cookies | Not built. The setting of a copied project works | A new project drops such events, with the warning "Cookieless tracking is off" | `PATCH /api/environments/<id>/` with `cookieless_enabled` |
-| No page for "use the current properties of persons" and "store no persons" | Not built. The settings of a copied project work | They are missing in the settings | The same address, with `person_properties_current` and `person_processing_opt_out` |
-| Two queries run at the same time, each with up to 60 s, and one more for somebody who has waited for 3 s and has none running. Only one of them may read all of the JSON, see the next row | Made for a small server | A large dashboard fills up tile by tile, and a second long query says that it waits | Results are kept for some minutes, so the next person waits less |
+| Two queries run at the same time, each with up to 60 s, or 120 s for insights, and one more for somebody who has waited for 3 s and has none running. Only one of them may read all of the JSON, see the next row | Made for a small server | A large dashboard fills up tile by tile, and a second long query says that it waits | Results are kept for some minutes, so the next person waits less |
 | Filters on some `$` properties read all of the JSON: `$set`, `$insert_id`, `$device_id`, `$pageview_id`, `$groups`, stack traces, texts of AI and settings of the SDK. The full list is `LEFT_OUT` in `crates/query/src/hogql/schema.rs` | Nobody filters by most of them, and a copy would need much disk | The results are the same, but months of events take minutes, with up to 180 s | A property of your own, or a shorter time |
 | SQL has no `system.*`, `query_log`, `log_entries`, `heatmaps` and warehouse tables | They belong to parts that do not exist. `system.*` stays closed on purpose: a key that may only ask queries must not read flags, issues and accounts | An error that says so | `events`, `persons`, `sessions`, `groups`, `cohort_people`, `logs`, `trace_spans`; the [API](compat/rest-api.md) for flags, issues and accounts, with a key that may read them |
 | SQL functions that do not exist: `matchesInsight`, `embedText`, `languageCodeToName`, `explainCSPReport`, `tumble`, `hop`, edit distances, `geo*`, `h3*`, `bitmap*`; also `{% %}` templates, `$virt_revenue` and `$virt_mrr` | Not built, or they ignore the time limit | An error that names the function | [hogql.md](hogql.md#differences-from-posthog) |
@@ -110,16 +108,15 @@ These are others:
 
 | What | Why | You notice | Instead |
 |---|---|---|---|
-| Persons are named by `email`, `name`, `username` or their distinct id | The choice of the project (`person_display_name_properties`) is not used, not copied, and `migrate check` does not name it | Other names in lists, if you chose a property of your own | Send that property as `name` |
 | No CSV file of persons, of the members of a cohort or of the people behind a number | Not built | The button is missing | "Export" for events, a query in SQL, or the API `persons/` |
 | Persons are deleted one by one, and the page of a person does not name their groups | Not built | - | `POST persons/bulk_delete/` for up to 1,000. The page of a group names its people |
 | A flag belongs to one environment | As for SDKs of PostHog, but its list shows them together | After a move the flag is only there | Make it in the other one too |
 | Flags whose conditions are in version 2 have no answer | PostHog still tries that format out | The flag is missing for SDKs, which keep the last value | Save it in the usual form |
-| Recordings are filtered by time, length, events, address, console and person only | Not built in the page. The API can do more | No filter by properties, cohorts or internal users in the list | The recordings of a person, or those behind a number of an insight, which has all filters. Or a list of recordings on a dashboard |
-| Saved filters of recordings from PostHog open as an empty playlist | Their format is another one | An empty list without a word. `migrate check` does not name them. A list of recordings on a dashboard does read them | Choose the filters again and save them |
-| Rules for when a recording starts (address, event, flag) cannot be changed | No page. They are copied and sent to SDKs | They are missing in the settings, and go on working | `PATCH /api/environments/<id>/`, in `settings`: `session_recording_url_trigger_config`, `session_recording_event_trigger_config`, `session_recording_linked_flag` |
+| Parts of saved recording filters of PostHog are left out: choices with "or", events and actions with filters of their own, inactive time, web or mobile, counts of clicks and keys, comments, console messages other than "contains" and errors, and people in an experiment | The list of recordings cannot do them | The playlist names each of them, and its list can show more recordings than in PostHog. A widget with such a filter shows no list | Other filters |
+| Trigger groups for recordings are kept and sent to SDKs, but there is no editor for them | Not built | "Recording settings" shows them, and can only remove them | The triggers on the same page |
 | Recordings: no comments and no summaries by AI | Not built | They are missing in the player | Playlists |
 | Recordings show no pictures and fonts from other servers until somebody turns them on | Those servers would see who watches | Empty places where a page had pictures of its own server | The button "Load pictures and fonts from other servers" in the player; the browser remembers it |
+| Recordings never load stylesheets from other servers, also not with that button | A stylesheet can read parts of the recorded page and send them to its server | Pages without their style, if the sheet comes from another origin without CORS: posthog-js writes all others into the recording. Of a page with over 10,000 CSS rules, some can be missing too | Serve the sheet with CORS and put `crossorigin` on its `<link>`; for many rules, raise `inlineStylesheetBudgetRules` in `session_recording` |
 | Destinations: webhook, HTTP request, Slack, Discord, Teams, Mattermost, Telegram, ntfy and e-mail | Others need their own logins and programs | No ready template for CRMs, ads or data stores | "HTTP request" with a template |
 | Slack is the address of an incoming webhook, for destinations, alerts and subscriptions | There is no Slack app of ours that a project could be connected to | Copied ones are off until somebody enters the address | [migration.md](migration.md#do-these-things-by-hand-after-the-move) |
 | No Hog programs in destinations, and no filters by SQL, group, session or element | Not built | An error when saving; copied ones are left out and listed | Filter by event or person, and compute in the receiver |
@@ -159,9 +156,6 @@ These are others:
 |---|---|---|---|
 | Login with address, password and second factor only: no SSO, SAML, Google, GitHub or passkeys | Not built | Who only used SSO has no password here. `migrate check` counts them for each provider and lists their ids. The links to the providers are copied for later | With mail each of them uses "Forgot password?". Without mail an admin makes a link at "Members and invites", or `analytics reset-password <email>` prints one on the server |
 | Nobody joins by themselves with an address of a domain, and a domain cannot be made to use SSO | It needs SSO | `migrate check` stops if a domain must use SSO, since here a password would be enough | An invite |
-| No page makes a second organisation | Not built. Copied ones work, with a switcher | An admin of the instance can make one with `POST /api/organizations/` while signed in. API keys cannot | A second project |
-| Nobody can change their e-mail address or delete their account | Not built | The address in the account is only shown | Invite the new address, and remove the old member |
-| A second environment of a project is made by the API only | No page. Copied ones work, with a switcher | - | `POST /api/projects/<id>/environments/`, or a second project |
 | Access by organisation role and private projects only: no roles, and no rights per dashboard, flag or property | Simple, see [architecture.md](architecture.md#projects-and-environments) | `migrate check` stops if such rules are in use, since access would widen | A private project |
 | An API key cannot invite, change members, make a project public or change the rule for second factors | A stolen key should not give access to people | 403 | Do it in the app |
 | Rights of members count always: create projects, invite, use personal API keys, see each other; also public links and allowed domains | PostHog looks at most of them only with a licence | A switch without effect there can have one after the move. `migrate check` lists the API keys that are then refused; flags in server SDKs go on | "What members may do" in the settings of the organisation |

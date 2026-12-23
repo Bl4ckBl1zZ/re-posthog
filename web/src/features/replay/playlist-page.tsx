@@ -5,6 +5,7 @@ import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { useTeamId } from '@/app/session'
+import { Banner } from '@/components/banner'
 import { Button, IconButton, LinkButton } from '@/components/button'
 import { ConfirmDialog, Dialog, DialogActions } from '@/components/dialog'
 import { Field, TextArea, TextField } from '@/components/field'
@@ -14,8 +15,8 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { toast } from '@/components/toast'
 
 import { deletePlaylist, type Playlist, playlistQuery, playlistRecordingsQuery, removeFromPlaylist, updatePlaylist } from './api'
-import { readFilters } from './filters'
 import { RecordingTable } from './recording-table'
+import { savedFilterOf } from './saved'
 
 const route = getRouteApi('/signed-in/project/$teamId/replay/playlists/$playlistId')
 
@@ -60,7 +61,7 @@ function Loaded({ playlist }: { playlist: Playlist }) {
     onSuccess: refresh,
     onError: (error) => toast.error('Could not remove the recording', error.message),
   })
-  const { search } = playlist.filters
+  const saved = savedFilterOf(playlist)
   return (
     <>
       <PageHeader
@@ -73,12 +74,12 @@ function Loaded({ playlist }: { playlist: Playlist }) {
         }
         actions={
           <>
-            {search && (
+            {saved && (
               <LinkButton
                 icon={<ListFilter size={14} aria-hidden />}
                 to="/project/$teamId/replay"
                 params={{ teamId }}
-                search={readFilters({ ...search })}
+                search={saved.search}
               >
                 Show what fits the filters
               </LinkButton>
@@ -92,6 +93,21 @@ function Loaded({ playlist }: { playlist: Playlist }) {
           </>
         }
       />
+      {saved && saved.missing.length > 0 && (
+        <div className="mb-3">
+          <Banner tone="warning">
+            This filter comes from PostHog. This part of it does not work here and is left out, so the list can show more recordings than in
+            PostHog:
+            <ul className="mt-1 list-disc pl-5">
+              {saved.missing.map((name) => (
+                <li key={name} className="wrap-anywhere">
+                  {name}
+                </li>
+              ))}
+            </ul>
+          </Banner>
+        </div>
+      )}
       <RecordingTable
         label="Recordings in this playlist"
         rows={recordings.data}
@@ -109,9 +125,20 @@ function Loaded({ playlist }: { playlist: Playlist }) {
           ),
         }}
         empty={
-          <EmptyState title="No recordings in this playlist">
-            Open a recording and choose “Add to playlist”.
-          </EmptyState>
+          saved ? (
+            <EmptyState
+              title="These are saved filters"
+              action={
+                <LinkButton to="/project/$teamId/replay" params={{ teamId }} search={saved.search}>
+                  Show the recordings
+                </LinkButton>
+              }
+            >
+              What fits them is in the list of recordings. Recordings that you add to this playlist appear here.
+            </EmptyState>
+          ) : (
+            <EmptyState title="No recordings in this playlist">Open a recording and choose “Add to playlist”.</EmptyState>
+          )
         }
       />
       <Dialog open={isEditing} onOpenChange={setIsEditing} title="Edit playlist">
