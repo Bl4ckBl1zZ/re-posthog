@@ -11,9 +11,11 @@ As root, or as a user who may use Docker. Replace the version and the address:
     cd /opt/analytics/deploy
     ./analytics install --url https://analytics.example.com
 
-**No version is published yet.** Until there is one, the first line fails, and so does `v0.1.0` further
-below. Build the image on a machine as in [release.md](release.md), clone without `--branch`, and add
-`--image analytics:amd64` (or `arm64`) to `install`.
+**No version is published yet.** v0.1.0 comes as a file for each architecture, and its source is the branch
+`release-v0.1.0`; there is no tag. So clone with `--branch release-v0.1.0`, load the file, and name the image:
+
+    docker load < analytics-arm64.tar.gz     # or amd64
+    ./analytics install --image analytics:arm64 --url https://analytics.example.com
 
 While the repository and its images are private, `git clone` asks for a login, and
 Docker needs one too: `docker login ghcr.io`, with a token that may read packages.
@@ -120,7 +122,7 @@ Dokploy starts the stack, so do not run `install` or `update`. Tested with v0.31
 GitHub, under *Settings*, *Deploy keys*, without write access.
 
 **3. The service.** Create a *Compose* service of the type *Docker Compose*. Under *Provider*, choose *Git* with
-`git@github.com:<owner>/re-posthog.git` and that key, a version tag such as `v0.1.0` as the branch, and
+`git@github.com:<owner>/re-posthog.git` and that key, `release-v0.1.0` as the branch, and
 `deploy/compose.yml` as the compose path.
 
 **4. The settings,** under *Environment*. Make the secrets once, and keep a copy of all of it
@@ -193,10 +195,10 @@ terminal of the app container has no shell. See [operations.md](operations.md).
 
 ### Update, and back
 1. Make a backup: run the job, or `./analytics backup`. Note its name.
-2. Change the tag of the repository and `ANALYTICS_IMAGE` to the new version. Press
+2. Change the branch or tag of the repository and `ANALYTICS_IMAGE` to the new version. Press
    *Deploy*.
 3. To go back, run `./analytics restore <backup> --with-version --keep-log`. Then set the
-   old tag and image in Dokploy too, and deploy.
+   old branch or tag and image in Dokploy too, and deploy.
 
 In an installation without `TRAEFIK_HOST`, add it under *Environment* and deploy once. That replaces the
 Postgres container too; events are kept on disk meanwhile. How long the app may be away, and what
