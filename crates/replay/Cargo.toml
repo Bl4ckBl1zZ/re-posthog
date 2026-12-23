@@ -17,13 +17,10 @@ async-trait.workspace = true
 axum.workspace = true
 bytes.workspace = true
 chrono.workspace = true
-flate2.workspace = true
 futures.workspace = true
 object_store.workspace = true
-reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-snap.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio-util.workspace = true
@@ -36,8 +33,10 @@ zstd.workspace = true
 
 [dev-dependencies]
 app-core = { workspace = true, features = ["testing"] }
+flate2.workspace = true
 http-body-util.workspace = true
 proptest.workspace = true
+snap.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
-wiremock.workspace = true

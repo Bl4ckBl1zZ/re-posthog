@@ -95,10 +95,219 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/session_recordings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Lists recordings.
+         * @description Pages stay in order while new recordings arrive. A page can have fewer results than
+         *     `limit` although there are more: only `next` tells.
+         */
+        get: operations["listRecordings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/session_recordings/bulk_delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deletes several recordings for good.
+         * @description Nobody can open them any more, at once. Their data is erased from storage within 7 days.
+         *     Backups keep them until they expire.
+         */
+        post: operations["deleteRecordings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/session_recordings/playlists": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the playlists, the newest first. */
+        get: operations["listRecordingPlaylists"];
+        put?: never;
+        /** Makes a playlist. */
+        post: operations["createRecordingPlaylist"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/session_recordings/playlists/{short_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One playlist. */
+        get: operations["getRecordingPlaylist"];
+        put?: never;
+        post?: never;
+        /** Deletes a playlist. Its recordings stay until they expire. */
+        delete: operations["deleteRecordingPlaylist"];
+        options?: never;
+        head?: never;
+        /** Changes a playlist. */
+        patch: operations["updateRecordingPlaylist"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/session_recordings/playlists/{short_id}/recordings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The recordings in a playlist. */
+        get: operations["listPlaylistRecordings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/session_recordings/playlists/{short_id}/recordings/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Adds a recording to a playlist, so that it does not expire. Doing it again is fine. */
+        put: operations["addRecordingToPlaylist"];
+        post?: never;
+        /** Takes a recording out of a playlist. If its time is over, it is deleted soon. */
+        delete: operations["removeRecordingFromPlaylist"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/session_recordings/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One recording with its figures. */
+        get: operations["getRecording"];
+        put?: never;
+        post?: never;
+        /**
+         * Deletes a recording for good.
+         * @description Nobody can open it any more, at once. Its data is erased from storage within 7 days.
+         *     Backups keep it until they expire.
+         */
+        delete: operations["deleteRecording"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/session_recordings/{session_id}/blocks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The blocks of a recording, to plan what to load. */
+        get: operations["listRecordingBlocks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/session_recordings/{session_id}/snapshots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The events of a recording, or of the blocks that start in a time range.
+         * @description One line for each event: `["<window id>", <rrweb event>]`. Sort them by `timestamp`:
+         *     blocks can overlap. Some events hold parts that the SDK compressed (`cv`). To load a
+         *     recording in pieces, use ranges that share their borders: each block is in one of
+         *     them. Blocks whose file is lost are left out; the list of blocks names them.
+         */
+        get: operations["getRecordingSnapshots"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description Events of one window that were uploaded together. */
+        BlockInfo: {
+            /** Format: int32 */
+            event_count: number;
+            /** Format: date-time */
+            first_timestamp: string;
+            /** Format: uuid */
+            id: string;
+            /** @description The file with these events is lost. `/snapshots` leaves them out. */
+            is_missing: boolean;
+            /** Format: date-time */
+            last_timestamp: string;
+            /**
+             * Format: int64
+             * @description Compressed size in bytes.
+             */
+            size: number;
+            window_id: string;
+        };
+        BlockList: {
+            /** @description Pass it as `after` for the next page. */
+            next?: string | null;
+            /** @description By the time of their first event. Blocks can overlap. */
+            results: components["schemas"]["BlockInfo"][];
+        };
+        BulkDelete: {
+            /** @description 1 to 1000. */
+            session_recording_ids: string[];
+        };
+        BulkDeleted: {
+            /** @description Ids that do not exist are left out. */
+            deleted_count: number;
+        };
         ErrorBody: {
             /** @description The input field that caused the error. */
             attr?: string | null;
@@ -163,6 +372,100 @@ export interface components {
         };
         /** @enum {string} */
         JobState: "ready" | "running" | "done" | "failed";
+        Playlist: {
+            /** Format: date-time */
+            created_at: string;
+            created_by?: components["schemas"]["UserId"] | null;
+            description: string;
+            /** @description Filters of the web app, kept as they are. */
+            filters: Record<string, never>;
+            name: string;
+            /** Format: int64 */
+            recording_count: number;
+            /** @description Used in addresses. */
+            short_id: string;
+        };
+        /** @description What is missing stays as it is, or is empty for a new playlist. */
+        PlaylistInput: {
+            /** @default null */
+            description: string | null;
+            filters?: Record<string, never> | null;
+            /** @default null */
+            name: string | null;
+        };
+        PlaylistList: {
+            results: components["schemas"]["Playlist"][];
+        };
+        PlaylistRecordings: {
+            /** @description From the newest to the oldest. */
+            results: components["schemas"]["Recording"][];
+        };
+        /** @description Figures of one recording. */
+        Recording: {
+            /** Format: double */
+            active_seconds: number;
+            /**
+             * Format: int64
+             * @description Number of blocks.
+             */
+            block_count: number;
+            /** Format: int64 */
+            click_count: number;
+            /** Format: int64 */
+            console_error_count: number;
+            /** Format: int64 */
+            console_log_count: number;
+            /** Format: int64 */
+            console_warn_count: number;
+            /** @description The last one, after the user was identified. */
+            distinct_id: string;
+            /** Format: date-time */
+            end_time: string;
+            /** Format: int64 */
+            event_count: number;
+            /**
+             * Format: date-time
+             * @description When it is deleted, unless it is in a playlist.
+             */
+            expires_at: string;
+            /** @description The session id. */
+            id: string;
+            /** Format: double */
+            inactive_seconds: number;
+            /** Format: int64 */
+            keypress_count: number;
+            /** Format: int64 */
+            mouse_activity_count: number;
+            /** @description More may come. */
+            ongoing: boolean;
+            /**
+             * Format: uuid
+             * @description Uuid of the person that the distinct id belongs to now.
+             */
+            person_id?: string | null;
+            /**
+             * Format: double
+             * @description Seconds.
+             */
+            recording_duration: number;
+            /**
+             * Format: int64
+             * @description Compressed size in bytes.
+             */
+            size: number;
+            /** @description `web` or `mobile`. */
+            snapshot_source: string;
+            /** Format: date-time */
+            start_time: string;
+            start_url?: string | null;
+        };
+        RecordingList: {
+            /** @description Pass it as `after` for the next page. */
+            next?: string | null;
+            results: components["schemas"]["Recording"][];
+        };
+        /** Format: int64 */
+        UserId: number;
     };
     responses: never;
     parameters: never;
@@ -371,6 +674,753 @@ export interface operations {
             };
             /** @description It is running or done, or a newer one with its key waits */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listRecordings: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Recordings that start at this time or later: ISO 8601, a day, or relative such
+                 *     as `-7d`, `-24h`. 3 days ago if missing, `all` for no limit.
+                 */
+                date_from?: string;
+                /** @description Recordings that start before this time. */
+                date_to?: string;
+                /** @description Seconds. */
+                duration_min?: number;
+                duration_max?: number;
+                active_seconds_min?: number;
+                active_seconds_max?: number;
+                /** @description All recordings of a person, also from before it was identified. */
+                person_id?: string;
+                distinct_id?: string;
+                /** @description Part of a page address, with upper and lower case. */
+                url?: string;
+                /** @description At least this many console errors. */
+                console_errors_min?: number;
+                /** @description Text in a console message, in any case. */
+                console_text?: string;
+                /** @description JSON list of event names. The session has all of them. */
+                events?: string;
+                /**
+                 * @description JSON list of recordings to choose from. Then there is no default for
+                 *     `date_from`.
+                 */
+                session_ids?: string;
+                order?: "start_time" | "duration" | "active_seconds" | "click_count" | "keypress_count" | "mouse_activity_count" | "console_error_count";
+                direction?: "asc" | "desc";
+                /** @description 1 to 100, 50 if missing. */
+                limit?: number;
+                /** @description `next` of the page before. */
+                after?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingList"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteRecordings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkDelete"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkDeleted"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listRecordingPlaylists: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaylistList"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createRecordingPlaylist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlaylistInput"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Playlist"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getRecordingPlaylist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                short_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Playlist"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteRecordingPlaylist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                short_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateRecordingPlaylist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                short_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlaylistInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Playlist"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listPlaylistRecordings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                short_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaylistRecordings"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    addRecordingToPlaylist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                short_id: string;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    removeRecordingFromPlaylist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                short_id: string;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getRecording: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Recording"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteRecording: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listRecordingBlocks: {
+        parameters: {
+            query?: {
+                /** @description 1 to 10,000, which is also the default. */
+                limit?: number;
+                /** @description `next` of the page before. */
+                after?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlockList"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getRecordingSnapshots: {
+        parameters: {
+            query?: {
+                /** @description Only blocks whose first event is at this time or later, in milliseconds. */
+                start?: number;
+                /** @description Only blocks whose first event is before this time. */
+                end?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/x-ndjson": string;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

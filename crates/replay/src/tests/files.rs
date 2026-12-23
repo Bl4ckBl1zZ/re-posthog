@@ -1,0 +1,267 @@
+//! What happens to the files.
+
+use app_core::blob::BlobStore;
+use app_core::log::Record;
+
+use super::jobs::expiring;
+use super::*;
+use crate::consumer::keep_unreadable;
+use crate::import::import;
+use crate::rrweb::Figures;
+use crate::store::{Block, Sessions, Write, remove_deleted};
+
+async fn delete(s: &Setup, session: &str) {
+    crate::delete_recordings(&s.context, s.team.id, vec![session.into()])
+        .await
+        .unwrap();
+    let sessions = Sessions::from([(s.team.id, [session.to_owned()].into())]);
+    remove_deleted(&s.context, &sessions).await.unwrap();
+}
+
+/// Three recordings in one file, in the order of their names.
+async fn shared_file(s: &Setup) -> (String, Vec<Row>) {
+    let uploads: Vec<_> = ["a", "b", "c"]
+        .iter()
+        .map(|session| upload(&s.team, session, &json!([click(now())])))
+        .collect();
+    s.store(&uploads).await;
+    let files = s.files().await;
+    assert_eq!(files.len(), 1);
+    (files[0].clone(), s.rows().await)
+}
+
+fn content(s: &Setup, file: &str) -> Bytes {
+    s.blobs.0.lock().unwrap()[file].clone()
+}
+
+#[tokio::test]
+async fn deleted_recordings_leave_shared_files() {
+    let s = setup().await;
+    let (file, rows) = shared_file(&s).await;
+    let before = content(&s, &file);
+    let part = |n: usize| rows[n].offset as usize..(rows[n].offset + rows[n].length) as usize;
+    let played = s.played("b").await;
+    delete(&s, "a").await;
+    s.erase(23).await;
+    assert_eq!(content(&s, &file), before, "too early");
+    s.erase(25).await;
+    let after = content(&s, &file);
+    assert_eq!(after.len(), before.len());
+    assert!(after[part(0)].iter().all(|byte| *byte == 0));
+    assert_eq!(after[part(0).end..], before[part(0).end..]);
+    assert_eq!(s.played("b").await, played);
+    // The end of the file.
+    delete(&s, "c").await;
+    s.erase(25).await;
+    assert_eq!(content(&s, &file).len(), part(1).end);
+    assert_eq!(s.played("b").await, played);
+    delete(&s, "b").await;
+    s.erase(25).await;
+    assert!(s.files().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_replaced_import_leaves_its_file() {
+    let s = setup().await;
+    let live = upload(&s.team, "s", &json!([click(now())]));
+    let mut old = expiring(&s.team, "s", 900);
+    old.block_id = live.uuid;
+    let kept = expiring(&s.team, "s", 900);
+    import(&s.context, vec![old, kept]).await.unwrap();
+    let file = s.files().await[0].clone();
+    let before = content(&s, &file);
+    s.store(&[live]).await;
+    s.erase(25).await;
+    let after = content(&s, &file);
+    assert_ne!(after, before);
+    s.check_files().await;
+    assert_eq!(s.rows().await.len(), 2);
+}
+
+/// A run has a limit, and the next ones go on.
+#[tokio::test]
+async fn erasing_takes_several_runs() {
+    let s = setup().await;
+    for n in 0..5 {
+        let part = |name: &str| upload(&s.team, &format!("{name}-{n}"), &json!([click(now())]));
+        s.store(&[part("gone"), part("kept")]).await;
+    }
+    let before: Vec<_> = s
+        .files()
+        .await
+        .iter()
+        .map(|file| content(&s, file))
+        .collect();
+    for n in 0..5 {
+        delete(&s, &format!("gone-{n}")).await;
+    }
+    let changed = async || {
+        let files = s.files().await;
+        let after = files.iter().map(|file| content(&s, file));
+        after.zip(&before).filter(|(new, old)| new != *old).count()
+    };
+    s.try_erase(25, 1).await.unwrap();
+    assert_eq!(changed().await, 1);
+    s.erase(25).await;
+    assert_eq!(changed().await, 5);
+    s.check_files().await;
+}
+
+/// The next upload arrives while the rows of the others are lost.
+#[tokio::test]
+async fn a_lost_database_does_not_delete_the_files() {
+    let mut s = setup().await;
+    let empty = EmptyDatabase::create(&s.context).await;
+    for n in 0..7 {
+        s.store(&[upload(&s.team, "old", &json!([click(now() + n)]))])
+            .await;
+    }
+    let full = std::mem::replace(&mut s.context.clickhouse, empty.clickhouse.clone());
+    s.store(&[upload(&s.team, "new", &json!([click(now())]))])
+        .await;
+    let mut left = vec![];
+    for days in [0, 2, 31] {
+        s.erase(days * 24).await;
+        left.push((s.clean(days).await, s.files().await.len()));
+    }
+    // Someone brings the database back, without the new upload. It is lost again.
+    s.context.clickhouse = full;
+    left.push((s.clean(31).await, s.files().await.len()));
+    s.context.clickhouse = empty.clickhouse.clone();
+    for days in [33, 62, 64] {
+        left.push((s.clean(days).await, s.files().await.len()));
+    }
+    empty.drop().await;
+    assert_eq!(
+        left,
+        [(0, 8), (7, 8), (7, 8), (1, 8), (7, 8), (7, 8), (0, 1)]
+    );
+}
+
+/// Only some rows are lost, after others were deleted.
+#[tokio::test]
+async fn missing_rows_keep_their_data() {
+    let s = setup().await;
+    let (file, _) = shared_file(&s).await;
+    let before = content(&s, &file);
+    delete(&s, "a").await;
+    let lose = s
+        .context
+        .clickhouse
+        .statement("DELETE FROM replay_blocks WHERE team_id = {team:Int64} AND session_id = 'c'");
+    lose.param("team", s.team.id).execute().await.unwrap();
+    s.erase(25).await;
+    s.erase(50).await;
+    assert_eq!(content(&s, &file), before);
+    s.erase(25 + 31 * 24).await;
+    assert_ne!(content(&s, &file), before);
+    s.check_files().await;
+}
+
+#[tokio::test]
+async fn files_of_another_installation_stay() {
+    let s = setup().await;
+    let (file, _) = shared_file(&s).await;
+    s.erase(0).await;
+    let id = Uuid::new_v4().to_string();
+    s.blobs.put("replay-installation", id.into()).await.unwrap();
+    for session in ["a", "b", "c"] {
+        delete(&s, session).await;
+    }
+    assert!(s.try_erase(25, usize::MAX).await.is_err());
+    let stop = CancellationToken::new();
+    let later = Utc::now() + TimeDelta::days(90);
+    let cleaned = crate::files::clean(&s.context, &stop, later, 10).await;
+    assert!(cleaned.is_err());
+    assert_eq!(s.files().await, [file]);
+}
+
+#[tokio::test]
+async fn unknown_files_stay() {
+    let s = setup().await;
+    s.store(&[upload(&s.team, "a", &json!([click(now())]))])
+        .await;
+    let old = |hours: i64| {
+        let time = (Utc::now() - TimeDelta::hours(hours)).timestamp();
+        let time = uuid::Timestamp::from_unix(uuid::NoContext, time.unsigned_abs(), 0);
+        Uuid::new_v7(time)
+    };
+    let mut keys = vec![
+        "replay/x/notes.txt".to_owned(),
+        format!("replay/x/{}", Uuid::new_v4()),
+        format!("other/{}", old(1000)),
+    ];
+    // More than one page of files that a crash left.
+    let orphans: Vec<_> = (0..10).map(|_| format!("replay/x/{}", old(25))).collect();
+    let young = format!("replay/x/{}", old(23));
+    for key in keys.iter().chain(&orphans).chain([&young]) {
+        s.blobs.put(key, Bytes::from("x")).await.unwrap();
+    }
+    assert_eq!(s.clean(0).await, 10);
+    assert_eq!(s.clean(29).await, 11, "the young one too");
+    assert_eq!(s.clean(31).await, 1);
+    keys.push(young);
+    let left = s.blobs.0.lock().unwrap().clone();
+    assert!(orphans.iter().all(|key| !left.contains_key(key)));
+    assert!(keys.iter().all(|key| left.contains_key(key)));
+    let stop = CancellationToken::new();
+    stop.cancel();
+    let stopped = crate::files::clean(&s.context, &stop, Utc::now(), 10).await;
+    assert!(stopped.is_err());
+}
+
+#[tokio::test]
+async fn unreadable_records_are_kept_once_for_30_days() {
+    let s = setup().await;
+    let record = |payload| Record {
+        offset: 5,
+        payload: Bytes::from_static(payload),
+    };
+    keep_unreadable(&s.context, record(b"first")).await.unwrap();
+    keep_unreadable(&s.context, record(b"again")).await.unwrap();
+    let other = Record {
+        offset: 51,
+        ..record(b"other")
+    };
+    keep_unreadable(&s.context, other).await.unwrap();
+    let kept = async || s.blobs.list("replay-unreadable/", "", 10).await.unwrap();
+    let contents = kept().await;
+    let mut contents: Vec<_> = contents.iter().map(|key| content(&s, key)).collect();
+    contents.sort_unstable();
+    assert_eq!(contents, ["first", "other"]);
+    s.clean(29).await;
+    assert_eq!(kept().await.len(), 2);
+    s.clean(31).await;
+    assert!(kept().await.is_empty());
+}
+
+/// Rows must not appear long after their file, or the jobs could be faster.
+#[tokio::test]
+async fn an_old_attempt_gets_a_new_file() {
+    let s = setup().await;
+    let block = |session: &str| Block {
+        team_id: s.team.id,
+        session_id: session.into(),
+        block_id: Uuid::now_v7(),
+        window_id: "w".into(),
+        distinct_id: "d".into(),
+        first_timestamp: now(),
+        last_timestamp: now(),
+        figures: Figures::default(),
+        first_url: String::new(),
+        snapshot_source: "web".into(),
+        expires_at: Utc::now() + TimeDelta::days(9),
+        version: 1,
+        data: zstd::encode_all(&b"x"[..], 1).unwrap(),
+        console_logs: vec![],
+    };
+    for (session, minutes, is_new) in [("a", 61, true), ("b", 59, false)] {
+        let key = format!("replay/x/{}", Uuid::now_v7());
+        let mut write = Write::new(vec![block(session)], None);
+        write.file = Some((key.clone(), Utc::now() - TimeDelta::minutes(minutes)));
+        write.run(&s.context).await.unwrap();
+        let rows = s.rows().await;
+        let row = rows.iter().find(|row| row.session_id == session).unwrap();
+        assert_eq!(row.location != key, is_new, "{session}");
+    }
+}

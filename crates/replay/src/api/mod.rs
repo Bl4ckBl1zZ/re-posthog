@@ -1,0 +1,101 @@
+mod data;
+mod playlists;
+mod recordings;
+
+use app_core::activity::{self, Entry};
+use app_core::auth::{Scope, TeamAccess};
+use app_core::clickhouse;
+use app_core::context::Context;
+use app_core::error::ApiError;
+use app_core::ids::TeamId;
+use serde_json::Value;
+use sqlx::PgConnection;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+use crate::store::{self, Sessions};
+
+pub use recordings::delete_recordings;
+
+const READ: Scope = Scope::read("session_recording");
+const WRITE: Scope = Scope::write("session_recording");
+const READ_PLAYLIST: Scope = Scope::read("session_recording_playlist");
+const WRITE_PLAYLIST: Scope = Scope::write("session_recording_playlist");
+
+/// All HTTP endpoints of this module.
+pub fn routes() -> OpenApiRouter<Context> {
+    OpenApiRouter::new()
+        .routes(routes!(recordings::list))
+        .routes(routes!(recordings::get, recordings::delete))
+        .routes(routes!(recordings::bulk_delete))
+        .routes(routes!(data::blocks))
+        .routes(routes!(data::snapshots))
+        .routes(routes!(playlists::list, playlists::create))
+        .routes(routes!(
+            playlists::get,
+            playlists::update,
+            playlists::delete
+        ))
+        .routes(routes!(playlists::recordings))
+        .routes(routes!(playlists::add, playlists::remove))
+}
+
+fn query_failed(error: clickhouse::Error) -> ApiError {
+    match error {
+        error if error.is_temporary() => {
+            tracing::warn!(%error, "a query on recordings failed");
+            ApiError::Unavailable("The query took too long or the database is busy.".into())
+        }
+        clickhouse::Error::TooLarge => ApiError::Invalid {
+            code: "too_large",
+            detail: "The filters have too many values.".into(),
+            attr: None,
+        },
+        error => ApiError::internal(error),
+    }
+}
+
+/// The rows of a deleted recording can stay for a moment.
+async fn check_not_deleted(
+    context: &Context,
+    team: TeamId,
+    session_id: &str,
+) -> Result<(), ApiError> {
+    check_id(session_id)?;
+    let ids = [session_id.to_owned()].into();
+    let deleted = store::deleted(context, &Sessions::from([(team, ids)])).await?;
+    if deleted.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiError::NotFound)
+    }
+}
+
+/// Nothing has NUL in its id, and Postgres would fail on it.
+fn check_id(id: &str) -> Result<(), ApiError> {
+    if id.contains('\0') {
+        Err(ApiError::NotFound)
+    } else {
+        Ok(())
+    }
+}
+
+/// Adds to the activity log. `detail` has ids and names of fields, never values.
+async fn record(
+    transaction: &mut PgConnection,
+    access: &TeamAccess,
+    (scope, item): (&str, &str),
+    action: &str,
+    detail: Value,
+) -> sqlx::Result<()> {
+    let entry = Entry {
+        organization: access.team.organization_id,
+        team: Some(access.team.id),
+        user: access.user_id,
+        scope,
+        item,
+        action,
+        detail,
+    };
+    activity::record(transaction, entry).await
+}

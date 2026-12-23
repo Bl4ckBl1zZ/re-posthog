@@ -461,7 +461,6 @@ dependencies = [
  "http-body-util",
  "object_store",
  "proptest",
- "reqwest",
  "serde",
  "serde_json",
  "snap",
@@ -475,7 +474,6 @@ dependencies = [
  "utoipa",
  "utoipa-axum",
  "uuid",
- "wiremock",
  "zstd",
 ]
 
