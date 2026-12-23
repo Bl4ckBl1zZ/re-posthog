@@ -47,6 +47,8 @@ use bytes::Bytes;
 pub enum Stream {
     Events,
     Replay,
+    /// OpenTelemetry logs and traces.
+    Logs,
 }
 
 impl Stream {
@@ -55,6 +57,7 @@ impl Stream {
         match self {
             Self::Events => "events",
             Self::Replay => "replay",
+            Self::Logs => "logs",
         }
     }
 }

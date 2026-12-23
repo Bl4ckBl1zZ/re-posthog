@@ -19,7 +19,14 @@ address=$(hostname -I | cut -d' ' -f1)
 
 if ! docker service inspect dokploy > /dev/null 2>&1; then
   curl -fsSL https://dokploy.com/install.sh > "$work/install.sh"
-  quietly env ADVERTISE_ADDR="$address" bash "$work/install.sh"
+  # It refuses if port 443 is in use, also for a moment.
+  for _ in {1..6}; do
+    if env ADVERTISE_ADDR="$address" bash "$work/install.sh" > "$work/out" 2>&1; then break; fi
+    grep -q 'already running on port' "$work/out" || break
+    ss -tulnp | grep -E ':(80|443|3000) ' || true
+    sleep 10
+  done
+  docker service inspect dokploy > /dev/null 2>&1 || { tail -50 "$work/out"; fail 'Dokploy was not installed'; }
 fi
 for _ in {1..150}; do if curl -fs http://127.0.0.1:3000/api/trpc/settings.health > /dev/null; then break; fi; sleep 2; done
 docker service inspect dokploy --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' | cut -d@ -f1

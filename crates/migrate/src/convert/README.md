@@ -137,6 +137,7 @@ and `properties/property_models.rs`. So the converter repairs nothing.
 | No `groups`, but the column `rollout_percentage`, or that or `properties` at the root | off | no groups; the note says what was held |
 | The same next to `groups` | `groups` decides | left out, lossy |
 | `super_groups`, `holdout_groups` | ignored | left out, lossy |
+| The same in a source from before the migration that rewrites them (1078, 1051) | read, and rewritten by the next update | `feature_enrollment`, `holdout` |
 | `negation` on a filter | ignored | left out, lossy if it was true |
 | `in` or `not_in` on a person or group, another operator than these on a cohort, another than `flag_evaluates_to` on a flag | never matches | the same, with a note |
 | A percentage below 0 or above 100 | read as it is | the same, with a note |

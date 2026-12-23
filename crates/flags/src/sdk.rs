@@ -31,7 +31,7 @@ use crate::model::Definitions;
 use crate::request::{self, FlagsRequest};
 use crate::response::{FlagsResponse, Shape};
 use crate::store::{self, Deadline, store, weak_etag};
-use crate::{PAYLOAD_PURPOSE, config};
+use crate::{PAYLOAD_PURPOSE, config, surveys};
 
 type Parameters = Query<HashMap<String, String>>;
 
@@ -202,7 +202,17 @@ async fn evaluate_flags(
 
     let request = FlagsRequest::decode(&headers, parameter("compression"), &body)?;
     let team = team_of(&context, request.token()?, deadline).await?;
-    let config = |has_flags| with_config.then(|| config::build(&team, has_flags, &headers));
+    let surveys = match with_config {
+        true => surveys::remote_config(&context, &team).await,
+        false => Value::Null,
+    };
+    let config = |has_flags| {
+        with_config.then(|| {
+            let mut config = config::build(&team, has_flags, &headers);
+            config.insert("surveys".into(), surveys.clone());
+            config
+        })
+    };
     if request.flags_disabled() {
         let has_flags = match with_config {
             true => has_flags(&context, &team, deadline).await,
@@ -531,6 +541,8 @@ async fn array_config(
         team => team?,
     };
     let mut config = config::build(&team, has_flags(&context, &team, deadline).await, &headers);
+    let surveys = surveys::remote_config(&context, &team).await;
+    config.insert("surveys".into(), surveys);
     if !script {
         return Ok((cached, Value::Object(config).to_string()).into_response());
     }
@@ -549,10 +561,15 @@ async fn array_config(
     Ok((cached, script).into_response())
 }
 
-/// There are no surveys yet, but posthog-js asks for them.
-async fn surveys(Query(query): Parameters, method: Method, body: Bytes) -> Response {
+/// The running surveys. An unknown token has none.
+async fn surveys(
+    State(context): State<Context>,
+    Query(query): Parameters,
+    method: Method,
+    body: Bytes,
+) -> Result<Response, SdkError> {
     if method == Method::HEAD {
-        return empty_json();
+        return Ok(empty_json());
     }
     let mut token = token_of(&query).map(str::to_owned);
     if token.is_none() && method == Method::POST {
@@ -562,8 +579,20 @@ async fn surveys(Query(query): Parameters, method: Method, body: Bytes) -> Respo
         let mut tokens = pairs.filter(|(name, _)| name == "token" || name == "api_key");
         token = tokens.next().map(|(_, token)| token.into_owned());
     }
-    let problem = check_token(&token.unwrap_or_default());
-    problem.unwrap_or_else(|| Json(json!({"surveys": []})).into_response())
+    let token = token.unwrap_or_default();
+    if let Some(problem) = check_token(&token) {
+        return Ok(problem);
+    }
+    let deadline = Deadline::default();
+    let running = match team_of(&context, &token, deadline).await {
+        Err(SdkError::UnknownToken) => Arc::default(),
+        team => {
+            let team = team?;
+            let running = deadline.wait(surveys::running(&context, &team)).await;
+            running.map_err(SdkError::unavailable)?
+        }
+    };
+    Ok(Json(json!({"surveys": *running})).into_response())
 }
 
 /// Early access features, and web experiments, of which there are none.
