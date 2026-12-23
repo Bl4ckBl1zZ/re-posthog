@@ -175,7 +175,7 @@ All of these give an error that says so, with its position:
 ### How much of PostHog's SQL runs
 
 On 2026-12-23 all 367 queries on events, persons, groups, sessions and recordings that are in PostHog's
-source were run: in its documentation, templates, examples and tests, without `ee/`, on a project with made-up events. 294 run
+source were run: in its documentation, templates, examples and tests, without `ee/`, on a project with made-up events. 295 run
 without an error. Their numbers were not compared with PostHog's. About 45
 of the others are no whole queries, such as templates with gaps. The rest need:
 
@@ -184,7 +184,6 @@ of the others are no whole queries, such as templates with gaps. The rest need:
 - `$virt_bot_name` and `$virt_traffic_category` as columns: write `properties.$virt_bot_name` (2)
 - `JSONCleanPostHogEvent` (1)
 - `Merge` functions on recordings, which are one row here (2), and `person` of a recording: join `events` (1)
-- a smaller query: `$channel_type` can be used about four times in one (1)
 
 What people save is in `crates/query/tests/saved_insights.txt`, which a test runs.
 

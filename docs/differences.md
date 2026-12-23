@@ -61,7 +61,6 @@ when it is solved. No row for what works as in PostHog.
 | `modifiers` and `samplingFactor` are ignored | Not needed for speed | Exact numbers where PostHog estimates | - |
 | A wrong date in a filter is an error | PostHog takes the current time, and nobody sees it | An error | Correct the date |
 | Sessions are looked for up to 3 days around the range | Speed | A "session" that lasted for weeks is cut | - |
-| `$channel_type` fits about four times into one query | It becomes long SQL | An error that the query is too large | A subquery that has it once |
 | `actionId`, `actionSteps` and `source` do not work in an `EventsQuery` | Not used by our pages | An error from the API | `matchesAction` in `where` |
 | Persons behind stickiness are those of one series; paths of funnels do not name recordings | Not built | A shorter list, no link to a recording | Open the person |
 | Column names that you did not choose are written as in your SQL | Clearer | Another title in a CSV file | Use `AS` |
