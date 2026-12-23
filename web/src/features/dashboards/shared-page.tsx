@@ -12,11 +12,13 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { TimeAgo } from '@/components/time'
 
 import { type SharedObject, sharedQuery, sharedTileQuery, type TileInsight, unlock } from './api'
-import { TileGrid } from './grid'
+import { GroupedGrid } from './grouped-grid'
+import { bandsOf, showsTabs } from './groups'
 import { insightName } from './names'
 import { TileResult } from './insight-tile'
 import { heightOf, placeTiles } from './layout'
-import { TextTile, TileFrame, useWasSeen } from './tile'
+import { PlainTile } from './plain-tile'
+import { TileFrame, useWasSeen } from './tile'
 
 /**
  * What a link shows to people without an account. It only talks to `/api/shared/`, which decides
@@ -127,7 +129,7 @@ function Content({ token, pass, data, embedded }: { token: string; pass: string 
         (tiles.length === 0 ? (
           <EmptyState title="This dashboard is empty" />
         ) : (
-          <TileGrid places={placeTiles(tiles)}>
+          <GroupedGrid bands={bandsOf(placeTiles(tiles), tiles, showsTabs(dashboard.customization))} customization={dashboard.customization}>
             {(id) => {
               const tile = byId.get(id)
               if (!tile) return null
@@ -140,10 +142,10 @@ function Content({ token, pass, data, embedded }: { token: string; pass: string 
                   description={tile.show_description ? tile.insight.description : undefined}
                 />
               ) : (
-                <TextTile body={tile.text?.body ?? ''} color={tile.color} />
+                <PlainTile tile={tile} />
               )
             }}
-          </TileGrid>
+          </GroupedGrid>
         ))}
     </>
   )

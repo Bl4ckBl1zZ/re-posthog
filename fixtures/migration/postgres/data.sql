@@ -121,6 +121,11 @@ INSERT INTO posthog_dashboardtile (id, dashboard_id, insight_id, text_id, layout
   (2, 1, 3, NULL, '{}', NULL, NULL, false),
   (3, 1, NULL, 1, '{}', NULL, NULL, false),
   (4, 1, 6, NULL, '{}', NULL, NULL, true); -- insight 4 has no tile, only the old dashboard_id
+INSERT INTO posthog_buttontile VALUES ('00000000-0000-4000-8000-000000000601', 1, '/insights/new', 'New insight', 'right', 'secondary');
+INSERT INTO posthog_dashboardwidget VALUES ('00000000-0000-4000-8000-000000000602', 1, 'session_replay_list', 'Replays', '', '{"limit": 5}');
+INSERT INTO posthog_dashboardtile (id, dashboard_id, button_tile_id, widget_id, group_key) VALUES
+  (5, 1, '00000000-0000-4000-8000-000000000601', NULL, 'sales'), (6, 1, NULL, '00000000-0000-4000-8000-000000000602', NULL);
+UPDATE posthog_dashboard SET customization = '{"group_display": "tabs", "groups": {"sales": {"color": "blue"}}, "group_titles": {"sales": "Sales"}}' WHERE id = 1;
 INSERT INTO posthog_annotation VALUES (1, 1, NULL, 'project', 'Launch 🚀', '2026-03-01Z', NULL, NULL, false), (2, 1, NULL, 'dashboard_item', 'old', '2026-03-02Z', 1, NULL, true);
 INSERT INTO posthog_action VALUES
   (1, 1, 'Signup click', false, '[{"event": "$autocapture", "selector": "a.btn", "text": "Sign \"up\""}]'), (2, 1, 'Steps in the old table', false, NULL);

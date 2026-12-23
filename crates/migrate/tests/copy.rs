@@ -187,7 +187,7 @@ async fn everything_arrives() {
     let tiles = rows(
         &fixture,
         "SELECT dashboard_id, insight_id, text_body IS NOT NULL AS text FROM dashboard_tiles \
-         ORDER BY insight_id NULLS LAST",
+         WHERE num_nonnulls(button, widget) = 0 ORDER BY insight_id NULLS LAST",
     );
     // Insight 4 is linked in the oldest way.
     assert_eq!(
@@ -199,6 +199,25 @@ async fn everything_arrives() {
             {"dashboard_id": 1, "insight_id": null, "text": true},
         ])
     );
+    let other = "SELECT button, widget, group_key FROM dashboard_tiles \
+                 WHERE num_nonnulls(button, widget) = 1 ORDER BY id";
+    assert_eq!(
+        rows(&fixture, other).await,
+        json!([
+            {"button": {"url": "/insights/new", "text": "New insight", "placement": "right",
+                "style": "secondary"}, "widget": null, "group_key": "sales"},
+            {"button": null, "widget": {"widget_type": "session_replay_list", "name": "Replays",
+                "description": "", "config": {"limit": 5}}, "group_key": null},
+        ])
+    );
+    let look = rows(
+        &fixture,
+        "SELECT customization FROM dashboards WHERE id = 1",
+    )
+    .await;
+    let want = json!([{"customization": {"group_display": "tabs", "groups":
+        {"sales": {"color": "blue", "title": "Sales"}}}}]);
+    assert_eq!(look, want);
     for (table, count) in [
         ("cohorts", 4),
         ("actions", 2),

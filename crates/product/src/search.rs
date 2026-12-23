@@ -35,7 +35,7 @@ struct Entity {
     extra: &'static str,
 }
 
-const ENTITIES: [Entity; 7] = [
+const ENTITIES: [Entity; 12] = [
     Entity {
         name: "insight",
         scope: "insight",
@@ -99,6 +99,54 @@ const ENTITIES: [Entity; 7] = [
         title: "name",
         more: "description",
         extra: "'name', name, 'type', type",
+    },
+    Entity {
+        name: "session_recording_playlist",
+        scope: "session_recording_playlist",
+        rows: "recording_playlists WHERE team_id = $2 AND deleted_at IS NULL AND $1 > 0 AND $3 > 0",
+        id: "short_id",
+        title: "name",
+        more: "description",
+        extra: "'name', name, 'description', description",
+    },
+    Entity {
+        name: "experiment",
+        scope: "experiment",
+        rows: "experiments WHERE team_id = $2 AND deleted_at IS NULL AND $1 > 0 AND $3 > 0",
+        id: "id::text",
+        title: "name",
+        more: "description",
+        extra: "'name', name, 'description', description",
+    },
+    Entity {
+        name: "early_access_feature",
+        scope: "early_access_feature",
+        rows: "early_access_features WHERE team_id = $2 AND $1 > 0 AND $3 > 0",
+        id: "id::text",
+        title: "name",
+        more: "description",
+        extra: "'name', name, 'stage', stage",
+    },
+    Entity {
+        name: "error_tracking_issue",
+        scope: "error_tracking",
+        rows: "error_issues WHERE team_id = $2 AND $1 > 0 AND $3 > 0",
+        id: "id::text",
+        title: "name",
+        more: "description",
+        extra: "'name', name, 'description', description, 'status', status",
+    },
+    Entity {
+        name: "prompt",
+        scope: "llm_prompt",
+        // The newest version of each.
+        rows: "(SELECT DISTINCT ON (name) name, coalesce(description, '') AS description \
+               FROM ai_prompts WHERE team_id = $2 AND archived_at IS NULL \
+               ORDER BY name, version DESC) prompts WHERE $1 > 0 AND $3 > 0",
+        id: "name",
+        title: "name",
+        more: "description",
+        extra: "'name', name",
     },
 ];
 

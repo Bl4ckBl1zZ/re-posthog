@@ -380,3 +380,43 @@ async fn whole_actors() {
     let labels: Vec<_> = labels.map(|item| item["label"].as_str().unwrap()).collect();
     assert_eq!(labels, ["Chrome", "Safari", "None (i.e. no value)"]);
 }
+
+/// A tile counts with the filters of its dashboard, and lists the same people.
+#[tokio::test]
+async fn filters_of_a_dashboard() {
+    let context = common::context().await;
+    let (engine, target) = setup(&context).await;
+    let source = trends(json!({}));
+    let point = json!({"kind": "InsightActorsQuery", "day": "2024-03-01", "series": 0,
+        "source": source});
+    let chrome =
+        json!([{"key": "$browser", "type": "event", "operator": "exact", "value": "Safari"}]);
+    let later = json!({"date_from": "2024-02-10", "date_to": "2024-02-10"});
+    for (day, filters, expected) in [
+        ("2024-03-01", Value::Null, "1=2 2=1"),
+        ("2024-03-01", json!({"properties": chrome}), "2=1"),
+        ("2024-02-10", later, "1=1"),
+    ] {
+        let query = json!({"kind": "ActorsQuery", "select": ["id", "event_count"],
+            "source": with(point.clone(), json!({"day": day}))});
+        let request = QueryRequest {
+            query,
+            filters_override: Some(filters.clone()),
+            variables_override: None,
+            freshness: Freshness::Recalculate,
+        };
+        let answer = engine.run(target.team.id, request).await.unwrap();
+        let mut rows: Vec<String> = answer
+            .results
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                let id: Uuid = row[0].as_str().unwrap().parse().unwrap();
+                format!("{}={}", id.as_u128() - person(0).as_u128(), row[1])
+            })
+            .collect();
+        rows.sort();
+        assert_eq!(rows.join(" "), expected, "{day} {filters}");
+    }
+}

@@ -28,6 +28,7 @@ use app_core::jobs::JobHandler;
 use tokio_util::sync::CancellationToken;
 
 pub use api::{delete_recordings, routes};
+pub use jobs::delete_team;
 pub use metrics::{Metrics, metrics};
 
 /// Handlers for the background jobs of this module.

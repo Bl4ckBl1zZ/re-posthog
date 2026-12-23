@@ -5,6 +5,7 @@ use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
 use app_core::jobs::{JobError, JobHandler, NewJob};
+use app_core::log::{Consumer, LogError, Stream};
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
@@ -277,6 +278,65 @@ pub async fn expire_recordings(
     store::remove_rows(context, team, &sessions, Some(now)).await?;
     transaction.commit().await?;
     add(&COUNTERS.recordings_expired, sessions.len());
+    Ok(())
+}
+
+/// Removes all recordings of a team that is gone from Postgres, for the job that deletes
+/// a project. Its data in the files is erased as that of other deleted recordings: from a
+/// day later, at the latest after 7.
+///
+/// Call it after the team was deleted and forgotten by `context.teams`: then uploads that
+/// still wait in the log are dropped, and this waits for those that are being stored. Can
+/// be repeated after it failed, and must be until it works once.
+pub async fn delete_team(
+    context: &Context,
+    stop: &CancellationToken,
+    team: TeamId,
+) -> Result<(), JobError> {
+    let exists = "SELECT EXISTS (SELECT FROM teams WHERE id = $1)";
+    let exists = sqlx::query_scalar(exists).bind(team);
+    let exists: bool = exists.fetch_one(&context.postgres).await.map_err(retry)?;
+    if exists {
+        return Err(JobError::Fatal("the team still exists".into()));
+    }
+    let end = context.log.bounds(Stream::Replay).await.map_err(retry)?.end;
+    let mut waits = 0;
+    loop {
+        go_on(stop)?;
+        match context.log.position(Stream::Replay, Consumer::Ingest).await {
+            Ok(position) if position.committed >= end => break,
+            // Nothing was ever stored.
+            Err(LogError::NotRegistered) => break,
+            Ok(_) if waits < 60 => waits += 1,
+            Ok(_) => return Err(retry("uploads are waiting to be stored")),
+            Err(error) => return Err(retry(error)),
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    loop {
+        go_on(stop)?;
+        let sessions = context.clickhouse.statement(
+            "SELECT DISTINCT team_id, session_id FROM (\
+             SELECT team_id, session_id FROM replay_blocks WHERE team_id = {team:Int64} \
+             UNION ALL SELECT team_id, session_id FROM replay_console_logs \
+             WHERE team_id = {team:Int64}) LIMIT {limit:UInt64}",
+        );
+        let sessions = sessions
+            .param("team", team)
+            .param("limit", IDS_PER_QUERY)
+            .setting("output_format_json_quote_64bit_integers", 0)
+            .timeout(Duration::from_secs(600));
+        let sessions: Vec<SessionRow> = sessions.rows().await.map_err(retry)?;
+        if sessions.is_empty() {
+            break;
+        }
+        let ids: Vec<String> = sessions.into_iter().map(|row| row.session_id).collect();
+        let removed = store::remove_rows(context, team, &ids, None);
+        removed.await.map_err(retry)?;
+    }
+    // Nothing can bring them back any more.
+    let forget = sqlx::query("DELETE FROM recording_deletions WHERE team_id = $1").bind(team);
+    forget.execute(&context.postgres).await.map_err(retry)?;
     Ok(())
 }
 

@@ -20,7 +20,7 @@ use crate::http::{
 };
 use crate::insights::{complete, insert, insight_json, merge, order_by};
 use crate::results::{Question, Refresh, answer, tile_filters};
-use crate::templates;
+use crate::{templates, tiles};
 
 const TAG: &str = "dashboards";
 const READ: Scope = Scope::read("dashboard");
@@ -43,6 +43,7 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(update_text_tile),
         routes!(delete_tile),
         routes!(reorder_tiles),
+        routes!(bulk_delete),
         routes!(from_template),
     ] {
         router = add(router, endpoints);
@@ -57,6 +58,7 @@ macro_rules! dashboard_json {
             "jsonb_build_object('id', d.id, 'name', d.name, 'description', d.description, ",
             "'pinned', d.pinned, 'filters', d.filters, 'persisted_filters', d.filters, ",
             "'variables', d.variables, 'persisted_variables', d.variables, 'tags', d.tags, ",
+            "'customization', d.customization, ",
             "'deleted', d.deleted_at IS NOT NULL, 'created_at', d.created_at, ",
             "'last_accessed_at', d.last_accessed_at, 'updated_at', d.updated_at, 'created_by', ",
             crate::http::user_json!("d.created_by"),
@@ -149,6 +151,8 @@ pub async fn find(postgres: &PgPool, owner: TeamId, id: i64) -> Result<Value, Ap
         "'filters_overrides', t.filters_overrides, 'show_description', t.show_description, ",
         "'text', CASE WHEN t.text_body IS NOT NULL THEN ",
         "jsonb_build_object('id', t.id, 'body', t.text_body) END, ",
+        "'button_tile', t.button || jsonb_build_object('id', t.id), ",
+        "'widget', t.widget || jsonb_build_object('id', t.id), 'group_key', t.group_key, ",
         "'insight', CASE WHEN i.id IS NOT NULL THEN ",
         insight_json!(),
         " END) FROM dashboard_tiles t LEFT JOIN insights i ON i.id = t.insight_id ",
@@ -302,8 +306,9 @@ async fn add_dashboard(
     let name = body.text("name", 400)?.unwrap_or_default();
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO dashboards
-            (team_id, name, description, pinned, filters, variables, tags, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+            (team_id, name, description, pinned, filters, variables, tags, created_by,
+             customization)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
     )
     .bind(access.owner)
     .bind(name.trim())
@@ -313,6 +318,7 @@ async fn add_dashboard(
     .bind(body.object("variables")?.unwrap_or(json!({})))
     .bind(body.tags()?.unwrap_or_default())
     .bind(access.user)
+    .bind(tiles::customization(body)?.unwrap_or(json!({})))
     .fetch_one(&mut *connection)
     .await?;
     if let Some(tiles) = body.0.get("tiles").and_then(Value::as_array) {
@@ -346,6 +352,11 @@ async fn duplicate(
     }
     let mut transaction = context.postgres.begin().await?;
     let id = add_dashboard(&mut transaction, access, &copy).await?;
+    sqlx::query("UPDATE dashboards SET customization = $2 WHERE id = $1")
+        .bind(id)
+        .bind(&source["customization"])
+        .execute(&mut *transaction)
+        .await?;
     for tile in source["tiles"].as_array().into_iter().flatten() {
         let mut insight = tile["insight"]["id"].as_i64();
         if deep && insight.is_some() {
@@ -377,28 +388,29 @@ async fn duplicate(
     Ok(id)
 }
 
-/// Copies a tile to a dashboard, maybe with another insight.
+/// Copies a tile to a dashboard, maybe with another insight. Gives the id of the new one.
+/// None if the insight is there already.
 async fn copy_row(
     connection: &mut PgConnection,
     owner: TeamId,
     tile: Option<i64>,
     to: i64,
     insight: Option<i64>,
-) -> Result<(), ApiError> {
-    sqlx::query(
-        "INSERT INTO dashboard_tiles (team_id, dashboard_id, insight_id, text_body, layouts,
-            color, filters_overrides, show_description)
-         SELECT team_id, $3, $4, text_body, layouts, color, filters_overrides, show_description
+) -> Result<Option<i64>, ApiError> {
+    let copy = sqlx::query_scalar(
+        "INSERT INTO dashboard_tiles (team_id, dashboard_id, insight_id, text_body, button,
+            widget, group_key, layouts, color, filters_overrides, show_description)
+         SELECT team_id, $3, $4, text_body, button, widget, group_key, layouts, color,
+            filters_overrides, show_description
          FROM dashboard_tiles WHERE team_id = $1 AND id = $2
-         ON CONFLICT (dashboard_id, insight_id) DO NOTHING",
+         ON CONFLICT (dashboard_id, insight_id) DO NOTHING RETURNING id",
     )
     .bind(owner)
     .bind(tile)
     .bind(to)
     .bind(insight)
-    .execute(connection)
-    .await?;
-    Ok(())
+    .fetch_optional(connection);
+    Ok(copy.await?)
 }
 
 /// Makes the dashboard that a template describes. The body can have a name, and
@@ -427,6 +439,9 @@ async fn build(
     for (from, to) in [("tags", "tags"), ("dashboard_filters", "filters")] {
         fields.0.insert(to.into(), template[from].clone());
     }
+    fields
+        .0
+        .extend(tiles::as_fields(&template["customization"]));
     for (key, value) in &body.0 {
         if ["name", "description", "pinned"].contains(&key.as_str()) && *value != "" {
             fields.0.insert(key.clone(), value.clone());
@@ -434,41 +449,33 @@ async fn build(
     }
     let mut transaction = context.postgres.begin().await?;
     let id = add_dashboard(&mut transaction, access, &fields).await?;
+    let mut made = Vec::new();
     for tile in tiles.iter().take(MAX_TILES as usize) {
-        let mut insight = None;
-        let mut body = None;
+        let mut new = json!({});
+        for key in ["layouts", "color", "group_key"] {
+            new[key] = tile[key].clone();
+        }
         if tile["type"] == "TEXT" {
-            body = tile["body"].as_str();
-            if body.is_none() {
+            if !tile["body"].is_string() {
                 continue;
             }
+            new["text"] = json!({"body": tile["body"]});
+        } else if tile["type"] == "BUTTON" {
+            new["button_tile"] = tile["button_tile"].clone();
+        } else if tile["type"] == "WIDGET" {
+            new["widget"] = tile["widget"].clone();
         } else {
             if tile["query"]["kind"].as_str().is_none() {
                 return Err(ApiError::invalid("tiles", "A tile has no query."));
             }
             let (name, description) = (text(tile, "name"), text(tile, "description"));
             let texts = (name.as_str(), description.as_str(), &[][..]);
-            insight = Some(
-                insert(&mut transaction, access, texts, &tile["query"])
-                    .await?
-                    .0,
-            );
+            let insight = insert(&mut transaction, access, texts, &tile["query"]).await?;
+            new["insight"] = insight.0.into();
         }
-        let layouts = Some(&tile["layouts"]).filter(|l| l.is_object());
-        sqlx::query(
-            "INSERT INTO dashboard_tiles
-                (team_id, dashboard_id, insight_id, text_body, layouts, color)
-             VALUES ($1, $2, $3, $4, coalesce($5, '{}'::jsonb), $6)",
-        )
-        .bind(access.owner)
-        .bind(id)
-        .bind(insight)
-        .bind(body)
-        .bind(layouts)
-        .bind(tile["color"].as_str())
-        .execute(&mut *transaction)
-        .await?;
+        made.push(new);
     }
+    change_tiles(&mut transaction, access, id, &made).await?;
     transaction.commit().await?;
     Ok(id)
 }
@@ -514,7 +521,8 @@ async fn lock(
     found.await?.ok_or(ApiError::NotFound)
 }
 
-/// Changes, adds and removes tiles. One without `id` is new and has a text or an insight.
+/// Changes, adds and removes tiles. One without `id` is new and has one content: a text,
+/// an insight, a button or a widget.
 async fn change_tiles(
     connection: &mut PgConnection,
     access: &Access,
@@ -543,6 +551,11 @@ async fn change_tiles(
         let color = tile["color"].as_str();
         let (layouts, overrides) = (object("layouts")?, object("filters_overrides")?);
         let show_description = tile["show_description"].as_bool();
+        let button = tiles::button(&tile["button_tile"])?;
+        let widget = tiles::widget(&tile["widget"], tile["id"].is_null())?;
+        let group = tiles::group_key(tile)?;
+        let has_group = group.is_some();
+        let group = group.flatten();
         let changed = if tile["deleted"] == true {
             sqlx::query("DELETE FROM dashboard_tiles WHERE dashboard_id = $1 AND id = $2")
                 .bind(dashboard)
@@ -555,7 +568,10 @@ async fn change_tiles(
                     color = CASE WHEN $4 THEN $5 ELSE color END,
                     filters_overrides = coalesce($6, filters_overrides),
                     show_description = coalesce($7, show_description),
-                    text_body = CASE WHEN text_body IS NULL THEN NULL ELSE coalesce($8, text_body) END
+                    text_body = CASE WHEN text_body IS NULL THEN NULL ELSE coalesce($8, text_body) END,
+                    button = CASE WHEN button IS NULL THEN NULL ELSE coalesce($9, button) END,
+                    widget = widget || coalesce($10, '{}'::jsonb),
+                    group_key = CASE WHEN $11 THEN $12 ELSE group_key END
                  WHERE dashboard_id = $1 AND id = $2",
             )
             .bind(dashboard)
@@ -566,18 +582,30 @@ async fn change_tiles(
             .bind(overrides)
             .bind(show_description)
             .bind(text)
+            .bind(button)
+            .bind(widget)
+            .bind(has_group)
+            .bind(group)
             .execute(&mut *connection)
             .await?
         } else {
             let insight = tile["insight"].as_i64().or(tile["insight"]["id"].as_i64());
-            if text.is_some() == insight.is_some() {
-                return Err(invalid("A new tile needs a text or an insight."));
+            let contents = [
+                text.is_some(),
+                insight.is_some(),
+                button.is_some(),
+                widget.is_some(),
+            ];
+            if contents.into_iter().filter(|is_given| *is_given).count() != 1 {
+                let detail = "A new tile needs a text, an insight, a button or a widget.";
+                return Err(invalid(detail));
             }
             sqlx::query(
                 "INSERT INTO dashboard_tiles (team_id, dashboard_id, insight_id, text_body,
-                    layouts, color, filters_overrides, show_description)
+                    layouts, color, filters_overrides, show_description, button, widget,
+                    group_key)
                  SELECT $1, $2, $3, $4, coalesce($5, '{}'::jsonb), $6,
-                    coalesce($7, '{}'::jsonb), coalesce($8, false)
+                    coalesce($7, '{}'::jsonb), coalesce($8, false), $9, $10, $11
                  WHERE $3::bigint IS NULL OR EXISTS (SELECT FROM insights
                     WHERE id = $3 AND team_id = $1 AND deleted_at IS NULL)
                  ON CONFLICT (dashboard_id, insight_id) DO UPDATE SET layouts = excluded.layouts",
@@ -590,6 +618,9 @@ async fn change_tiles(
             .bind(color)
             .bind(overrides)
             .bind(show_description)
+            .bind(button)
+            .bind(widget)
+            .bind(group)
             .execute(&mut *connection)
             .await?
         };
@@ -620,7 +651,8 @@ async fn change(context: &Context, access: &Access, id: i64, body: &Body) -> Res
             pinned = coalesce($4, pinned), filters = coalesce($5, filters),
             variables = coalesce($6, variables), tags = coalesce($7, tags),
             deleted_at = CASE $8 WHEN true THEN coalesce(deleted_at, now())
-                WHEN false THEN NULL ELSE deleted_at END, updated_at = now()
+                WHEN false THEN NULL ELSE deleted_at END,
+            customization = customization || coalesce($9, '{}'::jsonb), updated_at = now()
          WHERE id = $1",
     )
     .bind(id)
@@ -631,6 +663,7 @@ async fn change(context: &Context, access: &Access, id: i64, body: &Body) -> Res
     .bind(body.object("variables")?)
     .bind(body.tags()?)
     .bind(deleted)
+    .bind(tiles::customization(body)?)
     .execute(&mut *transaction)
     .await?;
     if deleted == Some(true) && body.flag("delete_insights")? == Some(true) {
@@ -660,6 +693,10 @@ async fn change(context: &Context, access: &Access, id: i64, body: &Body) -> Res
         "tags",
         "deleted",
         "tiles",
+        "groups",
+        "group_display",
+        "grid_spacing",
+        "layout_compaction",
     ];
     let fields: Vec<_> = known
         .into_iter()
@@ -716,6 +753,45 @@ async fn delete(
     let body = Body(Map::from_iter([("deleted".to_owned(), true.into())]));
     change(&context, &access, id, &body).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Deletes up to 100 dashboards, `ids`. With `delete_insights` also the insights that are on
+/// no other one. Those that do not exist are in `skipped`.
+#[utoipa::path(post, path = "/api/projects/{team_id}/dashboards/bulk_delete/",
+    operation_id = "deleteDashboards", tag = TAG, params(("team_id" = i64, Path)),
+    request_body = Object,
+    responses((status = 200, body = Object), (status = 400, body = ErrorBody)))]
+async fn bulk_delete(
+    State(context): State<Context>,
+    Params(team): Params<i64>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<Value>, ApiError> {
+    let access = access(&context, &headers, team, WRITE).await?;
+    let mut ids = body.ids("ids")?.unwrap_or_default();
+    let mut seen = std::collections::HashSet::new();
+    ids.retain(|id| seen.insert(*id));
+    if ids.is_empty() || ids.len() > 100 {
+        let detail = "Between 1 and 100 ids are needed.";
+        return Err(ApiError::invalid("ids", detail));
+    }
+    let with_insights = body.flag("delete_insights")?.unwrap_or(false);
+    let fields = json!({"deleted": true, "delete_insights": with_insights});
+    let fields = Body(fields.as_object().cloned().unwrap_or_default());
+    let (mut deleted, mut skipped) = (Vec::new(), Vec::new());
+    for id in ids {
+        match change(&context, &access, id, &fields).await {
+            Ok(()) => deleted.push(id),
+            Err(ApiError::NotFound) => {
+                skipped.push(json!({"id": id, "reason": "Dashboard not found"}));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    // Everybody who may delete dashboards may delete insights too, so none is left out.
+    Ok(Json(
+        json!({"deleted": deleted, "skipped": skipped, "skipped_insights": []}),
+    ))
 }
 
 /// Moves the tile in `tile.id` to the dashboard `to_dashboard`.
@@ -985,16 +1061,12 @@ async fn transfer(
     .await?;
     let insight = insight.ok_or(ApiError::NotFound)?;
     if from != to || insight.is_none() {
-        copy_row(&mut transaction, access.owner, tile, to, insight).await?;
-        // Its old place means nothing on the other dashboard, so it goes to the end.
-        sqlx::query(
-            "UPDATE dashboard_tiles SET layouts = '{}' WHERE id = (SELECT max(id)
-             FROM dashboard_tiles WHERE dashboard_id = $1 AND insight_id IS NOT DISTINCT FROM $2)",
-        )
-        .bind(to)
-        .bind(insight)
-        .execute(&mut *transaction)
-        .await?;
+        let copy = copy_row(&mut transaction, access.owner, tile, to, insight).await?;
+        // Its place and group mean nothing on the other dashboard, so it goes to the end.
+        sqlx::query("UPDATE dashboard_tiles SET layouts = '{}', group_key = NULL WHERE id = $1")
+            .bind(copy)
+            .execute(&mut *transaction)
+            .await?;
         if remove {
             sqlx::query("DELETE FROM dashboard_tiles WHERE id = $1")
                 .bind(tile)

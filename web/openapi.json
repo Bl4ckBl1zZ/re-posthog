@@ -6352,6 +6352,56 @@
         }
       }
     },
+    "/api/projects/{team_id}/dashboards/bulk_delete/": {
+      "post": {
+        "tags": [
+          "dashboards"
+        ],
+        "summary": "Deletes up to 100 dashboards, `ids`. With `delete_insights` also the insights that are on\nno other one. Those that do not exist are in `skipped`.",
+        "operationId": "deleteDashboards",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{team_id}/dashboards/create_from_template_json/": {
       "post": {
         "tags": [

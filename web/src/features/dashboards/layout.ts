@@ -25,12 +25,12 @@ function clean(box: Partial<Box>): Box {
 }
 
 /** Where each tile stands. Those without a place go below the others, two in a row. */
-export function placeTiles(tiles: readonly Pick<Tile, 'id' | 'layouts' | 'text'>[]): Placed[] {
+export function placeTiles(tiles: readonly Pick<Tile, 'id' | 'layouts' | 'text' | 'button_tile'>[]): Placed[] {
   const placed = tiles.filter(({ layouts }) => layouts.sm).map(({ id, layouts }) => ({ id, ...clean(layouts.sm ?? {}) }))
   const end = Math.max(0, ...placed.map(({ y, h }) => y + h))
-  for (const { id, layouts, text } of tiles) {
+  for (const { id, layouts, text, button_tile } of tiles) {
     if (layouts.sm) continue
-    const size = text ? { w: COLUMNS, h: 1 } : DEFAULT
+    const size = text ? { w: COLUMNS, h: 1 } : button_tile ? { w: DEFAULT.w, h: 1 } : DEFAULT
     let box = { id, x: 0, y: end, ...size }
     while (placed.some((other) => overlap(box, other))) {
       box = box.x + box.w * 2 <= COLUMNS ? { ...box, x: box.x + box.w } : { ...box, x: 0, y: box.y + 1 }

@@ -205,12 +205,49 @@ async fn rows_lost_again_wait_again() {
     assert_eq!((s.clean(52).await, s.files().await.len()), (0, 0));
 }
 
+/// Some rows were lost and later others, while a third recording is still there.
+#[tokio::test]
+async fn parts_lost_later_wait_themselves() {
+    let s = setup().await;
+    let uploads: Vec<_> = ["a", "b", "c", "d"]
+        .iter()
+        .map(|session| upload(&s.team, session, &json!([click(now())])))
+        .collect();
+    s.store(&uploads).await;
+    let (file, rows) = (s.files().await[0].clone(), s.rows().await);
+    let is_erased = |n: usize| {
+        let range = rows[n].offset as usize..(rows[n].offset + rows[n].length) as usize;
+        content(&s, &file)[range].iter().all(|byte| *byte == 0)
+    };
+    let state = || (0..4).map(is_erased).collect::<Vec<_>>();
+    delete(&s, "a").await;
+    s.lose("replay_blocks", "session_id = 'b'").await;
+    s.erase(25).await;
+    assert_eq!(state(), [true, false, false, false]);
+    s.lose("replay_blocks", "session_id = 'c'").await;
+    // Looked at in between: the first one still ends on time, and the other one waits.
+    s.clean(20).await;
+    for (days, expected) in [
+        (30, [true, false, false, false]),
+        (32, [true, true, false, false]),
+        (61, [true, true, false, false]),
+        (63, [true, true, true, false]),
+    ] {
+        s.erase(days * 24).await;
+        assert_eq!(state(), expected, "{days}");
+        assert_eq!(s.played("d").await, lines(&uploads[3]));
+    }
+    s.clean(100).await;
+    s.erase(100 * 24).await;
+    assert_eq!(s.played("d").await, lines(&uploads[3]));
+}
+
 /// Some rows were missing for a while when the others were lost too.
 #[tokio::test]
 async fn a_later_loss_waits_longer() {
     for cleaned in [true, false] {
         let s = setup().await;
-        let (file, _) = shared_file(&s).await;
+        let (file, rows) = shared_file(&s).await;
         delete(&s, "a").await;
         s.lose("replay_blocks", "session_id = 'c'").await;
         s.erase(25).await;
@@ -221,9 +258,14 @@ async fn a_later_loss_waits_longer() {
             s.clean(start).await;
         }
         s.erase(32 * 24).await;
-        assert_eq!(content(&s, &file), before);
+        // The first one is over, unless the whole file was seen without rows before.
+        let end = match cleaned {
+            true => before.len(),
+            false => (rows[1].offset + rows[1].length) as usize,
+        };
+        assert_eq!(content(&s, &file), before[..end]);
         assert_eq!(s.clean(start + 29).await, 1);
-        assert_eq!(content(&s, &file), before);
+        assert_eq!(content(&s, &file), before[..end]);
         assert_eq!((s.clean(start + 31).await, s.files().await.len()), (0, 0));
     }
 }

@@ -491,6 +491,8 @@ pub const PRODUCT: &[Spec] = &[
             side("posthog_dashboard", "id", "dashboard_id"),
             side("posthog_dashboarditem", "id", "insight_id"),
             side("posthog_text", "id", "text_id"),
+            side("posthog_buttontile", "id", "button_tile_id"),
+            side("posthog_dashboardwidget", "id", "widget_id"),
         ],
         make: tile,
         target: Target {
@@ -1343,6 +1345,31 @@ fn insight(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     }))
 }
 
+/// How tiles are grouped. The titles of groups had a place of their own before.
+fn customization(old: &Value) -> Value {
+    let mut out = json!({});
+    for key in [
+        "tile_spacing",
+        "layout_compaction",
+        "group_display",
+        "groups",
+    ] {
+        if let Some(value) = old.get(key).filter(|value| !value.is_null()) {
+            out[key] = value.clone();
+        }
+    }
+    for (key, title) in old["group_titles"].as_object().into_iter().flatten() {
+        if !out["groups"].is_object() {
+            out["groups"] = json!({});
+        }
+        if !out["groups"][key].is_object() {
+            out["groups"][key] = json!({});
+        }
+        out["groups"][key]["title"] = title.clone();
+    }
+    out
+}
+
 fn dashboard(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     if !is_live(old) {
         return Vec::new();
@@ -1357,6 +1384,7 @@ fn dashboard(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "pinned": old.is("pinned"),
         "filters": or_empty(filters),
         "variables": old.or("variables", json!({})),
+        "customization": customization(old.get("customization")),
         "tags": cx.tags(old, "dashboard_id", "object_id", "dashboard"),
         "created_by": old.get("created_by_id"),
         "created_at": old.time(&["created_at"]),
@@ -1372,24 +1400,39 @@ fn tile(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     let team = dashboard.get("team_id").clone();
     let insight = cx.side("posthog_dashboarditem", "id", old).first();
     let text = cx.side("posthog_text", "id", old).first();
+    let button = cx.side("posthog_buttontile", "id", old).first();
+    let widget = cx.side("posthog_dashboardwidget", "id", old).first();
     let mut lost = None;
     match insight {
         Some(insight) if !is_live(insight) => return Vec::new(),
         Some(insight) if insight.get("team_id") != &team => {
             lost = Some("show an insight of another environment. They were not copied");
         }
-        None if text.is_none() => {
+        None if text.is_none() && button.is_none() && widget.is_none() => {
             lost = Some("are of a kind that the new instance does not have. They were not copied");
         }
         _ => {}
     }
+    // Only one of them, as in the source.
+    let body = text
+        .filter(|_| insight.is_none())
+        .map(|text| text.any_text(&["body"]).to_owned());
+    let button = button.filter(|_| insight.is_none() && body.is_none());
+    let widget = widget.filter(|_| insight.is_none() && body.is_none() && button.is_none());
+    let button = button.map(|button| {
+        json!({"url": button.any_text(&["url"]), "text": button.any_text(&["text"]),
+            "placement": button.or("placement", json!("left")),
+            "style": button.or("style", json!("primary"))})
+    });
+    let widget = widget.map(|widget| {
+        json!({"widget_type": widget.any_text(&["widget_type"]),
+            "name": widget.any_text(&["name"]), "description": widget.any_text(&["description"]),
+            "config": widget.or("config", json!({}))})
+    });
     if let Some(reason) = lost {
         cx.notes.add(Warning, "", reason, old.id("id"));
         return Vec::new();
     }
-    let body = text
-        .filter(|_| insight.is_none())
-        .map(|text| text.any_text(&["body"]).to_owned());
     let insight = insight.map(|insight| insight.get("id").clone());
     let overrides = convert_tile_overrides(old.get("filters_overrides"));
     let overrides = cx.converted(&old.id("id"), overrides);
@@ -1399,6 +1442,10 @@ fn tile(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "dashboard_id": old.get("dashboard_id"),
         "insight_id": insight,
         "text_body": body,
+        "button": button,
+        "widget": widget,
+        "group_key": old.text("group_key").filter(|key| !key.is_empty()),
+        "show_description": old.is("show_description"),
         "layouts": old.or("layouts", json!({})),
         "color": old.get("color"),
         "filters_overrides": or_empty(overrides),
