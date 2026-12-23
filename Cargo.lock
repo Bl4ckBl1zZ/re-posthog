@@ -410,6 +410,7 @@ name = "app-deletion"
 version = "0.1.0"
 dependencies = [
  "app-core",
+ "app-ingest",
  "app-persons",
  "app-replay",
  "async-trait",
@@ -418,6 +419,7 @@ dependencies = [
  "http-body-util",
  "serde",
  "serde_json",
+ "siphasher 1.0.5",
  "sqlx",
  "tempfile",
  "tokio",

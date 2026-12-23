@@ -252,17 +252,22 @@ not bring the events back. `migrate close` removes these hashes earlier. More:
 
 A project, an environment or an organisation that someone deletes is gone at once for everyone.
 Its data stays for 24 hours, and events that apps still send are stored too, so that nothing is
-missing if it comes back. Until then an instance admin can bring it back with `POST /api/instance/deletions/<id>/cancel/`; the list is at `GET /api/instance/deletions/`.
+missing if it comes back. Until then an instance admin can bring it back with
+`POST /api/instance/deletions/<id>/cancel/`; the list is at `GET /api/instance/deletions/`.
 
 Then the job `data.delete_due` deletes everything with the ids of its environments from Postgres,
 ClickHouse and the files, and counts what is left. The state is `done` only if that is nothing. If
-the server stops or a database is away, it goes on later. It waits while a migration is open.
+the server stops or a database is away, it goes on later. It waits while a migration is open, and
+while events that may be of the project are set aside on the disk. That is some minutes, but as long
+as it takes if they are of a newer version of the server.
 
 - The first environment of a project cannot be deleted while it has others, because the dashboards
   and insights of the whole project are kept with it. Delete the project instead.
 - Recordings can no longer be opened at once. Their files are erased within 7 days.
 - The disk log keeps what was sent for about two days after it was processed. Nothing reads the
   events of a deleted project from there again.
+- Damaged events that nobody can read any more stay for up to 30 days:
+  [Events that cannot be read](#events-that-cannot-be-read).
 - Backups keep the data until they expire. Files that a batch export wrote elsewhere stay there.
 - The row in the list stays, with the name of the project and the id of the user.
 

@@ -100,6 +100,7 @@ pub(crate) async fn erase(
     for stream in [Stream::Events, Stream::Replay, Stream::Logs] {
         settled(context, stream, stop).await?;
     }
+    nothing_set_aside(context).await?;
     lock.flush(context).await?;
     for team in &deletion.team_ids {
         app_replay::delete_team(context, stop, TeamId(*team)).await?;
@@ -274,6 +275,22 @@ async fn settled(
         }
     }
     Err(retry("data is waiting to be stored"))
+}
+
+/// Events can also wait in files outside the log. Those of teams that are gone are dropped
+/// soon, but not while nothing can be stored, so this is asked again by the next run. The
+/// tokens of what is deleted are gone too: any token without a team can be one of them.
+async fn nothing_set_aside(context: &Context) -> Result<(), JobError> {
+    let directory = context.config.data_dir.clone();
+    let found = tokio::task::spawn_blocking(move || app_ingest::set_aside(&directory));
+    let found = found.await.map_err(retry)?.map_err(retry)?;
+    for token in found.unwrap_or_default().keys() {
+        let team = context.teams.by_token_to_store(token).await;
+        if team.map_err(retry)?.is_none() {
+            return Err(retry("events that are set aside are still on the disk"));
+        }
+    }
+    Ok(())
 }
 
 /// Rows of one table that belong to what is deleted.

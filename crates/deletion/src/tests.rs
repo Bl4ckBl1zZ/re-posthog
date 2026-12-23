@@ -129,7 +129,9 @@ async fn fill(context: &Context, team: &Team) {
 
 #[tokio::test]
 async fn everything_of_a_project_goes_and_nothing_else() {
-    let (context, team, other) = start().await;
+    let (mut context, team, other) = start().await;
+    // The jobs of a server in another test take away what they are done with.
+    let shared = use_own_clickhouse(&mut context).await;
     fill(&context, &team).await;
     fill(&context, &other).await;
     let project = What::Project(team.project_id.0);
@@ -180,6 +182,7 @@ async fn everything_of_a_project_goes_and_nothing_else() {
     assert_eq!(persons, 1);
     assert!(check(&context, &theirs, &theirs_ids).await.is_err());
     assert!(!postgres_tables(&context, &theirs).await.unwrap().is_empty());
+    drop_own_clickhouse(&context, &shared).await;
 }
 
 #[tokio::test]
@@ -219,6 +222,51 @@ async fn old_values_of_settings_go_with_their_project() {
     let clean = "DELETE FROM migration_replaced WHERE name = 'of $T'";
     sql(&context, clean, &team).await;
     sql(&context, clean, &other).await;
+}
+
+/// A file of events that are set aside, as the ingestion writes it.
+fn set_aside(directory: &std::path::Path, name: &str, token: &str) {
+    use std::hash::Hasher as _;
+
+    let header = serde_json::json!({
+        "token": token, "batch": name, "log_batch": name, "records": [[1, 5]],
+    });
+    let content = format!("{header}\nevent");
+    let mut sum = siphasher::sip::SipHasher24::new();
+    sum.write(content.as_bytes());
+    let mut file = sum.finish().to_le_bytes().to_vec();
+    file.extend(content.as_bytes());
+    std::fs::create_dir_all(directory).unwrap();
+    std::fs::write(directory.join(name), file).unwrap();
+}
+
+#[tokio::test]
+async fn it_is_done_only_without_events_that_are_set_aside() {
+    let (mut context, team, _) = start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = app_core::config::Config::clone(&context.config);
+    config.data_dir = directory.path().to_owned();
+    context.config = std::sync::Arc::new(config);
+    let parked = directory.path().join("ingest/parked");
+    // Nobody waits for those of a project that is there.
+    let known = &app_core::testing::teams()[0].api_token;
+    set_aside(&parked, "known", known);
+    set_aside(&parked, "gone", &team.api_token);
+    let found = app_ingest::set_aside(directory.path()).unwrap().unwrap();
+    assert_eq!(found.len(), 2);
+
+    fill(&context, &team).await;
+    let asked = ask(&context, What::Project(team.project_id.0));
+    let asked = asked.await.unwrap();
+    // The second time like after a stop: the rows with the token are gone.
+    for _ in 0..2 {
+        assert!(run(&context, asked.id).await.is_err());
+        assert_eq!(state(&context, asked.id).await.state, State::Running);
+    }
+    std::fs::remove_file(parked.join("gone")).unwrap();
+    run(&context, asked.id).await.unwrap();
+    assert_eq!(state(&context, asked.id).await.state, State::Done);
+    assert!(parked.join("known").exists());
 }
 
 #[tokio::test]
@@ -595,7 +643,8 @@ async fn neighbours_with_similar_ids_keep_everything_in_s3() {
     delete_one_after_the_other(std::sync::Arc::new(blobs)).await;
 }
 
-async fn own_clickhouse(context: &Context) -> ClickHouse {
+/// Returns the one that all tests share.
+async fn use_own_clickhouse(context: &mut Context) -> ClickHouse {
     let database = format!("deletion_{}", uuid::Uuid::new_v4().simple());
     let create = context
         .clickhouse
@@ -606,16 +655,20 @@ async fn own_clickhouse(context: &Context) -> ClickHouse {
     app_core::schema::migrate_clickhouse(&context.postgres, &own)
         .await
         .unwrap();
-    own
+    context.clickhouse_read = own.clone();
+    std::mem::replace(&mut context.clickhouse, own)
+}
+
+async fn drop_own_clickhouse(context: &Context, shared: &ClickHouse) {
+    let drop = format!("DROP DATABASE {} SYNC", context.clickhouse.database());
+    shared.statement(drop).execute().await.unwrap();
 }
 
 async fn delete_one_after_the_other(blobs: std::sync::Arc<dyn BlobStore>) {
     // Its own tables: a server that another test runs works on all that it finds. Sessions
     // that no event has, such as those here, it takes away.
     let mut context = context();
-    let clickhouse = own_clickhouse(&context).await;
-    let shared = std::mem::replace(&mut context.clickhouse, clickhouse.clone());
-    context.clickhouse_read = clickhouse;
+    let shared = use_own_clickhouse(&mut context).await;
     let schema = format!("t_{}", uuid::Uuid::new_v4().simple());
     let create = format!("CREATE SCHEMA {schema}");
     let create = sqlx::query(sqlx::AssertSqlSafe(create)).execute(&context.postgres);
@@ -762,6 +815,5 @@ async fn delete_one_after_the_other(blobs: std::sync::Arc<dyn BlobStore>) {
     let drop = format!("DROP SCHEMA {schema} CASCADE");
     let drop = sqlx::query(sqlx::AssertSqlSafe(drop)).execute(&context.postgres);
     drop.await.unwrap();
-    let drop = format!("DROP DATABASE {} SYNC", context.clickhouse.database());
-    shared.statement(drop).execute().await.unwrap();
+    drop_own_clickhouse(&context, &shared).await;
 }
