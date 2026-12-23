@@ -124,3 +124,15 @@ test('tells how to connect an assistant', async () => {
   renderApp('/project/1/ai/mcp')
   expect((await screen.findAllByText(/\/mcp$/)).length).toBeGreaterThan(0)
 })
+
+test('leaves out test users if the project says so, until somebody wants to see them', async () => {
+  const { user, world } = renderApp('/project/1/ai', (start) => {
+    start.organizations[0]!.teams[0]!.test_account_filters_default_checked = true
+  })
+  const asked = () => world.requests.filter(({ path }) => path.endsWith('/ai/overview/')).at(-1)?.query
+  const leaveOut = await screen.findByRole('switch', { name: 'Leave out internal and test users' })
+  await waitFor(() => expect(asked()).toContain('filter_test_accounts=true'))
+  expect(leaveOut.getAttribute('aria-checked')).toBe('true')
+  await user.click(leaveOut)
+  await waitFor(() => expect(asked()).not.toContain('filter_test_accounts'))
+})

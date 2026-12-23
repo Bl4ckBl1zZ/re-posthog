@@ -13054,6 +13054,8 @@ export interface operations {
                 model?: string;
                 /** @description Distinct id. */
                 user?: string;
+                /** @description Without the project's own people, as its filter for test accounts says. */
+                filter_test_accounts?: boolean;
                 errors?: boolean;
                 /** @description `$ai_generation` if left out. Also `$ai_feedback` and `$ai_metric`. */
                 event?: string;
@@ -13151,6 +13153,8 @@ export interface operations {
                 model?: string;
                 /** @description Distinct id. */
                 user?: string;
+                /** @description Without the project's own people, as its filter for test accounts says. */
+                filter_test_accounts?: boolean;
                 /** @description Only with an error. */
                 errors?: boolean;
             };
@@ -13204,6 +13208,8 @@ export interface operations {
                 model?: string;
                 /** @description Distinct id. */
                 user?: string;
+                /** @description Without the project's own people, as its filter for test accounts says. */
+                filter_test_accounts?: boolean;
                 limit?: number;
                 offset?: number;
             };
@@ -13257,6 +13263,8 @@ export interface operations {
                 model?: string;
                 /** @description Distinct id. */
                 user?: string;
+                /** @description Without the project's own people, as its filter for test accounts says. */
+                filter_test_accounts?: boolean;
                 errors?: boolean;
                 /** @description Part of the name or the id of a trace or session. */
                 search?: string;

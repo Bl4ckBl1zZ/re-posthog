@@ -12,6 +12,8 @@ interface ListSearch {
   to?: string | undefined
   model?: string | undefined
   user?: string | undefined
+  /** What the project says if it is missing. */
+  without_tests?: boolean | undefined
   errors?: boolean | undefined
   search?: string | undefined
   sort?: 'started' | 'cost' | 'latency' | 'tokens' | undefined
@@ -27,6 +29,7 @@ const main = createRoute({
     to: searchText(search.to),
     model: searchText(search.model),
     user: searchText(search.user),
+    without_tests: searchFlag(search.without_tests),
     errors: searchFlag(search.errors),
     search: searchText(search.search),
     sort: searchOneOf(search.sort, ['started', 'cost', 'latency', 'tokens']),

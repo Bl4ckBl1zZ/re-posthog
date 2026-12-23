@@ -149,6 +149,7 @@ export interface Filters {
   date_to: string | null
   model?: string | undefined
   user?: string | undefined
+  filter_test_accounts?: true | undefined
 }
 
 export interface Rows<T> {

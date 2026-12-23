@@ -93,7 +93,7 @@ These are others:
 | Insights cannot use tables of a data warehouse | No data warehouse | Such a series is an error | Send the data as events |
 | Charts: no choice of single days of the week | Not built in the editor | Copied settings are kept, and still count in the numbers | - |
 | Shared pages do not draw the limits of alerts | Visitors may not read alerts | The chart without the lines | A goal line at the limit |
-| The choice to leave out test users is not remembered from page to page, and AI observability cannot leave them out at all | Each page has it in its address | A page starts with what the project says, or without | "Leave them out of new insights and lists" (Settings, Filters) |
+| The choice to leave out test users is not remembered from page to page | Each page has it in its address | A page starts with what the project says, or without | "Leave them out of new insights and lists" (Settings, Filters) |
 | SQL insights: no heat map, scatter chart, box plot, bar of shares and number with its change | Not built | A table with a note above it. The settings are kept | Another way to draw it |
 | SQL insights: some looks are not drawn. Of charts: gaps, marks and lines of the axes, form of dates, look of the values and of goal lines, total in a pie or row, settings of a pie. Of tables: columns that stay in view, rows and columns swapped | Rarely used | Our own looks in these places. The settings are kept | - |
 | Other insights: some looks are not drawn. Curves of retention, colours by the change of a number, names on the lines, breakdown values stacked in one bar, and second axis of stickiness | Rarely used | Our own looks in these places. The page of the insight names them, `migrate check` counts them, and the settings are kept | - |

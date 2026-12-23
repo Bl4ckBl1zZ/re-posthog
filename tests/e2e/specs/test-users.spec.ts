@@ -21,6 +21,8 @@ test("what is new leaves out internal and test users, once the project says so",
   });
   // Two customers, and one of the team who looks three times.
   await data.capture([visit("bob", 1), visit("cid", 2), visit("ann", 3, { staff: "yes" }), visit("ann", 3, { staff: "yes" }), visit("ann", 3, { staff: "yes" })]);
+  const ask = (person: string, properties: object = {}) => ({ event: "$ai_generation", distinct_id: person, timestamp: new Date(now - HOUR), properties: { $ai_trace_id: `by-${person}`, $ai_model: "small-model", ...properties } });
+  await data.capture([ask("bob"), ask("ann", { staff: "yes" })]);
 
   await page.goto(`${project}/insights/new`);
   const leaveOut = page.getByRole("switch", { name: LEAVE_OUT });
@@ -53,6 +55,13 @@ test("what is new leaves out internal and test users, once the project says so",
   await expect(leaveOut).not.toBeChecked();
   await leaveOut.click();
   await expect(page.getByRole("region", { name: "Summary" }).getByRole("button", { name: /^Visitors 2/ })).toBeVisible();
+
+  await page.goto(`${project}/ai?view=generations`);
+  await expect(leaveOut).toBeChecked();
+  const calls = page.getByRole("cell", { name: "small-model" });
+  await expect(calls).toHaveCount(1);
+  await leaveOut.click();
+  await expect(calls).toHaveCount(2);
 
   await page.goto(`${project}/activity/explore`);
   await expect(leaveOut).toBeChecked();
