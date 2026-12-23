@@ -1,0 +1,87 @@
+# Measures the budgets of docs/architecture.md on machines that nobody else uses, only
+# with made-up events. By hand, since it takes about two hours of runner time in all:
+#   gh workflow run budget.yml --ref <branch>
+# Two machines measure at the same time, so that one odd result shows. The reports are
+# in the summary of the run. See docs/operations.md, Resources.
+name: Budget
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Length of each part
+        default: '10'
+permissions:
+  contents: read
+concurrency:
+  group: budget
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # The same image as in images.yml.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          SOURCE_DATE_EPOCH: 315532800
+        with:
+          context: .
+          load: true
+          tags: analytics:test
+          provenance: false
+          cache-from: type=gha,scope=image-amd64
+          cache-to: type=gha,scope=image-amd64,mode=max
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo build --release --locked -p app-tests --bins
+      - name: Take the server out of the image
+        run: |
+          mkdir release
+          docker cp "$(docker create analytics:test)":/analytics release/analytics
+          cp target/release/load{gen,check} release/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release
+          retention-days: 1
+  measure:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      LANE: budget
+      LANE_PORT_FIRST: '20000'
+      BUILT: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 26.15.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: target/release
+      - run: chmod +x target/release/*
+      - name: Measure
+        env:
+          MINUTES: ${{ inputs.minutes }}
+        run: |
+          lscpu | head -20; free -m; df -h /
+          export LANE_DIR=$RUNNER_TEMP/lane
+          mkdir -p "$LANE_DIR"
+          bash tools/test/run budget --minutes "$MINUTES"
+      - if: always()
+        run: cat "$RUNNER_TEMP"/lane/results/budget/*/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: budget-${{ matrix.run }}
+          path: |
+            ${{ runner.temp }}/lane/results
+            !**/ledger.bin
+          retention-days: 14
