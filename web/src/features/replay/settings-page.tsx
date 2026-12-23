@@ -123,7 +123,7 @@ function Settings({ saved, disabled }: { saved: RecordingSettings; disabled: boo
         <Panel title="Storage">
           <TextField
             label="Keep recordings for (days)"
-            hint="Applies to new recordings: those that are here keep the day on which they end. Those in playlists stay."
+            hint="Applies to new recordings: those that are here keep the day on which they end. To delete old ones, choose the dates in the list, tick them and press “Delete”. Those in playlists stay."
             type="number"
             min={1}
             max={3650}
