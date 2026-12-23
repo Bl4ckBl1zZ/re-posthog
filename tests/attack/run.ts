@@ -9,6 +9,7 @@ import { finish, image, minutes, only, quick, seed } from "../../tools/test/lib/
 import { Sampler } from "../../tools/test/lib/sampler.ts";
 import { LOAD_FLAGS, seedAccounts, seedFlags, seedSession } from "../../tools/test/lib/seed.ts";
 import { port, results, run, SERVICES } from "../../tools/test/lib/stack.ts";
+import { access } from "./access.ts";
 import { backends } from "./backend.ts";
 import type { Case } from "./case.ts";
 import { ALL, hold, MOST } from "./cases/slow.ts";
@@ -108,6 +109,15 @@ try {
     tried.problems.push(...(await otherDomain(client.now, b, member.cookie, member.apiKey)));
     problems.push(...tried.problems);
     console.log(`${clock()} rules of an organisation: ${tried.asked} requests, ${tried.problems.length} problems`);
+
+    const limited = await access(stack, client.now, routes, await makeWorld(stack, client.now, origin, "limited"), origin);
+    problems.push(...limited.problems);
+    for (const [kind, count] of Object.entries(limited.tried)) {
+      const same = limited.unproven[kind];
+      facts.push([`${kind}: routes tried / refused to the owner in the same way`, `${count} / ${same.length}${same.length ? `: ${same.join(", ")}` : ""}`]);
+    }
+    facts.push(["attempts of members, admins and keys to get more rights", limited.climbs]);
+    console.log(`${clock()} limited access: ${Object.values(limited.tried).reduce((sum, count) => sum + count, 0)} requests, ${limited.climbs} attempts to get more rights, ${limited.problems.length} problems`);
     unproven = await parts.unproven();
     console.log(`${clock()} ${unproven.length} routes are not proven to refuse others`);
   }

@@ -115,6 +115,9 @@ belongs in `tests/attack/world.ts`; the report names ids that nothing was made f
   and no deletion of them may wait. Routes that refuse those who may in the same way are listed as not proven, such as
   for a body that does not fit; one that fits goes into `bodies` in `isolation.ts`. Then a member tries
   all that the settings of the organisation do not let members do (`rules.ts`).
+  Then every route of a project and an organisation is asked by those with limited access (`access.ts`): outside of a
+  private project, without the second factor, removed, and with keys for something else. Members, admins and keys also try
+  to get more rights. The report has the number of routes for each, and those that also refused the owner in the same way.
 - *Routes*: each route, as nobody, with an invented key, and as a member without rights or with the public token. Bodies are large,
   deep, full of small values, packed bombs, of the wrong type, broken, or good. No answer may be a 5xx, and no request may
   take more than 200 MB. The report lists what takes the most memory for each byte.
