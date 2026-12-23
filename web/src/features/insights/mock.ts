@@ -135,8 +135,8 @@ export const mock: MockFeature = (world) => {
       ['InsightActorsQuery', 'FunnelsActorsQuery'].includes((source as QueryNode | undefined)?.kind ?? '') ? people : undefined,
   })
 
-  const find = (id: string | undefined) => {
-    const found = state.items.find((item) => (item.short_id === id || String(item.id) === id) && !item.deleted)
+  const find = (id: string | undefined, deletedToo = false) => {
+    const found = state.items.find((item) => (item.short_id === id || String(item.id) === id) && (deletedToo || !item.deleted))
     if (!found) throw fail(404, 'not_found', 'Not found.')
     return found
   }
@@ -179,9 +179,9 @@ export const mock: MockFeature = (world) => {
     },
     'GET /api/projects/:team/insights/:id/': ({ params }) => find(params.id),
     'PATCH /api/projects/:team/insights/:id/': ({ params, body }) => {
-      const item = find(params.id)
+      const item = find(params.id, body.deleted === false)
       Object.assign(item, body)
-      log(item, body.deleted ? 'deleted' : 'updated', Object.keys(body))
+      log(item, body.deleted === undefined ? 'updated' : body.deleted ? 'deleted' : 'restored', Object.keys(body))
       return item
     },
   }

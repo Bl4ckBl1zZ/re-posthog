@@ -149,12 +149,22 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
       if (changes.query || changes.favorited !== undefined) toast.error('Could not save', error.message)
     },
   })
+  const setDeleted = async (deleted: boolean) => {
+    await updateInsight(teamId, insight?.short_id ?? '', { deleted })
+    void refreshLists()
+    void client.invalidateQueries({ queryKey: ['dashboards', teamId] })
+  }
+  // This page is gone when someone clicks it.
+  const undoDelete = () => {
+    setDeleted(false).then(
+      () => toast.success('Insight restored'),
+      (error: Error) => toast.error('Could not restore the insight', error.message),
+    )
+  }
   const remove = useMutation({
-    mutationFn: () => updateInsight(teamId, insight?.short_id ?? '', { deleted: true }),
+    mutationFn: () => setDeleted(true),
     onSuccess: async () => {
-      void refreshLists()
-      void client.invalidateQueries({ queryKey: ['dashboards', teamId] })
-      toast.success('Insight deleted')
+      toast.undoable('Insight deleted', undoDelete)
       await navigate({ to: '/project/$teamId/insights', params: { teamId }, ignoreBlocker: true })
     },
   })
