@@ -1,0 +1,10 @@
+posthog[otel]==8.20.1
+openai
+anthropic
+langchain-core
+langchain-openai
+langchain-anthropic
+opentelemetry-sdk
+opentelemetry-exporter-otlp-proto-http
+opentelemetry-instrumentation-openai-v2>=2.0b0
+opentelemetry-instrumentation-anthropic

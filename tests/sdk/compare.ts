@@ -15,7 +15,7 @@ const PERSON = ["$set", "$set_once", "$unset"];
 const show = (value: unknown) => JSON.stringify(value)?.slice(0, 120);
 
 /** `late`: ms between the first and the accepted attempt. */
-function compareEvent(wire: WireEvent, stored: StoredEvent, late: number): string[] {
+export function compareEvent(wire: WireEvent, stored: StoredEvent, late: number): string[] {
   const problems: string[] = [];
   if (wire.event !== stored.event) problems.push(`name ${show(wire.event)} became ${show(stored.event)}`);
   if (wire.distinct_id !== stored.distinct_id) problems.push(`distinct id ${show(wire.distinct_id)} became ${show(stored.distinct_id)}`);

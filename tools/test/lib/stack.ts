@@ -1,6 +1,6 @@
 // The whole product in three containers: Postgres, ClickHouse and one app binary,
-// on a small disk of their own, so that tests can cut the power, fill the disk and
-// limit CPU and memory of all three together.
+// each on a small disk of its own, so that tests can cut the power, fill the disks,
+// slow down the databases, move the clock and limit CPU and memory of all three together.
 import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { cpus } from "node:os";
@@ -63,7 +63,10 @@ export interface Options {
   env?: Record<string, string>;
   /** Directory served under /static/ by the stand-in. */
   assets?: string;
+  /** Of each service. Files take only what is written. */
   diskGb?: number;
+  /** Lets `setClock` work, with libfaketime. */
+  clock?: boolean;
   /** Limit for the three together. */
   limits?: { cpus: number; memoryMb: number };
 }
@@ -77,8 +80,10 @@ export interface Usage {
 }
 
 const dir = join(LANE_DIR, "stack");
+/** Below it, one mounted disk for each service. */
 const mount = join(dir, "disk");
-const image = join(dir, "disk.img");
+const diskOf = (service: Service) => join(mount, service);
+const imageOf = (service: Service) => join(dir, `${service}.img`);
 const name = (service: Service) => `${LANE}-test-${service}`;
 const network = `${LANE}-test`;
 const slice = `rwtest_${LANE}.slice`;
@@ -92,6 +97,7 @@ export class Stack {
   readonly url = `http://127.0.0.1:${port(0)}`;
   private options: Options;
   private killsBefore = 0;
+  private clock: string[] = [];
   private paths: Partial<Record<Service, string>> = {};
 
   private constructor(options: Options) {
@@ -122,11 +128,14 @@ export class Stack {
 
   private async create() {
     const { diskGb = 8, limits } = this.options;
-    mkdirSync(mount, { recursive: true });
-    await run("truncate", ["-s", `${diskGb}G`, image]);
-    await run("mkfs.ext4", ["-q", "-m", "0", image]);
-    await run("sudo", ["mount", "-o", "loop", image, mount]);
-    await run("sudo", ["mkdir", "-m", "777", join(mount, "postgres"), join(mount, "clickhouse"), join(mount, "app")]);
+    for (const service of SERVICES) {
+      mkdirSync(diskOf(service), { recursive: true });
+      await run("truncate", ["-s", `${diskGb}G`, imageOf(service)]);
+      await run("mkfs.ext4", ["-q", "-m", "0", imageOf(service)]);
+    }
+    await mountAll();
+    // The programs must not meet `lost+found`, and Postgres wants an empty directory.
+    for (const service of SERVICES) await run("sudo", ["mkdir", "-m", "777", join(diskOf(service), "data")]);
     const memory = limits ? `${limits.memoryMb}M` : "infinity";
     await run("sudo", [
       "systemctl", "set-property", "--runtime", slice,
@@ -147,13 +156,13 @@ export class Stack {
       this.container("postgres", "1g", [
         "--shm-size", "256m",
         "-e", "POSTGRES_USER=dev", "-e", "POSTGRES_PASSWORD=dev", "-e", "POSTGRES_DB=analytics",
-        "-v", `${mount}/postgres:/var/lib/postgresql`,
+        "-v", `${mount}/postgres/data:/var/lib/postgresql`,
         POSTGRES_IMAGE, "postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=60",
       ]),
       this.container("clickhouse", "3g", [
         "--ulimit", "nofile=262144:262144",
         "-e", "CLICKHOUSE_USER=dev", "-e", "CLICKHOUSE_PASSWORD=dev", "-e", "CLICKHOUSE_DB=analytics",
-        "-v", `${mount}/clickhouse:/var/lib/clickhouse`,
+        "-v", `${mount}/clickhouse/data:/var/lib/clickhouse`,
         "-v", `${config}:/etc/clickhouse-server/config.d/small.xml:ro`,
         CLICKHOUSE_IMAGE,
       ]),
@@ -171,14 +180,25 @@ export class Stack {
       CLICKHOUSE_PASSWORD: "dev",
       ...this.options.env,
     };
+    if (this.options.clock) {
+      const library = (await run("sh", ["-c", "ls /usr/lib/*/faketime/libfaketime.so.1"])).trim();
+      writeFileSync(join(dir, "clock"), "+0\n");
+      Object.assign(settings, {
+        LD_PRELOAD: "/faketime.so", FAKETIME_TIMESTAMP_FILE: "/clock/clock", FAKETIME_NO_CACHE: "1",
+        // As with a real clock that is set: timers go on.
+        FAKETIME_DONT_FAKE_MONOTONIC: "1",
+      });
+      this.clock = ["-v", `${library}:/faketime.so:ro`, "-v", `${dir}:/clock:ro`];
+    }
     const assets = this.options.assets ? ["-v", `${realpathSync(this.options.assets)}:/assets:ro`, "-e", "ASSETS_DIR=/assets"] : [];
     await this.container("app", "1g", [
       // Docker's default of 1024 is less than the connections of an overload.
       "--ulimit", "nofile=65536:65536",
       ...Object.entries(settings).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
       ...assets,
+      ...this.clock,
       "-p", `127.0.0.1:${port(0)}:8000`,
-      "-v", `${mount}/app:/data`,
+      "-v", `${mount}/app/data:/data`,
       "-v", `${realpathSync(this.options.binary)}:/server:ro`,
       // Any image with a recent glibc runs the binary; this one is here already.
       "--entrypoint", "/server", POSTGRES_IMAGE,
@@ -221,19 +241,20 @@ export class Stack {
 
   /** Makes the set-up durable. The Postgres image writes pg_hba.conf without fsync, so
    * a power cut seconds after its first start would leave it unusable. */
-  settle = () => run("sync", ["-f", mount]);
+  settle = () => Promise.all(SERVICES.map((service) => run("sync", ["-f", diskOf(service)])));
 
   /** Everything that was not fsynced is gone, as when the power fails: the file
    * system stops at once without writing its cache, then all processes are killed. */
   async cutPower() {
     const stop = "import fcntl,os,struct,sys;fcntl.ioctl(os.open(sys.argv[1],os.O_RDONLY),0x8004587D,struct.pack('I',2))";
-    await run("sudo", ["python3", "-c", stop, mount]);
+    await Promise.all(SERVICES.map((service) => run("sudo", ["python3", "-c", stop, diskOf(service)])));
     await Promise.all(SERVICES.map((service) => this.kill(service).catch(() => "")));
     await unmount();
-    await run("sudo", ["mount", "-o", "loop", image, mount]);
+    await mountAll();
   }
 
-  async fillDisk() {
+  async fillDisk(service: Service) {
+    const mount = diskOf(service);
     const free = async () => Number((await run("df", ["--output=avail", "-B1", mount])).split("\n")[1]);
     // Several times, because what is running frees some space again.
     for (let part = 0; part < 20; part++) {
@@ -245,8 +266,60 @@ export class Stack {
     throw new Error(`the disk still has ${await free()} bytes, so it is not full`);
   }
 
-  async freeDisk() {
-    await run("sudo", ["sh", "-c", `rm -f "${mount}"/filler* "${mount}"/rest*`]);
+  async freeDisks() {
+    await run("sudo", ["sh", "-c", `rm -f "${mount}"/*/filler* "${mount}"/*/rest*`]);
+  }
+
+  /** The service runs for a tenth of the time, so everything takes about ten times as
+   * long and stalls, until the work is done. */
+  async slowDown(services: Service[], work: () => Promise<unknown>) {
+    let ends = false;
+    const slow = async (service: Service) => {
+      while (!ends) {
+        await this.pause(service);
+        await sleep(1800);
+        await this.resume(service);
+        await sleep(200);
+      }
+    };
+    const slowing = services.map(slow);
+    try {
+      await work();
+    } finally {
+      ends = true;
+      await Promise.all(slowing);
+    }
+  }
+
+  /** Moves the clock of the app away from the real one. */
+  setClock(seconds: number) {
+    // In place: the container has this very file.
+    writeFileSync(join(dir, "clock"), `${seconds < 0 ? "" : "+"}${seconds}\n`);
+  }
+
+  /** New, empty databases. The app must not be running. */
+  async emptyDatabases() {
+    const sql = "DROP DATABASE analytics WITH (FORCE);\nCREATE DATABASE analytics;";
+    await run("docker", ["exec", "-i", name("postgres"), "psql", "-q", "-v", "ON_ERROR_STOP=1", "-U", "dev", "-d", "postgres"], sql);
+    await this.clickhouse("DROP DATABASE analytics SYNC; CREATE DATABASE analytics;");
+    // Its files belong to the databases that are gone.
+    await run("sudo", ["find", join(diskOf("app"), "data"), "-mindepth", "1", "-delete"]);
+  }
+
+  clickhouse = (text: string) =>
+    run("docker", ["exec", "-i", name("clickhouse"), "clickhouse-client", "--user", "dev", "--password", "dev", "-d", "default", "--multiquery"], text);
+
+  /** Both schemas as text, to compare them. */
+  async schema(): Promise<string> {
+    const postgres = await run("docker", ["exec", name("postgres"), "pg_dump", "-s", "-T", "public.test_ids", "-U", "dev", "analytics"]);
+    const applied = await this.sql("SELECT version, success FROM _sqlx_migrations ORDER BY version;");
+    const clickhouse = await this.clickhouse(
+      "SELECT create_table_query FROM system.tables WHERE database = 'analytics' ORDER BY name FORMAT TSVRaw; " +
+      "SELECT DISTINCT name FROM analytics.schema_migrations ORDER BY name FORMAT TSVRaw;",
+    );
+    // pg_dump writes a random word into each dump.
+    const lines = postgres.split("\n").filter((line) => !/^\\(un)?restrict /.test(line));
+    return [...lines, applied, clickhouse].join("\n");
   }
 
   sql = sql;
@@ -316,13 +389,18 @@ export const sql = (text: string) =>
   run("docker", ["exec", "-i", name("postgres"), "psql", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "dev", "-d", "analytics"], text);
 
 async function unmount() {
-  for (let attempt = 0; attempt < 100; attempt++) {
-    const mounted = await quiet("findmnt", ["-n", mount]);
-    if (!mounted) return;
-    await quiet("sudo", ["umount", mount]);
-    await sleep(100);
+  // `mount` itself was the one disk of an older version of this file.
+  for (const path of [...SERVICES.map(diskOf), mount]) {
+    for (let attempt = 0; await quiet("findmnt", ["-n", path]); attempt++) {
+      if (attempt === 100) throw new Error(`${path} is still in use`);
+      await quiet("sudo", ["umount", path]);
+      await sleep(100);
+    }
   }
-  throw new Error(`${mount} is still in use`);
+}
+
+async function mountAll() {
+  for (const service of SERVICES) await run("sudo", ["mount", "-o", "loop", imageOf(service), diskOf(service)]);
 }
 
 /** A place for results that the next sync does not delete. */

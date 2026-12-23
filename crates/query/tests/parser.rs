@@ -157,8 +157,12 @@ fn errors_say_where_and_what_to_do() {
              Use `SELECT arrayJoin(range(n))` for a series of numbers.",
         ),
         (
-            "select * from events final",
-            "`FINAL` is not supported. (line 1, column 22) Remove it: duplicates are always left out.",
+            "select <a href='x'>b</i> from events",
+            "Expected `a`, but found `i`. (line 1, column 23)",
+        ),
+        (
+            "select f'a{b' from events",
+            "A `{` in this text is not closed. (line 1, column 9) Add `}`.",
         ),
         (
             "select 1 settings max_threads = 1",

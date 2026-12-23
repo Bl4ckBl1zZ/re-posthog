@@ -76,6 +76,7 @@ export function PromptPage() {
           </div>
           <div className="flex flex-col gap-4">
             <Labels teamId={team.id} name={name} detail={data} version={shown.version} />
+            {data.referenced_by.length > 0 && <ContainedIn parents={data.referenced_by} />}
             <History versions={data.versions} shown={shown.version} />
           </div>
         </div>
@@ -127,7 +128,7 @@ function Editor({ teamId, saved }: { teamId: number; saved: Prompt }) {
     <Panel title={`Version ${saved.version}`} description={saved.version_description ?? 'The newest version'}>
       <UnsavedGuard when={isDirty && !publish.isPending} />
       <Form<{ note: string }> onSubmit={publish.mutate} error={publish.error}>
-        <Field label={isText ? 'Prompt' : 'Prompt (list of messages as JSON)'} name="prompt" hint={isText && 'Your app can fill in {{names}}.'}>
+        <Field label={isText ? 'Prompt' : 'Prompt (list of messages as JSON)'} name="prompt" hint={isText && 'Your app can fill in {{names}}. @@@prompt:name=tone|label=production@@@ puts in the prompt “tone”.'}>
           <TextArea required mono rows={14} value={prompt} onChange={(event) => setPrompt(event.target.value)} />
         </Field>
         <Field label="Configuration" name="config" hint='Optional JSON for your app, such as {"model": "…", "temperature": 0}. No secrets.'>
@@ -178,6 +179,23 @@ function Labels({ teamId, name, detail, version }: { teamId: number; name: strin
           </Button>
         </div>
       </Form>
+    </Panel>
+  )
+}
+
+function ContainedIn({ parents }: { parents: PromptDetail['referenced_by'] }) {
+  return (
+    <Panel title="Contained in" description="These prompts change with this one, unless they name a version.">
+      <ul aria-label="Contained in" className="flex flex-col gap-1">
+        {parents.map(({ name, label, version }) => (
+          <li key={`${name} ${label ?? version}`} className="wrap-anywhere">
+            <Link from="/project/$teamId/ai/prompts/$name" to="." params={(old) => ({ ...old, name })} search={{}} className="font-medium hover:underline">
+              {name}
+            </Link>{' '}
+            <span className="text-muted">{label === null ? `version ${version}` : `label ${label}`}</span>
+          </li>
+        ))}
+      </ul>
     </Panel>
   )
 }

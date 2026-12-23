@@ -459,6 +459,13 @@ pub fn build<'a>(
     if process && !reads_person && profile.is_some_and(|raw| raw != "true") {
         notices.push("invalid_process_person_profile");
     }
+    // Capture has corrected the time already.
+    let wrong = event
+        .sent_at
+        .map(|sent| (event.received_at - sent).num_minutes().abs() >= 60);
+    if wrong == Some(true) {
+        notices.push("client_clock_wrong");
+    }
     look(&properties);
     Built {
         event: event_name(event).into(),

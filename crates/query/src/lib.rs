@@ -20,6 +20,7 @@ mod insights;
 mod live;
 mod queue;
 mod selector;
+mod traces;
 mod web;
 mod work;
 

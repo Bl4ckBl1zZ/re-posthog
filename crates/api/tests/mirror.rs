@@ -115,6 +115,8 @@ impl Server {
     }
 
     async fn sign_up(&self) -> String {
+        // Or this person gets the id of the one that other tests expect.
+        app_core::testing::seed(&app_core::testing::context()).await;
         let person = uuid::Uuid::new_v4().simple().to_string();
         let http = Client::new();
         let answer = http

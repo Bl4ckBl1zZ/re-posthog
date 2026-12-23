@@ -10457,6 +10457,74 @@
         }
       }
     },
+    "/api/projects/{team_id}/ingestion_warnings": {
+      "get": {
+        "tags": [
+          "ingestion_warnings"
+        ],
+        "summary": "The kinds of warnings of the last days, the latest first.",
+        "operationId": "listIngestionWarnings",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "description": "How many days, today included. At most 90; 30 if not given.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestionWarnings"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{team_id}/insight_variables/": {
       "get": {
         "tags": [
@@ -11260,6 +11328,70 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Part of the name or of the text.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "label",
+            "in": "query",
+            "description": "Only prompts with this label, in that version, with references resolved.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "content",
+            "in": "query",
+            "description": "`full` (as if left out), `preview` or `none`: how much of the text to give.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "resolve",
+            "in": "query",
+            "description": "`false` leaves references as they are.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1000 at most, and if left out.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "description": "Project token. Needed when the project in the path is `@current`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -11268,6 +11400,15 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PromptList"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -11282,6 +11423,15 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
             "content": {
               "application/json": {
                 "schema": {
@@ -11358,7 +11508,7 @@
     },
     "/api/projects/{team_id}/llm_prompts/name/{name}/": {
       "get": {
-        "summary": "One prompt, in its newest or in a given version.",
+        "summary": "One prompt, in its newest or in a given version, with the prompts that it contains.",
         "operationId": "getAiPrompt",
         "parameters": [
           {
@@ -11405,6 +11555,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "resolve",
+            "in": "query",
+            "description": "`false` leaves references to other prompts as they are, for editing.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -11427,6 +11586,15 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
             "content": {
               "application/json": {
                 "schema": {
@@ -11553,6 +11721,15 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
             "content": {
               "application/json": {
                 "schema": {
@@ -11714,6 +11891,15 @@
                 }
               }
             }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       },
@@ -11765,13 +11951,22 @@
                 }
               }
             }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
     },
     "/api/projects/{team_id}/llm_prompts/resolve/name/{name}/": {
       "get": {
-        "summary": "One prompt with its history and its labels.",
+        "summary": "One prompt with its history, its labels and what contains it. References stay as they are.",
         "operationId": "resolveAiPrompt",
         "parameters": [
           {
@@ -11817,6 +12012,15 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "resolve",
+            "in": "query",
+            "description": "`false` leaves references to other prompts as they are, for editing.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -18388,6 +18592,56 @@
           }
         }
       },
+      "IngestionWarning": {
+        "type": "object",
+        "required": [
+          "type",
+          "count",
+          "last_seen_at",
+          "per_day",
+          "sample"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "In all of the days."
+          },
+          "last_seen_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "per_day": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "One number for each day in UTC, the oldest first."
+          },
+          "sample": {
+            "type": "object",
+            "description": "About the last event, such as its `uuid`."
+          },
+          "type": {
+            "type": "string"
+          }
+        }
+      },
+      "IngestionWarnings": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IngestionWarning"
+            }
+          }
+        }
+      },
       "InstanceStatus": {
         "type": "object",
         "required": [
@@ -22083,7 +22337,6 @@
         "required": [
           "id",
           "name",
-          "prompt",
           "version",
           "latest_version",
           "version_count",
@@ -22139,7 +22392,24 @@
           },
           "prompt": {
             "type": "object",
-            "description": "Text, or a list of messages."
+            "description": "Text, or a list of messages. Left out of a list with `content=preview` or `none`."
+          },
+          "prompt_preview": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The first 160 characters, in a list with `content=preview`."
+          },
+          "resolved_references": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Reference"
+            },
+            "description": "The prompts that were put in the place of references."
           },
           "updated_at": {
             "type": "string",
@@ -22648,6 +22918,32 @@
           }
         }
       },
+      "Reference": {
+        "type": "object",
+        "description": "Either a version or a label.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "For `resolved_references` the prompt that was put in. For `referenced_by` the one\nthat contains this one."
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
       "Release": {
         "type": "object",
         "required": [
@@ -22903,7 +23199,8 @@
           "prompt",
           "versions",
           "has_more",
-          "labels"
+          "labels",
+          "referenced_by"
         ],
         "properties": {
           "has_more": {
@@ -22917,6 +23214,13 @@
           },
           "prompt": {
             "$ref": "#/components/schemas/Prompt"
+          },
+          "referenced_by": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Reference"
+            },
+            "description": "Prompts that contain this one, in the newest version or in one with a label."
           },
           "versions": {
             "type": "array",

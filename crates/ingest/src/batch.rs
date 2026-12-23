@@ -211,7 +211,7 @@ impl Consumer {
             COUNTERS.skipped(skip.name());
             if *skip != Skip::Duplicate {
                 let team = plan.teams.get(&captured.token).and_then(Option::as_ref);
-                let sample = json!({ "uuid": captured.uuid });
+                let sample = sample(captured);
                 let team = team.map(|team| team.id);
                 warnings.add(team, skip.name(), captured.received_at, 1, sample);
             }
@@ -750,7 +750,9 @@ impl Consumer {
                 insert += 1;
             }
             for notice in &built.notices {
-                let sample = json!({ "uuid": captured.uuid });
+                let sample = json!({
+                    "uuid": captured.uuid, "event": built.event, "timestamp": built.timestamp,
+                });
                 warnings.add(Some(team), notice, captured.received_at, 1, sample);
             }
             let person = if built.has_person {
@@ -773,7 +775,9 @@ impl Consumer {
                 .too_large
                 .then_some("person_properties_size_violation");
             for kind in refused.into_iter().chain(too_large) {
-                let sample = json!({ "uuid": captured.uuid });
+                let sample = json!({
+                    "uuid": captured.uuid, "event": built.event, "timestamp": built.timestamp,
+                });
                 warnings.add(Some(team), kind, captured.received_at, 1, sample);
             }
             let opted_out = built.person_opt_out && person.mode == PersonMode::ForceUpgrade;
@@ -842,6 +846,13 @@ impl Consumer {
         })
         .await;
     }
+}
+
+/// What a warning says about its event. Not who sent it.
+fn sample(event: &CapturedEvent) -> serde_json::Value {
+    json!({
+        "uuid": event.uuid, "event": rules::event_name(event), "timestamp": event.timestamp,
+    })
 }
 
 fn event_key(team: TeamId, event: &CapturedEvent, timestamp: DateTime<Utc>) -> Key {

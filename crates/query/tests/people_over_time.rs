@@ -916,6 +916,99 @@ async fn paths_and_their_limits() {
     }
 }
 
+/// Person 1 did all steps, 2 left after the cart, and 3 only looked.
+fn shoppers() -> Vec<Seen<'static>> {
+    vec![
+        (1, "news", "2024-05-01 09:00:00", json!({})),
+        (1, "view", "2024-05-01 10:00:00", json!({})),
+        (1, "help", "2024-05-01 10:00:10", json!({})),
+        // More than half an hour later: still the same path, since the funnel has a day.
+        (1, "cart", "2024-05-01 12:00:10", json!({})),
+        (1, "buy", "2024-05-01 12:00:20", json!({})),
+        (1, "bye", "2024-05-01 12:01:20", json!({})),
+        (2, "view", "2024-05-01 10:00:00", json!({})),
+        (2, "cart", "2024-05-01 10:00:20", json!({})),
+        (2, "help", "2024-05-01 10:00:30", json!({})),
+        (2, "help", "2024-05-02 11:00:00", json!({})),
+        (2, "news", "2024-05-02 11:00:05", json!({})),
+        (3, "view", "2024-05-01 10:00:00", json!({})),
+        (3, "help", "2024-05-01 10:00:01", json!({})),
+    ]
+}
+
+#[tokio::test]
+async fn paths_of_a_funnel() {
+    let server = server(|_| {}, &shoppers()).await;
+    let steps: Vec<Value> = ["view", "cart", "buy"]
+        .iter()
+        .map(|event| json!({"kind": "EventsNode", "event": event}))
+        .collect();
+    let funnel = json!({"kind": "FunnelsQuery", "series": steps,
+        "dateRange": {"date_from": "2024-05-01", "date_to": "2024-05-02"},
+        "funnelsFilter": {"funnelWindowInterval": 1, "funnelWindowIntervalUnit": "day"}});
+    let query = |kind: &str, step: i64| {
+        let of = json!({"funnelPathType": kind, "funnelStep": step, "funnelSource": funnel});
+        put(paths(json!({})), "funnelPathsFilter", of)
+    };
+    for (kind, step, expected) in [
+        (
+            "funnel_path_after_step",
+            2,
+            vec![
+                "1_cart 2_buy 1 10000",
+                "1_cart 2_help 1 10000",
+                // After a break of more than a day.
+                "1_help 2_news 1 5000",
+                "2_buy 3_bye 1 60000",
+            ],
+        ),
+        (
+            "funnel_path_before_step",
+            2,
+            vec![
+                "1_news 2_view 1 3600000",
+                "1_view 2_cart 1 20000",
+                "2_view 3_help 1 10000",
+                "3_help 4_cart 1 7200000",
+            ],
+        ),
+        (
+            "funnel_path_between_steps",
+            2,
+            vec![
+                "1_view 2_cart 1 20000",
+                "1_view 2_help 1 10000",
+                "2_help 3_cart 1 7200000",
+            ],
+        ),
+        ("funnel_path_between_steps", 3, vec!["1_cart 2_buy 1 10000"]),
+        // Person 2 had a day to buy, and what they did after that is their path.
+        ("funnel_path_after_step", -3, vec!["1_help 2_news 1 5000"]),
+        ("funnel_path_before_step", -2, vec![]),
+        ("funnel_path_before_step", -3, vec!["1_view 2_cart 1 20000"]),
+    ] {
+        let results = server.results(query(kind, step)).await;
+        assert_eq!(edges(&results), expected, "{kind} {step}");
+    }
+    let mut after = query("funnel_path_after_step", 2);
+    after["pathsFilter"] = json!({"pathStartKey": "1_cart", "pathEndKey": "2_help"});
+    let source = json!({"kind": "InsightActorsQuery", "source": after});
+    assert_eq!(server.people(source).await, [2]);
+    after["pathsFilter"] = json!({"pathDropoffKey": "3_bye"});
+    let source = json!({"kind": "InsightActorsQuery", "source": after});
+    assert_eq!(server.people(source).await, [1]);
+
+    let first = query("funnel_path_between_steps", 1);
+    assert_eq!(
+        server.error(first).await,
+        "There is no step before the first one."
+    );
+    let error = server.error(query("sideways", 2)).await;
+    assert_eq!(error, "There is no such `funnelPathType`.");
+    let error = server.error(query("funnel_path_after_step", 9)).await;
+    assert_eq!(error, "The funnel does not have this step.");
+}
+
 #[tokio::test]
 async fn persons_of_paths() {
     let server = server(|_| {}, &walks()).await;
@@ -953,10 +1046,6 @@ async fn bad_input_is_explained() {
         (
             json!({"kind": "StickinessQuery"}),
             "The insight needs a series.",
-        ),
-        (
-            json!({"kind": "PathsQuery", "funnelPathsFilter": {"funnelSource": {}}}),
-            "Paths between the steps of a funnel are not supported yet.",
         ),
         (
             json!({"kind": "ActorsQuery", "source": {"kind": "InsightActorsQuery", "source": {"kind": "Nothing"}}}),

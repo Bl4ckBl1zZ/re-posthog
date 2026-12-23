@@ -13,6 +13,7 @@ mod properties;
 #[cfg(test)]
 mod tests;
 mod values;
+mod warnings;
 
 /// All HTTP endpoints of this module.
 pub fn routes() -> OpenApiRouter<Context> {
@@ -26,6 +27,7 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(values::events),
         routes!(values::persons),
         routes!(values::groups),
+        routes!(warnings::list),
         routes!(annotations::list, annotations::create),
         routes!(annotations::read, annotations::update, annotations::delete),
     ] {

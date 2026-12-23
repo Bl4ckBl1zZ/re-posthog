@@ -105,6 +105,7 @@ export function TileResult({ answer, error, isStopped = false, onRetry, insight,
           query={insight.query}
           results={answer.result}
           columns={answer.columns}
+          types={answer.types}
           title={name}
           // Room for the legend and the notes below the drawing.
           height={Math.max(120, height - 56)}

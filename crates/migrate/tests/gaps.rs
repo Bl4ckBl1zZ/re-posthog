@@ -233,7 +233,10 @@ async fn clickhouse_tables_that_the_login_may_not_see() {
         .map(|table| format!("GRANT SELECT ON {name}.`{table}` TO {user}; "))
         .collect();
     let system = format!("GRANT SELECT ON system.* TO {user}; ");
-    clickhouse(&name, &environment_of(&user, &(system.clone() + grants.as_str())));
+    clickhouse(
+        &name,
+        &environment_of(&user, &(system.clone() + grants.as_str())),
+    );
     fixture.set("MIGRATE_SOURCE_CLICKHOUSE_USER", &user);
     let run = fixture.run(&["check", "--format", "json"]).await;
     assert_eq!(run.code, 1);
@@ -248,7 +251,10 @@ async fn clickhouse_tables_that_the_login_may_not_see() {
     assert!(help.contains(grant), "{help}");
     let grant = grant.replace("posthog", &name).replace("migrate", &user);
     let hidden = format!("REVOKE SELECT ON system.asynchronous_metrics FROM {user};");
-    clickhouse(&name, &environment_of(&user, &(system + grant.as_str() + hidden.as_str())));
+    clickhouse(
+        &name,
+        &environment_of(&user, &(system + grant.as_str() + hidden.as_str())),
+    );
     let run = fixture.run(&["check", "--format", "json"]).await;
     let report = run.report();
     assert_eq!(unanswered(&report, "products"), "[]");

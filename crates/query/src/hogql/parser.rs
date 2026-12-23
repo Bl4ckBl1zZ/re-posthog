@@ -792,13 +792,10 @@ impl Parser {
             TableSource::Name(name)
         };
         let span = self.since(start);
-        if self.is_word("FINAL") {
-            return Err(self.unsupported("`FINAL`", "Remove it: duplicates are always left out."));
-        }
+        // Duplicates are always left out, so this asks for nothing else.
+        self.word("FINAL");
         let alias = self.alias()?;
-        if self.is_word("FINAL") {
-            return Err(self.unsupported("`FINAL`", "Remove it: duplicates are always left out."));
-        }
+        self.word("FINAL");
         self.refuse_sample()?;
         Ok(TableRef {
             source,
@@ -1163,9 +1160,7 @@ impl Parser {
                 self.at += 1;
                 ExprKind::Asterisk { table: None }
             }
-            Token::Symbol("<") => {
-                return Err(self.unsupported("A tag", "Select the plain value."));
-            }
+            Token::Symbol("<") => self.nested(Self::tag)?,
             Token::Quoted(name) => {
                 self.at += 1;
                 if self.symbol("->") {
@@ -1302,11 +1297,124 @@ impl Parser {
     }
 
     /// An expression that begins with a word.
+    /// `<a href={properties.$current_url}>Open</a>`. As in PostHog, it becomes a list with
+    /// the names and values, which the web app draws: `('__hx_tag', 'a', 'href', ...)`.
+    fn tag(&mut self) -> Result<ExprKind> {
+        self.expect("<")?;
+        let name = self.name("the name of a tag")?;
+        let mut parts: Vec<Expr> = vec!["__hx_tag".into(), name.as_str().into()];
+        while !self.symbol(">") {
+            if self.symbol("/") {
+                self.expect(">")?;
+                return Ok(ExprKind::Tuple(parts));
+            }
+            parts.push(self.name("an attribute, `>` or `/>`")?.into());
+            parts.push(match self.symbol("=") {
+                false => true.into(),
+                true => match self.peek().clone() {
+                    Token::String(text) | Token::Quoted(text) => {
+                        self.at += 1;
+                        text.into()
+                    }
+                    _ => self.braces()?,
+                },
+            });
+        }
+        let mut children = vec![];
+        loop {
+            if self.is_symbol("<") && self.is_symbol_at(1, "/") {
+                self.at += 2;
+                if self.name("the name of the tag")? != name {
+                    self.at -= 1;
+                    return Err(self.unexpected(&format!("`{name}`")));
+                }
+                self.expect(">")?;
+                break;
+            }
+            children.push(match self.peek() {
+                Token::Symbol("<") => {
+                    let start = self.span();
+                    let kind = self.nested(Self::tag)?;
+                    let span = self.since(start);
+                    Expr { kind, span }
+                }
+                Token::Symbol("{") => self.braces()?,
+                Token::End => return Err(self.unexpected(&format!("`</{name}>`"))),
+                _ => self.tag_text().into(),
+            });
+        }
+        parts.push("children".into());
+        parts.push(match children.len() {
+            1 => children.remove(0),
+            _ => ExprKind::Tuple(children).into(),
+        });
+        Ok(ExprKind::Tuple(parts))
+    }
+
+    fn braces(&mut self) -> Result<Expr> {
+        self.expect("{")?;
+        let expr = self.expr()?;
+        self.expect("}")?;
+        Ok(expr)
+    }
+
+    /// The words between two tags, with single spaces.
+    fn tag_text(&mut self) -> String {
+        let mut out = String::new();
+        let mut end = None;
+        while !matches!(self.peek(), Token::Symbol("<" | "{") | Token::End) {
+            let span = self.span();
+            if end.is_some_and(|end| end < span.start) {
+                out.push(' ');
+            }
+            end = Some(span.end);
+            match self.advance() {
+                Token::Word(text) | Token::Number(text) => out.push_str(&text),
+                Token::String(text) => out.push_str(&format!("'{text}'")),
+                Token::Quoted(text) => out.push_str(&format!("\"{text}\"")),
+                Token::Symbol(text) => out.push_str(text),
+                Token::End => {}
+            }
+        }
+        out
+    }
+
+    /// `f'https://example.com/{properties.id}'`
+    fn template(&mut self) -> Result<ExprKind> {
+        self.at += 1;
+        let span = self.span();
+        let Token::String(text) = self.advance() else {
+            return Err(self.unexpected("a string"));
+        };
+        let mut parts: Vec<Expr> = vec![];
+        let mut rest = text.as_str();
+        while let Some(start) = rest.find('{') {
+            let end = rest[start..].find('}').map(|end| start + end);
+            let end = end.ok_or_else(|| {
+                Error::new("A `{` in this text is not closed.", span).suggest("Add `}`.")
+            })?;
+            if start > 0 {
+                parts.push(rest[..start].into());
+            }
+            let mut part =
+                parse_expr(&rest[start + 1..end]).map_err(|error| Error { span, ..error })?;
+            part.visit_mut(&mut |expr| {
+                expr.span = span;
+                Ok(())
+            })?;
+            parts.push(part);
+            rest = &rest[end + 1..];
+        }
+        parts.push(rest.into());
+        Ok(call("concat", parts))
+    }
+
     fn word_expr(&mut self, word: String) -> Result<ExprKind> {
         let start = self.span();
         let call_next = self.is_symbol_at(1, "(");
         let string_next = matches!(self.peek_at(1), Token::String(_));
         match word.to_ascii_uppercase().as_str() {
+            "F" if string_next => return self.template(),
             "NULL" => {
                 self.at += 1;
                 return Ok(ExprKind::Constant(Constant::Null));

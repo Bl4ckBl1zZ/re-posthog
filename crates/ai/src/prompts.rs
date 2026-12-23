@@ -8,6 +8,7 @@ use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post, put};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -17,7 +18,9 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-const MAX_BYTES: usize = 1_000_000;
+use crate::references::{self, Reference, refused};
+
+pub const MAX_BYTES: usize = 1_000_000;
 
 pub fn routes() -> OpenApiRouter<Context> {
     let base = "/api/projects/{team_id}/llm_prompts";
@@ -53,9 +56,18 @@ pub fn routes() -> OpenApiRouter<Context> {
 struct Prompt {
     id: Uuid,
     name: String,
-    /// Text, or a list of messages.
+    /// Text, or a list of messages. Left out of a list with `content=preview` or `none`.
     #[schema(value_type = Object)]
+    #[serde(skip_serializing_if = "Value::is_null")]
     prompt: Value,
+    /// The first 160 characters, in a list with `content=preview`.
+    #[sqlx(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_preview: Option<String>,
+    /// The prompts that were put in the place of references.
+    #[sqlx(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resolved_references: Option<Vec<Reference>>,
     /// Model, temperature and the like.
     #[schema(value_type = Option<Object>)]
     config: Option<Value>,
@@ -96,6 +108,8 @@ struct Resolved {
     versions: Vec<Prompt>,
     has_more: bool,
     labels: Vec<Label>,
+    /// Prompts that contain this one, in the newest version or in one with a label.
+    referenced_by: Vec<Reference>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -154,6 +168,26 @@ struct Which {
     version: Option<i32>,
     /// The version with this label, such as `production`.
     label: Option<String>,
+    /// Project token. Needed when the project in the path is `@current`.
+    token: Option<String>,
+    /// `false` leaves references to other prompts as they are, for editing.
+    resolve: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct Filters {
+    /// Part of the name or of the text.
+    search: Option<String>,
+    /// Only prompts with this label, in that version, with references resolved.
+    label: Option<String>,
+    /// `full` (as if left out), `preview` or `none`: how much of the text to give.
+    content: Option<String>,
+    /// `false` leaves references as they are.
+    resolve: Option<bool>,
+    /// 1000 at most, and if left out.
+    limit: Option<usize>,
+    offset: Option<usize>,
     /// Project token. Needed when the project in the path is `@current`.
     token: Option<String>,
 }
@@ -272,31 +306,68 @@ async fn select(
     Ok(rows)
 }
 
-fn page(results: Vec<Prompt>) -> Json<PromptList> {
-    Json(PromptList {
-        count: results.len(),
-        next: None,
-        previous: None,
-        results,
-    })
-}
-
 /// All prompts, each in its newest version.
 #[utoipa::path(get, path = "/api/projects/{team_id}/llm_prompts/", operation_id = "listAiPrompts",
-    params(("team_id" = i64, Path)),
-    responses((status = 200, body = PromptList), (status = 401, body = ErrorBody),
-        (status = 404, body = ErrorBody)))]
+    params(("team_id" = i64, Path), Filters),
+    responses((status = 200, body = PromptList), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 404, body = ErrorBody),
+        (status = 409, body = ErrorBody)))]
 async fn list(
     State(context): State<Context>,
     Path(team): Path<String>,
-    query: Result<Query<Which>, QueryRejection>,
+    query: Result<Query<Filters>, QueryRejection>,
     headers: HeaderMap,
-) -> Result<Json<PromptList>, ApiError> {
-    let which = query.map(|query| query.0).unwrap_or_default();
-    let access = access(&context, &headers, &team, which.token.as_deref(), false).await?;
+) -> Result<Response, ApiError> {
+    let filters = query.map_err(|error| ApiError::invalid("limit", error.body_text()))?;
+    let content = filters.content.as_deref().unwrap_or("full");
+    if !["full", "preview", "none"].contains(&content) {
+        let text = "Must be full, preview or none.";
+        return Err(ApiError::invalid("content", text));
+    }
+    let access = access(&context, &headers, &team, filters.token.as_deref(), false).await?;
     let mut connection = context.postgres.acquire().await?;
-    let prompts = select(&mut connection, access.team.id, None, Pick::Newest).await?;
-    Ok(page(prompts))
+    let pick = filters.label.as_deref().map_or(Pick::Newest, Pick::Label);
+    let mut prompts = select(&mut connection, access.team.id, None, pick).await?;
+    if let Some(search) = filters.search.as_ref().filter(|text| !text.is_empty()) {
+        let search = search.to_lowercase();
+        prompts.retain(|one| {
+            let text = one.prompt.as_str().map(str::to_lowercase);
+            let text = text.unwrap_or_else(|| one.prompt.to_string().to_lowercase());
+            one.name.to_lowercase().contains(&search) || text.contains(&search)
+        });
+    }
+    let count = prompts.len();
+    let rows = prompts.into_iter().skip(filters.offset.unwrap_or(0));
+    let mut results: Vec<_> = rows.take(filters.limit.unwrap_or(1000)).collect();
+    let resolves = filters.label.is_some() && filters.resolve != Some(false);
+    for one in &mut results {
+        match content {
+            "full" if resolves => {
+                let team = access.team.id;
+                match references::assemble(&mut connection, team, &mut one.prompt).await {
+                    Ok(resolved) => one.resolved_references = Some(resolved),
+                    Err(broken) => return broken.answer(),
+                }
+            }
+            "full" => {}
+            _ => {
+                let prompt = std::mem::take(&mut one.prompt);
+                if content == "preview" {
+                    let text = prompt.as_str().map(str::to_owned);
+                    let text = text.unwrap_or_else(|| prompt.to_string());
+                    one.prompt_preview = Some(text.chars().take(160).collect());
+                }
+                one.config = None;
+            }
+        }
+    }
+    let list = PromptList {
+        count,
+        next: None,
+        previous: None,
+        results,
+    };
+    Ok(Json(list).into_response())
 }
 
 /// Adds a prompt.
@@ -349,6 +420,8 @@ async fn insert(
         return Err(ApiError::invalid("version_description", text));
     }
     let mut transaction = context.postgres.begin().await?;
+    references::lock(&mut transaction, access.team.id).await?;
+    references::check(&mut transaction, access.team.id, name, &content.prompt).await?;
     let added = sqlx::query(
         "INSERT INTO ai_prompts (team_id, name, version, prompt, config, description, created_by) \
          VALUES ($1, $2, $3, $4, $5, $6, $7) \
@@ -372,18 +445,18 @@ async fn insert(
     Ok(rows.into_iter().next())
 }
 
-/// One prompt, in its newest or in a given version.
+/// One prompt, in its newest or in a given version, with the prompts that it contains.
 #[utoipa::path(get, path = "/api/projects/{team_id}/llm_prompts/name/{name}/",
     operation_id = "getAiPrompt",
     params(("team_id" = i64, Path), ("name" = String, Path), Which),
     responses((status = 200, body = Prompt), (status = 401, body = ErrorBody),
-        (status = 404, body = ErrorBody)))]
+        (status = 404, body = ErrorBody), (status = 409, body = ErrorBody)))]
 async fn read(
     State(context): State<Context>,
     Path((team, name)): Path<(String, String)>,
     query: Result<Query<Which>, QueryRejection>,
     headers: HeaderMap,
-) -> Result<Json<Prompt>, ApiError> {
+) -> Result<Response, ApiError> {
     let which = query.map_err(|error| ApiError::invalid("version", error.body_text()))?;
     let access = access(&context, &headers, &team, which.token.as_deref(), false).await?;
     let mut connection = context.postgres.acquire().await?;
@@ -396,11 +469,19 @@ async fn read(
         (None, Some(label)) => Pick::Label(label),
         (None, None) => Pick::Newest,
     };
-    let rows = select(&mut connection, access.team.id, Some(&name), pick).await?;
-    rows.into_iter().next().map(Json).ok_or(ApiError::NotFound)
+    let team = access.team.id;
+    let rows = select(&mut connection, team, Some(&name), pick).await?;
+    let mut prompt = rows.into_iter().next().ok_or(ApiError::NotFound)?;
+    if which.resolve != Some(false) {
+        match references::assemble(&mut connection, team, &mut prompt.prompt).await {
+            Ok(resolved) => prompt.resolved_references = Some(resolved),
+            Err(broken) => return broken.answer(),
+        }
+    }
+    Ok(Json(prompt).into_response())
 }
 
-/// One prompt with its history and its labels.
+/// One prompt with its history, its labels and what contains it. References stay as they are.
 #[utoipa::path(get, path = "/api/projects/{team_id}/llm_prompts/resolve/name/{name}/",
     operation_id = "resolveAiPrompt",
     params(("team_id" = i64, Path), ("name" = String, Path), Which),
@@ -431,7 +512,9 @@ async fn resolve(
     .bind(&name)
     .fetch_all(&mut *connection)
     .await?;
+    let referenced_by = references::referenced_by(&mut connection, team, &name).await?;
     Ok(Json(Resolved {
+        referenced_by,
         prompt: one.into_iter().next().ok_or(ApiError::NotFound)?,
         has_more: versions.len() == 1000,
         versions,
@@ -464,17 +547,41 @@ fn check_label(label: &str) -> Result<(), ApiError> {
     params(("team_id" = i64, Path), ("name" = String, Path), ("label" = String, Path)),
     request_body = LabelVersion,
     responses((status = 200, body = Label), (status = 400, body = ErrorBody),
-        (status = 401, body = ErrorBody), (status = 404, body = ErrorBody)))]
+        (status = 401, body = ErrorBody), (status = 404, body = ErrorBody),
+        (status = 409, body = ErrorBody)))]
 async fn set_label(
     State(context): State<Context>,
     Path((team, name, label)): Path<(String, String, String)>,
     headers: HeaderMap,
     input: Result<Json<LabelVersion>, JsonRejection>,
-) -> Result<Json<Label>, ApiError> {
+) -> Result<Response, ApiError> {
     let access = access(&context, &headers, &team, None, true).await?;
     let version = body(input)?.version;
     check_label(&label)?;
-    let label = sqlx::query_as(
+    let team = access.team.id;
+    let mut transaction = context.postgres.begin().await?;
+    references::lock(&mut transaction, team).await?;
+    let pick = Pick::Version(version);
+    let target = select(&mut transaction, team, Some(&name), pick).await?;
+    let target = target.into_iter().next().ok_or(ApiError::NotFound)?;
+    let parents = with_label(&mut transaction, team, &name, &label).await?;
+    if !parents.is_empty()
+        && (references::has_references(&target.prompt) || !target.prompt.is_string())
+    {
+        let text = format!(
+            "{} contains this label, so the label can only be on a text that contains no other prompts.",
+            parents.join(", ")
+        );
+        let parents = parents.into();
+        return Ok(refused(
+            StatusCode::CONFLICT,
+            &text,
+            "referencing_prompts",
+            &parents,
+        ));
+    }
+    references::check_targets(&mut transaction, team, &name, &target.prompt).await?;
+    let label: Label = sqlx::query_as(
         "INSERT INTO ai_prompt_labels (team_id, prompt_name, label, prompt_id) \
          SELECT team_id, name, $4, id FROM ai_prompts \
          WHERE team_id = $1 AND name = $2 AND version = $3 AND archived_at IS NULL \
@@ -482,36 +589,69 @@ async fn set_label(
              DO UPDATE SET prompt_id = excluded.prompt_id, updated_at = now() \
          RETURNING label AS name, $3 AS version, updated_at",
     )
-    .bind(access.team.id)
+    .bind(team)
     .bind(&name)
     .bind(version)
     .bind(&label)
-    .fetch_optional(&context.postgres)
+    .fetch_one(&mut *transaction)
     .await?;
-    label.map(Json).ok_or(ApiError::NotFound)
+    transaction.commit().await?;
+    Ok(Json(label).into_response())
+}
+
+/// The prompts that contain this one by this label.
+async fn with_label(
+    connection: &mut sqlx::PgConnection,
+    team: TeamId,
+    name: &str,
+    label: &str,
+) -> Result<Vec<String>, ApiError> {
+    let mut parents = references::referenced_by(connection, team, name).await?;
+    parents.retain(|one| one.label.as_deref() == Some(label));
+    let parents = references::names(&parents);
+    Ok(parents.into_iter().map(str::to_owned).collect())
 }
 
 #[utoipa::path(delete, path = "/api/projects/{team_id}/llm_prompts/name/{name}/labels/{label}/",
     operation_id = "removeAiPromptLabel",
     params(("team_id" = i64, Path), ("name" = String, Path), ("label" = String, Path)),
-    responses((status = 204), (status = 401, body = ErrorBody), (status = 404, body = ErrorBody)))]
+    responses((status = 204), (status = 401, body = ErrorBody), (status = 404, body = ErrorBody),
+        (status = 409, body = ErrorBody)))]
 async fn remove_label(
     State(context): State<Context>,
     Path((team, name, label)): Path<(String, String, String)>,
     headers: HeaderMap,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Response, ApiError> {
     let access = access(&context, &headers, &team, None, true).await?;
+    let team = access.team.id;
+    let mut transaction = context.postgres.begin().await?;
+    references::lock(&mut transaction, team).await?;
+    let parents = with_label(&mut transaction, team, &name, &label).await?;
+    if !parents.is_empty() {
+        let text = format!(
+            "{} contains this label. Change that first.",
+            parents.join(", ")
+        );
+        let parents = parents.into();
+        return Ok(refused(
+            StatusCode::CONFLICT,
+            &text,
+            "referencing_prompts",
+            &parents,
+        ));
+    }
     let done = sqlx::query(
         "DELETE FROM ai_prompt_labels WHERE team_id = $1 AND prompt_name = $2 AND label = $3",
     )
-    .bind(access.team.id)
+    .bind(team)
     .bind(&name)
     .bind(&label)
-    .execute(&context.postgres)
+    .execute(&mut *transaction)
     .await?;
+    transaction.commit().await?;
     match done.rows_affected() {
         0 => Err(ApiError::NotFound),
-        _ => Ok(StatusCode::NO_CONTENT),
+        _ => Ok(StatusCode::NO_CONTENT.into_response()),
     }
 }
 
@@ -632,24 +772,44 @@ async fn publish(
 #[utoipa::path(post, path = "/api/projects/{team_id}/llm_prompts/name/{name}/archive/",
     operation_id = "archiveAiPrompt",
     params(("team_id" = i64, Path), ("name" = String, Path)),
-    responses((status = 204), (status = 401, body = ErrorBody), (status = 404, body = ErrorBody)))]
+    responses((status = 204), (status = 401, body = ErrorBody), (status = 404, body = ErrorBody),
+        (status = 409, body = ErrorBody)))]
 async fn archive(
     State(context): State<Context>,
     Path((team, name)): Path<(String, String)>,
     headers: HeaderMap,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Response, ApiError> {
     let access = access(&context, &headers, &team, None, true).await?;
+    let team = access.team.id;
+    let mut transaction = context.postgres.begin().await?;
+    references::lock(&mut transaction, team).await?;
+    let parents = references::referenced_by(&mut transaction, team, &name).await?;
+    if !parents.is_empty() {
+        let parents = references::names(&parents);
+        let text = format!(
+            "{} contains this prompt. Change that first.",
+            parents.join(", ")
+        );
+        let parents = parents.into();
+        return Ok(refused(
+            StatusCode::CONFLICT,
+            &text,
+            "referencing_prompts",
+            &parents,
+        ));
+    }
     let done = sqlx::query(
         "WITH labels AS (DELETE FROM ai_prompt_labels WHERE team_id = $1 AND prompt_name = $2) \
          UPDATE ai_prompts SET archived_at = now() \
          WHERE team_id = $1 AND name = $2 AND archived_at IS NULL",
     )
-    .bind(access.team.id)
+    .bind(team)
     .bind(&name)
-    .execute(&context.postgres)
+    .execute(&mut *transaction)
     .await?;
+    transaction.commit().await?;
     match done.rows_affected() {
         0 => Err(ApiError::NotFound),
-        _ => Ok(StatusCode::NO_CONTENT),
+        _ => Ok(StatusCode::NO_CONTENT.into_response()),
     }
 }

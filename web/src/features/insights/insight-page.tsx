@@ -263,6 +263,7 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
                     query={settled}
                     results={answer.results}
                     columns={answer.columns}
+                    types={answer.types}
                     title={insight?.name || derived}
                     timezone={answer.timezone || team.timezone}
                     computedAt={answer.last_refresh}

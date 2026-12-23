@@ -45,6 +45,12 @@ export class Api {
     return results;
   }
 
+  /** The answer to a query of any kind. */
+  async run(team: Team, query: object): Promise<{ results: any[] }> {
+    const response = await this.call(`/api/environments/${team.id}/query/`, { query, refresh: "force_blocking" });
+    return (await response.json()) as { results: any[] };
+  }
+
   /** Every stored event of the team. */
   async events(team: Team): Promise<StoredEvent[]> {
     const rows = await this.query(

@@ -29,10 +29,13 @@ export function titleOf(column: string): string {
 
 export interface EventFilters {
   event: string | null
+  action: number | null
   properties: PropertyFilter[]
   range: DateRange
   withoutTests: boolean
-  oldestFirst: boolean
+  /** A column, or null for the time. */
+  sort: string | null
+  ascending: boolean
 }
 
 export const DEFAULT_RANGE: DateRange = { date_from: '-24h', date_to: null }
@@ -41,16 +44,18 @@ export const DEFAULT_RANGE: DateRange = { date_from: '-24h', date_to: null }
 const endOf = (date: string) => (isAbsoluteDate(date) && date.length === 10 ? `${date} 23:59:59.999999` : date)
 
 export function toEventsQuery(filters: EventFilters, select: readonly string[]) {
-  const { event, properties, range, withoutTests, oldestFirst } = filters
+  const { event, action, properties, range, withoutTests, sort, ascending } = filters
+  const by = sort === null ? 'timestamp' : codeOf(sort)
   return {
     kind: 'EventsQuery',
     select,
     ...(event !== null && { event }),
+    ...(action !== null && { actionId: action }),
     properties: properties.filter(isComplete),
     after: range.date_from ?? 'all',
     ...(range.date_to !== null && { before: endOf(range.date_to) }),
     ...(withoutTests && { filterTestAccounts: true }),
-    orderBy: [oldestFirst ? 'timestamp ASC' : 'timestamp DESC'],
+    orderBy: [`${by} ${ascending ? 'ASC' : 'DESC'}`],
   }
 }
 
@@ -79,19 +84,26 @@ const toRow = ([uuid, timestamp, event, ...values]: unknown[]): EventRow => ({
 
 const PAGE = 100
 
-/** Events page by page. A page begins behind the last event before, so new events do not move the rest. */
+/**
+ * Events page by page. By time, a page begins behind the last event before, so that new events do not
+ * move the rest. In other orders it can only count.
+ */
 export function useEvents(teamId: number, filters: EventFilters, columns: readonly string[]) {
   const query = toEventsQuery(filters, [...OWN, ...columns])
   const list = useInfiniteQuery({
     queryKey: ['events', teamId, query],
     queryFn: ({ pageParam, signal }) => {
-      const from = pageParam && (filters.oldestFirst ? { after: pageParam } : { before: pageParam })
+      const from =
+        typeof pageParam === 'number'
+          ? { offset: pageParam }
+          : pageParam && (filters.ascending ? { after: pageParam } : { before: pageParam })
       return run(teamId, { ...query, ...from, limit: PAGE }, signal)
     },
-    initialPageParam: null as string | null,
-    getNextPageParam: ({ results, hasMore }) => {
+    initialPageParam: null as string | number | null,
+    getNextPageParam: ({ results, hasMore }, pages) => {
       const last = results.at(-1)
       if (!hasMore || !last) return null
+      if (filters.sort !== null) return pages.length * PAGE
       const { uuid, timestamp } = toRow(last)
       return `${timestamp}|${uuid}`
     },

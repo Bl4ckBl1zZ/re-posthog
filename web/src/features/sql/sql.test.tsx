@@ -1,4 +1,4 @@
-import { cleanup, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { fail } from '@/testing/mock'
@@ -7,6 +7,7 @@ import { sent } from '@/testing/world'
 
 import { makeInsight } from '@/features/insights/mock'
 
+import { SqlCell } from './cell'
 import { DEMO, sqlData } from './mock'
 
 const at = (sql: string) => `/project/1/sql?q=${encodeURIComponent(sql)}`
@@ -186,4 +187,16 @@ test('another project has other tabs', async () => {
   await waitFor(() => expect(document.querySelector('.cm-content')?.textContent).toContain('total'))
   await router.navigate({ to: '/project/$teamId/sql', params: { teamId: 2 }, search: {} })
   await waitFor(() => expect(document.querySelector('.cm-content')?.textContent).not.toContain('total'))
+})
+
+test('draws links, and opens only pages of the web', () => {
+  const link = (href: string) => ['__hx_tag', 'a', 'href', href, 'children', ['Open', 'it']]
+  render(
+    <>
+      <SqlCell value={link('https://example.com/a')} />
+      <SqlCell value={link('javascript:alert(1)')} />
+    </>,
+  )
+  expect(screen.getAllByRole('link').map((item) => item.getAttribute('href'))).toEqual(['https://example.com/a'])
+  expect(screen.getAllByText('Open')).toHaveLength(2)
 })

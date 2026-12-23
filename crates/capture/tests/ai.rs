@@ -104,7 +104,7 @@ async fn wrong_forms() {
     assert_eq!(sent(&server, "", good()).await.0, 401);
     let plain = post("/i/v0/ai", good());
     assert_eq!(send(&server, plain).await.status(), 401);
-    let long = json!({"$ai_model": "m", "x": "x".repeat(9_000_000)}).to_string();
+    let long = json!({"$ai_model": "m", "x": "x".repeat(13_000_000)}).to_string();
     let body = form(&[("event", event().to_string()), ("event.properties", long)]);
     assert_eq!(sent(&server, TOKEN, body).await.0, 413);
     assert!(events(&*log).await.is_empty());
@@ -140,4 +140,18 @@ async fn new_sdks_have_another_path() {
         assert_eq!(send(&server, request).await.status(), 200, "{path}");
     }
     assert_eq!(events(&*log).await[0].event, "$ai_generation");
+
+    // Prompts can be long, other events not.
+    let mut long: Value = batch_v1(&["$ai_generation", "$pageview"]).parse().unwrap();
+    for event in long["batch"].as_array_mut().unwrap() {
+        event["properties"] = json!({"$ai_input": "x".repeat(2_000_000)});
+    }
+    let (_, answer) = text(send(&server, post_v1(long.to_string())).await).await;
+    let answer: Value = answer.parse().unwrap();
+    let result = |n: usize| {
+        let event = &long["batch"][n]["uuid"];
+        answer["results"][event.as_str().unwrap()].clone()
+    };
+    assert_eq!(result(0)["result"], "ok", "{answer}");
+    assert_eq!(result(1)["details"], "event_too_big", "{answer}");
 }

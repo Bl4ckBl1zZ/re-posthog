@@ -2161,6 +2161,23 @@ export interface paths {
         patch: operations["updateHome"];
         trace?: never;
     };
+    "/api/projects/{team_id}/ingestion_warnings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The kinds of warnings of the last days, the latest first. */
+        get: operations["listIngestionWarnings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/insight_variables/": {
         parameters: {
             query?: never;
@@ -2342,7 +2359,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One prompt, in its newest or in a given version. */
+        /** One prompt, in its newest or in a given version, with the prompts that it contains. */
         get: operations["getAiPrompt"];
         put?: never;
         post?: never;
@@ -2411,7 +2428,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One prompt with its history and its labels. */
+        /** One prompt with its history, its labels and what contains it. References stay as they are. */
         get: operations["resolveAiPrompt"];
         put?: never;
         post?: never;
@@ -4164,6 +4181,23 @@ export interface components {
             /** @description Changes when the embedded web app changes. */
             web_version: string;
         };
+        IngestionWarning: {
+            /**
+             * Format: int64
+             * @description In all of the days.
+             */
+            count: number;
+            /** Format: date-time */
+            last_seen_at: string;
+            /** @description One number for each day in UTC, the oldest first. */
+            per_day: number[];
+            /** @description About the last event, such as its `uuid`. */
+            sample: Record<string, never>;
+            type: string;
+        };
+        IngestionWarnings: {
+            results: components["schemas"]["IngestionWarning"][];
+        };
         InstanceStatus: {
             can_send_mail: boolean;
             clickhouse: components["schemas"]["DatabaseStatus"];
@@ -5364,8 +5398,12 @@ export interface components {
             /** Format: int32 */
             latest_version: number;
             name: string;
-            /** @description Text, or a list of messages. */
-            prompt: Record<string, never>;
+            /** @description Text, or a list of messages. Left out of a list with `content=preview` or `none`. */
+            prompt?: Record<string, never>;
+            /** @description The first 160 characters, in a list with `content=preview`. */
+            prompt_preview?: string | null;
+            /** @description The prompts that were put in the place of references. */
+            resolved_references?: components["schemas"]["Reference"][] | null;
             /** Format: date-time */
             updated_at: string;
             /** Format: int32 */
@@ -5540,6 +5578,17 @@ export interface components {
             /** Format: int64 */
             stored_bytes: number;
         };
+        /** @description Either a version or a label. */
+        Reference: {
+            label?: string | null;
+            /**
+             * @description For `resolved_references` the prompt that was put in. For `referenced_by` the one
+             *     that contains this one.
+             */
+            name: string;
+            /** Format: int32 */
+            version?: number | null;
+        };
         Release: {
             /** Format: date-time */
             created_at: string;
@@ -5628,6 +5677,8 @@ export interface components {
             has_more: boolean;
             labels: components["schemas"]["Label"][];
             prompt: components["schemas"]["Prompt"];
+            /** @description Prompts that contain this one, in the newest version or in one with a label. */
+            referenced_by: components["schemas"]["Reference"][];
             /** @description The newest first, at most 1000. */
             versions: components["schemas"]["Prompt"][];
         };
@@ -12957,6 +13008,54 @@ export interface operations {
             };
         };
     };
+    listIngestionWarnings: {
+        parameters: {
+            query?: {
+                /** @description How many days, today included. At most 90; 30 if not given. */
+                days?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestionWarnings"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     listInsightVariables: {
         parameters: {
             query?: never;
@@ -13421,7 +13520,21 @@ export interface operations {
     };
     listAiPrompts: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Part of the name or of the text. */
+                search?: string;
+                /** @description Only prompts with this label, in that version, with references resolved. */
+                label?: string;
+                /** @description `full` (as if left out), `preview` or `none`: how much of the text to give. */
+                content?: string;
+                /** @description `false` leaves references as they are. */
+                resolve?: boolean;
+                /** @description 1000 at most, and if left out. */
+                limit?: number;
+                offset?: number;
+                /** @description Project token. Needed when the project in the path is `@current`. */
+                token?: string;
+            };
             header?: never;
             path: {
                 team_id: number;
@@ -13438,6 +13551,14 @@ export interface operations {
                     "application/json": components["schemas"]["PromptList"];
                 };
             };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -13447,6 +13568,14 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13514,6 +13643,8 @@ export interface operations {
                 label?: string;
                 /** @description Project token. Needed when the project in the path is `@current`. */
                 token?: string;
+                /** @description `false` leaves references to other prompts as they are, for editing. */
+                resolve?: boolean;
             };
             header?: never;
             path: {
@@ -13541,6 +13672,14 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13635,6 +13774,14 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13743,6 +13890,14 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     removeAiPromptLabel: {
@@ -13780,6 +13935,14 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     resolveAiPrompt: {
@@ -13791,6 +13954,8 @@ export interface operations {
                 label?: string;
                 /** @description Project token. Needed when the project in the path is `@current`. */
                 token?: string;
+                /** @description `false` leaves references to other prompts as they are, for editing. */
+                resolve?: boolean;
             };
             header?: never;
             path: {

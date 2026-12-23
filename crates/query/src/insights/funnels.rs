@@ -451,7 +451,7 @@ impl Plan {
         Some((someone, place))
     }
 
-    fn window(&self) -> Duration {
+    pub fn window(&self) -> Duration {
         Duration::microseconds(self.rules.window)
     }
 }

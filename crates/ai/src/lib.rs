@@ -8,6 +8,7 @@ pub mod mcp;
 mod otel;
 mod prices;
 mod prompts;
+mod references;
 mod traces;
 
 use std::sync::Arc;

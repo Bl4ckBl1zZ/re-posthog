@@ -2,7 +2,6 @@ import { Download, Maximize2 } from 'lucide-react'
 import { type ReactNode, useMemo, useState } from 'react'
 
 import type { QueryAnswer, QueryRun } from '@/api/query'
-import { BarChart, PieChart, SingleNumber, TimeSeriesChart } from '@/charts'
 import { saveCsv, saveJson } from '@/charts/core/save-rows'
 import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
@@ -16,8 +15,10 @@ import { EmptyState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
 import { plural } from '@/lib/format'
 
-import { byRow, choose, isNumeric, isTime, overTime, type Rows, toLabel } from './chart-data'
+import { SqlCell } from './cell'
+import { choose, isNumeric, type Rows, toLabel } from './chart-data'
 import { type ChartSettings, type Display, DISPLAYS } from './node'
+import { isOverTime, SqlChart } from './sql-chart'
 
 type Row = readonly unknown[]
 
@@ -128,8 +129,7 @@ function ResultTable({ data: { columns, types, rows } }: { data: Rows }) {
         header: name,
         width: '12rem',
         align: isNumeric(types[at]) ? 'right' : 'left',
-        cell: ({ row }) =>
-          row[at] === null ? <span className="text-muted">null</span> : <span>{toLabel(row[at])}</span>,
+        cell: ({ row }) => <SqlCell value={row[at]} />,
         sortValue: ({ row }) => toCell(row[at]),
       })),
     ],
@@ -177,7 +177,8 @@ function pretty(value: unknown): string {
   }
 }
 
-interface ResultChartProps extends Pick<ResultsProps, 'title' | 'timezone' | 'display' | 'chart' | 'onChart'> {
+interface ResultChartProps extends Pick<ResultsProps, 'title' | 'timezone' | 'chart' | 'onChart'> {
+  display: Exclude<Display, 'ActionsTable'>
   data: Rows
   computedAt: string
 }
@@ -187,22 +188,10 @@ const NONE = ''
 function ResultChart({ data, title, timezone, display, chart, onChart, computedAt }: ResultChartProps) {
   const choice = useMemo(() => choose(data, chart), [data, chart])
   const { x, y, breakdown } = choice
-  const isOverTime = x !== null && isTime(data.types[data.columns.indexOf(x)])
-  const needsRows = display === 'ActionsPie' || !isOverTime
-  const made = useMemo(() => (needsRows ? byRow(data, choice) : overTime(data, choice)), [needsRows, data, choice])
   const options = [...new Set(data.columns)].map((name) => ({ value: name, label: name }))
-  if (data.rows.length === 0) return <EmptyState title="No rows">There is nothing to draw.</EmptyState>
-
-  const first = y[0]
-  const notes = [...made.notes]
-  if (display === 'BoldNumber' && data.rows.length > 1) notes.push('This is the first of several rows.')
-  else if (needsRows && ['ActionsLineGraph', 'ActionsAreaGraph'].includes(display)) {
-    notes.push('A line needs a column with times. These are bars.')
-  }
-  const common = { title, height: 360 }
   return (
-    <div className="flex flex-col gap-4 p-4">
-      <div className="flex flex-wrap items-end gap-3">
+    <div className="p-4">
+      <div className="mb-4 flex flex-wrap items-end gap-3">
         {display !== 'BoldNumber' && (
           <Picker label="X axis">
             <Select aria-label="X axis" options={options} value={x ?? NONE} placeholder="Column" onChange={(next) => onChart({ ...chart, x: next })} />
@@ -211,7 +200,7 @@ function ResultChart({ data, title, timezone, display, chart, onChart, computedA
         <Picker label="Values" wide>
           <MultiCombobox aria-label="Values" options={options} values={y} onChange={(next) => onChart({ ...chart, y: next })} />
         </Picker>
-        {!needsRows && display !== 'BoldNumber' && (
+        {display !== 'ActionsPie' && display !== 'BoldNumber' && isOverTime(data, choice) && (
           <Picker label="Split by">
             <Select
               aria-label="Split by"
@@ -222,30 +211,7 @@ function ResultChart({ data, title, timezone, display, chart, onChart, computedA
           </Picker>
         )}
       </div>
-      {notes.map((note) => (
-        <p key={note} className="text-xs text-muted">
-          {note}
-        </p>
-      ))}
-      {first === undefined ? (
-        <EmptyState title="No column with numbers">Add one to the query, such as count().</EmptyState>
-      ) : display === 'BoldNumber' ? (
-        <SingleNumber {...common} height={160} value={byRow({ ...data, rows: data.rows.slice(0, 1) }, { ...choice, y: [first] }).results[0]?.aggregated_value ?? null} />
-      ) : display === 'ActionsPie' ? (
-        <PieChart {...common} results={made.results} />
-      ) : needsRows ? (
-        <BarChart {...common} results={made.results} orientation="vertical" />
-      ) : (
-        <TimeSeriesChart
-          {...common}
-          results={made.results}
-          interval={made.interval}
-          timezone={timezone}
-          computedAt={computedAt}
-          display={display === 'ActionsLineGraph' ? 'line' : display === 'ActionsAreaGraph' ? 'area' : 'bar'}
-          stacked={display === 'ActionsAreaGraph' || display === 'ActionsStackedBar'}
-        />
-      )}
+      <SqlChart data={data} choice={choice} display={display} title={title} timezone={timezone} computedAt={computedAt} />
     </div>
   )
 }

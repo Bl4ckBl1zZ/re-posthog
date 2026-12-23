@@ -60,6 +60,8 @@ async fn queries_of_the_editor_work() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 
+    // Or this person gets the id of the one that other tests expect.
+    app_core::testing::seed(&app_core::testing::context()).await;
     let person = uuid::Uuid::new_v4().simple().to_string();
     let signup = json!({"email": format!("{person}@example.com"), "organization_name": "Test",
         "password": "correct horse battery staple 42"});

@@ -3,14 +3,13 @@
 use serde_json::json;
 
 use super::row::Old;
-use super::tables::{AUTHOR, Cx, Spec, TEAM, given, is_blank, one, side};
+use super::tables::{AUTHOR, Cx, Spec, TEAM, given, is_blank, one};
 use super::write::{Need, PLAIN, Ref, Row, Target};
-use crate::progress::Severity::Warning;
 
 pub const SPECS: &[Spec] = &[
     Spec {
         source: "posthog_llmprompt",
-        sides: &[side("posthog_llmpromptdependency", "prompt_id", "id")],
+        sides: &[],
         make: prompt,
         target: Target {
             entity: "ai_prompts",
@@ -41,22 +40,13 @@ pub const SPECS: &[Spec] = &[
     },
 ];
 
-fn prompt(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
+fn prompt(_: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     if old.is("deleted") {
         return Vec::new();
     }
-    let id = old.id("id");
-    if !cx
-        .side("posthog_llmpromptdependency", "prompt_id", old)
-        .is_empty()
-    {
-        let reason = "contain other prompts. The new instance does not put them in: programs get \
-                      the reference as it is written";
-        cx.notes.add(Warning, "", reason, &id);
-    }
     let config = given(old.get("config")).filter(|config| config.is_object() && !is_blank(config));
     one(json!({
-        "id": id,
+        "id": old.get("id"),
         "team_id": old.get("team_id"),
         "name": old.get("name"),
         "version": old.number("version").unwrap_or(1),

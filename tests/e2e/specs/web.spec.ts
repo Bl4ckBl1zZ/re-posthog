@@ -244,13 +244,13 @@ test("when the session ends, signing in again goes on with the page", async ({ p
   await context.clearCookies();
   expected.add(401).add(403);
   await page.getByRole("button", { name: "Save changes" }).click();
-  const dialog = page.getByRole("dialog");
+  const dialog = page.getByRole("dialog", { name: "Sign in again" });
   await dialog.getByLabel("Password", { exact: true }).fill(data.accounts.password);
   await dialog.getByRole("button", { name: "Sign in" }).click();
   await expect(dialog).toHaveCount(0);
   const name = page.getByRole("textbox", { name: "Name" });
   await expect(name).toHaveValue("Kept");
-  await page.getByRole("button", { name: "Save changes" }).click();
+  // The request that found the session ended goes out again by itself.
   await expect(page.getByText("Your name was saved")).toBeVisible();
 });
 

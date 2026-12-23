@@ -13,7 +13,7 @@ use axum::http::HeaderMap;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse as _, Response};
 use chrono::{DateTime, Utc};
-use futures::stream;
+use futures::{StreamExt as _, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Semaphore;
@@ -107,7 +107,7 @@ async fn live_events(
             return Some((Ok::<_, Infallible>(message), (events, filter, place)));
         }
     });
-    let events = Sse::new(events).keep_alive(KeepAlive::new().interval(COMMENT));
+    let events = Sse::new(events.fuse()).keep_alive(KeepAlive::new().interval(COMMENT));
     // Nginx would keep the events back until it has enough of them.
     Ok(([("x-accel-buffering", "no")], events).into_response())
 }

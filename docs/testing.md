@@ -11,9 +11,9 @@ The command builds what it needs and exits with 0 if all is well. It works in Gi
 |---|---|---|---|---|
 | `sdk` | posthog-js 1.467.3 and 1.150.0 (npm and script tag), posthog-node 6 and 4, posthog-python 8 and 3 | Before merging capture, ingestion, persons, flags or replay | 0.5 min | 1 slot |
 | `load quick` | 45 s at 200 to 500 events a second | Before each merge | 1 min | 1 slot |
-| `crash --quick` | Each kind of disturbance once | Before each merge | 1.5 min | 1 slot |
+| `crash --quick` | Each kind of disturbance once, databases away for 8 s | Before each merge | 6 min | 1 slot |
 | `e2e --quick` | Browser tests without those marked `@slow` | Before each merge | 0.5 min and more | 1 slot |
-| `crash` | Disturbances in random order, ClickHouse away for up to 5 min | Every night, and after changes to the disk log or the writer | 25 min | 1 slot |
+| `crash` | Disturbances in random order, databases away for up to 2 min | Every night, and after changes to the disk log or the writer | 35 min | 1 slot |
 | `load bursts`, `load idle`, `load overload` | Budgets of [architecture.md](architecture.md) | Before a release | 16, 12, 5 min | **Alone** |
 | `load month` | A day of 15 million events a month, in one hour | Before a release | 62 min | **Alone** |
 | `load soak` | 6 hours at 40 events a second, for leaks | Before a release | 6 h | **Alone** |
@@ -29,6 +29,7 @@ disk and the caches of the processor, and may run on the same two CPUs (the last
 | `--seed N` | Repeats a run: same events, same order of disturbances. What the server is doing at the moment of a kill still differs. Every run prints its seed |
 | `--minutes N` | Another length for `load` and `crash` |
 | `--only NAME` | SDKs whose name contains this (`python`, `browser 1.150`), kinds of disturbance (`power-cut,kill-app`), titles of browser tests, or cases of `faults` |
+| `--outage SECONDS` | How long a database is away, hangs, is slow or has no disk space in `crash`: `--only both-away --outage 600` |
 | `--standin` | Tests the stand-in server and not the product |
 | `--faults a,b=1` | The stand-in with faults, see `tests/standin/faults.rs` |
 
@@ -53,10 +54,12 @@ its corrected time crosses midnight UTC in between: it must still be one event.
 **Answers follow the rules that SDKs depend on**: 200, or 503 with `Retry-After`, and nothing else, also when the disk is
 full. Every flag value is compared with the documented hash.
 
-**Crash** kills the app, ClickHouse and Postgres alone and together, kills the app while it recovers, stops or freezes
-ClickHouse, fills the disk and cuts the power. `kill -9` alone cannot find a missing fsync, because the kernel still writes its
+**Crash** kills the app, ClickHouse and Postgres alone and together, kills the app while it recovers and while it updates the
+schemas, takes away, freezes or slows down each database, fills the disk of each of the three, and cuts the power.
+Before the load it cuts off the very first start again and again and compares the schemas with those of a clean start.
+`--only clock-jumps` moves the clock of the app by up to 3 days in both directions, with libfaketime. `kill -9` alone cannot find a missing fsync, because the kernel still writes its
 cache. The power cut stops the file system without writing anything that was not fsynced, for all three services. While
-only a database is gone, the app must go on accepting events.
+only a database is gone, the app must go on accepting events. Each of the three has a disk of its own.
 
 **SDK** compares three views: the calls of the application, what a recording proxy saw, and what queries show. The proxy
 also answers 503 for a moment. Each client has a project of its own, so anything unexpected is noticed too.

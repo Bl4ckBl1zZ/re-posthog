@@ -833,7 +833,9 @@ fn captured(
         + length(&event.session_id)
         + length(&event.window_id)
         + tour;
-    if is_too_big(&head.token, name, id, size) {
+    // Prompts can be long.
+    let is_allowed = name.starts_with("$ai_") && size <= crate::ai::MAX_EVENT;
+    if !is_allowed && is_too_big(&head.token, name, id, size) {
         return Err("event_too_big");
     }
 
