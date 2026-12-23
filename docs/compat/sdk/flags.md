@@ -234,8 +234,36 @@ An array such as `[true, "pro"]` is compared as text again. `property_matching_v
 ### Missing properties and unknown operators
 
 A **missing** property does not match, except for the `not_` operators, `is_not` and `is_not_set`, which do. `semver_neq` does
-not. An operator the server does not know makes the flag unreadable, and it is left out of the response; it is not treated as
-`exact`.
+not. An operator the server does not know makes the flag unreadable; it is not treated as `exact`.
+
+### Flags that cannot be read
+
+| Stored `filters` of an enabled flag | Response | Flags that depend on it |
+|---|---|---|
+| Version 1 (or none) with a wrong type, a missing field or an unknown operator, also `groups: null`, a number out of range or nesting that serde cannot hold | Left out, and **`errorsWhileComputingFlags` is true**, so SDKs keep their last value | false, `missing_dependency` |
+| Version 2: PostHog evaluates it, this server does not yet | Left out, and **`errorsWhileComputingFlags` is true** | Left out too, so SDKs keep their last value |
+| No object, a version other than 1 and 2, or conditions that are no lists of objects (`groups: "x"`, `groups: [null]`, `properties: {…}`) | Left out, without an error | Left out too, without an error |
+
+Source: `flags/feature_flag_list.rs:159`, `handler/flags.rs:475`, `python_reads_conditions` in `flags/config_format.rs`, and
+`_omit_unsupported_flags` in `flags_cache.py`.
+
+A disabled flag of version 1 is false whatever its filters are, and flags that depend on it are evaluated. A disabled one of
+another version is left out without an error, with its dependents. A cohort that serde cannot hold makes the flags that use
+it fail; a cohort whose filters are null has no members. `hasFeatureFlags` counts all enabled flags, also those that cannot
+be read (`products/feature_flags/backend/facade/flags.py:32`).
+
+### Differences of this server
+
+- A pattern gets 10,000 backtracking steps, as in PostHog, on texts up to 16 KB, and fewer on longer ones:
+  625 up to 256 KB, and 39 above that. Patterns without look-around, back-references, word boundaries and the like need none.
+- The compiled patterns of one flag may take about 64 MB, those of a team 128 MB. A flag above that has `"failed": true` with
+  `flag_data_parsing_error`. The API refuses more than 32 MB of new patterns in a flag, and what no longer fits for the team.
+  A pattern with a part above 10 MB, such as `\w{250}`, is invalid in PostHog and here, and matches nothing. The versions of
+  `fancy-regex`, `regex-automata` and `regex-syntax` are those of PostHog, since they decide this.
+- If the server knows of a change that it cannot read from the database within 2 seconds, it answers 503. Otherwise it goes
+  on with the definitions it knows, and logs their age once a minute.
+- The API refuses a list as the value of `regex`, `not_regex`, `icontains` and the like. Stored flags that have one are
+  evaluated as in PostHog: the list is one text.
 
 `negation: true` counts **only inside a cohort definition**. On a filter of the flag itself, person or cohort, it is ignored.
 

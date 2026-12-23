@@ -63,7 +63,10 @@ Check them all: `node fixtures/sdk/tools/validate.mjs` (Node 22.15 or newer, no 
 - `flags/hash` and `flags/match` call the function that the server uses.
 
 Limits: `oracle/schema.sql` has only the columns that the server queries. The Rust cache builder was used; PostHog also has
-a Python one, which its source says keeps a flag with unreadable filters where Rust drops it (`evaluate/operator-unknown`).
+a Python one, which its source says keeps a flag with unreadable filters where Rust drops it. The server then skips the flag
+and reports an error (`feature_flag_list.rs:159`, `handler/flags.rs:475`). As the Python one writes the cache in production,
+`errorsWhileComputingFlags` in `evaluate/operator-unknown` was corrected by hand from false to true. Running the generator again
+would undo that.
 In `flags-definitions` the status, headers, ETag and authentication are PostHog's, but the document itself is the one in
 `project.json`, because Django builds it. Behavioural cohorts, encrypted payloads and timeouts (504) were not run.
 

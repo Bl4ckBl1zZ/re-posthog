@@ -95,19 +95,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/projects/{team_id}/session_recordings": {
+    "/api/projects/{team_id}/feature_flags": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /**
-         * Lists recordings.
-         * @description Pages stay in order while new recordings arrive. A page can have fewer results than
-         *     `limit` although there are more: only `next` tells.
-         */
-        get: operations["listRecordings"];
+        /** Lists the feature flags of a project. */
+        get: operations["listFeatureFlags"];
+        put?: never;
+        /** Creates a feature flag. */
+        post: operations["createFeatureFlag"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/feature_flags/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What happened to all feature flags. */
+        get: operations["listFeatureFlagActivity"];
         put?: never;
         post?: never;
         delete?: never;
@@ -116,7 +130,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/projects/{team_id}/session_recordings/bulk_delete": {
+    "/api/projects/{team_id}/feature_flags/evaluation_reasons": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What one person gets from every flag, and why. */
+        get: operations["getFeatureFlagReasons"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/feature_flags/user_blast_radius": {
         parameters: {
             query?: never;
             header?: never;
@@ -125,64 +156,42 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Deletes several recordings for good.
-         * @description Nobody can open them any more, at once. Their data is erased from storage within 7 days.
-         *     Backups keep them until they expire.
-         */
-        post: operations["deleteRecordings"];
+        /** Counts whom a condition matches. Conditions on other flags are ignored. */
+        post: operations["getFeatureFlagBlastRadius"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/projects/{team_id}/session_recordings/playlists": {
+    "/api/projects/{team_id}/feature_flags/{id}": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Lists the playlists, the newest first. */
-        get: operations["listRecordingPlaylists"];
-        put?: never;
-        /** Makes a playlist. */
-        post: operations["createRecordingPlaylist"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/session_recordings/playlists/{short_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** One playlist. */
-        get: operations["getRecordingPlaylist"];
+        /** Returns a feature flag. */
+        get: operations["getFeatureFlag"];
         put?: never;
         post?: never;
-        /** Deletes a playlist. Its recordings stay until they expire. */
-        delete: operations["deleteRecordingPlaylist"];
+        /** Not allowed, as in PostHog: a flag is deleted by changing `deleted`. */
+        delete: operations["deleteFeatureFlag"];
         options?: never;
         head?: never;
-        /** Changes a playlist. */
-        patch: operations["updateRecordingPlaylist"];
+        /** Changes a feature flag. `deleted` deletes and restores it. */
+        patch: operations["updateFeatureFlag"];
         trace?: never;
     };
-    "/api/projects/{team_id}/session_recordings/playlists/{short_id}/recordings": {
+    "/api/projects/{team_id}/feature_flags/{id}/activity": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** The recordings in a playlist. */
-        get: operations["listPlaylistRecordings"];
+        /** What happened to a feature flag. */
+        get: operations["getFeatureFlagActivity"];
         put?: never;
         post?: never;
         delete?: never;
@@ -191,7 +200,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/projects/{team_id}/session_recordings/playlists/{short_id}/recordings/{session_id}": {
+    "/api/projects/{team_id}/feature_flags/{id}/copy": {
         parameters: {
             query?: never;
             header?: never;
@@ -199,114 +208,137 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Adds a recording to a playlist, so that it does not expire. Doing it again is fine. */
-        put: operations["addRecordingToPlaylist"];
-        post?: never;
-        /** Takes a recording out of a playlist. If its time is over, it is deleted soon. */
-        delete: operations["removeRecordingFromPlaylist"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/session_recordings/{session_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** One recording with its figures. */
-        get: operations["getRecording"];
         put?: never;
-        post?: never;
-        /**
-         * Deletes a recording for good.
-         * @description Nobody can open it any more, at once. Its data is erased from storage within 7 days.
-         *     Backups keep it until they expire.
-         */
-        delete: operations["deleteRecording"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/session_recordings/{session_id}/blocks": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** The blocks of a recording, to plan what to load. */
-        get: operations["listRecordingBlocks"];
-        put?: never;
-        post?: never;
+        /** Copies a feature flag to other projects. One with the same key is replaced. */
+        post: operations["copyFeatureFlag"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/projects/{team_id}/session_recordings/{session_id}/snapshots": {
+    "/api/projects/{team_id}/feature_flags/{id}/test_evaluation": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /**
-         * The events of a recording, or of the blocks that start in a time range.
-         * @description One line for each event: `["<window id>", <rrweb event>]`. Sort them by `timestamp`:
-         *     blocks can overlap. Some events hold parts that the SDK compressed (`cv`). To load a
-         *     recording in pieces, use ranges that share their borders: each block is in one of
-         *     them. Blocks whose file is lost are left out; the list of blocks names them.
-         */
-        get: operations["getRecordingSnapshots"];
+        get?: never;
         put?: never;
-        post?: never;
+        /** What one person gets from a flag now, and why. */
+        post: operations["testFeatureFlag"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/scheduled_changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists scheduled changes of flags. */
+        get: operations["listScheduledChanges"];
+        put?: never;
+        /** Schedules a change of a flag. */
+        post: operations["createScheduledChange"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/scheduled_changes/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Returns a scheduled change. */
+        get: operations["getScheduledChange"];
+        put?: never;
+        post?: never;
+        /** Cancels a scheduled change. */
+        delete: operations["deleteScheduledChange"];
+        options?: never;
+        head?: never;
+        /** Changes a scheduled change that is not applied yet. */
+        patch: operations["updateScheduledChange"];
         trace?: never;
     };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        /** @description Events of one window that were uploaded together. */
-        BlockInfo: {
-            /** Format: int32 */
-            event_count: number;
+        Activity: {
+            /** @description `created`, `updated`, `deleted` or `restored`. */
+            activity: string;
             /** Format: date-time */
-            first_timestamp: string;
-            /** Format: uuid */
+            created_at: string;
+            /** @description `name`, the flag's key, and the names of the changed fields in `changes`. */
+            detail: Record<string, never>;
             id: string;
-            /** @description The file with these events is lost. `/snapshots` leaves them out. */
-            is_missing: boolean;
-            /** Format: date-time */
-            last_timestamp: string;
+            item_id: string;
+            scope: string;
+            user?: Record<string, never> | null;
+        };
+        ActivityPage: {
+            next?: string | null;
+            previous?: string | null;
+            results: components["schemas"]["Activity"][];
+            /** Format: int64 */
+            total_count: number;
+        };
+        BlastRadius: {
             /**
              * Format: int64
-             * @description Compressed size in bytes.
+             * @description How many match. An estimate in large projects.
              */
-            size: number;
-            window_id: string;
+            affected: number;
+            /** Format: int64 */
+            total: number;
         };
-        BlockList: {
-            /** @description Pass it as `after` for the next page. */
-            next?: string | null;
-            /** @description By the time of their first event. Blocks can overlap. */
-            results: components["schemas"]["BlockInfo"][];
+        BlastRadiusRequest: {
+            /** @description A condition as in the `groups` of a flag. Only its `properties` count. */
+            condition: Record<string, never>;
+            /**
+             * Format: int32
+             * @description Counts groups of this type instead of persons.
+             */
+            group_type_index?: number | null;
         };
-        BulkDelete: {
-            /** @description 1 to 1000. */
-            session_recording_ids: string[];
+        Copied: {
+            active: boolean;
+            /**
+             * @description Conditions on flags that the target does not have were left out, and the
+             *     copy is disabled.
+             */
+            flag_dependency_warnings: string[];
+            /** Format: int64 */
+            id: number;
+            key: string;
+            name: string;
+            /** Format: int64 */
+            team_id: number;
+            /** @description There was a flag with this key, and it is replaced. */
+            updated_existing: boolean;
         };
-        BulkDeleted: {
-            /** @description Ids that do not exist are left out. */
-            deleted_count: number;
+        CopyRequest: {
+            /** @description Copies the changes that are scheduled, too. */
+            copy_schedule?: boolean;
+            /** @description The copy is disabled, whatever the flag is. */
+            disable_copied_flag?: boolean;
+            /** @description The projects to copy to, at most 50. */
+            target_project_ids: number[];
+        };
+        CopyResult: {
+            failed: components["schemas"]["NotCopied"][];
+            success: components["schemas"]["Copied"][];
         };
         ErrorBody: {
             /** @description The input field that caused the error. */
@@ -317,6 +349,105 @@ export interface components {
             detail: string;
             /** @description Kind of error, such as `validation_error`. */
             type: string;
+        };
+        /** @description A feature flag, in the format of PostHog's API. */
+        FeatureFlag: {
+            active: boolean;
+            analytics_dashboards: Record<string, never>[];
+            archived: boolean;
+            /** @description `distinct_id` or `device_id`. */
+            bucketing_identifier: string;
+            can_edit: boolean;
+            /** Format: date-time */
+            created_at: string;
+            created_by?: Record<string, never> | null;
+            deleted: boolean;
+            ensure_experience_continuity: boolean;
+            evaluation_contexts: string[];
+            /** @description `all`, `client` or `server`. */
+            evaluation_runtime: string;
+            experiment_set: Record<string, never>[];
+            experiment_set_metadata: Record<string, never>[];
+            features: Record<string, never>[];
+            /** @description Conditions, variants and payloads. Encrypted payloads are never shown. */
+            filters: Record<string, never>;
+            has_encrypted_payloads: boolean;
+            has_enriched_analytics: boolean;
+            /** Format: int64 */
+            id: number;
+            is_remote_configuration: boolean;
+            key: string;
+            /** Format: date-time */
+            last_called_at?: string | null;
+            last_modified_by?: Record<string, never> | null;
+            /** @description Description for people. */
+            name: string;
+            /** @description `ACTIVE`, `STALE`, `ARCHIVED` or `DELETED`. */
+            status: string;
+            surveys: Record<string, never>[];
+            tags: string[];
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: int64 */
+            usage_dashboard?: number | null;
+            user_access_level: string;
+            /** Format: int32 */
+            version: number;
+        };
+        /** @description What to change. What is absent or null stays as it is. */
+        FlagChange: {
+            /** @default null */
+            active: boolean | null;
+            /** @default null */
+            archived: boolean | null;
+            /**
+             * @description `distinct_id` or `device_id`.
+             * @default null
+             */
+            bucketing_identifier: string | null;
+            /** @default null */
+            deleted: boolean | null;
+            /** @default null */
+            ensure_experience_continuity: boolean | null;
+            /** @default null */
+            evaluation_contexts: string[] | null;
+            /**
+             * @description `all`, `client` or `server`.
+             * @default null
+             */
+            evaluation_runtime: string | null;
+            /** @description The given top-level keys replace the stored ones. */
+            filters?: Record<string, never> | null;
+            /** @default null */
+            has_encrypted_payloads: boolean | null;
+            /** @default null */
+            is_remote_configuration: boolean | null;
+            /**
+             * @description Letters, digits, `-` and `_`.
+             * @default null
+             */
+            key: string | null;
+            /**
+             * @description Description for people.
+             * @default null
+             */
+            name: string | null;
+            /** @description The flag as it was before the edit. */
+            original_flag?: Record<string, never> | null;
+            /** @default null */
+            tags: string[] | null;
+            /**
+             * Format: int32
+             * @description The version that was edited. With `original_flag`, a change that somebody
+             *     else made in between is not overwritten.
+             * @default null
+             */
+            version: number | null;
+        };
+        FlagReason: {
+            evaluation: components["schemas"]["Reason"];
+            /** @description The variant, or whether the flag is on. */
+            value: Record<string, never>;
         };
         Health: {
             /** @description Version of the running server. */
@@ -372,100 +503,165 @@ export interface components {
         };
         /** @enum {string} */
         JobState: "ready" | "running" | "done" | "failed";
-        Playlist: {
-            /** Format: date-time */
-            created_at: string;
-            created_by?: components["schemas"]["UserId"] | null;
-            description: string;
-            /** @description Filters of the web app, kept as they are. */
-            filters: Record<string, never>;
-            name: string;
-            /** Format: int64 */
-            recording_count: number;
-            /** @description Used in addresses. */
-            short_id: string;
-        };
-        /** @description What is missing stays as it is, or is empty for a new playlist. */
-        PlaylistInput: {
-            /** @default null */
-            description: string | null;
-            filters?: Record<string, never> | null;
-            /** @default null */
-            name: string | null;
-        };
-        PlaylistList: {
-            results: components["schemas"]["Playlist"][];
-        };
-        PlaylistRecordings: {
-            /** @description From the newest to the oldest. */
-            results: components["schemas"]["Recording"][];
-        };
-        /** @description Figures of one recording. */
-        Recording: {
-            /** Format: double */
-            active_seconds: number;
+        NewScheduledChange: {
+            /** @description Repeated changes are not supported. */
+            is_recurring?: boolean;
+            /** @description `FeatureFlag`. */
+            model_name: string;
             /**
-             * Format: int64
-             * @description Number of blocks.
+             * @description `operation` is `update_status` (`value` is true or false),
+             *     `add_release_condition` (`value.groups`) or `update_variants`
+             *     (`value.variants` and `value.payloads`).
              */
-            block_count: number;
-            /** Format: int64 */
-            click_count: number;
-            /** Format: int64 */
-            console_error_count: number;
-            /** Format: int64 */
-            console_log_count: number;
-            /** Format: int64 */
-            console_warn_count: number;
-            /** @description The last one, after the user was identified. */
-            distinct_id: string;
+            payload: Record<string, never>;
+            /** @description The id of the flag, as text or as a number. */
+            record_id: string;
             /** Format: date-time */
-            end_time: string;
+            scheduled_at: string;
+        };
+        NotCopied: {
+            error_message: string;
             /** Format: int64 */
-            event_count: number;
+            project_id: number;
+        };
+        /** @description One page of a list. */
+        Page_FeatureFlag: {
+            /** Format: int64 */
+            count: number;
+            /** @description Address of the next page. */
+            next?: string | null;
+            previous?: string | null;
+            results: {
+                active: boolean;
+                analytics_dashboards: Record<string, never>[];
+                archived: boolean;
+                /** @description `distinct_id` or `device_id`. */
+                bucketing_identifier: string;
+                can_edit: boolean;
+                /** Format: date-time */
+                created_at: string;
+                created_by?: Record<string, never> | null;
+                deleted: boolean;
+                ensure_experience_continuity: boolean;
+                evaluation_contexts: string[];
+                /** @description `all`, `client` or `server`. */
+                evaluation_runtime: string;
+                experiment_set: Record<string, never>[];
+                experiment_set_metadata: Record<string, never>[];
+                features: Record<string, never>[];
+                /** @description Conditions, variants and payloads. Encrypted payloads are never shown. */
+                filters: Record<string, never>;
+                has_encrypted_payloads: boolean;
+                has_enriched_analytics: boolean;
+                /** Format: int64 */
+                id: number;
+                is_remote_configuration: boolean;
+                key: string;
+                /** Format: date-time */
+                last_called_at?: string | null;
+                last_modified_by?: Record<string, never> | null;
+                /** @description Description for people. */
+                name: string;
+                /** @description `ACTIVE`, `STALE`, `ARCHIVED` or `DELETED`. */
+                status: string;
+                surveys: Record<string, never>[];
+                tags: string[];
+                /** Format: date-time */
+                updated_at: string;
+                /** Format: int64 */
+                usage_dashboard?: number | null;
+                user_access_level: string;
+                /** Format: int32 */
+                version: number;
+            }[];
+        };
+        /** @description One page of a list. */
+        Page_ScheduledChange: {
+            /** Format: int64 */
+            count: number;
+            /** @description Address of the next page. */
+            next?: string | null;
+            previous?: string | null;
+            results: {
+                created_by?: Record<string, never> | null;
+                /** Format: date-time */
+                executed_at?: string | null;
+                /** @description Why it could not be applied. */
+                failure_reason?: string | null;
+                /** Format: int64 */
+                id: number;
+                is_recurring: boolean;
+                /** @description Always `FeatureFlag`. */
+                model_name: string;
+                /** @description `operation` and `value`. */
+                payload: Record<string, never>;
+                /** @description The id of the flag. */
+                record_id: string;
+                /** Format: date-time */
+                scheduled_at: string;
+                /** Format: int64 */
+                team_id: number;
+            }[];
+        };
+        Reason: {
+            condition_index?: number | null;
+            description?: string | null;
+            reason: string;
+        };
+        /** @description A change that waits for its time, in the format of PostHog's API. */
+        ScheduledChange: {
+            created_by?: Record<string, never> | null;
+            /** Format: date-time */
+            executed_at?: string | null;
+            /** @description Why it could not be applied. */
+            failure_reason?: string | null;
+            /** Format: int64 */
+            id: number;
+            is_recurring: boolean;
+            /** @description Always `FeatureFlag`. */
+            model_name: string;
+            /** @description `operation` and `value`. */
+            payload: Record<string, never>;
+            /** @description The id of the flag. */
+            record_id: string;
+            /** Format: date-time */
+            scheduled_at: string;
+            /** Format: int64 */
+            team_id: number;
+        };
+        ScheduledChangeEdit: {
+            payload?: Record<string, never> | null;
             /**
              * Format: date-time
-             * @description When it is deleted, unless it is in a playlist.
+             * @default null
              */
-            expires_at: string;
-            /** @description The session id. */
-            id: string;
-            /** Format: double */
-            inactive_seconds: number;
-            /** Format: int64 */
-            keypress_count: number;
-            /** Format: int64 */
-            mouse_activity_count: number;
-            /** @description More may come. */
-            ongoing: boolean;
+            scheduled_at: string | null;
+        };
+        TestRequest: {
+            /** @description Either this or `person_id`. */
+            distinct_id?: string | null;
+            /** @description Keys of the groups by their type. */
+            groups?: Record<string, never>;
             /**
              * Format: uuid
-             * @description Uuid of the person that the distinct id belongs to now.
+             * @description UUID of a person.
              */
             person_id?: string | null;
-            /**
-             * Format: double
-             * @description Seconds.
-             */
-            recording_duration: number;
-            /**
-             * Format: int64
-             * @description Compressed size in bytes.
-             */
-            size: number;
-            /** @description `web` or `mobile`. */
-            snapshot_source: string;
-            /** Format: date-time */
-            start_time: string;
-            start_url?: string | null;
+            /** @description Not supported: only the present can be tested. */
+            timestamp?: string | null;
         };
-        RecordingList: {
-            /** @description Pass it as `after` for the next page. */
-            next?: string | null;
-            results: components["schemas"]["Recording"][];
+        TestResult: {
+            condition_index?: number | null;
+            evaluation_distinct_id: string;
+            flag_key: string;
+            payload?: Record<string, never> | null;
+            /** @description The person's properties that the flag reads. */
+            person_properties: Record<string, never>;
+            reason: string;
+            reason_description?: string | null;
+            /** @description The variant, or whether the flag is on. */
+            result: Record<string, never>;
         };
-        /** Format: int64 */
-        UserId: number;
     };
     responses: never;
     parameters: never;
@@ -683,43 +879,37 @@ export interface operations {
             };
         };
     };
-    listRecordings: {
+    listFeatureFlags: {
         parameters: {
             query?: {
-                /**
-                 * @description Recordings that start at this time or later: ISO 8601, a day, or relative such
-                 *     as `-7d`, `-24h`. 3 days ago if missing, `all` for no limit.
-                 */
-                date_from?: string;
-                /** @description Recordings that start before this time. */
-                date_to?: string;
-                /** @description Seconds. */
-                duration_min?: number;
-                duration_max?: number;
-                active_seconds_min?: number;
-                active_seconds_max?: number;
-                /** @description All recordings of a person, also from before it was identified. */
-                person_id?: string;
-                distinct_id?: string;
-                /** @description Part of a page address, with upper and lower case. */
-                url?: string;
-                /** @description At least this many console errors. */
-                console_errors_min?: number;
-                /** @description Text in a console message, in any case. */
-                console_text?: string;
-                /** @description JSON list of event names. The session has all of them. */
-                events?: string;
-                /**
-                 * @description JSON list of recordings to choose from. Then there is no default for
-                 *     `date_from`.
-                 */
-                session_ids?: string;
-                order?: "start_time" | "duration" | "active_seconds" | "click_count" | "keypress_count" | "mouse_activity_count" | "console_error_count";
-                direction?: "asc" | "desc";
-                /** @description 1 to 100, 50 if missing. */
                 limit?: number;
-                /** @description `next` of the page before. */
-                after?: string;
+                offset?: number;
+                /** @description In the key or the name. Spaces, `-` and `_` are the same. */
+                search?: string;
+                /**
+                 * @description `true`, `false`, or `STALE`: enabled, 30 days old, and with one result for
+                 *     everybody.
+                 */
+                active?: string;
+                /** @description Without it, archived flags are left out. */
+                archived?: boolean;
+                /** @description Only deleted flags. */
+                deleted?: boolean;
+                /** @description `boolean`, `multivariant`, `experiment` or `remote_config`. */
+                type?: string;
+                /** @description Ids of users, with commas or as a JSON list. */
+                created_by_id?: string;
+                /** @description Ids of flags, with commas or as a JSON list. */
+                ids?: string;
+                key?: string;
+                evaluation_runtime?: string;
+                /** @description Flags with one of these tags. A JSON list. */
+                tags?: string;
+                /**
+                 * @description `key`, `name`, `active`, `version`, `created_at` or `updated_at`, with `-` for
+                 *     the reverse order.
+                 */
+                order?: string;
             };
             header?: never;
             path: {
@@ -734,44 +924,12 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RecordingList"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
+                    "application/json": components["schemas"]["Page_FeatureFlag"];
                 };
             };
         };
     };
-    deleteRecordings: {
+    createFeatureFlag: {
         parameters: {
             query?: never;
             header?: never;
@@ -782,109 +940,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["BulkDelete"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["BulkDeleted"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    listRecordingPlaylists: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PlaylistList"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    createRecordingPlaylist: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PlaylistInput"];
+                "application/json": components["schemas"]["FlagChange"];
             };
         };
         responses: {
@@ -893,50 +949,22 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Playlist"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
+                    "application/json": components["schemas"]["FeatureFlag"];
                 };
             };
         };
     };
-    getRecordingPlaylist: {
+    listFeatureFlagActivity: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Entries per page, at most 100. */
+                limit?: number;
+                /** @description Starts at 1. */
+                page?: number;
+            };
             header?: never;
             path: {
                 team_id: number;
-                short_id: string;
             };
             cookie?: never;
         };
@@ -947,92 +975,50 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Playlist"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
+                    "application/json": components["schemas"]["ActivityPage"];
                 };
             };
         };
     };
-    deleteRecordingPlaylist: {
+    getFeatureFlagReasons: {
         parameters: {
-            query?: never;
+            query: {
+                distinct_id: string;
+                /** @description Keys of the groups by their type, as a JSON object. */
+                groups?: string;
+            };
             header?: never;
             path: {
                 team_id: number;
-                short_id: string;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            401: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
+                    "application/json": {
+                        [key: string]: components["schemas"]["FlagReason"];
+                    };
                 };
             };
         };
     };
-    updateRecordingPlaylist: {
+    getFeatureFlagBlastRadius: {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 team_id: number;
-                short_id: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["PlaylistInput"];
+                "application/json": components["schemas"]["BlastRadiusRequest"];
             };
         };
         responses: {
@@ -1041,50 +1027,18 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Playlist"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
+                    "application/json": components["schemas"]["BlastRadius"];
                 };
             };
         };
     };
-    listPlaylistRecordings: {
+    getFeatureFlag: {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 team_id: number;
-                short_id: string;
+                id: number;
             };
             cookie?: never;
         };
@@ -1095,235 +1049,69 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PlaylistRecordings"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
+                    "application/json": components["schemas"]["FeatureFlag"];
                 };
             };
         };
     };
-    addRecordingToPlaylist: {
+    deleteFeatureFlag: {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 team_id: number;
-                short_id: string;
-                session_id: string;
+                id: number;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            204: {
+            405: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
         };
     };
-    removeRecordingFromPlaylist: {
+    updateFeatureFlag: {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 team_id: number;
-                short_id: string;
-                session_id: string;
+                id: number;
             };
             cookie?: never;
         };
-        requestBody?: never;
-        responses: {
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FlagChange"];
             };
         };
-    };
-    getRecording: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
         responses: {
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Recording"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
+                    "application/json": components["schemas"]["FeatureFlag"];
                 };
             };
         };
     };
-    deleteRecording: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    listRecordingBlocks: {
+    getFeatureFlagActivity: {
         parameters: {
             query?: {
-                /** @description 1 to 10,000, which is also the default. */
+                /** @description Entries per page, at most 100. */
                 limit?: number;
-                /** @description `next` of the page before. */
-                after?: string;
+                /** @description Starts at 1. */
+                page?: number;
             };
             header?: never;
             path: {
                 team_id: number;
-                session_id: string;
+                id: number;
             };
             cookie?: never;
         };
@@ -1334,55 +1122,75 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BlockList"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
+                    "application/json": components["schemas"]["ActivityPage"];
                 };
             };
         };
     };
-    getRecordingSnapshots: {
+    copyFeatureFlag: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CopyRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CopyResult"];
+                };
+            };
+        };
+    };
+    testFeatureFlag: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestResult"];
+                };
+            };
+        };
+    };
+    listScheduledChanges: {
         parameters: {
             query?: {
-                /** @description Only blocks whose first event is at this time or later, in milliseconds. */
-                start?: number;
-                /** @description Only blocks whose first event is before this time. */
-                end?: number;
+                /** @description Only changes of this flag. */
+                record_id?: string;
+                model_name?: string;
+                limit?: number;
+                offset?: number;
             };
             header?: never;
             path: {
                 team_id: number;
-                session_id: string;
             };
             cookie?: never;
         };
@@ -1393,39 +1201,100 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/x-ndjson": string;
+                    "application/json": components["schemas"]["Page_ScheduledChange"];
                 };
             };
-            400: {
+        };
+    };
+    createScheduledChange: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewScheduledChange"];
+            };
+        };
+        responses: {
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ErrorBody"];
+                    "application/json": components["schemas"]["ScheduledChange"];
                 };
             };
-            401: {
+        };
+    };
+    getScheduledChange: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ErrorBody"];
+                    "application/json": components["schemas"]["ScheduledChange"];
                 };
             };
-            403: {
+        };
+    };
+    deleteScheduledChange: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    updateScheduledChange: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScheduledChangeEdit"];
+            };
+        };
+        responses: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
+                    "application/json": components["schemas"]["ScheduledChange"];
                 };
             };
         };

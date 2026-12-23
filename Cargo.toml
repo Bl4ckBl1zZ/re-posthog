@@ -47,7 +47,11 @@ chrono = { version = "0.4.46", default-features = false, features = ["clock", "s
 chrono-tz = "0.10.4"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 crc32c = "0.6.9"
-fancy-regex = "0.22.0"
+dateparser = "0.2.1"
+# Exactly the versions of PostHog's flags server, together with the two `regex-*` crates
+# below. Others accept other patterns, match some differently, or stop at another size, so
+# flags would get other answers. Change them only when PostHog does.
+fancy-regex = "=0.17.0"
 fernet = { version = "0.2.2", default-features = false, features = ["rustcrypto"] }
 flate2 = "1.1.11"
 futures = "0.3.34"
@@ -59,6 +63,8 @@ object_store = { version = "0.14.3", features = ["aws"] }
 pbkdf2 = "0.13.0"
 proptest = "1.12.0"
 rand = "0.10.5"
+regex-automata = { version = "=0.4.18", default-features = false }
+regex-syntax = { version = "=0.8.11", default-features = false }
 reqwest = { version = "0.13.5", default-features = false, features = ["http2", "json", "query", "rustls", "stream"] }
 rust-embed = { version = "8.14.0", features = ["mime-guess"] }
 rustix = { version = "1.1.7", features = ["fs"] }

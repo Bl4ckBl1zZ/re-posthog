@@ -109,3 +109,19 @@ async fn activity_belongs_to_the_transaction() {
         "{foreign:?}"
     );
 }
+
+#[tokio::test]
+async fn teams_of_parallel_tests_differ() {
+    let context = context();
+    let tasks = (0..20).map(|_| {
+        let context = context.clone();
+        tokio::spawn(async move {
+            seed(&context).await;
+            new_team(&context).await.id
+        })
+    });
+    let mut ids = std::collections::HashSet::new();
+    for task in tasks.collect::<Vec<_>>() {
+        assert!(ids.insert(task.await.unwrap()));
+    }
+}

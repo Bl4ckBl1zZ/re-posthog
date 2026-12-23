@@ -2,7 +2,7 @@
   "schema_version": 1,
   "kind": "flag_evaluation",
   "name": "operator-unknown",
-  "description": "An operator this version does not know",
+  "description": "An operator this version does not know. errorsWhileComputingFlags was corrected by hand from false to true, it is not what the oracle returned: see the limits in README.md",
   "input": {
     "flags": [
       {
@@ -50,19 +50,19 @@
   "expected": {
     "origin": "reference-executed",
     "v2": {
-      "errorsWhileComputingFlags": false,
+      "errorsWhileComputingFlags": true,
       "evaluatedAt": 0,
       "flags": {},
       "requestId": "00000000-0000-0000-0000-000000000000"
     },
     "v4": {
-      "errorsWhileComputingFlags": false,
+      "errorsWhileComputingFlags": true,
       "evaluatedAt": 0,
       "flags": {},
       "requestId": "00000000-0000-0000-0000-000000000000"
     },
     "legacy": {
-      "errorsWhileComputingFlags": false,
+      "errorsWhileComputingFlags": true,
       "evaluatedAt": 0,
       "featureFlagPayloads": {},
       "featureFlags": {},

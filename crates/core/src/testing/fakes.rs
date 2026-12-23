@@ -345,9 +345,10 @@ pub async fn seed(context: &Context) {
         "INSERT INTO organization_members (organization_id, user_id, level) \
          VALUES ('00000000-0000-0000-0000-000000000001', 1, 15) ON CONFLICT DO NOTHING",
         // Rows that tests add must not get these ids.
-        "SELECT setval('users_id_seq', greatest(nextval('users_id_seq'), 100000)), \
-         setval('projects_id_seq', greatest(nextval('projects_id_seq'), 100000)), \
-         setval('teams_id_seq', greatest(nextval('teams_id_seq'), 100000))",
+        // Only once: another test may be drawing ids now.
+        "SELECT setval('users_id_seq', 100000) FROM users_id_seq WHERE last_value < 100000",
+        "SELECT setval('projects_id_seq', 100000) FROM projects_id_seq WHERE last_value < 100000",
+        "SELECT setval('teams_id_seq', 100000) FROM teams_id_seq WHERE last_value < 100000",
     ] {
         sqlx::query(statement)
             .execute(&mut *transaction)
