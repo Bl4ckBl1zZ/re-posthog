@@ -176,3 +176,15 @@ path = "queries/sessions/types/2/0"
 a = "max(toTimeZone(timestamp, 'UTC'))"
 b = "max(timestamp)"
 reason = "Only a name in `types`. PostHog shows its internal expression there, we show the name of the column, the same as in `columns`."
+
+[[accept]]
+path = "queries/groups/types/1/0"
+a = "sum(toFloat(toFloat(properties.amount)))"
+b = "sum(toFloat(properties.amount))"
+reason = "Only a name in `types`. PostHog shows its internal expression there, we show the name of the column, the same as in `columns`."
+
+[[accept]]
+path = "queries/json access/types/2/0"
+a = "max(toFloat(toFloat(properties.price)))"
+b = "max(toFloat(properties.price))"
+reason = "Only a name in `types`. PostHog shows its internal expression there, we show the name of the column, the same as in `columns`."
