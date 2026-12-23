@@ -111,6 +111,9 @@ Fixed after `1107cf16`, so only in the final build:
 - High if people of other owners have projects on the server, otherwise medium: a member could use up the memory of the server with rules for exceptions,
   logs or traces. The patterns of all rules of a project now share a limit (`eb456773`, `0cd70517`). Rules over it do nothing, and the
   data is stored. The move names such rules.
+- Medium, found by reading: members of many projects could have the server prepare large patterns of feature flags all at the same time, up to 128 MB for
+  each project. Now two are prepared at a time (`bf2ff41a`). A change to flags with such patterns can show later when several wait; until then
+  the flags before the change answer. All other flags do not wait.
 - Not rated here: three ways in which a member could take much memory or many places at once, with correlations and paths of a funnel (`e224f6d9`), previews
   of actions, survey results and AI traces (`9097389a`), and exports of persons (`09362f73`).
 
