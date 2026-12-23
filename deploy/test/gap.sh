@@ -13,16 +13,18 @@ trap 'code=$?; stop_all; (exit $code); end' EXIT
 proxy() { # name image arguments...
   local name=$COMPOSE_PROJECT_NAME-$1 image=$2
   shift 2
-  docker run -d --name "$name" --label job=rewrite --label lane=pack --memory 200m --network host \
+  # shellcheck disable=SC2086
+  docker run -d --name "$name" --label job=rewrite --label lane=pack --memory 200m ${NETWORK:---network host} \
     -v "$WORK:/work:ro" -v /var/run/docker.sock:/var/run/docker.sock:ro "mirror.gcr.io/library/$image" "$@" > /dev/null
   proxies+=("$name")
 }
-# As Dokploy sets it up: Traefik takes the routes from the labels of running containers.
-# The `bare` ways go past the gate, to see what it is good for.
+# As Dokploy sets it up: `traefik` has a route from the label of the app, `hold` the one of
+# compose.yml for TRAEFIK_HOST, here without TLS. `gate` is the optional service.
+name=$COMPOSE_PROJECT_NAME
 # shellcheck disable=SC2016  # not for this shell
-route() { echo "gap: \"yes\", traefik.enable: \"true\", traefik.http.services.$1.loadbalancer.server.port: \"8000\", traefik.http.routers.$1.rule: PathPrefix(\`/\`), traefik.http.routers.$1.entrypoints: $1"; }
-sed -i "s|^  gate: { labels: \*labels, |  gate: { labels: { <<: *labels, $(route gate) }, |
-  s|^  app: { labels: \*labels, |  app: { ports: [\"127.0.0.1:22407:8000\"], labels: { <<: *labels, $(route bare) }, |" "$DIR/compose.override.yml"
+sed -i 's|^  app: { labels: \*labels, |  app: { labels: { <<: *labels, gap: "yes", traefik.enable: "true", traefik.http.services.bare.loadbalancer.server.port: "8000", traefik.http.routers.bare.rule: PathPrefix(`/`), traefik.http.routers.bare.entrypoints: bare }, |
+  s|^  postgres: { labels: \*labels, |  postgres: { labels: { <<: *labels, gap: "yes", traefik.http.routers.'"$name-hold.tls: \"false\", traefik.http.routers.$name-events.tls: \"false\" }, |" "$DIR/compose.override.yml"
+printf '%s\n' TRAEFIK_HOST=127.0.0.1 GATE_BIND=127.0.0.1:22407 > "$DIR/.env"
 quietly analytics install --image "$image" --bind "127.0.0.1:$PORT" --url "$URL"
 python3 "$ROOT/deploy/test/real.py" "$URL" "$WORK/session" signup
 token=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[2])' "$WORK/session")
@@ -35,6 +37,7 @@ cat > "$WORK/Caddyfile" <<END
 :22402 {
 	reverse_proxy 127.0.0.1:$PORT
 }
+$(sed -n "/^    analytics.example.com {/,/^    }/s/^    //p" "$ROOT/docs/install.md" | sed "s/^analytics.example.com/:22403/; s/127.0.0.1:8000/127.0.0.1:$PORT/")
 END
 cat > "$WORK/nginx.conf" <<END
 events {}
@@ -50,11 +53,12 @@ END
 proxy caddy caddy:2 caddy run --config /work/Caddyfile &
 proxy nginx nginx:1.29-alpine nginx -c /work/nginx.conf -g 'daemon off;' &
 # shellcheck disable=SC2016  # not for this shell
-proxy traefik traefik:v3.8.0 --providers.docker.exposedbydefault=false '--providers.docker.constraints=Label(`gap`,`yes`)' \
-  --providers.docker.network="${COMPOSE_PROJECT_NAME}_web" --entrypoints.gate.address=:22405 --entrypoints.bare.address=:22406 &
+NETWORK="--network ${name}_web -p 127.0.0.1:22405:22405 -p 127.0.0.1:22406:22406" \
+  proxy traefik traefik:v3.8.0 --providers.docker.exposedbydefault=false '--providers.docker.constraints=Label(`gap`,`yes`)' \
+  --providers.docker.network="${COMPOSE_PROJECT_NAME}_web" --entrypoints.websecure.address=:22405 --entrypoints.bare.address=:22406 &
 wait
 proxies=("$COMPOSE_PROJECT_NAME-caddy" "$COMPOSE_PROJECT_NAME-nginx" "$COMPOSE_PROJECT_NAME-traefik")
-ways=("direct=$URL" caddy=http://127.0.0.1:22402 nginx=http://127.0.0.1:22404 traefik=http://127.0.0.1:22405 bare=http://127.0.0.1:22407 bare-traefik=http://127.0.0.1:22406)
+ways=("direct=$URL" caddy=http://127.0.0.1:22402 caddy-hold=http://127.0.0.1:22403 nginx=http://127.0.0.1:22404 traefik=http://127.0.0.1:22406 traefik-hold=http://127.0.0.1:22405 gate=http://127.0.0.1:22407)
 for way in "${ways[@]}"; do
   for _ in {1..60}; do if curl -fs "${way#*=}/_health" > /dev/null; then break; fi; sleep 0.5; done
   curl -fsS "${way#*=}/_health" > /dev/null || { docker logs --tail 5 "$COMPOSE_PROJECT_NAME-traefik"; fail "no way to the app: $way"; }

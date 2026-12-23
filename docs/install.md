@@ -15,7 +15,7 @@ While the repository and its images are private, `git clone` asks for a login, a
 Docker needs one too: `docker login ghcr.io`, with a token that may read packages.
 
 The command checks Docker, CPU, RAM, disk, port and clock, writes new secrets to
-`.env`, starts the four services and waits until they work. You can run it again
+`.env`, starts the three services and waits until they work. You can run it again
 at any time, for example after changing `.env`. If port 8000 is taken, add
 `--bind 127.0.0.1:8001`.
 
@@ -23,11 +23,24 @@ at any time, for example after changing `.env`. If port 8000 is taken, add
 `SECRET_KEY`, a restore cannot bring back second factors and encrypted flag payloads.
 
 ## 2. Reverse proxy
-The stack only listens on 127.0.0.1. A proxy on the same server adds TLS. With
+The app only listens on 127.0.0.1. A proxy on the same server adds TLS. With
 [Caddy](https://caddyserver.com/docs/install), this is the whole `/etc/caddy/Caddyfile`:
 
     analytics.example.com {
-        reverse_proxy 127.0.0.1:8000
+        reverse_proxy 127.0.0.1:8000 {
+            # Holds requests while the app restarts, for an update for example.
+            lb_try_duration 30s
+            lb_try_interval 100ms
+            # Sends events again if their connection broke. They are stored once.
+            request_buffers 1MiB
+            lb_retry_match {
+                method GET HEAD OPTIONS
+            }
+            lb_retry_match {
+                method POST
+                path /batch /batch/ /capture /capture/ /e /e/ /track /track/ /engage /engage/ /s /s/ /i/v0/* /i/v1/* /flags /flags/ /decide /decide/
+            }
+        }
     }
 
 With nginx, inside the `server` block that has your certificate:
@@ -43,23 +56,24 @@ With nginx, inside the `server` block that has your certificate:
         proxy_read_timeout 300s;
     }
 
-Your proxy needs no settings for updates and restarts. The service `gate`, a small Caddy in
-the stack, takes all requests and holds them for up to 30 s while the app is away. See
+nginx cannot wait for an app that restarts, and server SDKs can lose events in that second.
+If that matters, turn on the optional gate, a small Caddy in the stack, and use its address
+in nginx: `./analytics install --gate 127.0.0.1:8001`. See
 [operations.md](operations.md#events-during-an-update-or-a-restart).
 
 ### Client addresses
 The app takes the client address from `X-Forwarded-For`, counted from its end:
-`TRUSTED_PROXIES` is the number of proxies in front, and the gate is one of them. Anything a client writes into
+`TRUSTED_PROXIES` is the number of proxies in front. The optional gate does not count. Anything a client writes into
 that header itself stands further left and is ignored.
 
 | Setup | `TRUSTED_PROXIES` in `.env` |
 |---|---|
-| One proxy on this server | `2`, the default |
-| A CDN such as Cloudflare in front of that proxy | `3`, and let the proxy accept connections only from the CDN |
-| No proxy, port open to others | `1`, which `install --bind 0.0.0.0:8000` sets |
+| One proxy on this server | `1`, the default |
+| A CDN such as Cloudflare in front of that proxy | `2`, and let the proxy accept connections only from the CDN |
+| No proxy, port open to others | `0`, which `install --bind 0.0.0.0:8000` sets |
 
 The number is only safe if nobody can go around the proxies. Never open port 8000
-to the internet with a value above 1. Docker's published ports bypass `ufw`.
+to the internet with a value above 0. Docker's published ports bypass `ufw`.
 
 ## 3. Backups
 Every night at 3:15, as root:
@@ -91,13 +105,13 @@ Dokploy starts the stack, so do not run `install` or `update`. Tested with v0.31
    `BACKUP_DIR` must be an absolute path, another one for each installation: Dokploy
    deletes its checkout on every deployment. More settings are in
    [.env.example](../deploy/.env.example).
-4. Under *Domains*, add your domain for the service `gate`, port 8000, with HTTPS and
-   Let's Encrypt. Not for `app`: then every update and restart loses events.
+4. Under *Domains*, add your domain for the service `app`, port 8000, with HTTPS and
+   Let's Encrypt.
 5. Press *Deploy*. The app is ready when `https://<domain>/_ready` says so.
 
 Port 8000 of the server is taken on 127.0.0.1. If something else has it, set
-`HTTP_BIND=127.0.0.1:8001`. The gate is in the network that all stacks of Dokploy share.
-A container there can reach it without Traefik and invent any client address, so run
+`HTTP_BIND=127.0.0.1:8001`. The app is in the network that all stacks of Dokploy share.
+A container there can reach it without the proxy and invent any client address, so run
 only software there that you trust, or turn on *Isolated Deployment*.
 
 ### Backups

@@ -45,6 +45,7 @@ interface Container {
   pids_limit?: number;
   shm_size?: string;
   read_only?: boolean;
+  user?: string;
   cap_drop?: string[];
   cap_add?: string[];
   security_opt?: string[];
@@ -63,12 +64,12 @@ interface Shipped {
 
 /** What people install. All suites run with it, so that a limit or a right that the
  * product does not get on a server is missing here too. */
-async function shipped(publicUrl: string): Promise<Shipped> {
+async function shipped(publicUrl: string, gate = false): Promise<Shipped> {
   const settings = {
     ANALYTICS_IMAGE: "built", PUBLIC_URL: publicUrl, SECRET_KEY: Buffer.alloc(32, 7).toString("base64"),
-    POSTGRES_PASSWORD: "dev", CLICKHOUSE_PASSWORD: "dev", CLICKHOUSE_READ_PASSWORD: "dev",
+    POSTGRES_PASSWORD: "dev", CLICKHOUSE_PASSWORD: "dev", CLICKHOUSE_READ_PASSWORD: "dev", GATE_UPSTREAM: addresses.app,
   };
-  const file = new URL("../../../deploy/compose.yml", import.meta.url).pathname;
+  const file = new URL(`../../../deploy/compose${gate ? ".gate" : ""}.yml`, import.meta.url).pathname;
   const args = ["compose", "--env-file", "/dev/null", "-f", file, "config", "--format", "json"];
   return JSON.parse(await run("env", [...Object.entries(settings).map((pair) => pair.join("=")), "docker", ...args]));
 }
@@ -196,7 +197,7 @@ export class Stack implements Running {
     for (const service of SERVICES) await run("sudo", ["mkdir", "-m", "777", join(diskOf(service), "data")]);
     await this.limit(limits);
     this.killsBefore = this.countKills();
-    const product = await shipped(this.url);
+    const product = await shipped(this.url, this.options.gate);
     for (const [key, half] of [["data", 0], ["web", 128]] as const) {
       const internal = product.networks[key]?.internal ? ["--internal"] : [];
       await run("docker", [
@@ -207,7 +208,7 @@ export class Stack implements Running {
     for (const [key, { content }] of Object.entries(product.configs)) writeFileSync(join(dir, `${key}.xml`), content);
     await Promise.all([this.container("postgres", product), this.container("clickhouse", product)]);
     await Promise.all([this.ready("postgres", 60), this.ready("clickhouse", 60)]);
-    const settings: Record<string, string> = { ...(this.options.gate && { TRUSTED_PROXIES: "1" }), ...this.options.env };
+    const settings: Record<string, string> = { ...this.options.env };
     if (this.options.clock) {
       const library = (await run("sh", ["-c", "ls /usr/lib/*/faketime/libfaketime.so.1"])).trim();
       writeFileSync(join(dir, "clock"), "+0\n");
@@ -270,6 +271,7 @@ export class Stack implements Running {
       ...(shipped.pids_limit ? ["--pids-limit", String(shipped.pids_limit)] : []),
       ...(shipped.shm_size ? ["--shm-size", shipped.shm_size] : []),
       ...(shipped.read_only ? ["--read-only"] : []),
+      ...(shipped.user ? ["--user", shipped.user] : []),
       ...each("--cap-drop", shipped.cap_drop),
       ...each("--cap-add", shipped.cap_add),
       ...each("--security-opt", shipped.security_opt),

@@ -25,7 +25,7 @@ fill() { # from count total
 export -f fill ch service
 export ROOT start COMPOSE_PROJECT_NAME
 # shellcheck disable=SC2016
-seq 0 250000 $((events - 1)) | xargs -P "${FILL_JOBS:-6}" -I{} bash -c "fill {} 250000 $events"
+seq 0 100000 $((events - 1)) | xargs -P "${FILL_JOBS:-6}" -I{} bash -c "fill {} 100000 $events"
 note "events are in after $SECONDS s"
 pg "INSERT INTO persons (team_id, uuid, properties, created_at) SELECT 1, gen_random_uuid(), jsonb_build_object('email', 'user-' || n || '@example.com', 'plan', 'pro', 'name', md5(n::text)), now() FROM generate_series(1, 500000) n" &
 # shellcheck disable=SC2016

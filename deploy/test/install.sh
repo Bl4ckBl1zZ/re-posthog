@@ -47,15 +47,14 @@ cp -r "$DIR" "$WORK/other"
 refuses 'belongs to' "$WORK/other/analytics" install
 check 'repeated install'
 
-[[ $(compose config --services | wc -l) == 4 ]] || fail 'not four services'
-for name in app postgres clickhouse; do
+[[ $(compose config --services | wc -l) == 3 ]] || fail 'not three services'
+for name in postgres clickhouse; do
   [[ -z $(docker port "$(service $name)") ]] || fail "$name has a published port"
-  networks=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$(service $name)")
-  [[ $networks == "${COMPOSE_PROJECT_NAME}_data " || $name == app ]] ||
+  [[ $(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$(service $name)") == "${COMPOSE_PROJECT_NAME}_data " ]] ||
     fail "$name is in another network"
 done
 [[ $(docker network inspect -f '{{.Internal}}' "${COMPOSE_PROJECT_NAME}_data") == true ]] || fail 'the data network is not internal'
-for name in gate app postgres clickhouse; do
+for name in app postgres clickhouse; do
   docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.RestartPolicy.Name}} {{index .HostConfig.LogConfig.Config "max-size"}} {{.State.Health.Status}}' "$(service $name)" |
     grep -qE '^[1-9][0-9]+ unless-stopped 10m healthy$' || fail "limits, restart rule, log limit or health of $name"
 done
@@ -63,7 +62,7 @@ done
 if docker exec "$(service app)" sh -c 'echo x > /tmp/../x' 2>/dev/null; then fail 'the root is writable'; fi
 docker exec "$(service app)" sh -c 'echo x > /data/x && rm /data/x' || fail '/data is not writable'
 if docker exec "$(service clickhouse)" wget -q -T 3 -O /dev/null http://1.1.1.1; then fail 'ClickHouse reaches the internet'; fi
-check 'four services, limits, networks, read-only root'
+check 'three services, limits, networks, read-only root'
 
 secret() { sed -n "s/^$1=//p" "$DIR/.env"; }
 write=(analytics "$(secret CLICKHOUSE_PASSWORD)") read=(analytics_read "$(secret CLICKHOUSE_READ_PASSWORD)")
@@ -135,9 +134,17 @@ docker run --rm --label job=rewrite --label lane=pack --memory 300m -e HELPER_OP
 grep -q 'ready: 200' "$WORK/out" || { cat "$WORK/out"; fail 'status in a container cannot reach the app'; }
 check 'status in a container'
 
-docker stop "$(service app)" > /dev/null
+# The optional gate: on and off without a restart of the app, so nothing waits or is lost.
+gate_url=http://127.0.0.1:$((PORT + 1))
+app_started() { docker inspect -f '{{.Id}} {{.State.StartedAt}}' "$(service app)" "$(service postgres)" "$(service clickhouse)"; }
+app=$(app_started)
+refuses 'must look like' analytics install --gate 8001
+quietly analytics install --gate "127.0.0.1:$((PORT + 1))"
+[[ $(app_started) == "$app" ]] || fail 'turning the gate on restarted something'
+[[ $(curl -s -o /dev/null -w '%{http_code}' "$gate_url/_health")$(curl -s -o /dev/null -w '%{http_code}' "$URL/_health") == 200200 ]] || fail 'not both addresses work'
 gate=$(docker inspect -f '{{.State.StartedAt}}' "$(service gate)")
-curl -s -m 40 -o /dev/null -w '%{http_code}' "$URL/_health" > "$WORK/held" & held=$!
+docker stop "$(service app)" > /dev/null
+curl -s -m 40 -o /dev/null -w '%{http_code}' "$gate_url/_health" > "$WORK/held" & held=$!
 sleep 2
 [[ ! -s $WORK/held ]] || fail "not held while the app is away: $(cat "$WORK/held")"
 docker start "$(service app)" > /dev/null
@@ -146,7 +153,11 @@ wait "$held" || fail 'a request while the app is away'
 echo "APP_MEMORY=700m" >> "$DIR/.env"
 quietly analytics install
 [[ $(docker inspect -f '{{.State.StartedAt}}' "$(service gate)") == "$gate" ]] || fail 'the gate was started again with the app'
-check 'the gate holds requests while the app is away, and stays when it is replaced'
+app=$(app_started)
+quietly analytics install --gate off
+[[ $(app_started) == "$app" ]] || fail 'turning the gate off restarted something'
+[[ -z $(docker ps -aq --filter "name=^$(service gate)$") ]] || fail 'the gate is still there'
+check 'the gate holds requests while the app is away; on and off without a restart of the app'
 
 start=$SECONDS
 docker stop "$(service app)" "$(service clickhouse)" "$(service postgres)" > /dev/null

@@ -13,7 +13,7 @@ All settings are environment variables, read once at startup by
 | `CLICKHOUSE_READ_USER`, `_READ_PASSWORD` | the same user | User for queries. Give it `readonly = 2` and only `SELECT` on this database |
 | `LISTEN` | `0.0.0.0:8000` | |
 | `DATA_DIR` | `/data` | Disk log in `log`, recordings and other files in `blobs` |
-| `TRUSTED_PROXIES` | `0` | How many proxies in front add to `X-Forwarded-For`. `compose.yml` sets `2`: its gate and yours |
+| `TRUSTED_PROXIES` | `0` | How many proxies in front add to `X-Forwarded-For`. `compose.yml` sets `1` |
 | `GEOIP_DATABASE` | none | File in MaxMind's format |
 | `CACHE_BYTES` | 64 MiB | Limit for all in-process caches together |
 | `LOG_MAX_BYTES` | 20 GiB | Size at which the disk log refuses data: two fifths for events, two for recordings, one for logs and traces |

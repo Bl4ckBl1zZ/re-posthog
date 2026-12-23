@@ -35,10 +35,11 @@ PROJECT=
 
 compose() {
   local files=(-f "$HERE/compose.yml") names
+  if [[ -n $(setting GATE_BIND) ]]; then files=(-f "$HERE/compose.gate.yml"); fi
   if [[ -f $HERE/compose.override.yml ]]; then files+=(-f "$HERE/compose.override.yml"); fi
   # Compose prefers the environment to .env. A CLICKHOUSE_PASSWORD that happens to
   # be set in this shell must not replace the one of the installation.
-  names=$(grep -oE '\$\{[A-Z0-9_]+' "$HERE/compose.yml" | sort -u | sed 's/^../-u /')
+  names=$(grep -ohE '\$\{[A-Z0-9_]+' "$HERE"/compose{,.gate}.yml | grep -v COMPOSE_PROJECT_NAME | sort -u | sed 's/^../-u /')
   # shellcheck disable=SC2086
   env $names COMPOSE_PROJECT_NAME="$PROJECT" docker compose --progress quiet --project-directory "$HERE" "${files[@]}" "$@"
 }

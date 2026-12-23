@@ -37,50 +37,55 @@ is in a private network, which this server does not call`, allow it: set
 under *Environment* in Dokploy and deploy. See [configuration.md](configuration.md).
 
 ### Events during an update or a restart
-Two servers cannot share the disk log, so the old app stops before the new one starts. That
-takes about half a second. Some SDKs do not wait that long: posthog-node gives up on a batch
-after about a second. The service `gate` in front of the app therefore holds requests until
-the app is back, for up to 30 s. An update does not replace it. Measured with
-`deploy/test/gap.sh`, with 10 events per second from each SDK and 20 requests per second
-that are never tried again:
+Two servers cannot share the disk log, so the old app stops before the new one starts. For
+about half a second nothing listens. posthog-node keeps events after a refused connection, but
+drops them after any answer with an error, and a proxy answers 502 or 404 for the app. So the
+proxy should hold requests until the app is back:
 
-| | Requests that failed | Events lost by posthog-node | posthog-python, posthog-js |
+| Proxy | What to do |
+|---|---|
+| Traefik in Dokploy | It cannot wait either. Use the gate, below |
+| Caddy | The lines in [install.md](install.md#2-reverse-proxy) |
+| nginx, others | They cannot wait. Use the gate, below |
+
+Measured with `deploy/test/gap.sh`, with 10 events per second from each SDK and 20 requests
+per second that are never tried again. Restart / update, the range of several runs:
+
+| | Requests that failed | Lost by posthog-node | by posthog-python |
 |---|---|---|---|
-| Without the gate, restart / update | 9 / 15 | 0 / 5 | 0 |
-| Without the gate, behind Traefik (Dokploy) | 44 / 42, over 3 s | 5 / 11 | 0 |
-| With the gate, also behind Caddy, nginx or Traefik | 0 | 0 | 0 |
+| No proxy | 8-11 / 10-20 | 0 / 0 | 0 / 0 |
+| Caddy or nginx that does not wait | 9 / 12-15 | 0 / 0-5 | 0 / 0 |
+| Traefik with only the domain of the app | 4-44 / 42-50 | 0-13 / 11-12 | 0 / 0-50 |
+| Caddy with the lines, or the gate | 0 / 0 | 0 / 0 | 0 / 0 |
 
-In a real Dokploy (`deploy/test/dokploy.sh`), none of 252 requests failed during a deployment
-and a restart, and the slowest took 0.8 s.
+One restart took 4.5 s, on a busy machine. Then 35 to 50 events were lost by each server SDK
+without a proxy that waits (posthog-node without any proxy: none), and none with one.
+posthog-js lost nothing in any case. Nothing was stored twice.
 
-With Traefik it is worse, since it answers 404 until it has seen the new container. Its
-`retry` middleware does not help: the route itself is gone.
+Traefik forgets the route of a container that is away and answers 404. Its `retry` middleware
+cannot repeat a request without a route.
 
-The gate sends a request again if it did not reach the app, and also if the connection broke
-in the middle, for reads and for events. That does not double events: an event has a uuid,
-and a uuid is stored once. The exception is a client that sends no uuid (the SDKs do) in the
-moment in which the app is killed after it stored the event and before it answered.
+Requests that did not reach the app are sent again, for up to 30 s. If the connection broke in the
+middle, only reads and events are. That does not double events: an event has a uuid, and a uuid
+is stored once. The exception is a client that sends no uuid (the SDKs do) in the moment in
+which the app is killed after it stored the event and before it answered.
 
 What remains:
-- A version of this stack with another image or other settings for `gate` replaces the gate too.
-  Then it is as without it, once. So is `docker compose down`, and a restart of Docker or the server.
+- `docker compose down`, and a restart of Docker or of the server.
 - The first update after an upgrade of Docker Compose can replace all containers, because the new
   version may compare them in another way. A test in Dokploy found that; it took 14 s.
-- If the app is away for longer than 30 s, or longer than the client waits (posthog-node:
-  10 s), requests fail. posthog-js then tries again for longer, server SDKs drop the events.
-- A client that goes past the gate, such as a domain for the service `app` in a panel.
+- If the app is away for longer than 30 s, or longer than the client waits (posthog-node
+  10 s, posthog-python 15 s), requests fail. posthog-js tries again for longer.
 
-If you run the app without this stack, let your proxy do the same. In Caddy:
+**The gate** is a fourth service, a Caddy with 20 MB of memory, and off by default. It holds
+requests in front of the app, and an update does not replace it.
 
-    reverse_proxy 127.0.0.1:8000 {
-        lb_try_duration 30s
-        lb_try_interval 100ms
-    }
+    ./analytics install --gate 127.0.0.1:8001     # then let the proxy use this address
+    ./analytics install --gate off                # after the proxy uses the app again
 
-This bridges the time in which nothing listens. Requests whose connection breaks need
-`request_buffers` and `lb_retry_match` too, as in `configs: gate` of `compose.yml`. nginx cannot
-wait for a server that is away: `proxy_next_upstream` tries each one once, at once. Put a Caddy
-with these lines between nginx and the app.
+Neither restarts the app, and both addresses work at the same time, so nothing is lost if the
+proxy is changed in between. `TRUSTED_PROXIES` stays as it is. In Dokploy, choose
+`deploy/compose.gate.yml` as the compose path and the service `gate` for the domain.
 
 ## When the databases do not work
 
@@ -264,7 +269,6 @@ the same images with their default settings. x86-64 gives nearly the same.
 |---|---|---|---|---|---|---|
 | ClickHouse | 2048 | 92 | 164 | 1095 | 164 | 269 |
 | Postgres | 512 | 23 | 27 | not measured | 29 | 32 |
-| Gate | 192 | 20 | - | - | - | - |
 | App, still without its modules | 768 | 2 | - | - | - | - |
 
 To change a limit, set `APP_MEMORY`, `POSTGRES_MEMORY` or `CLICKHOUSE_MEMORY` in

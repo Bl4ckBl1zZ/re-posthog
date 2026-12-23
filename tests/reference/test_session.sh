@@ -30,10 +30,7 @@ go; check "nothing twice" 0 $? "reference run --set rehearsal --stage databases;
 rm "$T/folder/move-finish.done"
 go; check "starts with what the next step needs" 0 $? "reference run --set rehearsal --stage ingest;reference stage ingest;move finish  g;"
 QUESTIONS="a|b" go; check "some questions again" 0 $? "reference run --set rehearsal --stage ask;reference stage ask;refused;"
-rm "$T/folder/move-copy.done"; echo 'echo before >>"$LOG"' >"$T/folder/before-move"
-go; check "work before the copy, once" 0 $? "reference run --set rehearsal --stage databases;reference stage databases;before;move copy  g;"
-rm "$T/folder/move-copy.done"
-go; check "  and not again" 0 $? "reference run --set rehearsal --stage databases;reference stage databases;move copy  g;"
+NUMBERS=1 go; check "the numbers at the end" 0 $? "reference run --set rehearsal --stage ingest;reference stage ingest;$T/repo/tests/reference/ask_numbers.py send;reference stage prepare;ask $T/folder/numbers.json;"
 go --fresh; check "not fresh over an old session" 2 $? ""
 
 rm -r "$T/folder"; echo history >"$T/break"
