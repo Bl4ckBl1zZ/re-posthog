@@ -35,7 +35,11 @@ impl Inputs {
             _ => false,
         };
         // Compiled as a whole later.
-        let later = |path: &[String]| matches!(path, [name] if name == "filters");
+        let later = |path: &[String]| match path {
+            [name] => name == "filters",
+            [name, previous] => name == "filters" && previous == "previous",
+            _ => false,
+        };
         query.visit_mut(&mut |expr| {
             match &expr.kind {
                 ExprKind::Compare { left, right, .. } if no_limit(left) || no_limit(right) => {

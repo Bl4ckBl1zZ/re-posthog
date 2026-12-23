@@ -15,7 +15,7 @@ mod stack;
 pub(crate) mod types;
 
 pub use compile::{Compiled, Options, compile};
-pub(crate) use compile::{local_time, parse_time};
+pub(crate) use compile::{local_time, parse_time, qualify};
 pub use error::{Error, Span};
 pub(crate) use functions::is_aggregate;
 pub use functions::native_functions;

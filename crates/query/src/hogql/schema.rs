@@ -23,6 +23,8 @@ pub struct Environment {
     pub group_types: Vec<(String, u8)>,
     /// Cohorts of the project that have been calculated for this team.
     pub cohorts: Vec<Cohort>,
+    /// What path cleaning replaces: patterns and what comes instead.
+    pub path_cleaning: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -57,6 +59,7 @@ impl Environment {
             property_types: HashMap::new(),
             group_types: vec![],
             cohorts: vec![],
+            path_cleaning: vec![],
         }
     }
 }
@@ -498,7 +501,7 @@ impl TableUse {
     fn property(
         &self,
         shared: &mut Shared,
-        owner: PropertyOwner,
+        owner: Option<PropertyOwner>,
         json: Sql,
         path: &[Key],
     ) -> (Sql, Type) {
@@ -509,7 +512,7 @@ impl TableUse {
         let known = match path {
             [Key::Name(name)] => {
                 let types = &shared.env.property_types;
-                types.get(&(owner, name.clone())).copied()
+                owner.and_then(|owner| types.get(&(owner, name.clone())).copied())
             }
             _ => None,
         };
@@ -582,9 +585,11 @@ impl TableUse {
         };
         if info.base == Base::Json {
             let owner = match self.view {
-                View::Persons => PropertyOwner::Person,
-                View::Groups(Some(index)) => PropertyOwner::Group(index),
-                _ => PropertyOwner::Event,
+                View::Persons => Some(PropertyOwner::Person),
+                View::Groups(Some(index)) => Some(PropertyOwner::Group(index)),
+                // Every group type has its own properties.
+                View::Groups(None) => None,
+                _ => Some(PropertyOwner::Event),
             };
             return Ok(self.property(shared, owner, row("properties"), rest));
         }
@@ -678,7 +683,7 @@ impl TableUse {
             }
             [Key::Name(name), rest @ ..] if name == "properties" && !current => {
                 let json = row("person_properties");
-                return Ok(self.property(shared, PropertyOwner::Person, json, rest));
+                return Ok(self.property(shared, Some(PropertyOwner::Person), json, rest));
             }
             [Key::Name(name)] if name == "created_at" && !current => {
                 return Ok((row("person_created_at"), Type::new(Base::UtcTime)));

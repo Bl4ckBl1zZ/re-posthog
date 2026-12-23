@@ -6,8 +6,8 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone as _, Utc};
 use uuid::Uuid;
 
-use crate::dates::Clock;
-use crate::filters::{Filters, Scope as FilterScope};
+use crate::dates::DateRange;
+use crate::filters::{Filters, Rules, Scope as FilterScope};
 
 use super::ast::{self, ArithmeticOp, CompareOp, Constant, Expr, ExprKind};
 use super::error::{Error, Result, Span};
@@ -1127,22 +1127,26 @@ impl Compiler<'_> {
                 span,
             )),
             ExprKind::Placeholder(path) => {
-                if let ([name], Some(filters)) = (path.as_slice(), &self.options.filters)
-                    && name == "filters"
-                {
-                    return self.filters(filters, span);
+                let names: Vec<&str> = path.iter().map(String::as_str).collect();
+                match (names.as_slice(), &self.options.filters) {
+                    (["filters"], Some(filters)) => self.filters(filters, &filters.dates, span),
+                    (["filters", "previous"], Some(filters)) => match &filters.previous {
+                        Some(dates) => self.filters(filters, dates, span),
+                        None => Err(Error::new("There is no period before all time.", span)
+                            .suggest("Choose a start date.")),
+                    },
+                    _ => {
+                        let path = path.join(".");
+                        let message = format!("Nothing is given for `{{{path}}}`.");
+                        Err(Error::new(message, span))
+                    }
                 }
-                let path = path.join(".");
-                Err(Error::new(
-                    format!("Nothing is given for `{{{path}}}`."),
-                    span,
-                ))
             }
         }
     }
 
     /// `{filters}`: the date range and property filters for the table of this query.
-    fn filters(&mut self, filters: &Filters, span: Span) -> Result<Typed> {
+    fn filters(&mut self, filters: &Filters, dates: &DateRange, span: Span) -> Result<Typed> {
         let bindings = &self.scope().bindings;
         let tables = bindings.iter().filter_map(|binding| match binding {
             Binding::Table(Some(alias), table) => {
@@ -1165,29 +1169,15 @@ impl Compiler<'_> {
                 .suggest("Use it in the query that has `FROM events`."));
         };
         let env = self.shared.env;
-        let clock = Clock {
-            now: self.options.now,
-            timezone: env.timezone,
-            week_starts_monday: env.week_starts_monday,
-        };
-        let mut condition = filters
-            .condition(scope, time, &clock)
-            .map_err(|mut error| {
-                error.span = span;
-                error
-            })?;
-        // With the name of the table, columns of other tables and aliases are not
-        // in the way.
-        let table = TableUse::new(view, Name::Fixed("f"));
+        let rules = Rules::new(env, self.options.now);
+        let condition = filters.condition(dates, scope, time, &rules);
+        let mut condition = condition.map_err(|mut error| {
+            error.span = span;
+            error
+        })?;
+        qualify(&mut condition, view, &alias, env);
         condition.visit_mut(&mut |expr| {
             expr.span = span;
-            if let ExprKind::Field(chain) = &mut expr.kind
-                && chain
-                    .first()
-                    .is_some_and(|name| *name != alias && table.has(name, env))
-            {
-                chain.insert(0, alias.clone());
-            }
             Ok(())
         })?;
         self.raw(&condition)
@@ -1322,7 +1312,11 @@ impl Compiler<'_> {
                 | Base::Interval
         ) {
             let kind = value.kind.name();
-            let article = if kind.starts_with(['A', 'I']) { "an" } else { "a" };
+            let article = if kind.starts_with(['A', 'I']) {
+                "an"
+            } else {
+                "a"
+            };
             let message = format!("This is {article} {kind}, not a condition.");
             return Err(Error::new(message, expr.span)
                 .suggest("Compare it with something, such as `= 'true'`."));
@@ -1733,6 +1727,10 @@ impl Compiler<'_> {
 
     fn call(&mut self, call: &ast::Call, span: Span) -> Result<Typed> {
         let Some((function, combinators)) = functions::find(&call.name) else {
+            if functions::comes_later(&call.name) {
+                let message = format!("`{}` is not supported yet.", call.name);
+                return Err(Error::new(message, span));
+            }
             let error = Error::new(
                 format!("There is no function `{}`.", short(&call.name)),
                 span,
@@ -1827,6 +1825,10 @@ impl Compiler<'_> {
                 });
             }
             self.aggregates = Aggregates::Refused("another aggregate function");
+        }
+        if functions::zone_position(function.name).is_some() {
+            // Only checks it.
+            self.zone_argument(function.name, args)?;
         }
         let lowered = self.arguments(args);
         let filter = match &call.filter {
@@ -1937,6 +1939,7 @@ impl Compiler<'_> {
                 let value = self.raw(value)?;
                 return Ok(Typed::new(func(name, [value.sql]), Type::new(Base::Bool)));
             }
+            ("date_part", [unit, time]) => return self.date_part(unit, time, span),
             ("dateAdd" | "dateSub", _) => return self.date_add(name == "dateAdd", args, span),
             ("toDate" | "toDateTime" | "toDateTime64" | "toUUID", [value, rest @ ..]) => {
                 if let Some(constant) = self.known_value(name, value, rest)? {
@@ -1951,7 +1954,9 @@ impl Compiler<'_> {
         // The names of types and time zones are checked here.
         let types = ["JSONExtract", "accurateCast", "accurateCastOrNull"].contains(&name);
         let type_name = match (types, args.last().and_then(text)) {
-            (true, Some(Constant::String(text))) if functions::is_allowed_type(&text) => Some(text),
+            (true, Some(Constant::String(text))) if functions::type_name(&text).is_some() => {
+                functions::type_name(&text)
+            }
             (true, _) => {
                 let last = args.last().map_or(span, |arg| arg.span);
                 return Err(
@@ -1965,6 +1970,7 @@ impl Compiler<'_> {
             return self.array_reduce(args, span);
         }
         let zone = self.zone_argument(name, args)?;
+        let args_given = args.len();
         let lowered = self.arguments(args)?;
         let kinds: Vec<Type> = lowered.iter().map(|arg| arg.kind).collect();
         let first = kinds.first().copied().unwrap_or(Type::UNKNOWN);
@@ -1984,6 +1990,26 @@ impl Compiler<'_> {
                 _ => infix("-", today, Sql::Int(1)),
             };
             return Ok(Typed::new(day, Type::new(Base::Date)));
+        }
+        if let Some(plain) = name
+            .strip_suffix("UTF8")
+            .unwrap_or(name)
+            .strip_suffix("CaseInsensitive")
+        {
+            // ClickHouse's own functions can take hours for long texts, and cannot be
+            // stopped then.
+            let (lower, search) = match (name.ends_with("UTF8"), plain) {
+                (false, "position") => ("lower", "position"),
+                (true, "position") => ("lowerUTF8", "positionUTF8"),
+                (false, _) => ("lower", "countSubstrings"),
+                (true, _) => ("lowerUTF8", "countSubstrings"),
+            };
+            let args = args.into_iter().enumerate();
+            let args = args.map(|(index, arg)| match index {
+                0 | 1 => func(lower, [arg]),
+                _ => arg,
+            });
+            return typed(func(search, args.collect::<Vec<_>>()));
         }
         if name == "array" {
             return Ok(Typed::new(Sql::Array(args), Type::new(Base::Array)));
@@ -2141,10 +2167,22 @@ impl Compiler<'_> {
                 let mode = second.unwrap_or(Sql::Int(mode));
                 let nullable = first.nullable;
                 let base = Base::Date;
+                let mut args = vec![value, mode];
+                if args_given == 3 {
+                    args.push(zone);
+                }
                 Ok(Typed::new(
-                    func("toStartOfWeek", [value, mode]),
+                    func("toStartOfWeek", args),
                     Type { base, nullable },
                 ))
+            }
+            "split_part" => {
+                // Text that has fewer parts gives an empty text, as in Postgres.
+                let text = func("ifNull", [text_value(value), Sql::Text("")]);
+                let parts = func("splitByString", [second.unwrap_or(Sql::Null), text]);
+                let part = args.next().unwrap_or(Sql::Null);
+                let sql = func("arrayElement", [parts, part]);
+                Ok(Typed::new(sql, Type::new(Base::String)))
             }
             "sortableSemver" => {
                 // From PostHog. Text that is no version becomes `[NULL]`, which is
@@ -2169,6 +2207,36 @@ impl Compiler<'_> {
                 span,
             )),
         }
+    }
+
+    /// `date_part('year', time)`
+    fn date_part(&mut self, unit: &Expr, time: &Expr, span: Span) -> Result<Typed> {
+        let name = match text(unit) {
+            Some(Constant::String(unit)) => match unit.to_ascii_lowercase().as_str() {
+                "year" => Some("toYear"),
+                "quarter" => Some("toQuarter"),
+                "month" => Some("toMonth"),
+                "week" => Some("toISOWeek"),
+                "day" => Some("toDayOfMonth"),
+                "dow" => Some("toDayOfWeek"),
+                "doy" => Some("toDayOfYear"),
+                "hour" => Some("toHour"),
+                "minute" => Some("toMinute"),
+                "second" => Some("toSecond"),
+                _ => None,
+            },
+            _ => None,
+        };
+        let name = name.ok_or_else(|| {
+            Error::new("The first argument must be a part of a time.", unit.span)
+                .suggest("Such as `date_part('month', timestamp)`.")
+        })?;
+        let call = ast::Call {
+            name: name.to_owned(),
+            args: vec![time.clone()],
+            ..ast::Call::default()
+        };
+        self.call(&call, span)
     }
 
     /// `dateAdd(time, INTERVAL 1 DAY)` or `dateAdd('day', 1, time)`.
@@ -2225,13 +2293,8 @@ impl Compiler<'_> {
 
     /// The time zone for functions that take one: their last argument, or the team's.
     fn zone_argument(&mut self, name: &str, args: &[Expr]) -> Result<Sql> {
-        let position = match name {
-            "now" => 0,
-            "now64" | "toDateTime" | "toTimeZone" | "parseDateTimeBestEffort" => 1,
-            "toDateTime64" | "parseDateTime" => 2,
-            _ => return Ok(self.shared.timezone()),
-        };
-        let Some(arg) = args.get(position) else {
+        let arg = functions::zone_position(name).and_then(|position| args.get(position));
+        let Some(arg) = arg else {
             return Ok(self.shared.timezone());
         };
         let zone = match text(arg) {
@@ -2274,6 +2337,12 @@ impl Compiler<'_> {
         lowered.extend(self.arguments(&args[1..])?.into_iter().map(|arg| arg.sql));
         Ok(Typed::new(func("arrayReduce", lowered), Type::UNKNOWN))
     }
+}
+
+/// Makes sure that the columns in a condition are those of one table.
+pub(crate) fn qualify(condition: &mut Expr, view: View, alias: &str, env: &Environment) {
+    let table = TableUse::new(view, Name::Fixed("f"));
+    condition.qualify(alias, &|name| table.has(name, env));
 }
 
 fn null() -> Typed {
@@ -2368,7 +2437,7 @@ fn common(kinds: &[Type]) -> Type {
     }
 }
 
-/// For the types that [`functions::is_allowed_type`] accepts.
+/// For names from [`functions::type_name`].
 fn named_type(name: &str) -> Type {
     let inner = name
         .strip_prefix("Nullable(")

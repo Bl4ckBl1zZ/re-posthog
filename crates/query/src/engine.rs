@@ -20,11 +20,12 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::dates::Clock;
+use crate::dates::{Clock, DateRange};
 use crate::events_query::EventsQuery;
 use crate::execute::{Database, Limits, Rows, RunError, count_values, fetch};
-use crate::filters::{Filters, constant};
+use crate::filters::{Filters, Rules, Scope, constant, properties};
 use crate::hogql::ast;
+use crate::hogql::schema::View;
 use crate::hogql::{
     self, Cohort, Compiled, Environment, Input, Inputs, Options, PropertyOwner, PropertyType,
     compile, parse_query,
@@ -63,13 +64,53 @@ pub struct Run {
     pub max_age: Duration,
 }
 
-impl Default for Run {
-    fn default() -> Self {
+impl Run {
+    /// For a query without a `LIMIT` of its own, `rows` is the limit, and
+    /// [`Rows::has_more`] says if there are more. It is asked for here since an insight
+    /// that silently leaves out rows is wrong.
+    pub fn rows(rows: u64) -> Self {
         Self {
-            options: Options::default(),
+            options: Options {
+                default_limit: rows,
+                ..Options::default()
+            },
             limits: Limits::default(),
             max_age: HOGQL_AGE,
         }
+    }
+}
+
+impl Target {
+    pub(crate) fn rules(&self) -> Rules<'_> {
+        Rules::new(&self.environment, self.clock.now)
+    }
+
+    /// Property filters in PostHog's format as a condition on the table that the query
+    /// calls `table`: its alias, or its name if it has none.
+    pub fn filter(
+        &self,
+        table: &str,
+        scope: Scope,
+        filter: &Value,
+    ) -> Result<ast::Expr, hogql::Error> {
+        let mut condition = properties(filter, scope, &self.rules())?;
+        let view = match scope {
+            Scope::Event => View::Events,
+            Scope::Person => View::Persons,
+            Scope::Group => View::Groups(None),
+            Scope::Session => View::Sessions,
+        };
+        hogql::qualify(&mut condition, view, table, &self.environment);
+        Ok(condition)
+    }
+
+    /// The condition that leaves out the team's own people.
+    pub fn without_test_accounts(
+        &self,
+        table: &str,
+        scope: Scope,
+    ) -> Result<ast::Expr, hogql::Error> {
+        self.filter(table, scope, &self.team.test_account_filters)
     }
 }
 
@@ -272,6 +313,19 @@ impl Engine {
     }
 }
 
+/// PostHog leaves out entries that it cannot read.
+fn path_cleaning(filters: &Value) -> Vec<(String, String)> {
+    let text = |filter: &Value, name| Some(filter.get(name)?.as_str()?.to_owned());
+    let filters = filters.as_array().into_iter().flatten();
+    let filters = filters.filter_map(|filter| {
+        Some((
+            text(filter, "regex")?,
+            text(filter, "alias").unwrap_or_default(),
+        ))
+    });
+    filters.collect()
+}
+
 /// Reads what the compiler must know about the team.
 pub(crate) async fn load_target(
     postgres: &sqlx::PgPool,
@@ -302,6 +356,7 @@ pub(crate) async fn load_target(
     environment.week_starts_monday = team.week_starts_monday;
     environment.person_properties_current = team.person_properties_current;
     environment.group_types = group_types;
+    environment.path_cleaning = path_cleaning(&team.path_cleaning_filters);
     environment.property_types = properties
         .into_iter()
         .filter_map(|(owner, group, name, kind)| {
@@ -352,6 +407,7 @@ struct HogQlFilters {
     date_range: Option<DateRangeInput>,
     properties: Value,
     filter_test_accounts: Option<bool>,
+    interval: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -456,11 +512,21 @@ impl HogQlQuery {
             filters.dates = target.clock.range(from, to, explicit).map_err(|text| {
                 hogql::Error::new(format!("`{text}` is not a date."), hogql::Span::default())
             })?;
+            let dates = &filters.dates;
+            filters.previous = target.clock.previous(from, to, explicit, dates);
         }
-        for (name, time) in [("from", filters.dates.from), ("to", filters.dates.to)] {
-            let time = time.map_or(Input::NoLimit, |time| Input::Value(time.into()));
-            inputs.0.insert(format!("filters.dateRange.{name}"), time);
+        let mut limits = |path: &str, range: &DateRange| {
+            for (name, time) in [("from", range.from), ("to", range.to)] {
+                let time = time.map_or(Input::NoLimit, |time| Input::Value(time.into()));
+                inputs.0.insert(format!("{path}.dateRange.{name}"), time);
+            }
+        };
+        limits("filters", &filters.dates);
+        if let Some(previous) = &filters.previous {
+            limits("filters.previous", previous);
         }
+        let interval = given.interval.as_deref().unwrap_or("day");
+        inputs.set("filters.interval", interval.into());
         inputs.apply(query)?;
         Ok(filters)
     }
@@ -529,7 +595,7 @@ impl Engine {
         let node: EventsQuery = read("query", node)?;
         let own = target.clone();
         let made = aside(move || {
-            let plan = node.plan(&own.team.test_account_filters, &own.clock)?;
+            let plan = node.plan(&own.team.test_account_filters, &own.rules())?;
             let options = Options {
                 // The plan has its own, with one row more.
                 max_limit: u64::from(plan.limit) + 1,

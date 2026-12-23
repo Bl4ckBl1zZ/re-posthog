@@ -174,6 +174,69 @@ impl Clock {
     }
 }
 
+impl Clock {
+    /// The range of the same length before `range`, which came from the same texts. For
+    /// `mStart` and similar, the same part of the month before. `None` without a start.
+    pub fn previous(
+        &self,
+        from: Option<&str>,
+        to: Option<&str>,
+        explicit: bool,
+        range: &DateRange,
+    ) -> Option<DateRange> {
+        let start = range.from?;
+        // Ends are not part of the result.
+        let after = |end: DateTime<Utc>| match range.to_inclusive {
+            true => end.checked_add_signed(Duration::microseconds(1)),
+            false => Some(end),
+        };
+        let end = after(range.to.unwrap_or(self.now))?;
+        let result = |from, to| DateRange {
+            from: Some(from),
+            to: Some(to),
+            to_inclusive: false,
+        };
+        let text = from?.trim();
+        let relative = |text: &str| self.parse(text).map(|(_, precision)| precision);
+        let days = relative(text) == Some(Precision::Day) && day(text).is_none();
+        if explicit || !days {
+            return Some(result(start.checked_sub_signed(end - start)?, start));
+        }
+        let shift = |time: DateTime<Utc>,
+                     move_by: &dyn Fn(NaiveDateTime) -> Option<NaiveDateTime>| {
+            local_time(move_by(self.local(time))?, self.timezone)
+        };
+        let months = match text {
+            "mStart" => Some(1),
+            "qStart" => Some(3),
+            "yStart" => Some(12),
+            _ => None,
+        };
+        let back = |time: NaiveDateTime| match months {
+            Some(months) => time.checked_sub_months(Months::new(months)),
+            None => time.checked_sub_days(Days::new(7)),
+        };
+        if to.is_none() && (months.is_some() || text == "wStart") {
+            let last = end.checked_sub_signed(Duration::microseconds(1))?;
+            let last = shift(last, &back)?.checked_add_signed(Duration::microseconds(1))?;
+            return Some(result(shift(start, &back)?, last));
+        }
+        let length = (self.local(end) - self.local(start)).num_days().max(1);
+        // Seven days and today are eight. PostHog compares them with the eight days that
+        // begin a week earlier, so that weekdays meet.
+        let count = text
+            .strip_prefix('-')
+            .and_then(|text| text.strip_suffix('d'));
+        let weeks = count.and_then(|count| count.parse::<i64>().ok());
+        let weeks = weeks.is_some_and(|days| days > 0 && days % 7 == 0);
+        let fixed_end = to.is_none_or(|to| day(to.trim()).is_some());
+        let step = length - i64::from(weeks && fixed_end);
+        let step = Days::new(u64::try_from(step).ok()?);
+        let back = |time: NaiveDateTime| time.checked_sub_days(step);
+        Some(result(shift(start, &back)?, shift(end, &back)?))
+    }
+}
+
 /// `2024-01-31`, also without the zeros.
 fn day(text: &str) -> Option<NaiveDate> {
     let short = text.len() <= 10 && text.bytes().all(|c| c.is_ascii_digit() || c == b'-');
@@ -191,6 +254,60 @@ mod tests {
             now: DateTime::UNIX_EPOCH + Duration::seconds(1_715_772_600),
             timezone,
             week_starts_monday: true,
+        }
+    }
+
+    #[test]
+    fn previous_periods() {
+        // Wednesday, 2024-05-15 11:30.
+        let clock = clock(Tz::UTC);
+        for (from, to, expected) in [
+            (Some("-7d"), None, "2024-05-01 00:00:00 2024-05-09 00:00:00"),
+            (Some("-3d"), None, "2024-05-08 00:00:00 2024-05-12 00:00:00"),
+            (Some("-2h"), None, "2024-05-15 07:30:00 2024-05-15 09:30:00"),
+            (
+                Some("wStart"),
+                None,
+                "2024-05-06 00:00:00 2024-05-09 00:00:00",
+            ),
+            (
+                Some("mStart"),
+                None,
+                "2024-04-01 00:00:00 2024-04-16 00:00:00",
+            ),
+            (
+                Some("yStart"),
+                None,
+                "2023-01-01 00:00:00 2023-05-16 00:00:00",
+            ),
+            (
+                Some("2024-05-03"),
+                Some("2024-05-04"),
+                "2024-05-01 00:00:00 2024-05-03 00:00:00",
+            ),
+            (
+                Some("-1mStart"),
+                Some("-1mEnd"),
+                "2024-03-02 00:00:00 2024-04-01 00:00:00",
+            ),
+            (Some("all"), None, "none"),
+            (None, Some("2024-05-04"), "none"),
+        ] {
+            let range = clock.range(from, to, false).unwrap();
+            let found = match clock.previous(from, to, false, &range) {
+                Some(DateRange {
+                    from: Some(from),
+                    to: Some(to),
+                    to_inclusive: false,
+                }) => {
+                    format!("{} {}", from.format("%F %T"), to.format("%F %T"))
+                }
+                other => {
+                    assert_eq!(other, None);
+                    "none".to_owned()
+                }
+            };
+            assert_eq!(found, expected, "{from:?} {to:?}");
         }
     }
 

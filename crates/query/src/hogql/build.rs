@@ -218,6 +218,8 @@ pub fn select<C: Into<Column>>(columns: impl IntoIterator<Item = C>) -> SelectBu
 #[must_use]
 pub struct SelectBuilder {
     select: Select,
+    joins: Vec<Join>,
+    having: Vec<Expr>,
     with: Vec<Cte>,
     filters: Vec<Expr>,
     order_by: Vec<OrderBy>,
@@ -275,13 +277,11 @@ impl SelectBuilder {
 
     fn join_source(mut self, kind: JoinKind, table: TableRef, on: Expr) -> Self {
         let on = (kind != JoinKind::Cross).then_some(JoinOn::Expr(on));
-        if let Some(from) = &mut self.select.from {
-            from.joins.push(Join { kind, table, on });
-        }
+        self.joins.push(Join { kind, table, on });
         self
     }
 
-    /// Joins to what `from` gave, which must come first.
+    /// Joins to the table of `from`.
     pub fn join(self, kind: JoinKind, name: &str, alias: &str, on: Expr) -> Self {
         let source = TableSource::Name(name.to_owned());
         self.join_source(kind, table(source, Some(alias)), on)
@@ -303,8 +303,9 @@ impl SelectBuilder {
         self
     }
 
+    /// Adds a condition on groups. All of them must be true.
     pub fn having(mut self, condition: Expr) -> Self {
-        self.select.having = Some(condition);
+        self.having.push(condition);
         self
     }
 
@@ -341,6 +342,18 @@ impl SelectBuilder {
         if !self.filters.is_empty() {
             self.select.filter = Some(and(self.filters));
         }
+        if !self.having.is_empty() {
+            self.select.having = Some(and(self.having));
+        }
+        if !self.joins.is_empty() {
+            // Without `from`, compiling says that there is no such table.
+            let missing = || TableSource::Name("(from is missing)".to_owned());
+            let from = self.select.from.get_or_insert_with(|| From {
+                table: table(missing(), None),
+                joins: vec![],
+            });
+            from.joins = self.joins;
+        }
         Query {
             with: self.with,
             body: Body::Select(Box::new(self.select)),
@@ -367,31 +380,77 @@ pub fn union_all(queries: impl IntoIterator<Item = Query>) -> Query {
     }
 }
 
-/// Reads a query with `{name}` placeholders and puts expressions in them.
+/// Reads a query with `{name}` placeholders and puts expressions in them. Every value
+/// must have a place.
 pub fn query_template(text: &str, values: &[(&str, Expr)]) -> Result<Query> {
     let mut query = parser::parse_query(text)?;
-    query.visit_mut(&mut |expr| fill(expr, values))?;
+    let mut used = vec![false; values.len()];
+    query.visit_mut(&mut |expr| fill(expr, values, &mut used))?;
+    all_used(values, &used)?;
     Ok(query)
 }
 
-/// Reads an expression with `{name}` placeholders and puts expressions in them.
+/// Reads an expression with `{name}` placeholders and puts expressions in them. Every
+/// value must have a place.
 pub fn expr_template(text: &str, values: &[(&str, Expr)]) -> Result<Expr> {
     let mut expr = parser::parse_expr(text)?;
-    expr.visit_mut(&mut |expr| fill(expr, values))?;
+    let mut used = vec![false; values.len()];
+    expr.visit_mut(&mut |expr| fill(expr, values, &mut used))?;
+    all_used(values, &used)?;
     Ok(expr)
 }
 
-fn fill(expr: &mut Expr, values: &[(&str, Expr)]) -> Result<()> {
+fn all_used(values: &[(&str, Expr)], used: &[bool]) -> Result<()> {
+    match values.iter().zip(used).find(|(_, used)| !**used) {
+        Some(((name, _), _)) => Err(Error::new(
+            format!("`{{{name}}}` is not in the text."),
+            Span::default(),
+        )),
+        None => Ok(()),
+    }
+}
+
+fn fill(expr: &mut Expr, values: &[(&str, Expr)], used: &mut [bool]) -> Result<()> {
     let ExprKind::Placeholder(path) = &expr.kind else {
         return Ok(());
     };
     let name = path.join(".");
-    let Some((_, value)) = values.iter().find(|(other, _)| *other == name) else {
+    let Some(index) = values.iter().position(|(other, _)| *other == name) else {
         return Err(Error::new(
             format!("Nothing is given for `{{{name}}}`."),
             expr.span,
         ));
     };
-    *expr = value.clone();
+    used[index] = true;
+    *expr = values[index].1.clone();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_is_lost() {
+        let on = || eq(field(["e", "person_id"]), field(["p", "id"]));
+        let query = select([field(["event"])])
+            .join(JoinKind::Inner, "persons", "p", on())
+            .from_as("events", "e")
+            .having(eq(1, 1))
+            .having(eq(2, 2));
+        assert_eq!(
+            query.build().to_string(),
+            "SELECT event FROM events AS e JOIN persons AS p ON e.person_id = p.id \
+             HAVING (1 = 1) AND (2 = 2)"
+        );
+        let query = select([field(["event"])]).join(JoinKind::Inner, "persons", "p", on());
+        let env = crate::hogql::Environment::new(app_core::ids::TeamId(1));
+        let error = crate::hogql::compile(&query.build(), &env, &Default::default()).unwrap_err();
+        assert_eq!(error.message, "There is no table `(from is missing)`.");
+        let values = [("a", Expr::from(1)), ("b", Expr::from(2))];
+        let error = query_template("SELECT {a}", &values).unwrap_err();
+        assert_eq!(error.message, "`{b}` is not in the text.");
+        let error = expr_template("1 + {c}", &[]).unwrap_err();
+        assert_eq!(error.message, "Nothing is given for `{c}`.");
+    }
 }

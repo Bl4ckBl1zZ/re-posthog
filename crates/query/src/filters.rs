@@ -8,7 +8,7 @@ use crate::dates::{Clock, DateRange};
 use crate::hogql::ast::{CompareOp, ExprKind};
 use crate::hogql::build::*;
 use crate::hogql::error::{Error, Result, Span};
-use crate::hogql::{ast::Expr, parse_expr};
+use crate::hogql::{Environment, ast::Expr, parse_expr};
 
 /// What a row is where the filter is used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,10 +19,33 @@ pub enum Scope {
     Session,
 }
 
+/// What filters depend on besides their text.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Rules<'a> {
+    pub clock: Clock,
+    /// See [`Environment::path_cleaning`].
+    pub path_cleaning: &'a [(String, String)],
+}
+
+impl<'a> Rules<'a> {
+    pub(crate) fn new(env: &'a Environment, now: DateTime<Utc>) -> Self {
+        Self {
+            clock: Clock {
+                now,
+                timezone: env.timezone,
+                week_starts_monday: env.week_starts_monday,
+            },
+            path_cleaning: &env.path_cleaning,
+        }
+    }
+}
+
 /// What `{filters}` stands for in a query.
 #[derive(Debug, Clone, Default)]
 pub struct Filters {
     pub dates: DateRange,
+    /// For `{filters.previous}`.
+    pub previous: Option<DateRange>,
     /// Property filters, in PostHog's format.
     pub properties: Value,
     /// The filters of the team for its own people, if they are left out.
@@ -31,11 +54,17 @@ pub struct Filters {
 
 impl Filters {
     /// The condition for rows with their time in the column `time`.
-    pub fn condition(&self, scope: Scope, time: &str, clock: &Clock) -> Result<Expr> {
-        let mut all = date_conditions(&self.dates, &field([time]));
+    pub(crate) fn condition(
+        &self,
+        dates: &DateRange,
+        scope: Scope,
+        time: &str,
+        rules: &Rules,
+    ) -> Result<Expr> {
+        let mut all = date_conditions(dates, &field([time]));
         for filter in [&self.properties, &self.test_accounts] {
             if !is_empty(filter) {
-                all.push(properties(filter, scope, clock)?);
+                all.push(properties(filter, scope, rules)?);
             }
         }
         Ok(and(all))
@@ -86,18 +115,18 @@ struct Property {
 }
 
 /// One filter, a list of which all must hold, or a group:
-/// `{"type": "OR", "values": [...]}`.
-pub fn properties(filter: &Value, scope: Scope, clock: &Clock) -> Result<Expr> {
-    nested(filter, scope, clock, 0)
+/// `{"type": "OR", "values": [...]}`. The columns have no table: see `Target::filter`.
+pub(crate) fn properties(filter: &Value, scope: Scope, rules: &Rules) -> Result<Expr> {
+    nested(filter, scope, rules, 0)
 }
 
-fn nested(filter: &Value, scope: Scope, clock: &Clock, depth: usize) -> Result<Expr> {
+fn nested(filter: &Value, scope: Scope, rules: &Rules, depth: usize) -> Result<Expr> {
     if depth > 20 {
         return Err(wrong("The property filters are nested too deeply."));
     }
     let list = |items: &[Value]| {
         let items = items.iter().filter(|item| !is_empty(item));
-        let items = items.map(|item| nested(item, scope, clock, depth + 1));
+        let items = items.map(|item| nested(item, scope, rules, depth + 1));
         items.collect::<Result<Vec<_>>>()
     };
     match filter {
@@ -117,7 +146,7 @@ fn nested(filter: &Value, scope: Scope, clock: &Clock, depth: usize) -> Result<E
             _ => {
                 let property = Property::deserialize(filter)
                     .map_err(|_| wrong("A property filter has the wrong format."))?;
-                single(&property, scope, clock)
+                single(&property, scope, rules)
             }
         },
         Value::Null => Ok(true.into()),
@@ -126,8 +155,54 @@ fn nested(filter: &Value, scope: Scope, clock: &Clock, depth: usize) -> Result<E
 }
 
 fn is_negative(operator: &str) -> bool {
-    operator.starts_with("not_") || operator == "is_not"
+    let others = ["is_not", "semver_neq", "is_cleaned_path_not_exact"];
+    operator.starts_with("not_") || others.contains(&operator)
 }
+
+/// All types of filters in PostHog. Others are ignored there, and so are these if a
+/// part is missing, which happens in saved insights.
+const TYPES: [&str; 26] = [
+    "event",
+    "event_metadata",
+    "feature",
+    "person",
+    "person_metadata",
+    "data_warehouse",
+    "data_warehouse_person_property",
+    "error_tracking_issue",
+    "cohort",
+    "element",
+    "static-cohort",
+    "dynamic-cohort",
+    "precalculated-cohort",
+    "group",
+    "recording",
+    "log_entry",
+    "log",
+    "log_attribute",
+    "log_resource_attribute",
+    "metric_attribute",
+    "span",
+    "span_attribute",
+    "span_resource_attribute",
+    "session",
+    "hogql",
+    "workflow_variable",
+];
+
+fn is_complete(property: &Property, kind: &str, operator: &str) -> bool {
+    let value = !property.value.is_null() || ["is_set", "is_not_set"].contains(&operator);
+    let group = kind != "group" || property.group_type_index.is_some();
+    TYPES.contains(&kind) && !property.key.is_null() && (kind == "hogql" || value) && group
+}
+
+/// Lists of texts.
+const EXCEPTION_LISTS: [&str; 4] = [
+    "$exception_types",
+    "$exception_values",
+    "$exception_sources",
+    "$exception_functions",
+];
 
 fn is_yes(value: &Value) -> bool {
     match value {
@@ -169,7 +244,7 @@ pub fn constant(value: &Value) -> Result<Expr> {
     })
 }
 
-fn single(property: &Property, scope: Scope, clock: &Clock) -> Result<Expr> {
+fn single(property: &Property, scope: Scope, rules: &Rules) -> Result<Expr> {
     let kind = property.kind.as_deref().unwrap_or("event");
     let operator = property.operator.as_deref().unwrap_or("exact");
     let key = match &property.key {
@@ -177,6 +252,13 @@ fn single(property: &Property, scope: Scope, clock: &Clock) -> Result<Expr> {
         key => text(key),
     };
     let value = &property.value;
+    if kind == "behavioral" {
+        let message = "Filters on what people did are not supported yet.";
+        return Err(wrong(message).suggest("Use a cohort."));
+    }
+    if !is_complete(property, kind, operator) {
+        return Ok(true.into());
+    }
     let misplaced = || {
         let place = match scope {
             Scope::Event => "events",
@@ -209,7 +291,7 @@ fn single(property: &Property, scope: Scope, clock: &Clock) -> Result<Expr> {
             };
             return Ok(compare(op, field([person]), id));
         }
-        "element" if scope == Scope::Event => return element(&key, operator, value, clock),
+        "element" if scope == Scope::Event => return element(&key, operator, value, rules),
         "element" => return Err(misplaced()),
         _ => {}
     }
@@ -221,11 +303,33 @@ fn single(property: &Property, scope: Scope, clock: &Clock) -> Result<Expr> {
         ("event" | "feature", Scope::Event) if key == "$elements_chain" => {
             field(["elements_chain"])
         }
+        ("event", Scope::Event) if EXCEPTION_LISTS.contains(&key.as_str()) => {
+            return exception_list(field(["properties", &key]), operator, value, rules);
+        }
         ("event" | "feature", Scope::Event) => field(["properties", &key]),
         ("event_metadata", Scope::Event) => field([key.as_str()]),
+        ("event_metadata", Scope::Group) => {
+            let index = key
+                .strip_prefix("$group_")
+                .and_then(|n| n.parse::<i64>().ok());
+            let index = index.filter(|n| (0..5).contains(n)).ok_or_else(misplaced)?;
+            if value.as_array().is_some_and(|list| list.len() > 1) {
+                return Err(wrong(format!(
+                    "A filter on `{key}` can only have one value."
+                )));
+            }
+            let key = condition(&field(["key"]), operator, value, rules)?;
+            return Ok(and([key, eq(field(["index"]), index)]));
+        }
         ("person", Scope::Event) if key == "distinct_id" => field(["distinct_id"]),
         ("person", Scope::Event) => field(["person", "properties", &key]),
+        ("person", Scope::Person) if key == "distinct_id" => {
+            return with_distinct_id(operator, value, rules);
+        }
         ("person", Scope::Person) => field(["properties", &key]),
+        ("person_metadata", _) if key != "created_at" => {
+            return Err(wrong(format!("Persons have no `{key}` to filter on.")));
+        }
         ("person_metadata", Scope::Event) => field(["person", &key]),
         ("person_metadata", Scope::Person) => field([key.as_str()]),
         ("group", Scope::Event) if key == "$group_key" => field([format!("$group_{group}")]),
@@ -245,7 +349,53 @@ fn single(property: &Property, scope: Scope, clock: &Clock) -> Result<Expr> {
             )));
         }
     };
-    condition(&target, operator, value, clock)
+    condition(&target, operator, value, rules)
+}
+
+/// The operator without its `not`.
+fn positive(operator: &str) -> &str {
+    match operator {
+        "is_not" => "exact",
+        "is_not_set" => "is_set",
+        "semver_neq" => "semver_eq",
+        "is_cleaned_path_not_exact" => "is_cleaned_path_exact",
+        other => other.strip_prefix("not_").unwrap_or(other),
+    }
+}
+
+/// Persons do not have their distinct ids. Events do, so a person without events is
+/// not found by them.
+fn with_distinct_id(operator: &str, value: &Value, rules: &Rules) -> Result<Expr> {
+    let found = condition(&field(["distinct_id"]), positive(operator), value, rules)?;
+    let persons = select([field(["person_id"])]).from("events").filter(found);
+    let op = match is_negative(operator) || operator == "is_not_set" {
+        true => CompareOp::NotIn,
+        false => CompareOp::In,
+    };
+    Ok(compare(op, field(["id"]), persons.build()))
+}
+
+/// The filter is about the elements of the list. A negative one is true if no element
+/// matches, so also for a missing list.
+fn exception_list(list: Expr, operator: &str, value: &Value, rules: &Rules) -> Result<Expr> {
+    let list = call(
+        "JSONExtract",
+        [call("ifNull", [list, "".into()]), "Array(String)".into()],
+    );
+    if value.as_array().is_some_and(Vec::is_empty) {
+        return Ok(true.into());
+    }
+    match operator {
+        "is_set" => return Ok(call("notEmpty", [list])),
+        "is_not_set" => return Ok(call("empty", [list])),
+        _ => {}
+    }
+    let one = condition(&field(["v"]), positive(operator), value, rules)?;
+    let any = call("arrayExists", [lambda(["v"], one), list]);
+    Ok(match is_negative(operator) {
+        true => not(any),
+        false => any,
+    })
 }
 
 /// HogQL that someone wrote as a filter.
@@ -255,7 +405,16 @@ fn written(text: &str) -> Result<Expr> {
         span: Span::default(),
         suggestion: error.suggestion,
     };
-    unplaced(parse_expr(text).map_err(placed)?)
+    let mut expr = parse_expr(text).map_err(placed)?;
+    expr.visit_mut(&mut |expr| match &expr.kind {
+        // `{filters}` in a filter would be the filter itself.
+        ExprKind::Placeholder(_) => {
+            let error = Error::new("A filter cannot have placeholders.", expr.span);
+            Err(placed(error))
+        }
+        _ => Ok(()),
+    })?;
+    unplaced(expr)
 }
 
 /// Without positions, for text that is only a part of what the person sees.
@@ -267,17 +426,13 @@ pub(crate) fn unplaced(mut expr: Expr) -> Result<Expr> {
     Ok(expr)
 }
 
-fn element(key: &str, operator: &str, value: &Value, clock: &Clock) -> Result<Expr> {
+fn element(key: &str, operator: &str, value: &Value, rules: &Rules) -> Result<Expr> {
     match key {
-        "href" => condition(&field(["elements_chain_href"]), operator, value, clock),
+        "href" => condition(&field(["elements_chain_href"]), operator, value, rules),
         "text" | "$el_text" => {
             let texts = field(["elements_chain_texts"]);
             // "Not this text" is about all texts of the element.
-            let positive = match operator {
-                "is_not" => "exact",
-                other => other.strip_prefix("not_").unwrap_or(other),
-            };
-            let one = condition(&field(["text"]), positive, value, clock)?;
+            let one = condition(&field(["text"]), positive(operator), value, rules)?;
             let any = call("arrayExists", [lambda(["text"], one), texts]);
             Ok(match is_negative(operator) {
                 true => not(any),
@@ -321,7 +476,7 @@ fn escape_regex(text: &str) -> String {
 }
 
 /// Whether `target` meets one filter. An empty list of values is no filter.
-pub fn condition(target: &Expr, operator: &str, value: &Value, clock: &Clock) -> Result<Expr> {
+fn condition(target: &Expr, operator: &str, value: &Value, rules: &Rules) -> Result<Expr> {
     match operator {
         "is_set" => return Ok(compare(CompareOp::NotEq, target.clone(), null())),
         "is_not_set" => return Ok(compare(CompareOp::Eq, target.clone(), null())),
@@ -336,6 +491,10 @@ pub fn condition(target: &Expr, operator: &str, value: &Value, clock: &Clock) ->
         return Ok(true.into());
     }
     let negative = is_negative(operator);
+    let contains = operator.trim_start_matches("not_");
+    if contains == "icontains_multi" || (contains == "icontains" && list.len() > 1) {
+        return Ok(contains_any(target, list, negative));
+    }
     if let "exact" | "is_not" | "in" | "not_in" = operator {
         if let [only] = list {
             let op = match negative {
@@ -359,7 +518,7 @@ pub fn condition(target: &Expr, operator: &str, value: &Value, clock: &Clock) ->
             (true, true) => and([found, compare(CompareOp::NotEq, target.clone(), null())]),
         });
     }
-    let each = list.iter().map(|value| one(target, operator, value, clock));
+    let each = list.iter().map(|value| one(target, operator, value, rules));
     let each = each.collect::<Result<Vec<_>>>()?;
     Ok(match negative {
         true => and(each),
@@ -367,12 +526,49 @@ pub fn condition(target: &Expr, operator: &str, value: &Value, clock: &Clock) ->
     })
 }
 
-fn one(target: &Expr, operator: &str, value: &Value, clock: &Clock) -> Result<Expr> {
+/// Several texts are searched as they are. Only a single one can have the wildcards
+/// `%` and `_`.
+fn contains_any(target: &Expr, list: &[Value], negative: bool) -> Expr {
+    // ClickHouse takes at most 255 at once.
+    let found = list.chunks(255).map(|part| {
+        let texts = array(part.iter().map(|value| text(value).into()));
+        let found = call(
+            "multiSearchAnyCaseInsensitive",
+            [call("toString", [target.clone()]), texts],
+        );
+        call("ifNull", [found, false.into()])
+    });
+    match negative {
+        true => not(or(found)),
+        false => or(found),
+    }
+}
+
+/// The path with the team's replacements, such as `/user/<id>`.
+fn cleaned(path: Expr, rules: &Rules) -> Expr {
+    let text = call("toString", [path]);
+    rules.path_cleaning.iter().fold(text, |path, (from, to)| {
+        call(
+            "replaceRegexpAll",
+            [path, from.as_str().into(), to.as_str().into()],
+        )
+    })
+}
+
+fn one(target: &Expr, operator: &str, value: &Value, rules: &Rules) -> Result<Expr> {
     let like = |op, pattern: String| Ok(compare(op, target.clone(), pattern));
     let text = text(value);
     match operator {
-        "icontains" | "icontains_multi" => like(CompareOp::ILike, format!("%{text}%")),
-        "not_icontains" | "not_icontains_multi" => like(CompareOp::NotILike, format!("%{text}%")),
+        "is_cleaned_path_exact" | "is_cleaned_path_not_exact" => {
+            let op = match is_negative(operator) {
+                true => CompareOp::NotEq,
+                false => CompareOp::Eq,
+            };
+            let wanted = cleaned(text.into(), rules);
+            Ok(compare(op, cleaned(target.clone(), rules), wanted))
+        }
+        "icontains" => like(CompareOp::ILike, format!("%{text}%")),
+        "not_icontains" => like(CompareOp::NotILike, format!("%{text}%")),
         "starts_with" => like(CompareOp::ILike, format!("{text}%")),
         "not_starts_with" => like(CompareOp::NotILike, format!("{text}%")),
         "ends_with" => like(CompareOp::ILike, format!("%{text}")),
@@ -399,7 +595,7 @@ fn one(target: &Expr, operator: &str, value: &Value, clock: &Clock) -> Result<Ex
                 "is_date_before" => CompareOp::Lt,
                 _ => CompareOp::Gt,
             };
-            let time: Option<DateTime<Utc>> = clock.parse(&text).map(|(time, _)| time);
+            let time: Option<DateTime<Utc>> = rules.clock.parse(&text).map(|(time, _)| time);
             let time = time.ok_or_else(|| wrong(format!("`{text}` is not a date.")))?;
             // Text is read as a time in the time zone of the team.
             let target = call("toDateTime64", [target.clone(), 6.into()]);
@@ -509,16 +705,19 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn clock() -> Clock {
-        Clock {
-            now: DateTime::UNIX_EPOCH + chrono::Duration::seconds(1_715_772_600),
-            timezone: chrono_tz::Tz::UTC,
-            week_starts_monday: false,
+    fn rules() -> Rules<'static> {
+        Rules {
+            clock: Clock {
+                now: DateTime::UNIX_EPOCH + chrono::Duration::seconds(1_715_772_600),
+                timezone: chrono_tz::Tz::UTC,
+                week_starts_monday: false,
+            },
+            path_cleaning: &[],
         }
     }
 
     fn check(filter: &Value, expected: &str) {
-        let found = match properties(filter, Scope::Event, &clock()) {
+        let found = match properties(filter, Scope::Event, &rules()) {
             Ok(expr) => expr.to_string(),
             Err(error) => error.describe(""),
         };
@@ -542,11 +741,33 @@ mod tests {
             ),
             (
                 event("icontains", json!(["b", "c"])),
-                "(properties.a ILIKE '%b%') OR (properties.a ILIKE '%c%')",
+                "ifNull(multiSearchAnyCaseInsensitive(toString(properties.a), ['b', 'c']), false)",
             ),
             (
                 event("not_icontains", json!(["b", "c"])),
-                "(properties.a NOT ILIKE '%b%') AND (properties.a NOT ILIKE '%c%')",
+                "not(ifNull(multiSearchAnyCaseInsensitive(toString(properties.a), ['b', 'c']), false))",
+            ),
+            (
+                event("icontains", json!(["b_"])),
+                "properties.a ILIKE '%b_%'",
+            ),
+            // Saved before they were complete.
+            (json!({"key": "a", "type": "event"}), "true"),
+            (json!({"value": "a"}), "true"),
+            (json!({"type": "empty"}), "true"),
+            (json!({"type": "group", "key": "a", "value": "b"}), "true"),
+            (json!({"type": "flag", "key": "a", "value": true}), "true"),
+            (
+                json!({"key": "a", "operator": "is_set"}),
+                "properties.a != NULL",
+            ),
+            (
+                json!({"type": "behavioral", "key": "$pageview", "value": "performed_event"}),
+                "Filters on what people did are not supported yet. Use a cohort.",
+            ),
+            (
+                json!({"type": "hogql", "key": "event = 'a' and {filters}"}),
+                "In the filter `event = 'a' and {filters}`: A filter cannot have placeholders.",
             ),
             (event("gt", json!("5")), "properties.a > 5.0"),
             (
@@ -633,7 +854,7 @@ mod tests {
             ),
         ] {
             if let Some(start) = expected.strip_suffix("`: ") {
-                let Err(error) = properties(&filter, Scope::Event, &clock()) else {
+                let Err(error) = properties(&filter, Scope::Event, &rules()) else {
                     panic!("{filter}")
                 };
                 assert!(error.message.starts_with(start), "{error}");

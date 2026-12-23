@@ -371,7 +371,20 @@ fn explain(error: clickhouse::Error, query: &Compiled) -> RunError {
         }
         // Our fault: broken SQL, a limit that the read user may not set, no access,
         // a table that is missing, or an internal error.
-        10 | 46 | 47 | 49 | 60 | 62 | 81 | 115 | 164 | 192..=194 | 452 | 456 | 497 | 516
+        10
+        | 46
+        | 47
+        | 49
+        | 60
+        | 62
+        | 81
+        | 115
+        | 164
+        | 192..=194
+        | 452
+        | 456
+        | 497
+        | 516
         | 1000.. => RunError::Other(error),
         _ => {
             tracing::warn!(code, "unknown ClickHouse error for a query");

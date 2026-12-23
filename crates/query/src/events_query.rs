@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::dates::Clock;
-use crate::filters::{Scope, properties, unplaced};
+use crate::filters::{Rules, Scope, properties, unplaced};
 use crate::hogql::ast::{Call, Column, CompareOp, Expr, ExprKind, Query};
 use crate::hogql::build::*;
 use crate::hogql::error::{Error, Result, Span};
@@ -117,7 +117,8 @@ fn boundary(text: &str, op: CompareOp, clock: &Clock) -> Result<Expr> {
 }
 
 impl EventsQuery {
-    pub(crate) fn plan(&self, test_accounts: &Value, clock: &Clock) -> Result<Plan> {
+    pub(crate) fn plan(&self, test_accounts: &Value, rules: &Rules) -> Result<Plan> {
+        let clock = &rules.clock;
         for (given, name) in [
             (self.action_id.is_some(), "actionId"),
             (self.action_steps.is_some(), "actionSteps"),
@@ -175,10 +176,10 @@ impl EventsQuery {
             .into_iter()
             .flatten()
         {
-            filters.push(properties(filter, Scope::Event, clock)?);
+            filters.push(properties(filter, Scope::Event, rules)?);
         }
         if self.filter_test_accounts == Some(true) {
-            filters.push(properties(test_accounts, Scope::Event, clock)?);
+            filters.push(properties(test_accounts, Scope::Event, rules)?);
         }
         let names = self.event.iter().chain(self.events.iter().flatten());
         let names = names

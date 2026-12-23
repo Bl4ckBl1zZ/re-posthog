@@ -252,6 +252,19 @@ async fn placeholders() {
         .await,
         "[[0]]"
     );
+    // The dashboard can have the variable under another id.
+    let other = json!({"variables": {"0": {"code_name": "x", "value": "$pageview"}}});
+    let name = "SELECT event FROM events WHERE event = {variables.x}";
+    assert_eq!(
+        count(name, variable(json!("purchase")), other).await,
+        "[[\"$pageview\"]]"
+    );
+    let recursive = json!({"filters": {"properties": [{"type": "hogql", "key": "{filters}"}]}});
+    assert!(
+        count(all, recursive, none())
+            .await
+            .contains("A filter cannot have placeholders.")
+    );
     let listed = "SELECT count() FROM events WHERE event IN {variables.x}";
     assert_eq!(
         count(listed, variable(json!(["purchase", "$pageview"])), none()).await,
@@ -488,7 +501,7 @@ async fn limits_stop_queries() {
     let run = async |query: &str, limits: Limits| {
         let run = Run {
             limits,
-            ..Run::default()
+            ..Run::rows(100)
         };
         let result = engine
             .query(&target, &parse_query(query).unwrap(), &run)
@@ -657,6 +670,129 @@ async fn a_place_is_free_when_clickhouse_has_stopped() {
     assert!(most > 0);
 }
 
+/// Definitions, cohorts and names of other projects and environments stay out.
+#[tokio::test]
+async fn others_do_not_matter() {
+    let (context, engine, team) = setup(|_| {}).await;
+    let stranger = testing::new_team(&context).await;
+    let sibling = testing::new_team(&context).await;
+    let define = async |project: app_core::ids::ProjectId, table: &str, name: &str| {
+        let sql = match table {
+            "events" => "INSERT INTO event_definitions (project_id, name) VALUES ($1, $2)",
+            _ => {
+                "INSERT INTO property_definitions (project_id, type, name, property_type) VALUES ($1, 1, $2, 'Numeric')"
+            }
+        };
+        let sql = sqlx::query(sqlx::AssertSqlSafe(sql));
+        sql.bind(project)
+            .bind(name)
+            .execute(&context.postgres)
+            .await
+            .unwrap();
+    };
+    define(stranger.project_id, "properties", "$browser").await;
+    define(stranger.project_id, "properties", "zz_secret").await;
+    define(stranger.project_id, "events", "zz_secret").await;
+    define(team.project_id, "events", "zz_own").await;
+    define(team.project_id, "properties", "zz_own").await;
+    let browsers = "SELECT properties.$browser AS b FROM events ORDER BY b";
+    let answer = engine.run(team.id, hogql(browsers)).await.unwrap();
+    assert_eq!(answer.results, json!([["Chrome"], ["Safari"]]));
+
+    // The same cohort is calculated for each environment of the project.
+    let cohort: i64 = sqlx::query_scalar(
+        "INSERT INTO cohorts (project_id, name) VALUES ($1, 'fans') RETURNING id",
+    )
+    .bind(team.project_id)
+    .fetch_one(&context.postgres)
+    .await
+    .unwrap();
+    for (id, version) in [(sibling.id, 9), (team.id, 4)] {
+        sqlx::query(
+            "INSERT INTO cohort_calculations (cohort_id, team_id, version) VALUES ($1, $2, $3)",
+        )
+        .bind(cohort)
+        .bind(id)
+        .bind(version)
+        .execute(&context.postgres)
+        .await
+        .unwrap();
+    }
+    let member = |version: u64, id| json!({"team_id": team.id, "cohort_id": cohort, "version": version, "person_id": person(id)});
+    insert(
+        &context.clickhouse,
+        "cohort_members",
+        &[member(4, 1), member(9, 2)],
+    )
+    .await;
+    let members = "SELECT count(), any(distinct_id) FROM events WHERE person_id IN COHORT 'fans'";
+    let answer = engine.run(team.id, hogql(members)).await.unwrap();
+    assert_eq!(answer.results, json!([[1, "u1"]]));
+
+    let path = format!("/api/environments/{}/query/autocomplete/", team.id);
+    let auth = format!("Test {}", team.id);
+    for text in [
+        "SELECT properties.zz",
+        "SELECT 1 FROM events WHERE event = 'zz",
+    ] {
+        let body = json!({"query": text, "position": text.len()});
+        let (_, answer) = post(&context, &path, Some(&auth), body).await;
+        let labels = answer["suggestions"].as_array().unwrap();
+        let labels: Vec<_> = labels.iter().map(|item| &item["label"]).collect();
+        assert_eq!(labels, ["zz_own"], "{text}");
+    }
+}
+
+/// Queries go to the user that cannot write; the other one only stops them.
+#[tokio::test]
+async fn queries_use_the_client_that_cannot_write() {
+    use app_core::clickhouse::{ClickHouse, Config};
+    let (context, _, team) = setup(|_| {}).await;
+    let nowhere = ClickHouse::new(Config {
+        url: "http://127.0.0.1:1".into(),
+        database: String::new(),
+        user: String::new(),
+        password: app_core::config::Hidden(String::new()),
+        read_only: false,
+    });
+    let database = Database {
+        read: context.clickhouse_read.clone(),
+        control: nowhere.unwrap(),
+    };
+    let (teams, persons) = (context.teams.clone(), context.persons.clone());
+    let engine = Engine::new(context.postgres.clone(), database, teams, persons, 1000);
+    let answer = engine
+        .run(team.id, hogql("SELECT count() FROM events"))
+        .await;
+    assert_eq!(answer.unwrap().results, json!([[2]]));
+}
+
+#[tokio::test]
+async fn previous_period_and_interval() {
+    let (_, engine, team) = setup(|_| {}).await;
+    let run = async |query: &str, from: Value| {
+        let node = json!({"kind": "HogQLQuery", "query": query, "filters": {
+            "interval": "week", "dateRange": {"date_from": from, "date_to": "2024-03-07"}}});
+        let answer = engine.run(team.id, request(node)).await;
+        answer.map_or_else(detail, |answer| answer.results.to_string())
+    };
+    // u1 was there on 1 March, u2 on 5 March.
+    let now = "SELECT groupArray(distinct_id) FROM events WHERE {filters}";
+    let before = "SELECT groupArray(distinct_id) FROM events WHERE {filters.previous}";
+    let limits = "SELECT groupArray(distinct_id) FROM events WHERE timestamp >= {filters.previous.dateRange.from} AND timestamp < {filters.previous.dateRange.to}";
+    assert_eq!(run(now, json!("2024-03-04")).await, r#"[[["u2"]]]"#);
+    assert_eq!(run(before, json!("2024-03-04")).await, r#"[[["u1"]]]"#);
+    assert_eq!(run(limits, json!("2024-03-04")).await, r#"[[["u1"]]]"#);
+    assert_eq!(
+        run(before, json!("all")).await,
+        "There is no period before all time. (line 1, column 50) Choose a start date."
+    );
+    assert_eq!(
+        run("SELECT {filters.interval}", json!(null)).await,
+        r#"[["week"]]"#
+    );
+}
+
 /// The statement is the same for both, but not the answer.
 #[tokio::test]
 async fn kept_results_fit_the_limit_and_the_time_zone() {
@@ -669,7 +805,7 @@ async fn kept_results_fit_the_limit_and_the_time_zone() {
     let numbers = "SELECT arrayJoin(range(500)) AS a";
     let query = async |target, text: &str| {
         engine
-            .query(target, &parse_query(text).unwrap(), &Run::default())
+            .query(target, &parse_query(text).unwrap(), &Run::rows(100))
             .await
             .unwrap()
     };
@@ -713,14 +849,8 @@ async fn mistakes_are_answered_as_such() {
             "SELECT 1 FROM events WHERE arrayElement([[1]], 1)",
             "ClickHouse: ",
         ),
-        (
-            "SELECT toIPv4(properties.$browser) FROM events",
-            "",
-        ),
-        (
-            "SELECT toIPv6(properties.$browser) FROM events",
-            "",
-        ),
+        ("SELECT toIPv4(properties.$browser) FROM events", ""),
+        ("SELECT toIPv6(properties.$browser) FROM events", ""),
         ("SELECT tupleElement((1, 2), 7)", "ClickHouse: "),
         ("SELECT arrayReduce('quantile(5)', [1, 2])", ""),
         (

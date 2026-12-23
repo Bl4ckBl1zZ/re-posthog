@@ -346,55 +346,85 @@ impl Expr {
     /// then for this one.
     pub fn visit_mut(&mut self, visit: &mut Visit) -> Result<()> {
         match &mut self.kind {
+            ExprKind::Subquery(query) => query.visit_mut(visit)?,
+            _ => visit_all(self.children_mut(), visit)?,
+        }
+        visit(self)
+    }
+
+    /// The expressions this one is made of. Not those of a subquery, which are about
+    /// other tables.
+    pub fn children_mut(&mut self) -> Vec<&mut Expr> {
+        match &mut self.kind {
             ExprKind::Constant(_)
             | ExprKind::Field(_)
             | ExprKind::Asterisk { .. }
-            | ExprKind::Placeholder(_) => {}
-            ExprKind::Index { base, index } => {
-                base.visit_mut(visit)?;
-                index.visit_mut(visit)?;
-            }
+            | ExprKind::Placeholder(_)
+            | ExprKind::Subquery(_) => vec![],
+            ExprKind::Index { base, index } => vec![base, index],
             ExprKind::Access { base: expr, .. }
             | ExprKind::Not(expr)
             | ExprKind::Cast { expr, .. }
             | ExprKind::Interval { value: expr, .. }
-            | ExprKind::Lambda { body: expr, .. } => expr.visit_mut(visit)?,
+            | ExprKind::Lambda { body: expr, .. } => vec![expr],
             ExprKind::Arithmetic { left, right, .. } | ExprKind::Compare { left, right, .. } => {
-                left.visit_mut(visit)?;
-                right.visit_mut(visit)?;
+                vec![left, right]
             }
-            ExprKind::And(list) | ExprKind::Or(list) => visit_all(list, visit)?,
-            ExprKind::Tuple(list) | ExprKind::Array(list) => visit_all(list, visit)?,
+            ExprKind::And(list)
+            | ExprKind::Or(list)
+            | ExprKind::Tuple(list)
+            | ExprKind::Array(list) => list.iter_mut().collect(),
             ExprKind::Between {
                 expr, low, high, ..
-            } => {
-                for part in [expr, low, high] {
-                    part.visit_mut(visit)?;
-                }
-            }
+            } => vec![expr, low, high],
             ExprKind::Case {
                 operand,
                 branches,
                 otherwise,
             } => {
-                visit_all(operand.as_deref_mut(), visit)?;
+                let mut all: Vec<&mut Expr> = operand.as_deref_mut().into_iter().collect();
                 for (condition, result) in branches {
-                    condition.visit_mut(visit)?;
-                    result.visit_mut(visit)?;
+                    all.extend([condition, result]);
                 }
-                visit_all(otherwise.as_deref_mut(), visit)?;
+                all.extend(otherwise.as_deref_mut());
+                all
             }
             ExprKind::Call(call) => {
-                visit_all(call.params.iter_mut().flatten(), visit)?;
-                visit_all(&mut call.args, visit)?;
-                visit_all(call.filter.as_deref_mut(), visit)?;
+                let mut all: Vec<&mut Expr> = call.params.iter_mut().flatten().collect();
+                all.extend(&mut call.args);
+                all.extend(call.filter.as_deref_mut());
                 if let Some(Over::Window(window)) = &mut call.over {
-                    window.visit_mut(visit)?;
+                    all.extend(&mut window.partition_by);
+                    all.extend(window.order_by.iter_mut().map(|order| &mut order.expr));
+                }
+                all
+            }
+        }
+    }
+
+    /// Puts the name of a table before every field that begins with one of its
+    /// columns, so that columns of other tables and aliases are not in the way.
+    pub fn qualify(&mut self, table: &str, has: &dyn Fn(&str) -> bool) {
+        match &mut self.kind {
+            ExprKind::Field(chain) => {
+                let own = |name: &String| name != table && has(name);
+                if chain.first().is_some_and(own) {
+                    chain.insert(0, table.to_owned());
                 }
             }
-            ExprKind::Subquery(query) => query.visit_mut(visit)?,
+            ExprKind::Lambda { params, body } => {
+                // These hide columns with the same name.
+                let params = params.clone();
+                body.qualify(table, &|name| {
+                    has(name) && !params.iter().any(|param| param == name)
+                });
+            }
+            _ => {
+                for child in self.children_mut() {
+                    child.qualify(table, has);
+                }
+            }
         }
-        visit(self)
     }
 }
 

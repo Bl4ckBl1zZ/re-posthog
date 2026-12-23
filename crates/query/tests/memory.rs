@@ -20,8 +20,16 @@ use tower::ServiceExt as _;
 /// Memory of this process now, in MB.
 fn used() -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
-    let line = status.lines().find(|line| line.starts_with("VmRSS")).unwrap();
-    line.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() / 1000
+    let line = status
+        .lines()
+        .find(|line| line.starts_with("VmRSS"))
+        .unwrap();
+    line.split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse::<u64>()
+        .unwrap()
+        / 1000
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -57,7 +65,10 @@ async fn forty_large_results_at_once() {
         let request = Request::post("/api/environments/1/query/")
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::AUTHORIZATION, "Test 1")
-            .body(Body::from(json!({"query": {"kind": "HogQLQuery", "query": format!("{query} -- {n}")}}).to_string()))
+            .body(Body::from(
+                json!({"query": {"kind": "HogQLQuery", "query": format!("{query} -- {n}")}})
+                    .to_string(),
+            ))
             .unwrap();
         let app = app.clone();
         tokio::spawn(async move {
@@ -88,7 +99,9 @@ async fn forty_large_results_at_once() {
     let mut seen = std::collections::BTreeMap::new();
     for request in requests {
         let (shape, status, bytes) = request.await.unwrap();
-        *seen.entry((shape, status.as_u16(), bytes / 100_000)).or_insert(0) += 1;
+        *seen
+            .entry((shape, status.as_u16(), bytes / 100_000))
+            .or_insert(0) += 1;
         assert!(status != StatusCode::INTERNAL_SERVER_ERROR);
     }
     println!("shape, status, 100 KB: count {seen:?}");
