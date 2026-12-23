@@ -189,7 +189,8 @@ fn other_tables_and_columns_are_refused() {
         "SELECT * FROM cohort_members",
         "SELECT * FROM replay_blocks",
         "SELECT * FROM lane_e.events",
-        "SELECT * FROM numbers(10)",
+        "SELECT * FROM numbers_mt(10)",
+        "SELECT * FROM system.numbers",
         "SELECT * FROM url('http://127.0.0.1/', CSV)",
         "SELECT * FROM remote('127.0.0.1', system.one)",
         "SELECT * FROM file('/etc/passwd')",
@@ -218,6 +219,21 @@ fn other_tables_and_columns_are_refused() {
         let result =
             parse_query(hogql).and_then(|query| compile(&query, &env, &Options::default()));
         assert!(result.is_err(), "{hogql} became {}", result.unwrap().sql);
+    }
+}
+
+/// The one table function of SQL is our own: ClickHouse's never appears.
+#[test]
+fn numbers_does_not_reach_the_table_function() {
+    let env = environment(TeamId(1));
+    for hogql in [
+        "SELECT number FROM numbers(10)",
+        "SELECT number FROM numbers(5, 10)",
+    ] {
+        let query = parse_query(hogql).unwrap();
+        let sql = compile(&query, &env, &Options::default()).unwrap().sql;
+        assert!(sql.contains("arrayJoin(range("), "{sql}");
+        assert!(!sql.contains("numbers"), "{sql}");
     }
 }
 
