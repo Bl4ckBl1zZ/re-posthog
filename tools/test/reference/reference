@@ -170,11 +170,23 @@ copy_set() {
   mv "$HOME_DIR/$2.json.part" "$HOME_DIR/$2.json"
 }
 
+# Whether what was started can be used.
+answers() {
+  local url=http://127.0.0.1:$REFERENCE_PORT code
+  if [[ " ${services[*]} " == *" web "* ]]; then curl -fsS -o /dev/null --max-time 5 "$url/_health" 2>/dev/null || return 1; fi
+  if [[ -n $REFERENCE_STAGE && " ${services[*]} " == *" capture "* ]]; then
+    # An empty request is refused by capture, but the proxy answers 502 without it.
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST "$url/batch/" 2>/dev/null) || return 1
+    ((code >= 200 && code < 500)) || return 1
+  fi
+  ! compose ps --format '{{.Health}}' | grep -qE 'starting|unhealthy'
+}
+
 start_services() {
   local began=$SECONDS bad ids
   compose up -d --no-build --quiet-pull "${services[@]}" >"$HOME_DIR/up.log" 2>&1 ||
     { tail -30 "$HOME_DIR/up.log" >&2; return 1; }
-  until curl -fsS -o /dev/null --max-time 5 "http://127.0.0.1:$REFERENCE_PORT/_health" 2>/dev/null; do
+  until answers; do
     ((SECONDS - began < 3600)) || { say "PostHog did not start in an hour"; return 1; }
     sleep 2
   done

@@ -38,7 +38,7 @@ case "\$1 \$2" in
 esac
 exit 0
 X
-printf '#!/bin/bash\nexit 0\n' >"$T/bin/curl"
+printf '#!/bin/bash\n[[ "$*" != *http_code* ]] || echo 400\necho "curl $*" >>%s/docker.log\n' "$T" >"$T/bin/curl"
 cat >"$T/bin/dev" <<X
 #!/bin/bash
 export REWRITE_STATE=$T/slot REWRITE_FAKE_FREE_MB=$T/slot/free
@@ -156,5 +156,10 @@ check "  then starts the rest" grep -qE 'small.yaml up .* web proxy personhog-re
 check "  and stops all" stopped
 bash "$R" stage ask >/dev/null 2>&1
 check "a stage without a run is refused" test $? = 2
+: >"$T/docker.log"
+printf '#!/bin/bash\necho jobstart; bash %s stage databases; echo jobend\n' "$R" >"$T/job"
+go; wait "$pid"
+check "a stage without web" grep -qE 'small.yaml up .* clickhouse kafka kafka-init objectstorage$' "$T/docker.log"
+check "  does not wait for web" test "$(grep -c '^curl .*_health' "$T/docker.log")" = 1
 exit "$failed"
 }
