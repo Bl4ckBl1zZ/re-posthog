@@ -12,11 +12,13 @@ test("recordings are found by person, session and cohort, also with a filter of 
   expect(changed.status(), await changed.text()).toBe(200);
 
   const now = Date.now();
+  // A session is found by the time in its id, as in PostHog.
+  const time = (now - 600_000).toString(16).padStart(12, "0");
   const people = [
     { name: "ann", plan: "pro", email: "ann@example.com", browser: "Firefox", minutes: 5 },
     { name: "bob", plan: "free", email: "bob@example.com", browser: "Chrome", minutes: 1 },
     { name: "eve", plan: "pro", email: "eve@us.example", browser: "Chrome", minutes: 1 },
-  ].map((one, index) => ({ ...one, session: `0197c5a0-0002-7000-8000-00000000000${index}` }));
+  ].map((one, index) => ({ ...one, session: `${time.slice(0, 8)}-${time.slice(8)}-7000-8000-00000000000${index}` }));
   await data.capture(
     people.flatMap(({ name, plan, email, browser, minutes, session }) =>
       [0, minutes].map((minute) => ({
@@ -128,7 +130,7 @@ test("triggers for recordings reach the SDK", async ({ page, data, shot }) => {
   await data.capture([{ event: "order completed", distinct_id: "ann" }]);
   await data.flags([{ key: "record-me", filters: { groups: [{ properties: [], rollout_percentage: 100 }] } }]);
   await page.goto(`/project/${data.team.id}/replay/settings`);
-  await page.getByRole("switch", { name: "Record sessions" }).click();
+  await expect(page.getByRole("switch", { name: "Record sessions" })).toBeChecked();
   await page.getByLabel("Share of sessions (percent)").fill("12.5");
   await page.getByLabel("Shortest session (seconds)").fill("2");
   await page.getByLabel("On these pages", { exact: true }).fill("/checkout");
