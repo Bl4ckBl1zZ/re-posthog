@@ -624,10 +624,6 @@ async fn work(
                         "Started: {} alerts, {} subscriptions, {} destinations.\n",
                         started.alerts, started.subscriptions, started.destinations
                     )?;
-<<<<<<< HEAD
-                    writeln!(out, "{}", cutover::by_hand(&target).await?)?;
-                    writeln!(out, "{}", cutover::guide(&target).await?)?;
-=======
                     if started.batch_exports > 0 {
                         writeln!(
                             out,
@@ -635,13 +631,13 @@ async fn work(
                             started.batch_exports
                         )?;
                     }
+                    writeln!(out, "{}", cutover::by_hand(&target).await?)?;
                     writeln!(
                         out,
                         "{}{}",
                         rollback::changes(&target).await?,
                         rollback::STEPS
                     )?;
->>>>>>> origin/master
                     return Ok(exit::CLEAN);
                 }
             }

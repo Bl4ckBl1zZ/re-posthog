@@ -57,16 +57,18 @@ pub async fn start_subscriptions(
     Ok(waiting.len())
 }
 
-/// Switches alerts off, for the way back to PostHog. Returns those that were on.
+/// Switches alerts off, for the way back to PostHog, with a note for the page. Returns those that were on.
 pub async fn stop_alerts(
     db: &mut PgConnection,
     ids: &[String],
+    note: &str,
 ) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar(
-        "UPDATE alerts SET enabled = false, version = version + 1
+        "UPDATE alerts SET enabled = false, version = version + 1, moved_note = $2
          WHERE id = ANY($1::text[]::uuid[]) AND enabled RETURNING id::text",
     )
     .bind(ids)
+    .bind(note)
     .fetch_all(db)
     .await
 }
@@ -75,12 +77,14 @@ pub async fn stop_alerts(
 pub async fn stop_subscriptions(
     db: &mut PgConnection,
     ids: &[String],
+    note: &str,
 ) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar(
-        "UPDATE subscriptions SET enabled = false
+        "UPDATE subscriptions SET enabled = false, moved_note = $2
          WHERE id = ANY($1::text[]::bigint[]) AND enabled AND NOT deleted RETURNING id::text",
     )
     .bind(ids)
+    .bind(note)
     .fetch_all(db)
     .await
 }

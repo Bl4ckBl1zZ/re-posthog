@@ -5,9 +5,12 @@ ALTER TABLE subscriptions ADD COLUMN moved_note text;
 ALTER TABLE destinations ADD COLUMN moved_note text;
 ALTER TABLE batch_exports ADD COLUMN moved_note text;
 -- For what an earlier copy has written.
+UPDATE destinations SET moved_note = 'It waits for the end of the migration, since the old instance still sends the same. `migrate cutover --finish` starts it.', disabled_reason = NULL
+    WHERE disabled_reason = 'Waits for the end of the migration';
+UPDATE batch_exports SET moved_note = 'It waits for the end of the migration, since the old instance still sends the same. `migrate cutover --finish` starts it.', disabled_reason = NULL
+    WHERE disabled_reason = 'Waits for the end of the migration';
 UPDATE destinations SET moved_note = disabled_reason, disabled_reason = NULL
-    WHERE disabled_reason = 'Waits for the end of the migration'
-        OR disabled_reason LIKE 'Copied from PostHog.%';
+    WHERE disabled_reason LIKE 'Copied from PostHog.%';
 UPDATE batch_exports SET moved_note = disabled_reason, disabled_reason = NULL
     WHERE disabled_reason LIKE 'Copied from PostHog.%';
 

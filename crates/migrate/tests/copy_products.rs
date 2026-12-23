@@ -656,11 +656,13 @@ async fn the_way_back(fixture: &Fixture) {
         all.map(|row| row["id"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    // One was switched off by somebody, one on, and one was made here.
+    // One was switched off by somebody, one on, the one to Slack got its address, and one was
+    // made here.
     change(
         fixture,
         "UPDATE destinations SET enabled = false WHERE id::text LIKE '%937'; \
-         UPDATE batch_exports SET enabled = true, disabled_reason = NULL, \
+         UPDATE destinations SET enabled = true, moved_note = NULL WHERE id::text LIKE '%932'; \
+         UPDATE batch_exports SET enabled = true, moved_note = NULL, \
              exported_until = '2026-01-01Z'; \
          INSERT INTO destinations (id, team_id, template_id, name) SELECT \
              '00000000-0000-4000-8000-000000000999', team_id, template_id, 'Made here' \
@@ -669,7 +671,7 @@ async fn the_way_back(fixture: &Fixture) {
     .await;
     let start = fixture.run(&["rollback", "--start"]).await;
     for text in [
-        "Switched off here: 1 alerts, 1 subscriptions, 1 destinations, 1 batch exports",
+        "Switched off here: 1 alerts, 1 subscriptions, 2 destinations, 1 batch exports",
         "1 destinations go on sending from here: Made here",
     ] {
         assert!(start.out.contains(text), "{text}: {}", start.out);
@@ -692,6 +694,7 @@ async fn the_way_back(fixture: &Fixture) {
             "alerts 912",
             "batch_exports 941",
             "destinations 931",
+            "destinations 932",
             "destinations 999",
             "subscriptions 1"
         ]
