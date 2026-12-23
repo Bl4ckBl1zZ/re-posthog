@@ -15,6 +15,8 @@ export type PathsPoint =
 
 export interface PathsChartProps extends ChartProps {
   results: readonly PathsLink[]
+  /** Addresses are written whole, also when all of them begin with the same. */
+  wholeAddresses?: boolean
   onPointClick?: (point: PathsPoint) => void
 }
 
@@ -29,13 +31,28 @@ function ribbon({ source, target, from, to, height }: PathLink): string {
   return `M${a} ${from}C${middle} ${from} ${middle} ${to} ${b} ${to}V${to + height}C${middle} ${to + height} ${middle} ${from + height} ${a} ${from + height}z`
 }
 
+/** What is the same in all addresses, such as `https://example.com`, or nothing. */
+export function commonOrigin(results: readonly PathsLink[]): string {
+  const origins = new Set<string>()
+  for (const { source, target } of results) {
+    for (const step of [source, target]) {
+      const [, origin] = /^\d+_(https?:\/\/[^/?#]+)/.exec(step) ?? []
+      if (origin) origins.add(origin)
+    }
+  }
+  return origins.size === 1 ? [...origins][0]! : ''
+}
+
 /** The way people move through steps. Heights are amounts. */
-export function PathsChart({ results, onPointClick, ...props }: PathsChartProps) {
+export function PathsChart({ results, wholeAddresses = false, onPointClick, ...props }: PathsChartProps) {
   const { locale } = props
   const height = props.height ?? 420
   const steps = useMemo(() => new Set(results.flatMap(({ source, target }) => [parseInt(source), parseInt(target)])).size, [results])
   const skipped = useMemo(() => layoutPaths(results, { left: 0, right: 1, top: 0, bottom: 1, gap: 0 }).skipped, [results])
   const count = (value: number) => formatValue(value, undefined, { locale })
+  const origin = useMemo(() => (wholeAddresses ? '' : commonOrigin(results)), [results, wholeAddresses])
+  /** There is little room, so what all addresses begin with is only in the tooltip and the table. */
+  const short = (name: string) => (origin !== '' && name.startsWith(origin) ? name.slice(origin.length) || '/' : name)
   return (
     <Frame
       chart={{ ...props, height }}
@@ -113,7 +130,7 @@ export function PathsChart({ results, onPointClick, ...props }: PathsChartProps)
             {
               x: node.x,
               y: node.y - 3,
-              width: NODE + 6 + Math.min(room, measure(name)),
+              width: NODE + 6 + Math.min(room, measure(short(name))),
               height: Math.max(node.height + 6, 16),
               anchor: { x: node.x + NODE, y: node.y + node.height / 2 },
               tip: () => ({
@@ -162,7 +179,7 @@ export function PathsChart({ results, onPointClick, ...props }: PathsChartProps)
                       // An edge in the surface colour keeps names readable on ribbons.
                       style={{ paintOrder: 'stroke', stroke: 'var(--color-surface)', strokeWidth: 3 }}
                     >
-                      {truncate(node.name, room - measure(tail), measure, true)}
+                      {truncate(short(node.name), room - measure(tail), measure, true)}
                       <tspan className="muted">{tail}</tspan>
                     </text>
                   </g>

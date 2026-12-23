@@ -348,6 +348,11 @@ test('finds lost looks deep in a SQL insight, and none that look the same', () =
   expect(lostLooks({ kind: 'TrendsQuery', trendsFilter: byValue })).toEqual(["a colour of one's own for a result"])
   const same = { ...axis({ formatting: { suffix: '', style: 'none' }, display: { trendLine: false } }), legendPosition: 'right', goalLines: [] }
   expect(lostLooks(chart(same))).toEqual([])
+  expect(lostLooks({ ...chart({ heatmap: { nullLabel: '-', sortColumn: '' } }), tableSettings: { pinnedColumns: ['n'] } })).toEqual([
+    'columns that stay in view',
+    'settings of a heatmap',
+  ])
+  expect(lostLooks(chart({ legendPosition: 'right', barGap: 0.2 }))).toEqual([])
   expect(lostLooks(null)).toEqual([])
 })
 

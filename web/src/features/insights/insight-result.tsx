@@ -45,6 +45,7 @@ import { SqlChart, storedSql } from '@/features/sql/sql-chart'
 import { SqlTable } from '@/features/sql/sql-table'
 
 import { type Actors, funnelActors, lifecycleActors, pathActors, retentionActors, stickinessActors, trendActors } from './actors'
+import { hiddenInFunnel, withFunnelColors, withStepColors } from './funnel-looks'
 import { hiddenOf, isStacked as isStack, withLooks } from './looks'
 import {
   CONFIDENCE,
@@ -127,7 +128,7 @@ function goals(lines: { label: string; value: number; displayIfCrossed?: boolean
 }
 
 function Chart(props: PartProps) {
-  const { query, results, title, height, toolbar = true, timezone, computedAt, notes = [], onPick } = props
+  const { query, results, title, height, toolbar = true, timezone, computedAt, onPick } = props
   const chart = { title, toolbar, ...(height !== undefined && { height }) }
   const time = { timezone, ...(computedAt !== undefined && { computedAt }) }
   const interval = periodOf(query) as Interval
@@ -141,37 +142,11 @@ function Chart(props: PartProps) {
   switch (query.kind) {
     case 'TrendsQuery':
       return <Trends {...props} />
-    case 'FunnelsQuery': {
-      const { funnelVizType, layout, funnelStepReference, goalLines } = query.funnelsFilter ?? {}
-      if (funnelVizType === 'time_to_convert') {
-        return <TimeToConvertChart {...chart} results={results as FunnelTimeToConvertResult | FunnelTimeToConvertResult[]} />
-      }
-      if (funnelVizType === 'trends') {
-        return (
-          <FunnelTrendChart
-            {...chart}
-            {...time}
-            interval={interval}
-            results={results as FunnelTrendResult[]}
-            annotations={notes}
-            goalLines={goals(goalLines)}
-            {...pick(funnelActors.trend)}
-          />
-        )
-      }
-      return (
-        <FunnelChart
-          {...chart}
-          results={results as FunnelStepsResult}
-          direction={layout === 'horizontal' ? 'down' : 'right'}
-          reference={funnelStepReference === 'previous' ? 'previous' : 'first'}
-          optional={optionalSteps(query)}
-          {...pick(funnelActors.step)}
-        />
-      )
-    }
+    case 'FunnelsQuery':
+      return <Funnel {...props} />
     case 'RetentionQuery': {
-      const { display, retentionReference, meanRetentionCalculation, goalLines } = query.retentionFilter ?? {}
+      const { display, retentionReference, meanRetentionCalculation, goalLines, cohortLabelStartIndex, selectedInterval, showMeanLine, showTrendLines } =
+        query.retentionFilter ?? {}
       const list = results as RetentionResult[]
       const shared = {
         ...chart,
@@ -180,17 +155,24 @@ function Chart(props: PartProps) {
         results: list,
         reference: retentionReference === 'previous' ? ('previous' as const) : ('total' as const),
         mean: meanRetentionCalculation === 'weighted' ? ('weighted' as const) : ('simple' as const),
+        start: cohortLabelStartIndex ?? 0,
         ...(sumsProperty(query.retentionFilter) && { format: { kind: 'numeric' } as const }),
         ...pick(retentionActors(list)),
       }
       return display === 'ActionsLineGraph' ? (
-        <RetentionCurves {...shared} goalLines={goals(goalLines)} />
+        <RetentionCurves
+          {...shared}
+          goalLines={goals(goalLines)}
+          period={selectedInterval ?? undefined}
+          withAverage={showMeanLine === true}
+          trends={showTrendLines === true}
+        />
       ) : (
         <RetentionTable {...shared} />
       )
     }
     case 'PathsQuery':
-      return <PathsChart {...chart} results={results as PathsLink[]} {...pick(pathActors)} />
+      return <PathsChart {...chart} results={results as PathsLink[]} wholeAddresses={query.pathsFilter?.showFullUrls === true} {...pick(pathActors)} />
     case 'StickinessQuery': {
       const { display, computedAs } = query.stickinessFilter ?? {}
       return (
@@ -200,16 +182,75 @@ function Chart(props: PartProps) {
           results={results as StickinessResult[]}
           cumulative={computedAs === 'cumulative'}
           display={display?.includes('Bar') ? 'bar' : 'line'}
+          showValues={query.stickinessFilter?.showValuesOnSeries === true}
           {...pick(stickinessActors)}
         />
       )
     }
     case 'LifecycleQuery': {
-      const shown = query.lifecycleFilter?.toggledLifecycles
+      const { toggledLifecycles: shown, showValuesOnSeries, stacked } = query.lifecycleFilter ?? {}
       const list = (results as LifecycleResult[]).filter(({ status }) => !shown || shown.includes(status))
-      return <LifecycleChart {...chart} {...time} interval={interval} results={list} {...pick(lifecycleActors)} />
+      return <LifecycleChart {...chart} {...time} interval={interval} results={list} showValues={showValuesOnSeries === true} stacked={stacked !== false} {...pick(lifecycleActors)} />
     }
   }
+}
+
+/** What somebody hides or shows here is for now, until other ones are stored as hidden. */
+function useStoredHidden(stored: string[]) {
+  const [toggled, setToggled] = useState<{ from: string; keys: string[] } | null>(null)
+  const from = stored.join()
+  return { hidden: toggled?.from === from ? toggled.keys : stored, onHiddenChange: (keys: string[]) => setToggled({ from, keys }) }
+}
+
+function Funnel({ query, results, title, height, toolbar = true, timezone, computedAt, notes = [], onPick }: PartProps) {
+  const filter = useMemo(() => query.funnelsFilter ?? {}, [query])
+  const { funnelVizType, layout, funnelStepReference, goalLines, breakdownSorting } = filter
+  const colored = useMemo(() => {
+    if (funnelVizType === 'time_to_convert') return []
+    return funnelVizType === 'trends' ? withFunnelColors(filter, results as FunnelTrendResult[]) : withStepColors(filter, results as FunnelStepsResult)
+  }, [filter, funnelVizType, results])
+  const chart = { title, toolbar, ...(height !== undefined && { height }) }
+  const stored = useMemo(() => (funnelVizType === 'time_to_convert' ? [] : hiddenInFunnel(filter, results as FunnelTrendResult[])), [filter, funnelVizType, results])
+  const legend = useStoredHidden(stored)
+  const pick = <Point,>(find: (query: InsightQuery, point: Point) => Actors | null) =>
+    onPick && {
+      onPointClick: (point: Point) => {
+        const actors = find(query, point)
+        if (actors) onPick(actors)
+      },
+    }
+  if (funnelVizType === 'time_to_convert') {
+    return <TimeToConvertChart {...chart} results={results as FunnelTimeToConvertResult | FunnelTimeToConvertResult[]} />
+  }
+  if (funnelVizType === 'trends') {
+    return (
+      <FunnelTrendChart
+        {...chart}
+        {...legend}
+        timezone={timezone}
+        {...(computedAt !== undefined && { computedAt })}
+        interval={periodOf(query)}
+        results={colored as FunnelTrendResult[]}
+        annotations={notes}
+        goalLines={goals(goalLines)}
+        showValues={filter.showValuesOnSeries === true}
+        trends={filter.showTrendLines === true}
+        {...pick(funnelActors.trend)}
+      />
+    )
+  }
+  return (
+    <FunnelChart
+      {...chart}
+      {...legend}
+      results={colored as FunnelStepsResult}
+      direction={layout === 'horizontal' ? 'down' : 'right'}
+      reference={funnelStepReference === 'previous' ? 'previous' : 'first'}
+      order={breakdownSorting ?? undefined}
+      optional={optionalSteps(query)}
+      {...pick(funnelActors.step)}
+    />
+  )
 }
 
 function Trends({ query, results, title, height, toolbar = true, timezone, computedAt, lines = [], notes = [], onPick }: PartProps) {

@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import { formatValue } from './core/format'
 import { plainAxis } from './series/plainAxis'
-import { SeriesChart } from './series/SeriesChart'
+import { SeriesChart, type SeriesExtras } from './series/SeriesChart'
 import { toSeries } from './series/trends'
 import type { ChartProps, Interval, LegendProps, StickinessResult } from './types'
 
@@ -13,7 +13,7 @@ export interface StickinessPoint {
   value: number
 }
 
-export interface StickinessChartProps extends ChartProps, LegendProps {
+export interface StickinessChartProps extends ChartProps, LegendProps, Pick<SeriesExtras, 'showValues'> {
   results: readonly StickinessResult[]
   interval: Interval
   /** Share of all persons in the series (default), or their number. */

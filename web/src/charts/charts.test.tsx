@@ -21,7 +21,8 @@ import {
   WorldMap,
   type TrendResult,
 } from '.'
-import { readFunnel } from './funnel'
+import { readFunnel, sortFunnel } from './funnel'
+import { commonOrigin } from './PathsChart'
 import { boxes, byBrowser, countries, days, funnel, lifecycle, paths, retention, stickiness, trend, week as hoursOfWeek } from './gallery/data'
 import { meanRetention, readRetention } from './retention'
 import { layoutPaths } from './sankey'
@@ -230,8 +231,61 @@ describe('funnel', () => {
   })
 })
 
+test('values of a funnel in another order keep their colour and their previous period', () => {
+  const steps = (value: string, counts: number[], compare_label: 'current' | 'previous', slot?: number) =>
+    counts.map((count, order) => ({
+      name: `Step ${order}`,
+      order,
+      count,
+      average_conversion_time: null,
+      median_conversion_time: null,
+      breakdown_value: value,
+      compare_label,
+      ...(slot !== undefined && { look: { slot } }),
+    }))
+  const { groups } = readFunnel([
+    steps('b', [100, 10], 'current', 7),
+    steps('b', [100, 90], 'previous', 7),
+    steps('a', [50, 40], 'current'),
+    steps('a', [50, 1], 'previous'),
+  ])
+  const shown = (order?: string) => sortFunnel(groups, order).map(({ label, previous, slot }) => `${label}${previous ? '-' : ''}${slot}`)
+  expect(shown()).toEqual(['b7', 'b-7', 'a1', 'a-1'])
+  expect(shown('breakdown_value')).toEqual(['a1', 'a-1', 'b7', 'b-7'])
+  expect(shown('-total_conversion')).toEqual(['a1', 'a-1', 'b7', 'b-7'])
+  expect(shown('step_1_conversion')).toEqual(['b7', 'b-7', 'a1', 'a-1'])
+  expect(shown('step_9_average_time')).toEqual(shown())
+})
+
+test('paths leave out what all addresses begin with', () => {
+  const link = (source: string, target: string) => ({ source, target, value: 1, average_conversion_time: 1 })
+  expect(commonOrigin([link('1_https://a.example/x', '2_signed up')])).toBe('https://a.example')
+  expect(commonOrigin([link('1_https://a.example/x', '2_https://b.example/x')])).toBe('')
+  expect(commonOrigin([link('1_/x', '2_signed up')])).toBe('')
+
+  const results = [link('1_https://a.io/x', '2_https://a.io/y')]
+  const names = (container: HTMLElement) => [...container.querySelectorAll('svg text')].map((text) => text.textContent).join(' ')
+  const { container, rerender } = show(<PathsChart title="x" results={results} />)
+  expect(names(container)).toContain('/x')
+  expect(names(container)).not.toContain('https://a.io')
+  rerender(<PathsChart title="x" results={results} wholeAddresses />)
+  expect(names(container)).toContain('https://a.io/x')
+})
+
 describe('retention', () => {
   const results = retention(4)
+  const time = { timezone: 'Europe/Berlin', computedAt: '2026-12-30T12:00:00Z', interval: 'day' as const }
+  test('periods can begin at 1', () => {
+    const names = (start?: number) => readRetention(results, 'day', 'total', time, undefined, undefined, start).periods
+    expect(names()[0]).toBe('Day 0')
+    expect(names(1).slice(0, 2)).toEqual(['Day 1', 'Day 2'])
+  })
+  test('curves can have the average, or show one period from cohort to cohort', () => {
+    const { container, rerender } = show(<RetentionCurves {...time} title="x" results={results} withAverage />)
+    expect(container.textContent).toContain('Average')
+    rerender(<RetentionCurves {...time} title="x" results={results} withAverage period={1} />)
+    expect(container.textContent).not.toContain('Average')
+  })
   const read = (computedAt: string) => readRetention(results, 'day', 'total', { timezone: 'Europe/Berlin', computedAt })
   test('the future is empty and the current period is marked', () => {
     // Cohorts start on December 1 to 4; it is the 4th.

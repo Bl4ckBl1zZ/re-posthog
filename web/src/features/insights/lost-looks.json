@@ -29,20 +29,17 @@
     "display": { "what": "kind of chart that SQL insights do not have here, shown as a table", "same": ["Auto", "ActionsTable", "ActionsLineGraph", "ActionsAreaGraph", "ActionsBar", "ActionsStackedBar", "ActionsPie", "ActionsDonut", "ActionsBarValue", "BoldNumber"] }
   },
   "FunnelsFilter": {
-    "breakdownSorting": { "what": "order of the breakdown values" },
     "chartStyle": { "what": "curve and colours of the lines" },
     "legendPosition": { "what": "place of the legend", "same": ["bottom"], "only_with": "showLegend" },
-    "resultCustomizations": { "what": "colours, names and hidden results that somebody chose" },
-    "showSummaryOnDashboards": { "what": "summary of a funnel on a dashboard", "same": [false] },
-    "showTrendLines": { "what": "trend lines on the chart", "same": [false] },
-    "showValuesOnSeries": { "what": "values on the chart", "same": [false] }
+    "showSummaryOnDashboards": { "what": "summary of a funnel on a dashboard", "same": [false] }
   },
   "FunnelsQuery": {
     "dataColorTheme": { "what": "colour theme of the insight" }
   },
   "GoalLine": {
     "borderColor": { "what": "colour of a goal line" },
-    "displayLabel": { "what": "goal line without its name", "same": [true] }
+    "displayLabel": { "what": "goal line without its name", "same": [true] },
+    "position": { "what": "place of the name of a goal line", "same": ["end"] }
   },
   "HeatmapSettings": {
     "gradient": { "what": "settings of a heatmap" },
@@ -61,15 +58,10 @@
   },
   "LifecycleFilter": {
     "legendPosition": { "what": "place of the legend", "same": ["bottom"], "only_with": "showLegend" },
-    "showPercentagesOnSeries": { "what": "percentages on the bars", "same": [false] },
-    "showValuesOnSeries": { "what": "values on the chart", "same": [false] },
-    "stacked": { "what": "bars side by side", "same": [true] }
+    "showPercentagesOnSeries": { "what": "percentages on the bars", "same": [false] }
   },
   "LifecycleQuery": {
     "dataColorTheme": { "what": "colour theme of the insight" }
-  },
-  "PathsFilter": {
-    "showFullUrls": { "what": "whole addresses in paths", "same": [false] }
   },
   "PathsQuery": {
     "dataColorTheme": { "what": "colour theme of the insight" }
@@ -79,11 +71,7 @@
   },
   "RetentionFilter": {
     "chartStyle": { "what": "curve and colours of the lines" },
-    "cohortLabelStartIndex": { "what": "number of the first column", "same": [0] },
-    "dashboardDisplay": { "what": "table, chart or both on a dashboard" },
-    "selectedInterval": { "what": "the one period that the chart shows" },
-    "showMeanLine": { "what": "line with the mean", "same": [false] },
-    "showTrendLines": { "what": "trend lines on the chart", "same": [false] }
+    "dashboardDisplay": { "what": "table, chart or both on a dashboard" }
   },
   "RetentionQuery": {
     "dataColorTheme": { "what": "colour theme of the insight" }
@@ -92,8 +80,7 @@
     "chartStyle": { "what": "curve and colours of the lines" },
     "legendPosition": { "what": "place of the legend", "same": ["bottom"], "only_with": "showLegend" },
     "resultCustomizations": { "what": "colours, names and hidden results that somebody chose" },
-    "showMultipleYAxes": { "what": "second axis", "same": [false] },
-    "showValuesOnSeries": { "what": "values on the chart", "same": [false] }
+    "showMultipleYAxes": { "what": "second axis", "same": [false] }
   },
   "StickinessQuery": {
     "dataColorTheme": { "what": "colour theme of the insight" }

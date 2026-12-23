@@ -1,12 +1,14 @@
 import { useMemo } from 'react'
-import { SeriesChart } from './series/SeriesChart'
+import { SeriesChart, type SeriesExtras } from './series/SeriesChart'
 import { seriesKey } from './series/trends'
 import { useTimeAxis } from './series/useTimeAxis'
 import type { ChartProps, Interval, LegendProps, LifecycleResult, TimeProps, TrendPoint } from './types'
 
-export interface LifecycleChartProps extends ChartProps, TimeProps, LegendProps {
+export interface LifecycleChartProps extends ChartProps, TimeProps, LegendProps, Pick<SeriesExtras, 'showValues'> {
   results: readonly LifecycleResult[]
   interval: Interval
+  /** The states on top of each other. Default true. */
+  stacked?: boolean
   onPointClick?: (point: TrendPoint) => void
 }
 
@@ -25,6 +27,7 @@ export function LifecycleChart({
   timezone,
   weekStart,
   computedAt,
+  stacked = true,
   onPointClick,
   ...rest
 }: LifecycleChartProps) {
@@ -50,7 +53,7 @@ export function LifecycleChart({
       series={series}
       axis={axis}
       display="bar"
-      stacked
+      stacked={stacked}
       onPick={
         onPointClick &&
         ((state, index) => {

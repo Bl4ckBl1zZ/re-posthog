@@ -23,70 +23,62 @@ fn sql(display: &str, chart: Value, table: Value) -> Value {
         "chartSettings": chart, "tableSettings": table})
 }
 
+fn list() -> Value {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../web/src/features/insights/lost-looks.json"
+    );
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// Nothing here names a look, so that whoever builds one only deletes its line in the list.
 #[test]
-fn a_lost_look_is_named() {
-    let filter =
-        json!({"annotationsStyle": "lines", "showLegend": true, "legendPosition": "right"});
-    let mut query = trends(filter);
-    query["source"]["dataColorTheme"] = json!(3);
+fn every_look_of_the_list_is_found() {
+    for (owner, looks) in list().as_object().unwrap() {
+        for (key, look) in looks.as_object().unwrap() {
+            let schema = &SCHEMA["definitions"][owner]["properties"][key];
+            let name = format!("{owner}.{key}");
+            let found = |value: Value, is_used: bool| {
+                let mut object = json!({key: value});
+                if let (Some(other), true) = (look["only_with"].as_str(), is_used) {
+                    object[other] = json!(true);
+                }
+                keys(&around(owner, object)).contains(&name)
+            };
+            let same = look["same"].as_array();
+            let value = example(schema, same);
+            assert!(found(value.clone(), true), "{name}");
+            assert_eq!(found(value, false), look["only_with"].is_null(), "{name}");
+            // What PostHog does without the key.
+            assert!(!found(Value::Null, true), "{name}");
+            for value in same.into_iter().flatten() {
+                assert!(!found(value.clone(), true), "{name}: {value}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_lost_look_has_words_and_stays_in_the_query() {
+    let looks = json!({"pinnedColumns": ["n"]});
+    let query = sql("ActionsTable", json!({}), looks.clone());
     let result = convert_insight(Some(&query), None);
-    let look = result.looks.first().unwrap();
-    assert_eq!(
-        (look.what, look.key.as_str()),
-        ("colour theme of the insight", "TrendsQuery.dataColorTheme")
-    );
-    let expected = [
-        "TrendsQuery.dataColorTheme",
-        "TrendsFilter.annotationsStyle",
-        "TrendsFilter.legendPosition",
-    ];
-    assert_eq!(keys(&query), expected);
-    // Kept, so that it works as soon as somebody builds it.
-    assert_eq!(
-        result.value["source"]["trendsFilter"]["annotationsStyle"],
-        "lines"
-    );
+    assert_eq!(result.value["tableSettings"], looks);
+    let names: Vec<_> = result.looks.iter().map(|look| look.what).collect();
+    assert_eq!(names, ["columns that stay in view"]);
 }
 
+/// SQL charts draw any colour, trends only those of our palette.
 #[test]
-fn what_looks_the_same_is_not_lost() {
-    // What PostHog does without the key, and the place of a legend that is not shown.
-    let filter = json!({"annotationsStyle": "markers", "showAnnotations": true, "chartStyle": {},
-        "showLabelsOnSeries": false, "metricLineIncreaseColor": null, "legendPosition": "right"});
-    assert_eq!(keys(&trends(filter)), Vec::<String>::new());
-    let chart = json!({"xAxis": {"column": "day", "settings": {"formatting": {"prefix": "", "suffix": ""}}},
-        "yAxis": [{"column": "n", "settings": {"formatting": {"style": "none"},
-            "display": {"yAxisPosition": "left", "trendLine": false}}}],
-        "leftYAxisSettings": {"scale": "linear", "startAtZero": true}, "goalLines": []});
-    let query = sql(
-        "ActionsLineGraph",
-        chart,
-        json!({"conditionalFormatting": []}),
+fn a_colour_of_ones_own_is_lost_in_trends_only() {
+    let own =
+        json!({"resultCustomizations": {"a": {"assignmentBy": "value", "customColor": "#fff"}}});
+    assert_eq!(
+        keys(&trends(own.clone())),
+        ["ResultCustomizationByValue.customColor"]
     );
+    let query = sql("ActionsLineGraph", own, json!({}));
     assert_eq!(keys(&query), Vec::<String>::new());
-}
-
-#[test]
-fn looks_deep_in_a_sql_insight_are_named() {
-    let chart = json!({"yAxis": [{"column": "n", "settings": {"formatting": {"suffix": " €"},
-            "display": {"label": "Orders", "excludeFromTotal": true}}}],
-        "resultCustomizations": {"a": {"assignmentBy": "value", "customColor": "#fff"}},
-        "rightYAxisSettings": {"scale": "logarithmic"}, "heatmap": {"nullLabel": "-"}});
-    let rule = json!({"id": "a", "templateId": "number", "columnName": "n", "bytecode": [], "input": "1", "color": "#fff"});
-    let query = sql(
-        "TwoDimensionalHeatmap",
-        chart,
-        json!({"conditionalFormatting": [rule], "transpose": true}),
-    );
-    let mut found = keys(&query);
-    found.sort();
-    let expected = [
-        "ChartSettingsDisplay.excludeFromTotal",
-        "DataVisualizationNode.display",
-        "HeatmapSettings.nullLabel",
-        "TableSettings.transpose",
-    ];
-    assert_eq!(found, expected);
 }
 
 #[test]
@@ -96,31 +88,6 @@ fn also_in_the_old_filter_format() {
     let result = convert_insight(None, Some(&old));
     let keys: Vec<_> = result.looks.iter().map(|look| look.key.as_str()).collect();
     assert_eq!(keys, ["TrendsFilter.showLabelsOnSeries"]);
-}
-
-/// Each of the list, one by one, is found in an insight that has it.
-#[test]
-fn every_look_of_the_list_is_found() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../web/src/features/insights/lost-looks.json"
-    );
-    let list: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let mut count = 0;
-    for (owner, looks) in list.as_object().unwrap() {
-        for (key, look) in looks.as_object().unwrap() {
-            let schema = &SCHEMA["definitions"][owner]["properties"][key];
-            let mut object = json!({key: example(schema, look["same"].as_array())});
-            if let Some(other) = look["only_with"].as_str() {
-                object[other] = json!(true);
-            }
-            let found = convert_insight(Some(&around(owner, object)), None).looks;
-            let name = format!("{owner}.{key}");
-            assert!(found.iter().any(|look| look.key == name), "{name}");
-            count += 1;
-        }
-    }
-    assert!(count > 60, "{count}");
 }
 
 /// A value of the schema that is none of `same`.
@@ -177,7 +144,9 @@ fn around(owner: &str, object: Value) -> Value {
             return sql("ActionsLineGraph", json!({"yAxis": axis}), json!({}));
         }
         "DataVisualizationNode" => {
-            return sql(object["display"].as_str().unwrap(), json!({}), json!({}));
+            let mut query = sql("", json!({}), json!({}));
+            query["display"] = object["display"].clone();
+            return query;
         }
         "GoalLine" => {
             let mut line = json!({"label": "a", "value": 1});
@@ -197,6 +166,9 @@ fn around(owner: &str, object: Value) -> Value {
     };
     if owner == "RetentionFilter" || owner == "RetentionQuery" {
         query = json!({"kind": "RetentionQuery"});
+    }
+    if owner == "PathsFilter" || owner == "PathsQuery" {
+        query = json!({"kind": "PathsQuery", "pathsFilter": {}});
     }
     if let Some(kind) = owner.strip_suffix("Filter") {
         query[format!("{}Filter", kind.to_lowercase())] = object;

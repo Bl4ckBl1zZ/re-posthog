@@ -151,6 +151,8 @@ export interface FunnelStep {
   breakdown_value?: BreakdownValue
   /** Set on every step when periods are compared. */
   compare_label?: 'current' | 'previous'
+  /** Of the first step of a list: what somebody chose for the breakdown value. */
+  look?: ResultLook
 }
 
 /**
