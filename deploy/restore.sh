@@ -93,6 +93,8 @@ restore() {
   printf '%s\n' "id=$id" "stamp=$stamp" "keep_log=$keep_log" "image=$image" "with_version=$with_version" "owner=$OWNER" > "$STATE.new"
   sync "$STATE.new"
   mv "$STATE.new" "$STATE"
+  # Its name too, or a power loss later would leave a restore that nobody finishes.
+  sync "$(dirname "$STATE")"
   switch_over
 }
 

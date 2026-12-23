@@ -65,16 +65,31 @@ enum Command {
         /// Recordings, out of the object stores, instead of the app data.
         #[arg(long)]
         recordings: bool,
+        /// Also delete persons here that are gone at the source if they are more than a
+        /// fifth of all. Without this it stops there, since that looks like a mistake.
+        #[arg(long)]
+        allow_many_deletes: bool,
         /// What to print.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
     },
-    /// Compares the copy with the source: rows, a sample of persons, the results of flags for
-    /// them, and saved insights.
+    /// Compares the copy with the source: rows, every person, the results of flags for a sample
+    /// of them, and saved insights with their numbers, if there is a key for the old server.
     Verify {
         /// The history of events instead: by environment, day and name.
         #[arg(long)]
         events: bool,
+        /// First day for the numbers of insights, such as 2026-01-31. Events of these days must
+        /// be here [30 days before the last one]
+        #[arg(long, value_name = "DATE")]
+        from: Option<chrono::NaiveDate>,
+        /// Last day [two days ago]
+        #[arg(long, value_name = "DATE")]
+        to: Option<chrono::NaiveDate>,
+        /// Also ask the old server for the flags of 50 persons of each environment. It makes no
+        /// events there.
+        #[arg(long)]
+        old_flags: bool,
         /// What to print.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -297,6 +312,65 @@ async fn run_history(
     Ok(history::run(config, target, source, progress, step, say).await?)
 }
 
+/// Copies recordings until those from before now are complete. Their last parts may still
+/// be on their way to this instance.
+async fn last_recordings(
+    config: &Config,
+    source: &Source,
+    target: &TargetProgress,
+    say: &Say,
+    cancel: &CancellationToken,
+) -> Result<(), CliError> {
+    let step = Step::LastRecordings(chrono::Utc::now());
+    loop {
+        let report = run_history(step, config, source, target, say).await?;
+        if !history::is_early(&report) {
+            return Ok(());
+        }
+        let text = "some recordings are not complete yet, which can take 15 minutes after their \
+                    last event. The copy is repeated until they are";
+        wait(config, say, cancel, text).await?;
+    }
+}
+
+/// Copies and compares the events that have arrived there since the last copy, again while
+/// some are missing that may only be late.
+async fn last_events(
+    config: &Config,
+    source: &Source,
+    target: &TargetProgress,
+    say: &Say,
+    cancel: &CancellationToken,
+) -> Result<(), CliError> {
+    /// Then it is reported.
+    const LONGEST: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+    let start = std::time::Instant::now();
+    loop {
+        let copied = run_history(Step::CopyEvents, config, source, target, say).await?;
+        let compared = run_history(Step::VerifyEvents, config, source, target, say).await?;
+        let is_early = [&copied, &compared].map(history::is_early).contains(&true);
+        if !is_early || start.elapsed() > LONGEST {
+            return Ok(());
+        }
+        let text = "some of the latest events are not here yet. The copy is repeated";
+        wait(config, say, cancel, text).await?;
+    }
+}
+
+async fn wait(
+    config: &Config,
+    say: &Say,
+    cancel: &CancellationToken,
+    text: &str,
+) -> Result<(), CliError> {
+    let time = config.limits.wait;
+    say(&format!("{text} in {} seconds", time.as_secs()));
+    tokio::select! {
+        () = cancel.cancelled() => Err(CheckError::Source(SourceError::Cancelled).into()),
+        () = tokio::time::sleep(time) => Ok(()),
+    }
+}
+
 const NEED_TARGET: &str =
     "there is no target: set DATABASE_URL and the other settings of the new instance";
 
@@ -342,6 +416,7 @@ async fn work(
             events,
             recordings,
             format,
+            ..
         } if events || recordings => {
             let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
             let source = connect(config, say, cancel).await?;
@@ -356,6 +431,7 @@ async fn work(
         Command::Verify {
             events: true,
             format,
+            ..
         } => {
             let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
             let source = connect(config, say, cancel).await?;
@@ -363,16 +439,37 @@ async fn work(
             let report = run_history(step, config, &source, &target, say).await?;
             print(&report, format, out)
         }
-        Command::Copy { format, .. } => {
+        Command::Copy {
+            allow_many_deletes,
+            format,
+            ..
+        } => {
             let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
             let source = connect(config, say, cancel).await?;
-            let report = copy::run(config, &source, &target, say).await?;
+            let options = copy::Options {
+                many_deletes: allow_many_deletes,
+            };
+            let report = copy::run(config, &source, &target, options, say).await?;
             print(&report, format, out)
         }
-        Command::Verify { format, .. } => {
+        Command::Verify {
+            from,
+            to,
+            old_flags,
+            format,
+            ..
+        } => {
+            if from.zip(to).is_some_and(|(from, to)| from > to) {
+                return Err(CliError::Usage("--from is after --to"));
+            }
+            let options = verify::Options {
+                from,
+                to,
+                old_flags,
+            };
             let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
             let source = connect(config, say, cancel).await?;
-            let report = verify::run(config, &source, &target, say).await?;
+            let report = verify::run(config, &source, &target, &options, say).await?;
             print(&report, format, out)
         }
         Command::Cutover {
@@ -381,21 +478,32 @@ async fn work(
         } => {
             let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
             let mut open = cutover::open(&target, without_history).await?;
+            if finish && !without_history {
+                // Looked at again below.
+                open.retain(|one| !history::says_early(one));
+            }
             if finish && open.is_empty() {
-                let source = connect(config, say, cancel).await?;
-                copy::run(config, &source, &target, say).await?;
-                verify::run(config, &source, &target, say).await?;
+                let source = connect(config, say, cancel.clone()).await?;
+                // The recordings first, since they can take a while.
                 if !without_history {
-                    // What has arrived there since the last copy.
-                    for step in [Step::CopyEvents, Step::VerifyEvents, Step::CopyRecordings] {
-                        run_history(step, config, &source, &target, say).await?;
-                    }
+                    last_recordings(config, &source, &target, say, &cancel).await?;
                 }
+                copy::run(config, &source, &target, copy::Options::default(), say).await?;
+                if !without_history {
+                    last_events(config, &source, &target, say, &cancel).await?;
+                }
+                verify::run(config, &source, &target, &verify::Options::default(), say).await?;
                 // The last copy can have found something new.
                 open = cutover::open(&target, without_history).await?;
                 if open.is_empty() {
-                    cutover::finish(&target).await?;
+                    let started = cutover::finish(&target).await?;
                     writeln!(out, "The migration is finished.\n")?;
+                    writeln!(
+                        out,
+                        "Started: {} alerts, {} subscriptions, {} destinations. Batch exports and \
+                         what the findings of the copy name stay switched off.\n",
+                        started.alerts, started.subscriptions, started.destinations
+                    )?;
                     writeln!(out, "{}", cutover::guide(&target).await?)?;
                     return Ok(exit::CLEAN);
                 }

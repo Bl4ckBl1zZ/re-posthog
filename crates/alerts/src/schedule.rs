@@ -33,9 +33,9 @@ pub fn zone(name: &str) -> Tz {
     name.parse().unwrap_or(Tz::UTC)
 }
 
-/// A time of the clock on the wall. One that the clock skips becomes the hour after.
-fn at(zone: Tz, date: NaiveDate, minute: u32) -> DateTime<Utc> {
-    let time = NaiveTime::from_num_seconds_from_midnight_opt(minute * 60, 0).unwrap_or_default();
+/// A time of the clock on the wall. One that the clock skips becomes the hour after, and
+/// of one that comes twice it is the first.
+pub fn at(zone: Tz, date: NaiveDate, time: NaiveTime) -> DateTime<Utc> {
     let local = date.and_time(time);
     let found = zone.from_local_datetime(&local).earliest();
     let found = found.or_else(|| {
@@ -43,6 +43,10 @@ fn at(zone: Tz, date: NaiveDate, minute: u32) -> DateTime<Utc> {
             .earliest()
     });
     found.map_or_else(|| local.and_utc(), |time| time.to_utc())
+}
+
+fn time_of(minute: u32) -> NaiveTime {
+    NaiveTime::from_num_seconds_from_midnight_opt(minute * 60, 0).unwrap_or_default()
 }
 
 impl Schedule<'_> {
@@ -129,7 +133,7 @@ impl Schedule<'_> {
         }
         let on = |date, hour: u32| {
             let minute = self.start.unwrap_or(hour * 60 + self.offset());
-            at(self.zone, date, minute)
+            at(self.zone, date, time_of(minute))
         };
         let later = |days: u32| {
             today

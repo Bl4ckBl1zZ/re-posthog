@@ -131,7 +131,7 @@ export function CohortsPage() {
           </>
         }
       />
-      <div className="mb-3 max-w-72">
+      <div className="mb-3 sm:max-w-72">
         <TextField
           label="Search cohorts"
           hideLabel

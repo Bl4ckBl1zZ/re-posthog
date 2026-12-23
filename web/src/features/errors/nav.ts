@@ -3,8 +3,8 @@ import { Bug } from 'lucide-react'
 import type { FeatureNav } from '@/app/nav'
 
 export const nav: FeatureNav = {
-  section: 'Data',
-  order: 50,
+  section: 'Observe',
+  order: 20,
   items: [
     {
       label: 'Error tracking',

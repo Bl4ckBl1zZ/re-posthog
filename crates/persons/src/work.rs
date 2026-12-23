@@ -783,6 +783,24 @@ impl Work {
         }
     }
 
+    /// Lets `change` work on the properties. It says whether they changed, and something
+    /// else that is returned.
+    pub(crate) fn revise(
+        &mut self,
+        person: usize,
+        change: impl FnOnce(&mut Properties) -> (bool, bool),
+    ) -> bool {
+        let person = self.root(person);
+        let properties = self.properties(person);
+        let (changed, other) = change(properties);
+        if changed {
+            let size = size_all(properties);
+            self.persons[person].size = size;
+            self.persons[person].changed = true;
+        }
+        other
+    }
+
     /// Adds what a copy knows more about a person that is here already.
     fn refresh(&mut self, person: usize, copy: &ImportedPerson) {
         let ours = &self.persons[person];

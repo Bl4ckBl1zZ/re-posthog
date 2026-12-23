@@ -662,6 +662,13 @@ pub async fn create(
         .await?;
     store(&mut db, &alert).await?;
     subscribe(&mut db, pool, access.team.id, alert.id, users).await?;
+    // Otherwise the first check would come up to a minute later.
+    if alert.enabled && alert.next_check_at <= now {
+        context
+            .jobs
+            .enqueue_in(&mut db, check::job(alert.id))
+            .await?;
+    }
     let item = alert.id.to_string();
     log_change(&mut db, &access, LOG, &item, "created", &alert.name).await?;
     db.commit().await?;
@@ -757,6 +764,9 @@ pub async fn update(
     }
     if let Some(users) = &input.subscribed_users {
         subscribe(&mut db, pool, access.team.id, id, users).await?;
+    }
+    if alert.enabled && alert.next_check_at == now {
+        context.jobs.enqueue_in(&mut db, check::job(id)).await?;
     }
     log_change(
         &mut db,

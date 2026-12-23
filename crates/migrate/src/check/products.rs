@@ -34,14 +34,6 @@ pub fn numbered(name: &str, prefix: &str) -> bool {
 
 pub const PRODUCTS: &[Product] = &[
     Product {
-        name: "error tracking",
-        since: "v2",
-        tables: |_| false,
-        events: Some("event = '$exception'"),
-        postgres: |name| name.starts_with("posthog_errortracking"),
-        left_behind: "its events are copied, its issues, rules and source maps are not",
-    },
-    Product {
         name: "AI",
         since: "v3",
         tables: |name| matches!(name, "sharded_ai_events" | "ai_events"),
@@ -57,8 +49,8 @@ pub const PRODUCTS: &[Product] = &[
             .iter()
             .any(|start| name.starts_with(start))
         },
-        left_behind: "its events are copied without prompts and answers, which are deleted at the \
-                      source when they expire",
+        left_behind: "its events are copied with the prompts and answers that the source still \
+                      has, its scores, data sets and evaluations are not",
     },
     Product {
         name: "logs",
@@ -275,26 +267,7 @@ async fn expiry(
 /// Postgres tables of things that the new instance does not have: table, condition
 /// for a live row, name, and whether it acts on its own.
 pub const OTHERS: &[(&str, &str, &str, bool)] = &[
-    (
-        "posthog_hogfunction",
-        "enabled AND NOT deleted AND coalesce(type, '') <> 'transformation'",
-        "destinations and webhooks",
-        true,
-    ),
     ("posthog_hogflow", "status = 'active'", "workflows", true),
-    (
-        "posthog_batchexport",
-        "NOT deleted AND NOT paused",
-        "batch exports",
-        true,
-    ),
-    (
-        "posthog_subscription",
-        "NOT deleted",
-        "subscriptions by e-mail or chat",
-        true,
-    ),
-    ("posthog_alertconfiguration", "enabled", "alerts", true),
     (
         "posthog_action",
         "NOT deleted AND post_to_slack",
@@ -324,12 +297,6 @@ pub const OTHERS: &[(&str, &str, &str, bool)] = &[
         "posthog_survey",
         "NOT archived",
         "surveys; the answers are events and are copied",
-        false,
-    ),
-    (
-        "posthog_earlyaccessfeature",
-        "true",
-        "early access features; their flags are copied",
         false,
     ),
     ("posthog_notebook", "NOT deleted", "notebooks", false),

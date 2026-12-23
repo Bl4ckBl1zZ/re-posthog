@@ -413,6 +413,10 @@ pub(crate) const PROPERTY_COLUMNS: [(&str, &str); 36] = [
     ("$ai_is_error", "p_ai_is_error"),
 ];
 
+/// The JSON of all properties whose names do not start with `$`: see
+/// `migrations/clickhouse/0007_custom_properties.sql`.
+const CUSTOM: &str = "p_custom";
+
 /// One place in a query where a table is used. Collects the columns that the query
 /// needs, and then becomes a subquery with only those.
 pub(crate) struct TableUse {
@@ -421,7 +425,7 @@ pub(crate) struct TableUse {
     columns: Vec<(Sql, Name)>,
     /// The same, by what is read.
     known: HashMap<String, Name>,
-    /// Those of [`PROPERTY_COLUMNS`] that are read.
+    /// Those of [`PROPERTY_COLUMNS`] and [`CUSTOM`] that are read.
     more: BTreeSet<&'static str>,
     overrides: bool,
     person: Option<Box<TableUse>>,
@@ -602,6 +606,12 @@ impl TableUse {
         {
             self.more.insert(column);
             return row(column);
+        }
+        if let Some(Key::Name(name)) = path.first()
+            && !name.starts_with('$')
+        {
+            self.more.insert(CUSTOM);
+            return json_value(shared, row(CUSTOM), path);
         }
         json_value(shared, row("properties"), path)
     }
@@ -966,7 +976,7 @@ impl TableUse {
                 for (group, key) in self.groups.into_iter().zip(keys) {
                     join(group, Some(row(key)));
                 }
-                join(self.session, Some(row("session_id")));
+                join(self.session, Some(session_key()));
             }
             View::Persons => {
                 select.from = Some(scan(Table::Persons));
@@ -1000,8 +1010,20 @@ impl TableUse {
                 filters.push(func("notEmpty", [row("session_id")]));
                 let bounds = self.bounds.into_iter();
                 filters.extend(bounds.map(|(op, limit)| infix(op, row("timestamp"), limit)));
-                select.group_by = vec![row("session_id")];
-                self.columns.push(key("session_id"));
+                if self.name == SESSION {
+                    // Joined to events: a number instead of the text saves a third of the
+                    // memory, and time.
+                    for (sql, _) in &mut self.columns {
+                        if *sql == row("session_id") {
+                            *sql = func("any", [row("session_id")]);
+                        }
+                    }
+                    select.group_by = vec![session_key()];
+                    self.columns.push((session_key(), Name::Fixed("key")));
+                } else {
+                    select.group_by = vec![row("session_id")];
+                    self.columns.push(key("session_id"));
+                }
             }
             View::Replays => {
                 select.from = Some(scan(Table::ReplayBlocks));
@@ -1054,6 +1076,11 @@ fn merged_person() -> Sql {
     let found = |column| Sql::Column(OVERRIDE, Name::Fixed(column));
     let merged = func("notEmpty", [found("distinct_id")]);
     func("if", [merged, found("person_id"), row("person_id")])
+}
+
+/// What sessions are joined by.
+fn session_key() -> Sql {
+    func("cityHash64", [row("session_id")])
 }
 
 fn session_start() -> Sql {

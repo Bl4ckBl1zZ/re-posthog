@@ -2,6 +2,8 @@
 //!
 //! - [`tables`]: which table goes where. [`write`]: writes a page and keeps edits.
 //! - [`access`]: private projects. [`persons`]: what goes through the store of persons.
+//! - [`gone`]: persons that changed or went away at the source since the last copy.
+//! - [`deletions`]: what the source has promised to delete.
 //! - [`media`]: files in text cards.
 //!
 //! Each page is one unit in `migration_units`, saved with its rows, so a run that was
@@ -10,10 +12,21 @@
 //! has changed here.
 
 mod access;
+mod alerts;
+mod batch_exports;
+mod deletions;
+mod destinations;
+mod early_access;
 mod env;
+mod errors;
+mod gone;
 mod media;
+pub mod paused;
 mod persons;
+mod prompts;
 mod row;
+mod subscriptions;
+mod symbols;
 pub mod tables;
 pub mod write;
 
@@ -25,10 +38,11 @@ use sqlx::{AssertSqlSafe, PgPool, Row as _};
 use uuid::Uuid;
 
 use self::access::Project;
+pub use self::destinations::{OUR_TEMPLATES, template_name};
 use self::env::Env;
 pub use self::row::Old;
 use self::row::plain;
-use self::tables::{ACCOUNTS, Cx, NUMBERED, PRODUCT, PROJECT_MEMBERS, Side, Spec, THINGS};
+use self::tables::{ACCOUNTS, Cx, NUMBERED, PROJECT_MEMBERS, Side, Spec, THINGS};
 use self::write::{Made, Notes, Sums, Target, Writer};
 use crate::check::{self, CheckError, Ctx};
 use crate::cli::Say;
@@ -88,15 +102,16 @@ pub fn entities() -> Vec<String> {
     let all = of(ACCOUNTS)
         .chain([PROJECT_MEMBERS.entity])
         .chain(of(THINGS))
-        .chain([persons::GROUPS, persons::PERSONS])
-        .chain(of(PRODUCT))
-        .chain([persons::MEMBERS, persons::OVERRIDES, tables::MEDIA.entity]);
+        .chain([persons::GROUPS, deletions::ENTITY, persons::PERSONS])
+        .chain(tables::product().map(|spec| spec.target.entity))
+        .chain([persons::MEMBERS, persons::OVERRIDES, tables::MEDIA.entity])
+        .chain([symbols::SYMBOLS.entity]);
     all.map(|name| format!("{PREFIX}{name}")).collect()
 }
 
 /// Entities with the table at the target and the one at the source that they are read from.
 pub fn sources(ctx: &Ctx<'_>) -> Vec<(String, &'static str, String)> {
-    let specs = ACCOUNTS.iter().chain(THINGS).chain(PRODUCT);
+    let specs = ACCOUNTS.iter().chain(THINGS).chain(tables::product());
     let specs = specs.map(|spec| {
         let old = if spec.source == "posthog_project" && !ctx.has_table(spec.source) {
             "posthog_team"
@@ -118,6 +133,11 @@ pub fn sources(ctx: &Ctx<'_>) -> Vec<(String, &'static str, String)> {
             "posthog_featureflaghashkeyoverride",
         ),
         (tables::MEDIA.entity, tables::MEDIA.table, media::TABLE),
+        (
+            symbols::SYMBOLS.entity,
+            symbols::SYMBOLS.table,
+            symbols::TABLE,
+        ),
     ];
     specs
         .chain(others)
@@ -128,7 +148,7 @@ pub fn sources(ctx: &Ctx<'_>) -> Vec<(String, &'static str, String)> {
 
 /// The table of an entity of which every row is known.
 pub fn written(entity: &str) -> Option<&'static Target> {
-    let specs = ACCOUNTS.iter().chain(THINGS).chain(PRODUCT);
+    let specs = ACCOUNTS.iter().chain(THINGS).chain(tables::product());
     let mut targets = specs.map(|spec| &spec.target).chain([&PROJECT_MEMBERS]);
     targets.find(|target| target.entity == entity && target.track)
 }
@@ -151,8 +171,16 @@ impl At {
     }
 }
 
+/// What the person at the terminal has allowed.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Options {
+    /// Delete persons that are gone at the source, even if that is a large part of all.
+    pub many_deletes: bool,
+}
+
 pub struct Copy<'a> {
     pub ctx: &'a Ctx<'a>,
+    options: Options,
     env: Env,
     target: &'a TargetProgress,
     run: String,
@@ -164,6 +192,7 @@ pub async fn run(
     config: &Config,
     source: &Source,
     target: &TargetProgress,
+    options: Options,
     say: &Say,
 ) -> Result<Report, CopyError> {
     checked(target).await?;
@@ -201,6 +230,7 @@ pub async fn run(
     };
     let copy = Copy {
         ctx: &ctx,
+        options,
         env,
         target,
         run,
@@ -309,13 +339,16 @@ impl Copy<'_> {
         }
         (self.say)("groups and persons");
         persons::groups(self).await?;
+        // First, so that somebody who was deleted and came back is copied as a new person.
+        deletions::copy(self).await?;
         persons::persons(self).await?;
-        for spec in PRODUCT {
+        for spec in tables::product() {
             self.table(spec).await?;
         }
         persons::static_members(self).await?;
         persons::overrides(self).await?;
-        media::copy(self).await
+        media::copy(self).await?;
+        symbols::copy(self).await
     }
 
     /// Whole rows of a table in the order of its primary key. None: there is no such table.

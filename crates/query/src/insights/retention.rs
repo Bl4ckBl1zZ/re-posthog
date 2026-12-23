@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use super::actors::Selection;
 use super::breakdown::{OTHER, written};
 use super::nodes::{Node, id};
-use super::places::{Common, check_group, has_group, int};
+use super::places::{Common, MAX_BITS, bits, check_group, has_group, int, listed};
 use super::range::{Bucket, Interval, Range};
 use super::{Insight, Made, bad, hogql, number, read};
 use crate::execute::write_time;
@@ -502,8 +502,11 @@ impl Retention {
         let place = self.range.place(self.range.from, time())?;
         let place = || place.clone();
         let minimum = self.filter.minimum_occurrences.unwrap_or(1);
+        let places = self.beginnings.len();
+        let has_bits = places <= MAX_BITS;
         let (anchor, counts) = self.anchor(insight)?;
         let start_places = match self.begin {
+            Begin::Recurring if has_bits => listed(bits(place(), Some(starting.clone()))?, places)?,
             Begin::Recurring => call("groupUniqArrayIf", [place(), starting.clone()]),
             _ => {
                 let one = array([self.range.place(self.range.from, anchor)?]);
@@ -511,14 +514,15 @@ impl Retention {
             }
         };
         // Every return, if they are counted.
-        let collect = match minimum > 1 && self.sum.is_none() {
-            true => "groupArrayIf",
-            false => "groupUniqArrayIf",
+        let return_places = match minimum > 1 && self.sum.is_none() {
+            true => call("groupArrayIf", [place(), returning.clone()]),
+            false if has_bits => listed(bits(place(), Some(returning.clone()))?, places)?,
+            false => call("groupUniqArrayIf", [place(), returning.clone()]),
         };
         let mut people = select([
             self.common.actor()?.named("actor_id"),
             call("arraySort", [start_places]).named("starts"),
-            call(collect, [place(), returning.clone()]).named("returns"),
+            return_places.named("returns"),
         ])
         .from("events")
         .group_by([field(["actor_id"])]);
@@ -766,17 +770,18 @@ fn add(cells: &mut Cells, key: (i64, i64), count: i64, value: f64) {
 pub(super) async fn run(insight: &Insight<'_>, node: &Value) -> Result<QueryResponse, ApiError> {
     let retention = Retention::read(insight, node).await?;
     let own = |name: &str| field([name]).named(name);
-    let mut query = select([
-        own("place"),
-        own("distance"),
-        call("uniqExact", [field(["actor_id"])]).named("people"),
-    ])
-    .group_by([field(["place"]), field(["distance"])])
-    .filter(compare(
-        CompareOp::Lt,
-        field(["distance"]),
-        retention.columns(),
-    ));
+    // Everyone has a distance only once, except for a sum and in windows of 24 hours.
+    let people = match retention.sum.is_some() || retention.is_rolling() {
+        true => call("uniqExact", [field(["actor_id"])]),
+        false => call("count", []),
+    };
+    let mut query = select([own("place"), own("distance"), people.named("people")])
+        .group_by([field(["place"]), field(["distance"])])
+        .filter(compare(
+            CompareOp::Lt,
+            field(["distance"]),
+            retention.columns(),
+        ));
     query = query.column(match retention.sum {
         Some(_) => call("sum", [field(["value"])]).named("total"),
         None => Expr::from(0).named("total"),

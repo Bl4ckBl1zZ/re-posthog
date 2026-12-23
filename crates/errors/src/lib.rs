@@ -22,6 +22,11 @@ use app_core::jobs::JobHandler;
 pub use api::routes;
 pub use process::{EVENT, Item, Outcome, Processor};
 
+/// Whether rules can use these filters.
+pub fn knows_filter(filters: &serde_json::Value) -> bool {
+    rules::Filter::read(filters).is_ok()
+}
+
 /// Handlers for the background jobs of this module.
 pub fn jobs() -> Vec<Arc<dyn JobHandler>> {
     vec![Arc::new(jobs::Clean)]

@@ -25,6 +25,7 @@ use tokio::time::Instant;
 
 use crate::batch::{Batch, Event, Found};
 use crate::definitions::Definitions;
+use crate::files;
 use crate::metrics::COUNTERS;
 use crate::parked::{self, Parked};
 use crate::plan::{PlanFile, PlannedTeam};
@@ -130,6 +131,11 @@ impl Consumer {
         })
         .await;
         let directory = context.config.data_dir.join("ingest");
+        until_done("parked", retry, async |_| {
+            files::prepare(&directory)?;
+            files::prepare(&directory.join("parked"))
+        })
+        .await;
         let plan_file = PlanFile::new(&directory);
         let parked = until_done("parked", retry, async |_| {
             Parked::open(directory.join("parked"))

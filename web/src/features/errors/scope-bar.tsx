@@ -47,7 +47,7 @@ export function ScopeBar({ search, onChange, children }: ScopeBarProps) {
         />
         {children}
         <Switch
-          label="Hide own team"
+          label="Leave out internal and test users"
           checked={search.external ?? false}
           onChange={(external) => onChange({ external: external || undefined })}
         />

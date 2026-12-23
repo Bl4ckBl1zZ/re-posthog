@@ -97,7 +97,6 @@ async fn finds_everything_in_the_fixtures() {
             &["warning flags [2]", "oldest form"],
             &["warning flags [posthog_scheduledchange]", "(1)"],
             &["warning products [AI]"],
-            &["warning products [error tracking]"],
             &["warning organisations", "being deleted", "(1)"],
             &["warning events [environment 4]", "no longer exists", "(3)"],
             &["info events", "before 2010", "(2)"],
@@ -527,9 +526,8 @@ async fn products_in_use_stop() {
         &[
             &["blocker products [logs]", "is in use", "(3)"],
             &["warning products [traces]", "none from the last 7 days"],
-            &["blocker products [error tracking]", "is in use", "(1)"],
             &["warning transformations", "(1)"],
-            &["warning products [destinations and webhooks]", "(1)"],
+            &["warning destinations [own code]", "no template", "(1)"],
             &["blocker deletes [posthog_datadeletionrequest]", "(1)"],
             &["blocker deletes [posthog_asyncdeletion]", "groups", "(1)"],
         ],

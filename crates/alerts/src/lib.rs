@@ -19,6 +19,7 @@ mod destinations;
 mod detector;
 mod evaluate;
 mod messages;
+mod moved;
 mod notice;
 mod recurrence;
 mod report;
@@ -26,6 +27,11 @@ mod schedule;
 mod shared;
 mod subscriptions;
 mod unsubscribe;
+
+pub use messages::URL_PURPOSE;
+pub use moved::{knows_detector, start_alerts, start_subscriptions};
+pub use recurrence::{FREQUENCIES, WEEKDAYS};
+pub use schedule::INTERVALS;
 
 /// All HTTP endpoints of this module.
 pub fn routes() -> OpenApiRouter<Context> {

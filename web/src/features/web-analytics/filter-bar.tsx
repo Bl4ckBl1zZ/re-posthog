@@ -7,7 +7,7 @@ import { DateRangePicker } from '@/components/date-range-picker'
 import { PropertyFilterEditor } from '@/components/property-filter'
 import { Select } from '@/components/select'
 import { EventPicker } from '@/components/series/event-picker'
-import { Checkbox } from '@/components/switch'
+import { Switch } from '@/components/switch'
 
 import { rangeOf, type Comparison } from './search'
 import { useWebState } from './use-search'
@@ -70,8 +70,8 @@ export function FilterBar({ parts = ['compare', 'goal'], children }: { parts?: (
             </Button>
           ))}
         {children}
-        <Checkbox label="Clean paths" checked={search.clean ?? true} onChange={(clean) => change({ clean })} />
-        <Checkbox label="Leave out internal and test users" checked={search.external ?? false} onChange={(external) => change({ external })} />
+        <Switch label="Clean paths" checked={search.clean ?? true} onChange={(clean) => change({ clean })} />
+        <Switch label="Leave out internal and test users" checked={search.external ?? false} onChange={(external) => change({ external })} />
       </div>
       <PropertyFilterEditor
         teamId={teamId}

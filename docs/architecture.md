@@ -78,7 +78,12 @@ Three layers, because each covers a gap in the others:
 
 **Event key: (team, UTC day, event name, distinct id, uuid).** This is PostHog's
 key. The uuid alone is not unique in existing data, so the recent window in 2
-uses the whole key too. Copied history and mirrored events can overlap: the live
+uses the whole key too.
+**Known exception, as in PostHog:** the time of an event is corrected with the
+server's clock. If that clock jumps to another day between an event and its
+repetition by the SDK, the event is stored on both days. A jump never loses events.
+
+Copied history and mirrored events can overlap: the live
 row wins, so rows carry a version and copied rows get a lower one.
 
 Distinct ids are normalised at intake as PostHog does (NUL replaced, cut at 200

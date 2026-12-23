@@ -67,7 +67,20 @@ test('on a phone each value stays a cell of its own, under the name of its colum
   expect(within(row).getAllByRole('cell')).toHaveLength(3)
   expect(within(row).getByRole('cell', { name: 'item 10' })).toBeTruthy()
   // The visible name of the column is for the eyes: a screen reader has the header.
-  expect(within(row).getByRole('cell', { name: '5' }).textContent).toBe('Size5')
+  expect(within(row).getByRole('cell', { name: '5' }).getAttribute('data-label')).toBe('Size')
+  media.mockRestore()
+})
+
+test('on a phone a value that is missing is an empty cell, whose label CSS hides', () => {
+  const phone = { matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }
+  const media = vi.spyOn(window, 'matchMedia').mockReturnValue(phone as unknown as MediaQueryList)
+  const moved = columns.map((column) => (column.id === 'size' ? { ...column, belowOnPhone: true, cell: () => null } : column))
+  render(<DataTable label="Things" columns={moved} rows={rows} rowKey={(row) => row.id} />)
+  const row = screen.getAllByRole('row')[1] as HTMLElement
+  const cells = within(row).getAllByRole('cell')
+  expect(cells).toHaveLength(3)
+  expect(cells[1]?.matches(':empty')).toBe(true)
+  expect(cells[1]?.className).toContain('empty:sr-only')
   media.mockRestore()
 })
 
@@ -76,7 +89,7 @@ test('on a phone a column that moved can be sorted all the same', async () => {
   const media = vi.spyOn(window, 'matchMedia').mockReturnValue(phone as unknown as MediaQueryList)
   const moved = columns.map((column) => (column.id === 'size' ? { ...column, belowOnPhone: true } : column))
   render(<DataTable label="Things" columns={moved} rows={rows} rowKey={(row) => row.id} />)
-  const sizes = () => screen.getAllByText('Size', { selector: 'td span' }).map((label) => label.parentElement?.textContent)
+  const sizes = () => screen.getAllByRole('cell').filter((cell) => cell.dataset.label === 'Size').map((cell) => cell.textContent)
   await userEvent.click(screen.getByRole('combobox', { name: 'Sort by' }))
   await userEvent.click(await screen.findByRole('option', { name: 'Size' }))
   const ascending = sizes()

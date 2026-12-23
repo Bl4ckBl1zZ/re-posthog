@@ -1,0 +1,423 @@
+//! Sends deliveries. One job per destination, so that a slow one holds up only itself.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::time::Duration;
+
+use app_core::context::Context;
+use app_core::error::ApiError;
+use app_core::jobs::{JobError, JobHandler};
+use app_core::outgoing::{Failure, Outcome, sender};
+use app_core::teams::Team;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use futures::StreamExt as _;
+use serde_json::{Map, Value};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::events::{self, Event, EventRef};
+use crate::filters::unavailable;
+use crate::internal;
+use crate::reader::globals;
+use crate::store::{COLUMNS, DELIVER, Destination, deliver_job, switch_off};
+use crate::template;
+use crate::templates::{self, Template};
+
+/// Seconds until the next attempt, so there are 7 in about 9 hours.
+const RETRIES: [i64; 6] = [10, 60, 5 * 60, 30 * 60, 2 * 3600, 6 * 3600];
+/// Then another job goes on, so that others get their turn.
+const RUN: Duration = Duration::from_secs(45);
+const CHUNK: i64 = 100;
+/// Requests to one destination at the same time.
+const CONNECTIONS: usize = 6;
+/// It is switched off when so many attempts in a row have failed over so long a time.
+pub const MOST_FAILURES: i32 = 50;
+const FAILING: chrono::Duration = chrono::Duration::hours(1);
+/// Failures in a row after which it is left alone for a while.
+const PAUSED_AFTER: u32 = 10;
+/// Finished deliveries are kept this long, and waiting ones of a destination that is off.
+const KEPT_DAYS: i32 = 7;
+
+#[derive(Default)]
+pub struct Counters {
+    pub sent: AtomicU64,
+    pub failed: AtomicU64,
+}
+
+pub static COUNTERS: std::sync::LazyLock<Counters> = std::sync::LazyLock::new(Counters::default);
+
+pub struct Deliver;
+
+#[derive(sqlx::FromRow)]
+struct Delivery {
+    id: i64,
+    event_uuid: Uuid,
+    event: String,
+    event_timestamp: DateTime<Utc>,
+    /// Of an event of the server itself.
+    event_data: Option<Value>,
+    attempts: i32,
+    /// An attempt was begun and never finished, for example because the server stopped. It
+    /// may have arrived.
+    is_interrupted: bool,
+}
+
+const INTERRUPTED: &str = "The server stopped while it was sent.";
+const IN_DOUBT: &str = "It may have arrived, so it is not repeated by itself.";
+
+/// What is the same for all events.
+pub struct Plan {
+    team: std::sync::Arc<Team>,
+    id: Uuid,
+    name: String,
+    template: Template,
+    inputs: Map<String, Value>,
+    uses_groups: bool,
+}
+
+impl Plan {
+    pub fn new(
+        team: std::sync::Arc<Team>,
+        id: Uuid,
+        name: String,
+        template: Template,
+        inputs: Map<String, Value>,
+    ) -> Self {
+        let uses_groups = inputs.values().any(|input| template::uses(input, "groups"));
+        Self {
+            team,
+            id,
+            name,
+            template,
+            inputs,
+            uses_groups,
+        }
+    }
+
+    pub async fn send(&self, context: &Context, event: &Event) -> Outcome {
+        let id = self.id.to_string();
+        let source = (id.as_str(), self.name.as_str());
+        let globals = globals(context, &self.team, source, event, self.uses_groups).await;
+        let globals = match globals {
+            Ok(globals) => globals,
+            Err(_) => return Failure::temporary("The groups cannot be read now.").into(),
+        };
+        // The same for each attempt, but another one for other destinations.
+        let message_id = Uuid::new_v5(&self.id, event.uuid.as_bytes()).to_string();
+        let message = match self.template.message(&self.inputs, &globals, &message_id) {
+            Ok(message) => message,
+            Err(error) => return Failure::lasting(error).into(),
+        };
+        match sender() {
+            Ok(sender) => sender.send(&context.config, &message).await,
+            Err(_) => Failure::temporary("This server cannot send requests now.").into(),
+        }
+    }
+}
+
+fn retry(error: impl std::fmt::Display) -> JobError {
+    JobError::Retry(error.to_string())
+}
+
+#[async_trait]
+impl JobHandler for Deliver {
+    fn kind(&self) -> &'static str {
+        DELIVER
+    }
+
+    fn max_parallel(&self) -> usize {
+        8
+    }
+
+    async fn run(
+        &self,
+        context: &Context,
+        payload: Value,
+        stop: CancellationToken,
+    ) -> Result<(), JobError> {
+        let id = payload["destination"]
+            .as_str()
+            .and_then(|id| id.parse().ok());
+        let id: Uuid = id.ok_or_else(|| JobError::Fatal("payload".into()))?;
+        deliver(context, id, &stop).await.map_err(retry)
+    }
+}
+
+async fn deliver(context: &Context, id: Uuid, stop: &CancellationToken) -> Result<(), ApiError> {
+    let postgres = &context.postgres;
+    let find = format!(
+        "SELECT {COLUMNS} FROM destinations WHERE id = $1 AND enabled AND deleted_at IS NULL"
+    );
+    let destination: Option<Destination> = sqlx::query_as(sqlx::AssertSqlSafe(find))
+        .bind(id)
+        .fetch_optional(postgres)
+        .await?;
+    let Some(destination) = destination else {
+        return Ok(());
+    };
+    let Some(team) = context.teams.by_id(destination.team_id).await? else {
+        return Ok(());
+    };
+    let Some(template) = templates::find(&destination.template_id) else {
+        return switch_off(
+            postgres,
+            id,
+            "This kind of destination does not exist any more.",
+        )
+        .await;
+    };
+    let inputs = match destination.all_inputs(&context.secrets) {
+        Ok(inputs) => inputs,
+        Err(why) => return switch_off(postgres, id, &why).await,
+    };
+    let plan = Plan::new(team, id, destination.name.clone(), template, inputs);
+
+    let started = Instant::now();
+    let mut in_a_row = 0;
+    while started.elapsed() < RUN && !stop.is_cancelled() && in_a_row < PAUSED_AFTER {
+        let due: Vec<Delivery> = sqlx::query_as(
+            "SELECT id, event_uuid, event, event_timestamp, event_data, attempts,
+                 attempts > 0 AND error IS NULL AS is_interrupted
+             FROM destination_deliveries
+             WHERE destination_id = $1 AND status = 'pending' AND next_at <= now()
+             ORDER BY next_at, id LIMIT $2",
+        )
+        .bind(id)
+        .bind(CHUNK)
+        .fetch_all(postgres)
+        .await?;
+        if due.is_empty() {
+            break;
+        }
+        let refs: Vec<EventRef> = due
+            .iter()
+            .filter(|delivery| delivery.event_data.is_none())
+            .map(|delivery| EventRef {
+                uuid: delivery.event_uuid,
+                event: delivery.event.clone(),
+                timestamp: delivery.event_timestamp,
+            })
+            .collect();
+        let events = events::load(&context.clickhouse, destination.team_id, &refs).await;
+        let mut events = events.map_err(unavailable)?;
+        for delivery in &due {
+            let Some(data) = delivery.event_data.clone() else {
+                continue;
+            };
+            let (uuid, time) = (delivery.event_uuid, delivery.event_timestamp);
+            let event = internal::stored(uuid, &delivery.event, time, data);
+            events.extend(event.map(|event| (uuid, event)));
+        }
+        let (plan, events) = (&plan, &events);
+        // What was begun is always finished: nobody knows what became of a request that is
+        // dropped.
+        let is_over = AtomicBool::new(false);
+        let begin = due.into_iter().take_while(|_| !is_over.load(Relaxed));
+        let sends = begin.map(|delivery| async move {
+            let started = Instant::now();
+            let outcome = match events.get(&delivery.event_uuid) {
+                Some(event) => Some(attempt(context, plan, &delivery, event).await?),
+                None => None,
+            };
+            Ok::<_, ApiError>((delivery, outcome, started.elapsed()))
+        });
+        let mut sends = futures::stream::iter(sends).buffer_unordered(CONNECTIONS);
+        let mut is_off = false;
+        while let Some(sent) = sends.next().await {
+            let (delivery, outcome, took) = sent?;
+            let is_failure = outcome.as_ref().is_some_and(|it| it.error.is_some());
+            in_a_row = if is_failure { in_a_row + 1 } else { 0 };
+            is_off |= finish(context, plan, &delivery, outcome, took).await?;
+            // The rest is sent later, in the order in which it came.
+            if is_off || in_a_row >= PAUSED_AFTER || stop.is_cancelled() {
+                is_over.store(true, Relaxed);
+            }
+        }
+        if is_off {
+            return Ok(());
+        }
+    }
+    let next: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT min(next_at) FROM destination_deliveries
+         WHERE destination_id = $1 AND status = 'pending'",
+    )
+    .bind(id)
+    .fetch_one(postgres)
+    .await?;
+    if let Some(next) = next {
+        let earliest = match in_a_row >= PAUSED_AFTER {
+            true => Utc::now() + chrono::Duration::seconds(60),
+            false => Utc::now(),
+        };
+        let job = deliver_job(id, Some(next.max(earliest)));
+        context.jobs.enqueue(job).await?;
+    }
+    Ok(())
+}
+
+/// Notes that it begins, and then sends it.
+async fn attempt(
+    context: &Context,
+    plan: &Plan,
+    delivery: &Delivery,
+    event: &Event,
+) -> Result<Outcome, ApiError> {
+    if delivery.is_interrupted && !plan.template.has_message_id() {
+        let failure = Failure {
+            may_have_arrived: true,
+            ..Failure::temporary(INTERRUPTED)
+        };
+        return Ok(failure.into());
+    }
+    sqlx::query(
+        "UPDATE destination_deliveries SET attempts = attempts + 1, error = NULL WHERE id = $1",
+    )
+    .bind(delivery.id)
+    .execute(&context.postgres)
+    .await?;
+    Ok(plan.send(context, event).await)
+}
+
+/// Stores the result. True if the destination was switched off by it.
+async fn finish(
+    context: &Context,
+    plan: &Plan,
+    delivery: &Delivery,
+    outcome: Option<Outcome>,
+    took: Duration,
+) -> Result<bool, ApiError> {
+    let (postgres, id) = (&context.postgres, plan.id);
+    let Some(outcome) = outcome else {
+        sqlx::query(
+            "UPDATE destination_deliveries SET status = 'skipped', finished_at = now(),
+                 error = 'The event does not exist any more.' WHERE id = $1",
+        )
+        .bind(delivery.id)
+        .execute(postgres)
+        .await?;
+        return Ok(false);
+    };
+    // A second message that nobody can tell from the first is worse than one that is
+    // missing and shown as failed.
+    let in_doubt = outcome
+        .error
+        .as_ref()
+        .is_some_and(|it| it.may_have_arrived && !plan.template.has_message_id());
+    let again = outcome.error.as_ref();
+    let again = again.filter(|it| it.is_temporary && !in_doubt);
+    let delay = again.and_then(|error| {
+        let seconds = RETRIES.get(usize::try_from(delivery.attempts).ok()?)?;
+        let asked = error.retry_after.map_or(0, |after| after.as_secs() as i64);
+        Some(*seconds.max(&asked))
+    });
+    let status = match (&outcome.error, delay) {
+        (None, _) => "sent",
+        (Some(_), Some(_)) => "pending",
+        (Some(_), None) => "failed",
+    };
+    let error = outcome.error.as_ref().map(|error| {
+        let mut text = error.message.clone();
+        if in_doubt {
+            text = format!("{text} {IN_DOUBT}");
+        }
+        match outcome.body.trim() {
+            "" => text,
+            body => format!("{text} Answer: {body}"),
+        }
+    });
+    sqlx::query(
+        "UPDATE destination_deliveries SET status = $2,
+             next_at = now() + make_interval(secs => $3), status_code = $4, error = $5,
+             duration_ms = $6, finished_at = CASE WHEN $2 <> 'pending' THEN now() END
+         WHERE id = $1",
+    )
+    .bind(delivery.id)
+    .bind(status)
+    .bind(delay.unwrap_or(0) as f64)
+    .bind(outcome.status_code.map(i32::from))
+    .bind(error)
+    .bind(took.as_millis() as i32)
+    .execute(postgres)
+    .await?;
+    if outcome.error.is_none() {
+        COUNTERS.sent.fetch_add(1, Relaxed);
+        sqlx::query(
+            "UPDATE destinations SET failures = 0, failing_since = NULL
+             WHERE id = $1 AND failures > 0",
+        )
+        .bind(id)
+        .execute(postgres)
+        .await?;
+        return Ok(false);
+    }
+    COUNTERS.failed.fetch_add(1, Relaxed);
+    let (failures, since): (i32, DateTime<Utc>) = sqlx::query_as(
+        "UPDATE destinations SET failures = failures + 1,
+             failing_since = coalesce(failing_since, now())
+         WHERE id = $1 RETURNING failures, failing_since",
+    )
+    .bind(id)
+    .fetch_one(postgres)
+    .await?;
+    if failures < MOST_FAILURES || Utc::now() - since < FAILING {
+        return Ok(false);
+    }
+    let reason = format!("The last {failures} attempts failed.");
+    switch_off(postgres, id, &reason).await?;
+    Ok(true)
+}
+
+pub struct CleanUp;
+
+#[async_trait]
+impl JobHandler for CleanUp {
+    fn kind(&self) -> &'static str {
+        "destinations.clean_up"
+    }
+
+    fn every(&self) -> Option<Duration> {
+        Some(Duration::from_secs(3600))
+    }
+
+    async fn run(
+        &self,
+        context: &Context,
+        _payload: Value,
+        stop: CancellationToken,
+    ) -> Result<(), JobError> {
+        // In parts, so that no statement takes long.
+        while !stop.is_cancelled() {
+            let deleted = sqlx::query(
+                "DELETE FROM destination_deliveries WHERE id IN (
+                     SELECT id FROM destination_deliveries
+                     WHERE created_at < now() - make_interval(days => $1) LIMIT 10000)",
+            )
+            .bind(KEPT_DAYS)
+            .execute(&context.postgres)
+            .await
+            .map_err(retry)?;
+            if deleted.rows_affected() == 0 {
+                break;
+            }
+        }
+        // Deliveries whose job was lost, for example because it failed too often.
+        let waiting: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM destinations d WHERE enabled AND deleted_at IS NULL AND EXISTS (
+                 SELECT FROM destination_deliveries
+                 WHERE destination_id = d.id AND status = 'pending'
+                     AND next_at < now() - interval '10 minutes')",
+        )
+        .fetch_all(&context.postgres)
+        .await
+        .map_err(retry)?;
+        for id in waiting {
+            context
+                .jobs
+                .enqueue(deliver_job(id, None))
+                .await
+                .map_err(retry)?;
+        }
+        Ok(())
+    }
+}

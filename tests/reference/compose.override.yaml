@@ -105,6 +105,7 @@ services:
   ingestion-analytics-historical-consumer: { <<: *common, image: *consumer, mem_limit: 64m }
   ingestion-analytics-overflow-consumer: { <<: *common, image: *consumer, mem_limit: 64m }
   ingestion-sessionreplay: { <<: *common, image: *node, mem_limit: 384m }
+  ingestion-ai: { <<: *common, image: *node, mem_limit: 448m }   # only in the stage `rehearsal`
   recording-api: { <<: *common, image: *node, mem_limit: 320m }
   property-defs-rs:
     <<: *common

@@ -224,28 +224,43 @@ try_slot() {
   return 1
 }
 
-# Lanes in the file `first`, separated by spaces, go before all others that wait.
-yield_first() {
-  local first file other
-  while read -r first 2>/dev/null <"$DIR/first" && [[ -n $first && " $first " != *" $lane "* ]]; do
-    for file in "$DIR"/waiters/*; do
-      read -r _ _ _ other _ 2>/dev/null <"$file" || continue
-      if [[ " $first " == *" $other "* ]]; then
-        set_reason "lane $other goes first"
-        flock -u 8
-        sleep 2 7>&- 8>&-
-        flock 8
-        continue 2
-      fi
-    done
+# Whose turn it is: lanes in the file `first`, separated by spaces, then who waits
+# longest. The lock alone goes to anyone. A large job counts only once it no longer
+# lets others pass. Prints who goes before this job.
+who_before() {
+  local first='' file pid start epoch other size mine
+  read -r first 2>/dev/null <"$DIR/first" || true
+  [[ " $first " == *" $lane "* ]] && mine=1 || mine=0
+  for file in "$DIR"/waiters/*; do
+    read -r pid start epoch other size _ 2>/dev/null <"$file" || continue
+    [[ $pid != "$$" ]] || continue
+    if [[ " $first " == *" $other "* ]]; then
+      ((mine)) && continue
+    else
+      ((!mine)) || continue
+      ((epoch < began || (epoch == began && pid < $$))) || continue
+      ((size <= SMALL_MB || $(date +%s) - epoch >= YIELD_FOR)) || continue
+    fi
+    alive "$pid" "$start" || continue
+    echo "lane $other"
     return 0
+  done
+  return 1
+}
+wait_turn() {
+  local before last=
+  while before=$(who_before); do
+    if [[ $before != "$last" ]]; then set_reason "$before goes first"; last=$before; fi
+    flock -u 8
+    sleep 1 7>&- 8>&-
+    flock 8
   done
 }
 
 shown=
 said=0
 dropped=0
-until yield_first; try_slot; do
+until wait_turn; try_slot; do
   now=$(date +%s)
   if [[ $reason != "$shown" ]]; then set_reason "$reason"; shown=$reason; fi
   if ((now - said >= 60)); then

@@ -294,6 +294,9 @@ enum Step {
     Crash(Option<u64>),
     /// The next restart loses power after this many calls, and starts again.
     CrashRecovery(u64),
+    /// At the next restart, this call of the first attempt fails. The kernel goes on
+    /// showing what it could not store.
+    FailedOpen(u64, Option<Op>),
     /// One block of a segment cannot be read for a while.
     Unreadable(usize, usize, u64),
     /// After this many calls.
@@ -301,7 +304,37 @@ enum Step {
     Check,
 }
 
-fn steps() -> impl Strategy<Value = Vec<Step>> {
+/// On one line, since only the end of a long output may be kept.
+#[derive(Clone)]
+struct Case(Vec<Step>);
+
+impl std::fmt::Debug for Case {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}", self.0)
+    }
+}
+
+/// The first failing case, whole, in `target/disk-log-failures`. What proptest prints is
+/// a smaller one, and that can be wrong if the failure depends on the threads.
+fn keep(steps: &[Step], seed: u64, panic: &(dyn std::any::Any + Send)) {
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    FIRST.call_once(|| {
+        let text = panic.downcast_ref::<String>().map(String::as_str);
+        let text = text
+            .or(panic.downcast_ref::<&str>().copied())
+            .unwrap_or("?");
+        let program = std::env::current_exe().unwrap();
+        let mut above = program.ancestors();
+        let target = above.find(|path| path.ends_with("target"));
+        let directory = target.map_or(std::env::temp_dir(), Path::to_path_buf);
+        let path = directory.join(format!("disk-log-failures/{seed}.txt"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, format!("{text}\nseed {seed}\n{steps:?}\n")).unwrap();
+        eprintln!("the first failing case is in {}", path.display());
+    });
+}
+
+fn steps() -> impl Strategy<Value = Case> {
     let stream = 0..2_usize;
     let consumer = 0..2_usize;
     let size = prop_oneof![4 => 0..100_usize, 2 => 100..1500_usize, 1 => 1500..9000_usize];
@@ -331,12 +364,33 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
         2 => Just(Step::Reopen),
         2 => any::<Option<u64>>().prop_map(Step::Crash),
         3 => (0..12_u64, op, fault).prop_map(|(n, op, f)| Step::Fault(n, op, f)),
-        2 => (0..25_u64).prop_map(Step::CrashRecovery),
+        // The disk cannot store names, which the writer and the keeper both add.
+        2 => (0..3_u64).prop_map(|n| Step::Fault(n, Some(Op::SyncDir), Fault::Eio)),
+        2 => (0..60_u64).prop_map(Step::CrashRecovery),
+        2 => failed_open().prop_map(|(n, op)| Step::FailedOpen(n, op)),
         1 => (0..2_usize, any::<usize>(), 0..3_u64)
             .prop_map(|(s, segment, block)| Step::Unreadable(s, segment, block)),
         2 => Just(Step::Check),
     ];
-    prop::collection::vec(step, 1..40)
+    let first = failed_open().prop_map(|(n, op)| Step::FailedOpen(n, op));
+    let first = prop::option::weighted(0.3, first);
+    let steps = prop::collection::vec(step, 1..40);
+    (first, steps).prop_map(|(first, steps)| Case(first.into_iter().chain(steps).collect()))
+}
+
+fn failed_open() -> impl Strategy<Value = (u64, Option<Op>)> {
+    prop_oneof![
+        3 => (0..12_u64).prop_map(|n| (n, Some(Op::SyncDir))),
+        1 => (0..12_u64).prop_map(|n| (n, Some(Op::Sync))),
+        1 => (0..60_u64).prop_map(|n| (n, None)),
+    ]
+}
+
+/// The process stops with an error, and is started again.
+fn fail_to_open(fs: &SimFs, config: &Config, (skip, op): (u64, Option<Op>)) {
+    fs.fail(skip, op, Fault::Eio);
+    drop(open(fs, config));
+    fs.clear_faults();
 }
 
 async fn run(steps: Vec<Step>, seed: u64) {
@@ -346,9 +400,16 @@ async fn run(steps: Vec<Step>, seed: u64) {
     let mut config = small();
     config.read_patience = Duration::from_secs(3600);
     let mut model = Model::default();
+    let mut steps = steps;
+    // The very first one can fail too.
+    if let Some(&Step::FailedOpen(skip, op)) = steps.first() {
+        fail_to_open(&fs, &config, (skip, op));
+        steps.remove(0);
+    }
     let mut open_log = Some(open(&fs, &config).unwrap());
     let mut faults = false;
     let mut crash_recovery = None;
+    let mut failed_open = None;
     for step in steps {
         // Whatever failed, a process can always be started again.
         let Some(log) = &open_log else {
@@ -391,6 +452,10 @@ async fn run(steps: Vec<Step>, seed: u64) {
             Step::Check => model.check(log).await,
             Step::CrashRecovery(calls) => {
                 crash_recovery = Some(calls);
+                Ok(())
+            }
+            Step::FailedOpen(calls, op) => {
+                failed_open = Some((calls, op));
                 Ok(())
             }
             Step::Unreadable(s, segment, block) => {
@@ -439,6 +504,9 @@ async fn run(steps: Vec<Step>, seed: u64) {
                 None => fs.clear_faults(),
             }
             faults = false;
+            if let Some(fault) = failed_open.take() {
+                fail_to_open(&fs, &config, fault);
+            }
             if let Some(calls) = crash_recovery.take() {
                 fs.fail(calls, None, Fault::PowerOff);
                 drop(open(&fs, &config));
@@ -467,9 +535,12 @@ fn cases() -> u32 {
 proptest! {
     #![proptest_config(ProptestConfig { cases: cases(), failure_persistence: None, ..ProptestConfig::default() })]
     #[test]
-    fn random_operations_match_the_model(steps in steps(), seed in any::<u64>()) {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        runtime.block_on(run(steps, seed));
+    fn random_operations_match_the_model(Case(steps) in steps(), seed in any::<u64>()) {
+        let test = || repeat(&steps, std::iter::once(seed));
+        if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(test)) {
+            keep(&steps, seed, &*panic);
+            std::panic::resume_unwind(panic);
+        }
     }
 }
 
@@ -500,6 +571,28 @@ fn a_failed_deletion_stops_the_writer() {
         Step::Crash(None),
     ];
     repeat(&steps, 0..3000);
+}
+
+/// Opening fails at any sync, and works at the next attempt although the kernel only
+/// shows what it could not store. What is acknowledged then must survive a power loss.
+#[test]
+fn a_failed_opening_leaves_nothing_that_only_looks_durable() {
+    for op in [Op::Sync, Op::SyncDir] {
+        for skip in 0..25 {
+            let steps = [
+                Step::FailedOpen(skip, Some(op)),
+                Step::Append(0, vec![vec![3000], vec![5]]),
+                Step::Append(1, vec![vec![5]]),
+                Step::Register(0, 0, false),
+                Step::FailedOpen(skip, Some(op)),
+                Step::Reopen,
+                Step::Append(0, vec![vec![5]]),
+                Step::Append(1, vec![vec![5]]),
+                Step::Crash(None),
+            ];
+            repeat(&steps, 0..4);
+        }
+    }
 }
 
 /// The answer to `Register` comes before a segment is deleted, and the power goes off

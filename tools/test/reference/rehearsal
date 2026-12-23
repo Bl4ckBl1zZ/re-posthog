@@ -3,18 +3,34 @@
 # crates/api/tests/rehearsal.rs. Runs in the WSL distro `rewrite`:
 #   bash tools/test/reference/rehearsal <lane>:<port> [events] [recordings]
 # The set `rehearsal` of the reference is made anew each time.
+#
+# With a PostHog that another job has started and filled:
+#   rehearsal --build-only <lane>:<port>     # before it: the last line is the program
+#   rehearsal --inside <program> [recordings]   # needs REFERENCE_CREDENTIALS
 { # bash reads all of this before it runs it, so an edit cannot break a running job
 set -euo pipefail
 here=$(dirname "$(readlink -f "$0")")
 repo=$(readlink -f "$here/../../..")
+
+if [[ ${1:-} == --inside ]]; then
+  program=${2:?the program that --build-only has printed}
+  : "${REFERENCE_CREDENTIALS:?}" "${DATABASE_URL:?run it in a lane}"
+  python3 -I "$here/source.py" --only-recordings "${3:-12}"
+  cd "$repo"
+  exec "$program" --ignored --nocapture
+fi
+
+only=
+if [[ ${1:-} == --build-only ]]; then only=1; shift; fi
 lane=${1:?a lane and its first port, such as mine:22000}
 events=${2:-2000}
 recordings=${3:-12}
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
-dev run --mem 3 "$lane" "$repo" -- cargo test -p app-api --test rehearsal --no-run 2>&1 | tee "$log"
+dev run --mem 3 "$lane" "$repo" -- cargo test -p app-api --test rehearsal --no-run 2>&1 | tee "$log" >&2
 program=$(sed -n 's/^ *Executable .*(\(\/.*\))$/\1/p' "$log")
 [[ -x $program ]] || { echo "cargo did not say where the test is" >&2; exit 1; }
+if [[ $only ]]; then echo "$program"; exit 0; fi
 eval "$(dev lane-env "$lane")"
 fill="python3 -I '$here/source.py' --events $events --recordings $recordings"
 bash "$here/reference" run --set rehearsal --fresh -- \

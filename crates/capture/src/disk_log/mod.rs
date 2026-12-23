@@ -196,6 +196,13 @@ impl DiskLog {
             };
             io::Error::new(error.kind(), message)
         })?;
+        let names = fs.list(root)?.unwrap_or_default();
+        let is_ours = |name: &str| {
+            let mut streams = config.streams.iter().map(|(stream, _)| stream.name());
+            [ID, COPY_OF, STREAMS].contains(&name) || streams.any(|stream| stream == name)
+        };
+        recovery::renew_names(&*fs.open_dir(root)?, names, is_ours)?;
+        fs.open_dir(root)?.sync()?;
         open_streams_file(fs, root, config)?;
         let id = open_id(fs, root)?;
         // The last process may have stopped just before it synced these names.
@@ -216,10 +223,15 @@ impl DiskLog {
         })
     }
 
+    /// Why nothing is stored any more, until the log is opened again.
+    pub fn failure(&self) -> Option<String> {
+        self.failure.get().map(str::to_owned)
+    }
+
     /// Cheap, but asks the file system for its free space.
     pub fn metrics(&self) -> Metrics {
         Metrics {
-            refuses_writes: self.failure.get().map(str::to_owned),
+            refuses_writes: self.failure(),
             streams: self.streams.iter().map(|s| s.shared.metrics()).collect(),
         }
     }
@@ -434,6 +446,31 @@ fn create_root(fs: &dyn Fs, dir: &Path) -> io::Result<()> {
         }
         if let Some(parent) = dir.parent() {
             fs.open_dir(parent)?.sync()?;
+        }
+    }
+    let was_open = fs
+        .list(dir)?
+        .is_some_and(|names| names.iter().any(|name| name == STREAMS));
+    if let Some((parent, name)) = dir.parent().zip(dir.file_name()).filter(|_| !was_open) {
+        // An attempt before this may have made it and failed to sync its name.
+        let name = name.to_string_lossy();
+        let names = fs.list(parent)?.unwrap_or_default();
+        let names = names.into_iter().filter(|other| *other == name).collect();
+        let parent = fs.open_dir(parent)?;
+        match recovery::renew_names(&*parent, names, |_| true) {
+            // Then it was made by somebody else, or is where another disk begins.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::PermissionDenied
+                        | ErrorKind::ResourceBusy
+                        | ErrorKind::ReadOnlyFilesystem
+                        | ErrorKind::CrossesDevices
+                ) => {}
+            result => {
+                result?;
+                parent.sync()?;
+            }
         }
     }
     Ok(())

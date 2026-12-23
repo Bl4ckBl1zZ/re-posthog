@@ -1,7 +1,8 @@
+import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
-import { useMe, useTeamId } from '@/app/session'
+import { useCurrentProject, useMe } from '@/app/session'
 import { Button } from '@/components/button'
 import { MultiCombobox } from '@/components/combobox'
 import { Dialog, DialogActions } from '@/components/dialog'
@@ -9,6 +10,8 @@ import { Field, TextField } from '@/components/field'
 import { Form } from '@/components/form'
 import { Select } from '@/components/select'
 import { Switch } from '@/components/switch'
+import { dashboardQuery } from '@/features/dashboards/api'
+import { fromLocalInput, toLocalInput } from '@/lib/zoned'
 
 import {
   createSubscription,
@@ -36,18 +39,16 @@ interface Values {
   frequency: Frequency
   interval: string
   days: string[]
-  /** As in a `datetime-local` input, in UTC. */
+  /** Of a dashboard. Without any, the first ones are sent. */
+  insights: string[]
+  /** As in a `datetime-local` input, in the time zone of the project. */
   start: string
 }
 
 /** The next full hour. */
-function soon() {
-  const time = new Date()
-  time.setUTCHours(time.getUTCHours() + 1, 0)
-  return time.toISOString().slice(0, 16)
-}
+const soon = (zone: string) => `${toLocalInput(new Date(Date.now() + 3_600_000), zone).slice(0, 13)}:00`
 
-const toValues = (subscription: Subscription | null, email: string): Values => ({
+const toValues = (subscription: Subscription | null, email: string, zone: string): Values => ({
   title: subscription?.title ?? '',
   kind: subscription?.resource_type ?? 'insight',
   source: subscription?.insight ?? subscription?.dashboard ?? null,
@@ -56,10 +57,11 @@ const toValues = (subscription: Subscription | null, email: string): Values => (
   frequency: subscription?.frequency ?? 'weekly',
   interval: String(subscription?.interval ?? 1),
   days: subscription?.byweekday ?? [],
-  start: subscription ? new Date(subscription.start_date).toISOString().slice(0, 16) : soon(),
+  insights: (subscription?.dashboard_export_insights ?? []).map(String),
+  start: subscription ? toLocalInput(subscription.start_date, zone) : soon(zone),
 })
 
-const toInput = (values: Values): Omit<SubscriptionInput, 'enabled' | 'send_test_now'> => ({
+const toInput = (values: Values, zone: string): Omit<SubscriptionInput, 'enabled' | 'send_test_now'> => ({
   title: values.title,
   ...(values.source !== null && { [values.kind]: values.source }),
   target_type: values.target,
@@ -67,8 +69,37 @@ const toInput = (values: Values): Omit<SubscriptionInput, 'enabled' | 'send_test
   frequency: values.frequency,
   interval: Number(values.interval),
   byweekday: values.days.length > 0 ? values.days : null,
-  start_date: `${values.start}:00Z`,
+  dashboard_export_insights: values.kind === 'dashboard' ? values.insights.map(Number) : [],
+  start_date: fromLocalInput(values.start, zone).toISOString(),
 })
+
+/** As on the server. */
+const MAX_INSIGHTS = 6
+
+interface InsightsProps {
+  teamId: number
+  dashboard: number
+  values: string[]
+  onChange: (values: string[]) => void
+}
+
+/** Which insights of a dashboard are sent. */
+function InsightsOfDashboard({ teamId, dashboard, values, onChange }: InsightsProps) {
+  const { data, error, isPending } = useQuery(dashboardQuery(teamId, dashboard))
+  const options = (data?.tiles ?? []).flatMap(({ insight }) =>
+    insight ? [{ value: String(insight.id), label: insight.name || 'Untitled insight' }] : [],
+  )
+  return (
+    <Field
+      label="Its insights"
+      name="dashboard_export_insights"
+      hint={`Up to ${MAX_INSIGHTS}. Without a choice, the first ${MAX_INSIGHTS} are sent.`}
+      error={values.length > MAX_INSIGHTS ? `Choose at most ${MAX_INSIGHTS}.` : error?.message}
+    >
+      <MultiCombobox options={options} values={values} onChange={onChange} loading={isPending} placeholder="The first ones" />
+    </Field>
+  )
+}
 
 interface SubscriptionDialogProps {
   /** The one to change, or null for a new one. */
@@ -78,18 +109,19 @@ interface SubscriptionDialogProps {
 }
 
 export function SubscriptionDialog({ subscription, onClose, onSaved }: SubscriptionDialogProps) {
-  const teamId = useTeamId()
+  const { team } = useCurrentProject()
+  const zone = team.timezone
   const me = useMe()
-  const [before] = useState(() => toValues(subscription, me.email))
+  const [before] = useState(() => toValues(subscription, me.email, zone))
   const [values, setValues] = useState(before)
   const [sendNow, setSendNow] = useState(subscription === null)
   const edit = (next: Partial<Values>) => setValues((now) => ({ ...now, ...next }))
   const save = useMutation({
     mutationFn: () => {
-      const input = toInput(values)
-      if (!subscription) return createSubscription(teamId, { ...input, enabled: true, send_test_now: sendNow })
-      const changed = difference(input, toInput(before))
-      return updateSubscription(teamId, subscription.id, { ...changed, send_test_now: sendNow })
+      const input = toInput(values, zone)
+      if (!subscription) return createSubscription(team.id, { ...input, enabled: true, send_test_now: sendNow })
+      const changed = difference(input, toInput(before, zone))
+      return updateSubscription(team.id, subscription.id, { ...changed, send_test_now: sendNow })
     },
     onSuccess: onSaved,
   })
@@ -121,22 +153,31 @@ export function SubscriptionDialog({ subscription, onClose, onSaved }: Subscript
                 { value: 'dashboard', label: 'A dashboard' },
               ]}
               value={values.kind}
-              onChange={(kind) => edit({ kind, source: null })}
+              onChange={(kind) => edit({ kind, source: null, insights: [] })}
             />
           </Field>
           <Field
             label={values.kind === 'insight' ? 'Insight' : 'Dashboard'}
             name={values.kind}
-            hint={values.kind === 'dashboard' && 'Its first 6 insights are sent.'}
           >
             <SourcePicker
               key={values.kind}
               kind={values.kind}
               value={values.source}
               valueLabel={subscription?.resource_name ?? undefined}
-              onChange={({ id }) => edit({ source: id })}
+              onChange={({ id }) => edit({ source: id, insights: id === values.source ? values.insights : [] })}
             />
           </Field>
+          {values.kind === 'dashboard' && values.source !== null && (
+            <div className="sm:col-span-2">
+              <InsightsOfDashboard
+                teamId={team.id}
+                dashboard={values.source}
+                values={values.insights}
+                onChange={(insights) => edit({ insights })}
+              />
+            </div>
+          )}
           <Field label="By" name="target_type">
             <Select
               options={[
@@ -186,7 +227,7 @@ export function SubscriptionDialog({ subscription, onClose, onSaved }: Subscript
           name="start_date"
           type="datetime-local"
           required
-          hint="In UTC. The later ones come at the same time of the day."
+          hint={`In ${zone}. The later ones come at the same time of the day.`}
           value={values.start}
           onValueChange={(start) => edit({ start })}
         />
@@ -195,7 +236,7 @@ export function SubscriptionDialog({ subscription, onClose, onSaved }: Subscript
           <Button onClick={onClose} disabled={save.isPending}>
             Cancel
           </Button>
-          <Button type="submit" variant="primary" loading={save.isPending} disabled={values.source === null}>
+          <Button type="submit" variant="primary" loading={save.isPending} disabled={values.source === null || values.insights.length > MAX_INSIGHTS}>
             {subscription ? 'Save' : 'Create subscription'}
           </Button>
         </DialogActions>

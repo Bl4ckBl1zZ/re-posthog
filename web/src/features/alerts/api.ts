@@ -151,6 +151,8 @@ export type TargetType = 'email' | 'slack'
 export interface SubscriptionInput {
   insight?: number
   dashboard?: number
+  /** Up to 6 of the dashboard. Without any, the first ones are sent. */
+  dashboard_export_insights: number[]
   title: string
   target_type: TargetType
   /** Addresses with commas between them, or that of a Slack webhook. The server shows only its host. */

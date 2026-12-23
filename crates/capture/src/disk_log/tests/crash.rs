@@ -125,7 +125,7 @@ fn any_part_of_the_unsynced_survives() {
 
 #[test]
 fn the_recovery_crashes_too() {
-    rounds(30, async |round| {
+    rounds(60, async |round| {
         every_call(|_| Some(round), |_| None).await;
         every_call(|_| Some(round), |at| Some(round * 1000 + at)).await;
     });
@@ -146,14 +146,8 @@ async fn restart_then_crash(first: (u64, Option<Op>, Fault), again: u64, seed: u
         model.id = Some(log.log_id().to_owned());
         failed = workload(&log, &mut model).await.is_err();
         failed |= log.metrics().refuses_writes.is_some();
-    } else {
-        // Nobody has seen the id.
-        model.id = None;
     }
     fs.restart();
-    if fault != Fault::Kill && model.id.is_none() {
-        return true;
-    }
     fs.fail(again, None, Fault::PowerOff);
     if let Ok(log) = open(&fs, &config) {
         // What it shows must stay, also if the power goes off now.
@@ -172,7 +166,7 @@ async fn restart_then_crash(first: (u64, Option<Op>, Fault), again: u64, seed: u
 
 #[test]
 fn a_restart_and_then_a_power_loss() {
-    rounds(28, async |again| {
+    rounds(60, async |again| {
         for (op, fault) in [
             (None, Fault::Kill),
             (Some(Op::Sync), Fault::Eio),

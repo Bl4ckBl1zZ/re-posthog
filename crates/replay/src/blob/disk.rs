@@ -3,6 +3,7 @@ use std::io::{self, ErrorKind, Write};
 use std::ops::Range;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use app_core::blob::{BlobError, BlobStore, validate_key};
@@ -19,14 +20,147 @@ const UNFINISHED_AGE: Duration = Duration::from_secs(24 * 3600);
 #[derive(Clone)]
 pub struct DiskBlobs {
     root: PathBuf,
+    names: Arc<Names>,
+}
+
+/// Makes the names in directories durable. Files are written side by side, and the disk
+/// reports an error only to the first one who asks, although it can have lost the names
+/// of others too. So one asks at a time, and after an error nobody is told that a file
+/// is stored until the store is opened again. Whoever wrote it keeps the data and tries
+/// again.
+#[derive(Default)]
+struct Names {
+    failed: Mutex<Option<String>>,
+    /// Locked by everyone who uses the files. Alone, one may rename directories.
+    users: Mutex<Option<File>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Ending of a directory while its name is changed and put back.
+const AGAIN: &str = ".again";
+
+/// The kernel goes on showing a name that it could not store, and a later sync does not
+/// write it. Changing it does.
+fn renew_name(path: &Path) -> io::Result<()> {
+    let mut other = path.as_os_str().to_owned();
+    other.push(AGAIN);
+    fs::rename(path, &other)?;
+    fs::rename(&other, path)
+}
+
+/// All directories below this one. Files that are not in them safely were never
+/// reported as stored.
+fn renew_directories(directory: &Path) -> io::Result<()> {
+    let mut paths = vec![];
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            paths.push(entry.path());
+        }
+    }
+    for path in &mut paths {
+        // A crash left it.
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "again")
+        {
+            let name = path.with_extension("");
+            if name.exists() {
+                let message = format!("both {name:?} and {path:?} exist");
+                return Err(io::Error::new(ErrorKind::AlreadyExists, message));
+            }
+            fs::rename(&*path, &name)?;
+            *path = name;
+        }
+        renew_name(path)?;
+        renew_directories(path)?;
+    }
+    sync_directory(directory)
+}
+
+impl Names {
+    fn fail(&self, why: String) {
+        *lock(&self.failed) = Some(why);
+    }
+
+    fn work(&self) {
+        *lock(&self.failed) = None;
+    }
+
+    /// Makes sure that the names of all directories are on the disk.
+    fn renew(&self, root: &Path) -> io::Result<()> {
+        let mut users = lock(&self.users);
+        let file = match users.take() {
+            Some(file) => file,
+            None => File::open(root)?,
+        };
+        if file.try_lock().is_ok() {
+            if fs::read_dir(root)?.next().is_none() {
+                // May have been made just now, and may be where another disk begins.
+                let _ = renew_name(root);
+            }
+            renew_directories(root)?;
+        } else {
+            tracing::warn!("another program uses the files of recordings");
+            sync_directory(root)?;
+        }
+        if let Some(parent) = root.parent() {
+            sync_directory(parent)?;
+        }
+        file.lock_shared()?;
+        *users = Some(file);
+        Ok(())
+    }
+
+    fn sync<'a>(
+        &self,
+        directories: impl Iterator<Item = &'a Path>,
+        sync: impl Fn(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut failed = lock(&self.failed);
+        if let Some(why) = &*failed {
+            return Err(io::Error::other(why.clone()));
+        }
+        for directory in directories {
+            if let Err(error) = sync(directory) {
+                let why = format!(
+                    "no more files are stored until a restart, since the disk failed to \
+                     sync a directory: {error}"
+                );
+                tracing::error!("{why}");
+                *failed = Some(why.clone());
+                return Err(io::Error::other(why));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl DiskBlobs {
     pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
-        let root = root.into();
-        fs::create_dir_all(&root)?;
+        let this = Self::later(root);
+        this.prepare()?;
+        Ok(this)
+    }
+
+    /// Stores nothing until `reopen`.
+    pub fn later(root: impl Into<PathBuf>) -> Self {
+        let names = Names::default();
+        names.fail("the store is not open yet".into());
+        Self {
+            root: root.into(),
+            names: Arc::new(names),
+        }
+    }
+
+    fn prepare(&self) -> io::Result<()> {
+        let root = &self.root;
+        fs::create_dir_all(root)?;
         // What a crash left. Another process may be writing newer ones.
-        for entry in fs::read_dir(&root)? {
+        for entry in fs::read_dir(root)? {
             let entry = entry?;
             if !entry.file_name().to_string_lossy().starts_with(UNFINISHED) {
                 continue;
@@ -37,11 +171,9 @@ impl DiskBlobs {
                 fs::remove_file(entry.path())?;
             }
         }
-        sync_directory(&root)?;
-        if let Some(parent) = root.parent() {
-            sync_directory(parent)?;
-        }
-        Ok(Self { root })
+        self.names.renew(root)?;
+        self.names.work();
+        Ok(())
     }
 
     /// Runs blocking work. If the caller goes away, the work still ends.
@@ -71,7 +203,7 @@ fn sync_directory(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
-fn put(root: &Path, key: &str, data: &[u8]) -> io::Result<()> {
+fn put(root: &Path, names: &Names, key: &str, data: &[u8]) -> io::Result<()> {
     let unfinished = root.join(format!("{UNFINISHED}{}", Uuid::new_v4()));
     let target = root.join(key);
     let write = || {
@@ -83,13 +215,9 @@ fn put(root: &Path, key: &str, data: &[u8]) -> io::Result<()> {
         fs::rename(&unfinished, &target)?;
         // Every level, also those that exist: whoever made them may have crashed
         // before syncing.
-        for directory in parent.ancestors() {
-            sync_directory(directory)?;
-            if directory == root {
-                break;
-            }
-        }
-        Ok(())
+        let levels = parent.ancestors();
+        let levels = levels.take_while(|directory| directory.starts_with(root));
+        names.sync(levels, sync_directory)
     };
     let result = write();
     if result.is_err() {
@@ -179,7 +307,9 @@ impl Listing<'_> {
 impl BlobStore for DiskBlobs {
     async fn put(&self, key: &str, data: Bytes) -> Result<(), BlobError> {
         check_key(key)?;
-        self.run(key, move |root, key| put(root, key, &data)).await
+        let names = self.names.clone();
+        self.run(key, move |root, key| put(root, &names, key, &data))
+            .await
     }
 
     async fn get(&self, key: &str, range: Range<u64>) -> Result<Bytes, BlobError> {
@@ -223,6 +353,17 @@ impl BlobStore for DiskBlobs {
         })
         .await
     }
+
+    fn failure(&self) -> Option<String> {
+        lock(&self.names.failed).clone()
+    }
+
+    async fn reopen(&self) -> Result<(), BlobError> {
+        let this = self.clone();
+        let result = tokio::task::spawn_blocking(move || this.prepare()).await;
+        let result = result.map_err(io::Error::other).flatten();
+        result.map_err(|error| BlobError::Storage(error.to_string()))
+    }
 }
 
 #[cfg(test)]
@@ -236,6 +377,39 @@ mod tests {
         crate::blob::contract::check(&open()).await;
         // The same directory opened again has the same files.
         assert_eq!(open().list("", "", 10).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn nothing_counts_as_stored_after_a_failed_sync() {
+        let directory = tempfile::tempdir().unwrap();
+        let open = || DiskBlobs::open(directory.path()).unwrap();
+        let blobs = open();
+        blobs.put("a/1", Bytes::from("x")).await.unwrap();
+        // Another one gets the error of the disk.
+        let error = |_: &Path| Err(io::Error::from_raw_os_error(5));
+        let paths = || std::iter::once(directory.path());
+        assert!(blobs.names.sync(paths(), error).is_err());
+        assert!(blobs.names.sync(paths(), |_| Ok(())).is_err());
+        assert!(blobs.clone().put("a/2", Bytes::from("y")).await.is_err());
+        assert_eq!(blobs.get("a/1", 0..1).await.unwrap(), "x");
+        open().put("a/2", Bytes::from("y")).await.unwrap();
+        assert!(blobs.failure().is_some());
+        blobs.reopen().await.unwrap();
+        assert_eq!(blobs.failure(), None);
+        blobs.put("a/3", Bytes::from("y")).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_crash_while_names_are_renewed_loses_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let open = || DiskBlobs::open(directory.path().join("blobs")).unwrap();
+        open().put("a/b/1", Bytes::from("x")).await.unwrap();
+        for part in ["a", "a/b"] {
+            let path = directory.path().join("blobs").join(part);
+            fs::rename(&path, format!("{}{AGAIN}", path.display())).unwrap();
+            assert_eq!(open().get("a/b/1", 0..1).await.unwrap(), "x");
+        }
+        assert_eq!(open().list("", "", 10).await.unwrap(), ["a/b/1"]);
     }
 
     #[tokio::test]

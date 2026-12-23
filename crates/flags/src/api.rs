@@ -53,7 +53,7 @@ pub fn routes() -> OpenApiRouter<Context> {
 }
 
 /// PostHog's paths end with a slash, and its tools use them.
-fn with_slash(
+pub fn with_slash(
     router: OpenApiRouter<Context>,
     endpoints: UtoipaMethodRouter<Context>,
 ) -> OpenApiRouter<Context> {
@@ -353,8 +353,10 @@ async fn list(
         Some("boolean") => "NOT jsonb_path_exists(filters, '$.multivariate.variants[*]')",
         Some("multivariant") => "jsonb_path_exists(filters, '$.multivariate.variants[*]')",
         Some("remote_config") => "is_remote_configuration",
-        // There are no experiments yet.
-        Some("experiment") => "false",
+        Some("experiment") => {
+            "EXISTS (SELECT FROM experiments e WHERE e.feature_flag_id = feature_flags.id \
+             AND e.deleted_at IS NULL)"
+        }
         Some(_) => return Err(ApiError::invalid("type", "This is not a type of flags.")),
     };
     let chosen = format!(

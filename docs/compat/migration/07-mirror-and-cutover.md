@@ -89,7 +89,8 @@ Definitions: `M` is the moment when the first event is taken by the new instance
 3. **C: when the old instance receives nothing except from us.** Check this at its proxy log, or in the data: look for events with `inserted_at` after a time that we never sent.
 4. Wait until our mirror queue is empty and the old consumers have no lag. Then run the last pass: all days with rows since the watermark (3.4), with **no upper limit** on `inserted_at` and no limit on `timestamp`. Do not stop at C: an event that a client sent before C can sit in the queue of the old instance and get an `inserted_at` after C. What arrived after C from us is skipped by its marker.
 5. Load overrides and deletes again and apply them to all copied rows (3.5, 1.9).
-6. `verify`, then cut over: stop the mirror, or keep it (see [09](09-rollback.md)).
+6. `migrate cutover --finish` does steps 4 and 5 once more. A recording is copied when our own part of it is here, or 15 minutes after the source has stored its last block, when no part can be on its way any more. Until then the copy is repeated every 2 minutes (`MIGRATE_WAIT_SECONDS`), and so are the copy and the comparison of the events for at most 30 minutes while some of the latest ones are not here yet. Recordings that began after the command need no copy. It can be interrupted and started again.
+7. Then stop the mirror, or keep it (see [09](09-rollback.md)).
 
 **Why this has no gap and no double.** Every event in the old instance came either directly from a client (then only the copy brings it) or from us (then it has our uuid). For the second kind the copy must do nothing. The key (team, day, event, distinct_id, uuid) alone does not ensure that, because the old instance can change event name and distinct id (7.1, step 5). So:
 

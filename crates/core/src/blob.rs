@@ -45,6 +45,16 @@ pub trait BlobStore: Send + Sync {
     /// order. For finding files that nothing refers to.
     async fn list(&self, prefix: &str, after: &str, limit: usize)
     -> Result<Vec<String>, BlobError>;
+
+    /// Why nothing can be stored until [`BlobStore::reopen`]. Reading may still work.
+    fn failure(&self) -> Option<String> {
+        None
+    }
+
+    /// Checks the store, and accepts files again if it works.
+    async fn reopen(&self) -> Result<(), BlobError> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

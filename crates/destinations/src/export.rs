@@ -1,0 +1,535 @@
+//! Batch exports: the events of each hour or day as one file in S3.
+//!
+//! An hour is about when events were received, not when they happened, so late events are
+//! in the file of the hour in which they came. A run starts once ingestion has stored
+//! everything of its hour. Doing it again replaces the file.
+
+use std::io::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::time::Duration;
+
+use app_core::context::Context;
+use app_core::error::ApiError;
+use app_core::ids::TeamId;
+use app_core::jobs::{JobError, JobHandler, NewJob};
+use app_core::outgoing::client;
+use app_core::secrets::Secrets;
+use async_trait::async_trait;
+use bytes::Bytes;
+use chrono::{DateTime, Utc};
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use object_store::aws::{AmazonS3, AmazonS3Builder};
+use object_store::client::{HttpClient, HttpConnector};
+use object_store::path::Path;
+use object_store::{ClientOptions, ObjectStoreExt as _, WriteMultipart};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+const RUN: &str = "exports.run";
+/// For one file.
+const TIMEOUT: Duration = Duration::from_secs(2 * 3600);
+const PART: usize = 8 << 20;
+/// Time for events that were received at the end of the hour to get into the log.
+const MARGIN: chrono::Duration = chrono::Duration::seconds(60);
+const MOST_ATTEMPTS: i32 = 8;
+/// Runs that are made at once, after a time in which the server was off.
+const MOST_RUNS: usize = 100;
+
+#[derive(Default)]
+pub struct Counters {
+    pub done: AtomicU64,
+    pub failed: AtomicU64,
+}
+
+pub static COUNTERS: std::sync::LazyLock<Counters> = std::sync::LazyLock::new(Counters::default);
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Export {
+    pub id: Uuid,
+    pub team_id: TeamId,
+    pub name: String,
+    /// `hour` or `day`.
+    pub interval: String,
+    /// `parquet` or `jsonl`.
+    pub format: String,
+    pub bucket: String,
+    pub region: String,
+    pub endpoint: Option<String>,
+    pub prefix: String,
+    pub credentials: String,
+    pub include_events: Vec<String>,
+    pub exclude_events: Vec<String>,
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+    pub exported_until: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+pub const COLUMNS: &str = "id, team_id, name, interval, format, bucket, region, endpoint, prefix, \
+    credentials, include_events, exclude_events, enabled, disabled_reason, exported_until, \
+    created_at, updated_at";
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Credentials {
+    pub access_key_id: String,
+    pub secret_access_key: String,
+}
+
+fn purpose(id: Uuid) -> String {
+    format!("batch_export:{id}")
+}
+
+impl Credentials {
+    pub fn seal(&self, secrets: &Secrets, id: Uuid) -> Result<String, ApiError> {
+        let text = serde_json::to_string(self).map_err(ApiError::internal)?;
+        Ok(secrets.seal_text(&purpose(id), &text))
+    }
+
+    pub fn open(secrets: &Secrets, export: &Export) -> Result<Self, String> {
+        let text = secrets
+            .open_text(&purpose(export.id), &export.credentials)
+            .ok();
+        let found = text.and_then(|text| serde_json::from_str(&text).ok());
+        found.ok_or_else(|| {
+            "The access key cannot be read, because SECRET_KEY changed. Enter it again.".into()
+        })
+    }
+}
+
+pub fn length(interval: &str) -> chrono::Duration {
+    match interval {
+        "hour" => chrono::Duration::hours(1),
+        _ => chrono::Duration::days(1),
+    }
+}
+
+/// The start of the hour or day, in UTC.
+pub fn floor(time: DateTime<Utc>, interval: &str) -> DateTime<Utc> {
+    let seconds = length(interval).num_seconds();
+    let start = time.timestamp().div_euclid(seconds) * seconds;
+    DateTime::from_timestamp(start, 0).unwrap_or(time)
+}
+
+/// Refuses private addresses, like all requests to places that users choose.
+#[derive(Debug)]
+struct Guarded {
+    allow_private: bool,
+}
+
+impl HttpConnector for Guarded {
+    fn connect(&self, _options: &ClientOptions) -> object_store::Result<HttpClient> {
+        let client = client(self.allow_private, Duration::from_secs(300));
+        let client = client.map_err(|error| object_store::Error::Generic {
+            store: "S3",
+            source: Box::new(error),
+        })?;
+        Ok(HttpClient::new(client))
+    }
+}
+
+pub fn store(
+    context: &Context,
+    export: &Export,
+    credentials: &Credentials,
+) -> Result<AmazonS3, String> {
+    let endpoint = export.endpoint.as_deref();
+    let allow_private = context.config.allow_private_network;
+    if let Some(endpoint) = endpoint {
+        app_core::outgoing::check_url(endpoint, allow_private)?;
+    }
+    let is_plain = endpoint.is_some_and(|endpoint| endpoint.starts_with("http://"));
+    let mut builder = AmazonS3Builder::new()
+        .with_bucket_name(&export.bucket)
+        .with_region(&export.region)
+        .with_access_key_id(&credentials.access_key_id)
+        .with_secret_access_key(&credentials.secret_access_key)
+        .with_allow_http(is_plain)
+        .with_http_connector(Guarded { allow_private });
+    if let Some(endpoint) = endpoint {
+        builder = builder
+            .with_endpoint(endpoint)
+            .with_virtual_hosted_style_request(false);
+    }
+    builder.build().map_err(|error| describe(&error))
+}
+
+/// For the people of the project. The whole text of the library can have the address with
+/// its signature.
+pub fn describe(error: &object_store::Error) -> String {
+    use object_store::Error;
+    let mut cause: Option<&dyn std::error::Error> = Some(error);
+    while let Some(inner) = cause {
+        if inner.to_string() == app_core::outgoing::PRIVATE {
+            return app_core::outgoing::PRIVATE.into();
+        }
+        cause = inner.source();
+    }
+    let code = |text: &str| {
+        let start = text.find("<Code>")? + 6;
+        let code = text[start..].split('<').next()?;
+        code.chars()
+            .all(|c| c.is_ascii_alphanumeric())
+            .then(|| code.to_owned())
+    };
+    match (error, code(&error.to_string())) {
+        (_, Some(code)) => format!("The store refused it: {code}."),
+        (Error::NotFound { .. }, _) => "The bucket does not exist.".into(),
+        (Error::PermissionDenied { .. } | Error::Unauthenticated { .. }, _) => {
+            "The access key may not write to the bucket.".into()
+        }
+        _ => "The store does not answer, or not as S3 does.".into(),
+    }
+}
+
+/// Such as `exports/2026/12/22/13/2026-12-22T13-00-00Z--2026-12-22T14-00-00Z.parquet`.
+pub fn file_name(export: &Export, from: DateTime<Utc>, to: DateTime<Utc>) -> String {
+    let folder = match export.interval.as_str() {
+        "hour" => from.format("%Y/%m/%d/%H"),
+        _ => from.format("%Y/%m/%d"),
+    };
+    let format = "%Y-%m-%dT%H-%M-%SZ";
+    let ending = match export.format.as_str() {
+        "parquet" => "parquet",
+        _ => "jsonl.gz",
+    };
+    let name = format!(
+        "{folder}/{}--{}.{ending}",
+        from.format(format),
+        to.format(format)
+    );
+    match export.prefix.trim_matches('/') {
+        "" => name,
+        prefix => format!("{prefix}/{name}"),
+    }
+}
+
+/// Makes the runs that are due.
+pub struct Schedule;
+
+fn retry(error: impl std::fmt::Display) -> JobError {
+    JobError::Retry(error.to_string())
+}
+
+pub fn run_job(id: i64) -> NewJob {
+    NewJob {
+        unique_key: Some(id.to_string()),
+        max_attempts: MOST_ATTEMPTS as u32,
+        ..NewJob::new(RUN, json!({"run": id}))
+    }
+}
+
+#[async_trait]
+impl JobHandler for Schedule {
+    fn kind(&self) -> &'static str {
+        "exports.schedule"
+    }
+
+    fn every(&self) -> Option<Duration> {
+        Some(Duration::from_secs(60))
+    }
+
+    async fn run(
+        &self,
+        context: &Context,
+        _payload: Value,
+        _stop: CancellationToken,
+    ) -> Result<(), JobError> {
+        schedule(context, Utc::now()).await.map_err(retry)
+    }
+}
+
+pub async fn schedule(context: &Context, now: DateTime<Utc>) -> Result<(), ApiError> {
+    let sql = format!(
+        "SELECT {COLUMNS} FROM batch_exports
+         WHERE enabled AND deleted_at IS NULL AND exported_until < $1"
+    );
+    let due: Vec<Export> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(now - chrono::Duration::hours(1))
+        .fetch_all(&context.postgres)
+        .await?;
+    if due.is_empty() {
+        return Ok(());
+    }
+    let lag = app_ingest::metrics(&*context.log).await.ingest.seconds;
+    let stored = now - chrono::Duration::seconds(lag.min(1 << 32) as i64) - MARGIN;
+    for export in due {
+        let length = length(&export.interval);
+        let mut from = export.exported_until;
+        let mut transaction = context.postgres.begin().await?;
+        let mut count = 0;
+        while from + length <= stored && count < MOST_RUNS {
+            add_run(context, &mut transaction, export.id, from, from + length).await?;
+            from += length;
+            count += 1;
+        }
+        // Not if the interval was changed in the meantime.
+        let moved = sqlx::query(
+            "UPDATE batch_exports SET exported_until = $2
+             WHERE id = $1 AND exported_until = $3 AND interval = $4 AND enabled",
+        )
+        .bind(export.id)
+        .bind(from)
+        .bind(export.exported_until)
+        .bind(&export.interval)
+        .execute(&mut *transaction)
+        .await?;
+        if moved.rows_affected() == 1 {
+            transaction.commit().await?;
+        }
+    }
+    Ok(())
+}
+
+/// A run for the same time is done again.
+pub async fn add_run(
+    context: &Context,
+    db: &mut sqlx::PgConnection,
+    export: Uuid,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Result<i64, ApiError> {
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO batch_export_runs (export_id, data_from, data_to) VALUES ($1, $2, $3)
+         ON CONFLICT (export_id, data_from, data_to) DO UPDATE
+             SET status = 'waiting', attempts = 0, error = NULL, finished_at = NULL
+         RETURNING id",
+    )
+    .bind(export)
+    .bind(from)
+    .bind(to)
+    .fetch_one(&mut *db)
+    .await?;
+    context.jobs.enqueue_in(db, run_job(id)).await?;
+    Ok(id)
+}
+
+pub struct Run;
+
+#[async_trait]
+impl JobHandler for Run {
+    fn kind(&self) -> &'static str {
+        RUN
+    }
+
+    /// Each one reads much from ClickHouse.
+    fn max_parallel(&self) -> usize {
+        1
+    }
+
+    async fn run(
+        &self,
+        context: &Context,
+        payload: Value,
+        stop: CancellationToken,
+    ) -> Result<(), JobError> {
+        let id = payload["run"].as_i64();
+        let id = id.ok_or_else(|| JobError::Fatal("payload".into()))?;
+        match stop.run_until_cancelled(run(context, id)).await {
+            Some(result) => result,
+            None => Err(retry("stopped")),
+        }
+    }
+}
+
+async fn run(context: &Context, id: i64) -> Result<(), JobError> {
+    let postgres = &context.postgres;
+    let started: Option<(Uuid, DateTime<Utc>, DateTime<Utc>, i32)> = sqlx::query_as(
+        "UPDATE batch_export_runs SET status = 'running', attempts = attempts + 1
+         WHERE id = $1 AND status <> 'done' RETURNING export_id, data_from, data_to, attempts",
+    )
+    .bind(id)
+    .fetch_optional(postgres)
+    .await
+    .map_err(retry)?;
+    let Some((export, from, to, attempts)) = started else {
+        return Ok(());
+    };
+    let sql = format!("SELECT {COLUMNS} FROM batch_exports WHERE id = $1 AND deleted_at IS NULL");
+    let export: Option<Export> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(export)
+        .fetch_optional(postgres)
+        .await
+        .map_err(retry)?;
+    let Some(export) = export else {
+        return Ok(());
+    };
+    let error = match write(context, &export, from, to).await {
+        Ok(written) => {
+            COUNTERS.done.fetch_add(1, Relaxed);
+            sqlx::query(
+                "UPDATE batch_export_runs SET status = 'done', rows = $2, bytes = $3, file = $4,
+                     error = NULL, finished_at = now() WHERE id = $1",
+            )
+            .bind(id)
+            .bind(written.rows as i64)
+            .bind(written.bytes as i64)
+            .bind(written.file)
+            .execute(postgres)
+            .await
+            .map_err(retry)?;
+            return Ok(());
+        }
+        Err(error) => error,
+    };
+    COUNTERS.failed.fetch_add(1, Relaxed);
+    let is_last = attempts >= MOST_ATTEMPTS;
+    sqlx::query(
+        "UPDATE batch_export_runs SET status = CASE WHEN $3 THEN 'failed' ELSE 'waiting' END,
+             error = $2, finished_at = CASE WHEN $3 THEN now() END WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&error)
+    .bind(is_last)
+    .execute(postgres)
+    .await
+    .map_err(retry)?;
+    if !is_last {
+        return Err(retry("the export failed"));
+    }
+    // After several files in a row nobody seems to look after it.
+    sqlx::query(
+        "UPDATE batch_exports SET enabled = false, updated_at = now(),
+             disabled_reason = 'The last 5 runs failed.'
+         WHERE id = $1 AND enabled AND (
+             SELECT count(*) = 5 AND bool_and(status = 'failed') FROM (
+                 SELECT status FROM batch_export_runs
+                 WHERE export_id = $1 AND status IN ('done', 'failed')
+                 ORDER BY finished_at DESC LIMIT 5) AS last)",
+    )
+    .bind(export.id)
+    .execute(postgres)
+    .await
+    .map_err(retry)?;
+    Err(JobError::Fatal("the export failed too often".into()))
+}
+
+pub struct Written {
+    pub rows: u64,
+    pub bytes: u64,
+    pub file: String,
+}
+
+const CONDITION: &str = "team_id = {team:Int64} \
+    AND created_at >= fromUnixTimestamp64Micro({from:Int64}, 'UTC') \
+    AND created_at < fromUnixTimestamp64Micro({to:Int64}, 'UTC') \
+    AND (empty({include:Array(String)}) OR event IN {include:Array(String)}) \
+    AND event NOT IN {exclude:Array(String)}";
+
+/// The events table as it is, with JSON as text. Copied events are left out: they are not
+/// new, and have the time when the old instance received them.
+fn select(columns: &str) -> String {
+    format!("SELECT {columns} FROM events WHERE {CONDITION} AND NOT historical_migration")
+}
+
+pub async fn write(
+    context: &Context,
+    export: &Export,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Result<Written, String> {
+    let credentials = Credentials::open(&context.secrets, export)?;
+    let store = store(context, export, &credentials)?;
+    let file = file_name(export, from, to);
+    let path = Path::parse(&file).map_err(|_| "The folder is not valid.".to_owned())?;
+    let failed = |error: app_core::clickhouse::Error| {
+        tracing::warn!(%error, export = %export.id, "an export cannot read events");
+        "The events could not be read. It is tried again.".to_owned()
+    };
+    let ask = |sql: String| {
+        context
+            .clickhouse_read
+            .statement(sql)
+            .param("team", export.team_id)
+            .param("from", from.timestamp_micros())
+            .param("to", to.timestamp_micros())
+            .param_array("include", &export.include_events)
+            .param_array("exclude", &export.exclude_events)
+            .timeout(TIMEOUT)
+            .setting("max_threads", 2)
+    };
+    let count = ask(select("count()")).execute().await.map_err(failed)?;
+    let rows: u64 = String::from_utf8_lossy(&count).trim().parse().unwrap_or(0);
+
+    let is_parquet = export.format == "parquet";
+    let columns = "toString(uuid) AS uuid, event, distinct_id, timestamp, \
+        created_at AS received_at, properties, elements_chain, toString(person_id) AS person_id, \
+        person_properties, session_id, team_id";
+    let format = if is_parquet { "Parquet" } else { "JSONEachRow" };
+    let mut statement = ask(format!("{} FORMAT {format}", select(columns)));
+    statement = match is_parquet {
+        true => statement
+            .setting("output_format_parquet_string_as_string", 1)
+            .setting("output_format_parquet_row_group_size_bytes", 64 << 20)
+            .setting("output_format_parquet_compression_method", "zstd"),
+        false => statement
+            .setting("output_format_json_quote_64bit_integers", 0)
+            .setting("date_time_output_format", "iso"),
+    };
+    let mut answer = statement.read().await.map_err(failed)?;
+
+    let upload = store.put_multipart(&path).await;
+    let upload = upload.map_err(|error| describe(&error))?;
+    // Aborts by itself only when it is told to, so every way out does that.
+    let mut upload = WriteMultipart::new_with_chunk_size(upload, PART);
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+    let mut bytes = 0;
+    let result = loop {
+        let part = match answer.part().await {
+            Ok(Some(part)) => part,
+            Ok(None) => break Ok(()),
+            Err(error) => break Err(failed(error)),
+        };
+        let part = if is_parquet {
+            part
+        } else {
+            if gzip.write_all(&part).is_err() {
+                break Err("The file cannot be compressed.".into());
+            }
+            Bytes::from(std::mem::take(gzip.get_mut()))
+        };
+        bytes += part.len() as u64;
+        upload.write(&part);
+        if let Err(error) = upload.wait_for_capacity(3).await {
+            break Err(describe(&error));
+        }
+    };
+    if let Err(error) = result {
+        let _ = upload.abort().await;
+        return Err(error);
+    }
+    if !is_parquet {
+        let rest = gzip
+            .finish()
+            .map_err(|_| "The file cannot be compressed.".to_owned())?;
+        bytes += rest.len() as u64;
+        upload.write(&rest);
+    }
+    upload.finish().await.map_err(|error| describe(&error))?;
+    Ok(Written { rows, bytes, file })
+}
+
+/// Writes and deletes a small file.
+pub async fn check(
+    context: &Context,
+    export: &Export,
+    credentials: &Credentials,
+) -> Result<(), String> {
+    let store = store(context, export, credentials)?;
+    let name = format!("{}/connection-test.txt", export.prefix.trim_matches('/'));
+    let path = Path::parse(name.trim_start_matches('/'));
+    let path = path.map_err(|_| "The folder is not valid.".to_owned())?;
+    let work = async {
+        store.put(&path, Bytes::from_static(b"test").into()).await?;
+        // A key that may only write is enough for exports.
+        let _ = store.delete(&path).await;
+        Ok::<_, object_store::Error>(())
+    };
+    match tokio::time::timeout(Duration::from_secs(20), work).await {
+        Ok(result) => result.map_err(|error| describe(&error)),
+        Err(_) => Err("The store did not answer in time.".into()),
+    }
+}

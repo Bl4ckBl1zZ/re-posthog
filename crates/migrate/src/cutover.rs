@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use chrono::{DateTime, Utc};
 use sqlx::Row as _;
 
+use crate::copy::paused::{self, Started};
 use crate::copy::{self, CopyError};
 use crate::progress::{Progress as _, TargetProgress, Unit, UnitId, obstacles};
 use crate::verify;
@@ -30,8 +31,9 @@ pub async fn open(
 }
 
 /// From now on nothing more is expected from the old instance.
-pub async fn finish(target: &TargetProgress) -> Result<(), CopyError> {
-    app_core::migration::close(target.pool()).await?;
+/// Alerts, subscriptions and destinations that were copied start now.
+pub async fn finish(target: &TargetProgress) -> Result<Started, CopyError> {
+    let started = paused::start(target.pool()).await?;
     let id = UnitId::new(STEP, copy::RUN);
     let old = target.unit(&id).await?;
     let unit = Unit {
@@ -40,7 +42,7 @@ pub async fn finish(target: &TargetProgress) -> Result<(), CopyError> {
         ..Unit::default()
     };
     target.save(&id, &unit, STEP, &[]).await?;
-    Ok(())
+    Ok(started)
 }
 
 /// Tables with the time a row was made, in the order in which they matter for going back.
@@ -66,6 +68,16 @@ const NEW: &[(&str, &str, &str)] = &[
     ("insights", "created_at", "insights"),
     ("dashboards", "created_at", "dashboards"),
     ("annotations", "created_at", "annotations"),
+    ("alerts", "created_at", "alerts"),
+    ("subscriptions", "created_at", "subscriptions"),
+    ("destinations", "created_at", "destinations"),
+    ("batch_exports", "created_at", "batch exports"),
+    ("ai_prompts", "created_at", "versions of AI prompts"),
+    (
+        "early_access_features",
+        "created_at",
+        "early access features",
+    ),
     (
         "person_deletions",
         "requested_at",
@@ -170,9 +182,11 @@ Nothing was changed at the old instance, so it can take over again:
 3. Repeat changes of flags. Until then users get the old flags.
 4. Point the clients to the old instance: DNS or the reverse proxy. Keep this instance
    running until its last requests are done, and do not delete its data.
-5. Events from between: if they were forwarded to the old instance, it has them.
+5. Switch off alerts, subscriptions, destinations and batch exports here before the old
+   instance runs again, or people get everything twice.
+6. Events from between: if they were forwarded to the old instance, it has them.
    Otherwise they are only here. Recordings from between stay here.
-6. Dashboards, insights and cohorts that were made or changed here must be made again there.
+7. Dashboards, insights and cohorts that were made or changed here must be made again there.
 
 There is no way back once the old instance is deleted, or its disks are reused. Keep it, off
 but complete, for at least two weeks.

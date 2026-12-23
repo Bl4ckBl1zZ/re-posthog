@@ -25,6 +25,7 @@
 use std::time::Instant;
 
 pub(crate) mod accounts;
+mod acting;
 mod assigned;
 mod deletes;
 pub mod events;
@@ -145,6 +146,7 @@ pub const ALL: &[Check] = &[
         "Other things that are not copied",
         products::others
     ),
+    check!("acting", "What sends messages by itself", acting::acting),
     check!("volumes", "Sizes and times", products::volumes),
 ];
 

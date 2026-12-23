@@ -169,6 +169,62 @@ impl Server {
     }
 }
 
+/// The old instance keeps prompts and answers for 30 days only. Here they stay.
+#[tokio::test(flavor = "multi_thread")]
+async fn prompts_and_answers_stay_here_and_reach_the_old_instance() {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        properties: String,
+    }
+    let data = tempfile::tempdir().unwrap();
+    let old = Old::default();
+    let old_url = old.start().await;
+    old.is_up.store(true, Ordering::SeqCst);
+    let server = Server::start(data.path(), &old_url).await;
+    let token = server.sign_up().await;
+    let id = uuid::Uuid::now_v7();
+    let picture = format!(
+        "data:image/png;base64,{}",
+        "iVBORw0KGgoAAAAN".repeat(40_000)
+    );
+    let texts = json!({
+        "$ai_input": [{"role": "user", "content": [{"type": "text", "text": "Hëllo 🦔"},
+            {"type": "image_url", "image_url": {"url": picture}}]}],
+        "$ai_output_choices": [{"role": "assistant", "content": "An answer"}],
+        "$ai_tools": [{"name": "search"}],
+    });
+    let mut properties = texts.clone();
+    properties["$ai_trace_id"] = json!("trace-1");
+    let event = json!({"event": "$ai_generation", "distinct_id": "ann", "uuid": id,
+        "timestamp": "2026-11-01T10:00:00.123Z", "properties": properties});
+    let request = Client::new().post(format!("{}/batch/", server.url));
+    let request = request.json(&json!({"api_key": token, "batch": [event]}));
+    assert_eq!(request.send().await.unwrap().status(), 200);
+
+    let there = until("the event at the old instance", async || {
+        old.at("batch").pop()
+    })
+    .await;
+    let config = config(data.path(), &server.url, &old_url);
+    let clickhouse = app_core::clickhouse::ClickHouse::new(config.clickhouse).unwrap();
+    let here = until("the event here", async || {
+        let sql = "SELECT properties FROM events WHERE uuid = {id:UUID}";
+        let rows = clickhouse
+            .statement(sql)
+            .param("id", id)
+            .rows::<Row>()
+            .await;
+        rows.unwrap().pop()
+    })
+    .await;
+    let here: Value = serde_json::from_str(&here.properties).unwrap();
+    for (name, text) in texts.as_object().unwrap() {
+        assert_eq!(&here[name], text, "{name}");
+        assert_eq!(&there["properties"][name], text, "{name}");
+    }
+    server.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn everything_reaches_the_old_instance_also_after_it_was_down() {
     let data = tempfile::tempdir().unwrap();

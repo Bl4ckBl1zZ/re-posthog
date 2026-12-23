@@ -58,7 +58,8 @@ full. Every flag value is compared with the documented hash.
 **Crash** kills the app, ClickHouse and Postgres alone and together, kills the app while it recovers and while it updates the
 schemas, takes away, freezes or slows down each database, fills the disk of each of the three, and cuts the power.
 Before the load it cuts off the very first start again and again and compares the schemas with those of a clean start.
-`--only clock-jumps` moves the clock of the app by up to 3 days in both directions, with libfaketime. `kill -9` alone cannot find a missing fsync, because the kernel still writes its
+`--only clock-jumps` moves the clock of the app by up to 3 days in both directions, with libfaketime. An event
+that an SDK sends again after a jump of days is then stored on both days, as in PostHog; the checker allows only that. `kill -9` alone cannot find a missing fsync, because the kernel still writes its
 cache. The power cut stops the file system without writing anything that was not fsynced, for all three services. While
 only a database is gone, the app must go on accepting events. Each of the three has a disk of its own.
 
