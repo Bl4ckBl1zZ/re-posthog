@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context as _, bail};
 use app_core::config::Config;
+use app_core::error::ApiError;
 use tokio_util::sync::CancellationToken;
 
 /// The usual one keeps the memory of a flood of requests.
@@ -34,10 +35,11 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         ["migrate", ..] => app_migrate::cli(args[1..].to_vec()).await,
+        ["reset-password", email] => reset_password(email).await,
         ["log", "reset", "--to-copy", copy] => reset_log(copy).await,
         _ => bail!(
-            "unknown command; use `serve`, `health`, `migrate`, `openapi` or \
-             `log reset --to-copy <directory>`"
+            "unknown command; use `serve`, `health`, `migrate`, `openapi`, \
+             `reset-password <email>` or `log reset --to-copy <directory>`"
         ),
     }
 }
@@ -66,8 +68,26 @@ async fn health() -> anyhow::Result<()> {
     let port = listen.rsplit(':').next().filter(|port| !port.is_empty());
     let url = format!("http://127.0.0.1:{}/_health", port.unwrap_or("8000"));
     let time = std::time::Duration::from_secs(4);
-    let client = reqwest::Client::builder().no_proxy().timeout(time).build()?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(time)
+        .build()?;
     client.get(url).send().await?.error_for_status()?;
+    Ok(())
+}
+
+/// Prints a link for someone who cannot sign in and gets no mail.
+async fn reset_password(email: &str) -> anyhow::Result<()> {
+    let config = Config::from_env()?;
+    let pool = sqlx::PgPool::connect(&config.database_url.0).await;
+    let pool = pool.context("cannot connect to DATABASE_URL")?;
+    let link = app_api::accounts::reset_link(&pool, &config.public_url, email).await;
+    let link = link.map_err(|error| match error {
+        ApiError::NotFound => anyhow::anyhow!("no active user has this e-mail address"),
+        error => error.into(),
+    })?;
+    writeln!(std::io::stdout(), "{link}")?;
+    eprintln!("It works once, within an hour. The second factor and API keys stay.");
     Ok(())
 }
 

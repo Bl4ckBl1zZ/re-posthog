@@ -60,7 +60,10 @@ pub async fn remember_peer(request: Request, next: Next) -> Response {
 /// comes from the client and can be made up.
 fn forwarded_for(headers: &HeaderMap, proxies: usize) -> Option<IpAddr> {
     let values = headers.get_all("x-forwarded-for").iter();
-    let text: Vec<_> = values.filter_map(|value| value.to_str().ok()).collect();
+    // The client's part may have any bytes. That must not hide what the proxies added.
+    let text: Vec<_> = values
+        .map(|value| String::from_utf8_lossy(value.as_bytes()))
+        .collect();
     let text = text.join(",");
     let address = text.rsplit(',').nth(proxies.checked_sub(1)?)?.trim();
     // Some proxies add the port, and brackets around IPv6.
@@ -313,6 +316,11 @@ mod tests {
         assert_eq!(address(2).unwrap(), "2.2.2.2");
         assert_eq!(address(4), None);
         assert_eq!(address(0), None);
+        let strange = HeaderValue::from_bytes(b"\xe9\xff, 192.0.2.1").unwrap();
+        let headers =
+            HeaderMap::from_iter([(header::HeaderName::from_static("x-forwarded-for"), strange)]);
+        let address = forwarded_for(&headers, 1).unwrap();
+        assert_eq!(address.to_string(), "192.0.2.1");
         for (text, expected) in [
             ("192.0.2.1:443", Some("192.0.2.1")),
             ("[2001:db8::1]:443", Some("2001:db8::1")),

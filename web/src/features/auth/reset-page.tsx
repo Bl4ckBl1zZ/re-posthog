@@ -110,7 +110,7 @@ function ResetForm({ token, info, onStale, onDone }: ResetFormProps) {
   const error = hasCode(complete.error, '2fa_invalid')
     ? new ApiError(400, '2fa_invalid', complete.error.detail, 'code')
     : complete.error
-  const asksForKeys = !info.is_email_verified && !info.removes_api_keys && info.api_keys.length > 0
+  const asksForKeys = !info.removes_api_keys && info.api_keys.length > 0
   const asksForPlaces = !info.is_email_verified && info.organizations.length > 0
   const byAdmin = [info.removes_second_factor && 'second factor', info.removes_api_keys && 'API keys'].filter(Boolean)
   return (
@@ -143,8 +143,9 @@ function ResetForm({ token, info, onStale, onDone }: ResetFormProps) {
         )}
         {(asksForKeys || asksForPlaces) && (
           <Banner tone="warning">
-            Nobody has confirmed this e-mail address before. Someone else may have made the account and prepared it. Look at
-            what is there.
+            {info.is_email_verified
+              ? 'These API keys keep working after a new password. Remove them if you do not know them all.'
+              : 'Nobody has confirmed this e-mail address before. Someone else may have made the account and prepared it. Look at what is there.'}
           </Banner>
         )}
         {hasChanged && <Banner tone="warning">The account has changed in the meantime. Look at it again. Nothing was sent.</Banner>}

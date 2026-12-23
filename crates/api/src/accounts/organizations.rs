@@ -558,7 +558,8 @@ pub async fn remove_member(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Whether `admin` may give `user`, another member, a new password. Whoever does
+/// Whether `admin` may give `user`, another member, a new password. Never to
+/// themselves: whoever stole a session would get the account without the password. Whoever does
 /// that controls the account, so it takes an admin with at least the member's level
 /// in every organisation of the member. That also goes for those who manage the
 /// instance: they have no access to the data of other organisations.
@@ -569,7 +570,7 @@ pub async fn may_reset(
     user: i64,
 ) -> Result<bool, sqlx::Error> {
     let allowed: Option<bool> = sqlx::query_scalar(
-        "SELECT a.is_active AND own.level >= 8 AND own.level >= theirs.level
+        "SELECT a.is_active AND a.id <> u.id AND own.level >= 8 AND own.level >= theirs.level
              AND (a.is_instance_admin OR NOT u.is_instance_admin) AND NOT EXISTS (
                  SELECT 1 FROM organization_members t
                  LEFT JOIN organization_members o
@@ -639,6 +640,7 @@ pub async fn reset_member_password(
     let email: String = email.bind(user).fetch_one(&mut *db).await?;
     let link = LinkData {
         mailed: accounts.mailer.is_some(),
+        by_operator: false,
         by: Some(admin),
         organization: Some(access.id),
         remove_second_factor: options.remove_second_factor,

@@ -103,12 +103,22 @@ async function openReset(prepare?: (world: World) => void) {
   return { ...app, submit: () => app.user.click(screen.getByRole('button', { name: 'Change password' })) }
 }
 
-test('a confirmed account is asked nothing but the password', async () => {
-  const { submit, world } = await openReset((world) => void resetLink(world).api_keys.push(KEY))
+test('a confirmed account without keys is asked nothing but the password', async () => {
+  const { submit, world } = await openReset()
   expect(screen.queryByRole('radio')).toBeNull()
   await submit()
   expect(await screen.findByRole('heading', { name: 'Password changed' })).toBeTruthy()
   expect(sent(world, 'POST', COMPLETE)).toEqual([{ token: RESET_TOKEN, password: PASSWORD, leave_organizations: [] }])
+})
+
+test('a confirmed account sees its keys', async () => {
+  const { submit, user, world } = await openReset((world) => void resetLink(world).api_keys.push(KEY))
+  expect(screen.getByText('Old script')).toBeTruthy()
+  expect(screen.queryByText(/Nobody has confirmed/)).toBeNull()
+  await user.click(screen.getByRole('radio', { name: /remove them/ }))
+  await submit()
+  expect(await screen.findByText('1 API key removed.')).toBeTruthy()
+  expect(sent(world, 'POST', COMPLETE).at(-1)).toMatchObject({ remove_api_keys: true })
 })
 
 test('a dead reset link says so before anything is typed', async () => {

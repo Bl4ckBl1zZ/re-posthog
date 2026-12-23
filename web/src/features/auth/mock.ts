@@ -182,7 +182,7 @@ export const mock: MockFeature = (world) => ({
       email: world.user.email,
       needs_code: needsCode,
       is_email_verified: world.emailVerified,
-      api_keys: world.emailVerified ? [] : link.api_keys,
+      api_keys: link.api_keys,
       organizations: world.emailVerified ? [] : link.organizations,
       removes_second_factor: link.removes_second_factor,
       removes_api_keys: link.removes_api_keys,
@@ -193,9 +193,8 @@ export const mock: MockFeature = (world) => ({
     checkPassword(body.password)
     if (needsCode) {
       if (body.code === undefined) throw fail(400, '2fa_required', 'Enter a code of your authenticator app or a backup code.', 'code')
-      // The same words as when signing in, so `attr` is not the name of the field here.
       if (body.code !== TEST_CODE && body.code !== BACKUP_CODE) {
-        throw fail(400, '2fa_invalid', 'This code is not valid, or was used already.', 'token')
+        throw fail(400, '2fa_invalid', 'This code is not valid, or was used already.', 'code')
       }
     }
     if (!world.emailVerified && !link.removes_api_keys && body.remove_api_keys === undefined && link.api_keys.length > 0) {

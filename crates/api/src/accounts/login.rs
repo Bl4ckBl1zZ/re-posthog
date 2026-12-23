@@ -20,7 +20,7 @@ use super::activity::record_in_organization;
 use super::change::{Hold, Own, hold_caller, lock_organization};
 use super::crypto::{random_token, sha256, totp_step};
 use super::http::{self, Body, Client, Ids, SUCCESS, Service, Success};
-use super::limits::{Shared, place};
+use super::limits::{Place, Shared, place};
 use super::mail::{Mail, is_address};
 use super::organizations::{
     check_other_owner, end_membership, insert_organization, may_reset, member_level,
@@ -358,7 +358,7 @@ impl Accounts {
         let shared = self.limits.code.check(account, address)?;
         // Backup codes are too long to guess. They stay usable whatever others do.
         let can_be_guessed = code.trim().len() <= 6;
-        if shared == Shared::Busy && can_be_guessed && !self.is_known(account, address) {
+        if shared == Shared::Busy && can_be_guessed {
             return Err(ApiError::TooManyRequests);
         }
         let is_right = self.use_code(db, user_id, code).await?;
@@ -370,6 +370,17 @@ impl Accounts {
 
     fn is_known(&self, account: &str, address: IpAddr) -> bool {
         self.known.contains_key(&place(account, address))
+    }
+
+    /// Where someone signed in before may be the place of whoever stole the password.
+    pub async fn forget_places(&self, user_id: i64) -> Result<(), ApiError> {
+        let account: String = sqlx::query_scalar("SELECT lower(email) FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_one(&self.pool)
+            .await?;
+        let same = move |place: &Place, (): &()| place.0 == account;
+        let forgotten = self.known.invalidate_entries_if(same);
+        forgotten.map(|_| ()).map_err(ApiError::internal)
     }
 }
 
@@ -789,7 +800,7 @@ pub async fn second_factor(
     }
     let is_right = accounts.check_code(&mut db, user_id, &account, address, &input.token);
     if !is_right.await? {
-        return Err(wrong_code());
+        return Err(wrong_code("token"));
     }
     let session = create_session(&mut db, user_id, None, true, &headers).await?;
     db.commit().await?;
@@ -800,11 +811,11 @@ pub async fn second_factor(
         .await
 }
 
-pub fn wrong_code() -> ApiError {
+pub fn wrong_code(attr: &str) -> ApiError {
     ApiError::Invalid {
         code: "2fa_invalid",
         detail: "This code is not valid, or was used already.".into(),
-        attr: Some("token".into()),
+        attr: Some(attr.into()),
     }
 }
 
@@ -873,11 +884,36 @@ pub async fn request_reset(
 pub struct LinkData {
     /// It was sent to the user, which proves that the address is theirs.
     pub mailed: bool,
+    /// Made on the server itself, by someone who controls everything.
+    pub by_operator: bool,
     /// The admin who asked for it, and where. It works as long as they may do this.
     pub by: Option<i64>,
     pub organization: Option<Uuid>,
     pub remove_second_factor: bool,
     pub remove_api_keys: bool,
+}
+
+/// A link for a new password, for whoever runs the server. The second factor and the API
+/// keys stay.
+pub async fn reset_link(
+    pool: &sqlx::PgPool,
+    public_url: &str,
+    email: &str,
+) -> Result<String, ApiError> {
+    let site = super::origin(public_url);
+    let site = site.ok_or_else(|| ApiError::invalid("public_url", "PUBLIC_URL is not valid."))?;
+    let user = "SELECT id FROM users WHERE lower(email) = lower($1) AND is_active";
+    let user: Option<i64> = sqlx::query_scalar(user)
+        .bind(email.trim())
+        .fetch_optional(pool)
+        .await?;
+    let link = LinkData {
+        by_operator: true,
+        ..LinkData::default()
+    };
+    let user = user.ok_or(ApiError::NotFound)?;
+    let token = create_link(pool, user, PASSWORD_RESET, &link).await?;
+    Ok(format!("{site}/reset/{token}"))
 }
 
 #[derive(sqlx::FromRow)]
@@ -944,11 +980,10 @@ pub struct ResetInfo {
     /// `code` is needed: a code of the second factor, or a backup code.
     needs_code: bool,
     /// False: nobody has shown yet that the address is theirs, so someone else may have
-    /// prepared the account. Then the lists show what is there.
+    /// prepared the account. Then `remove_api_keys` is needed if there are any keys.
     is_email_verified: bool,
-    /// If there are any, `remove_api_keys` is needed.
     api_keys: Vec<ResetKey>,
-    /// For `leave_organizations`.
+    /// For `leave_organizations`. Empty if the address is confirmed.
     organizations: Vec<ResetOrganization>,
     /// An admin has chosen to remove these with this link.
     removes_second_factor: bool,
@@ -970,9 +1005,9 @@ pub async fn check_reset(
     let link = find_link(&accounts.pool, &input.token).await?;
     let api_keys = sqlx::query_as(
         "SELECT label, mask_value, created_at, last_used_at FROM personal_api_keys
-         WHERE user_id = $1 AND NOT $2 ORDER BY created_at DESC, id",
+         WHERE user_id = $1 ORDER BY created_at DESC, id",
     );
-    let api_keys = api_keys.bind(link.user_id).bind(link.is_confirmed);
+    let api_keys = api_keys.bind(link.user_id);
     let organizations = sqlx::query_as(
         "SELECT o.id, o.name, m.joined_at
          FROM organization_members m JOIN organizations o ON o.id = m.organization_id
@@ -1000,7 +1035,8 @@ pub struct CompleteReset {
     /// Removes the user's API keys. Has to be sent if the address was never confirmed
     /// and there are keys: only the user knows whether they are their own.
     remove_api_keys: Option<bool>,
-    /// Ids of organisations to leave.
+    /// Ids of organisations to leave. One without other members and events is deleted.
+    /// Fails with 409 if the user is the only owner of any other.
     #[serde(default)]
     leave_organizations: Vec<Uuid>,
 }
@@ -1010,10 +1046,13 @@ pub struct ResetDone {
     success: bool,
     removed_api_keys: u64,
     removed_second_factor: bool,
+    /// Those that were deleted count as well.
     left_organizations: usize,
+    deleted_organizations: usize,
 }
 
-/// Sets a new password and ends all sessions of the user. The link works once. API keys
+/// Sets a new password and ends all sessions of the user, and the invites and links for
+/// a new password that they made for others. The link works once. API keys
 /// and the second factor stay, unless the request or the admin who made the link says
 /// otherwise.
 #[utoipa::path(post, path = "/api/reset/complete/", operation_id = "completePasswordReset",
@@ -1042,7 +1081,7 @@ pub async fn complete_reset(
     let link = find_link(&mut *own.db, &input.token).await?;
     let still_allowed = match (link.data.by, link.data.organization) {
         (Some(by), Some(organization)) => may_reset(&mut own.db, organization, by, user_id).await?,
-        _ => link.data.mailed,
+        _ => link.data.mailed || link.data.by_operator,
     };
     if !still_allowed {
         return Err(invalid_link());
@@ -1055,7 +1094,7 @@ pub async fn complete_reset(
         })?;
         let is_right = accounts.check_code(&mut own.db, user_id, &link.account, address, &code);
         if !is_right.await? {
-            return Err(wrong_code());
+            return Err(wrong_code("code"));
         }
     }
     let remove_keys = link.data.remove_api_keys || input.remove_api_keys == Some(true);
@@ -1097,14 +1136,56 @@ pub async fn complete_reset(
         "removed_second_factor": removed_second_factor,
     });
     set_password(&mut own, &hash, None, "password_reset", detail).await?;
-    let mut left_organizations = 0;
+    // Whoever had the session may have made them, to come back later.
+    for query in [
+        "DELETE FROM organization_invites WHERE created_by = $1",
+        "DELETE FROM one_time_tokens
+         WHERE purpose = 'password_reset' AND (data->>'by')::bigint = $1",
+    ] {
+        sqlx::query(query)
+            .bind(user_id)
+            .execute(&mut *own.db)
+            .await?;
+    }
+    let (mut left_organizations, mut deleted_organizations) = (0, 0);
+    let mut gone = Vec::new();
     for organization in own.organizations.clone() {
         if !leaving.contains(&organization) {
             continue;
         }
         let level = member_level(&mut own.db, organization, user_id).await?;
         if level == Some(Level::Owner) {
-            check_other_owner(&mut own.db, organization, user_id).await?;
+            let (is_alone, has_events): (bool, bool) = sqlx::query_as(
+                "SELECT NOT EXISTS (SELECT 1 FROM organization_members
+                         WHERE organization_id = $1 AND user_id <> $2),
+                     EXISTS (SELECT 1 FROM teams t JOIN projects p ON p.id = t.project_id
+                         WHERE p.organization_id = $1 AND t.ingested_event)",
+            )
+            .bind(organization)
+            .bind(user_id)
+            .fetch_one(&mut *own.db)
+            .await?;
+            if is_alone && !has_events {
+                let teams = accounts.team_tokens(&mut *own.db, None, Some(organization));
+                gone.extend(teams.await?);
+                sqlx::query("DELETE FROM organizations WHERE id = $1")
+                    .bind(organization)
+                    .execute(&mut *own.db)
+                    .await?;
+                left_organizations += 1;
+                deleted_organizations += 1;
+                continue;
+            }
+            let other = check_other_owner(&mut own.db, organization, user_id).await;
+            other.map_err(|error| match error {
+                ApiError::Conflict(_) => ApiError::Conflict(
+                    "You are the only owner of an organization that has other members or \
+                     events, so you cannot leave it here. Set the password without leaving \
+                     it. Then delete it or make someone else an owner."
+                        .into(),
+                ),
+                error => error,
+            })?;
         }
         end_membership(&mut own.db, organization, user_id).await?;
         let kind = "OrganizationMembership";
@@ -1122,11 +1203,14 @@ pub async fn complete_reset(
         left_organizations += 1;
     }
     own.db.commit().await?;
+    accounts.forget_teams(&gone).await;
+    accounts.forget_places(user_id).await?;
     Ok(Json(ResetDone {
         success: true,
         removed_api_keys,
         removed_second_factor,
         left_organizations,
+        deleted_organizations,
     }))
 }
 

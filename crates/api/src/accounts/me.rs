@@ -274,11 +274,15 @@ pub async fn update_me(
     .bind(team)
     .execute(&mut *own.db)
     .await?;
+    let is_new = change.is_some();
     if let Some((_, _, hash)) = change {
         let detail = json!({});
         set_password(&mut own, &hash, Some(&session), "password_changed", detail).await?;
     }
     own.db.commit().await?;
+    if is_new {
+        accounts.forget_places(user_id).await?;
+    }
     let caller = accounts.signed_in(&headers, true).await?;
     accounts.user(caller).await.map(Json)
 }
@@ -317,6 +321,7 @@ pub async fn request_email_verification(
             attr: None,
         });
     }
+    accounts.limits.confirm_mail.check(caller.user_id)?;
     accounts.limits.mail.check(caller.user_id)?;
     let mut own = accounts.change_own(&mut caller, None).await?;
     let email = "SELECT email FROM users WHERE id = $1 AND email_verified_at IS NULL";
@@ -510,7 +515,7 @@ pub async fn two_factor_validate(
     let secret = accounts.secrets.open(&totp_purpose(user_id), &sealed);
     let secret = secret.map_err(ApiError::internal)?;
     let step = totp_step(&secret, input.token.trim(), Utc::now().timestamp());
-    let step = step.ok_or_else(wrong_code)?;
+    let step = step.ok_or_else(|| wrong_code("token"))?;
 
     accounts.limits.confirm.refund(user_id);
 
@@ -525,13 +530,14 @@ pub async fn two_factor_validate(
     .execute(&mut *own.db)
     .await?;
     if confirmed.rows_affected() == 0 {
-        return Err(wrong_code());
+        return Err(wrong_code("token"));
     }
     let backup_codes = accounts.replace_backup_codes(&mut own.db, user_id).await?;
     end_sessions(&mut own.db, user_id, Some(&session)).await?;
     own.record("User", user_id, "two_factor_enabled", json!({}))
         .await?;
     own.db.commit().await?;
+    accounts.forget_places(user_id).await?;
     Ok(Json(BackupCodes { backup_codes }))
 }
 

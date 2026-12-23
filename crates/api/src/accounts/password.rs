@@ -23,7 +23,7 @@ const MAX_ROUNDS: u32 = 10_000_000;
 const MAX_BCRYPT_COST: u32 = 16;
 const MAX_MEMORY_KIB: u32 = 1 << 20;
 /// Requests that may wait for a free hashing thread.
-const MAX_WAITING: usize = 64;
+pub const MAX_WAITING: usize = 64;
 const MIN_LENGTH: usize = 8;
 /// In bytes. Longer input cannot be anyone's password.
 const MAX_LENGTH: usize = 1024;
