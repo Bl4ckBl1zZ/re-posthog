@@ -13,6 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       test: { type: choice, options: [images, scripts, update, dokploy, disks], default: images }
+      arch: { type: choice, options: ['', arm64, amd64], description: Only this image }
       run: { type: string, description: The run with the image to test }
       old: { type: string, description: The run with the older image }
       parts: { type: string, default: load backup restore broken, description: Parts of the test of the disks }
@@ -34,11 +35,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { arch: amd64, runner: ubuntu-24.04 }
-          - { arch: arm64, runner: ubuntu-24.04-arm }
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+        arch: ${{ fromJSON(inputs.arch && format('["{0}"]', inputs.arch) || '["amd64", "arm64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    # Usually 20. It once took 40, and then the time ended while it stored the cache.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
