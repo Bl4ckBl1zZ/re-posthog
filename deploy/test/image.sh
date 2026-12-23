@@ -21,7 +21,8 @@ others=$(grep -vxE '\.dockerenv|dev/console|etc/(hostname|hosts|mtab|resolv.conf
 cat > "$work/run" <<END
 #!/bin/sh
 exec docker run --rm --name image-smoke-$port --label job=rewrite --label lane=pack --memory 768m --network host \\
-  --read-only --cap-drop ALL --security-opt no-new-privileges -e LISTEN $image
+  --read-only --cap-drop ALL --security-opt no-new-privileges -v /data \\
+  -e LISTEN -e PUBLIC_URL -e SECRET_KEY -e DATABASE_URL -e CLICKHOUSE_URL $image
 END
 chmod +x "$work/run"
 "$root/tools/smoke" "$work/run" "$port" &

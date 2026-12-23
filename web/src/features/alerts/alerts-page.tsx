@@ -7,7 +7,7 @@ import { usePages } from '@/api/pages'
 import { useTeamId } from '@/app/session'
 import { Badge } from '@/components/badge'
 import { Button } from '@/components/button'
-import { PageHeader } from '@/components/page'
+import { PageHeader, Panel } from '@/components/page'
 import { SidePanel } from '@/components/side-panel'
 import { EmptyState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
@@ -99,52 +99,56 @@ export function AlertsPage() {
             value: 'alerts',
             label: 'Alerts',
             content: (
-              <DataTable
-                label="Alerts"
-                columns={ALERTS}
-                rows={alerts.rows}
-                rowKey={({ id }) => id}
-                error={alerts.error}
-                onRetry={alerts.refetch}
-                more={alerts.more}
-                selectedKey={alert ?? null}
-                rowLink={({ id }) =>
-                  linkOptions({ to: '/project/$teamId/alerts', params: { teamId }, search: { tab, insight, alert: id } })
-                }
-                empty={
-                  <EmptyState icon={<Bell size={20} aria-hidden />} title="No alerts yet">
-                    An alert watches a number and tells you when it leaves its limits, rises, falls or looks unusual.
-                  </EmptyState>
-                }
-              />
+              <Panel flush>
+                <DataTable
+                  label="Alerts"
+                  columns={ALERTS}
+                  rows={alerts.rows}
+                  rowKey={({ id }) => id}
+                  error={alerts.error}
+                  onRetry={alerts.refetch}
+                  more={alerts.more}
+                  selectedKey={alert ?? null}
+                  rowLink={({ id }) =>
+                    linkOptions({ to: '/project/$teamId/alerts', params: { teamId }, search: { tab, insight, alert: id } })
+                  }
+                  empty={
+                    <EmptyState icon={<Bell size={20} aria-hidden />} title="No alerts yet">
+                      An alert watches a number and tells you when it leaves its limits, rises, falls or looks unusual.
+                    </EmptyState>
+                  }
+                />
+              </Panel>
             ),
           },
           {
             value: 'subscriptions',
             label: 'Subscriptions',
             content: (
-              <DataTable
-                label="Subscriptions"
-                columns={SUBSCRIPTIONS}
-                rows={subscriptions.rows}
-                rowKey={({ id }) => id}
-                error={subscriptions.error}
-                onRetry={subscriptions.refetch}
-                more={subscriptions.more}
-                selectedKey={subscription ?? null}
-                rowLink={({ id }) =>
-                  linkOptions({
-                    to: '/project/$teamId/alerts',
-                    params: { teamId },
-                    search: { tab, insight, dashboard, subscription: id },
-                  })
-                }
-                empty={
-                  <EmptyState icon={<Mail size={20} aria-hidden />} title="No subscriptions yet">
-                    A subscription sends an insight or a dashboard by e-mail or to Slack, such as every Monday.
-                  </EmptyState>
-                }
-              />
+              <Panel flush>
+                <DataTable
+                  label="Subscriptions"
+                  columns={SUBSCRIPTIONS}
+                  rows={subscriptions.rows}
+                  rowKey={({ id }) => id}
+                  error={subscriptions.error}
+                  onRetry={subscriptions.refetch}
+                  more={subscriptions.more}
+                  selectedKey={subscription ?? null}
+                  rowLink={({ id }) =>
+                    linkOptions({
+                      to: '/project/$teamId/alerts',
+                      params: { teamId },
+                      search: { tab, insight, dashboard, subscription: id },
+                    })
+                  }
+                  empty={
+                    <EmptyState icon={<Mail size={20} aria-hidden />} title="No subscriptions yet">
+                      A subscription sends an insight or a dashboard by e-mail or to Slack, such as every Monday.
+                    </EmptyState>
+                  }
+                />
+              </Panel>
             ),
           },
         ]}

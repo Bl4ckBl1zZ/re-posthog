@@ -4,8 +4,10 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use app_core::context::Context;
+use app_core::event::{CapturedEvent, LogRecord as _};
 use app_core::log::{LogError, Stream};
 use bytes::Bytes;
+use chrono::{DateTime, Utc};
 use tokio::time::timeout;
 
 use crate::intake::{Intake, TURNS};
@@ -16,6 +18,24 @@ pub async fn finish<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
 ) -> Option<T> {
     tokio::spawn(work).await.ok()
+}
+
+/// Tells the project that something was refused. The answer to the SDK does not depend on it.
+pub async fn notify(context: &Context, notices: Vec<Bytes>) {
+    // A failure is logged there.
+    let _ = append(context, Stream::Events, notices).await;
+}
+
+pub fn notice(
+    token: &str,
+    now: DateTime<Utc>,
+    reason: &str,
+    event: &str,
+    text: &str,
+) -> Option<Bytes> {
+    CapturedEvent::refused(token, now, reason, event, text)
+        .encode()
+        .ok()
 }
 
 /// All records of a request in one append, so that they share one fsync.

@@ -1,6 +1,7 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { insights } from '@/features/insights/mock'
 import { fail } from '@/testing/mock'
 import { renderApp } from '@/testing/render'
 import { sent } from '@/testing/world'
@@ -199,4 +200,14 @@ test('draws links, and opens only pages of the web', () => {
   )
   expect(screen.getAllByRole('link').map((item) => item.getAttribute('href'))).toEqual(['https://example.com/a'])
   expect(screen.getAllByText('Open')).toHaveLength(2)
+})
+
+test('the page of an insight draws the chart that was picked here', async () => {
+  const query = { kind: 'DataVisualizationNode', source: { kind: 'HogQLQuery', query: DEMO.top }, display: 'ActionsBar' }
+  renderApp('/project/1/insights/pages', (world) => {
+    const [first] = insights(world).items
+    if (first) Object.assign(first, { short_id: 'pages', query })
+  })
+  expect(await screen.findByRole('button', { name: 'Download as PNG' })).toBeTruthy()
+  expect(screen.queryByRole('columnheader', { name: 'total' })).toBeNull()
 })

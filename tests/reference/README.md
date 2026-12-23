@@ -12,6 +12,7 @@ migration rehearsals. It runs in the distro `rewrite` from PostHog's own
 | `prepare` | make the empty installation, once, about half an hour |
 | `run [--set NAME] [--fresh] -- <cmd>` | start, run the command, stop, also when it fails |
 | `up [--set NAME] [--fresh]` / `down` | start and keep / stop |
+| `run --stage S ...`, and within it `stage S` | only the services of a stage, with less memory |
 | `status` | RAM per service |
 | `wipe --set NAME` | delete the data of one set |
 | `wipe --all` | delete everything, also what `prepare` made |
@@ -27,6 +28,16 @@ Starting takes 1.5 to 3 min, `prepare` about 35 min. All services together use
 4.7 GB when idle and up to 6.7 GB under the differential runs; web 2 GB, worker 1.5 GB
 and ClickHouse 0.7 GB are the largest. Container limits are peaks per service, so
 their sum (about 11 GB) is above the 7 GB that the slot reserves.
+
+A recording of insights needs less. `stages.txt` has three stages, for loading events,
+making cohorts and asking, and `small.yaml` has lower limits for them, 6.9 GB in all at
+most. `tests/differential/record` goes through the stages and keeps every part, so it can
+go on after a stop. Recordings of flags, saved insights or replay need all services.
+
+`tests/reference/session` does a recording, the move of a whole PostHog and the mirror test
+in one start, and goes on after a stop. `test_session.sh` checks its order with stand-ins.
+
+`tools/test/reference/on-vm` runs the reference on a rented VM.
 
 `prepare` migrates the databases, signs up, and keeps that empty installation. If
 it is interrupted, the next one goes on from there. `--fresh` starts from a copy

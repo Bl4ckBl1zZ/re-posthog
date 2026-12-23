@@ -298,6 +298,66 @@ async fn property_columns_say_the_same_as_the_json() {
     }
 }
 
+/// Those of the team itself are in a smaller JSON. The answers must be the same.
+#[tokio::test]
+async fn custom_properties_say_the_same_as_the_json() {
+    let context = common::context().await;
+    let team = testing::new_team(&context).await.id;
+    let texts = [
+        r#"{"$a": "x", "plan": "pro", "$b": {"plan": "no"}}"#,
+        r#"{"plan": "q\"uo\\te\n\u00e9\u0000", "$plan": 1}"#,
+        r#"{"plan": 1.50, "n": {"list": [1, {"deep $x": null}]}}"#,
+        r#"{"plan": null, "pl\"an": 1, "p,l:a}n": "z", "": "nothing", "ключ": "é😀"}"#,
+        r#"{"plan": "first", "plan": "second"}"#,
+        r#"{"plan": [], "n": {}}"#,
+        r#"{"$only": "ours"}"#,
+        "{}",
+        "[]",
+        "",
+        "not json",
+    ];
+    let rows: Vec<_> = texts
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
+            let id = format!("{index:02}");
+            let mut row = event(team, "x", &id, "2024-03-01 09:00:00", json!({}));
+            row["properties"] = (*text).into();
+            row
+        })
+        .collect();
+    insert(&context.clickhouse, "events", &rows).await;
+    let env = Environment::new(team);
+    for path in [
+        vec!["plan"],
+        vec!["n"],
+        vec!["n", "list"],
+        vec!["pl\"an"],
+        vec!["p,l:a}n"],
+        vec!["ключ"],
+        vec!["missing"],
+    ] {
+        let (mut own, mut whole) = ("properties".to_owned(), String::new());
+        for part in &path {
+            own += &format!(".`{part}`");
+            whole += &format!("'{part}', ");
+        }
+        let query = format!(
+            "SELECT {own}, JSONExtract(properties, {whole}'Nullable(String)') FROM events ORDER BY distinct_id"
+        );
+        let parsed = app_query::hogql::parse_query(&query).unwrap();
+        let compiled = app_query::hogql::compile(&parsed, &env, &Default::default()).unwrap();
+        assert!(compiled.sql.contains("r.p_custom"), "{}", compiled.sql);
+        let found = common::run(&context, &env, &query).await.unwrap().rows;
+        assert_eq!(found.len(), texts.len());
+        for row in &found {
+            assert_eq!(row[0], row[1], "{path:?}");
+        }
+        let known = found.iter().filter(|row| !row[0].is_null()).count();
+        assert_eq!(known > 0, path != ["missing"], "{path:?}");
+    }
+}
+
 #[tokio::test]
 async fn persons_groups_cohorts() {
     let context = common::context().await;

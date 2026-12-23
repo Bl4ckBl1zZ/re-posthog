@@ -36,6 +36,9 @@ pub enum Skip {
     /// Heatmaps are not stored yet.
     Heatmap,
     ClientWarning,
+    /// Capture has refused these, and says so with a notice.
+    TooBig,
+    AiRefused,
     CookielessDisabled,
     CookielessNoUserAgent,
     CookielessNoIp,
@@ -59,6 +62,8 @@ impl Skip {
             Self::GroupTypeTooLong => "group_type_too_long",
             Self::Heatmap => "heatmap_not_stored",
             Self::ClientWarning => "client_ingestion_warning",
+            Self::TooBig => "event_too_big",
+            Self::AiRefused => "ai_event_refused",
             Self::CookielessDisabled => "cookieless_team_disabled",
             Self::CookielessNoUserAgent => "cookieless_missing_user_agent",
             Self::CookielessNoIp => "cookieless_missing_ip",
@@ -193,6 +198,12 @@ fn processes_person(event: &CapturedEvent, properties: &Object<'_>, rules: &Rule
 pub fn skip(event: &CapturedEvent, properties: &Object<'_>, rules: &Rules) -> Option<Skip> {
     match event.event.as_str() {
         "$$client_ingestion_warning" => return Some(Skip::ClientWarning),
+        CapturedEvent::REFUSED => {
+            return Some(match properties.get("reason") {
+                Some("\"event_too_big\"") => Skip::TooBig,
+                _ => Skip::AiRefused,
+            });
+        }
         "$$heatmap" => return Some(Skip::Heatmap),
         _ => {}
     }

@@ -509,3 +509,228 @@ async fn links_tags_files_and_other_ways_in() {
     .await;
     assert_eq!(open, json!([{"enabled": false}]));
 }
+
+/// Weeks can pass between the first copy and the last one.
+#[tokio::test]
+async fn brings_what_happened_between_two_runs() {
+    let fixture = Fixture::new("copy_between").await;
+    fixture
+        .sql(
+            "INSERT INTO posthog_person (id, uuid, team_id, created_at, properties, is_identified, version, is_deleted) \
+             SELECT 1000 + n, ('00000000-0000-4000-9000-' || lpad(n::text, 12, '0'))::uuid, 2, \
+                 '2025-02-01Z', '{\"n\": 1}', false, 0, false FROM generate_series(1, 150) n",
+        )
+        .await;
+    checked(&fixture).await;
+    copied(&fixture).await;
+    let deletions = "SELECT kind, right(key::text, 3) AS key, requested_at > '9000-01-01' AS always \
+                     FROM migration_deletions ORDER BY key";
+    assert_eq!(
+        rows(&fixture, deletions).await,
+        json!([
+            {"kind": "person", "key": "403", "always": false},
+            {"kind": "event", "key": "e25", "always": true},
+            {"kind": "event", "key": "e26", "always": false},
+            {"kind": "event", "key": "e28", "always": false},
+            {"kind": "event", "key": "e29", "always": false},
+        ])
+    );
+    let verify = async || {
+        let run = fixture.run(&["verify", "--format", "json"]).await;
+        assert!([0, 3, 4].contains(&run.code), "{} {}", run.code, run.said);
+        let found = common::findings(&run.report()).into_iter();
+        let found = found.filter(|f| f.contains(" persons ["));
+        found.collect::<Vec<_>>()
+    };
+    // Two persons have the same uuid there.
+    let found = verify().await;
+    assert!(
+        found.len() == 1 && found[0].starts_with("info"),
+        "{found:#?}"
+    );
+
+    change(
+        &fixture,
+        "UPDATE persons SET properties = properties || '{\"plan\": \"ours\"}' \
+             WHERE properties ? 'email'; \
+         UPDATE persons SET properties = properties - 'name' WHERE properties ? 'nested'; \
+         UPDATE groups SET properties = properties || '{\"name\": \"Ours\"}' WHERE type_index = 0; \
+         DELETE FROM static_cohort_members \
+             WHERE person_uuid = '00000000-0000-4000-8000-000000000402'",
+    )
+    .await;
+    fixture
+        .sql(
+            "UPDATE posthog_person SET properties = '{\"email\": \"new@customer.test\", \"plan\": \"basic\"}' \
+                 WHERE id = 1; \
+             UPDATE posthog_person SET properties = properties - 'nested' WHERE id = 2; \
+             UPDATE posthog_group SET group_properties = '{\"name\": \"Acme\", \"size\": 6}' WHERE id = 1; \
+             DELETE FROM posthog_cohortpeople WHERE id = 1; \
+             DELETE FROM posthog_person WHERE id IN (4, 5); \
+             INSERT INTO posthog_person (id, uuid, team_id, created_at, properties, is_identified, version, is_deleted) VALUES \
+                 (20, '00000000-0000-4000-8000-000000000420', 1, '2026-02-01Z', '{\"again\": 1}', false, 0, false), \
+                 (21, '00000000-0000-4000-8000-000000000421', 1, '2026-02-01Z', '{\"split\": 1}', false, 0, false); \
+             UPDATE posthog_persondistinctid SET person_id = 20 WHERE id = 7; \
+             UPDATE posthog_persondistinctid SET person_id = 21 WHERE id = 2",
+        )
+        .await;
+    common::clickhouse(
+        &fixture.name,
+        "SYSTEM START MERGES person_static_cohort; \
+         ALTER TABLE person_static_cohort DELETE WHERE person_id = \
+         'a6e21b41-7154-5e34-ae20-47017c663318' SETTINGS mutations_sync = 1",
+    );
+    let found = verify().await;
+    for text in [
+        "blocker",
+        "another value",
+        "are not here",
+        "gone at the source",
+    ] {
+        assert!(found.iter().any(|f| f.contains(text)), "{text}: {found:#?}");
+    }
+
+    let run = copied(&fixture).await;
+    let said = common::findings(&run.report());
+    let persons = rows(
+        &fixture,
+        "SELECT right(p.uuid::text, 3) AS uuid, p.properties, \
+             (SELECT array_agg(distinct_id ORDER BY distinct_id) FROM person_distinct_ids d \
+              WHERE d.person_id = p.id) AS ids \
+         FROM persons p WHERE team_id = 1 ORDER BY p.uuid",
+    );
+    assert_eq!(
+        persons.await,
+        json!([
+            {"uuid": "402", "properties": {"nothing": null, "$initial_utm_source": "ad"},
+             "ids": ["usér 🦔"]},
+            {"uuid": "420", "properties": {"again": 1}, "ids": ["copy"]},
+            {"uuid": "421", "properties": {"split": 1}, "ids": ["anon-1"]},
+            {"uuid": "318", "properties": {"email": "new@customer.test", "plan": "ours"},
+             "ids": ["alice"]},
+        ]),
+        "{said:#?}"
+    );
+    let group = rows(
+        &fixture,
+        "SELECT properties FROM groups WHERE type_index = 0",
+    )
+    .await;
+    assert_eq!(group, json!([{"properties": {"name": "Ours", "size": 6}}]));
+    // Two were removed there, and one here.
+    let members = rows(&fixture, "SELECT person_uuid FROM static_cohort_members").await;
+    assert_eq!(members, json!([]), "{said:#?}");
+    let found = verify().await;
+    // What somebody has changed here on purpose is asked about.
+    let expected = [
+        ("blocker", "Removed here on purpose"),
+        ("warning", "change it here"),
+    ];
+    for (severity, text) in expected {
+        let asked = |f: &&String| f.starts_with(severity) && f.contains(text);
+        assert_eq!(found.iter().filter(asked).count(), 1, "{found:#?}");
+    }
+    let others = found.iter().filter(|f| !f.starts_with("info")).count();
+    assert_eq!(others, expected.len(), "{found:#?}");
+
+    // So many at once look like a mistake.
+    fixture
+        .sql("DELETE FROM posthog_person WHERE id > 1000")
+        .await;
+    let count = "SELECT count(*) FROM persons WHERE team_id = 2 AND properties ? 'n'";
+    let found = common::findings(&copied(&fixture).await.report());
+    assert!(
+        found
+            .iter()
+            .any(|f| f.starts_with("blocker persons") && f.contains("--allow-many")),
+        "{found:#?}"
+    );
+    assert_eq!(rows(&fixture, count).await, json!([{"count": 150}]));
+    let run = fixture.run(&["copy", "--allow-many-deletes"]).await;
+    assert!([0, 3, 4].contains(&run.code), "{} {}", run.code, run.said);
+    assert_eq!(rows(&fixture, count).await, json!([{"count": 0}]));
+}
+
+/// Insights and flags are also compared over HTTP, if asked for.
+#[tokio::test]
+async fn verify_asks_both_servers() {
+    use wiremock::matchers::{body_partial_json, header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let mut fixture = Fixture::new("copy_servers").await;
+    checked(&fixture).await;
+    copied(&fixture).await;
+    let (old, new) = (MockServer::start().await, MockServer::start().await);
+    let json = |body: Value| ResponseTemplate::new(200).set_body_json(body);
+    for (server, preflight) in [
+        (&old, json!({"django": true})),
+        (&new, json!({"initiated": true})),
+    ] {
+        Mock::given(path("/_preflight/"))
+            .respond_with(json(preflight))
+            .mount(server)
+            .await;
+        let trends = json!({"query": {"kind": "TrendsQuery", "dateRange":
+            {"date_from": "2026-01-01", "date_to": "2026-01-31"}}});
+        let count = if std::ptr::eq(server, &old) { 5 } else { 4 };
+        Mock::given(method("POST"))
+            .and(path("/api/environments/1/query/"))
+            .and(header("authorization", "Bearer phx_fixture"))
+            .and(body_partial_json(trends))
+            .respond_with(json(
+                json!({"results": [{"data": [1, count], "label": "x"}]}),
+            ))
+            .with_priority(1)
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/environments/1/query/"))
+            .respond_with(json(json!({"results": []})))
+            .mount(server)
+            .await;
+    }
+    // "groups" is on for a part, and this server says it is on with another payload.
+    let answer = json!({"errorsWhileComputingFlags": false, "flags": {
+        "oldest": {"enabled": true, "variant": "strange", "metadata": {"payload": null}}}});
+    Mock::given(path("/flags/"))
+        .respond_with(json(answer))
+        .mount(&old)
+        .await;
+    let verify = async |fixture: &Fixture| {
+        let args = [
+            "verify",
+            "--format",
+            "json",
+            "--old-flags",
+            "--from",
+            "2026-01-01",
+            "--to",
+        ];
+        let run = fixture.run(&[&args[..], &["2026-01-31"]].concat()).await;
+        assert!([0, 3, 4].contains(&run.code), "{} {}", run.code, run.said);
+        common::findings(&run.report())
+    };
+    let has = |found: &[String], text: &str| {
+        assert!(found.iter().any(|f| f.contains(text)), "{text}: {found:#?}");
+    };
+    let found = verify(&fixture).await;
+    has(&found, "were not compared: that needs");
+    has(&found, "the old server was not asked");
+
+    fixture.set("MIGRATE_SOURCE_API_URL", &old.uri());
+    fixture.set("MIGRATE_SOURCE_API_KEY", "phx_fixture");
+    fixture.set("MIGRATE_TARGET_API_URL", &new.uri());
+    let found = verify(&fixture).await;
+    has(&found, "blocker insight numbers [] give other numbers");
+    has(&found, "than the old server");
+    let asked = old.received_requests().await.unwrap();
+    let flags = asked.iter().filter(|r| r.url.path() == "/flags/");
+    for request in flags {
+        let body: Value = request.body_json().unwrap();
+        assert!(body.get("$anon_distinct_id").is_none(), "{body}");
+    }
+
+    // The public name can lead to the new instance by now.
+    fixture.set("MIGRATE_SOURCE_API_URL", &new.uri());
+    has(&verify(&fixture).await, "is not a PostHog");
+}

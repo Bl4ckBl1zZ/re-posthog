@@ -289,20 +289,18 @@ export function DataTable<Row>({
             <td
               key={column.id}
               role={role('cell')}
+              data-label={isMoved ? column.header : undefined}
               style={phone ? phone.place(column) : isVirtual ? { height: ROW_HEIGHT } : undefined}
               className={cx(
                 'px-3 align-middle',
                 isVirtual ? 'truncate' : !phone && 'py-1.5',
                 phone && 'min-w-0 self-center',
-                isMoved && 'flex items-baseline gap-1.5 pt-0.5 pl-4 text-xs wrap-anywhere',
+                // The label is drawn by CSS, so that a cell without content is empty and goes out of sight.
+                isMoved &&
+                  "flex items-baseline gap-1.5 pt-0.5 pl-4 text-xs wrap-anywhere before:shrink-0 before:text-muted before:content-[attr(data-label)/''] empty:sr-only",
                 column.align === 'right' && 'text-right tabular-nums',
               )}
             >
-              {isMoved && (
-                <span aria-hidden className="shrink-0 text-muted">
-                  {column.header}
-                </span>
-              )}
               {position === 0 && rowLink ? (
                 <Link {...rowLink(row)} className="after:absolute after:inset-0 focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-accent">
                   {column.cell(row)}

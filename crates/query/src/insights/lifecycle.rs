@@ -6,9 +6,10 @@ use serde_json::{Value, json};
 
 use super::actors::Selection;
 use super::nodes::Node;
-use super::places::{Common, has_group, int};
+use super::places::{Common, MAX_BITS, bits, has_group, int, listed};
 use super::range::Range;
 use super::{Insight, Made, bad, hogql, number, read, resolved};
+use crate::filters::wrong;
 use crate::hogql::Error;
 use crate::hogql::ast::{CompareOp, Query};
 use crate::hogql::build::*;
@@ -56,28 +57,29 @@ impl Lifecycle {
             Some(group) => field([format!("group_{group}"), "created_at".to_owned()]),
             None => field(["person", "created_at"]),
         };
-        let index = range.place(base, time())?;
+        let count = range.buckets().map_err(wrong)?.len() + 1;
+        let place = range.place(base, time())?;
+        // The interval before the first one is -1.
+        let active = match count <= MAX_BITS {
+            true => {
+                let shifted = expr_template("{place} + 1", &[("place", place)])?;
+                let list = listed(bits(shifted, None)?, count)?;
+                expr_template("arrayMap(i -> i - 1, {list})", &[("list", list)])?
+            }
+            false => call("arraySort", [call("groupUniqArray", [place])]),
+        };
         let mut query = select([
             self.common.actor()?.named("actor_id"),
             range.place(base, call("min", [created]))?.named("created"),
-            call("arraySort", [call("groupUniqArray", [index])]).named("active"),
+            active.named("active"),
         ])
         .from("events")
         // The interval before the first one says who returned.
         .filter(compare(CompareOp::GtEq, time(), range.moved(base, -1)))
         .filter(compare(CompareOp::Lt, time(), end))
-        // Without a person there is no life to speak of.
-        .filter(compare(
-            CompareOp::NotEq,
-            call(
-                "ifNull",
-                [
-                    call("toString", [property("$process_person_profile")]),
-                    "".into(),
-                ],
-            ),
-            "false",
-        ))
+        // Without a person there is no life to speak of. The mode is `full` unless the
+        // event said `$process_person_profile: false`.
+        .filter(eq(field(["person_mode"]), "full"))
         .group_by([field(["actor_id"])]);
         // As in PostHog, only the first series is shown, but the events must fit all.
         for series in &self.series {
@@ -134,7 +136,8 @@ pub(super) async fn run(insight: &Insight<'_>, node: &Value) -> Result<QueryResp
     let query = select([
         place().named("place"),
         field(["status"]).named("status"),
-        call("uniqExact", [field(["actor_id"])]).named("people"),
+        // Everyone has a status in an interval only once.
+        call("count", []).named("people"),
     ])
     .from_query(
         lifecycle.statuses(insight, &range).map_err(hogql)?,

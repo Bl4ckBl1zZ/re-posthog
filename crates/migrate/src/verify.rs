@@ -1,12 +1,19 @@
 //! `migrate verify`: compares what was copied with the source, after `migrate copy`.
 //!
 //! - Counts: every row that was read is there or was left out for a reason, and still is.
-//! - Persons: a sample of each environment, with ids and properties.
+//! - Content: every copied row is as it was written, and secrets can be opened. See [`rows`].
+//! - Persons: every one, with ids and properties. See [`persons`].
 //! - Flags: the same evaluator with the rows of the source and with those of the target.
-//! - Insights: every one that was saved is there with a query.
+//!   If asked for, also those of the old server.
+//! - Insights: every one that was saved is there with a query, and gives the same numbers
+//!   for a time that is over. See [`api`].
 //! - What sends messages: still off, so that nobody gets one twice.
 //!
 //! Events and recordings are compared by their own copy.
+
+mod api;
+mod persons;
+mod rows;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
@@ -16,7 +23,7 @@ use app_flags::evaluate::{self, Evaluation, Selection, Stored, Subject};
 use app_flags::matching::{Settings, person_created_at_key};
 use app_flags::model::{CohortRow, Definitions, FlagRow};
 use app_flags::store::{Deadline, read_stored};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -31,13 +38,24 @@ use crate::report::{Found, Report, Section};
 use crate::source::{Source, SourceError, ident};
 
 pub const STEP: &str = "verify";
-/// Persons of each environment that are compared.
+/// Persons of each environment for whom flags are evaluated.
 const SAMPLE: i64 = 300;
+
+/// What the person at the terminal has asked for.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// The days for which insights are compared, in the time of the project.
+    pub from: Option<NaiveDate>,
+    pub to: Option<NaiveDate>,
+    /// Ask the old server for the results of flags too.
+    pub old_flags: bool,
+}
 
 pub async fn run(
     config: &Config,
     source: &Source,
     target: &TargetProgress,
+    options: &Options,
     say: &Say,
 ) -> Result<Report, CopyError> {
     let started = Utc::now();
@@ -51,6 +69,7 @@ pub async fn run(
     target.forget(&[STEP]).await?;
     for (id, title) in [
         ("counts", "Rows"),
+        ("content", "Content of rows"),
         ("persons", "Persons"),
         ("flags", "Results of flags"),
         ("insights", "Insights"),
@@ -60,9 +79,10 @@ pub async fn run(
         let mut section = Section::new(id, title);
         match id {
             "counts" => counts(&ctx, target, &mut section).await?,
-            "persons" => persons(&ctx, target, &mut section).await?,
-            "flags" => flags(&ctx, target, &mut section).await?,
-            "insights" => insights(&ctx, target, &mut section).await?,
+            "content" => rows::compare(&ctx, target, &mut section).await?,
+            "persons" => persons::compare(&ctx, target, &mut section).await?,
+            "flags" => flags(&ctx, target, options, &mut section).await?,
+            "insights" => insights(&ctx, target, options, &mut section, say).await?,
             _ => sending(target, &mut section).await?,
         }
         let unit = Unit {
@@ -229,95 +249,6 @@ async fn sample(ctx: &Ctx<'_>, team: i64) -> Result<Vec<Sampled>, SourceError> {
             })
         });
     Ok(rows.flatten().collect())
-}
-
-async fn persons(
-    ctx: &Ctx<'_>,
-    target: &TargetProgress,
-    section: &mut Section,
-) -> Result<(), CopyError> {
-    let mut rows = Vec::new();
-    for (team, ..) in teams(target).await? {
-        let Some(sample) = answer(section, "persons", sample(ctx, team).await)? else {
-            continue;
-        };
-        let uuids: Vec<Uuid> = sample.iter().map(|person| person.uuid).collect();
-        let ids: Vec<Option<String>> = sample.iter().map(|p| p.distinct_id.clone()).collect();
-        // By uuid, or by the id if the person was merged into another one here.
-        let found: Vec<(Uuid, Option<Value>, bool)> = sqlx::query_as(
-            "SELECT w.uuid, coalesce(p.properties, m.properties), \
-             w.distinct_id IS NULL OR d.person_id IS NOT DISTINCT FROM coalesce(p.id, m.id) \
-             FROM unnest($2::uuid[], $3::text[]) w (uuid, distinct_id) \
-             LEFT JOIN persons p ON p.team_id = $1 AND p.uuid = w.uuid \
-             LEFT JOIN merged_persons g ON g.team_id = $1 AND g.uuid = w.uuid \
-             LEFT JOIN persons m ON m.team_id = $1 AND m.id = g.person_id \
-             LEFT JOIN person_distinct_ids d ON d.team_id = $1 AND d.distinct_id = w.distinct_id",
-        )
-        .bind(team)
-        .bind(&uuids)
-        .bind(&ids)
-        .fetch_all(target.pool())
-        .await?;
-        let found: HashMap<Uuid, (Option<Value>, bool)> = { found }
-            .into_iter()
-            .map(|(uuid, p, ok)| (uuid, (p, ok)))
-            .collect();
-        let (mut lost, mut detached) = (Vec::new(), Vec::new());
-        let (mut lacking, mut other) = (Vec::new(), Vec::new());
-        // Two persons can have the same uuid there, and are one here.
-        let mut seen = HashMap::new();
-        for person in &sample {
-            *seen.entry(person.uuid).or_insert(0) += 1;
-        }
-        for person in &sample {
-            let Some((Some(here), is_same)) = found.get(&person.uuid) else {
-                lost.push(person.uuid);
-                continue;
-            };
-            if !is_same {
-                detached.push(person.uuid);
-            }
-            if person.properties.keys().any(|key| here.get(key).is_none()) {
-                lacking.push(person.uuid);
-            } else if seen[&person.uuid] == 1
-                && person
-                    .properties
-                    .iter()
-                    .any(|(key, value)| here.get(key) != Some(value))
-            {
-                other.push(person.uuid);
-            }
-        }
-        rows.push(vec![
-            json!(team),
-            json!(sample.len()),
-            json!(lost.len()),
-            json!(detached.len()),
-            json!(lacking.len()),
-            json!(other.len()),
-        ]);
-        let item = format!("environment {team}");
-        let reason = "persons of the sample are not here. New ones since the copy, or deleted \
-                      here? `migrate copy` brings them";
-        section.block("persons", &item, reason, Found::of(&lost));
-        let reason = "persons of the sample do not have their distinct id here";
-        section.block("persons", &item, reason, Found::of(&detached));
-        let reason = "persons of the sample lack a property that they have at the source";
-        section.block("persons", &item, reason, Found::of(&lacking));
-        let reason = "persons of the sample have another value here. A property that changed at the \
-                      source after the first copy keeps its older value until an event sets it";
-        section.warn("persons", &item, reason, Found::of(&other));
-    }
-    let columns = [
-        "environment",
-        "compared",
-        "not here",
-        "without their id",
-        "lack a property",
-        "another value",
-    ];
-    section.table("Sample of persons", &columns, rows);
-    Ok(())
 }
 
 type Rows = (Vec<FlagRow>, Vec<CohortRow>);
@@ -549,10 +480,25 @@ fn active_only(definitions: &Definitions) -> Selection {
 async fn flags(
     ctx: &Ctx<'_>,
     target: &TargetProgress,
+    options: &Options,
     section: &mut Section,
 ) -> Result<(), CopyError> {
+    /// Persons of each environment for whom the old server is asked.
+    const ASKED: usize = 50;
     let pool = target.pool();
     let mut table = Vec::new();
+    let mut servers = None;
+    if options.old_flags {
+        servers = api::servers(ctx.config, section).await?;
+        if servers.is_none() {
+            let reason =
+                "the old server was not asked for flags: that needs MIGRATE_SOURCE_API_URL";
+            section.warn("flags", "", reason, 1);
+        }
+    }
+    let sql = "SELECT id, api_token FROM teams";
+    let tokens: Vec<(i64, String)> = sqlx::query_as(sql).fetch_all(pool).await?;
+    let tokens: HashMap<i64, String> = tokens.into_iter().collect();
     for (team, project, timezone) in teams(target).await? {
         let (old_flags, old_cohorts) = source_rows(ctx, team, project).await?;
         let (new_flags, new_cohorts) = target_rows(pool, team, project).await?;
@@ -586,6 +532,8 @@ async fn flags(
         };
         let mut different: BTreeMap<i64, Vec<Uuid>> = BTreeMap::new();
         let mut compared = 0;
+        let mut at_server: BTreeMap<String, Vec<Uuid>> = BTreeMap::new();
+        let (mut asked, mut silent) = (0, 0_i64);
         for person in &sample {
             let Some(distinct_id) = person.distinct_id.clone() else {
                 continue;
@@ -620,6 +568,28 @@ async fn flags(
                 return Err(CopyError::Stop("the target could not read a person".into()));
             }
             let after = evaluate::evaluate(&new, &selection, &subject, &needs, &stored, settings);
+            if let Some((server, _)) = servers.as_ref().filter(|_| asked < ASKED) {
+                asked += 1;
+                let id = &subject.distinct_id;
+                match api::old_flags(ctx, server, &tokens[&team], id, &groups).await? {
+                    None => silent += 1,
+                    Some(before) => {
+                        for (index, outcome) in &after.flags {
+                            let flag = &new.flags[*index];
+                            let payload = json!(outcome.payload(flag));
+                            let variant = outcome.variant.as_deref();
+                            let now = api::result(outcome.enabled, variant, &payload);
+                            // Some are only for other SDKs, and not in the answer.
+                            if before.get(&flag.key).is_some_and(|result| *result != now) {
+                                at_server
+                                    .entry(flag.id.to_string())
+                                    .or_default()
+                                    .push(person.uuid);
+                            }
+                        }
+                    }
+                }
+            }
             let before = results(&old, before);
             let after = results(&new, after);
             compared += 1;
@@ -635,7 +605,14 @@ async fn flags(
             json!(new.flags.iter().filter(|flag| flag.active).count()),
             json!(compared),
             json!(different.len()),
+            json!(asked as i64 - silent),
         ]);
+        for (flag, persons) in at_server {
+            let reason = "gives another result here than the old server for persons of the sample";
+            section.block("flags", &format!("flag {flag}"), reason, Found::of(persons));
+        }
+        let reason = "requests for flags got no answer from the old server, or one with errors";
+        section.warn("flags", &item, reason, silent);
         for (flag, persons) in different {
             let reason = "gives another result here for persons of the sample. Changed since the \
                           copy, on either side? Then copy again or accept it";
@@ -653,6 +630,7 @@ async fn flags(
         "evaluated",
         "persons compared",
         "flags with another result",
+        "asked at the old server",
     ];
     section.table("Flags", &columns, table);
     Ok(())
@@ -661,17 +639,17 @@ async fn flags(
 async fn insights(
     ctx: &Ctx<'_>,
     target: &TargetProgress,
+    options: &Options,
     section: &mut Section,
+    say: &Say,
 ) -> Result<(), CopyError> {
     let sql = "SELECT i.id::bigint FROM posthog_dashboarditem i \
                WHERE NOT coalesce(i.deleted, false) AND i.saved ORDER BY i.id";
     let there: Vec<(i64,)> = ctx.pg("posthog_dashboarditem", sql).all().await?;
-    let sql = "SELECT id, coalesce(query->'source'->>'kind', query->>'kind', ''), \
-               coalesce(query->'source'->>'query', query->>'query') \
-               FROM insights WHERE deleted_at IS NULL";
-    let here: Vec<(i64, String, Option<String>)> =
-        sqlx::query_as(sql).fetch_all(target.pool()).await?;
-    let ids: HashSet<i64> = here.iter().map(|row| row.0).collect();
+    let sql = "SELECT team_id, id, coalesce(query->'source'->>'kind', query->>'kind', ''), query \
+               FROM insights WHERE deleted_at IS NULL ORDER BY id";
+    let here: Vec<api::Saved> = sqlx::query_as(sql).fetch_all(target.pool()).await?;
+    let ids: HashSet<i64> = here.iter().map(|row| row.1).collect();
     let teams: HashSet<i64> = teams(target)
         .await?
         .into_iter()
@@ -693,12 +671,15 @@ async fn insights(
     section.block("insights", "", reason, Found::of(&lost));
     let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
     let (mut empty, mut broken) = (Vec::new(), Vec::new());
-    for (id, kind, sql) in &here {
+    for (_, id, kind, query) in &here {
+        let sql = query["source"]["query"]
+            .as_str()
+            .or(query["query"].as_str());
         *kinds.entry(kind).or_default() += 1;
         if kind.is_empty() {
             empty.push(*id);
         }
-        if let Some(sql) = sql.as_ref().filter(|_| kind == "HogQLQuery")
+        if let Some(sql) = sql.filter(|_| kind == "HogQLQuery")
             && app_query::hogql::parse_query(sql).is_err()
         {
             broken.push(*id);
@@ -712,5 +693,8 @@ async fn insights(
         .into_iter()
         .map(|(kind, count)| vec![json!(kind), json!(count)]);
     section.table("Insights by kind", &["kind", "insights"], rows.collect());
-    Ok(())
+    // New ones of this instance have nothing to be compared with.
+    let there: HashSet<i64> = there.into_iter().map(|(id,)| id).collect();
+    let saved = here.into_iter().filter(|(_, id, ..)| there.contains(id));
+    api::insights(ctx, options, saved.collect(), section, say).await
 }

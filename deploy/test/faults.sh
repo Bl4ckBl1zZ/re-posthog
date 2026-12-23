@@ -123,6 +123,32 @@ another_installation_is_refused() {
   [[ $(analytics backups) == "$ids" ]] || fail 'backups were changed'
 }
 
+# The app ends itself after an error of the disk, and must come back.
+the_app_starts_again() {
+  local pid now _
+  # A backup pauses the app, which must not count as stopped by hand.
+  quietly analytics backup
+  load_for 1 "$WORK/acked"
+  for _ in {1..6}; do
+    pid=$(docker inspect -f '{{.State.Pid}}' "$(service app)")
+    [[ $pid -gt 1 ]] || fail "the app does not run: $(docker inspect -f '{{json .State}}' "$(service app)")"
+    docker run --rm --label job=rewrite --label lane=pack --memory 100m --pid host --cap-drop ALL --cap-add KILL --entrypoint bash \
+      "$POSTGRES_IMAGE" -c "kill -9 $pid"
+    for _ in {1..300}; do
+      now=$(docker inspect -f '{{.State.Pid}}' "$(service app)")
+      if [[ $now -gt 1 && $now != "$pid" && $(curl -s -o /dev/null -w '%{http_code}' "$URL/_ready") == 200 ]]; then break; fi
+      sleep 0.2
+    done
+  done
+  [[ $(docker inspect -f '{{.RestartCount}}' "$(service app)") -ge 5 ]] || fail 'the app was not started again'
+  # Restarts of the past are no reason to give up.
+  quietly analytics backup
+  quietly analytics restore "$(last_backup)" --keep-log --yes
+  if grep -q 'keeps crashing' "$WORK/out"; then fail 'counts old restarts'; fi
+  exactly_once
+  stored "$WORK/acked"
+}
+
 crash_loop_does_not_stop_an_update() {
   in_data 'echo 1 > /data/crash'
   docker restart "$(service app)" > /dev/null
@@ -136,4 +162,4 @@ crash_loop_does_not_stop_an_update() {
 }
 
 run_cases killed_backup_loses_no_recordings erased_data_leaves_the_backups wrong_clock_deletes_nothing retention_keeps_the_newest_complete \
-  a_much_smaller_backup_deletes_nothing growing_segment_is_copied another_installation_is_refused crash_loop_does_not_stop_an_update
+  a_much_smaller_backup_deletes_nothing growing_segment_is_copied another_installation_is_refused the_app_starts_again crash_loop_does_not_stop_an_update

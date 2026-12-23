@@ -10,10 +10,10 @@ repo=$(readlink -f "$(dirname "$0")/../..")
 T=$(mktemp -d /home/dev/.test-reference-XXXXXX)
 failed=0
 mkdir -p "$T"/{bin,state,slot,reference/out} "$T"/reference/stack/{compose,share} "$T"/repo/{tests,tools/test}/reference
-cp "$repo"/tests/reference/{services.txt,compose.override.yaml} "$T/repo/tests/reference/"
+cp "$repo"/tests/reference/{services.txt,stages.txt,small.yaml,compose.override.yaml} "$T/repo/tests/reference/"
 R=$T/repo/tools/test/reference/reference
 sed -e "s#^export PATH=.*#export PATH=$T/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin#" \
-  -e "s#/home/dev/reference#$T/reference#g" -e "s#/home/dev/state#$T/state#g" -e 's/^    sudo -n cp /    copy_stub /' \
+  -e "s#/home/dev/reference#$T/reference#g" -e "s#/home/dev/state#$T/state#g" \
   "$repo/tools/test/reference/reference" >"$R"
 if grep '/home/dev' "$R" | grep -vF "$T"; then echo "a real path is left, stopping"; exit 1; fi
 echo pass >"$T/repo/tools/test/reference/setup.py"
@@ -28,13 +28,18 @@ echo "\$*" >>$T/docker.log
 case "\$1 \$2" in
   "ps -aq" | "ps -q") cat $T/up 2>/dev/null ;;
   "volume ls") echo vol1 ;;
+  run\ *) [[ ! -e $T/full ]] || exit 1 ;;
   "rm -f") rm -f $T/up ;;
-  compose\ *) case "\$*" in *" up -d"*) echo c1 >$T/up ;; *" ps -q") echo c1 ;; esac ;;
+  compose\ *) case "\$*" in
+    *" up -d"*) echo c1 >$T/up ;;
+    *" ps -a --format {{.Service}}") printf '%s\n' web capture clickhouse worker ;;
+    *" exec -T redis7 "*) echo 2 >>$T/polls; if [[ \$(wc -l <$T/polls) -lt 3 ]]; then echo 1; else echo 0; fi ;;
+    *" ps -q" | *" ps -aq "*) echo c1 ;;
+  esac ;;
 esac
 exit 0
 X
-printf '#!/bin/bash\nexit 0\n' >"$T/bin/curl"
-printf '#!/bin/bash\n[[ ! -e %s/full ]]\n' "$T" >"$T/bin/copy_stub"
+printf '#!/bin/bash\n[[ "$*" != *http_code* ]] || echo 400\necho "curl $*" >>%s/docker.log\n' "$T" >"$T/bin/curl"
 cat >"$T/bin/dev" <<X
 #!/bin/bash
 export REWRITE_STATE=$T/slot REWRITE_FAKE_FREE_MB=$T/slot/free
@@ -139,5 +144,24 @@ set=(--set half)
 go 0; wait "$pid"
 check "the next run copies again" grep -q 'volume create' "$T/docker.log"
 check "  and then it is complete" test -e "$T/reference/half.json"
+
+set=(--stage load)
+: >"$T/docker.log"
+printf '#!/bin/bash\necho jobstart; bash %s stage ask; echo jobend\n' "$R" >"$T/job"
+go; wait "$pid"
+check "a run in stages" test $? = 0
+check "  starts only what the first needs" grep -qE 'small.yaml up .* capture ' "$T/docker.log"
+check "  and no replay" test -z "$(grep 'replay' "$T/docker.log")"
+check "  stops what the next does not need" grep -qE ' stop -t 30 capture worker$' "$T/docker.log"
+check "  when the worker has nothing left to do" test "$(wc -l <"$T/polls")" = 3
+check "  then starts the rest" grep -qE 'small.yaml up .* web proxy personhog-replica personhog-router$' "$T/docker.log"
+check "  and stops all" stopped
+bash "$R" stage ask >/dev/null 2>&1
+check "a stage without a run is refused" test $? = 2
+: >"$T/docker.log"
+printf '#!/bin/bash\necho jobstart; bash %s stage databases; echo jobend\n' "$R" >"$T/job"
+go; wait "$pid"
+check "a stage without web" grep -qE 'small.yaml up .* clickhouse kafka kafka-init objectstorage$' "$T/docker.log"
+check "  does not wait for web" test "$(grep -c '^curl .*_health' "$T/docker.log")" = 1
 exit "$failed"
 }

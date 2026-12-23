@@ -100,7 +100,7 @@ impl EmptyDatabase {
         create.execute().await.unwrap();
         config.database.clone_from(&name);
         let clickhouse = ClickHouse::new(config).unwrap();
-        app_core::schema::migrate_clickhouse(&clickhouse)
+        app_core::schema::migrate_clickhouse(&context.postgres, &clickhouse)
             .await
             .unwrap();
         Self {

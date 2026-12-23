@@ -31,6 +31,13 @@ Settings, from the environment or a file given with --config (the environment wi
                  _FLAGS_SECRET_KEYS, _SITE_URL, ...
                                       settings of PostHog by their own name; or give its
                                       .env file with --source-env
+  MIGRATE_SOURCE_API_URL              address of the old server, for `verify`. Not the public
+                                      name if that leads to the new one by then
+  MIGRATE_SOURCE_API_KEY              personal API key of the old instance that may read all
+                                      projects, to compare the numbers of insights
+  MIGRATE_TARGET_API_URL [http://127.0.0.1:<port of LISTEN>], MIGRATE_TARGET_API_KEY
+                                      the same for the new server. Keys that were copied work
+                                      there too, so the second one is seldom needed
   MIGRATE_MAX_THREADS [2], MIGRATE_MAX_MEMORY_MB [1024], MIGRATE_QUERY_SECONDS [120]
                                       limits of each query at the source
   MIGRATE_COUNT_SECONDS [20]          limit of one count in Postgres, up to 60
@@ -150,6 +157,14 @@ pub struct SourceKeys {
     pub flags_secret_keys: Vec<Secret>,
 }
 
+/// A server that answers over HTTP.
+#[derive(Debug, Clone)]
+pub struct Api {
+    /// Without a slash at the end.
+    pub url: String,
+    pub key: Option<Secret>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub source_name: String,
@@ -163,6 +178,8 @@ pub struct Config {
     pub source_site_url: Option<String>,
     /// The new instance. None: only a first look at the source.
     pub target: Option<app_core::config::Config>,
+    pub source_api: Option<Api>,
+    pub target_api: Option<Api>,
     pub limits: Limits,
     settings: Settings,
 }
@@ -435,6 +452,27 @@ impl Config {
             ),
             bytes_per_second: megabytes("MIGRATE_COPY_MB_PER_SECOND", default.bytes_per_second)?,
         };
+        let api = |prefix: &str, default: Option<String>| -> Result<Option<Api>, ConfigError> {
+            let name = format!("{prefix}_URL");
+            let Some(url) = settings.get(&name).map(str::to_owned).or(default) else {
+                return Ok(None);
+            };
+            let (url, login, _) = split_login(&name, &url)?;
+            if login.is_some() {
+                return Err(invalid(&name, "must not have a login"));
+            }
+            let key = settings.get("MIGRATE_SOURCE_API_KEY");
+            let key = settings.get(&format!("{prefix}_KEY")).or(key);
+            Ok(Some(Api {
+                url: url.trim_end_matches('/').to_owned(),
+                key: key.map(Secret::new),
+            }))
+        };
+        let source_api = api("MIGRATE_SOURCE_API", None)?;
+        let port = { target.as_ref() }
+            .and_then(|target| target.listen.rsplit_once(':'))
+            .map(|(_, port)| format!("http://127.0.0.1:{port}"));
+        let target_api = api("MIGRATE_TARGET_API", port)?;
         Ok(Self {
             source_name: settings
                 .get("MIGRATE_SOURCE_NAME")
@@ -452,6 +490,8 @@ impl Config {
             },
             source_site_url: settings.posthog("SITE_URL").map(str::to_owned),
             target,
+            source_api,
+            target_api,
             limits,
             settings,
         })
@@ -483,6 +523,9 @@ impl Config {
             "MIGRATE_LISTING_SECONDS",
             "MIGRATE_WAIT_SECONDS",
             "MIGRATE_COPY_",
+            // Only for `verify`, which saves no answers.
+            "MIGRATE_SOURCE_API_",
+            "MIGRATE_TARGET_API_",
         ];
         let ours = self.settings.ours.iter();
         let ours = ours.filter(|(name, _)| !limits.iter().any(|limit| name.starts_with(limit)));
@@ -541,6 +584,9 @@ impl Config {
             if let Some(s3) = &target.s3 {
                 secrets.push(s3.secret_access_key.0.clone());
             }
+        }
+        for api in [&self.source_api, &self.target_api].into_iter().flatten() {
+            secrets.extend(api.key.iter().map(|key| key.expose().to_owned()));
         }
         secrets.push(self.clickhouse.password.expose().into());
         for store in &self.stores {

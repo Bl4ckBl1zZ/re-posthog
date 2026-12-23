@@ -31,7 +31,7 @@ const REPLAY: &str = "CREATE TABLE IF NOT EXISTS standin_replay (team_id Int64, 
 
 async fn migrate(app: &Shared) -> Result<()> {
     schema::migrate_postgres(&app.postgres).await?;
-    schema::migrate_clickhouse(&app.clickhouse).await?;
+    schema::migrate_clickhouse(&app.postgres, &app.clickhouse).await?;
     app.clickhouse.statement(REPLAY).execute().await?;
     Ok(())
 }

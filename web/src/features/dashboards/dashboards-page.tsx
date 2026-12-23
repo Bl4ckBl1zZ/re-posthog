@@ -89,7 +89,7 @@ export function DashboardsPage() {
               id: 'tags',
               header: 'Tags',
               belowOnPhone: true,
-              cell: ({ tags }) => (
+              cell: ({ tags }) => tags.length > 0 && (
                 <span className="flex flex-wrap gap-1">
                   {tags.map((tag) => (
                     <Badge key={tag}>{tag}</Badge>

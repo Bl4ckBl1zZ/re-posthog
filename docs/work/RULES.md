@@ -8,7 +8,10 @@ Speed first. No pull requests, no waiting for CI, no review rounds, no planted b
 - Conflicts in `Cargo.lock`, `web/openapi.json`, `web/src/api/schema.d.ts`: take either side, then
   regenerate (`tools/generate-api`) and commit. You may add dependencies and routes yourself.
 - Edit files outside your part only if you must, and keep it small.
-- Migrations: use the number you were given.
+- Migrations: use the number you were given. In ClickHouse only add columns, indexes and tables:
+  `DROP`, `MATERIALIZE`, `UPDATE` and changed types rewrite every part, also with `IF EXISTS`.
+  A lane whose `events` has an index `ai_trace_id_index` has an old form of 0006: run
+  `dev lane-db <lane> reset` once.
 - Write the tests that show the feature works (success, bad input, no access, other project).
   Run only the tests of your own part. If a test of somebody else fails, say so and go on.
 - One heavy job at a time per lane: `wsl -d rewrite -e dev run --mem 3 <lane> <worktree> -- <cmd>`.
@@ -28,9 +31,9 @@ Postgres: 0010 copy of app data; 0011 definitions; 0012 insights;
 actions; 0023 dashboards; 0024 alerts; 0025 early access;
 0026 destinations; 0027 cohort_fingerprints; 0028 cohort_history; 0029 event_retention;
 0030 error_spikes; 0031 recording_unknown_parts; 0032 repeated_flag_changes; 0033 person_search;
-0034 migration_paused; the next free one is 0035: push the line here before you use it.
+0034 migration_paused; 0035 destination_pause; 0036 disk_log; the next free one is 0037: push the line here before you use it.
 ClickHouse: 0004 error tracking; 0005 logs; 0006 AI; 0007 insights speed; 0008 web analytics;
-0009 person and group index; the next free one is 0010.
+0009 person and group index; 0010 other `$` properties (N1); the next free one is 0011.
 Files have the number and a name; add ClickHouse ones to `crates/core/src/schema.rs`.
 
 ## Where things go
@@ -45,6 +48,11 @@ Files have the number and a name; add ClickHouse ones to `crates/core/src/schema
 Two places, both good. Take the one with the shorter queue:
 - PC: `wsl -d rewrite -e dev run --mem 3 <lane:port> '<path>' -- <cmd>`, 4 slots
   (`dev slot --status`). First choice for small checks: your build folder is still there.
+- Slots go to who waits longest; now that can be 30 minutes and more. A time limit belongs
+  inside the job (`dev run ... -- timeout 15m <cmd>`), never around `dev run`: there it counts the
+  waiting too, kills the job before it starts, and the place in the queue is lost. Same for the
+  limit of the tool you start it with: run it in the background. A new lane needs
+  `dev lane-db <lane:port> create` first.
 - VM (closed since 23 December, 04:00: the hours are used up, everything runs in local slots): `wsl -d rewrite -e dev boat-run <lane:port> '<path>' -- <cmd>`, 8 cores each
   (`dev boat-run --status`). For whole suites, large data and browsers. The hours are limited, so
   no trial runs there: check first that it compiles. Never --start or --stop. The VM gets the

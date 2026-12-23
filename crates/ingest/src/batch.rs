@@ -850,6 +850,10 @@ impl Consumer {
 
 /// What a warning says about its event. Not who sent it.
 fn sample(event: &CapturedEvent) -> serde_json::Value {
+    if event.event == CapturedEvent::REFUSED {
+        // Made by capture, which leaves out what was in the event.
+        return serde_json::from_str(event.properties.get()).unwrap_or_default();
+    }
     json!({
         "uuid": event.uuid, "event": rules::event_name(event), "timestamp": event.timestamp,
     })

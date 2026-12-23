@@ -72,6 +72,33 @@ pub(super) fn count_operator(name: Option<&str>) -> Result<CompareOp, Error> {
     })
 }
 
+/// So many places fit into the bits of a number.
+pub(super) const MAX_BITS: usize = 63;
+
+/// The places in which an actor was, as bits of one number. Much faster than a list, and
+/// 500,000 actors need a few MB. Places must be from 0 to below [`MAX_BITS`].
+pub(super) fn bits(place: Expr, condition: Option<Expr>) -> Result<Expr, Error> {
+    // A shift to the right of the highest bit, since a small number has too few bits to
+    // shift it to the left.
+    let bit = expr_template(
+        "bitShiftRight(4611686018427387904, 62 - {place})",
+        &[("place", place)],
+    )?;
+    Ok(match condition {
+        Some(condition) => call("groupBitOrIf", [bit, condition]),
+        None => call("groupBitOr", [bit]),
+    })
+}
+
+/// The sorted list of the places in [`bits`], of which there are `count` at most.
+pub(super) fn listed(bits: Expr, count: usize) -> Result<Expr, Error> {
+    let count = Expr::from(count as i64);
+    expr_template(
+        "arrayFilter(i -> bitTest({bits}, i) = 1, range(0, {count}))",
+        &[("bits", bits), ("count", count)],
+    )
+}
+
 /// Whole numbers from ClickHouse.
 pub(super) fn int(value: &Value) -> i64 {
     value.as_i64().unwrap_or(0)

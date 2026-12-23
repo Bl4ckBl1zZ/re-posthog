@@ -41,6 +41,13 @@ sessions, lifecycle, stickiness and others. `zone` asks some of them, and HogQL,
 while the project is in New York, where the clocks changed in that time.
 `--only` shows the paths with one of these words, so that one area can be tested.
 
+`--kind mixed` sends the traffic of `mixed.py`: merges in the middle, properties of mixed
+types, time zones, a change of the clock, an experiment, web analytics. The sections for it
+are `wide` (chosen insights), `random` (options by chance, from a fixed seed), `people` (who
+is behind a data point), `web` and `experiments`, all in `wide.py`. The project's time zone
+and first day of the week change while they are asked. A question that PostHog refuses is
+stored as refused, and then not compared.
+
 After a change to `traffic.py` or `definitions.py` the snapshots must be recorded
 again with the real PostHog.
 
@@ -48,6 +55,15 @@ again with the real PostHog.
 
     bash tools/test/reference/reference run --fresh -- \
       python3 -I tests/differential/diff.py collect --to /home/dev/reference/main.json -o /tmp/posthog.json.gz
+
+For the sections of `wide.py`, with less memory and in parts that a stop does not lose:
+
+    bash tools/test/reference/reference run --set four --fresh --stage load -- \
+      bash tests/differential/record /home/dev/reference/parts /tmp/seed4.json.gz \
+      --kind mixed --seed 4 --events 10000 --ns u~ --sections events,persons,groups,wide,random,people,web
+
+After a stop, the same without `--fresh`, and `--stage` with the first stage that has no
+`.done` in that folder. If that is `load`, empty the folder and keep `--fresh`.
 
 `diff.py both --a ... --b ...` sends to both at once. `tests/reference/README.md`
 describes the reference itself.

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Does the shared session keep its order, go on after a stop, and survive a failed step?
+# With stand-ins for everything it calls:   bash tests/reference/test_session.sh
+# shellcheck disable=SC2016  # expanded in the stand-ins
+set -uo pipefail
+repo=$(readlink -f "$(dirname "$0")/../..")
+T=$(mktemp -d /home/dev/.test-session-XXXXXX)
+trap 'rm -rf "${T:?}"' EXIT
+mkdir -p "$T"/{bin,repo/tests/reference,repo/tests/differential,repo/tools/test/reference}
+cp "$repo/tests/reference/session" "$T/repo/tests/reference/"
+export LOG=$T/log T PATH=$T/bin:$PATH
+stub() { printf '#!/bin/bash\n%s\n' "$2" >"$1"; chmod +x "$1"; }
+stub "$T/repo/tools/test/reference/reference" 'echo "reference $*" | sed "s/ -- .*//" >>"$LOG"; if [[ $1 == run ]]; then while [[ $1 != -- ]]; do shift; done; shift; "$@"; fi'
+stub "$T/repo/tests/differential/record" 'echo record >>"$LOG"; [[ ! -e $T/no-events ]] || exit 3; touch "$1"/{load,prepare}.done; echo x >"$2"; exit 1'
+stub "$T/bin/dev" 'echo "export LANE=$2"'
+stub "$T/bin/python3" 'echo "${*: -2}" >>"$LOG"'
+stub "$T/move" 'echo "move $WHOLE_MOVE ${WHOLE_MOVE_FRESH:-} $LANE" >>"$LOG"; [[ $(cat "$T/break" 2>/dev/null) != "$WHOLE_MOVE" ]]'
+stub "$T/mirror" 'echo "mirror $LANE" >>"$LOG"; [[ $(cat "$T/break" 2>/dev/null) != the-test ]]'
+failed=0
+go() { : >"$LOG"; MOVE=$T/move MIRROR=$T/mirror bash "$T/repo/tests/reference/session" "$T/folder" "$@" >"$T/out" 2>&1; }
+check() { # name, wanted code, found code, wanted log
+  if [[ $2 == "$3" && $(tr '\n' ';' <"$LOG") == "$4" ]]; then echo "ok   $1"; else echo "FAIL $1: $3, $(tr '\n' ';' <"$LOG")"; cat "$T/out"; failed=1; fi
+}
+start="reference run --set rehearsal --fresh --stage load;record;reference stage rehearsal;--only-recordings 12;reference stage databases;move copy 1 g;reference stage ingest;move mirror  g;mirror ingest:22600;"
+rest="reference stage databases;move history  g;reference stage verify;move ask  g;reference stage ingest;move finish  g;"
+go --fresh; check "everything, in order" 0 $? "$start$rest"
+go; check "nothing twice" 0 $? "reference run --set rehearsal --stage databases;"
+go --fresh; check "not fresh over an old session" 2 $? ""
+
+rm -r "$T/folder"; echo history >"$T/break"
+go --fresh; check "a failed move" 1 $? "${start}reference stage databases;move history  g;"
+rm "$T/break"
+go; check "  goes on where it was" 0 $? "reference run --set rehearsal --stage databases;$rest"
+
+rm -r "$T/folder"; echo the-test >"$T/break"
+go --fresh; check "the move does not need the mirror test" 1 $? "$start$rest"
+rm "$T/break"
+
+rm -r "$T/folder"; touch "$T/no-events"
+go --fresh; check "nothing without events" 1 $? "reference run --set rehearsal --fresh --stage load;record;"
+exit "$failed"

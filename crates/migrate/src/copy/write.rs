@@ -83,6 +83,52 @@ impl Target {
             .await?;
         Ok(count)
     }
+
+    /// Rows that are not as they were written, by column. Only reads.
+    pub async fn changed(
+        &self,
+        target: &TargetProgress,
+    ) -> Result<BTreeMap<String, Vec<String>>, CopyError> {
+        let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let sql = format!(
+            "SELECT c.key, c.columns, (SELECT to_jsonb(t)::text FROM {0} t, \
+                 jsonb_populate_record(null::{0}, c.key::jsonb) k WHERE {1} LIMIT 1) \
+             FROM migration_copied c WHERE c.source = $1 AND c.entity = $2 AND c.key > $3 \
+             ORDER BY c.key LIMIT 1000",
+            quoted(self.table),
+            same_key(self)
+        );
+        let mut after = String::new();
+        loop {
+            let page: Vec<(String, Value, Option<String>)> =
+                sqlx::query_as(AssertSqlSafe(sql.clone()))
+                    .bind(target.source())
+                    .bind(self.entity)
+                    .bind(&after)
+                    .fetch_all(target.pool())
+                    .await?;
+            let Some(last) = page.last() else { break };
+            after.clone_from(&last.0);
+            for (key, columns, row) in page {
+                // `missing` counts those that are not there.
+                let Some(row) = row else { continue };
+                let row = parse(&row)?;
+                for (name, written) in columns.as_object().into_iter().flatten() {
+                    if *written != json!(hash(row.get(name).unwrap_or(&Value::Null))) {
+                        out.entry(name.clone()).or_default().push(short_key(&key));
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// `{"id":5}` as `5`.
+fn short_key(key: &str) -> String {
+    let parts = parse(key).unwrap_or_default();
+    let parts: Vec<String> = parts.values().map(super::row::plain).collect();
+    parts.join("/")
 }
 
 /// For the many fields that most tables do not need.

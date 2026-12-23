@@ -15,6 +15,7 @@ mod http;
 mod outbox;
 mod results;
 mod store;
+pub mod sync;
 #[cfg(test)]
 mod tests;
 mod text;

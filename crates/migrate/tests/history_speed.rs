@@ -227,7 +227,8 @@ impl Bench {
     }
 
     async fn written(&self, entity: &str) -> i64 {
-        let sql = "SELECT coalesce(sum(rows_written), 0)::bigint FROM migration_units WHERE entity = $1";
+        let sql =
+            "SELECT coalesce(sum(rows_written), 0)::bigint FROM migration_units WHERE entity = $1";
         let sum = sqlx::query_scalar(sql).bind(entity);
         sum.fetch_one(&self.fixture.target).await.unwrap()
     }
@@ -281,7 +282,9 @@ async fn measure() {
         read_only: false,
     })
     .unwrap();
-    app_core::schema::migrate_clickhouse(&ours).await.unwrap();
+    app_core::schema::migrate_clickhouse(&fixture.target, &ours)
+        .await
+        .unwrap();
     let state = env("STATE");
     fixture.set("SECRET_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
     fixture.set("DATA_DIR", &format!("{state}/data"));

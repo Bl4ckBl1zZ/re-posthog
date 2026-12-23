@@ -23,11 +23,13 @@ import urllib.request
 import uuid
 
 import definitions
-from traffic import FULL, Barrier, Traffic, fingerprint, iso, sample_step
+from broad import BROAD, Broad
+from compare import has_error
+from traffic import FULL, Barrier, fingerprint, iso, sample_step, traffic_of
 
 SECTIONS = ("events", "persons", "groups", "flags", "queries", "insights", "dashboards")
 PAGE = 50_000     # most rows PostHog returns
-ALL = (*SECTIONS, "more", "zone")   # these only when named
+ALL = (*SECTIONS, "more", "zone", *BROAD)   # these only when named
 LONG_AFTER = "2026-12-05"  # later times were made by the server's clock
 
 
@@ -78,18 +80,26 @@ class Side:
                     raise RuntimeError(f"{method} {url.removeprefix(self.base)}: {error}") from None
             time.sleep(2**attempt)
 
-    def api(self, method, path, body=None):
-        return self.call(method, self.project + path, body, {"Authorization": f"Bearer {self.key}"})
+    def api(self, method, path, body=None, tries=5):
+        return self.call(method, self.project + path, body, {"Authorization": f"Bearer {self.key}"}, tries)
 
-    def set_zone(self, zone):
-        """In our app an environment has a time zone, a project does not."""
+    def set_team(self, **fields):
+        """In our app an environment has these settings, a project does not."""
         url = self.project if self.clickhouse else self.project.replace("/projects/", "/environments/")
-        answer = self.call("PATCH", url + "/", {"timezone": zone}, {"Authorization": f"Bearer {self.key}"})
-        if answer.get("timezone") != zone:
-            raise RuntimeError(f"the time zone is {answer.get('timezone')}, not {zone}")
+        answer = self.call("PATCH", url + "/", fields, {"Authorization": f"Bearer {self.key}"})
+        for name, value in fields.items():
+            if isinstance(value, (str, int)) and answer.get(name) != value:
+                raise RuntimeError(f"{name} is {answer.get(name)}, not {value}")
 
-    def query(self, query):
-        answer = self.api("POST", "/query/", {"query": query, "refresh": "force_blocking"})
+    def check(self):
+        """Raises when no question can be answered."""
+        try:
+            self.api("POST", "/query/", {"query": {"kind": "HogQLQuery", "query": "SELECT 1"}, "refresh": "force_blocking"}, tries=3)
+        except RuntimeError as error:
+            raise Gone(f"the server does not answer any more: {error}") from None
+
+    def query(self, query, tries=5):
+        answer = self.api("POST", "/query/", {"query": query, "refresh": "force_blocking"}, tries)
         if answer.get("error"):
             raise RuntimeError(f"answered 200 with an error: {answer['error']}")
         return answer
@@ -111,10 +121,37 @@ class Side:
             ask(f"OPTIMIZE TABLE {table} FINAL")
 
 
+class Gone(Exception):
+    """The server does not answer any more, so this says nothing about the question."""
+
+
+class Parts:
+    """Answers in files of their own, so that a recording that was stopped goes on
+    where it was. Without a folder nothing is kept."""
+
+    def __init__(self, folder=None):
+        self.folder = pathlib.Path(folder) if folder else None
+        if self.folder:
+            self.folder.mkdir(parents=True, exist_ok=True)
+
+    def get(self, name, make):
+        if not self.folder:
+            return make()
+        path = self.folder / (re.sub(r"[^a-z0-9]+", "-", name) + ".json.gz")
+        if path.exists():
+            return load(path)
+        made = make()   # nothing is saved when this raises
+        if not has_error(made):   # else the next start asks again
+            save(made, path)
+        return made
+
+
 def attempt(ask):
     """An answer, or the error in its place. compare.py never accepts an error."""
     try:
         return ask()
+    except Gone:
+        raise
     except Exception as error:  # whatever one side cannot do
         return {"error": f"{type(error).__name__}: {error}"}
 
@@ -137,33 +174,33 @@ def commit():
 class Run:
     """`shared`: other namespaces may already be in the project."""
 
-    def __init__(self, side, seed, events, ns, sections=SECTIONS, users=200, patience=25, log=print, shared=False):
+    def __init__(self, side, seed, events, ns, sections=SECTIONS, users=200, patience=25, log=print, shared=False, kind="plain",
+                 parts=None):
+        self.parts = Parts(parts)
         self.side, self.ns, self.sections, self.shared = side, ns, sections, shared
-        self.traffic = Traffic(seed, events, ns)
+        self.traffic = traffic_of(kind, seed, events, ns)
         self.users, self.patience, self.log = users, patience, log
         self.missing = 0    # events given up on
         self.sent_at = {}   # event number or distinct id -> wall clock, for events made relative to it
         self.lock = threading.Lock()
 
-    def run(self):
-        began = datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
-        self.refuse_old_events()
-        if "flags" in self.sections:
-            attempt(lambda: self.flag_cohort)   # an error shows up in the section
-        self.send()
-        self.settle()
-        twice = self.stored_twice()
-        made = definitions.fingerprints()
-        answers = {"meta": {
-            "run": str(uuid.uuid4()), "time": began, "commit": commit(), "from": self.side.base,
-            "seed": self.traffic.seed, "events": self.traffic.events, "namespace": self.ns, "users": self.users,
-            "sections": list(self.sections), "stored_twice": twice,
-            "traffic": fingerprint(self.traffic.seed, self.traffic.events, self.ns),
-            "definitions": {name: made[name] for name in self.sections if name in made}}}
-        people = self.people()
+    def run(self, stage=None):
+        """All answers. With a stage only what belongs to it, and no answers before `ask`:
+        load sends the events, prepare makes cohorts, actions and experiments."""
+        loaded = self.parts.get("load", self.load)
+        self.go_on_from(loaded)
+        if stage == "load":
+            return None
+        people, answers = loaded["people"], {"meta": loaded["meta"]}
+        broad = Broad(self, people)
+        if self.parts.folder and set(self.sections) & set(BROAD):
+            broad.prepare()
+            self.side.set_team(timezone="UTC", week_start_day=0)   # a stop may have left another setting
+        if stage == "prepare":
+            return None
         for section in self.sections:
             began = time.monotonic()
-            answers[section] = attempt({
+            answers[section] = self.parts.get(f"section {section}", lambda section=section: attempt({
                 "events": lambda: self.events(people),
                 "persons": lambda: self.persons(people),
                 "groups": self.groups,
@@ -173,12 +210,48 @@ class Run:
                 "more": lambda: self.insights(definitions.more_insights(self.ns)),
                 "zone": self.zone,
                 "dashboards": self.dashboards,
-            }[section])
+                **{name: getattr(broad, name) for name in BROAD},
+            }[section]))
+            if self.parts.folder and has_error(answers[section]):
+                self.side.check()
             if answers[section].keys() == {"error"}:
                 self.log(f"  {section}: {answers[section]['error']}")
                 continue
             self.log(f"  {section}: {len(answers[section])} compared, {time.monotonic() - began:.1f} s")
         return answers
+
+    def load(self):
+        began = datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
+        self.refuse_old_events()
+        if "flags" in self.sections:
+            attempt(lambda: self.flag_cohort)   # an error shows up in the section
+        self.send()
+        self.settle()
+        twice = self.stored_twice()
+        return {"people": self.people(), "sent_at": list(self.sent_at.items()), "missing": self.missing, "meta": {
+            "run": str(uuid.uuid4()), "time": began, "commit": commit(), "from": self.side.base, "stored_twice": twice, **self.identity()}}
+
+    def identity(self):
+        """What a recording must have in common with its parts."""
+        made = definitions.fingerprints()
+        return {"seed": self.traffic.seed, "kind": self.traffic.kind, "events": self.traffic.events, "namespace": self.ns, "users": self.users,
+                "sections": list(self.sections),
+                "traffic": fingerprint(self.traffic.seed, self.traffic.events, self.ns, self.traffic.kind),
+                "definitions": {name: made[name] for name in self.sections if name in made}}
+
+    def go_on_from(self, loaded):
+        """After a stop: the same recording, and the project it was made in."""
+        for name, value in self.identity().items():
+            if loaded["meta"][name] != value:
+                raise RuntimeError(f"the parts were made with another {name}, delete them to start again")
+        if self.traffic.n:
+            return   # sent just now
+        for _ in self.traffic.requests():   # names its sessions
+            pass
+        self.sent_at = {key: value for key, value in loaded["sent_at"]}
+        self.missing = loaded["missing"]
+        if (stored := self.count()) < self.traffic.n - self.missing:
+            raise RuntimeError(f"the project has {stored} of the {self.traffic.n} events, delete the parts to start again")
 
     def refuse_old_events(self):
         only = f" WHERE properties.run = '{self.ns}'" if self.shared else ""
@@ -249,11 +322,14 @@ class Run:
             f"SELECT count(), sum(cityHash64(toString(person_id))) FROM events WHERE properties.run = '{self.ns}'"]
         if set(self.sections) - {"events", "persons"}:
             queries.append(f"SELECT count(), sum(cityHash64(toString(properties))) FROM groups WHERE startsWith(key, '{self.ns}')")
+        behind = (lambda: None)
+        if self.side.clickhouse and self.parts.folder:
+            from reference import behind   # the stages stop what writes it
         same, last, began = 0, None, time.monotonic()
         while same < 4:
             if time.monotonic() - began > limit:
                 raise RuntimeError(f"persons, groups or events still change after {limit} s")
-            state = [self.people(), *(self.side.rows(sql) for sql in queries)]
+            state = [self.people(), *(self.side.rows(sql) for sql in queries), behind()]
             same = same + 1 if state == last else 0
             last = state
             time.sleep(2)
@@ -430,6 +506,9 @@ class Run:
 
     @functools.cached_property
     def cohort_ids(self):
+        return self.parts.get("cohorts", self.make_cohorts)
+
+    def make_cohorts(self):
         ids = {}
         for name, filters in definitions.cohorts(self.ns).items():
             ids[name] = self.side.api("POST", "/cohorts/", {"name": f"{self.ns}{name}", "filters": filters})["id"]
@@ -509,11 +588,11 @@ class Run:
 
     def zone(self):
         """The same questions in a project with another time zone."""
-        self.side.set_zone(definitions.ZONE)
+        self.side.set_team(timezone=definitions.ZONE)
         try:
             return {**self.insights(definitions.zone_insights(self.ns)), **self.queries(definitions.zone_hogql(self.ns))}
         finally:
-            self.side.set_zone("UTC")
+            self.side.set_team(timezone="UTC")
 
     def dashboards(self):
         """Also what each tile shows."""

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Records in stages, so that the reference runs only what each one needs:
+#   reference run --set NAME --stage load -- bash tests/differential/record FOLDER OUTPUT <options of collect>
+# FOLDER keeps every part. After a stop the same command goes on with the next block;
+# only a stop while the events are sent needs --fresh and an empty FOLDER.
+set -euo pipefail
+here=$(dirname "$(readlink -f "$0")")
+folder=$1 output=$2
+shift 2
+for stage in load prepare ask; do
+  # Not when it was done before a stop.
+  if [[ -e $folder/$stage.done ]]; then continue; fi
+  if [[ -n ${REFERENCE_STAGE:-} && $stage != load ]]; then bash "$here/../../tools/test/reference/reference" stage "$stage"; fi
+  echo "stage $stage"
+  python3 -I "$here/diff.py" collect --to "$REFERENCE_CREDENTIALS" -o "$output" --parts "$folder" --stage "$stage" "$@"
+  # What others need in the project, made while the worker runs.
+  if [[ $stage == prepare && -n ${WITH_PREPARE:-} ]]; then bash -c "$WITH_PREPARE"; fi
+  touch "$folder/$stage.done"
+done

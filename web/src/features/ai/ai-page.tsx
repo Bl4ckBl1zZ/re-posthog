@@ -155,7 +155,7 @@ const DOLLARS: ValueFormat = { kind: 'currency', currency: 'USD' }
 
 function OverviewTab({ data, error, onRetry, timezone, onModel }: FromOverview & { timezone: string; onModel: (model: string) => void }) {
   if (error) return <ErrorState error={error} onRetry={onRetry} />
-  if (data?.days.length === 0) return <NoEvents />
+  if (data?.days.length === 0) return <Panel><NoEvents /></Panel>
   const days = data ? daysBetween(data.days) : []
   const byDay = new Map(data?.days.map((day) => [day.day, day]))
   type Day = Overview['days'][number]

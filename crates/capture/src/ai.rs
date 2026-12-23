@@ -38,6 +38,8 @@ pub async fn handle(context: Context, intake: Arc<Intake>, request: Request) -> 
         return Reject::bad(http::MIRRORED).into_response();
     }
     let ip = http::client_ip(&context.config, &head);
+    let project = token(&head.headers);
+    let (log, clock) = (context.clone(), Arc::clone(&intake));
     let result = async {
         let received = receive(&intake, body, MAX_BYTES).await?;
         let now = intake.now();
@@ -69,7 +71,20 @@ pub async fn handle(context: Context, intake: Arc<Intake>, request: Request) -> 
         });
         stored.await.unwrap_or_else(|| Err(Reject::unavailable()))
     };
-    result.await.unwrap_or_else(|reject| reject.into_response())
+    let result = result.await;
+    let refused = |reject: &Reject| {
+        let status = reject.status;
+        let is_told = matches!(
+            status,
+            StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE
+        );
+        let project = project.as_ref().ok().filter(|_| is_told)?;
+        let reason = "ai_request_refused";
+        store::notice(project, clock.now(), reason, "", &reject.text)
+    };
+    let notice = result.as_ref().err().and_then(refused);
+    store::notify(&log, notice.into_iter().collect()).await;
+    result.unwrap_or_else(|reject| reject.into_response())
 }
 
 fn token(headers: &HeaderMap) -> Result<String, Reject> {

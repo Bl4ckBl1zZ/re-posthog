@@ -19,6 +19,7 @@ import uuid
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "tests" / "differential"))
 
 import check
+import definitions
 from collect import SECTIONS, Run, Side, save
 from compare import errors
 
@@ -68,18 +69,62 @@ def refuse_incomplete(answers, args):
         raise SystemExit("the source is not complete, nothing is saved:\n" + "\n".join(found[:20]))
 
 
+def only_definitions(side, ns):
+    """Flags, saved insights, a dashboard and an annotation for persons that are there
+    already. What an earlier run made is found by its name and stays as it is."""
+    def missing(path, field, wanted):
+        listed = side.api("GET", f"{path}?limit=1000")
+        if listed.get("next"):
+            raise SystemExit(f"{path} has more than one page")
+        there = {item[field]: item["id"] for item in listed["results"]}
+        for name, body in wanted.items():
+            if name not in there:
+                there[name] = side.api("POST", path, {field: name, **body})["id"]
+        return there
+
+    cohort = missing("/cohorts/", "name", {f"{ns}for flags": {"filters": definitions.cohorts(ns)["payers"]}})[f"{ns}for flags"]
+    flags = {f"{ns[0]}_{name}": {"name": name, "active": True, "filters": filters}
+             for name, filters in definitions.flags(ns, cohort).items()}
+    # It must not be on after a migration.
+    flags[f"{ns[0]}_switched-off"] = {"name": "switched off", "active": False, "filters": definitions.flags(ns, cohort)["everyone"]}
+    missing("/feature_flags/", "key", flags)
+    board = missing("/dashboards/", "name", {f"{ns}Übersicht": {"description": "a\nb"}})[f"{ns}Übersicht"]
+    insights = {f"{ns}{name}": {"query": {"kind": "InsightVizNode", "source": query}, "dashboards": [board], "saved": True}
+                for name, query in definitions.insights(ns).items()}
+    missing("/insights/", "name", insights)
+    missing("/annotations/", "content", {"Release — v1 🚀": {"date_marker": "2026-11-10T12:00:00Z", "scope": "project"}})
+    # The worker that calculates it may be stopped after this.
+    deadline = time.monotonic() + 300
+    while True:
+        state = side.api("GET", f"/cohorts/{cohort}/")
+        if state["last_calculation"] and not state["is_calculating"]:
+            break
+        if time.monotonic() > deadline:
+            raise SystemExit(f"the cohort was not calculated in 5 minutes: {state.get('last_error_message')}")
+        time.sleep(1)
+    print(f"{len(flags)} flags and {len(insights)} insights are there")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--events", type=int, default=20_000)
     parser.add_argument("--recordings", type=int, default=60)
+    parser.add_argument("--only-recordings", type=int, help="add this many recordings to a PostHog that has other data")
+    parser.add_argument("--only-definitions", nargs="?", const="u~", metavar="NAMESPACE",
+                        help="add flags, insights, a dashboard and an annotation for the persons of a namespace, u~ if none is named")
     parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args()
     path = pathlib.Path(os.environ["REFERENCE_CREDENTIALS"])
     side = Side(json.loads(path.read_text()))
 
-    answers = Run(side, args.seed, args.events, "r~").run()
-    refuse_incomplete(answers, args)
-    side.api("POST", "/annotations/", {"content": "Release — v1 🚀", "date_marker": "2026-11-10T12:00:00Z", "scope": "project"})
+    if args.only_definitions:
+        return only_definitions(side, args.only_definitions)
+    if args.only_recordings is None:
+        answers = Run(side, args.seed, args.events, "r~").run()
+        refuse_incomplete(answers, args)
+        side.api("POST", "/annotations/", {"content": "Release — v1 🚀", "date_marker": "2026-11-10T12:00:00Z", "scope": "project"})
+    else:
+        answers, args.recordings = None, args.only_recordings
 
     rng = random.Random(f"{args.seed}:recordings")
     now = int(time.time() * 1000)
@@ -92,8 +137,10 @@ def main():
     # Blocks are written to object storage in intervals, the index row after them.
     deadline = time.monotonic() + 240
     while True:
-        stored = side.rows("SELECT count(DISTINCT session_id), sum(event_count) FROM raw_session_replay_events")[0]
-        if stored[0] >= len(sessions) and stored[1] >= sum(sessions.values()):
+        # There can be others.
+        ours = ", ".join(f"'{session}'" for session in sessions)
+        stored = side.rows(f"SELECT count(DISTINCT session_id), sum(event_count) FROM raw_session_replay_events WHERE session_id IN ({ours})")[0]
+        if stored[0] >= len(sessions) and (stored[1] or 0) >= sum(sessions.values()):
             break
         if time.monotonic() > deadline:
             raise SystemExit(f"only {stored} of {len(sessions)} recordings with {sum(sessions.values())} items were stored")
@@ -102,6 +149,9 @@ def main():
     listed = side.api("GET", f"/session_recordings/{session}/snapshots/?blob_v2=true")["sources"]
     if not listed:
         raise SystemExit("PostHog lists no blocks for a recording")
+    if answers is None:
+        print(f"{len(sessions)} recordings with {sum(sessions.values())} items")
+        return
     answers["recordings"] = sessions
     save(answers, path.with_suffix(".expected.json"))
     print(f"{answers['meta']['events']} events, {len(answers['persons'])} persons, {len(sessions)} recordings with {sum(sessions.values())} items")

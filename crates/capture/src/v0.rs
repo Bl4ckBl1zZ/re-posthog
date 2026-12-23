@@ -77,6 +77,10 @@ pub async fn handle(
                 return Ok(http::ok(false));
             };
             store::append(&context, Stream::Events, records.records).await?;
+            store::notify(&context, records.notices).await;
+            if let Some(reject) = records.refused {
+                return Err(reject);
+            }
             if records.is_too_big {
                 return Err(Reject::too_large("an event is over 1000000 bytes"));
             }
@@ -108,6 +112,9 @@ struct Records {
     /// SDK splits a batch and tries again after 413. PostHog stores only those before
     /// the first one that is too big.
     is_too_big: bool,
+    /// The whole batch, which has AI events.
+    refused: Option<Reject>,
+    notices: Vec<Bytes>,
     _hold: Hold,
 }
 
@@ -129,10 +136,37 @@ fn records(text: Buffer, source: &Source, path: Path) -> Result<Option<Records>,
     let mut hold = text.hold().another();
     let mut records = Vec::with_capacity(batch.events.len());
     let mut is_too_big = false;
+    let mut notices = vec![];
     for event in &batch.events {
-        let Some(events) = captured(event, &batch, source)? else {
-            is_too_big = true;
-            continue;
+        let name = event.name.as_deref().unwrap_or_default();
+        let notice =
+            |reason, name, text: &str| store::notice(&batch.token, source.now, reason, name, text);
+        let events = match captured(event, &batch, source) {
+            Ok(Some(events)) => events,
+            Ok(None) => {
+                is_too_big = true;
+                notices.extend(notice("event_too_big", name, ""));
+                continue;
+            }
+            Err(reject) => {
+                let mut names = batch
+                    .events
+                    .iter()
+                    .filter_map(|event| event.name.as_deref());
+                if !source.large_ai && !names.any(|name| name.starts_with("$ai_")) {
+                    return Err(reject);
+                }
+                // PostHog stores nothing of such a batch.
+                return Ok(Some(Records {
+                    records: vec![],
+                    is_too_big: false,
+                    notices: notice("ai_request_refused", name, &reject.text)
+                        .into_iter()
+                        .collect(),
+                    refused: Some(reject),
+                    _hold: hold,
+                }));
+            }
         };
         for event in events.into_iter().flatten() {
             let record = event
@@ -145,6 +179,8 @@ fn records(text: Buffer, source: &Source, path: Path) -> Result<Option<Records>,
     Ok(Some(Records {
         records,
         is_too_big,
+        refused: None,
+        notices,
         _hold: hold,
     }))
 }

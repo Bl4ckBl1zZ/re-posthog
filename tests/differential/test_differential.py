@@ -23,10 +23,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import check
 import compare
-from collect import Run, Side, load, save, tidy
+import collect
+from collect import Gone, Run, Side, load, save, tidy
 from diff import judge, recognised
 from faulty_proxy import Proxy
 from traffic import FULL, SAMPLE, Barrier, Traffic, iso, selected
+from wide import NO_IDS
 
 HERE = pathlib.Path(__file__).resolve().parent
 ACCEPTED = (HERE / "accepted.toml").read_text(encoding="utf-8")
@@ -515,6 +517,72 @@ class AddressTest(unittest.TestCase):
             side.call = lambda *_, **__: answer
             with self.assertRaises(RuntimeError):
                 side.rows("SELECT 1")
+
+
+class PartsTest(unittest.TestCase):
+    """A recording that is stopped goes on, and nothing that a stop broke is kept."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+        self.asked, self.alive = [], True
+
+    def make(self, **extra):
+        run = Run(Side(LOCAL), 1, 300, "r~", log=lambda _: None, parts=self.folder, sections=("wide", "random"), **extra)
+
+        def api(method, path, body=None, tries=5):
+            if not self.alive:
+                raise RuntimeError(f"{method} {path}: 502")
+            if path == "/actions/":
+                return {"id": 7}
+            query = body["query"]
+            if query["kind"] == "HogQLQuery":
+                return {"results": [[run.traffic.n]]}
+            self.asked.append(json.dumps(query, sort_keys=True))
+            self.alive = len(self.asked) != self.stop_at
+            if len(self.asked) % 10 == 0:
+                raise RuntimeError("POST /query/: 400 not possible")
+            return {"results": []}
+
+        run.side.api, run.side.set_team = api, lambda **_: None
+        run.send = lambda: [None for _ in run.traffic.requests()]
+        run.refuse_old_events = run.settle = lambda: None
+        run.people, run.stored_twice, run.make_cohorts = dict, lambda: 0, lambda: dict.fromkeys(NO_IDS.cohorts, 5)
+        return run
+
+    def test_goes_on_after_a_stop(self):
+        self.stop_at = 0
+        whole = self.make().run()
+        everything = len(self.asked)
+        self.assertGreater(everything, 900)
+        self.folder += "/again"
+        self.asked, self.stop_at = [], 333
+        with self.assertRaises(Gone):
+            self.make().run()
+        self.alive, before = True, len(self.asked)
+        run = self.make()
+        run.send = lambda: self.fail("sent again")
+        again = run.run()
+        self.assertLessEqual(len(self.asked), everything + 60)
+        self.assertGreater(before, 300)
+        self.assertEqual(whole["wide"].keys(), again["wide"].keys())
+        self.assertEqual(whole["random"].keys(), again["random"].keys())
+        self.assertFalse([answer for answer in again["random"].values() if "502" in str(answer)])
+        self.assertTrue(run.traffic.sessions)
+
+    def test_parts_of_another_recording(self):
+        self.stop_at = 0
+        self.assertIsNone(self.make().run("load"))
+        self.assertEqual(self.asked, [])
+        with self.assertRaisesRegex(RuntimeError, "another users"):
+            self.make(users=3).run()
+
+    def test_an_error_is_asked_again(self):
+        parts = collect.Parts(self.folder)
+        self.assertEqual(parts.get("a", lambda: {"x": {"error": "timed out"}}), {"x": {"error": "timed out"}})
+        self.assertEqual(parts.get("a", lambda: {"x": 1}), {"x": 1})
+        self.assertEqual(parts.get("a", lambda: self.fail("asked again")), {"x": 1})
 
 
 class ProxyTest(unittest.TestCase):

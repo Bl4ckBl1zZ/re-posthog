@@ -15,7 +15,17 @@ SECONDS = 5        # between reading the clock here and receiving there
 RELATIVE = 1e-11   # floating point sums depend on the order of rows
 
 
+def is_refused(value):
+    """PostHog, or our app, does not answer this question."""
+    return isinstance(value, dict) and value.keys() == {"refused"}
+
+
 def differences(a, b, path=""):
+    if is_refused(a):
+        return   # nothing to compare with
+    if is_refused(b):
+        yield path, a, b
+        return
     if path.endswith("/has_more"):
         a, b = a or False, b or False   # PostHog leaves it out if there cannot be more
     if is_error(a) or is_error(b):
@@ -92,7 +102,7 @@ class Accepted:
         self.used = collections.Counter()
 
     def find(self, path, a, b, person_ids=()):
-        if has_error(a) or has_error(b):
+        if has_error(a) or has_error(b) or is_refused(b):
             return None
         for index, rule in enumerate(self.rules):
             if not same_path(path, rule["path"]) or any(side in rule and rule[side] != value for side, value in (("a", a), ("b", b))):
@@ -142,6 +152,8 @@ def compare(a, b, accepted=None, sections=None):
         made = [side["meta"].get("definitions", {}).get(section) for side in (a, b)]
         if same_namespace and made[0] != made[1]:
             failures.append((f"meta/definitions of {section}", *made))
+        if refused := [name for name, answer in a[section].items() if is_refused(answer)]:
+            notes.append(f"{section}: a refused {len(refused)} questions, not compared")
         for path, left, right in differences(a[section], b[section], section):
             parts = path.split("/")
             if not same_namespace and section == "flags" and parts[2:] and parts[2].startswith("rollout"):
@@ -160,7 +172,7 @@ def report(failures, limit=5):
     for path, a, b in failures:
         section, _, rest = path.partition("/")
         subject, _, field = rest.partition("/")
-        if section in ("queries", "insights", "dashboards", "more", "zone", "meta"):
+        if section in ("queries", "insights", "dashboards", "more", "zone", "meta", "wide", "random", "people", "web", "experiments"):
             kind = f"{section}: {subject}"
         elif not rest:
             kind = section

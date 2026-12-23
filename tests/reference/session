@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# One start of the reference for three jobs: a recording, the move of a whole PostHog
+# (crates/api/tests/whole_move.rs) and the mirror (crates/api/tests/rehearsal.rs).
+#   MOVE=<binary> MIRROR=<binary> bash tests/reference/session FOLDER [--fresh]
+# FOLDER, in the distro, keeps what is done. After a stop the same command goes on,
+# without --fresh. The binaries must be built before; without one, its steps are left out.
+# shellcheck disable=SC2317  # called through step
+set -euo pipefail
+here=$(dirname "$(readlink -f "$0")")
+repo=$(readlink -f "$here/../..")
+reference=$repo/tools/test/reference/reference
+failed=0
+
+begin() { echo "== $1 at $(date +%T)"; }
+lane() { eval "$(dev lane-env "$1")"; }
+# step <name> <stage> <command...>: once, in this stage. A failure does not end the session.
+step() {
+  local name=$1 stage=$2 code=0
+  shift 2
+  if [[ -e $folder/$name.done ]]; then return 0; fi
+  begin "$name"
+  if [[ $stage != "$now" ]]; then
+    # Without its services nothing that follows could work.
+    bash "$reference" stage "$stage" || exit 4
+    now=$stage
+  fi
+  ("$@") || code=$?
+  if ((code)); then echo "== FAILED $name: $code"; failed=1; return 1; fi
+  touch "$folder/$name.done"
+}
+move() {
+  # What it saved for another set must go, but not what it saved before a stop.
+  local fresh=()
+  if [[ ! -e $folder/move.started ]]; then fresh=(WHOLE_MOVE_FRESH=1); fi
+  touch "$folder/move.started"
+  lane g && cd "$repo" && env ${fresh[@]+"${fresh[@]}"} WHOLE_MOVE="$1" "$MOVE" --ignored --exact real --nocapture
+}
+mirror() { lane ingest:22600 && cd "$repo" && "$MIRROR" --ignored --nocapture; }
+
+if [[ ${1:-} != inside ]]; then
+  folder=${1:?a folder}
+  case $folder in /mnt/* | [!/]*) echo "session: the folder must be in the distro, with its whole path" >&2; exit 2 ;; esac
+  for program in ${MOVE:+"$MOVE"} ${MIRROR:+"$MIRROR"}; do
+    [[ -x $program ]] || { echo "session: no program $program" >&2; exit 2; }
+  done
+  fresh=()
+  if [[ ${2:-} == --fresh ]]; then
+    [[ ! -e $folder/load.done ]] || { echo "session: $folder has parts of another session" >&2; exit 2; }
+    fresh=(--fresh)
+  fi
+  mkdir -p "$folder"
+  first=load
+  if [[ -e $folder/load.done ]]; then first=prepare; fi
+  if [[ -e $folder/prepare.done ]]; then first=ask; fi
+  if [[ -e $folder/recorded.done ]]; then first=databases; fi
+  exec bash "$reference" run --set rehearsal ${fresh[@]+"${fresh[@]}"} --stage "$first" -- bash "$0" inside "$folder"
+fi
+
+folder=$2
+now=
+export WITH_PREPARE="python3 -I '$repo/tools/test/reference/source.py' --only-definitions"
+if [[ ! -e $folder/recorded.done ]]; then
+  begin recording
+  bash "$repo/tests/differential/record" "$folder" "$folder/answers.json.gz" --kind mixed --seed 4 --events 10000 --ns u~ \
+    --sections events,persons,groups,wide,random,people,web,experiments || echo "== the recording has errors: $?"
+  # Without the events there is nothing to move. An answer with an error does not matter to the others.
+  [[ -e $folder/prepare.done && -s $folder/answers.json.gz ]] || exit 1
+  touch "$folder/recorded.done"
+fi
+step recordings rehearsal python3 -I "$repo/tools/test/reference/source.py" --only-recordings 12 || true
+moving=1
+if [[ -z ${MOVE:-} ]]; then moving=0; fi
+((!moving)) || step move-copy databases move copy || moving=0
+((!moving)) || step move-mirror ingest move mirror || moving=0
+[[ -z ${MIRROR:-} ]] || step mirror ingest mirror || true
+((!moving)) || step move-history databases move history || moving=0
+((!moving)) || step move-ask verify move ask || moving=0
+((!moving)) || step move-finish ingest move finish || moving=0
+begin "the end"
+exit "$failed"
