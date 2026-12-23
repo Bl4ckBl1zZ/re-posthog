@@ -73,15 +73,6 @@ const LEFT: &[(&str, &str)] = &[
         "rules of error tracking that let events pass",
     ),
     (
-        "posthog_errortrackingseverityrule",
-        "rules for the severity of issues",
-    ),
-    ("posthog_errortrackingissuetag", "tags of issues"),
-    (
-        "posthog_errortrackingissuetagrule",
-        "rules for tags of issues",
-    ),
-    (
         "posthog_errortrackingissuecohort",
         "links between issues and cohorts",
     ),

@@ -10,6 +10,8 @@ use crate::progress::Severity::{Info, Warning};
 
 const FINGERPRINTS: &str = "posthog_errortrackingissuefingerprintv2";
 const ASSIGNED: &str = "posthog_errortrackingissueassignment";
+const TAG_RULES: &str = "posthog_errortrackingissuetagrule";
+const TAGS: &str = "posthog_errortrackingissuetag";
 
 const ASSIGNEE: Ref = Ref {
     column: "assignee_id",
@@ -85,6 +87,35 @@ pub const SPECS: &[Spec] = &[
         "error_assignment_rules",
         assignment,
     ),
+    rules(
+        "posthog_errortrackingseverityrule",
+        "error_severity_rules",
+        severity_rule,
+    ),
+    rules(TAG_RULES, "error_tag_rules", tag_rule),
+    Spec {
+        source: TAGS,
+        sides: &[
+            side(TAG_RULES, "team_id", "team_id"),
+            side(TAGS, "issue_id", "issue_id"),
+        ],
+        make: tag,
+        target: Target {
+            entity: "error_issue_tags",
+            table: "error_issue_tags",
+            key: &["issue_id", "name"],
+            refs: &[
+                TEAM,
+                Ref {
+                    column: "issue_id",
+                    table: "error_issues",
+                    to: ("id", "uuid"),
+                    need: Need::Always,
+                },
+            ],
+            ..PLAIN
+        },
+    },
     // Only added: a frame is always the same, and there can be very many.
     Spec {
         source: "posthog_errortrackingstackframe",
@@ -164,7 +195,7 @@ fn issue(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     let assigned = assigned.map(|link| Old(link.0.clone()));
     let assignee = assigned.and_then(|link| person(cx, &link, "assignee", &id, ROLE));
     let severity = old.text("severity");
-    let known = severity.filter(|name| ["low", "medium", "high", "critical"].contains(name));
+    let known = severity.filter(|name| SEVERITIES.contains(name));
     if severity.is_some() && known.is_none() {
         let reason = "have a severity that the new instance does not know. They have none now";
         cx.notes.add(Warning, "severity", reason, &id);
@@ -240,6 +271,83 @@ fn assignment(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         Some(user) => rule(cx, old, "assignment", Some(user)),
         None => Vec::new(),
     }
+}
+
+/// The rule with one more column.
+fn with(mut rows: Vec<Row>, column: &str, value: &str) -> Vec<Row> {
+    for row in &mut rows {
+        row.insert(column.to_owned(), json!(value));
+    }
+    rows
+}
+
+const SEVERITIES: [&str; 4] = ["low", "medium", "high", "critical"];
+
+fn severity_rule(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
+    let severity = old.any_text(&["severity"]);
+    if !SEVERITIES.contains(&severity) {
+        let reason = "set a severity that the new instance does not know. Not copied";
+        cx.notes.add(Warning, "severity", reason, old.id("id"));
+        return Vec::new();
+    }
+    with(rule(cx, old, "severity", None), "severity", severity)
+}
+
+/// The name of a tag here is the label of its rule. PostHog has a key as well.
+fn label(rule: &Old) -> Option<String> {
+    let label: String = rule.any_text(&["label"]).trim().chars().take(128).collect();
+    (!label.is_empty()).then_some(label)
+}
+
+const ASKS_AI: &str = "Not copied: this rule for a tag asks an AI, which the new instance does not do. Make a \
+                       rule with a filter if the tag is still needed.";
+
+fn tag_rule(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
+    // An older version has no other kind than `property`.
+    if !["", "property"].contains(&old.any_text(&["kind"])) {
+        let reason = "give a tag by asking an AI, which the new instance does not do. Not copied";
+        cx.notes.add(Warning, "tag", reason, old.id("id"));
+        cx.todo(old, old.any_text(&["label"]), "", ASKS_AI);
+        return Vec::new();
+    }
+    let Some(label) = label(old) else {
+        return Vec::new();
+    };
+    with(rule(cx, old, "tag", None), "tag", &label)
+}
+
+/// A tag that an issue has, or that somebody took away by hand, so that no rule brings it back.
+fn tag(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
+    let rules = cx.side(TAG_RULES, "team_id", old);
+    let name = |tag: &Old| {
+        let key = tag.text("key")?;
+        label(rules.iter().find(|rule| rule.text("key") == Some(key))?)
+    };
+    // Whether it is there. None: a rule has looked and found nothing.
+    let is_there = |tag: &Old| match tag.get("value").as_bool() {
+        Some(true) => Some(true),
+        Some(false) if tag.text("source") == Some("manual") => Some(false),
+        _ => None,
+    };
+    let (Some(mine), Some(there)) = (name(old), is_there(old)) else {
+        return Vec::new();
+    };
+    // Two keys can have one label. Then it is one tag, and it counts that it is there.
+    let is_other_first = cx.side(TAGS, "issue_id", old).iter().any(|other| {
+        let rank = |tag: &Old, there: bool| (!there, tag.id("id"));
+        name(other).as_ref() == Some(&mine)
+            && is_there(other).is_some_and(|it| rank(other, it) < rank(old, there))
+    });
+    if is_other_first {
+        return Vec::new();
+    }
+    one(json!({
+        "issue_id": old.get("issue_id"),
+        "name": mine,
+        "team_id": old.get("team_id"),
+        "is_removed": !there,
+        "created_at": old.time(&["updated_at", "created_at"]),
+    }))
 }
 
 /// The code around a frame. The page asks for it by the id that is in the event.

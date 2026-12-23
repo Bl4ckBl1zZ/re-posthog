@@ -149,8 +149,9 @@ people would get everything twice. `verify` warns about it.
 | An issue or a grouping rule is assigned to a role | Assigned to its member if the role has exactly one who can log in. Otherwise to nobody, and the report names the role |
 | A rule assigns new issues to a role | The same with one member. Otherwise not copied, and the role is named |
 | An archived issue, or one that waits for a release | Resolved. A new event opens it again |
-| Rules for severity and tags, bypass rules, tags, tickets elsewhere, limits, settings for sudden increases, history and summaries by AI | Not copied. The report counts them |
-| Symbols of iOS, Android and Hermes | Copied, but not used |
+| A rule for a tag that asks an AI | Not copied, and named |
+| Colours of tags, bypass rules, tickets elsewhere, limits, settings for sudden increases, history and summaries by AI | Not copied. The report counts them |
+| Symbols of Android and Hermes | Copied, but not used |
 
 ### Metrics of old experiments
 
@@ -179,7 +180,8 @@ open, before you finish. What is done already is not in it.
 3. Destinations without a template here, such as HubSpot: make them again as a webhook or an HTTP request.
    Those with something that does not exist here are off, and their page says what to change.
 4. Experiments: make the metrics again that have the note.
-5. Error tracking: assign the issues and rules of the roles that are named.
+5. Error tracking: assign the issues and rules of the roles that are named, and make a rule with a filter for
+   each tag that asked an AI.
 6. Alerts that look for unusual values in a way that does not exist here: choose another one.
 7. Tell people without a password here to use "Forgot password". `migrate check` counts them.
 8. Open one alert and one destination, and press "Send a test".

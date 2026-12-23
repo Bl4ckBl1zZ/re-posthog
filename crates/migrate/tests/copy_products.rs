@@ -182,6 +182,20 @@ INSERT INTO posthog_errortrackingstackframe VALUES
 INSERT INTO posthog_experiment VALUES
   (9, 1, 'Judged long ago', 1, NULL, '{}', NULL, '[{"kind": "ExperimentTrendsQuery", "name": "Buys", "count_query": {"filterTestAccounts": true, "series": [{"kind": "EventsNode", "event": "purchase", "name": "purchase"}]}},
     {"kind": "ExperimentFunnelsQuery", "funnels_query": {"aggregation_group_type_index": 0, "series": [{"kind": "EventsNode", "event": "purchase"}]}}]', '2025-01-02Z', '2025-01-09Z', 'lost', false, false, '2025-01-01Z');
+CREATE TABLE posthog_errortrackingseverityrule (id uuid PRIMARY KEY, team_id int, filters jsonb, severity text, order_key int, disabled_data jsonb, created_at timestamptz, updated_at timestamptz);
+INSERT INTO posthog_errortrackingseverityrule VALUES ('00000000-0000-4000-8000-000000000a81', 1, '{"type": "AND", "values": [{"key": "$exception_types", "type": "event", "operator": "icontains", "value": "Type"}]}', 'critical', 0, NULL, '2025-01-01Z', '2025-01-01Z');
+CREATE TABLE posthog_errortrackingissuetagrule (id uuid PRIMARY KEY, team_id int, key varchar(64), label varchar(128), description text, filters jsonb, order_key int, disabled_data jsonb, kind varchar(32), created_at timestamptz, updated_at timestamptz);
+INSERT INTO posthog_errortrackingissuetagrule VALUES
+  ('00000000-0000-4000-8000-000000000a82', 1, 'pay', ' Payment ', 'Money', '{"type": "AND", "values": [{"key": "$exception_types", "type": "event", "operator": "icontains", "value": "Pay"}]}', 0, NULL, 'property', '2025-01-01Z', '2025-01-01Z'),
+  ('00000000-0000-4000-8000-000000000a83', 1, 'pay2', 'Payment', '', '{"type": "AND", "values": [{"key": "$exception_types", "type": "event", "operator": "icontains", "value": "Paid"}]}', 1, NULL, 'property', '2025-01-01Z', '2025-01-01Z'),
+  ('00000000-0000-4000-8000-000000000a84', 1, 'ai', 'Bad for users', '', '{}', 2, NULL, 'decision_model', '2025-01-01Z', '2025-01-01Z');
+CREATE TABLE posthog_errortrackingissuetag (id uuid PRIMARY KEY, team_id int, issue_id uuid, key varchar(64), value bool, source varchar(32), created_at timestamptz, updated_at timestamptz);
+INSERT INTO posthog_errortrackingissuetag VALUES
+  ('00000000-0000-4000-8000-000000000a85', 1, '00000000-0000-4000-8000-000000000a01', 'pay', false, 'manual', '2025-01-01Z', '2025-01-02Z'),
+  ('00000000-0000-4000-8000-000000000a86', 1, '00000000-0000-4000-8000-000000000a01', 'pay2', true, 'rule', '2025-01-01Z', '2025-01-03Z'),
+  ('00000000-0000-4000-8000-000000000a87', 1, '00000000-0000-4000-8000-000000000a02', 'pay', false, 'manual', '2025-01-01Z', '2025-01-02Z'),
+  ('00000000-0000-4000-8000-000000000a88', 1, '00000000-0000-4000-8000-000000000a03', 'pay', false, 'rule', '2025-01-01Z', '2025-01-02Z'),
+  ('00000000-0000-4000-8000-000000000a89', 1, '00000000-0000-4000-8000-000000000a03', 'lost', true, 'manual', '2025-01-01Z', '2025-01-02Z');
 "#;
 
 const SENDS: &str = "SELECT 'alerts' AS what, id::text, enabled FROM alerts UNION ALL \
@@ -353,9 +367,23 @@ async fn issues_and_symbols(fixture: &Fixture, found: &[String], data: &std::pat
     let expected = json!([{"fingerprint": "one", "is_moved": false},
                           {"fingerprint": "two", "is_moved": true}]);
     assert_eq!(rows(fixture, prints).await, expected);
-    let rules = "SELECT kind, description, right(id::text, 3) AS id FROM error_rules";
-    let expected = json!([{"kind": "grouping", "description": "Types", "id": "a31"}]);
+    let rules = "SELECT kind, description, right(id::text, 3) AS id, severity, tag \
+                 FROM error_rules ORDER BY id";
+    let expected = json!([
+        {"kind": "grouping", "description": "Types", "id": "a31", "severity": null, "tag": null},
+        {"kind": "severity", "description": "", "id": "a81", "severity": "critical", "tag": null},
+        {"kind": "tag", "description": "Money", "id": "a82", "severity": null, "tag": "Payment"},
+        {"kind": "tag", "description": "", "id": "a83", "severity": null, "tag": "Payment"},
+    ]);
     assert_eq!(rows(fixture, rules).await, expected);
+    let tags = "SELECT right(issue_id::text, 3) AS issue, name, is_removed AS removed, \
+                created_at::date AS at FROM error_issue_tags ORDER BY 1";
+    let expected = json!([
+        {"issue": "a01", "name": "Payment", "removed": false, "at": "2025-01-03"},
+        {"issue": "a02", "name": "Payment", "removed": true, "at": "2025-01-02"},
+    ]);
+    assert_eq!(rows(fixture, tags).await, expected);
+    has(found, "warning error_tag_rules [tag]", "asking an AI");
     has(found, "warning error_assignment_rules [On call]", "role");
     has(found, "warning error_issues [On call]", "no assignee");
     let frames = "SELECT raw_id, contents ? 'junk_drawer' AS junk, is_copied AS kept, context #>> '{line,line}' AS line \
@@ -558,6 +586,7 @@ async fn the_cutover(fixture: &Fixture, data: &std::path::Path, key: &str) {
         "- To Snow (Snowflake, project ",
         "- Judged long ago (project ",
         "- On call\n",
+        "- Bad for users (project ",
     ] {
         assert!(list.contains(line), "{line}: {list}");
     }
