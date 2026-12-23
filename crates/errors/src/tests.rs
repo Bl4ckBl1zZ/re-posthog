@@ -854,6 +854,7 @@ async fn long_names_for_many_frames() {
         properties: event.to_string(),
     };
     let many: Vec<Item> = (0..8).map(|n| item(event(1 + n * 1900))).collect();
+    let start = std::time::Instant::now();
     let outcomes = s.processor.process(s.team.id, &many).await.unwrap();
     let texts: Vec<_> = outcomes
         .iter()
@@ -865,7 +866,14 @@ async fn long_names_for_many_frames() {
     // However it gets long.
     for (item, text) in many.iter().zip(&texts) {
         assert!(text.len() <= (64 << 10) + 20 * item.properties.len());
-        assert!(text.contains("$exception_issue_id"));
+        // It failed twice on one slow machine, and nobody knows why. So it says what it can.
+        let properties: Value = serde_json::from_str(text).unwrap();
+        assert!(
+            properties["$exception_issue_id"].is_string(),
+            "{} after {:?}",
+            properties["$cymbal_errors"],
+            start.elapsed()
+        );
     }
     assert!(texts[0].contains(&"s".repeat(4096)));
     assert!(texts[0].contains("Too many frames"));
