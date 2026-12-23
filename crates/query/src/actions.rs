@@ -48,8 +48,16 @@ fn one(step: &Step, rules: &Rules) -> Result<Expr> {
         for (key, operator, text) in [
             ("selector", "exact", given(&step.selector)),
             ("tag_name", "exact", given(&step.tag_name)),
-            ("href", matching(&step.href_matching, "exact"), given(&step.href)),
-            ("text", matching(&step.text_matching, "exact"), given(&step.text)),
+            (
+                "href",
+                matching(&step.href_matching, "exact"),
+                given(&step.href),
+            ),
+            (
+                "text",
+                matching(&step.text_matching, "exact"),
+                given(&step.text),
+            ),
         ] {
             if let Some(text) = text {
                 all.push(element(key, operator, &text.into(), rules)?);

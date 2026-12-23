@@ -194,9 +194,13 @@ fn sessions(words: &[String], filters: &Filters) -> Vec<PropertyDefinition> {
     let found = SESSION.iter().filter(|(name, kind)| {
         let is_number = *kind == "Numeric";
         words.iter().all(|word| name.contains(word.as_str()))
-            && only.as_ref().is_none_or(|only| only.iter().any(|n| n == name))
+            && only
+                .as_ref()
+                .is_none_or(|only| only.iter().any(|n| n == name))
             && !without.iter().any(|n| n == name)
-            && filters.is_numerical.is_none_or(|wanted| wanted == is_number)
+            && filters
+                .is_numerical
+                .is_none_or(|wanted| wanted == is_number)
             && filters.is_feature_flag != Some(true)
     });
     let rows = found.map(|(name, kind)| PropertyDefinition {

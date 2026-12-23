@@ -71,7 +71,10 @@ async fn find(
         .order_by(field(["v"]), Order::Asc)
         .limit(VALUES as u32);
     if let Some(text) = which.value.as_deref().filter(|text| !text.is_empty()) {
-        let text = text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        let text = text
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
         let value = call("toString", [value]);
         query = query.filter(compare(CompareOp::ILike, value, format!("%{text}%")));
     }
@@ -164,7 +167,10 @@ pub async fn groups(
     let scope = Scope::read("group");
     context.auth.team(&headers, team, scope).await?;
     let Some(index) = which.group_type_index else {
-        return Err(ApiError::invalid("group_type_index", "This field is required."));
+        return Err(ApiError::invalid(
+            "group_type_index",
+            "This field is required.",
+        ));
     };
     let own = eq(field(["index"]), index);
     find(&context, team, "groups", &which, vec![own]).await

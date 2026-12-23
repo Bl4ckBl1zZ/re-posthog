@@ -168,7 +168,10 @@ impl Reader<'_> {
         let start = self.rest.len();
         if self.take('*') {
             part.tag.push('*');
-        } else if self.rest.starts_with(|c: char| c.is_alphanumeric() || c == '\\') {
+        } else if self
+            .rest
+            .starts_with(|c: char| c.is_alphanumeric() || c == '\\')
+        {
             part.tag = self.name()?;
         }
         loop {
@@ -304,7 +307,17 @@ mod tests {
             });
             assert_eq!(found, expected, "{selector}: {patterns:?}");
         }
-        for wrong in ["", "a >", "a:hover", "[x", "a[x='1]", "a!b", ":nth-child(2n)", ".", "a,"] {
+        for wrong in [
+            "",
+            "a >",
+            "a:hover",
+            "[x",
+            "a[x='1]",
+            "a!b",
+            ":nth-child(2n)",
+            ".",
+            "a,",
+        ] {
             assert!(patterns(wrong).is_err(), "{wrong}");
         }
     }

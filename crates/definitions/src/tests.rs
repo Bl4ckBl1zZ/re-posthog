@@ -33,7 +33,13 @@ impl Api {
         context.teams = teams.clone();
         let database = Database::of(&context);
         let persons = context.persons.clone();
-        let engine = Engine::new(context.postgres.clone(), database, teams, persons, 1_000_000);
+        let engine = Engine::new(
+            context.postgres.clone(),
+            database,
+            teams,
+            persons,
+            1_000_000,
+        );
         context.query = Arc::new(engine);
         let app = crate::routes().split_for_parts().0;
         Self {
@@ -44,7 +50,13 @@ impl Api {
         }
     }
 
-    async fn send(&self, auth: Option<&str>, method: &str, path: &str, body: Value) -> (u16, Value) {
+    async fn send(
+        &self,
+        auth: Option<&str>,
+        method: &str,
+        path: &str,
+        body: Value,
+    ) -> (u16, Value) {
         let mut request = Request::builder()
             .method(method)
             .uri(format!("/api/projects/{}/{path}", self.team.id))
@@ -128,14 +140,21 @@ async fn definitions() {
         assert_eq!(names(&page), expected, "{query}");
     }
     let next = api.get("event_definitions?limit=3").await["next"].clone();
-    assert!(next.as_str().unwrap().ends_with("event_definitions?limit=3&offset=3"));
+    assert!(
+        next.as_str()
+            .unwrap()
+            .ends_with("event_definitions?limit=3&offset=3")
+    );
 
     for (query, expected) in [
         ("", &["$browser", "$feature/x", "amount"][..]),
         ("type=person", &["email"]),
         ("type=group&group_type_index=0", &["name"]),
         ("event_names=buy", &["amount", "$browser", "$feature/x"]),
-        ("event_names=[%22buy%22]&filter_by_event_names=true", &["amount"]),
+        (
+            "event_names=[%22buy%22]&filter_by_event_names=true",
+            &["amount"],
+        ),
         ("is_feature_flag=false&is_numerical=false", &["$browser"]),
         ("excluded_properties=amount,$browser", &["$feature/x"]),
         ("search=brow%20$", &["$browser"]),
@@ -144,7 +163,12 @@ async fn definitions() {
         let page = api.get(&format!("property_definitions/?{query}")).await;
         assert_eq!(names(&page), expected, "{query}");
     }
-    for wrong in ["property_definitions?type=group", "property_definitions?type=x", "event_definitions?ordering=x", "event_definitions?offset=-1"] {
+    for wrong in [
+        "property_definitions?type=group",
+        "property_definitions?type=x",
+        "event_definitions?ordering=x",
+        "event_definitions?offset=-1",
+    ] {
         assert_eq!(api.call("GET", wrong, Value::Null).await.0, 400, "{wrong}");
     }
 
@@ -152,19 +176,40 @@ async fn definitions() {
     let path = format!("event_definitions/{id}");
     let change = json!({"description": "Paid", "tags": [" Sales ", "sales"], "hidden": true});
     let (status, changed) = api.call("PATCH", &path, change.clone()).await;
-    assert_eq!((status, &changed["tags"], &changed["verified"]), (200, &json!(["sales"]), &json!(false)));
-    assert_eq!(names(&api.get("event_definitions?exclude_hidden=true&search=buy").await), ["buy_old"]);
-    assert_eq!(api.get("event_definitions/by_name?name=buy").await["description"], "Paid");
+    assert_eq!(
+        (status, &changed["tags"], &changed["verified"]),
+        (200, &json!(["sales"]), &json!(false))
+    );
+    assert_eq!(
+        names(
+            &api.get("event_definitions?exclude_hidden=true&search=buy")
+                .await
+        ),
+        ["buy_old"]
+    );
+    assert_eq!(
+        api.get("event_definitions/by_name?name=buy").await["description"],
+        "Paid"
+    );
     api.denied("PATCH", &path, change).await;
     api.denied("GET", "event_definitions", Value::Null).await;
 
     let amount = api.get("property_definitions?search=amount").await["results"][0]["id"].clone();
     let path = format!("property_definitions/{}", amount.as_str().unwrap());
-    let (status, _) = api.call("PATCH", &path, json!({"property_type": "Money"})).await;
+    let (status, _) = api
+        .call("PATCH", &path, json!({"property_type": "Money"}))
+        .await;
     assert_eq!(status, 400);
-    let (_, changed) = api.call("PATCH", &path, json!({"property_type": "String"})).await;
-    assert_eq!((&changed["property_type"], &changed["is_numerical"]), (&json!("String"), &json!(false)));
-    let (_, changed) = api.call("PATCH", &path, json!({"property_type": null})).await;
+    let (_, changed) = api
+        .call("PATCH", &path, json!({"property_type": "String"}))
+        .await;
+    assert_eq!(
+        (&changed["property_type"], &changed["is_numerical"]),
+        (&json!("String"), &json!(false))
+    );
+    let (_, changed) = api
+        .call("PATCH", &path, json!({"property_type": null}))
+        .await;
     assert_eq!(changed["property_type"], Value::Null);
     api.denied("DELETE", &path, Value::Null).await;
     assert_eq!(api.call("DELETE", &path, Value::Null).await.0, 204);
@@ -182,7 +227,10 @@ async fn values() {
         .to_string()
     };
     let rows = [
-        event("a", json!({"$browser": "Chrome", "n": 5, "list": ["x", "y"]})),
+        event(
+            "a",
+            json!({"$browser": "Chrome", "n": 5, "list": ["x", "y"]}),
+        ),
         event("a", json!({"$browser": "Chrome", "list": ["y"]})),
         event("b", json!({"$browser": "Firefox", "odd ` 'name": true})),
     ];
@@ -190,7 +238,13 @@ async fn values() {
         let sql = format!("INSERT INTO {table} FORMAT JSONEachRow");
         let clickhouse = api.context.clickhouse.clone();
         let rows = rows.join("\n");
-        async move { clickhouse.statement(sql).insert(rows.into(), None).await.unwrap() }
+        async move {
+            clickhouse
+                .statement(sql)
+                .insert(rows.into(), None)
+                .await
+                .unwrap()
+        }
     };
     insert("events", &rows).await;
     let person = json!({"team_id": team, "id": uuid::Uuid::new_v4(), "version": 1,
@@ -200,22 +254,42 @@ async fn values() {
         "properties": r#"{"size":12}"#, "created_at": now});
     insert("groups", &[group.to_string()]).await;
     for (path, expected) in [
-        ("events/values?key=$browser", json!([["Chrome", 2], ["Firefox", 1]])),
-        ("events/values/?key=$browser&value=fire", json!([["Firefox", 1]])),
-        ("events/values?key=$browser&event_names=b", json!([["Firefox", 1]])),
+        (
+            "events/values?key=$browser",
+            json!([["Chrome", 2], ["Firefox", 1]]),
+        ),
+        (
+            "events/values/?key=$browser&value=fire",
+            json!([["Firefox", 1]]),
+        ),
+        (
+            "events/values?key=$browser&event_names=b",
+            json!([["Firefox", 1]]),
+        ),
         ("events/values?key=list", json!([["y", 2], ["x", 1]])),
         ("events/values?key=odd%20%60%20'name", json!([["true", 1]])),
         ("events/values?key=missing", json!([])),
         ("persons/values/?key=plan", json!([["pro", 1]])),
-        ("groups/property_values?key=size&group_type_index=1", json!([["12", 1]])),
-        ("groups/property_values?key=size&group_type_index=0", json!([])),
+        (
+            "groups/property_values?key=size&group_type_index=1",
+            json!([["12", 1]]),
+        ),
+        (
+            "groups/property_values?key=size&group_type_index=0",
+            json!([]),
+        ),
     ] {
         let found = api.get(path).await;
         let found = found["results"].as_array().unwrap().iter();
         let found: Vec<_> = found.map(|v| json!([v["name"], v["count"]])).collect();
         assert_eq!(json!(found), expected, "{path}");
     }
-    assert_eq!(api.call("GET", "groups/property_values?key=a", Value::Null).await.0, 400);
+    assert_eq!(
+        api.call("GET", "groups/property_values?key=a", Value::Null)
+            .await
+            .0,
+        400
+    );
     api.denied("GET", "events/values?key=a", Value::Null).await;
     api.denied("GET", "persons/values?key=a", Value::Null).await;
 }
@@ -229,7 +303,10 @@ async fn actions() {
     let new = json!({"name": " Buys ", "steps": steps, "tags": ["B", "a"]});
     api.denied("POST", "actions", new.clone()).await;
     let (status, action) = api.call("POST", "actions/", new.clone()).await;
-    assert_eq!((status, &action["name"], &action["tags"]), (201, &json!("Buys"), &json!(["a", "b"])));
+    assert_eq!(
+        (status, &action["name"], &action["tags"]),
+        (201, &json!("Buys"), &json!(["a", "b"]))
+    );
     assert_eq!(action["steps"], steps);
     let (status, error) = api.call("POST", "actions", new).await;
     assert_eq!((status, &error["code"]), (400, &json!("unique")));
@@ -241,20 +318,35 @@ async fn actions() {
         json!({"name": "x", "steps": [{"properties": [{"key": "a", "value": 1, "operator": "?"}]}]}),
         json!({"name": "x", "steps": 5}),
     ] {
-        assert_eq!(api.call("POST", "actions", wrong.clone()).await.0, 400, "{wrong}");
+        assert_eq!(
+            api.call("POST", "actions", wrong.clone()).await.0,
+            400,
+            "{wrong}"
+        );
     }
     let path = format!("actions/{}", action["id"]);
     let pin = json!({"pinned_at": "2026-01-01T00:00:00Z", "description": "All buys"});
     assert_eq!(api.call("PATCH", &path, pin).await.0, 200);
-    let (status, copy) = api.call("POST", &format!("{path}/duplicate"), Value::Null).await;
-    assert_eq!((status, &copy["name"], &copy["pinned_at"]), (201, &json!("Buys (copy)"), &Value::Null));
-    assert_eq!(names(&api.get("actions?search=buys").await), ["Buys", "Buys (copy)"]);
+    let (status, copy) = api
+        .call("POST", &format!("{path}/duplicate"), Value::Null)
+        .await;
+    assert_eq!(
+        (status, &copy["name"], &copy["pinned_at"]),
+        (201, &json!("Buys (copy)"), &Value::Null)
+    );
+    assert_eq!(
+        names(&api.get("actions?search=buys").await),
+        ["Buys", "Buys (copy)"]
+    );
     api.denied("DELETE", &path, Value::Null).await;
     api.denied("GET", &path, Value::Null).await;
     assert_eq!(api.call("DELETE", &path, Value::Null).await.0, 204);
     assert_eq!(names(&api.get("actions/").await), ["Buys (copy)"]);
     let (_, back) = api.call("PATCH", &path, json!({"deleted": false})).await;
-    assert_eq!((&back["deleted"], &back["description"]), (&json!(false), &json!("All buys")));
+    assert_eq!(
+        (&back["deleted"], &back["description"]),
+        (&json!(false), &json!("All buys"))
+    );
 }
 
 #[tokio::test]
@@ -268,7 +360,9 @@ async fn annotations() {
     let mark = uuid::Uuid::new_v4().to_string();
     let note = |extra: Value| {
         let mut note = json!({"content": mark, "date_marker": "2026-01-05T10:00:00Z"});
-        note.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        note.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
         note
     };
     let id = api.team.id;
@@ -277,7 +371,10 @@ async fn annotations() {
         (json!({}), "project"),
         (json!({"scope": "organization"}), "organization"),
         (json!({"dashboard_item": id}), "dashboard_item"),
-        (json!({"scope": "dashboard", "dashboard_id": id, "emoji": "🚀"}), "dashboard"),
+        (
+            json!({"scope": "dashboard", "dashboard_id": id, "emoji": "🚀"}),
+            "dashboard",
+        ),
     ] {
         let (status, made) = api.call("POST", "annotations/", note(extra)).await;
         assert_eq!((status, &made["scope"]), (201, &json!(scope)), "{made}");
@@ -289,7 +386,11 @@ async fn annotations() {
         json!({"scope": "recording"}),
         json!({"date_marker": "x"}),
     ] {
-        assert_eq!(api.call("POST", "annotations", note(wrong.clone())).await.0, 400, "{wrong}");
+        assert_eq!(
+            api.call("POST", "annotations", note(wrong.clone())).await.0,
+            400,
+            "{wrong}"
+        );
     }
     let count = async |query: &str| {
         let page = api.get(&format!("annotations?search={mark}&{query}")).await;
@@ -299,13 +400,21 @@ async fn annotations() {
     assert_eq!(count("scope=dashboard").await, 1);
     assert_eq!(count("date_from=2026-01-06T00:00:00Z").await, 0);
     assert_eq!(count(&format!("dashboard_item={id}")).await, 3);
-    assert_eq!(count(&format!("dashboard_item=5&dashboard_id={id}")).await, 3);
-    let page = api.get(&format!("annotations?search={mark}&scope=dashboard_item")).await;
+    assert_eq!(
+        count(&format!("dashboard_item=5&dashboard_id={id}")).await,
+        3
+    );
+    let page = api
+        .get(&format!("annotations?search={mark}&scope=dashboard_item"))
+        .await;
     let row = &page["results"][0];
     assert_eq!(row["insight_name"], "Sales");
     let path = format!("annotations/{}", row["id"]);
     let (_, changed) = api.call("PATCH", &path, json!({"content": "New"})).await;
-    assert_eq!((&changed["content"], &changed["scope"]), (&json!("New"), &json!("dashboard_item")));
+    assert_eq!(
+        (&changed["content"], &changed["scope"]),
+        (&json!("New"), &json!("dashboard_item"))
+    );
     let (_, changed) = api.call("PATCH", &path, json!({"scope": "project"})).await;
     assert_eq!(changed["dashboard_item"], Value::Null);
     api.denied("PATCH", &path, json!({"content": "x"})).await;

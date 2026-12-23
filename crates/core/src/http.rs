@@ -89,7 +89,10 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for QueryOf<T> {
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
         if parts.uri.query().is_some_and(|query| query.contains("%00")) {
-            return Err(ApiError::invalid("query", "Null characters are not allowed."));
+            return Err(ApiError::invalid(
+                "query",
+                "Null characters are not allowed.",
+            ));
         }
         let query = Query::from_request_parts(parts, state).await;
         let query = query.map_err(|error| ApiError::invalid("query", error.body_text()))?;
@@ -135,7 +138,10 @@ impl PageQuery {
                 .collect();
             let limit = self.limit.to_string();
             let mut query = address.query_pairs_mut();
-            query.clear().extend_pairs(pairs).append_pair("limit", &limit);
+            query
+                .clear()
+                .extend_pairs(pairs)
+                .append_pair("limit", &limit);
             if offset > 0 {
                 query.append_pair("offset", &offset.to_string());
             }

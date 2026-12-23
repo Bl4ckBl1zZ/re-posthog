@@ -264,10 +264,10 @@ async fn background(
     handlers.extend(app_replay::jobs());
 
     let mut parts = JoinSet::new();
-    let part = |name, work| async move { (name, work) };
     macro_rules! start {
         ($name:literal, $work:expr) => {
-            parts.spawn(async { part($name, $work.await).await });
+            let work = $work;
+            parts.spawn(async move { ($name, work.await) });
         };
     }
     start!("accounts", accounts::run(context.clone(), stop.clone()));

@@ -358,9 +358,8 @@ pub async fn update(
         transaction.commit().await?;
         return Ok(Json(old));
     }
-    let moves = change.scope.is_some()
-        || change.dashboard_item.is_some()
-        || change.dashboard_id.is_some();
+    let moves =
+        change.scope.is_some() || change.dashboard_item.is_some() || change.dashboard_id.is_some();
     let place = match moves {
         true => Some(change.place(&mut transaction, &access, Some(&old)).await?),
         false => None,

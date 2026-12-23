@@ -359,13 +359,7 @@ pub async fn delete(
         deleted: Some(true),
         ..ActionChange::default()
     };
-    update(
-        State(context),
-        Params((team, id)),
-        headers,
-        Input(change),
-    )
-    .await?;
+    let _deleted = update(State(context), Params((team, id)), headers, Input(change)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -386,7 +380,10 @@ pub async fn duplicate(
     let base: String = old.name.chars().take(380).collect();
     let mut name = format!("{base} (copy)");
     let mut number = 2;
-    while check_name(&mut transaction, project, &name, None).await.is_err() {
+    while check_name(&mut transaction, project, &name, None)
+        .await
+        .is_err()
+    {
         if number > 100 {
             return Err(ApiError::Conflict("There are too many copies.".into()));
         }

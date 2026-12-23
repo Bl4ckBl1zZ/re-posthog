@@ -85,9 +85,7 @@ pub async fn list(
     };
     let order = match filters.ordering.as_deref() {
         // Seen lately stands for used often. A name that is exactly this comes first.
-        None | Some("") => {
-            "lower(name) = lower($7) DESC, last_seen_at::date DESC NULLS LAST, name"
-        }
+        None | Some("") => "lower(name) = lower($7) DESC, last_seen_at::date DESC NULLS LAST, name",
         Some("name") => "name",
         Some("-name") => "name DESC",
         Some("last_seen_at") => "last_seen_at NULLS FIRST, name",
