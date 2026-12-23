@@ -61,6 +61,13 @@ impl Keyset {
         }
     }
 
+    /// Whole rows as JSON text in the column `__row`, whatever columns the source has.
+    pub fn whole(table: &str, key: &[(&str, &str)], size: usize) -> Self {
+        let mut all = Self::new(table, &[], key, size);
+        all.columns = format!("to_jsonb({})::text AS __row", all.table);
+        all
+    }
+
     /// Only rows with this value, such as one team.
     pub fn only(mut self, column: &str, sql_type: &str, value: impl ToString) -> Self {
         let filter = (ident(column), sql_type.into(), value.to_string());

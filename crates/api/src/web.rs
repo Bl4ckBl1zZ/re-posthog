@@ -1,8 +1,10 @@
 //! Serves the embedded web app.
 
-use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use rust_embed::RustEmbed;
+
+use crate::server::CONTENT_POLICY;
 
 #[derive(RustEmbed)]
 #[folder = "../../web/dist"]
@@ -78,7 +80,16 @@ pub async fn serve(method: Method, uri: Uri, headers: HeaderMap) -> Response {
                 (header::CONTENT_TYPE, "text/html; charset=utf-8"),
                 (header::CACHE_CONTROL, "no-cache"),
             ];
-            (headers, index.data).into_response()
+            let mut response = (headers, index.data).into_response();
+            // Shared dashboards are made to be shown inside other pages.
+            if path.starts_with("embedded/") {
+                let policy = CONTENT_POLICY.replace("frame-ancestors 'self'", "frame-ancestors *");
+                if let Ok(policy) = HeaderValue::from_str(&policy) {
+                    let name = header::CONTENT_SECURITY_POLICY;
+                    response.headers_mut().insert(name, policy);
+                }
+            }
+            response
         }
         None => StatusCode::NOT_FOUND.into_response(),
     }

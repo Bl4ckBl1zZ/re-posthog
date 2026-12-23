@@ -16,6 +16,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use super::Accounts;
 use super::activity::record_in_organization;
 use super::change::{Hold, Own, hold_caller, lock_organization};
 use super::crypto::{random_token, sha256, totp_step};
@@ -26,7 +27,6 @@ use super::organizations::{
     check_other_owner, end_membership, insert_organization, may_reset, member_level,
 };
 use super::projects::insert_project;
-use super::{Accounts, password};
 
 /// A session ends after this time without use.
 pub const SESSION_IDLE_DAYS: i32 = 14;
@@ -476,7 +476,7 @@ pub async fn sign_up(
     let organization = clean_name("organization_name", &input.organization_name)?;
     let project = input.project_name.as_deref().unwrap_or("Default project");
     let project = clean_name("project_name", project)?;
-    password::validate("password", &input.password, &email)?;
+    app_core::password::validate("password", &input.password, &email)?;
     let hash = accounts.hasher.hash(input.password).await?;
 
     let mut db = accounts.pool.begin().await?;
@@ -612,7 +612,7 @@ pub async fn accept_invite(
                 return Err(sign_in_first());
             }
             let name = optional_name(&input.name)?;
-            password::validate("password", &password, &invite.email)?;
+            app_core::password::validate("password", &password, &invite.email)?;
             Some((name, accounts.hasher.hash(password).await?))
         }
         (None, None) if invite.has_account => return Err(sign_in_first()),
@@ -1074,7 +1074,7 @@ pub async fn complete_reset(
     accounts.check_foreign_origin(&headers)?;
     accounts.limits.reset_address.check(address)?;
     let link = find_link(&accounts.pool, &input.token).await?;
-    password::validate("password", &input.password, &link.email)?;
+    app_core::password::validate("password", &input.password, &link.email)?;
     let hash = accounts.hasher.hash(input.password).await?;
 
     let leaving = &input.leave_organizations;

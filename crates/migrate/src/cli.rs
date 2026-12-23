@@ -9,9 +9,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::check::{self, CheckError};
 use crate::config::{Config, ConfigError, HELP};
+use crate::copy::{self, CopyError};
+use crate::cutover;
 use crate::progress::{MemoryProgress, Progress, ProgressError, TargetProgress};
-use crate::report::exit;
+use crate::report::{Report, exit};
 use crate::source::{Gate, Source, SourceError};
+use crate::verify;
 
 #[derive(Parser)]
 #[command(
@@ -30,7 +33,7 @@ struct Arguments {
     command: Command,
 }
 
-/// Later steps (`copy`, `mirror`, `verify`, `cutover`) are added here.
+/// A later step (`mirror`) is added here.
 #[derive(Subcommand)]
 enum Command {
     /// Looks at the source and says what would be lost, change or stop the migration.
@@ -48,6 +51,42 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         json: Option<PathBuf>,
     },
+    /// Copies organisations, projects, users, keys, persons, flags, cohorts, insights and
+    /// dashboards. Needs a `check` without open blockers.
+    ///
+    /// Can be repeated until the cutover: a later run brings what has changed at the source.
+    /// What somebody has changed at the new instance stays. Exit codes as for `check`.
+    Copy {
+        /// The history of events instead of the app data.
+        #[arg(long, conflicts_with = "recordings")]
+        events: bool,
+        /// Recordings instead of the app data.
+        #[arg(long)]
+        recordings: bool,
+        /// What to print.
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
+    },
+    /// Compares the copy with the source: rows, a sample of persons, the results of flags for
+    /// them, and saved insights.
+    Verify {
+        /// What to print.
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
+    },
+    /// Copies and compares once more, and ends the migration if nothing is open.
+    ///
+    /// Clients must already send to this instance. Prints how to go back.
+    Cutover {
+        /// Really do it. Without this it only says what is still open.
+        #[arg(long)]
+        finish: bool,
+        /// Leave the history of events and recordings behind.
+        #[arg(long)]
+        without_history: bool,
+    },
+    /// How to go back to the old instance, and what it would lack by now.
+    Rollback,
     /// Lists findings with their numbers.
     Findings,
     /// Accepts findings, so that they no longer stop the migration.
@@ -72,6 +111,8 @@ enum CliError {
     Config(#[from] ConfigError),
     #[error(transparent)]
     Check(#[from] CheckError),
+    #[error(transparent)]
+    Copy(#[from] CopyError),
     #[error("cannot write the file given with --json: {0}")]
     Report(std::io::ErrorKind),
     #[error("cannot write the output: {0}")]
@@ -98,6 +139,7 @@ impl CliError {
             Self::Config(_) | Self::Usage(_) | Self::Report(_) => exit::USAGE,
             Self::Check(CheckError::Progress(ProgressError::WrongTarget(_))) => exit::USAGE,
             Self::Check(CheckError::Source(SourceError::Cancelled)) => exit::INTERRUPTED,
+            Self::Copy(error) if error.is_cancelled() => exit::INTERRUPTED,
             _ => exit::FAILED,
         }
     }
@@ -198,7 +240,7 @@ async fn execute(
     let target = TargetProgress::connect(config).await?;
     // Reading the list does not disturb a run.
     let lock = match (&target, &command) {
-        (None, _) | (_, Command::Findings) => None,
+        (None, _) | (_, Command::Findings | Command::Rollback) => None,
         (Some(target), _) => Some(target.lock().await?),
     };
     let result = work(command, config, target, out, say, cancel).await;
@@ -206,6 +248,25 @@ async fn execute(
         lock.release().await;
     }
     result
+}
+
+async fn connect(
+    config: &Config,
+    say: &Say,
+    cancel: CancellationToken,
+) -> Result<Source, CliError> {
+    let notify = say.clone();
+    let gate = Gate::new(config.limits.clone(), cancel, move |text| notify(text));
+    let source = Source::connect(config, gate).await;
+    Ok(source.map_err(CheckError::Source)?)
+}
+
+fn print(report: &Report, format: Format, out: &mut (dyn Write + Send)) -> Result<u8, CliError> {
+    match format {
+        Format::Text => out.write_all(report.to_text().as_bytes())?,
+        Format::Json => writeln!(out, "{}", report.to_json())?,
+    }
+    Ok(report.exit_code)
 }
 
 async fn work(
@@ -240,19 +301,65 @@ async fn work(
                     Box::new(MemoryProgress::default())
                 }
             };
-            let notify = say.clone();
-            let gate = Gate::new(config.limits.clone(), cancel, move |text| notify(text));
-            let source = Source::connect(config, gate).await;
-            let source = source.map_err(CheckError::Source)?;
+            let source = connect(config, say, cancel).await?;
             let report = check::run(config, &source, &*progress, fresh, say).await?;
             if let Some(path) = json {
                 std::fs::write(path, report.to_json())?;
             }
-            match format {
-                Format::Text => out.write_all(report.to_text().as_bytes())?,
-                Format::Json => writeln!(out, "{}", report.to_json())?,
+            print(&report, format, out)
+        }
+        // These two parts have modules of their own: see `docs/compat/migration/03`.
+        Command::Copy { events: true, .. } => {
+            Err(CliError::Usage("the copy of events is not built yet"))
+        }
+        Command::Copy {
+            recordings: true, ..
+        } => Err(CliError::Usage("the copy of recordings is not built yet")),
+        Command::Copy { format, .. } => {
+            let target = target.ok_or(CliError::Usage(need))?;
+            let source = connect(config, say, cancel).await?;
+            let report = copy::run(config, &source, &target, say).await?;
+            print(&report, format, out)
+        }
+        Command::Verify { format } => {
+            let target = target.ok_or(CliError::Usage(need))?;
+            let source = connect(config, say, cancel).await?;
+            let report = verify::run(config, &source, &target, say).await?;
+            print(&report, format, out)
+        }
+        Command::Cutover {
+            finish,
+            without_history,
+        } => {
+            let target = target.ok_or(CliError::Usage(need))?;
+            let mut open = cutover::open(&target, without_history).await?;
+            if finish && open.is_empty() {
+                let source = connect(config, say, cancel).await?;
+                copy::run(config, &source, &target, say).await?;
+                verify::run(config, &source, &target, say).await?;
+                // The last copy can have found something new.
+                open = cutover::open(&target, without_history).await?;
+                if open.is_empty() {
+                    cutover::finish(&target).await?;
+                    writeln!(out, "The migration is finished.\n")?;
+                    writeln!(out, "{}", cutover::guide(&target).await?)?;
+                    return Ok(exit::CLEAN);
+                }
             }
-            Ok(report.exit_code)
+            if open.is_empty() {
+                writeln!(out, "Nothing is open. Run it again with --finish")?;
+                return Ok(exit::CLEAN);
+            }
+            writeln!(out, "Still open:")?;
+            for one in open {
+                writeln!(out, "- {one}")?;
+            }
+            Ok(exit::BLOCKED)
+        }
+        Command::Rollback => {
+            let target = target.ok_or(CliError::Usage(need))?;
+            writeln!(out, "{}", cutover::guide(&target).await?)?;
+            Ok(exit::CLEAN)
         }
         Command::Findings => {
             let target = target.ok_or(CliError::Usage(need))?;

@@ -25,6 +25,7 @@ todo = "deny"
 
 [workspace.dependencies]
 app-alerts = { path = "crates/alerts" }
+app-ai = { path = "crates/ai" }
 app-capture = { path = "crates/capture" }
 app-core = { path = "crates/core" }
 app-definitions = { path = "crates/definitions" }
@@ -34,6 +35,7 @@ app-ingest = { path = "crates/ingest" }
 app-jobs = { path = "crates/jobs" }
 app-migrate = { path = "crates/migrate" }
 app-persons = { path = "crates/persons" }
+app-product = { path = "crates/product" }
 app-query = { path = "crates/query" }
 app-replay = { path = "crates/replay" }
 
@@ -67,12 +69,15 @@ lettre = { version = "0.11.26", default-features = false, features = ["builder",
 jiff = { version = "0.1.29", default-features = false, features = ["std"] }
 lz-str = "0.2.1"
 maxminddb = "0.34.0"
+multer = "3.1"
 moka = { version = "0.12.16", features = ["future"] }
 object_store = { version = "0.14.3", features = ["aws"] }
 pbkdf2 = "0.13.0"
 proptest = "1.12.0"
+prost = "0.14"
 psl = "2.1"
 rand = "0.10.5"
+regex = "1.12"
 regex-automata = { version = "=0.4.18", default-features = false }
 regex-syntax = { version = "=0.8.11", default-features = false }
 reqwest = { version = "0.13.5", default-features = false, features = ["http2", "json", "query", "rustls", "stream"] }

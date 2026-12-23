@@ -1,0 +1,200 @@
+import { fail, type MockFeature } from '@/testing/mock'
+import { mockState } from '@/testing/state'
+
+import type { EventDetail, Overview, Prompt, Trace, TraceEvent } from './api'
+
+const DAYS = ['2026-12-16', '2026-12-17', '2026-12-18', '2026-12-20', '2026-12-21', '2026-12-22']
+
+const overview: Overview = {
+  totals: {
+    traces: 210,
+    generations: 640,
+    errors: 12,
+    users: 48,
+    cost: 18.42,
+    input_tokens: 2_410_000,
+    output_tokens: 312_000,
+    latency_avg: 1.9,
+    latency_p95: 6.4,
+    without_cost: 3,
+  },
+  days: DAYS.map((day, index) => ({
+    day,
+    generations: 80 + index * 9,
+    errors: index % 3,
+    cost: 2 + index * 0.4,
+    input_tokens: 300_000 + index * 40_000,
+    output_tokens: 40_000 + index * 5_000,
+    latency_p95: 5 + (index % 4),
+  })),
+  models: [
+    { model: 'claude-sonnet-5', provider: 'anthropic', generations: 410, errors: 9, cost: 16.1, input_tokens: 1_900_000, output_tokens: 280_000, latency_avg: 2.3, latency_p95: 7.1 },
+    { model: 'gpt-4o-mini', provider: 'openai', generations: 230, errors: 3, cost: 2.32, input_tokens: 510_000, output_tokens: 32_000, latency_avg: 0.8, latency_p95: 1.7 },
+  ],
+  users: [
+    { distinct_id: 'user-7', traces: 31, generations: 90, errors: 1, cost: 4.2, last_seen: '2026-12-22T12:00:00Z' },
+    { distinct_id: 'user-12', traces: 12, generations: 33, errors: 0, cost: 0.0042, last_seen: '2026-12-21T12:00:00Z' },
+  ],
+  errors: [{ message: 'Rate limit of <N> requests reached', count: 9, last_seen: '2026-12-22T12:00:00Z', trace_id: 'trace-2' }],
+  tools: [{ tool: 'search_orders', calls: 120, traces: 88, users: 30, last_seen: '2026-12-22T12:00:00Z' }],
+}
+
+const trace = (id: string, name: string, more: Partial<Trace> = {}): Trace => ({
+  id,
+  name,
+  session_id: 'chat-1',
+  distinct_id: 'user-7',
+  started_at: '2026-12-22T12:00:00.000000Z',
+  events: 4,
+  generations: 2,
+  errors: 0,
+  models: ['claude-sonnet-5'],
+  cost: 0.0123,
+  input_tokens: 1840,
+  output_tokens: 212,
+  latency: 3.4,
+  ...more,
+})
+
+const step = (n: number, event: string, name: string, span: string, parent: string, more: Partial<TraceEvent> = {}): TraceEvent => ({
+  uuid: `0195dddd-0000-7000-8000-${String(n).padStart(12, '0')}`,
+  event,
+  timestamp: `2026-12-22T12:00:0${n}.000000Z`,
+  span_id: span,
+  parent_id: parent,
+  name,
+  distinct_id: 'user-7',
+  model: '',
+  provider: '',
+  cost: null,
+  input_tokens: null,
+  output_tokens: null,
+  latency: 1,
+  is_error: false,
+  error: '',
+  ...more,
+})
+
+const model = { model: 'claude-sonnet-5', provider: 'anthropic', cost: 0.006, input_tokens: 920, output_tokens: 106 }
+const steps = [
+  step(1, '$ai_trace', 'Answer a question', 'root', '', { latency: 3.4 }),
+  step(2, '$ai_span', 'agent', 'agent', 'root', { latency: 3.3 }),
+  step(3, '$ai_generation', '', 'first', 'agent', model),
+  step(4, '$ai_span', 'search_orders', 'tool', 'agent', { latency: 0.2, is_error: true, error: 'Timeout: no answer from the shop' }),
+  step(5, '$ai_generation', '', 'second', 'agent', model),
+]
+
+const said: Record<string, Record<string, unknown>> = {
+  '3': {
+    $ai_input: [
+      { role: 'system', content: 'You help customers of a lamp shop.' },
+      { role: 'user', content: [{ type: 'text', text: 'Where is my order?' }] },
+    ],
+    $ai_output_choices: [
+      { role: 'assistant', content: [{ type: 'tool_use', name: 'search_orders', input: { customer: 'user-7' } }] },
+    ],
+    $ai_model: 'claude-sonnet-5',
+  },
+  '4': { $ai_input_state: { customer: 'user-7' } },
+  '5': { $ai_input: 'And now?', $ai_output_choices: [{ role: 'assistant', content: 'It arrives tomorrow.' }] },
+}
+
+const prompt = (version: number, latest: number, text: string): Prompt => ({
+  id: `prompt-${version}`,
+  name: 'support-agent',
+  prompt: text,
+  config: null,
+  version,
+  latest_version: latest,
+  is_latest: version === latest,
+  version_description: version === 2 ? 'Shorter answers' : null,
+  labels: version === 1 ? ['production'] : [],
+  created_by: { first_name: 'Ada', email: 'ada@example.com' },
+  created_at: '2026-12-20T10:00:00Z',
+})
+
+/** Newest first. */
+export const prompts = mockState(() => ({
+  versions: [prompt(2, 2, 'Help {{name}}. Be brief.'), prompt(1, 2, 'Help {{name}}.')],
+  others: [] as Prompt[],
+}))
+
+export const mock: MockFeature = (world) => {
+  const state = prompts(world)
+  const labels = () => state.versions.flatMap(({ labels: own, version }) => own.map((name) => ({ name, version })))
+  const drop = (label: string) => {
+    for (const version of state.versions) version.labels = version.labels.filter((own) => own !== label)
+  }
+  return {
+    'GET /api/projects/:team/ai/overview/': () => overview,
+    'GET /api/projects/:team/ai/traces/': ({ query }) => {
+      const all = [
+        trace('trace-1', 'Answer a question'),
+        trace('trace-2', 'Summarise a review', { errors: 1, cost: 0.4, models: ['gpt-4o-mini'], distinct_id: 'user-12' }),
+      ]
+      const search = (query.get('search') ?? '').toLowerCase()
+      const results = all.filter(
+        ({ name, id, session_id, errors, distinct_id }) =>
+          (search === '' || name.toLowerCase().includes(search) || id === search || session_id === search) &&
+          (query.get('errors') !== 'true' || errors > 0) &&
+          (query.get('user') === null || query.get('user') === distinct_id),
+      )
+      return { results, has_more: false }
+    },
+    'GET /api/projects/:team/ai/traces/:id/': ({ params }) => {
+      if (params.id !== 'trace-1') throw fail(404, 'not_found', 'Not found.')
+      return { trace: trace('trace-1', 'Answer a question'), events: steps, is_cut: false }
+    },
+    'GET /api/projects/:team/ai/events/': ({ query }) => {
+      const event = query.get('event') ?? '$ai_generation'
+      const row = { ...step(3, event, '', '', '', model), trace_id: 'trace-1' }
+      if (event === '$ai_feedback') return { results: [{ ...row, text: 'That helped me' }], has_more: false }
+      return { results: event === '$ai_metric' ? [] : [{ ...row, text: '' }], has_more: false }
+    },
+    'GET /api/projects/:team/ai/events/:uuid/': ({ params }): EventDetail => {
+      const found = steps.find(({ uuid }) => uuid === params.uuid)
+      if (!found) throw fail(404, 'not_found', 'Not found.')
+      const { uuid, event, timestamp, distinct_id } = found
+      return { uuid, event, timestamp, distinct_id, properties: { $lib: 'posthog-node', ...said[uuid.slice(-1)] } }
+    },
+    'GET /api/projects/:team/ai/sessions/': () => ({
+      results: [
+        { id: 'chat-1', distinct_id: 'user-7', traces: 2, generations: 4, errors: 1, cost: 0.41, started_at: '2026-12-22T11:00:00Z', last_seen: '2026-12-22T12:00:00Z' },
+      ],
+      has_more: false,
+    }),
+    'GET /api/projects/:team/llm_prompts/': () => ({ results: [state.versions[0], ...state.others].filter(Boolean) }),
+    'POST /api/projects/:team/llm_prompts/': ({ body }) => {
+      const name = String(body.name)
+      if (!/^[\w-]+$/.test(name)) throw fail(400, 'invalid_input', 'Use only letters, digits, - and _, at most 255.', 'name')
+      const added = { ...prompt(1, 1, String(body.prompt)), id: name, name, labels: [] }
+      state.others.push(added)
+      return added
+    },
+    'GET /api/projects/:team/llm_prompts/resolve/name/:name/': ({ params }) => {
+      const other = state.others.find(({ name }) => name === params.name)
+      if (other) return { prompt: other, versions: [other], labels: [] }
+      if (params.name !== 'support-agent' || !state.versions[0]) throw fail(404, 'not_found', 'Not found.')
+      return { prompt: state.versions[0], versions: state.versions, labels: labels() }
+    },
+    'PATCH /api/projects/:team/llm_prompts/name/:name/': ({ body }) => {
+      const last = state.versions[0]
+      if (!last) throw fail(404, 'not_found', 'Not found.')
+      if (body.base_version !== last.version) throw fail(409, 'conflict', 'Somebody else has published a newer version.')
+      const next = prompt(last.version + 1, last.version + 1, String(body.prompt))
+      state.versions = [next, ...state.versions.map((one) => ({ ...one, is_latest: false }))]
+      return next
+    },
+    'PUT /api/projects/:team/llm_prompts/name/:name/labels/:label/': ({ params, body }) => {
+      const { label = '' } = params
+      if (label === 'latest') throw fail(400, 'invalid_input', '`latest` is always the newest version and cannot be set.', 'label')
+      drop(label)
+      state.versions.find(({ version }) => version === body.version)?.labels.push(label)
+      return { name: label, version: body.version }
+    },
+    'DELETE /api/projects/:team/llm_prompts/name/:name/labels/:label/': ({ params }) => drop(params.label ?? ''),
+    'POST /api/projects/:team/llm_prompts/name/:name/archive/': () => {
+      state.versions = []
+    },
+  }
+}

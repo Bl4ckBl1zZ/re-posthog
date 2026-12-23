@@ -1,9 +1,10 @@
 import { dashboards } from '@/features/dashboards/mock'
+import { insights as allInsights } from '@/features/insights/mock'
 import { fail, type MockFeature } from '@/testing/mock'
 import { answerQueries } from '@/testing/query'
 import { mockState } from '@/testing/state'
 
-import type { Insight, SchemaTable, Variable } from './api'
+import type { SchemaTable, Variable } from './api'
 
 const column = (name: string, type: string, about: string) => ({ name, type, about })
 const TABLES: SchemaTable[] = [
@@ -60,11 +61,11 @@ const EVENT_NAME: Variable = {
   values: null,
 }
 
-/** The variables are those of the dashboards, whose mock lists them. */
+/** Variables and insights are those of the dashboards and insights, whose mocks have the endpoints. */
 export const sqlData = mockState((world) => {
   const { variables } = dashboards(world)
   variables.push(EVENT_NAME)
-  return { insights: [] as Insight[], variables: variables as Variable[] }
+  return { insights: allInsights(world).items, variables: variables as Variable[] }
 })
 
 export const mock: MockFeature = (world) => {
@@ -94,12 +95,7 @@ export const mock: MockFeature = (world) => {
       return undefined
     },
   })
-  const { insights, variables } = sqlData(world)
-  const find = (id = '') => {
-    const found = insights.find(({ short_id }) => short_id === id)
-    if (!found) throw fail(404, 'not_found', 'Not found.')
-    return found
-  }
+  const { variables } = sqlData(world)
   return {
     'GET /api/environments/:team/query/schema/': () => ({ tables: TABLES }),
     'POST /api/environments/:team/query/validate/': ({ body }) => {
@@ -126,12 +122,5 @@ export const mock: MockFeature = (world) => {
       variables.push(variable)
       return variable
     },
-    'POST /api/projects/:team/insights/': ({ body }) => {
-      const insight = { ...body, id: insights.length + 1, short_id: `sql${insights.length + 1}` } as unknown as Insight
-      insights.push(insight)
-      return insight
-    },
-    'GET /api/projects/:team/insights/:id/': ({ params }) => find(params.id),
-    'PATCH /api/projects/:team/insights/:id/': ({ params, body }) => Object.assign(find(params.id), body),
   }
 }

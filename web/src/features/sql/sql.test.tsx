@@ -5,6 +5,8 @@ import { fail } from '@/testing/mock'
 import { renderApp } from '@/testing/render'
 import { sent } from '@/testing/world'
 
+import { makeInsight } from '@/features/insights/mock'
+
 import { DEMO, sqlData } from './mock'
 
 const at = (sql: string) => `/project/1/sql?q=${encodeURIComponent(sql)}`
@@ -113,7 +115,7 @@ test('saves an insight, and then its changes', async () => {
   await user.type(await screen.findByLabelText('Name'), 'Top events')
   await user.click(screen.getByRole('button', { name: 'Save' }))
   await screen.findByRole('button', { name: 'Close Top events' })
-  expect(sqlData(world).insights[0]).toMatchObject({
+  expect(sqlData(world).insights.at(-1)).toMatchObject({
     name: 'Top events',
     query: { kind: 'DataVisualizationNode', display: 'ActionsTable', source: { kind: 'HogQLQuery', query: DEMO.top } },
   })
@@ -123,13 +125,13 @@ test('saves an insight, and then its changes', async () => {
   await user.click(await screen.findByRole('option', { name: 'Bar chart' }))
   await waitFor(() => expect(save.disabled).toBe(false))
   await user.click(save)
-  await waitFor(() => expect(sqlData(world).insights[0]?.query).toMatchObject({ display: 'ActionsBar' }))
+  await waitFor(() => expect(sqlData(world).insights.at(-1)?.query).toMatchObject({ display: 'ActionsBar' }))
 })
 
 test('opens an insight, and says when there is none', async () => {
   const query = { kind: 'DataVisualizationNode', source: { kind: 'HogQLQuery', query: DEMO.top }, display: 'ActionsPie' }
   renderApp('/project/1/sql?insight=abc', (world) => {
-    sqlData(world).insights.push({ id: 5, short_id: 'abc', name: 'Shares', description: '', query })
+    sqlData(world).insights.push(makeInsight(50, 'Shares', query, { short_id: 'abc' }))
   })
   expect(await screen.findByRole('button', { name: 'Close Shares' })).toBeTruthy()
   cleanup()

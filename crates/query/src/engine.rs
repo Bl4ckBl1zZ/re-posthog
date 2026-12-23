@@ -30,10 +30,11 @@ use crate::hogql::ast;
 use crate::hogql::schema::View;
 use crate::hogql::{
     self, Action, Cohort, Compiled, Environment, Input, Inputs, Options, PropertyOwner,
-    PropertyType, compile, parse_query,
+    PropertyType, channel_rules, compile, parse_query,
 };
 use crate::insights::{Insight, laid_over};
 use crate::queue::Queue;
+use crate::web;
 use crate::work::aside;
 
 /// Queries that run at the same time. ClickHouse has 1.7 GB for them, its caches and
@@ -446,6 +447,7 @@ pub async fn load_target(
     environment.person_properties_current = team.person_properties_current;
     environment.group_types = group_types;
     environment.path_cleaning = path_cleaning(&team.path_cleaning_filters);
+    environment.channel_rules = channel_rules(&team.settings["modifiers"]);
     environment.property_types = properties
         .into_iter()
         .filter_map(|(owner, group, name, kind)| {
@@ -632,7 +634,12 @@ fn unwrap(mut query: &Value) -> &Value {
             query.get("kind").and_then(Value::as_str),
             query.get("source"),
         ) {
-            (Some("DataVisualizationNode" | "DataTableNode" | "InsightVizNode"), Some(source)) => {
+            (
+                Some(
+                    "DataVisualizationNode" | "DataTableNode" | "InsightVizNode" | "WebVitalsQuery",
+                ),
+                Some(source),
+            ) => {
                 query = source;
             }
             _ => break,
@@ -745,6 +752,9 @@ impl QueryEngine for Engine {
             "FunnelsQuery" => insight.funnels(&laid_over(node, &request)?).await,
             "HogQLQuery" => self.hogql(&target, node, &request).await,
             "EventsQuery" => self.events(&target, node).await,
+            kind if web::KINDS.contains(&kind) => {
+                web::run(&insight, &laid_over(node, &request)?).await
+            }
             _ => Err(ApiError::invalid(
                 "query",
                 format!("Queries of kind `{kind}` are not supported."),

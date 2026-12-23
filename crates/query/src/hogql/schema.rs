@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use app_core::ids::TeamId;
 use chrono_tz::Tz;
 
+use super::channel::{ChannelRule, Entry, channel_type};
 use super::error::{Error, Result, Span};
 use super::sql::*;
 use super::types::{Base, Type};
@@ -27,6 +28,8 @@ pub struct Environment {
     pub path_cleaning: Vec<(String, String)>,
     /// Actions of the project.
     pub actions: Vec<Action>,
+    /// Rules of the team for `$channel_type`.
+    pub channel_rules: Vec<ChannelRule>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -70,6 +73,7 @@ impl Environment {
             cohorts: vec![],
             path_cleaning: vec![],
             actions: vec![],
+            channel_rules: vec![],
         }
     }
 }
@@ -240,6 +244,28 @@ const SESSIONS: &[ColumnInfo] = &[
     column("$entry_gclid", Base::String, "First gclid"),
     column("$entry_gad_source", Base::String, "First gad_source"),
     column("$entry_fbclid", Base::String, "First fbclid"),
+    column(
+        "$channel_type",
+        Base::String,
+        "Where the visitor came from, such as Organic Search",
+    ),
+    hidden(
+        "$last_external_click_url",
+        Base::String,
+        "Last link to another site that was clicked",
+    ),
+    hidden("$entry_gclsrc", Base::String, "First gclsrc"),
+    hidden("$entry_dclid", Base::String, "First dclid"),
+    hidden("$entry_gbraid", Base::String, "First gbraid"),
+    hidden("$entry_wbraid", Base::String, "First wbraid"),
+    hidden("$entry_msclkid", Base::String, "First msclkid"),
+    hidden("$entry_twclid", Base::String, "First twclid"),
+    hidden("$entry_li_fat_id", Base::String, "First li_fat_id"),
+    hidden("$entry_mc_cid", Base::String, "First mc_cid"),
+    hidden("$entry_igshid", Base::String, "First igshid"),
+    hidden("$entry_ttclid", Base::String, "First ttclid"),
+    hidden("$entry__kx", Base::String, "First _kx"),
+    hidden("$entry_irclid", Base::String, "First irclid"),
 ];
 
 const REPLAYS: &[ColumnInfo] = &[
@@ -518,9 +544,6 @@ impl TableUse {
             View::Replays => "session_replay_events",
         };
         let error = Error::new(format!("Table `{table}` has no column `{name}`."), span);
-        if name == "$channel_type" {
-            return error.suggest("Use `$entry_utm_medium` and `$entry_referring_domain`.");
-        }
         if name.starts_with('$') && self.view == View::Events {
             return error.suggest(format!("Did you mean `properties.{name}`?"));
         }
@@ -731,6 +754,19 @@ impl TableUse {
         // Rows without the property are left out by these functions.
         let first = |value| func("argMin", [value, row("timestamp")]);
         let last = |value| func("argMax", [value, row("timestamp")]);
+        if name == "$channel_type" {
+            let entry = Entry {
+                source: first(property("utm_source")),
+                medium: first(property("utm_medium")),
+                campaign: first(property("utm_campaign")),
+                domain: first(property("$referring_domain")),
+                url: first(property("$current_url")),
+                gclid: first(property("gclid")),
+                fbclid: first(property("fbclid")),
+                gad_source: first(property("gad_source")),
+            };
+            return channel_type(shared, &entry);
+        }
         if let Some(name) = name.strip_prefix("$entry_") {
             return match name {
                 "current_url" => first(property("$current_url")),
@@ -765,6 +801,7 @@ impl TableUse {
                 let bounced = func("toBool", [func("not", [stayed])]);
                 func("if", [equals(pages, Sql::Int(0)), Sql::Null, bounced])
             }
+            "$last_external_click_url" => last(property("$external_click_url")),
             "$end_pathname" | "$exit_pathname" => func("path", [last(property("$current_url"))]),
             "$end_hostname" => func("domain", [last(property("$current_url"))]),
             _ => last(property("$current_url")),

@@ -63,7 +63,7 @@ test('variables, filters and saving', async ({ page, world, checkPage }) => {
   await page.getByLabel('Name', { exact: true }).fill('Orders')
   await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click()
   await expect(page.getByRole('button', { name: 'Close Orders' })).toBeVisible()
-  expect(sqlData(world).insights).toHaveLength(1)
+  expect(sqlData(world).insights.filter(({ name }) => name === 'Orders')).toHaveLength(1)
   await page.reload()
   await expect(page.getByRole('button', { name: 'Close Orders' })).toBeVisible()
   await expect(page.getByLabel('Event name')).toHaveValue('order placed')

@@ -2,6 +2,7 @@ import type { QueryNode } from '@/api/query'
 import { fail, type MockFeature, page } from '@/testing/mock'
 import { answerQueries } from '@/testing/query'
 import { mockState } from '@/testing/state'
+import { insights, makeInsight } from '@/features/insights/mock'
 
 import type { Dashboard, DashboardTemplate, Person, QueryVariable, Sharing, Tile, TileChange, TileInsight } from './api'
 
@@ -124,6 +125,8 @@ const PLANS = { results: [['free', 812], ['pro', 97]], columns: ['plan', 'count(
 
 export const mock: MockFeature = (world) => {
   const state = dashboards(world)
+  // The insights of the tiles are in the list of all insights too.
+  insights(world).items.push(...INSIGHTS.map(({ id, name, query, ...rest }) => makeInsight(id, name, query, rest)))
   answerQueries(world, 'dashboards', {
     InsightVizNode: ({ source }) => {
       const { tags } = source as { tags?: { productKey?: string } }
@@ -198,8 +201,6 @@ export const mock: MockFeature = (world) => {
       return made
     },
     'GET /api/projects/:team/insight_variables/': () => page(state.variables),
-    'GET /api/projects/:team/insights/': ({ query }) =>
-      page(INSIGHTS.filter(({ name }) => name.toLowerCase().includes((query.get('search') ?? '').toLowerCase()))),
     'GET /api/projects/:team/home/': () => ({
       primary_dashboard: state.home,
       dashboards: state.items.map(summary),

@@ -1,0 +1,40 @@
+//! What people build with queries: insights and dashboards, links to share them, the
+//! search over everything, and the home page. The calculation itself is in `app-query`.
+
+mod dashboards;
+mod home;
+mod http;
+mod insights;
+mod results;
+mod search;
+mod sharing;
+mod templates;
+mod variables;
+
+use std::sync::Arc;
+
+use app_core::context::Context;
+use app_core::jobs::JobHandler;
+use tokio_util::sync::CancellationToken;
+use utoipa_axum::router::OpenApiRouter;
+
+pub fn routes() -> OpenApiRouter<Context> {
+    OpenApiRouter::new()
+        .merge(insights::routes())
+        .merge(dashboards::routes())
+        .merge(templates::routes())
+        .merge(sharing::routes())
+        .merge(variables::routes())
+        .merge(search::routes())
+        .merge(home::routes())
+}
+
+pub fn jobs() -> Vec<Arc<dyn JobHandler>> {
+    vec![Arc::new(results::CleanUp)]
+}
+
+/// All work is in requests and jobs.
+pub async fn run(_context: Context, stop: CancellationToken) -> anyhow::Result<()> {
+    stop.cancelled().await;
+    Ok(())
+}

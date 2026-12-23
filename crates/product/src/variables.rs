@@ -1,0 +1,176 @@
+//! Variables that SQL insights can use: `{variables.country}`.
+
+use app_core::auth::Scope;
+use app_core::context::Context;
+use app_core::error::{ApiError, ErrorBody};
+use axum::Json;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use serde_json::{Value, json};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+use uuid::Uuid;
+
+use crate::http::{Body, Params, access, add};
+
+const TAG: &str = "insight_variables";
+const READ: Scope = Scope::read("insight_variable");
+const WRITE: Scope = Scope::write("insight_variable");
+const TYPES: [&str; 5] = ["String", "Number", "Boolean", "List", "Date"];
+
+pub fn routes() -> OpenApiRouter<Context> {
+    let router = add(OpenApiRouter::new(), routes!(list, create));
+    add(router, routes!(update, delete))
+}
+
+/// In PostHog's form, where `options` is `values`.
+macro_rules! variable_json {
+    () => {
+        "jsonb_build_object('id', id, 'name', name, 'code_name', code_name, 'type', type, \
+         'default_value', default_value, 'values', options)"
+    };
+}
+
+/// All variables of the project.
+#[utoipa::path(get, path = "/api/projects/{team_id}/insight_variables/",
+    operation_id = "listInsightVariables", tag = TAG, params(("team_id" = i64, Path)),
+    responses((status = 200, body = Object), (status = 401, body = ErrorBody)))]
+async fn list(
+    State(context): State<Context>,
+    Params(team): Params<i64>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let access = access(&context, &headers, team, READ).await?;
+    let all: Vec<Value> = sqlx::query_scalar(concat!(
+        "SELECT ",
+        variable_json!(),
+        " FROM query_variables WHERE project_id = $1 ORDER BY lower(name), id"
+    ))
+    .bind(access.team.project_id)
+    .fetch_all(&context.postgres)
+    .await?;
+    Ok(Json(
+        json!({"count": all.len(), "next": null, "previous": null, "results": all}),
+    ))
+}
+
+/// Name, type and choices, as far as they are in the body.
+type Fields = (Option<String>, Option<String>, Option<Value>);
+
+fn check(body: &Body) -> Result<Fields, ApiError> {
+    let name = body.text("name", 400)?.map(|name| name.trim().to_owned());
+    if name.as_deref() == Some("") {
+        return Err(ApiError::invalid("name", "This field may not be blank."));
+    }
+    let kind = body.text("type", 20)?;
+    if kind.as_deref().is_some_and(|kind| !TYPES.contains(&kind)) {
+        return Err(ApiError::invalid("type", "Not a type of variable."));
+    }
+    let options = match body.0.get("values") {
+        None => None,
+        Some(Value::Null) => Some(json!([])),
+        Some(list @ Value::Array(_)) => Some(list.clone()),
+        Some(_) => return Err(ApiError::invalid("values", "A list is needed.")),
+    };
+    Ok((name, kind, options))
+}
+
+/// `My country` is `my_country` in SQL.
+fn code_name(name: &str) -> String {
+    let characters = name.to_lowercase();
+    let characters = characters.trim().chars();
+    let clean = characters.map(|c| if c.is_whitespace() { '_' } else { c });
+    clean
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect()
+}
+
+#[utoipa::path(post, path = "/api/projects/{team_id}/insight_variables/",
+    operation_id = "createInsightVariable", tag = TAG, params(("team_id" = i64, Path)),
+    request_body = Object,
+    responses((status = 201, body = Object), (status = 400, body = ErrorBody)))]
+async fn create(
+    State(context): State<Context>,
+    Params(team): Params<i64>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let access = access(&context, &headers, team, WRITE).await?;
+    let (name, kind, options) = check(&body)?;
+    let name = name.ok_or_else(|| ApiError::invalid("name", "This field is required."))?;
+    let kind = kind.ok_or_else(|| ApiError::invalid("type", "This field is required."))?;
+    let code = code_name(&name);
+    if code.is_empty() {
+        return Err(ApiError::invalid("name", "Use letters or numbers."));
+    }
+    let made: Option<Value> = sqlx::query_scalar(concat!(
+        "INSERT INTO query_variables (project_id, name, code_name, type, default_value, options)
+         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (project_id, code_name) DO NOTHING
+         RETURNING ",
+        variable_json!()
+    ))
+    .bind(access.team.project_id)
+    .bind(name)
+    .bind(code)
+    .bind(kind)
+    .bind(body.0.get("default_value"))
+    .bind(options.unwrap_or(json!([])))
+    .fetch_optional(&context.postgres)
+    .await?;
+    let made =
+        made.ok_or_else(|| ApiError::invalid("name", "A variable with this name exists."))?;
+    Ok((StatusCode::CREATED, Json(made)))
+}
+
+/// Changes a variable. Its name in SQL stays, so that queries go on working.
+#[utoipa::path(patch, path = "/api/projects/{team_id}/insight_variables/{id}/",
+    operation_id = "updateInsightVariable", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = Uuid, Path)), request_body = Object,
+    responses((status = 200, body = Object), (status = 404, body = ErrorBody)))]
+async fn update(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, Uuid)>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<Value>, ApiError> {
+    let access = access(&context, &headers, team, WRITE).await?;
+    let (name, kind, options) = check(&body)?;
+    let changed: Option<Value> = sqlx::query_scalar(concat!(
+        "UPDATE query_variables SET name = coalesce($3, name), type = coalesce($4, type),
+            options = coalesce($5, options),
+            default_value = CASE WHEN $6 THEN $7 ELSE default_value END
+         WHERE project_id = $1 AND id = $2 RETURNING ",
+        variable_json!()
+    ))
+    .bind(access.team.project_id)
+    .bind(id)
+    .bind(name)
+    .bind(kind)
+    .bind(options)
+    .bind(body.0.contains_key("default_value"))
+    .bind(body.0.get("default_value"))
+    .fetch_optional(&context.postgres)
+    .await?;
+    changed.map(Json).ok_or(ApiError::NotFound)
+}
+
+#[utoipa::path(delete, path = "/api/projects/{team_id}/insight_variables/{id}/",
+    operation_id = "deleteInsightVariable", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = Uuid, Path)),
+    responses((status = 204), (status = 404, body = ErrorBody)))]
+async fn delete(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, Uuid)>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let access = access(&context, &headers, team, WRITE).await?;
+    let done = sqlx::query("DELETE FROM query_variables WHERE project_id = $1 AND id = $2")
+        .bind(access.team.project_id)
+        .bind(id)
+        .execute(&context.postgres)
+        .await?;
+    match done.rows_affected() {
+        0 => Err(ApiError::NotFound),
+        _ => Ok(StatusCode::NO_CONTENT),
+    }
+}

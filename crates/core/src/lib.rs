@@ -20,6 +20,7 @@ pub mod log;
 pub mod mail;
 pub mod migration;
 pub mod outgoing;
+pub mod password;
 pub mod persons;
 pub mod query;
 pub mod schema;

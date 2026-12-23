@@ -102,16 +102,17 @@ leftovers_and_damaged_recordings() {
   local file
   in_data 'mkdir -p /data/.new/blobs /data/.backup-1/log'
   # The same size, so only the checksum tells.
-  file=$(inside "head -1 /b/$FIRST/recordings.sha256 | cut -c 67-")
+  file=$(inside "head -1 /b/$FIRST/recordings.tsv | cut -f2")
   in_data "test -e '/data/blobs/$file' && printf damaged | dd of='/data/blobs/$file' conv=notrunc status=none"
   quietly analytics restore "$FIRST" --yes
   intact
   quietly analytics restore --finish
   [[ -z $(in_data 'ls -d /data/.new* /data/.backup* 2>/dev/null || true') ]] || fail 'files are left'
-  inside "printf damaged | dd of='/b/recordings/$file' conv=notrunc status=none"
+  file=$(inside "head -1 /b/$FIRST/recordings.tsv | cut -f1")
+  inside "printf damaged | dd of='/b/recordings/${file:0:2}/$file' conv=notrunc status=none"
   refuses "$file" "$DIR/analytics" verify "$FIRST"
   quietly analytics backup
-  grep -q 'is damaged' "$WORK/out" || fail 'no warning'
+  grep -q 'is repaired' "$WORK/out" || fail 'no message'
   quietly analytics verify "$FIRST"
   quietly analytics verify "$(last_backup)"
 }
@@ -138,7 +139,7 @@ open_sessions_do_not_stop_it() {
 problems_are_found_before_the_app_stops() {
   local before
   before=$(started)
-  inside "cd /b && cp -a $FIRST 20200101T000000Z && cd 20200101T000000Z && sed -i 's/^image=.*/image=localhost:1\/none:1/' manifest && sha256sum log.tar.zst postgres.dump clickhouse.tar recordings.sha256 manifest > SHA256SUMS"
+  inside "cd /b && cp -a $FIRST 20200101T000000Z && cd 20200101T000000Z && sed -i 's/^image=.*/image=localhost:1\/none:1/' manifest && sha256sum log.tar.zst postgres.dump clickhouse.tar recordings.tsv manifest > SHA256SUMS"
   refuses 'cannot get the image' "$DIR/analytics" restore 20200101T000000Z --with-version --yes
   inside 'rm -r /b/20200101T000000Z'
   mv "$DIR/.env" "$WORK/env"

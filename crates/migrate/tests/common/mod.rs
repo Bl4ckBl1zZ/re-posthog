@@ -383,7 +383,7 @@ impl Fixture {
             fixture.set(name, &std::env::var(name).unwrap());
         }
         fixture.set("PUBLIC_URL", "https://new.example.test");
-        fixture.set("SECRET_KEY", "target-secret-key-that-is-not-the-old-one");
+        fixture.set("SECRET_KEY", "dGFyZ2V0LWtleS10aGF0LWlzLW5vdC10aGUtb2xkLTE=");
         fixture.set("MIGRATE_SOURCE_POSTGRES_URL", &format!("{server}/{name}"));
         fixture.set(
             "MIGRATE_SOURCE_CLICKHOUSE_URL",

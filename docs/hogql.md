@@ -145,7 +145,7 @@ All of these give an error that says so, with its position:
 - Text from JSON has its escapes resolved: a quote is `"` and not `\"`.
 - `pdi`, `person_distinct_ids`, `raw_*` tables, `log_entries`, `heatmaps`,
   `query_log`, the data warehouse, logs and traces do not exist.
-- `$channel_type` and the revenue columns do not exist.
+- The revenue columns of sessions do not exist.
 - The property filter `element` has `text`, `href`, `tag_name` and `selector`. Selectors can have tags,
   classes, ids, attributes, `:nth-child(2)`, `:nth-of-type(2)`, `>`, spaces and commas.
 - `actionId`, `actionSteps` and `source` do not work in an `EventsQuery`.
@@ -161,6 +161,21 @@ All of these give an error that says so, with its position:
   filters give an error. They come later.
 - Functions that ignore the time limit do not exist: edit distances, `h3*`, `geo*`,
   `bitmap*`, `groupArrayIntersect`, `rankCorr`, `neighbor`, `runningDifference`.
+
+## Web analytics
+
+`WebOverviewQuery`, `WebStatsTableQuery`, `WebGoalsQuery`, `WebExternalClicksTableQuery`,
+`WebVitalsPathBreakdownQuery` and `SessionAttributionExplorerQuery` go to the same
+endpoint, with the fields and results of PostHog. The code is in `crates/query/src/web`.
+
+- Visits count for the period in which their session started. Without a comparison, tables
+  other than pages with a bounce rate also count sessions from before the range, as in PostHog.
+- The bounce rate of a page is that of the sessions that began there. It is empty for a
+  page where none did. PostHog shows 0 there if the time on page is asked for too.
+- `session.$channel_type` follows PostHog's rules, and those of the project in the setting
+  `modifiers.customChannelTypeRules`. The known sites are in `hogql/channels.txt`.
+- Not there: `FirstPageview...` breakdowns, `includeTrafficMetrics`, `sampling`,
+  bots, and the fields that say how a result was made (`preComputeStrategy`).
 
 ## Limits when running
 

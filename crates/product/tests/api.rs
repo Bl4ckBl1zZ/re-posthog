@@ -1,0 +1,853 @@
+//! The endpoints, against the lane's database.
+#![allow(clippy::unwrap_used)]
+
+use std::sync::Arc;
+
+use app_core::context::Context;
+use app_core::teams::Team;
+use app_core::testing::{self, FakeQueries};
+use axum::Router;
+use axum::body::Body;
+use axum::http::Request;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+struct Api {
+    context: Context,
+    router: Router,
+    queries: FakeQueries,
+    team: Team,
+    foreign: Team,
+}
+
+impl Api {
+    async fn start() -> Self {
+        let context = testing::context();
+        testing::seed(&context).await;
+        let team = testing::new_team(&context).await;
+        let foreign = testing::new_team(&context).await;
+        let mut context = testing::context_with(vec![team.clone(), foreign.clone()]);
+        let queries = FakeQueries {
+            results: json!([{"count": 7}]),
+            ..Default::default()
+        };
+        context.query = Arc::new(queries.clone());
+        let router = app_product::routes().split_for_parts().0;
+        Self {
+            router: router.with_state(context.clone()),
+            context,
+            queries,
+            team,
+            foreign,
+        }
+    }
+
+    async fn send(
+        &self,
+        auth: Option<&str>,
+        method: &str,
+        path: &str,
+        body: Value,
+    ) -> (u16, Value) {
+        let mut request = Request::builder().method(method).uri(path);
+        if let Some(auth) = auth {
+            request = request.header("authorization", auth);
+        }
+        let body = if body.is_null() {
+            Body::empty()
+        } else {
+            Body::from(body.to_string())
+        };
+        let request = request
+            .header("content-type", "application/json")
+            .body(body)
+            .unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status().as_u16();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    async fn call(&self, method: &str, rest: &str, body: Value) -> (u16, Value) {
+        let path = format!("/api/projects/{}/{rest}", self.team.id);
+        self.send(Some(&format!("Test {}", self.team.id)), method, &path, body)
+            .await
+    }
+
+    #[track_caller]
+    fn ok(&self, method: &str, rest: &str, body: Value) -> impl Future<Output = Value> {
+        let place = std::panic::Location::caller();
+        async move {
+            let (status, answer) = self.call(method, rest, body).await;
+            assert!(
+                (200..300).contains(&status),
+                "{place} {method} {rest}: {status} {answer}"
+            );
+            answer
+        }
+    }
+
+    async fn insight(&self, name: &str) -> Value {
+        self.ok(
+            "POST",
+            "insights/",
+            json!({"name": name, "query": trends()}),
+        )
+        .await
+    }
+
+    fn asked(&self) -> usize {
+        self.queries.requests.lock().unwrap().len()
+    }
+}
+
+fn trends() -> Value {
+    json!({"kind": "InsightVizNode", "source": {"kind": "TrendsQuery", "series": []}})
+}
+
+fn names(list: &Value) -> Vec<&str> {
+    let list = list["results"].as_array().unwrap();
+    list.iter()
+        .map(|item| item["name"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn insights_are_saved_found_and_changed() {
+    let api = Api::start().await;
+    let made = api
+        .ok(
+            "POST",
+            "insights/",
+            json!({"name": " Sign-ups ", "query": trends(), "tags": ["B", "a", "b"]}),
+        )
+        .await;
+    assert_eq!(
+        (&made["name"], &made["tags"]),
+        (&json!("Sign-ups"), &json!(["a", "b"]))
+    );
+    let short = made["short_id"].as_str().unwrap().to_owned();
+    assert_eq!(short.len(), 8);
+    assert_eq!(made["created_by"]["id"], 1);
+    let sql = json!({"kind": "HogQLQuery", "query": "select 1"});
+    let other = api
+        .ok("POST", "insights/", json!({"name": "100%", "query": sql}))
+        .await;
+
+    // By either id, with and without the slash, and below the path of environments.
+    let by_number = api
+        .ok("GET", &format!("insights/{}/", made["id"]), Value::Null)
+        .await;
+    assert_eq!(by_number["short_id"], json!(short));
+    let path = format!("/api/environments/{}/insights/{short}", api.team.id);
+    let auth = format!("Test {}", api.team.id);
+    assert_eq!(
+        api.send(Some(&auth), "GET", &path, Value::Null).await.0,
+        200
+    );
+
+    for (query, expected) in [
+        ("", vec!["100%", "Sign-ups"]),
+        ("?search=sign", vec!["Sign-ups"]),
+        ("?search=%25", vec!["100%"]),
+        ("?search=B", vec!["Sign-ups"]),
+        ("?insight=TRENDS", vec!["Sign-ups"]),
+        ("?insight=SQL", vec!["100%"]),
+        ("?tags=[%22a%22]", vec!["Sign-ups"]),
+        ("?created_by=2", vec![]),
+        ("?user=true&date_from=-1d", vec!["100%", "Sign-ups"]),
+        ("?favorited=true", vec![]),
+        ("?order=-name&limit=1", vec!["Sign-ups"]),
+        ("?dashboards=[1]", vec![]),
+    ] {
+        let list = api
+            .ok("GET", &format!("insights/{query}"), Value::Null)
+            .await;
+        assert_eq!(names(&list), expected, "{query}");
+    }
+    let page = api
+        .ok("GET", "insights/?limit=1&search=s", Value::Null)
+        .await;
+    assert_eq!((&page["count"], &page["next"]), (&json!(1), &Value::Null));
+
+    let path = format!("insights/{short}/");
+    let changed = api
+        .ok("PATCH", &path, json!({"name": "New", "favorited": true}))
+        .await;
+    assert_eq!(
+        (&changed["name"], &changed["favorited"]),
+        (&json!("New"), &json!(true))
+    );
+    assert_eq!(changed["query"], trends(), "the rest stays");
+
+    api.ok("DELETE", &path, Value::Null).await;
+    assert_eq!(api.call("GET", &path, Value::Null).await.0, 404);
+    assert_eq!(api.call("PATCH", &path, json!({"name": "x"})).await.0, 404);
+    let back = api.ok("PATCH", &path, json!({"deleted": false})).await;
+    assert_eq!(back["name"], "New");
+    let history = api
+        .ok("GET", &format!("{path}activity/"), Value::Null)
+        .await;
+    let actions: Vec<_> = history["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["activity"].clone())
+        .collect();
+    assert_eq!(actions, ["restored", "deleted", "updated", "created"]);
+    assert!(!history.to_string().contains("TrendsQuery"), "no values");
+
+    api.ok(
+        "POST",
+        "insights/viewed/",
+        json!({"insight_ids": [other["id"]]}),
+    )
+    .await;
+    let seen = api.ok("GET", "insights/my_last_viewed/", Value::Null).await;
+    assert_eq!(
+        (seen.as_array().unwrap().len(), &seen[0]["name"]),
+        (1, &json!("100%"))
+    );
+}
+
+#[tokio::test]
+async fn bad_input_and_strangers() {
+    let api = Api::start().await;
+    let insight = api.insight("Mine").await;
+    let dashboard = api.ok("POST", "dashboards/", json!({"name": "Mine"})).await;
+    let theirs = api
+        .send(
+            Some(&format!("Test {}", api.foreign.id)),
+            "POST",
+            &format!("/api/projects/{}/dashboards/", api.foreign.id),
+            json!({"name": "Theirs"}),
+        )
+        .await;
+    assert_eq!(theirs.0, 201);
+    let theirs = &theirs.1["id"];
+    for (method, path, body, attr) in [
+        ("POST", "insights/", json!({}), "query"),
+        ("POST", "insights/", json!({"query": {"x": 1}}), "query"),
+        (
+            "POST",
+            "insights/",
+            json!({"filters": {"insight": "TRENDS", "events": "what"}}),
+            "filters",
+        ),
+        (
+            "POST",
+            "insights/",
+            json!({"query": trends(), "name": 5}),
+            "name",
+        ),
+        (
+            "POST",
+            "insights/",
+            json!({"query": trends(), "tags": "a"}),
+            "tags",
+        ),
+        (
+            "POST",
+            "insights/",
+            json!({"query": trends(), "dashboards": [theirs]}),
+            "dashboards",
+        ),
+        ("GET", "insights/?order=password", Value::Null, "order"),
+        ("GET", "insights/?date_from=soon", Value::Null, "date_from"),
+        ("POST", "dashboards/", json!({"filters": []}), "filters"),
+        (
+            "POST",
+            "dashboards/",
+            json!({"use_template": "no"}),
+            "use_template",
+        ),
+        (
+            "POST",
+            "insight_variables/",
+            json!({"name": "a", "type": "Colour"}),
+            "type",
+        ),
+        (
+            "PATCH",
+            "home/",
+            json!({"primary_dashboard": theirs}),
+            "primary_dashboard",
+        ),
+    ] {
+        let (status, answer) = api.call(method, path, body.clone()).await;
+        assert_eq!(
+            (status, &answer["attr"]),
+            (400, &json!(attr)),
+            "{method} {path} {body}: {answer}"
+        );
+    }
+
+    // Old programs send filters.
+    let old = json!({"name": "Old", "filters": {"insight": "FUNNELS", "events": [{"id": "a"}]}});
+    let made = api.ok("POST", "insights/", old).await;
+    assert_eq!(made["query"]["source"]["kind"], "FunnelsQuery");
+
+    let team = api.team.id;
+    let stranger = format!("Test {}", api.foreign.id);
+    let reader = format!("Test {team} readonly");
+    let short = insight["short_id"].as_str().unwrap();
+    let id = &dashboard["id"];
+    for path in [
+        "insights/".to_owned(),
+        format!("insights/{short}/"),
+        format!("insights/{short}/sharing/"),
+        "dashboards/".into(),
+        format!("dashboards/{id}/"),
+        format!("dashboards/{id}/sharing/"),
+        "dashboard_templates/".into(),
+        "insight_variables/".into(),
+        "search/?q=a".into(),
+        "home/".into(),
+    ] {
+        let path = format!("/api/projects/{team}/{path}");
+        assert_eq!(
+            api.send(None, "GET", &path, Value::Null).await.0,
+            401,
+            "{path}"
+        );
+        assert_eq!(
+            api.send(Some(&stranger), "GET", &path, Value::Null).await.0,
+            404,
+            "{path}"
+        );
+        assert_eq!(
+            api.send(Some(&reader), "GET", &path, Value::Null).await.0,
+            200,
+            "{path}"
+        );
+    }
+    for (method, path) in [
+        ("POST", "insights/".to_owned()),
+        ("PATCH", format!("insights/{short}/")),
+        ("DELETE", format!("dashboards/{id}/")),
+        ("PATCH", format!("dashboards/{id}/sharing/")),
+    ] {
+        let path = format!("/api/projects/{team}/{path}");
+        assert_eq!(
+            api.send(Some(&reader), method, &path, json!({})).await.0,
+            403,
+            "{path}"
+        );
+    }
+    // Through the other project, whose member may write.
+    for path in [format!("insights/{short}/"), format!("dashboards/{id}/")] {
+        let path = format!("/api/projects/{}/{path}", api.foreign.id);
+        assert_eq!(
+            api.send(Some(&stranger), "PATCH", &path, json!({"name": "x"}))
+                .await
+                .0,
+            404
+        );
+    }
+    let body = json!({"tiles": [{"insight": insight["id"]}]});
+    let path = format!("/api/projects/{}/dashboards/", api.foreign.id);
+    let (status, _) = api.send(Some(&stranger), "POST", &path, body).await;
+    assert_eq!(status, 400, "an insight of another project");
+}
+
+#[tokio::test]
+async fn results_are_kept() {
+    let api = Api::start().await;
+    let insight = api.insight("A").await;
+    let path = format!("insights/{}/", insight["short_id"].as_str().unwrap());
+    let first = api.ok("GET", &path, Value::Null).await;
+    assert_eq!((&first["result"], api.asked()), (&Value::Null, 0));
+    let fresh = api
+        .ok("GET", &format!("{path}?refresh=blocking"), Value::Null)
+        .await;
+    assert_eq!((&fresh["result"], api.asked()), (&json!([{"count": 7}]), 1));
+    let kept = api.ok("GET", &path, Value::Null).await;
+    assert_eq!(
+        (&kept["result"], &kept["is_cached"], api.asked()),
+        (&fresh["result"], &json!(true), 1)
+    );
+    // Other filters are another question.
+    let filtered = format!("{path}?filters_override=%7B%22date_from%22:%22-1d%22%7D");
+    assert_eq!(
+        api.ok("GET", &filtered, Value::Null).await["result"],
+        Value::Null
+    );
+}
+
+#[tokio::test]
+async fn dashboards_and_tiles() {
+    let api = Api::start().await;
+    let (a, b) = (api.insight("A").await, api.insight("B").await);
+    let made = api
+        .ok("POST", "dashboards/", json!({"name": "Main", "pinned": true, "filters": {"date_from": "-7d"},
+            "tiles": [{"insight": a["id"], "layouts": {"sm": {"x": 0, "y": 5, "w": 6, "h": 5}}},
+                {"text": {"body": "# Hello"}, "layouts": {"sm": {"x": 0, "y": 0, "w": 12, "h": 2}}}]}))
+        .await;
+    let id = made["id"].as_i64().unwrap();
+    let path = format!("dashboards/{id}/");
+    assert_eq!(
+        made["tiles"][0]["text"]["body"], "# Hello",
+        "in the order of their places"
+    );
+    let tile = made["tiles"][1]["id"].clone();
+
+    // From the side of the insight.
+    let placed = api
+        .ok(
+            "PATCH",
+            &format!("insights/{}/", b["id"]),
+            json!({"dashboards": [id]}),
+        )
+        .await;
+    assert_eq!(placed["dashboards"], json!([id]));
+    let on = api
+        .ok("GET", &format!("insights/?dashboards=[{id}]"), Value::Null)
+        .await;
+    assert_eq!(on["count"], 2);
+
+    // The filters of the tile win over those of the dashboard.
+    let change = json!({"tiles": [{"id": tile, "color": "blue", "filters_overrides": {"date_from": "-1d"}}]});
+    let changed = api.ok("PATCH", &path, change).await;
+    assert_eq!(changed["tiles"][1]["color"], "blue");
+    assert_eq!(changed["tiles"][1]["layouts"]["sm"]["y"], 5, "stays");
+    let full = api
+        .ok("GET", &format!("{path}?refresh=blocking"), Value::Null)
+        .await;
+    assert_eq!(full["tiles"][1]["insight"]["result"], json!([{"count": 7}]));
+    let mut dates: Vec<_> = api
+        .queries
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, request)| {
+            request.filters_override.clone().unwrap()["date_from"]
+                .clone()
+                .to_string()
+        })
+        .collect();
+    dates.sort();
+    assert_eq!(dates, ["\"-1d\"", "\"-7d\""]);
+
+    // Copies: with the same insights, or with their own.
+    let copy = api
+        .ok("POST", "dashboards/", json!({"use_dashboard": id}))
+        .await;
+    assert_eq!(
+        (&copy["name"], copy["tiles"].as_array().unwrap().len()),
+        (&json!("Main (copy)"), 3)
+    );
+    assert_eq!(copy["tiles"][1]["insight"]["id"], a["id"]);
+    let deep = json!({"use_dashboard": id, "duplicate_tiles": true, "name": "Own"});
+    let deep = api.ok("POST", "dashboards/", deep).await;
+    assert_ne!(deep["tiles"][1]["insight"]["id"], a["id"]);
+    assert_eq!(deep["tiles"][1]["insight"]["name"], "A");
+
+    let empty = api.ok("POST", "dashboards/", json!({})).await;
+    let body = json!({"to_dashboard": empty["id"], "tile": {"id": tile}});
+    let left = api.ok("PATCH", &format!("{path}move_tile/"), body).await;
+    assert_eq!(left["tiles"].as_array().unwrap().len(), 2);
+    let moved = api
+        .ok(
+            "GET",
+            &format!("dashboards/{}/?basic=true", empty["id"]),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(moved["tiles"][0]["insight"]["name"], "A");
+    let body = json!({"from_dashboard_id": empty["id"], "tile_id": moved["tiles"][0]["id"]});
+    let back = api.ok("POST", &format!("{path}copy_tile/"), body).await;
+    assert_eq!(back["tiles"].as_array().unwrap().len(), 3);
+
+    let text = &back["tiles"][0]["id"];
+    let gone = api
+        .ok(
+            "PATCH",
+            &path,
+            json!({"tiles": [{"id": text, "deleted": true}]}),
+        )
+        .await;
+    assert_eq!(gone["tiles"].as_array().unwrap().len(), 2);
+
+    // Deleting takes only insights along that are nowhere else.
+    api.ok(
+        "PATCH",
+        &format!("dashboards/{}/", deep["id"]),
+        json!({"deleted": true, "delete_insights": true}),
+    )
+    .await;
+    assert_eq!(
+        api.call("GET", &format!("dashboards/{}/", deep["id"]), Value::Null)
+            .await
+            .0,
+        404
+    );
+    let copied = format!("insights/{}/", deep["tiles"][1]["insight"]["id"]);
+    assert_eq!(api.call("GET", &copied, Value::Null).await.0, 404);
+    api.ok("DELETE", &path, Value::Null).await;
+    api.ok("GET", &format!("insights/{}/", a["id"]), Value::Null)
+        .await;
+    let restored = api.ok("PATCH", &path, json!({"deleted": false})).await;
+    assert_eq!(restored["tiles"].as_array().unwrap().len(), 2);
+    let list = api.ok("GET", "dashboards/?search=main", Value::Null).await;
+    assert_eq!(names(&list), ["Main", "Main (copy)"], "pinned first");
+}
+
+#[tokio::test]
+async fn templates_and_variables() {
+    let api = Api::start().await;
+    let own = json!({"template_name": "Ours", "variables": [{"id": "E", "default": {"kind": "EventsNode", "event": "x"}}],
+        "tiles": [{"type": "INSIGHT", "name": "T", "query": {"kind": "TrendsQuery", "series": ["{E}"]}},
+            {"type": "TEXT", "body": "Hi"}]});
+    let kept = api.ok("POST", "dashboard_templates/", own).await;
+    let list = api.ok("GET", "dashboard_templates/", Value::Null).await;
+    for template in list["results"].as_array().unwrap() {
+        let made = api
+            .ok(
+                "POST",
+                "dashboards/",
+                json!({"use_template": template["template_name"]}),
+            )
+            .await;
+        let tiles = made["tiles"].as_array().unwrap();
+        assert_eq!(tiles.len(), template["tiles"].as_array().unwrap().len());
+        assert!(
+            !made.to_string().contains("\"{"),
+            "every place is filled: {made}"
+        );
+    }
+    let chosen = json!({"template": kept, "name": "Mine", "template_variables": {"E": {"kind": "ActionsNode", "id": 3}}});
+    let made = api
+        .ok("POST", "dashboards/create_from_template_json/", chosen)
+        .await;
+    assert_eq!(made["tiles"][0]["insight"]["query"]["series"][0]["id"], 3);
+    api.ok(
+        "DELETE",
+        &format!("dashboard_templates/{}/", kept["id"].as_str().unwrap()),
+        Value::Null,
+    )
+    .await;
+
+    let variable = api
+        .ok(
+            "POST",
+            "insight_variables/",
+            json!({"name": "My Land!", "type": "List", "values": ["DE"], "default_value": "DE"}),
+        )
+        .await;
+    assert_eq!(variable["code_name"], "my_land");
+    let twice = api
+        .call(
+            "POST",
+            "insight_variables/",
+            json!({"name": "my land", "type": "String"}),
+        )
+        .await;
+    assert_eq!(twice.0, 400);
+    let path = format!("insight_variables/{}/", variable["id"].as_str().unwrap());
+    let changed = api
+        .ok(
+            "PATCH",
+            &path,
+            json!({"name": "Land", "default_value": null}),
+        )
+        .await;
+    assert_eq!(
+        (&changed["code_name"], &changed["default_value"]),
+        (&json!("my_land"), &Value::Null)
+    );
+    api.ok("DELETE", &path, Value::Null).await;
+    assert_eq!(
+        api.ok("GET", "insight_variables/", Value::Null).await["count"],
+        0
+    );
+}
+
+#[tokio::test]
+async fn shared_links() {
+    let api = Api::start().await;
+    let insight = api.insight("Secret plan").await;
+    let dashboard =
+        json!({"name": "Public", "tiles": [{"insight": insight["id"]}, {"text": {"body": "x"}}]});
+    let dashboard = api.ok("POST", "dashboards/", dashboard).await;
+    let path = format!("dashboards/{}/sharing/", dashboard["id"]);
+    let off = api.ok("GET", &path, Value::Null).await;
+    assert_eq!(
+        (&off["enabled"], &off["access_token"]),
+        (&json!(false), &Value::Null)
+    );
+    let on = api
+        .ok(
+            "PATCH",
+            &path,
+            json!({"enabled": true, "settings": {"noHeader": true}}),
+        )
+        .await;
+    let token = on["access_token"].as_str().unwrap().to_owned();
+    let open = async |token: &str| {
+        api.send(None, "GET", &format!("/api/shared/{token}/"), Value::Null)
+            .await
+    };
+
+    let (status, shown) = open(&token).await;
+    assert_eq!(
+        (status, &shown["dashboard"]["name"]),
+        (200, &json!("Public"))
+    );
+    assert_eq!(shown["settings"]["noHeader"], true);
+    assert!(!shown.to_string().contains("example.com"), "no people");
+    let tiles = shown["dashboard"]["tiles"].as_array().unwrap();
+    let tile = tiles
+        .iter()
+        .find(|tile| tile["insight"].is_object())
+        .unwrap()["id"]
+        .clone();
+    let tile_path = format!("/api/shared/{token}/tiles/{tile}/");
+    let result = api.send(None, "GET", &tile_path, Value::Null).await;
+    assert_eq!(result.1["result"], json!([{"count": 7}]));
+    // A tile that exists, but on a dashboard that is not shared.
+    let private = json!({"name": "Private", "tiles": [{"insight": insight["id"]}]});
+    let private = api.ok("POST", "dashboards/", private).await;
+    let foreign = private["tiles"][0]["id"].as_i64().unwrap();
+    assert_ne!(json!(foreign), tile);
+    let foreign = format!("/api/shared/{token}/tiles/{foreign}/");
+    let foreign = api.send(None, "GET", &foreign, Value::Null).await;
+    assert_eq!(foreign.0, 404, "a tile of another dashboard");
+
+    // With a password.
+    let made = api
+        .ok(
+            "POST",
+            &format!("{path}passwords/"),
+            json!({"raw_password": "open sesame", "note": "Press"}),
+        )
+        .await;
+    assert_eq!(open(&token).await.1, json!({"password_required": true}));
+    assert_eq!(api.send(None, "GET", &tile_path, Value::Null).await.0, 403);
+    let unlock = format!("/api/shared/{token}/unlock/");
+    assert_eq!(
+        api.send(None, "POST", &unlock, json!({"password": "wrong one"}))
+            .await
+            .0,
+        400
+    );
+    let (_, pass) = api
+        .send(None, "POST", &unlock, json!({"password": "open sesame"}))
+        .await;
+    let pass = format!("Bearer {}", pass["pass"].as_str().unwrap());
+    assert_eq!(
+        api.send(Some(&pass), "GET", &tile_path, Value::Null)
+            .await
+            .0,
+        200
+    );
+    let state = api.ok("GET", &path, Value::Null).await;
+    assert_eq!(
+        (
+            &state["password_required"],
+            &state["share_passwords"][0]["note"]
+        ),
+        (&json!(true), &json!("Press"))
+    );
+    assert!(!state.to_string().contains("argon2"));
+
+    // A new address keeps the password, and the old one is gone.
+    let renewed = api
+        .ok("POST", &format!("{path}refresh/"), Value::Null)
+        .await;
+    let new = renewed["access_token"].as_str().unwrap();
+    assert_eq!(open(&token).await.0, 404);
+    assert_eq!(open(new).await.1, json!({"password_required": true}));
+    assert_eq!(
+        api.send(
+            Some(&pass),
+            "GET",
+            &format!("/api/shared/{new}/tiles/{tile}/"),
+            Value::Null
+        )
+        .await
+        .0,
+        403
+    );
+    api.ok(
+        "DELETE",
+        &format!("{path}passwords/{}/", made["id"]),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(open(new).await.1["password_required"], false);
+    for _ in 0..12 {
+        api.send(
+            None,
+            "POST",
+            &format!("/api/shared/{new}/unlock/"),
+            json!({"password": "x"}),
+        )
+        .await;
+    }
+    api.ok("POST", &format!("{path}passwords/"), json!({}))
+        .await;
+    let mut last = 0;
+    for _ in 0..11 {
+        last = api
+            .send(
+                None,
+                "POST",
+                &format!("/api/shared/{new}/unlock/"),
+                json!({"password": "x"}),
+            )
+            .await
+            .0;
+    }
+    assert_eq!(last, 429, "guessing ends");
+    api.ok("PATCH", &path, json!({"enabled": false})).await;
+    assert_eq!(open(new).await.0, 404);
+
+    // An insight alone, and one that was deleted.
+    let path = format!("insights/{}/", insight["short_id"].as_str().unwrap());
+    let on = api
+        .ok(
+            "PATCH",
+            &format!("{path}sharing/"),
+            json!({"enabled": true}),
+        )
+        .await;
+    let token = on["access_token"].as_str().unwrap();
+    assert_eq!(open(token).await.1["insight"]["name"], "Secret plan");
+    assert_eq!(
+        api.send(
+            None,
+            "GET",
+            &format!("/api/shared/{token}/tiles/0/"),
+            Value::Null
+        )
+        .await
+        .0,
+        200
+    );
+    api.ok("DELETE", &path, Value::Null).await;
+    assert_eq!(open(token).await.0, 404);
+}
+
+#[tokio::test]
+async fn search_and_home() {
+    let api = Api::start().await;
+    let insight = api.insight("Revenue by plan").await;
+    api.insight("Plan").await;
+    let dashboard = api
+        .ok(
+            "POST",
+            "dashboards/",
+            json!({"name": "Plans", "description": "x"}),
+        )
+        .await;
+    sqlx::query("INSERT INTO cohorts (project_id, name) VALUES ($1, 'On a plan')")
+        .bind(api.team.project_id)
+        .execute(&api.context.postgres)
+        .await
+        .unwrap();
+    let found = api.ok("GET", "search/?q=plan", Value::Null).await;
+    let names: Vec<_> = found["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["type"].as_str().unwrap(),
+                row["extra_fields"]["name"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("insight", "Plan"),
+            ("dashboard", "Plans"),
+            ("insight", "Revenue by plan"),
+            ("cohort", "On a plan")
+        ]
+    );
+    let one = api
+        .ok("GET", "search/?q=plan&entities=cohort", Value::Null)
+        .await;
+    assert_eq!(one["counts"], json!({"cohort": 1}));
+
+    api.ok(
+        "PATCH",
+        &format!("insights/{}/", insight["id"]),
+        json!({"favorited": true}),
+    )
+    .await;
+    api.ok(
+        "POST",
+        "insights/viewed/",
+        json!({"insight_ids": [insight["id"]]}),
+    )
+    .await;
+    let home = api
+        .ok(
+            "PATCH",
+            "home/",
+            json!({"primary_dashboard": dashboard["id"]}),
+        )
+        .await;
+    assert_eq!(home["primary_dashboard"], dashboard["id"]);
+    assert_eq!(home["recent_insights"][0]["id"], insight["id"]);
+    assert_eq!(home["favorite_insights"][0]["id"], insight["id"]);
+    assert_eq!(home["dashboards"][0]["name"], "Plans");
+    api.ok(
+        "DELETE",
+        &format!("dashboards/{}/", dashboard["id"]),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        api.ok("GET", "home/", Value::Null).await["primary_dashboard"],
+        Value::Null
+    );
+}
+
+/// A second environment shows what the main one has, with its own data.
+#[tokio::test]
+async fn child_environments() {
+    let api = Api::start().await;
+    let child = {
+        let id: i64 = sqlx::query_scalar("SELECT nextval('teams_id_seq')")
+            .fetch_one(&api.context.postgres)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO teams (id, project_id, name, api_token) VALUES ($1, $2, 'Child', $3)",
+        )
+        .bind(id)
+        .bind(api.team.project_id)
+        .bind(format!("phc_test_{id}"))
+        .execute(&api.context.postgres)
+        .await
+        .unwrap();
+        Team {
+            project_id: api.team.project_id,
+            ..testing::team(id)
+        }
+    };
+    let mut context = testing::context_with(vec![api.team.clone(), child.clone()]);
+    context.query = Arc::new(api.queries.clone());
+    let both = Api {
+        router: app_product::routes()
+            .split_for_parts()
+            .0
+            .with_state(context.clone()),
+        context,
+        queries: api.queries.clone(),
+        team: child.clone(),
+        foreign: api.foreign.clone(),
+    };
+    let insight = api.insight("Shared").await;
+    let path = format!(
+        "insights/{}/?refresh=blocking",
+        insight["short_id"].as_str().unwrap()
+    );
+    assert_eq!(both.ok("GET", &path, Value::Null).await["name"], "Shared");
+    assert_eq!(api.queries.requests.lock().unwrap()[0].0, child.id);
+}

@@ -259,23 +259,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/instance/status": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Versions, sizes, and how far everything is behind. */
-        get: operations["getInstanceStatus"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/login/": {
         parameters: {
             query?: never;
@@ -580,191 +563,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/projects/{project_id}/alerts/": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["listAlerts"];
-        put?: never;
-        post: operations["createAlert"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{project_id}/alerts/simulate/": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Which values of an insight these settings find unusual. Saves nothing. */
-        post: operations["simulateAlert"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{project_id}/alerts/{id}/": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** With the latest checks. */
-        get: operations["getAlert"];
-        put?: never;
-        post?: never;
-        /** Also deletes its history. */
-        delete: operations["deleteAlert"];
-        options?: never;
-        head?: never;
-        patch: operations["updateAlert"];
-        trace?: never;
-    };
-    "/api/projects/{project_id}/alerts/{id}/destinations/": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["listAlertDestinations"];
-        put?: never;
-        post: operations["createAlertDestination"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{project_id}/alerts/{id}/destinations/delete/": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["deleteAlertDestinations"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{project_id}/alerts/{id}/destinations/webhook/": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** The same under PostHog's path for addresses. */
-        post: operations["createAlertWebhook"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{project_id}/alerts/{id}/test-delivery/": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Sends a message to everyone who would get one. */
-        post: operations["testAlert"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{project_id}/subscriptions/": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Those that are not deleted, the newest first. */
-        get: operations["listSubscriptions"];
-        put?: never;
-        post: operations["createSubscription"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{project_id}/subscriptions/{id}/": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["getSubscription"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /** To delete one, set `deleted`. */
-        patch: operations["updateSubscription"];
-        trace?: never;
-    };
-    "/api/projects/{project_id}/subscriptions/{id}/deliveries/": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** What was sent, the latest first. */
-        get: operations["listSubscriptionDeliveries"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{project_id}/subscriptions/{id}/test-delivery/": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Sends a report now. The regular ones do not change. */
-        post: operations["testSubscription"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/projects/{project}/": {
         parameters: {
             query?: never;
@@ -892,6 +690,166 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["updateAnnotation"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/dashboard_templates/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** All templates that this project can use. */
+        get: operations["listDashboardTemplates"];
+        put?: never;
+        /** Keeps a template for this project. */
+        post: operations["createDashboardTemplate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/dashboard_templates/{id}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Deletes a template of this project. Dashboards made from it stay. */
+        delete: operations["deleteDashboardTemplate"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/dashboards/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists dashboards without tiles, the pinned ones first. */
+        get: operations["listDashboards"];
+        put?: never;
+        /**
+         * Adds a dashboard, empty, as a copy (`use_dashboard`) or from a template
+         *     (`use_template`).
+         */
+        post: operations["createDashboard"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/dashboards/activity/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Who changed which dashboard. */
+        get: operations["listDashboardActivity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/dashboards/create_from_template_json/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Makes a dashboard from the `template` in the body. */
+        post: operations["createDashboardFromTemplate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/dashboards/{id}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One dashboard with its tiles and results. */
+        get: operations["getDashboard"];
+        put?: never;
+        post?: never;
+        /** The same as changing `deleted` to true, so it can be undone. */
+        delete: operations["deleteDashboard"];
+        options?: never;
+        head?: never;
+        /** Changes the fields that are in the body, and the tiles in `tiles`. */
+        patch: operations["updateDashboard"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/dashboards/{id}/activity/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Who changed this dashboard. */
+        get: operations["getDashboardActivity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/dashboards/{id}/copy_tile/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Copies the tile `tile_id` of the dashboard `from_dashboard_id` to this one. */
+        post: operations["copyDashboardTile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/dashboards/{id}/move_tile/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Moves the tile in `tile.id` to the dashboard `to_dashboard`. */
+        patch: operations["moveDashboardTile"];
         trace?: never;
     };
     "/api/projects/{team_id}/early_access_feature": {
@@ -1256,6 +1214,163 @@ export interface paths {
         patch: operations["renameGroupTypes"];
         trace?: never;
     };
+    "/api/projects/{team_id}/home/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What the home page shows. */
+        get: operations["getHome"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Chooses the dashboard of the home page: `primary_dashboard`, or null for none. */
+        patch: operations["updateHome"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/insight_variables/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** All variables of the project. */
+        get: operations["listInsightVariables"];
+        put?: never;
+        post: operations["createInsightVariable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/insight_variables/{id}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["deleteInsightVariable"];
+        options?: never;
+        head?: never;
+        /** Changes a variable. Its name in SQL stays, so that queries go on working. */
+        patch: operations["updateInsightVariable"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/insights/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists insights, without their results. */
+        get: operations["listInsights"];
+        put?: never;
+        /** Saves a query. */
+        post: operations["createInsight"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/insights/activity/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Who changed which insight. */
+        get: operations["listInsightActivity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/insights/my_last_viewed/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The insights that the caller has opened last. */
+        get: operations["listMyLastViewedInsights"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/insights/viewed/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Remembers that the caller has opened these insights: `insight_ids`. */
+        post: operations["markInsightsViewed"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/insights/{id}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One insight with its result. The id can be the short id. */
+        get: operations["getInsight"];
+        put?: never;
+        post?: never;
+        /** The same as changing `deleted` to true, so it can be undone. */
+        delete: operations["deleteInsight"];
+        options?: never;
+        head?: never;
+        /** Changes the fields that are in the body. */
+        patch: operations["updateInsight"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/insights/{id}/activity/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Who changed this insight. */
+        get: operations["getInsightActivity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/live_events/": {
         parameters: {
             query?: never;
@@ -1504,6 +1619,23 @@ export interface paths {
         head?: never;
         /** Changes a scheduled change that is not applied yet. */
         patch: operations["updateScheduledChange"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/search/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Searches in names and descriptions. The best matches come first. */
+        get: operations["search"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/projects/{team_id}/session_recordings": {
@@ -1977,6 +2109,212 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/ai/events/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Single AI events, the newest first: generations, embeddings, feedback or metrics. */
+        get: operations["listAiEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/ai/events/{uuid}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One AI event with everything it has: prompts, answers and tools. */
+        get: operations["getAiEvent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/ai/overview/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Cost, tokens, latency and errors of AI calls: in all, per day, model and person. */
+        get: operations["getAiOverview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/ai/sessions/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Traces with the same `$ai_session_id`, such as one conversation. Newest first. */
+        get: operations["listAiSessions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/ai/traces/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Traces, one page at a time. */
+        get: operations["listAiTraces"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/ai/traces/{trace_id}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One trace with all its events, without prompts and answers. */
+        get: operations["getAiTrace"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/llm_prompts/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** All prompts, each in its newest version. */
+        get: operations["listAiPrompts"];
+        put?: never;
+        /** Adds a prompt. */
+        post: operations["createAiPrompt"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/llm_prompts/name/{name}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One prompt, in its newest or in a given version. */
+        get: operations["getAiPrompt"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Publishes a new version. */
+        patch: operations["publishAiPrompt"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/llm_prompts/name/{name}/archive/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Takes a prompt away with all its versions. Programs that fetch it get 404. */
+        post: operations["archiveAiPrompt"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/llm_prompts/name/{name}/duplicate/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Copies the newest version to a new prompt. */
+        post: operations["duplicateAiPrompt"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/llm_prompts/name/{name}/labels/{label}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Puts a label on a version, and takes it from the one that had it. */
+        put: operations["setAiPromptLabel"];
+        post?: never;
+        delete: operations["removeAiPromptLabel"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/llm_prompts/resolve/name/{name}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One prompt with its history and its labels. */
+        get: operations["resolveAiPrompt"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2016,149 +2354,6 @@ export interface components {
             results: components["schemas"]["Activity"][];
             /** Format: int64 */
             total_count: number;
-        };
-        AlertCheck: {
-            anomaly_scores?: number[] | null;
-            /** Format: double */
-            calculated_value?: number | null;
-            /** Format: date-time */
-            created_at: string;
-            /**
-             * @description Each with `channel`, `target`, `status`, `at`, `error` and `display_label`. Unlike in
-             *     PostHog, those that failed are here too.
-             */
-            deliveries: Record<string, never>[];
-            error?: Record<string, never> | null;
-            /** Format: uuid */
-            id: string;
-            interval?: string | null;
-            /** Format: date-time */
-            notification_sent_at?: string | null;
-            state: string;
-            /** @description Whether anybody got a message about it. */
-            targets_notified: boolean;
-            triggered_dates?: string[] | null;
-            triggered_metadata?: Record<string, never> | null;
-            triggered_points?: number[] | null;
-        };
-        /** @description An alert, in the format of PostHog's API. */
-        AlertConfiguration: {
-            calculation_interval: string;
-            /** @description The latest first. Only for a single alert. */
-            checks: components["schemas"]["AlertCheck"][];
-            /** Format: int64 */
-            checks_total?: number | null;
-            condition: Record<string, never>;
-            config?: Record<string, never> | null;
-            /** Format: date-time */
-            created_at: string;
-            created_by?: Record<string, never> | null;
-            /** Format: int64 */
-            destination_count: number;
-            detector_config?: Record<string, never> | null;
-            enabled: boolean;
-            /** Format: int32 */
-            evaluation_delay_intervals: number;
-            /** Format: uuid */
-            id: string;
-            insight: Record<string, never>;
-            insight_display_name: string;
-            insight_short_id: string;
-            /** Format: date-time */
-            last_checked_at?: string | null;
-            /** Format: date-time */
-            last_notified_at?: string | null;
-            /** Format: double */
-            last_value?: number | null;
-            name: string;
-            /** Format: date-time */
-            next_check_at?: string | null;
-            schedule_restriction?: Record<string, never> | null;
-            schedule_start_time?: string | null;
-            skip_weekend: boolean;
-            /** Format: date-time */
-            snoozed_until?: string | null;
-            /** @description `Firing`, `Not firing`, `Errored` or `Snoozed`. */
-            state: string;
-            subscribed_users: Record<string, never>[];
-            threshold?: Record<string, never> | null;
-        };
-        /** @description The address is a password for the channel, so it is not shown again. */
-        AlertDestination: {
-            enabled: boolean;
-            hears_firing: boolean;
-            hog_function_ids: string[];
-            /** Format: uuid */
-            id: string;
-            message_customized: boolean;
-            /** @description `slack`, `discord`, `teams` or `webhook`. */
-            type: string;
-            /** @description Only the scheme and the host. */
-            webhook_url: string;
-        };
-        AlertDestinationId: {
-            hog_function_ids: string[];
-            /** Format: uuid */
-            id: string;
-        };
-        /** @description A new alert, or a change of one. What is absent stays as it is. */
-        AlertInput: {
-            /**
-             * @description `real_time`, `every_15_minutes`, `hourly`, `daily`, `weekly` or `monthly`.
-             * @default null
-             */
-            calculation_interval: string | null;
-            /** @description `{"type": "absolute_value" | "relative_increase" | "relative_decrease"}` */
-            condition?: Record<string, never> | null;
-            /** @description `TrendsAlertConfig`, `HogQLAlertConfig` or `FunnelsAlertConfig`, by its `type`. */
-            config?: Record<string, never> | null;
-            /**
-             * @description Finds unusual values instead of comparing with limits: `{"type": "zscore" | "mad" |
-             *     "iqr", "threshold", "window", "preprocessing": {"diffs_n"}}`.
-             */
-            detector_config?: Record<string, never> | null;
-            /** @default null */
-            enabled: boolean | null;
-            /**
-             * Format: int32
-             * @description Complete periods to leave out, 0 to 100.
-             * @default null
-             */
-            evaluation_delay_intervals: number | null;
-            /**
-             * Format: int64
-             * @description Id of the insight. Needed for a new alert.
-             * @default null
-             */
-            insight: number | null;
-            /** @default null */
-            name: string | null;
-            /** @description Quiet times: `{"blocked_windows": [{"start": "22:00", "end": "07:00"}]}` */
-            schedule_restriction?: Record<string, never> | null;
-            /**
-             * @description `HH:MM` in the time zone of the project.
-             * @default null
-             */
-            schedule_start_time: string | null;
-            /** @default null */
-            skip_weekend: boolean | null;
-            /**
-             * @description A time, or how long from now, such as `2h`, `1d` or `1w`. Null ends it.
-             * @default null
-             */
-            snoozed_until: string | null;
-            /**
-             * @description Ids or UUIDs of users who get an e-mail. Needed for a new alert, but can be empty.
-             * @default null
-             */
-            subscribed_users: unknown[] | null;
-            /** @description `{"configuration": {"type": "absolute" | "percentage", "bounds": {"lower", "upper"}}}` */
-            threshold?: Record<string, never> | null;
-        };
-        AlertTest: {
-            destination_count: number;
-            email_recipient_count: number;
-            failed_delivery_channels: string[];
         };
         Annotation: {
             content: string;
@@ -2372,22 +2567,21 @@ export interface components {
             /** @description Default: `feature_flag:read`, for flag evaluation in server SDKs. */
             scopes?: string[] | null;
         };
-        DatabaseStatus: {
+        Day: {
+            /** Format: double */
+            cost: number;
+            /** @description In the time zone of the project. */
+            day: string;
             /** Format: int64 */
-            size_bytes?: number | null;
-            /** @description Null if it does not answer. */
-            version?: string | null;
-        };
-        DeleteAlertDestinations: {
-            destination_ids: string[];
-        };
-        Disk: {
+            errors: number;
             /** Format: int64 */
-            free_bytes: number;
-            /** @description `data` for the directory of the server, or the name in ClickHouse. */
-            name: string;
-            /** Format: int64 */
-            total_bytes: number;
+            generations: number;
+            /** Format: double */
+            input_tokens: number;
+            /** Format: double */
+            latency_p95?: number | null;
+            /** Format: double */
+            output_tokens: number;
         };
         /** @description In the format of PostHog's API. */
         EarlyAccessFeature: {
@@ -2431,6 +2625,11 @@ export interface components {
             rollout_to_all: boolean;
             /** @default null */
             stage: string | null;
+        };
+        Edit: {
+            new: string;
+            /** @description Must be there exactly once. */
+            old: string;
         };
         /**
          * @description An environment, called team in PostHog. It has the token, and all events
@@ -2511,6 +2710,14 @@ export interface components {
             /** @description Kind of error, such as `validation_error`. */
             type: string;
         };
+        ErrorUse: {
+            /** Format: int64 */
+            count: number;
+            last_seen: string;
+            message: string;
+            /** @description One trace that has it. */
+            trace_id: string;
+        };
         EventDefinition: {
             /**
              * Format: date-time
@@ -2538,6 +2745,40 @@ export interface components {
             hidden?: boolean | null;
             tags?: string[] | null;
             verified?: boolean | null;
+        };
+        EventDetail: {
+            distinct_id: string;
+            event: string;
+            properties: Record<string, never>;
+            timestamp: string;
+            /** Format: uuid */
+            uuid: string;
+        };
+        EventPage: {
+            has_more: boolean;
+            results: components["schemas"]["EventRow"][];
+        };
+        EventRow: {
+            /** Format: double */
+            cost?: number | null;
+            distinct_id: string;
+            event: string;
+            /** Format: double */
+            input_tokens?: number | null;
+            is_error: boolean;
+            /** Format: double */
+            latency?: number | null;
+            model: string;
+            name: string;
+            /** Format: double */
+            output_tokens?: number | null;
+            provider: string;
+            /** @description The text of `$ai_feedback`, or name and value of `$ai_metric`. */
+            text: string;
+            timestamp: string;
+            trace_id: string;
+            /** Format: uuid */
+            uuid: string;
         };
         /** @description A feature flag, in the format of PostHog's API. */
         FeatureFlag: {
@@ -2695,25 +2936,6 @@ export interface components {
             /** @description Changes when the embedded web app changes. */
             web_version: string;
         };
-        InstanceStatus: {
-            can_send_mail: boolean;
-            clickhouse: components["schemas"]["DatabaseStatus"];
-            disks: components["schemas"]["Disk"][];
-            /** @description Where files are kept: `disk` or `s3`. */
-            files_in: string;
-            ingestion: components["schemas"]["Metrics"];
-            /** @description The log on disk that events and recordings wait in. */
-            log: components["schemas"]["LogStatus"][];
-            /** @description Why the log refuses everything until the server is started again. */
-            log_failure?: string | null;
-            persons: components["schemas"]["PersonStatus"];
-            postgres: components["schemas"]["DatabaseStatus"];
-            recordings?: components["schemas"]["RecordingStatus"] | null;
-            /** @description The largest tables of both databases. */
-            tables: components["schemas"]["Table"][];
-            version: string;
-            web_version: string;
-        };
         Invite: {
             /** Format: date-time */
             created_at: string;
@@ -2785,14 +3007,16 @@ export interface components {
         /** @enum {string} */
         JobState: "ready" | "running" | "done" | "failed";
         Keys: string | string[];
-        Lag: {
-            /** Format: int64 */
-            records: number;
-            /**
-             * Format: int64
-             * @description Age of the oldest record that waits, or 0 if none does.
-             */
-            seconds: number;
+        Label: {
+            name: string;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: int32 */
+            version: number;
+        };
+        LabelVersion: {
+            /** Format: int32 */
+            version: number;
         };
         LiveEventBody: {
             distinct_id: string;
@@ -2802,32 +3026,6 @@ export interface components {
             timestamp: string;
             /** Format: uuid */
             uuid: string;
-        };
-        LogConsumer: {
-            /** Format: int64 */
-            lag_records: number;
-            /** Format: int64 */
-            lag_seconds: number;
-            name: string;
-        };
-        LogStatus: {
-            consumers: components["schemas"]["LogConsumer"][];
-            /** @description `ok`, `warning`, `critical` or `full`. */
-            level: string;
-            /** Format: int64 */
-            oldest_seconds?: number | null;
-            problems: string[];
-            /** Format: int64 */
-            room_bytes: number;
-            /** Format: int64 */
-            size_bytes: number;
-            /** @description `events` or `replay`. */
-            stream: string;
-            /**
-             * Format: int64
-             * @description Not yet read by everyone who has to.
-             */
-            waiting_bytes: number;
         };
         Login: {
             email: string;
@@ -2846,78 +3044,39 @@ export interface components {
             level: number;
             user: components["schemas"]["UserBasic"];
         };
-        Metrics: {
+        ModelUse: {
+            /** Format: double */
+            cost: number;
             /** Format: int64 */
-            batches: number;
-            /** @description Failed attempts by step. Each is tried again. */
-            errors: {
-                [key: string]: number;
-            };
-            /**
-             * Format: int64
-             * @description Events set aside on disk because their project keeps failing, while others work.
-             *     They are stored as soon as it works again.
-             */
-            events_parked: number;
-            /** @description By reason. `duplicate` is normal: SDKs send again when they get no answer. */
-            events_skipped: {
-                [key: string]: number;
-            };
+            errors: number;
             /** Format: int64 */
-            events_stored: number;
-            ingest: components["schemas"]["Lag"];
-            /**
-             * Format: int64
-             * @description Size of the insert.
-             */
-            last_batch_bytes: number;
-            /** Format: int64 */
-            last_batch_events: number;
-            /** Format: int64 */
-            last_batch_ms: number;
-            mirror_events?: components["schemas"]["Mirror"] | null;
-            mirror_replay?: components["schemas"]["Mirror"] | null;
-            /**
-             * Format: int64
-             * @description Files with such events that cannot be read any more, for example because the disk
-             *     lost data. They are kept in `ingest/parked` with the ending `damaged`.
-             */
-            parked_files_damaged: number;
-            /** Format: int64 */
-            records_lost: number;
-            /**
-             * @description What does not go on until somebody does something, by part: `ingest`,
-             *     `mirror_events` or `mirror_replay`, with the reason.
-             */
-            stopped: {
-                [key: string]: string;
-            };
-        };
-        Mirror: {
-            backlog: components["schemas"]["Lag"];
-            /**
-             * Format: int64
-             * @description Left out because the old instance was away for too long.
-             */
-            given_up: number;
-            /**
-             * Format: int64
-             * @description Not taken by the old instance, and not sent again.
-             */
-            refused: number;
-            /** Format: int64 */
-            sent: number;
-        };
-        NewAlertDestination: {
-            /** @description `slack`, `discord`, `teams` or `webhook`. */
-            type: string;
-            webhook_url: string;
+            generations: number;
+            /** Format: double */
+            input_tokens: number;
+            /** Format: double */
+            latency_avg?: number | null;
+            /** Format: double */
+            latency_p95?: number | null;
+            model: string;
+            /** Format: double */
+            output_tokens: number;
+            provider: string;
         };
         NewInvite: components["schemas"]["Invite"] & {
             /** @description A mail server has accepted the mail. */
             emailing_attempt_made: boolean;
             /** @description Only if no mail was sent on purpose, and only now. For the admin to pass on. */
             invite_link?: string | null;
+        };
+        NewName: {
+            new_name: string;
+        };
+        NewPrompt: {
+            config?: Record<string, never> | null;
+            /** @description Letters, digits, `-` and `_`. */
+            name: string;
+            prompt: Record<string, never>;
+            version_description?: string | null;
         };
         NewScheduledChange: {
             /** @description Repeated changes are not supported. */
@@ -2934,6 +3093,20 @@ export interface components {
             record_id: string;
             /** Format: date-time */
             scheduled_at: string;
+        };
+        /** @description Needs `prompt`, `edits` or `config`. */
+        NewVersion: {
+            /**
+             * Format: int32
+             * @description The version that was edited. If there is a newer one by now, nothing is saved.
+             */
+            base_version: number;
+            /** @description Stays as it was if left out. `null` removes it. */
+            config?: Record<string, never> | null;
+            /** @description Changes to the text, instead of `prompt`. */
+            edits?: components["schemas"]["Edit"][] | null;
+            prompt?: Record<string, never> | null;
+            version_description?: string | null;
         };
         NotCopied: {
             error_message: string;
@@ -2972,54 +3145,18 @@ export interface components {
             name: string;
             slug: string;
         };
-        /** @description One page of a list. */
-        Page_AlertConfiguration: {
-            /** Format: int64 */
-            count: number;
-            /** @description Address of the next page. */
-            next?: string | null;
-            previous?: string | null;
-            results: {
-                calculation_interval: string;
-                /** @description The latest first. Only for a single alert. */
-                checks: components["schemas"]["AlertCheck"][];
-                /** Format: int64 */
-                checks_total?: number | null;
-                condition: Record<string, never>;
-                config?: Record<string, never> | null;
-                /** Format: date-time */
-                created_at: string;
-                created_by?: Record<string, never> | null;
-                /** Format: int64 */
-                destination_count: number;
-                detector_config?: Record<string, never> | null;
-                enabled: boolean;
-                /** Format: int32 */
-                evaluation_delay_intervals: number;
-                /** Format: uuid */
-                id: string;
-                insight: Record<string, never>;
-                insight_display_name: string;
-                insight_short_id: string;
-                /** Format: date-time */
-                last_checked_at?: string | null;
-                /** Format: date-time */
-                last_notified_at?: string | null;
-                /** Format: double */
-                last_value?: number | null;
-                name: string;
-                /** Format: date-time */
-                next_check_at?: string | null;
-                schedule_restriction?: Record<string, never> | null;
-                schedule_start_time?: string | null;
-                skip_weekend: boolean;
-                /** Format: date-time */
-                snoozed_until?: string | null;
-                /** @description `Firing`, `Not firing`, `Errored` or `Snoozed`. */
-                state: string;
-                subscribed_users: Record<string, never>[];
-                threshold?: Record<string, never> | null;
-            }[];
+        Overview: {
+            /** @description Days without calls are left out. */
+            days: components["schemas"]["Day"][];
+            /** @description The most frequent first, at most 50. */
+            errors: components["schemas"]["ErrorUse"][];
+            /** @description The most expensive first, at most 100. */
+            models: components["schemas"]["ModelUse"][];
+            /** @description Tools that models asked for, the most used first, at most 50. */
+            tools: components["schemas"]["ToolUse"][];
+            totals: components["schemas"]["Totals"];
+            /** @description The most expensive first, at most 100. */
+            users: components["schemas"]["UserUse"][];
         };
         /** @description One page of a list. */
         Page_Annotation: {
@@ -3331,90 +3468,6 @@ export interface components {
                 team_id: number;
             }[];
         };
-        /** @description One page of a list. */
-        Page_Subscription: {
-            /** Format: int64 */
-            count: number;
-            /** @description Address of the next page. */
-            next?: string | null;
-            previous?: string | null;
-            results: {
-                /** Format: int32 */
-                bysetpos?: number | null;
-                byweekday?: string[] | null;
-                /** Format: int32 */
-                count?: number | null;
-                /** Format: date-time */
-                created_at: string;
-                created_by?: Record<string, never> | null;
-                /** Format: int64 */
-                dashboard?: number | null;
-                dashboard_export_insights: number[];
-                deleted: boolean;
-                enabled: boolean;
-                frequency: string;
-                /** Format: int64 */
-                id: number;
-                /** Format: int64 */
-                insight?: number | null;
-                insight_short_id?: string | null;
-                /** Format: int64 */
-                integration_id?: number | null;
-                /** Format: int32 */
-                interval: number;
-                /**
-                 * Format: date-time
-                 * @description Null if there is no other one.
-                 */
-                next_delivery_date?: string | null;
-                resource_name?: string | null;
-                /** @description `insight` or `dashboard`. */
-                resource_type: string;
-                /** Format: date-time */
-                start_date: string;
-                /** @description Such as `sent every week on monday`. */
-                summary: string;
-                target_type: string;
-                target_value: string;
-                title?: string | null;
-                /** Format: date-time */
-                until_date?: string | null;
-            }[];
-        };
-        /** @description One page of a list. */
-        Page_SubscriptionDelivery: {
-            /** Format: int64 */
-            count: number;
-            /** @description Address of the next page. */
-            next?: string | null;
-            previous?: string | null;
-            results: {
-                /** @description Which insights were in it, without their results. */
-                content_snapshot: Record<string, never>;
-                /** Format: date-time */
-                created_at: string;
-                error?: Record<string, never> | null;
-                /** Format: date-time */
-                finished_at?: string | null;
-                /** Format: uuid */
-                id: string;
-                idempotency_key: string;
-                /** Format: date-time */
-                last_updated_at: string;
-                /** @description Each with `recipient`, `status` and `error`. */
-                recipient_results: Record<string, never>[];
-                /** Format: date-time */
-                scheduled_at?: string | null;
-                /** @description `starting`, `completed`, `failed` or `skipped`. */
-                status: string;
-                /** Format: int64 */
-                subscription: number;
-                target_type: string;
-                target_value: string;
-                /** @description `scheduled`, `manual` or `subscription_update`. */
-                trigger_type: string;
-            }[];
-        };
         Person: {
             /** Format: date-time */
             created_at: string;
@@ -3457,15 +3510,6 @@ export interface components {
             distinct_ids_to_split?: string[] | null;
             /** @description Keeps this one, and gives all others persons of their own. */
             main_distinct_id?: string | null;
-        };
-        /** @description Changes of persons that ClickHouse does not have yet. */
-        PersonStatus: {
-            /** Format: int64 */
-            failures: number;
-            /** Format: int64 */
-            lag_seconds: number;
-            /** Format: int64 */
-            waiting_rows: number;
         };
         PersonUpdate: {
             /** @description Only these are set. The others stay. */
@@ -3570,6 +3614,39 @@ export interface components {
              *     without being listed, and everyone has if the project is not private.
              */
             results: components["schemas"]["ProjectMember"][];
+        };
+        Prompt: {
+            /** @description Model, temperature and the like. */
+            config?: Record<string, never> | null;
+            /** Format: date-time */
+            created_at: string;
+            /** @description `id`, `first_name` and `email`. */
+            created_by?: Record<string, never> | null;
+            /** Format: date-time */
+            first_version_created_at: string;
+            /** Format: uuid */
+            id: string;
+            is_latest: boolean;
+            /** @description Labels on this version. */
+            labels: string[];
+            /** Format: int32 */
+            latest_version: number;
+            name: string;
+            /** @description Text, or a list of messages. */
+            prompt: Record<string, never>;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: int32 */
+            version: number;
+            /** Format: int32 */
+            version_count: number;
+            version_description?: string | null;
+        };
+        PromptList: {
+            count: number;
+            next?: string | null;
+            previous?: string | null;
+            results: components["schemas"]["Prompt"][];
         };
         PropertyDefinition: {
             description: string;
@@ -3714,16 +3791,6 @@ export interface components {
             next?: string | null;
             results: components["schemas"]["Recording"][];
         };
-        RecordingStatus: {
-            /** Format: int64 */
-            errors: number;
-            /** Format: int64 */
-            lag_records: number;
-            /** Format: double */
-            lag_seconds: number;
-            /** Format: int64 */
-            stored_bytes: number;
-        };
         RequestReset: {
             email: string;
         };
@@ -3779,6 +3846,13 @@ export interface components {
             /** Format: date-time */
             joined_at: string;
             name: string;
+        };
+        Resolved: {
+            has_more: boolean;
+            labels: components["schemas"]["Label"][];
+            prompt: components["schemas"]["Prompt"];
+            /** @description The newest first, at most 1000. */
+            versions: components["schemas"]["Prompt"][];
         };
         /** @description A change that waits for its time, in the format of PostHog's API. */
         ScheduledChange: {
@@ -3869,6 +3943,10 @@ export interface components {
             last_seen_at: string;
             user_agent: string;
         };
+        SessionPage: {
+            has_more: boolean;
+            results: components["schemas"]["Session"][];
+        };
         SignUp: {
             email: string;
             name?: string;
@@ -3876,174 +3954,6 @@ export interface components {
             password: string;
             /** @description Default: `Default project`. */
             project_name?: string | null;
-        };
-        Simulation: {
-            /** @description Such as `-90d`. If absent, twice the time that the settings need. */
-            date_from?: string | null;
-            detector_config: Record<string, never>;
-            /**
-             * Format: int64
-             * @description Id of the insight.
-             */
-            insight: number;
-            /** Format: int32 */
-            series_index?: number;
-        };
-        SimulationResult: {
-            anomaly_count: number;
-            data: number[];
-            dates: string[];
-            interval?: string | null;
-            /** @description Null where there are not enough values before. */
-            scores: (number | null)[];
-            total_points: number;
-            triggered_dates: string[];
-            triggered_indices: number[];
-        };
-        /** @description A subscription, in the format of PostHog's API. */
-        Subscription: {
-            /** Format: int32 */
-            bysetpos?: number | null;
-            byweekday?: string[] | null;
-            /** Format: int32 */
-            count?: number | null;
-            /** Format: date-time */
-            created_at: string;
-            created_by?: Record<string, never> | null;
-            /** Format: int64 */
-            dashboard?: number | null;
-            dashboard_export_insights: number[];
-            deleted: boolean;
-            enabled: boolean;
-            frequency: string;
-            /** Format: int64 */
-            id: number;
-            /** Format: int64 */
-            insight?: number | null;
-            insight_short_id?: string | null;
-            /** Format: int64 */
-            integration_id?: number | null;
-            /** Format: int32 */
-            interval: number;
-            /**
-             * Format: date-time
-             * @description Null if there is no other one.
-             */
-            next_delivery_date?: string | null;
-            resource_name?: string | null;
-            /** @description `insight` or `dashboard`. */
-            resource_type: string;
-            /** Format: date-time */
-            start_date: string;
-            /** @description Such as `sent every week on monday`. */
-            summary: string;
-            target_type: string;
-            target_value: string;
-            title?: string | null;
-            /** Format: date-time */
-            until_date?: string | null;
-        };
-        SubscriptionDelivery: {
-            /** @description Which insights were in it, without their results. */
-            content_snapshot: Record<string, never>;
-            /** Format: date-time */
-            created_at: string;
-            error?: Record<string, never> | null;
-            /** Format: date-time */
-            finished_at?: string | null;
-            /** Format: uuid */
-            id: string;
-            idempotency_key: string;
-            /** Format: date-time */
-            last_updated_at: string;
-            /** @description Each with `recipient`, `status` and `error`. */
-            recipient_results: Record<string, never>[];
-            /** Format: date-time */
-            scheduled_at?: string | null;
-            /** @description `starting`, `completed`, `failed` or `skipped`. */
-            status: string;
-            /** Format: int64 */
-            subscription: number;
-            target_type: string;
-            target_value: string;
-            /** @description `scheduled`, `manual` or `subscription_update`. */
-            trigger_type: string;
-        };
-        /** @description A new subscription, or a change of one. What is absent stays as it is. */
-        SubscriptionInput: {
-            /**
-             * Format: int32
-             * @description With weekdays and `monthly`: 1 is the first of them in the month, -1 the last.
-             * @default null
-             */
-            bysetpos: number | null;
-            /** @default null */
-            byweekday: string[] | null;
-            /**
-             * Format: int32
-             * @default null
-             */
-            count: number | null;
-            /**
-             * Format: int64
-             * @default null
-             */
-            dashboard: number | null;
-            /**
-             * @description Up to 6 insights of the dashboard. Without any, the first ones are sent.
-             * @default null
-             */
-            dashboard_export_insights: number[] | null;
-            /** @default null */
-            deleted: boolean | null;
-            /** @default null */
-            enabled: boolean | null;
-            /**
-             * @description `daily`, `weekly`, `monthly` or `yearly`.
-             * @default null
-             */
-            frequency: string | null;
-            /**
-             * Format: int64
-             * @description Id of the insight, or give a `dashboard`.
-             * @default null
-             */
-            insight: number | null;
-            /**
-             * Format: int32
-             * @default null
-             */
-            interval: number | null;
-            /**
-             * @description Sends one now as well. If absent: for a new one, and when what is sent or where to
-             *     was changed.
-             * @default null
-             */
-            send_test_now: boolean | null;
-            /**
-             * Format: date-time
-             * @description The first date. Its time is that of all others, in UTC.
-             * @default null
-             */
-            start_date: string | null;
-            /**
-             * @description `email` or `slack`.
-             * @default null
-             */
-            target_type: string | null;
-            /**
-             * @description Addresses with commas between them, or the address of a Slack webhook. Of that, only
-             *     the host is ever shown again.
-             * @default null
-             */
-            target_value: string | null;
-            /** @default null */
-            title: string | null;
-            /**
-             * Format: date-time
-             * @default null
-             */
-            until_date: string | null;
         };
         Success: {
             success: boolean;
@@ -4061,15 +3971,6 @@ export interface components {
         SuggestionKind: "table" | "column" | "property" | "function" | "event" | "keyword";
         Suggestions: {
             suggestions: components["schemas"]["Suggestion"][];
-        };
-        Table: {
-            /** @description `postgres` or `clickhouse`. */
-            database?: string;
-            name: string;
-            /** Format: int64 */
-            rows: number;
-            /** Format: int64 */
-            size_bytes: number;
         };
         TestRequest: {
             /** @description Either this or `person_id`. */
@@ -4096,9 +3997,108 @@ export interface components {
             /** @description The variant, or whether the flag is on. */
             result: Record<string, never>;
         };
+        ToolUse: {
+            /** Format: int64 */
+            calls: number;
+            last_seen: string;
+            tool: string;
+            /** Format: int64 */
+            traces: number;
+            /** Format: int64 */
+            users: number;
+        };
+        Totals: {
+            /**
+             * Format: double
+             * @description US dollars.
+             */
+            cost: number;
+            /** Format: int64 */
+            errors: number;
+            /** Format: int64 */
+            generations: number;
+            /** Format: double */
+            input_tokens: number;
+            /**
+             * Format: double
+             * @description Seconds.
+             */
+            latency_avg?: number | null;
+            /** Format: double */
+            latency_p95?: number | null;
+            /** Format: double */
+            output_tokens: number;
+            /** Format: int64 */
+            traces: number;
+            /** Format: int64 */
+            users: number;
+            /**
+             * Format: int64
+             * @description Calls to models without a known price. They are missing in the cost.
+             */
+            without_cost: number;
+        };
         TotpCode: {
             /** @description Six digits from the app. */
             token: string;
+        };
+        Trace: {
+            /** Format: double */
+            cost: number;
+            distinct_id: string;
+            /** Format: int64 */
+            errors: number;
+            /** Format: int64 */
+            events: number;
+            /** Format: int64 */
+            generations: number;
+            id: string;
+            /** Format: double */
+            input_tokens: number;
+            /**
+             * Format: double
+             * @description Seconds.
+             */
+            latency: number;
+            models: string[];
+            name: string;
+            /** Format: double */
+            output_tokens: number;
+            session_id: string;
+            started_at: string;
+        };
+        TraceDetail: {
+            /** @description In the order of time. The tree is made from `span_id` and `parent_id`. */
+            events: components["schemas"]["TraceEvent"][];
+            is_cut: boolean;
+            trace: components["schemas"]["Trace"];
+        };
+        /** @description An event of a trace, without what was said. */
+        TraceEvent: {
+            /** Format: double */
+            cost?: number | null;
+            distinct_id: string;
+            error: string;
+            event: string;
+            /** Format: double */
+            input_tokens?: number | null;
+            is_error: boolean;
+            /** Format: double */
+            latency?: number | null;
+            model: string;
+            name: string;
+            /** Format: double */
+            output_tokens?: number | null;
+            parent_id: string;
+            provider: string;
+            span_id: string;
+            timestamp: string;
+            /** Format: uuid */
+            uuid: string;
+        };
+        TracePage: {
+            has_more: boolean;
+            results: components["schemas"]["Trace"][];
         };
         TwoFactorSetup: {
             /** @description To show as a QR code. */
@@ -4217,6 +4217,18 @@ export interface components {
         };
         /** Format: int64 */
         UserId: number;
+        UserUse: {
+            /** Format: double */
+            cost: number;
+            distinct_id: string;
+            /** Format: int64 */
+            errors: number;
+            /** Format: int64 */
+            generations: number;
+            last_seen: string;
+            /** Format: int64 */
+            traces: number;
+        };
         ValidateRequest: {
             /** @description The text is one expression about events, not a whole query. */
             expression?: boolean;
@@ -4855,41 +4867,6 @@ export interface operations {
             };
             /** @description It is running or done, or a newer one with its key waits */
             409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    getInstanceStatus: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InstanceStatus"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5719,765 +5696,6 @@ export interface operations {
             };
         };
     };
-    listAlerts: {
-        parameters: {
-            query?: {
-                limit?: number;
-                offset?: number;
-                /** @description Only alerts on the insight with this id. */
-                insight?: number;
-                insight_id?: number;
-                search?: string;
-            };
-            header?: never;
-            path: {
-                project_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Page_AlertConfiguration"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    createAlert: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AlertInput"];
-            };
-        };
-        responses: {
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AlertConfiguration"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    simulateAlert: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Simulation"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SimulationResult"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    getAlert: {
-        parameters: {
-            query?: {
-                /** @description A time, or how long ago, such as `-24h` or `-7d`. */
-                checks_date_from?: string;
-                checks_date_to?: string;
-                /** @description 5 if not given, or 500 with a date. At most 500. */
-                checks_limit?: number;
-                checks_offset?: number;
-            };
-            header?: never;
-            path: {
-                project_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AlertConfiguration"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    deleteAlert: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    updateAlert: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AlertInput"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AlertConfiguration"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    listAlertDestinations: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AlertDestination"][];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    createAlertDestination: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["NewAlertDestination"];
-            };
-        };
-        responses: {
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AlertDestinationId"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    deleteAlertDestinations: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DeleteAlertDestinations"];
-            };
-        };
-        responses: {
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    createAlertWebhook: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["NewAlertDestination"];
-            };
-        };
-        responses: {
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AlertDestinationId"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    testAlert: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AlertTest"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Nobody gets this alert */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description The server cannot send e-mail */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    listSubscriptions: {
-        parameters: {
-            query?: {
-                limit?: number;
-                offset?: number;
-                insight?: number;
-                dashboard?: number;
-                /** @description `email` or `slack`. */
-                target_type?: string;
-                search?: string;
-            };
-            header?: never;
-            path: {
-                project_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Page_Subscription"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    createSubscription: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SubscriptionInput"];
-            };
-        };
-        responses: {
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Subscription"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    getSubscription: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-                id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Subscription"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    updateSubscription: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-                id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SubscriptionInput"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Subscription"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    listSubscriptionDeliveries: {
-        parameters: {
-            query?: {
-                limit?: number;
-                offset?: number;
-            };
-            header?: never;
-            path: {
-                project_id: number;
-                id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Page_SubscriptionDelivery"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    testSubscription: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-                id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description It is paused, or one is on its way */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
     getProject: {
         parameters: {
             query?: never;
@@ -6932,6 +6150,415 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listDashboardTemplates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createDashboardTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteDashboardTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listDashboards: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                /** @description In the name, the description or the tags. */
+                search?: string;
+                pinned?: boolean;
+                /** @description Id of a user. */
+                created_by?: number;
+                /** @description `name`, `created_at`, `last_accessed_at` or `pinned`, with `-` for the reverse. */
+                order?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createDashboard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listDashboardActivity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+        };
+    };
+    createDashboardFromTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getDashboard: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Without it, the last known results. `blocking` calculates old ones again,
+                 *     `force_blocking` all.
+                 */
+                refresh?: string;
+                /** @description Leaves the results out. */
+                basic?: boolean;
+                /** @description JSON, in place of the filters of the dashboard. */
+                filters_override?: string;
+                variables_override?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteDashboard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateDashboard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getDashboardActivity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+        };
+    };
+    copyDashboardTile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    moveDashboardTile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
                 };
             };
             404: {
@@ -7986,6 +7613,480 @@ export interface operations {
             };
         };
     };
+    getHome: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateHome: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listInsightVariables: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createInsightVariable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteInsightVariable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateInsightVariable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listInsights: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                /** @description In the name, the description or the tags. */
+                search?: string;
+                /**
+                 * @description `TRENDS`, `FUNNELS`, `RETENTION`, `PATHS`, `STICKINESS`, `LIFECYCLE`, `SQL` or
+                 *     `JSON` for all others.
+                 */
+                insight?: string;
+                short_id?: string;
+                /** @description Only insights that were saved. */
+                saved?: string;
+                /** @description Only favourites. `favourite` means the same. */
+                favorited?: string;
+                /** @description Only insights of the caller. */
+                user?: string;
+                /** @description Id of a user, or a JSON list of them. */
+                created_by?: string;
+                /** @description Ids of dashboards as a JSON list. The insight has to be on all of them. */
+                dashboards?: string;
+                /** @description Names of tags as a JSON list. One of them is enough. */
+                tags?: string;
+                /** @description Changed after this date. */
+                date_from?: string;
+                date_to?: string;
+                /** @description A column, with `-` for the reverse order. */
+                order?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createInsight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listInsightActivity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+        };
+    };
+    listMyLastViewedInsights: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+        };
+    };
+    markInsightsViewed: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getInsight: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Without it, the last known result. `blocking` calculates an old one again,
+                 *     `force_blocking` every one.
+                 */
+                refresh?: string;
+                /** @description Use the filters of this dashboard and of the tile on it. */
+                from_dashboard?: number;
+                /** @description JSON, laid over those of the insight. */
+                filters_override?: string;
+                variables_override?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteInsight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateInsight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getInsightActivity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     liveEvents: {
         parameters: {
             query?: {
@@ -8984,6 +9085,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ScheduledChange"];
+                };
+            };
+        };
+    };
+    search: {
+        parameters: {
+            query?: {
+                /** @description Without it, what was made last. */
+                q?: string;
+                /** @description Names of the kinds to search in, with commas. All without it. */
+                entities?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10297,6 +10432,713 @@ export interface operations {
                 };
             };
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listAiEvents: {
+        parameters: {
+            query?: {
+                date_from?: string;
+                date_to?: string;
+                model?: string;
+                /** @description Distinct id. */
+                user?: string;
+                errors?: boolean;
+                /** @description `$ai_generation` if left out. Also `$ai_feedback` and `$ai_metric`. */
+                event?: string;
+                /** @description Of one trace. */
+                trace_id?: string;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventPage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getAiEvent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventDetail"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getAiOverview: {
+        parameters: {
+            query?: {
+                /** @description As in insights: `-7d`, `dStart`, `2026-12-01`. The last 7 days if left out. */
+                date_from?: string;
+                date_to?: string;
+                model?: string;
+                /** @description Distinct id. */
+                user?: string;
+                /** @description Only with an error. */
+                errors?: boolean;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Overview"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listAiSessions: {
+        parameters: {
+            query?: {
+                date_from?: string;
+                date_to?: string;
+                model?: string;
+                /** @description Distinct id. */
+                user?: string;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionPage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listAiTraces: {
+        parameters: {
+            query?: {
+                date_from?: string;
+                date_to?: string;
+                model?: string;
+                /** @description Distinct id. */
+                user?: string;
+                errors?: boolean;
+                /** @description Part of the name or the id of a trace or session. */
+                search?: string;
+                /** @description `started`, `cost`, `latency` or `tokens`. The largest come first. */
+                sort?: string;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TracePage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getAiTrace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                trace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TraceDetail"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listAiPrompts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromptList"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createAiPrompt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewPrompt"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Prompt"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getAiPrompt: {
+        parameters: {
+            query?: {
+                /** @description The newest if left out. */
+                version?: number;
+                /** @description The version with this label, such as `production`. */
+                label?: string;
+                /** @description Project token. Needed when the project in the path is `@current`. */
+                token?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Prompt"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    publishAiPrompt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewVersion"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Prompt"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    archiveAiPrompt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    duplicateAiPrompt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewName"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Prompt"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    setAiPromptLabel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                name: string;
+                label: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LabelVersion"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Label"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    removeAiPromptLabel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                name: string;
+                label: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    resolveAiPrompt: {
+        parameters: {
+            query?: {
+                /** @description The newest if left out. */
+                version?: number;
+                /** @description The version with this label, such as `production`. */
+                label?: string;
+                /** @description Project token. Needed when the project in the path is `@current`. */
+                token?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Resolved"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

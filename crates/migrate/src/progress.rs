@@ -282,18 +282,23 @@ pub enum ProgressError {
     InUse,
 }
 
+/// Without what the database says: that can hold data.
+pub fn describe(error: &sqlx::Error) -> String {
+    match error {
+        sqlx::Error::Database(database) => {
+            let code = database.code().unwrap_or_default();
+            format!("error {code}")
+        }
+        sqlx::Error::Configuration(_) => "the address is not valid".into(),
+        sqlx::Error::PoolTimedOut => "no connection".into(),
+        sqlx::Error::Io(error) => error.kind().to_string(),
+        _ => "unexpected answer".into(),
+    }
+}
+
 impl From<sqlx::Error> for ProgressError {
     fn from(error: sqlx::Error) -> Self {
-        Self::Target(match error {
-            sqlx::Error::Database(database) => {
-                let code = database.code().unwrap_or_default();
-                format!("error {code}")
-            }
-            sqlx::Error::Configuration(_) => "the address is not valid".into(),
-            sqlx::Error::PoolTimedOut => "no connection".into(),
-            sqlx::Error::Io(error) => error.kind().to_string(),
-            _ => "unexpected answer".into(),
-        })
+        Self::Target(describe(&error))
     }
 }
 
@@ -395,6 +400,14 @@ impl TargetProgress {
             pool,
             source: source.to_owned(),
         }
+    }
+
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
     }
 
     /// Saves in the caller's transaction, together with rows for the target.

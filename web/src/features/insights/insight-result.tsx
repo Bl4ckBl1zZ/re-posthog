@@ -1,0 +1,299 @@
+import { EmptyState } from '@/components/states'
+import { DataTable } from '@/components/table'
+import type { QueryNode } from '@/api/query'
+import {
+  BarChart,
+  type FunnelStepsResult,
+  type FunnelTimeToConvertResult,
+  FunnelChart,
+  FunnelTrendChart,
+  type FunnelTrendResult,
+  type GoalLine,
+  HeatTable,
+  type Interval,
+  LifecycleChart,
+  type LifecycleResult,
+  type PathsLink,
+  PathsChart,
+  PieChart,
+  RetentionCurves,
+  type RetentionResult,
+  RetentionTable,
+  SingleNumber,
+  StickinessChart,
+  type StickinessResult,
+  TimeSeriesChart,
+  TimeToConvertChart,
+  type TrendPoint,
+  type TrendResult,
+  type ValueFormat,
+  type ValueFormatKind,
+  WorldMap,
+  breakdownLabel,
+} from '@/charts'
+
+import { type Actors, funnelActors, lifecycleActors, pathActors, retentionActors, stickinessActors, trendActors } from './actors'
+import { displayOf, type InsightQuery, isInsightQuery, periodOf, sourceOf } from './query'
+
+export interface InsightResultProps {
+  /** The stored query of an insight, with or without the node around it. */
+  query: QueryNode
+  /** `results` of the query, or `result` of an insight. */
+  results: unknown
+  columns?: string[] | null | undefined
+  /** Name for screen readers and of exported files. */
+  title: string
+  /** IANA name of the time zone of the project. */
+  timezone: string
+  /** When it was calculated. */
+  computedAt?: string | undefined
+  height?: number | undefined
+  /** Buttons for the table and for CSV and PNG. */
+  toolbar?: boolean
+  /** Someone wants to see the persons behind a value. */
+  onPick?: ((actors: Actors) => void) | undefined
+}
+
+/**
+ * Draws the result of an insight. Asks the server for nothing, so tiles, shared pages and the editor can
+ * all use it. Uses the charts, so import it only in lazy pages.
+ */
+export function InsightResult({ query, results, ...props }: InsightResultProps) {
+  const source = sourceOf(query)
+  if (results === null || results === undefined) {
+    return <EmptyState title="Not calculated yet">Refresh to calculate the result.</EmptyState>
+  }
+  if (!isInsightQuery(source)) return <Rows results={results} {...props} />
+  return <Chart query={source} results={results} {...props} />
+}
+
+type PartProps = Omit<InsightResultProps, 'query'> & { query: InsightQuery }
+
+const FORMATS: readonly string[] = ['numeric', 'short', 'duration', 'duration_ms', 'percentage', 'percentage_scaled', 'currency']
+
+/** How the values of trends are written. */
+export function formatOf({ trendsFilter: filter = {} }: InsightQuery): ValueFormat {
+  const kind = filter.aggregationAxisFormat ?? 'numeric'
+  return {
+    kind: (FORMATS.includes(kind) ? kind : 'numeric') as ValueFormatKind,
+    ...(filter.aggregationAxisPrefix && { prefix: filter.aggregationAxisPrefix }),
+    ...(filter.aggregationAxisPostfix && { postfix: filter.aggregationAxisPostfix }),
+    ...(typeof filter.decimalPlaces === 'number' && { decimals: filter.decimalPlaces }),
+  }
+}
+
+function goals(lines: { label: string; value: number; displayIfCrossed?: boolean | undefined }[] | undefined): GoalLine[] {
+  return (lines ?? []).map(({ label, value, displayIfCrossed }) => ({
+    label,
+    value,
+    ...(displayIfCrossed !== undefined && { displayIfCrossed }),
+  }))
+}
+
+function Chart(props: PartProps) {
+  const { query, results, title, height, toolbar = true, timezone, computedAt, onPick } = props
+  const chart = { title, toolbar, ...(height !== undefined && { height }) }
+  const time = { timezone, ...(computedAt !== undefined && { computedAt }) }
+  const interval = periodOf(query) as Interval
+  const pick = <Point,>(find: (query: InsightQuery, point: Point) => Actors | null) =>
+    onPick && {
+      onPointClick: (point: Point) => {
+        const actors = find(query, point)
+        if (actors) onPick(actors)
+      },
+    }
+  switch (query.kind) {
+    case 'TrendsQuery':
+      return <Trends {...props} />
+    case 'FunnelsQuery': {
+      const { funnelVizType, layout, funnelStepReference, goalLines } = query.funnelsFilter ?? {}
+      if (funnelVizType === 'time_to_convert') {
+        return <TimeToConvertChart {...chart} results={results as FunnelTimeToConvertResult | FunnelTimeToConvertResult[]} />
+      }
+      if (funnelVizType === 'trends') {
+        return (
+          <FunnelTrendChart
+            {...chart}
+            {...time}
+            interval={interval}
+            results={results as FunnelTrendResult[]}
+            goalLines={goals(goalLines)}
+            {...pick(funnelActors.trend)}
+          />
+        )
+      }
+      return (
+        <FunnelChart
+          {...chart}
+          results={results as FunnelStepsResult}
+          direction={layout === 'horizontal' ? 'down' : 'right'}
+          reference={funnelStepReference === 'previous' ? 'previous' : 'first'}
+          {...pick(funnelActors.step)}
+        />
+      )
+    }
+    case 'RetentionQuery': {
+      const { display, retentionReference, meanRetentionCalculation, goalLines, aggregationType } = query.retentionFilter ?? {}
+      const list = results as RetentionResult[]
+      const shared = {
+        ...chart,
+        ...time,
+        interval,
+        results: list,
+        reference: retentionReference === 'previous' ? ('previous' as const) : ('total' as const),
+        mean: meanRetentionCalculation === 'weighted' ? ('weighted' as const) : ('simple' as const),
+        ...((aggregationType === 'sum' || aggregationType === 'avg') && { format: { kind: 'numeric' } as const }),
+        ...pick(retentionActors(list)),
+      }
+      return display === 'ActionsLineGraph' ? (
+        <RetentionCurves {...shared} goalLines={goals(goalLines)} />
+      ) : (
+        <RetentionTable {...shared} />
+      )
+    }
+    case 'PathsQuery':
+      return <PathsChart {...chart} results={results as PathsLink[]} {...pick(pathActors)} />
+    case 'StickinessQuery': {
+      const { display, computedAs } = query.stickinessFilter ?? {}
+      return (
+        <StickinessChart
+          {...chart}
+          interval={interval}
+          results={results as StickinessResult[]}
+          cumulative={computedAs === 'cumulative'}
+          display={display?.includes('Bar') ? 'bar' : 'line'}
+          {...pick(stickinessActors)}
+        />
+      )
+    }
+    case 'LifecycleQuery': {
+      const shown = query.lifecycleFilter?.toggledLifecycles
+      const list = (results as LifecycleResult[]).filter(({ status }) => !shown || shown.includes(status))
+      return <LifecycleChart {...chart} {...time} interval={interval} results={list} {...pick(lifecycleActors)} />
+    }
+  }
+}
+
+function Trends({ query, results, title, height, toolbar = true, timezone, computedAt, onPick }: PartProps) {
+  const list = results as TrendResult[]
+  const display = displayOf(query)
+  const filter = query.trendsFilter ?? {}
+  const format = formatOf(query)
+  const chart = { title, toolbar, format, ...(height !== undefined && { height }) }
+  const choose = (point: TrendPoint) => {
+    const actors = trendActors(query, point)
+    if (actors) onPick?.(actors)
+  }
+  const click = onPick && { onPointClick: choose }
+  const total = ({ aggregated_value, count }: TrendResult) => (aggregated_value === undefined ? count : aggregated_value)
+  switch (display) {
+    case 'BoldNumber':
+    case 'Metric': {
+      const index = list.findIndex(({ compare_label }) => compare_label !== 'previous')
+      const now = list[index]
+      const before = list.find(({ compare_label }) => compare_label === 'previous')
+      if (!now) return <EmptyState title="No data for this period" />
+      return (
+        <SingleNumber
+          {...chart}
+          value={total(now)}
+          {...(before && { previous: total(before) })}
+          {...(display === 'Metric' && { trend: now.data })}
+          {...(onPick && {
+            onClick: () => choose({ result: now, resultIndex: index, index: null, day: null, value: total(now) }),
+          })}
+        />
+      )
+    }
+    case 'ActionsBarValue':
+    case 'ActionsProportionBar':
+      return <BarChart {...chart} {...click} results={list} />
+    case 'ActionsPie':
+    case 'ActionsDonut':
+      return <PieChart {...chart} {...click} results={list} donut={display === 'ActionsDonut'} />
+    case 'WorldMap':
+      return <WorldMap {...chart} {...click} results={list} />
+    case 'ActionsTable':
+      return (
+        <HeatTable
+          title={title}
+          toolbar={toolbar}
+          {...(height !== undefined && { height })}
+          name="Series"
+          columns={[{ label: 'Total', format }]}
+          scale="column"
+          rows={list.map((result) => ({ label: nameOf(result, list), values: [total(result)] }))}
+          {...(onPick && {
+            onCellClick: ({ row, value }) => {
+              const result = list[row]
+              if (result) choose({ result, resultIndex: row, index: null, day: null, value })
+            },
+          })}
+        />
+      )
+    default: {
+      const isBars = display.includes('Bar')
+      const isStacked = display === 'ActionsAreaGraph' || display === 'ActionsBar' || display === 'ActionsStackedBar'
+      return (
+        <TimeSeriesChart
+          {...chart}
+          {...click}
+          results={list}
+          interval={periodOf(query)}
+          timezone={timezone}
+          {...(computedAt !== undefined && { computedAt })}
+          display={isBars ? 'bar' : display === 'ActionsAreaGraph' ? 'area' : 'line'}
+          stacked={isStacked}
+          percent={isStacked && filter.showPercentStackView === true}
+          log={filter.yAxisScaleType === 'log10'}
+          goalLines={goals(filter.goalLines)}
+        />
+      )
+    }
+  }
+}
+
+/** "order placed", with the value of the breakdown if there is one. */
+function nameOf(result: TrendResult, all: TrendResult[]): string {
+  const { custom_name, label, breakdown_value, compare_label } = result
+  const several = new Set(all.map(({ order }) => order)).size > 1
+  const broken = breakdown_value !== undefined && breakdown_value !== null
+  const name = custom_name || label
+  const text = broken ? [several && custom_name, breakdownLabel(breakdown_value)].filter(Boolean).join(' · ') : name
+  return compare_label === 'previous' ? `${text} (previous)` : text
+}
+
+const show = (value: unknown): string =>
+  value === null || value === undefined ? '–' : typeof value === 'string' ? value : JSON.stringify(value)
+
+interface Row {
+  index: number
+  cells: unknown[]
+}
+
+/** Results of SQL and of kinds without a chart. */
+function Rows({ results, columns, title }: Omit<InsightResultProps, 'query'>) {
+  if (!Array.isArray(results)) return <EmptyState title="This kind of insight cannot be drawn yet" />
+  const list: unknown[] = results
+  const rows = list.map((row, index): Row => ({ index, cells: Array.isArray(row) ? row : [row] }))
+  const names = columns?.length ? columns : (rows[0]?.cells ?? []).map((_, index) => `Column ${index + 1}`)
+  return (
+    <DataTable<Row>
+      label={title}
+      rows={rows}
+      rowKey={({ index }) => index}
+      empty={<EmptyState title="No rows" />}
+      columns={names.map((header, column) => ({
+        id: `${column}`,
+        header,
+        cell: ({ cells }) => show(cells[column]),
+        sortValue: ({ cells }) => {
+          const value = cells[column]
+          return typeof value === 'number' || value === null ? value : show(value)
+        },
+        ...(typeof rows[0]?.cells[column] === 'number' && { align: 'right' as const }),
+      }))}
+    />
+  )
+}
+

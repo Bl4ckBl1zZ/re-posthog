@@ -35,6 +35,8 @@ pub struct Path {
     pub unwrap_twice: bool,
     /// Accepts events without a name.
     pub engage: bool,
+    /// Accepts only AI events, also over 1 MB.
+    pub large_ai: bool,
 }
 
 pub async fn handle(
@@ -66,6 +68,7 @@ pub async fn handle(
                     now,
                     ip,
                     sent_at: query.sent_at,
+                    large_ai: path.large_ai,
                 };
                 records(text, &source, path)
             };
@@ -89,6 +92,7 @@ struct Source {
     ip: Option<IpAddr>,
     /// From the query.
     sent_at: Option<DateTime<Utc>>,
+    large_ai: bool,
 }
 
 struct Batch<'a> {
@@ -246,6 +250,10 @@ fn captured(
     if name.is_empty() {
         return Err(Reject::bad("event submitted with an empty event name"));
     }
+    if source.large_ai && !name.starts_with("$ai_") {
+        let text = format!("Event name must start with '$ai_', got '{name}'");
+        return Err(Reject::bad(text));
+    }
     let properties = Properties::read(event.properties);
     let id = id_text(event.distinct_id).or_else(|| id_text(properties.distinct_id));
     let Some(id) = id.filter(|id| !id.trim().is_empty()) else {
@@ -261,7 +269,8 @@ fn captured(
     let parts = parts.iter().flatten();
     let size = parts.map(|raw| json::wire_size(raw.get(), true)).sum();
     let id = clean_id(&id);
-    if is_too_big(&batch.token, name, &id, size) {
+    let is_allowed = source.large_ai && size <= crate::ai::MAX_EVENT;
+    if !is_allowed && is_too_big(&batch.token, name, &id, size) {
         return Ok(None);
     }
     let skewed = !is_true(properties.ignore_sent_at);

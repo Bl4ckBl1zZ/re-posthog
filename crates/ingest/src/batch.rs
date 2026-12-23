@@ -276,7 +276,14 @@ impl Consumer {
                 continue;
             }
             let json = clean(captured.properties.get());
-            let properties = Object::parse(&json).unwrap_or_default();
+            let mut properties = Object::parse(&json).unwrap_or_default();
+            let changes = app_ai::enrich::changes(&captured.event, |key| properties.get(key));
+            for (key, json) in changes {
+                match json {
+                    Some(json) => properties.set_raw(key, json),
+                    None => properties.remove(&key),
+                }
+            }
             let kinds = rules::group_types(captured, &properties, &team.rules);
             let may_add = !rules::only_reads(captured);
             let types = self

@@ -15,6 +15,7 @@ name = "analytics"
 path = "src/main.rs"
 
 [dependencies]
+app-ai.workspace = true
 app-core.workspace = true
 app-alerts.workspace = true
 app-capture.workspace = true
@@ -25,6 +26,7 @@ app-ingest.workspace = true
 app-jobs.workspace = true
 app-migrate.workspace = true
 app-persons.workspace = true
+app-product.workspace = true
 app-query.workspace = true
 app-replay.workspace = true
 anyhow.workspace = true

@@ -24,9 +24,12 @@
 # In the backup folder:
 #   owner           the id of the installation, which is in /data/installation. Another
 #                   one with the same folder would delete our backups as old ones.
-#   recordings/     files of all backups; they never change, so each is there once
+#   recordings/     files of all backups, as <2 digits>/<SHA-256>, so each content is there
+#                   once. The app erases deleted data by writing a file again under its
+#                   old name; the old content goes with the last backup that has it.
 #   <id>/           log.tar.zst (with ingest/) postgres.dump clickhouse.tar
-#                   recordings.sha256 manifest SHA256SUMS
+#                   manifest SHA256SUMS, and recordings.tsv with the SHA-256, name,
+#                   size and time of change of each recording
 #   .partial-<id>/  not complete. A folder without SHA256SUMS is not either.
 
 RCLONE=ghcr.io/rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
@@ -130,7 +133,6 @@ backup() {
   postgres=$(sql "SELECT pg_database_size('analytics')")
   clickhouse=$(ch "SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = 'analytics'")
   prune_recordings
-  check_recordings
   helper prepare "$BACKUP_ID" "$(docker exec "$CLICKHOUSE" id -u clickhouse)" $((postgres + clickhouse)) <<'END'
 rm -rf /data/.backup-* /data/.new /data/.new-* /backups/.partial-* /backups/.recordings /backups/.clickhouse/*
 mkdir -p /backups/recordings "/backups/.partial-$1"
@@ -189,31 +191,11 @@ prune_recordings() {
 mkdir -p /backups/recordings
 cd /backups
 for id in 2*Z; do
-  if [[ -s $id/SHA256SUMS ]]; then cut -c 67- "$id/recordings.sha256"; fi
+  if [[ -s $id/SHA256SUMS ]]; then awk '{ print substr($1, 1, 2) "/" $1 }' "$id/recordings.tsv"; fi
 done | sort -u > /tmp/listed
 cd recordings
 find . -type f -printf '%P\n' | sort | comm -13 /tmp/listed - | xargs -rd '\n' rm -f --
 find . -mindepth 1 -type d -empty -delete
-END
-}
-
-# Compares the stored recordings with their checksums. Damaged ones that the app still
-# has are deleted, so that this backup copies them again, also for the older backups.
-check_recordings() {
-  helper check-recordings <<'END'
-cd /backups
-for id in 2*Z; do
-  if [[ -s $id/SHA256SUMS ]]; then cat "$id/recordings.sha256"; fi
-done | awk '{ sums[substr($0, 67)] = $0 } END { for (name in sums) print sums[name] }' > /tmp/sums
-cd recordings
-{ nice sha256sum -c --quiet /tmp/sums 2> /dev/null || true; } | sed -n 's/: FAILED.*$//p' | while read -r name; do
-  if [[ -e /data/blobs/$name ]]; then
-    echo "warning: the stored recording $name is damaged. It is copied again." >&2
-    rm -f -- "$name"
-  else
-    echo "warning: the stored recording $name is damaged, and the app does not have it any more" >&2
-  fi
-done
 END
 }
 
@@ -342,32 +324,50 @@ thaw() {
 
 backup_recordings() {
   helper recordings "$BACKUP_ID" <<'END'
-out=/backups/.partial-$1/recordings.sha256
+out=/backups/.partial-$1/recordings.tsv
 work=/backups/.recordings
-mkdir "$work"
 : > "$out"
-[[ -d /data/blobs ]] || { rmdir "$work"; exit 0; }
-list() { (cd "$1" && find . -ignore_readdir_race -type f ! -name '.tmp-*' -printf '%P\t%s\n' | sort); }
-list /data/blobs > /tmp/now
-# prune_recordings ran before, so a complete backup lists all of these.
-list /backups/recordings > /tmp/stored
-# Recordings never change. The stored ones have the right checksum, so those stay.
-join -t $'\t' /tmp/now /tmp/stored | awk -F'\t' '$2 != $3 { print "warning: the app has a damaged copy of the recording " $1 }' >&2
-comm -23 <(cut -f1 /tmp/now) <(cut -f1 /tmp/stored) > /tmp/new
+if [[ ! -d /data/blobs ]]; then exit 0; fi
+mkdir "$work"
+cd /backups/recordings
+# Stored files that still have the content they are named after.
+find . -type f -printf '%P\0' | nice xargs -r0 sha256sum -- | awk '
+  { if (substr($0, 67) == substr($1, 1, 2) "/" $1) print $1; else print substr($0, 70) > "/tmp/damaged" }' > /tmp/stored
+touch /tmp/damaged
+newest=$(cd /backups && for id in 2*Z; do if [[ -s $id/SHA256SUMS ]]; then echo "$id"; fi; done | tail -1)
+if [[ -n $newest ]]; then cp "/backups/$newest/recordings.tsv" /tmp/known; else : > /tmp/known; fi
+(cd /data/blobs && find . -ignore_readdir_race -type f ! -name '.tmp-*' -printf '%P\t%s\t%T@\n') | sort > /tmp/now
+# Only files that changed since the last backup are read again.
+: > /tmp/new
+awk -F '\t' -v OFS='\t' '
+  FILENAME == "/tmp/stored" { stored[$1]; next }
+  FILENAME == "/tmp/known" { if ($1 in stored) known[$2 FS $3 FS $4] = $1; next }
+  $0 in known { print known[$0], $0; next }
+  { print $1 > "/tmp/new" }' /tmp/stored /tmp/known /tmp/now > "$out"
 # Files that expire during the copy are skipped. The check at the end finds others.
 tar -C /data/blobs --ignore-failed-read --verbatim-files-from -T /tmp/new -cf - 2> /tmp/skipped | tar -C "$work" -xf -
-(cd "$work" && find . -type f -printf '%P\0' | sort -z | xargs -r0 sha256sum --) > /tmp/sums
-# Older files keep the checksum of the backup that copied them.
-{ cat /tmp/sums
-  for id in /backups/2*Z; do if [[ -s $id/SHA256SUMS ]]; then cat "$id/recordings.sha256"; fi; done; } |
-  awk 'NR == FNR { sub(/\t[0-9]+$/, ""); wanted[$0]; next }
-       { name = substr($0, 67) } name in wanted { print; delete wanted[name] }' /tmp/now - > "$out"
-cut -c 67- "$out" | sort > /tmp/listed
+(cd "$work" && find . -type f -printf '%P\0' | xargs -r0 sha256sum --) |
+  awk -F '\t' -v OFS='\t' '
+    NR == FNR { rest[$1] = $0; next }
+    { print substr($0, 1, 64), rest[substr($0, 67)] }' /tmp/now - > /tmp/sums
+cat /tmp/sums >> "$out"
+cut -f2 "$out" | sort > /tmp/listed
 cut -f1 /tmp/now | sort | comm -23 - /tmp/listed | while read -r missing; do
   if [[ -e /data/blobs/$missing ]]; then cat /tmp/skipped >&2; echo "error: the recording $missing is not in the backup" >&2; exit 1; fi
 done
-cp -al "$work/." /backups/recordings/
+# Also over damaged ones, which repairs older backups too.
+cd "$work"
+perl -F'\t' -lane '
+  my $dir = "/backups/recordings/" . substr($F[0], 0, 2);
+  mkdir $dir; rename $F[1], "$dir/$F[0]" or die "$F[1]: $!\n"' /tmp/sums
 rm -rf "$work"
+cut -f1 /tmp/sums | sort -u > /tmp/repaired
+sort /tmp/damaged | comm -23 - /tmp/repaired | while read -r name; do
+  echo "warning: the stored recording $name is damaged, and the app does not have it any more" >&2
+done
+sort /tmp/damaged | comm -12 - /tmp/repaired | while read -r name; do
+  echo "the stored recording $name was damaged and is repaired" >&2
+done
 END
 }
 
@@ -403,7 +403,8 @@ verify_folder() {
   helper verify "$1" <<'END'
 cd "/backups/$1" 2>/dev/null && [[ -s SHA256SUMS ]] || { echo "there is no complete backup $1 here" >&2; exit 1; }
 sha256sum -c --quiet SHA256SUMS >&2
-if [[ -s recordings.sha256 ]]; then cd ../recordings && sha256sum -c --quiet "../$1/recordings.sha256" >&2; fi
+awk '{ print $1 "  " substr($1, 1, 2) "/" $1 }' recordings.tsv | sort -u > /tmp/sums
+if [[ -s /tmp/sums ]]; then cd ../recordings && sha256sum -c --quiet /tmp/sums >&2; fi
 END
 }
 
@@ -470,7 +471,7 @@ s3_upload() {
     rclone purge "$to/$old"
     echo "removed the old backup $old from S3"
   done
-  rclone cat --include '/2*Z/recordings.sha256' "$to" | cut -c 67- | sort -u > "$HERE/.s3"
+  rclone cat --include '/2*Z/recordings.tsv' "$to" | awk '{ print substr($1, 1, 2) "/" $1 }' | sort -u > "$HERE/.s3"
   rclone lsf -R --files-only "$to/recordings" | sort | comm -13 "$HERE/.s3" - |
     rclone delete --files-from-raw - "$to/recordings"
   rm -f "$HERE/.s3"
@@ -486,14 +487,13 @@ s3_download() {
   rclone copy "$from/$1" "/backups/.partial-$1"
   helper downloaded "$1" <<< '[[ -s /backups/.partial-$1/SHA256SUMS ]]' ||
     die "there is no complete backup $1 on S3"
-  # Damaged ones have the right size, so rclone would keep them.
-  helper damaged "$1" <<'END'
+  # Those that are missing here or damaged. A damaged one can have the right size.
+  helper wanted "$1" <<'END' | rclone copy --ignore-times --files-from-raw - "$from/recordings" /backups/recordings
 mkdir -p /backups/recordings
 cd /backups/recordings
-{ sha256sum -c --quiet "/backups/.partial-$1/recordings.sha256" 2> /dev/null || true; } | sed -n 's/: FAILED.*$//p' | xargs -rd '\n' rm -f --
+awk '{ print $1 "  " substr($1, 1, 2) "/" $1 }' "/backups/.partial-$1/recordings.tsv" | sort -u > /tmp/sums
+if [[ -s /tmp/sums ]]; then { sha256sum -c --quiet /tmp/sums 2> /dev/null || true; } | sed -n 's/: FAILED.*$//p'; fi
 END
-  helper names "$1" <<< 'cut -c 67- "/backups/.partial-$1/recordings.sha256"' |
-    rclone copy --size-only --files-from-raw - "$from/recordings" /backups/recordings
   verify_folder ".partial-$1"
   helper rename "$1" <<< 'sync -f /backups; rm -rf "/backups/$1"; mv "/backups/.partial-$1" "/backups/$1"'
 }
