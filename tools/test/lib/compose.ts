@@ -10,8 +10,9 @@ const dir = join(LANE_DIR, "soak");
 const name = (service: Service) => `${project}-${service}-1`;
 const quiet = (command: string, args: string[]) => run(command, args).catch(() => "");
 const net = `10.212.${Math.floor(port(0) / 100) % 256}`;
-/** This machine, as the app sees it. Private, so the app has to be told that it may call it. */
-export const HERE = `${net}.1`;
+/** Of the other side of destinations. Private, so the app has to be told that it may call it. */
+const STANDIN = `${net}.200`;
+const standin = `${project}-standin`;
 
 export class ComposeStack implements Running {
   readonly directUrl = `http://127.0.0.1:${port(0)}`;
@@ -34,6 +35,7 @@ export class ComposeStack implements Running {
   }
 
   static async clean(): Promise<void> {
+    await quiet("docker", ["rm", "-f", standin]);
     if (!existsSync(dir)) return;
     await compose("down", "-v", "--timeout", "10").catch((error) => console.error(String(error)));
     // The backup folder belongs to root.
@@ -53,7 +55,7 @@ export class ComposeStack implements Running {
       POSTGRES_PASSWORD: secret(),
       CLICKHOUSE_PASSWORD: secret(),
       CLICKHOUSE_READ_PASSWORD: secret(),
-      ALLOWED_PRIVATE_HOSTS: HERE,
+      ALLOWED_PRIVATE_HOSTS: STANDIN,
       BACKUP_DIR: join(dir, "backups"),
       ...env,
     };
@@ -72,7 +74,7 @@ export class ComposeStack implements Running {
     const each = (more: object) => ({ labels, ...more });
     const override = {
       services: Object.fromEntries(services.map((service) => [service, each({ cpus: 2 })])),
-      networks: { web: each({ ipam: { config: [{ subnet: `${net}.0/24`, gateway: HERE }] } }), data: each({}) },
+      networks: { web: each({ ipam: { config: [{ subnet: `${net}.0/24`, gateway: `${net}.1` }] } }), data: each({}) },
       volumes: Object.fromEntries(["app-data", "postgres-data", "clickhouse-data"].map((volume) => [volume, each({})])),
     };
     writeFileSync(join(dir, "override.json"), JSON.stringify(override));
@@ -81,6 +83,17 @@ export class ComposeStack implements Running {
     for (const service of SERVICES) await this.ready(service, 180);
     // For seed.ts. Far above the ids that the product gives, so they never meet.
     await this.sql("CREATE SEQUENCE test_ids START 1000000;");
+  }
+
+  /** Runs a script of this folder next to the app, on port 8080. */
+  async runStandin(folder: string, file: string): Promise<string> {
+    const image = readFileSync("Dockerfile", "utf8").match(/node:\S+@sha256:\w+/)?.[0] ?? "";
+    await run("docker", ["run", "-d", "--name", standin, "--label", "job=rewrite", "--label", `lane=${LANE}`,
+      "--network", `${project}_web`, "--ip", STANDIN, "--memory", "256m", "--read-only", "--cap-drop", "ALL", "--user", "65532",
+      "-v", `${join(process.cwd(), folder)}:/standin:ro`, image, "node", `/standin/${file}`]);
+    const url = `http://${STANDIN}:8080`;
+    await until("the stand-in is ready", 60, async () => (await fetch(`${url}/received`, { signal: AbortSignal.timeout(2000) })).ok);
+    return url;
   }
 
   /** The process and its control group, which change with a restart. */
