@@ -2,11 +2,12 @@
 //! lost. It begins after `finish`, so its cutover is one that comes after a rollback.
 //!
 //! The clients know one address, a proxy that is switched like a load balancer or DNS would be.
-//! While it is switched it answers 502 for a moment. They send in the form of posthog-js and
-//! posthog-node, and try again like them.
+//! Both servers run while it is switched, and for some seconds both get requests, so no request
+//! may fail. Only at the end nobody answers for a moment. The clients send in the form of
+//! posthog-js and posthog-node, and try again like them.
 
 use std::io::Write as _;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Request;
@@ -18,10 +19,13 @@ use tokio::task::JoinSet;
 
 use super::*;
 
+const PAUSE: &str = "in the pause";
+
 /// The one address of the clients.
 struct Address {
-    /// None: nobody answers there.
-    target: Mutex<Option<String>>,
+    /// In turns. Empty: nobody answers there.
+    targets: Mutex<Vec<String>>,
+    turn: AtomicUsize,
     http: Client,
     /// For the count of answers.
     phase: Mutex<&'static str>,
@@ -35,9 +39,11 @@ async fn pass(State(address): State<Arc<Address>>, request: Request) -> Response
             .body(Body::empty())
             .unwrap()
     };
-    let Some(target) = address.target.lock().unwrap().clone() else {
+    let targets = address.targets.lock().unwrap().clone();
+    if targets.is_empty() {
         return bad(502);
-    };
+    }
+    let target = &targets[address.turn.fetch_add(1, Ordering::Relaxed) % targets.len()];
     let (parts, body) = request.into_parts();
     let Ok(body) = to_bytes(body, 64 << 20).await else {
         return bad(400);
@@ -246,12 +252,24 @@ impl Clients {
         }
     }
 
-    /// Switches the address. Nobody answers for so long.
-    async fn switch(&self, to: &str, phase: &'static str, gap: Duration) {
-        *self.address.target.lock().unwrap() = None;
-        *self.address.phase.lock().unwrap() = "while it was switched";
-        tokio::time::sleep(gap).await;
-        *self.address.target.lock().unwrap() = Some(to.to_owned());
+    /// Switches the address while both servers run: with DNS some clients still use the old
+    /// address for a while.
+    async fn switch(&self, to: &str, phase: &'static str) {
+        *self.address.phase.lock().unwrap() = "while both were used";
+        self.address.targets.lock().unwrap().push(to.to_owned());
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        *self.address.targets.lock().unwrap() = vec![to.to_owned()];
+        *self.address.phase.lock().unwrap() = phase;
+    }
+
+    /// Nobody answers for a moment, which an operator should not let happen.
+    async fn pause(&self, time: Duration) {
+        let phase = std::mem::replace(&mut *self.address.phase.lock().unwrap(), PAUSE);
+        // Requests that began before.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let targets = std::mem::take(&mut *self.address.targets.lock().unwrap());
+        tokio::time::sleep(time).await;
+        *self.address.targets.lock().unwrap() = targets;
         *self.address.phase.lock().unwrap() = phase;
     }
 }
@@ -439,7 +457,8 @@ impl World {
             })
         };
         let address = Arc::new(Address {
-            target: Mutex::new(Some(self.old_url.clone())),
+            targets: Mutex::new(vec![self.old_url.clone()]),
+            turn: AtomicUsize::new(0),
             http: Client::new(),
             phase: Mutex::new("at the old one, before"),
         });
@@ -513,8 +532,7 @@ impl World {
 
         // 3. To the new one again, with events all the time.
         let server = self.server(true).await;
-        let gap = Duration::from_millis(500);
-        stream.switch(&server.url, "at the new one", gap).await;
+        stream.switch(&server.url, "at the new one").await;
         for args in [
             &["copy"][..],
             &["copy", "--events"],
@@ -608,13 +626,13 @@ impl World {
         assert!(!out.contains("@example.test"), "rollback names an address");
         let (_, out, _) = command(&environment, &["rollback", "--start"]).await;
         assert!(out.contains("The migration is open again"), "{out}");
-        let gap = Duration::from_millis(1500);
-        stream
-            .switch(&self.old_url, "at the old one, after", gap)
-            .await;
+        stream.switch(&self.old_url, "at the old one, after").await;
         let last = stream.event("visit", &known, json!({}));
         stream.clone().send(stream.js(vec![last])).await;
         tokio::time::sleep(Duration::from_secs(3)).await;
+        // Retries bring what they can, and nothing twice.
+        stream.pause(Duration::from_millis(1500)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
         stream.stop.store(true, Ordering::Relaxed);
         flow.await.unwrap();
 
@@ -639,6 +657,17 @@ impl World {
         for ((kind, phase, status), number) in &told.answers {
             println!("ANSWERS {kind}, {phase}: {number} × {status}");
         }
+        let failed = |is_pause: bool| -> u64 {
+            let answers = told.answers.iter();
+            let failed = answers.filter(|((_, phase, status), _)| {
+                (*phase == PAUSE) == is_pause && !(200..300).contains(status)
+            });
+            failed.map(|(_, number)| number).sum()
+        };
+        let (failed, in_pause) = (failed(false), failed(true));
+        println!("SWITCHED TWICE {failed} failed requests, and {in_pause} in the pause after it");
+        assert_eq!(failed, 0, "requests failed although a server was there");
+        assert!(in_pause > 0, "nothing was sent in the pause");
         println!(
             "RETRIES {} requests were taken only at another try; given up: {} events and {} \
              snapshots",

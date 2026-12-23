@@ -267,7 +267,9 @@ impl SourceEvent {
             person_id: self.person_id,
             distinct_id: &self.distinct_id,
             timestamp: self.timestamp,
-            arrived: self.arrived,
+            // One that was on its way when the delete was asked for came before it. Here only
+            // this time is known, so [`Deletes::apply`] goes by it too.
+            arrived: self.arrived.map(|at| at.min(self.created_at)),
         }
     }
 

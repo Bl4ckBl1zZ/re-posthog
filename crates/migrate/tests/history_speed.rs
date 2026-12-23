@@ -138,17 +138,39 @@ struct Bench {
     old: String,
     new: String,
     analytics: String,
+    app: String,
 }
 
 impl Bench {
+    /// In a container, which ends the program if it needs more memory than its limit.
     fn start(&self, args: &[&str], rate: Option<u64>) -> Child {
-        let mut command = Command::new(&self.analytics);
-        command.arg("migrate").args(args).env_clear();
-        command.envs(self.fixture.environment.iter().cloned());
+        let mut settings = self.fixture.environment.clone();
         if let Some(rate) = rate {
-            command.env("MIGRATE_COPY_MB_PER_SECOND", rate.to_string());
+            settings.push(("MIGRATE_COPY_MB_PER_SECOND".into(), rate.to_string()));
         }
-        let out = std::fs::File::create(format!("{}/out", env("STATE"))).unwrap();
+        docker(&["rm", "-f", &self.app]);
+        let (state, fixtures) = (env("STATE"), common::root().canonicalize().unwrap());
+        let fixtures = fixtures.display();
+        let mut command = Command::new("docker");
+        command.args(["run", "--name", &self.app, "--label", "job=rewrite"]);
+        command.args([
+            "--network",
+            "host",
+            "--memory",
+            "512m",
+            "--memory-swap",
+            "512m",
+        ]);
+        command.args(["--user", &env("USER_ID"), "--entrypoint", "/analytics"]);
+        command.args(["-v", &format!("{}:/analytics:ro", self.analytics)]);
+        command.args(["-v", &format!("{state}:{state}")]);
+        command.args(["-v", &format!("{fixtures}:{fixtures}:ro")]);
+        for (name, value) in settings {
+            // Only the name is an argument, which others can read.
+            command.args(["-e", &name]).env(&name, value);
+        }
+        command.arg(env("APP_IMAGE")).arg("migrate").args(args);
+        let out = std::fs::File::create(format!("{state}/out")).unwrap();
         let error = out.try_clone().unwrap();
         command.stdin(Stdio::null()).stdout(out).stderr(error);
         command.spawn().unwrap()
@@ -163,12 +185,19 @@ impl Bench {
         let (old, new) = (cpu(&self.old), cpu(&self.new));
         let start = Instant::now();
         let mut child = self.start(args, rate);
-        let status = format!("/proc/{}/status", child.id());
+        let mut status = String::new();
         let mut memory = 0;
         let mut told = false;
         let code = loop {
             if let Some(status) = child.try_wait().unwrap() {
                 break status.code();
+            }
+            if status.is_empty() {
+                let id = docker(&["inspect", "-f", "{{.State.Pid}}", &self.app]);
+                let id = id.trim().parse::<u32>().unwrap_or(0);
+                if id > 0 {
+                    status = format!("/proc/{id}/status");
+                }
             }
             let text = std::fs::read_to_string(&status).unwrap_or_default();
             let peak = text.lines().find_map(|line| line.strip_prefix("VmHWM:"));
@@ -176,17 +205,16 @@ impl Bench {
             memory = memory.max(peak.unwrap_or(0));
             if !told && stop.is_some_and(|stop| start.elapsed() > stop) {
                 told = true;
-                let id = child.id().to_string();
-                assert!(
-                    Command::new("kill")
-                        .args(["-INT", &id])
-                        .status()
-                        .unwrap()
-                        .success()
-                );
+                docker(&["kill", "-s", "INT", &self.app]);
             }
             std::thread::sleep(Duration::from_millis(200));
         };
+        // 137: it needed more memory than it may have.
+        assert_ne!(
+            code,
+            Some(137),
+            "{args:?} was ended after {memory} KB of memory"
+        );
         let seconds = start.elapsed().as_secs_f64();
         let sampled = Sampled {
             seconds,
@@ -267,13 +295,178 @@ fn describe(name: &str, mut times: Vec<u128>) {
     );
 }
 
+/// A few events and a recording as large as they can be. Of the AI events the texts are.
+const LARGE: &str = r"
+INSERT INTO sharded_events (uuid, event, properties, timestamp, team_id, distinct_id, created_at, person_id, person_mode, _timestamp, inserted_at)
+SELECT toUUID('1a1a1a1a-0000-7000-8000-0000000000' || toString(10 + number)), 'large', '{\u0022text\u0022:\u0022' || repeat(toString(cityHash64(number)), 400000) || '\u0022}',
+  now() - INTERVAL 40 DAY, 1, 'user-1', now(), generateUUIDv4(), 'full', now(), now() FROM numbers(40) SETTINGS max_block_size = 1, max_threads = 1, max_insert_threads = 1;
+INSERT INTO sharded_events (uuid, event, properties, timestamp, team_id, distinct_id, created_at, person_id, person_mode, _timestamp, inserted_at)
+SELECT toUUID('1b1b1b1b-0000-7000-8000-0000000000' || toString(10 + number)), '$ai_generation', '{\u0022$ai_trace_id\u0022:\u0022large\u0022}',
+  toStartOfHour(now()) - INTERVAL 5 DAY, 1, 'user-1', now(), generateUUIDv4(), 'full', now(), now() FROM numbers(20);
+INSERT INTO sharded_ai_events (uuid, event, timestamp, team_id, distinct_id, properties, trace_id, input, _timestamp)
+SELECT uuid, event, timestamp, team_id, distinct_id, '{}', 'large', '\u0022' || repeat(repeat(toString(cityHash64(uuid)), 100), 12000) || '\u0022', now()
+FROM sharded_events WHERE event = '$ai_generation' AND startsWith(toString(uuid), '1b1b1b1b') SETTINGS max_block_size = 1, max_threads = 1, max_insert_threads = 1
+";
+
+/// What earlier parts have done, in files of the folder of the run.
+struct Parts {
+    folder: std::path::PathBuf,
+    until: Option<Instant>,
+}
+
+impl Parts {
+    fn get(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.folder.join(name)).ok()
+    }
+
+    fn set(&self, name: &str, value: &str) {
+        let next = self.folder.join("next");
+        std::fs::write(&next, value).unwrap();
+        std::fs::rename(next, self.folder.join(name)).unwrap();
+    }
+
+    fn number(&self, name: &str) -> u64 {
+        self.get(name).map_or(0, |text| text.parse().unwrap())
+    }
+
+    /// Until this part has to end.
+    fn left(&self) -> Duration {
+        self.until.map_or(Duration::from_secs(86_400), |until| {
+            until.saturating_duration_since(Instant::now())
+        })
+    }
+
+    /// Whether there is time for a step that cannot be interrupted.
+    fn has(&self, minutes: u64) -> bool {
+        let has = self.left() > Duration::from_secs(minutes * 60);
+        if !has {
+            println!(
+                "PART ENDS: the next step needs {minutes} minutes. Run the same command again"
+            );
+        }
+        has
+    }
+}
+
+impl Bench {
+    /// Copies until it is done or the part ends. Returns whether it is done.
+    async fn copy_on(&self, parts: &Parts, what: &str, slow: Duration) -> bool {
+        let copy = ["copy", &format!("--{what}")];
+        let done = format!("{what}-copied");
+        if parts.get(&done).is_some() {
+            return true;
+        }
+        for (name, rate) in [("slow", None), ("fast", Some(4000))] {
+            let name = format!("{what}-{name}");
+            let is_slow = rate.is_none();
+            let spent = parts.number(&name);
+            let most = if is_slow {
+                slow.saturating_sub(Duration::from_secs(spent))
+            } else {
+                // Interrupted at least once.
+                Duration::from_secs(if spent == 0 { 60 } else { 86_400 })
+            };
+            let mut most = most;
+            while !most.is_zero() {
+                let time = most.min(parts.left());
+                if parts.left() < Duration::from_secs(20) {
+                    println!(
+                        "PART ENDS: go on with the copy of {what}. Run the same command again"
+                    );
+                    return false;
+                }
+                let before = self.written(what).await;
+                let run = self.sample(&copy, rate, Some(time));
+                let written = self.written(what).await - before;
+                println!("{:.1} {what} per second", written as f64 / run.seconds);
+                parts.set(
+                    &name,
+                    &(parts.number(&name) + run.seconds as u64 + 1).to_string(),
+                );
+                self.disk();
+                match run.code {
+                    Some(5) => {}
+                    Some(0 | 3 | 4) => {
+                        self.tail();
+                        parts.set(&done, "");
+                        return true;
+                    }
+                    code => {
+                        self.tail();
+                        panic!("{copy:?} ended with {code:?}");
+                    }
+                }
+                most = if is_slow {
+                    most.saturating_sub(time)
+                } else {
+                    Duration::from_secs(86_400)
+                };
+            }
+        }
+        false
+    }
+
+    /// Fails before the disk of a shared machine is full.
+    fn disk(&self) {
+        let megabytes = |text: &str| -> u64 {
+            let first = text.split_whitespace().next().unwrap_or("0");
+            first.parse().unwrap_or(0)
+        };
+        let files = Command::new("du")
+            .args(["-sm", &env("STATE")])
+            .output()
+            .unwrap();
+        let sizes = [
+            megabytes(&size(&self.old)),
+            megabytes(&size(&self.new)),
+            megabytes(&String::from_utf8_lossy(&files.stdout)),
+        ];
+        let sum: u64 = sizes.iter().sum();
+        println!(
+            "disk: source {} MB, target {} MB, files {} MB",
+            sizes[0], sizes[1], sizes[2]
+        );
+        assert!(
+            sum < number("MOST_DISK_MB", 60_000),
+            "{sum} MB of disk are used"
+        );
+    }
+}
+
+/// By month: events, and a sum over their ids. The same on both sides if each event of the
+/// source is here once.
+fn sums(from: &str) -> String {
+    format!(
+        "SELECT toString(toYYYYMM(timestamp, 'UTC')) AS month, toString(count()) AS events, \
+         toString(sum(cityHash64(toString(uuid)))) AS ids FROM {from} \
+         AND startsWith(distinct_id, 'user-') GROUP BY month ORDER BY month"
+    )
+}
+
+#[derive(serde::Deserialize, Debug, PartialEq)]
+struct Month {
+    month: String,
+    events: String,
+    ids: String,
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "takes an hour: tools/test/history-speed"]
 #[allow(clippy::too_many_lines)]
 async fn measure() {
     let (events, recordings) = (number("EVENTS", 60_000_000), number("RECORDINGS", 50_000));
     let slow = Duration::from_secs(number("SLOW", 240));
-    let mut fixture = Fixture::new("speed").await;
+    let state = env("STATE");
+    let start = Instant::now();
+    let minutes = std::env::var("PART_MINUTES").ok();
+    let minutes = minutes.map(|text| Duration::from_secs(text.parse::<u64>().unwrap() * 60));
+    let parts = Parts {
+        folder: state.clone().into(),
+        until: minutes.map(|minutes| start + minutes),
+    };
+    let is_new = parts.get("started").is_none();
+    // The script removes the databases when all is done, not a part that ends or fails.
+    let mut fixture = std::mem::ManuallyDrop::new(Fixture::open("speed", is_new).await);
     let ours = ClickHouse::new(target::Config {
         url: env("CLICKHOUSE_URL"),
         database: env("CLICKHOUSE_DATABASE"),
@@ -285,27 +478,28 @@ async fn measure() {
     app_core::schema::migrate_clickhouse(&fixture.target, &ours)
         .await
         .unwrap();
-    let state = env("STATE");
     fixture.set("SECRET_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
     fixture.set("DATA_DIR", &format!("{state}/data"));
     std::fs::create_dir_all(format!("{state}/data")).unwrap();
     fixture.set("MIGRATE_MIN_FREE_MEMORY_MB", "1");
-    sqlx::raw_sql(
-        "INSERT INTO organizations (id, name, slug) \
+    if is_new {
+        sqlx::raw_sql(
+            "INSERT INTO organizations (id, name, slug) \
          VALUES ('00000000-0000-0000-0000-000000000001', 'Speed', 'speed'); \
          INSERT INTO projects (id, organization_id, name) \
          VALUES (1, '00000000-0000-0000-0000-000000000001', 'Speed'); \
          INSERT INTO teams (id, project_id, name, api_token) \
          VALUES (1, 1, 'One', 'phc_' || 'FixtureProjectTokenOne')",
-    )
-    .execute(&fixture.target)
-    .await
-    .unwrap();
+        )
+        .execute(&fixture.target)
+        .await
+        .unwrap();
+        let now = chrono::Utc::now();
+        let first = now - chrono::TimeDelta::days(364);
+        parts.set("started", &first.timestamp_millis().to_string());
+    }
     let name = fixture.name.clone();
-
-    let start = Instant::now();
-    let now = chrono::Utc::now();
-    let first = (now - chrono::TimeDelta::days(364)).timestamp_millis();
+    let first = parts.get("started").unwrap();
     // A source with little memory cannot fill several blocks at once.
     let is_small = std::env::var("OLD_MEMORY").is_ok();
     let (part, threads) = if is_small {
@@ -313,7 +507,13 @@ async fn measure() {
     } else {
         (2_000_000, "max_insert_threads = 2, max_threads = 4")
     };
-    for from in (0..events).step_by(part) {
+    let start = Instant::now();
+    let made = parts.number("made");
+    for from in (made..events).step_by(part) {
+        if !parts.has(2) {
+            println!("{from} events made");
+            return;
+        }
         let sql = EVENTS
             .replace("{FROM}", &from.to_string())
             .replace("{THREADS}", threads)
@@ -321,11 +521,30 @@ async fn measure() {
             .replace("{ALL}", &events.to_string())
             .replace("{SPAN}", &(363 * 86_400).to_string())
             .replace("{START_AI}", "now() - INTERVAL 30 DAY")
-            .replace("{START}", &first.to_string());
+            .replace("{START}", &first);
         clickhouse(&name, &sql);
+        parts.set("made", &(from + part as u64).min(events).to_string());
     }
-    clickhouse(&name, TEXTS);
-    println!("{events} events made in {} s", start.elapsed().as_secs());
+    if made < events {
+        println!(
+            "{} events made in {} s",
+            events - made,
+            start.elapsed().as_secs()
+        );
+    }
+    if parts.get("texts").is_none() {
+        if !parts.has(10) {
+            return;
+        }
+        let limits = if is_small {
+            ", max_block_size = 1000"
+        } else {
+            ""
+        };
+        clickhouse(&name, &format!("{TEXTS} SETTINGS {threads}{limits}"));
+        clickhouse(&name, LARGE);
+        parts.set("texts", "");
+    }
     println!(
         "{}",
         clickhouse(
@@ -340,7 +559,8 @@ async fn measure() {
         clickhouse(
             &name,
             "SELECT round(avg(length(properties))) AS properties, round(avg(length(person_properties))) \
-         AS person, countIf(event = '$ai_generation') AS ai FROM sharded_events WHERE team_id = 1 FORMAT Vertical"
+         AS person, countIf(event = '$ai_generation') AS ai, max(length(properties)) AS longest FROM sharded_events WHERE team_id = 1 \
+         FORMAT Vertical SETTINGS max_threads = 1, max_block_size = 1000"
         )
     );
 
@@ -348,8 +568,11 @@ async fn measure() {
         old: env("OLD"),
         new: env("NEW"),
         analytics: env("ANALYTICS"),
-        fixture,
+        app: env("APP"),
+        fixture: std::mem::ManuallyDrop::into_inner(fixture),
     };
+    let mut bench = std::mem::ManuallyDrop::new(bench);
+    bench.disk();
     let stop = Arc::new(AtomicBool::new(false));
     let question = format!(
         "SELECT event, uniq(person_id) FROM {name}.sharded_events WHERE team_id = 1 \
@@ -369,13 +592,14 @@ async fn measure() {
          SELECT 999, generateUUIDv4(), 'probe', toString(number), now(), 1 FROM numbers(1000)";
     let on_new = ["--user", "analytics", "--password", "speed", "-q", insert];
     let on_new: Vec<String> = on_new.iter().map(ToString::to_string).collect();
-    let during = |label: &str, run: &mut dyn FnMut()| {
+    let probes = || {
         stop.store(false, Ordering::Relaxed);
-        let probes = [
+        [
             probe(bench.old.clone(), on_old.clone(), stop.clone()),
             probe(bench.new.clone(), on_new.clone(), stop.clone()),
-        ];
-        run();
+        ]
+    };
+    let end = |label: &str, probes: [std::thread::JoinHandle<Vec<u128>>; 2]| {
         stop.store(true, Ordering::Relaxed);
         let [old, new] = probes.map(|probe| probe.join().unwrap());
         describe(
@@ -384,44 +608,27 @@ async fn measure() {
         );
         describe(&format!("{label}: an insert of 1,000 events here"), new);
     };
-    during("before", &mut || {
-        std::thread::sleep(Duration::from_secs(20))
-    });
-
-    let copy = ["copy", "--events"];
-    let mut done = 0;
-    let mut slow_run = 0.0;
-    during("default limit", &mut || {
-        slow_run = bench.sample(&copy, None, Some(slow)).seconds;
-    });
-    let written = bench.written("events").await;
-    println!("{:.0} events per second", written as f64 / slow_run);
-    done += written;
-    let mut runs = 0;
-    during("no limit", &mut || {
-        // Interrupted once more, and then to the end.
-        let stop = Duration::from_secs(60);
-        assert_eq!(bench.sample(&copy, Some(4000), Some(stop)).code, Some(5));
-        let rest = bench.sample(&copy, Some(4000), None);
-        assert!([Some(0), Some(3), Some(4)].contains(&rest.code));
-        slow_run = rest.seconds + 60.0;
-        runs += 1;
-    });
-    bench.tail();
-    let written = bench.written("events").await;
-    println!(
-        "{:.0} events per second",
-        (written - done) as f64 / slow_run
-    );
-    println!(
-        "disk of the new server {}, of the old one {}",
-        size(&bench.new),
-        size(&bench.old)
-    );
-    bench.sample(&["verify", "--events"], Some(4000), None);
-    bench.tail();
+    if parts.get("events-copied").is_none() {
+        let running = probes();
+        std::thread::sleep(Duration::from_secs(20));
+        end("before", running);
+        let running = probes();
+        let is_done = bench.copy_on(&parts, "events", slow).await;
+        end("during the copy", running);
+        if !is_done {
+            return;
+        }
+    }
+    if parts.get("events-verified").is_none() {
+        if !parts.has(events / 5_000_000 + 3) {
+            return;
+        }
+        bench.sample(&["verify", "--events"], Some(4000), None);
+        bench.tail();
+        parts.set("events-verified", "");
+    }
     // Parts that were merged into others stay on the disk for some minutes.
-    let parts: Vec<serde_json::Value> = ours
+    let on_disk: Vec<serde_json::Value> = ours
         .statement(
             "SELECT database = currentDatabase() AS is_ours, table, active, \
              toUInt32(count()) AS parts, toUInt32(sum(rows)) AS rows, \
@@ -431,7 +638,7 @@ async fn measure() {
         .rows()
         .await
         .unwrap();
-    for part in parts {
+    for part in on_disk {
         println!("disk here: {part}");
     }
     let columns: Vec<serde_json::Value> = ours
@@ -444,34 +651,58 @@ async fn measure() {
         .await
         .unwrap();
     println!("largest columns here: {columns:?}");
-    let doubled: Vec<serde_json::Value> = ours
-        .statement(
-            "SELECT count() AS rows, uniqExact(uuid) AS ids, count(DISTINCT partition) AS months \
-             FROM (SELECT uuid, _partition_id AS partition FROM events WHERE team_id = 1)",
-        )
-        .timeout(Duration::from_secs(300))
-        .rows()
-        .await
-        .unwrap();
-    println!("here: {doubled:?}");
+    let there = clickhouse(
+        &name,
+        &format!(
+            "{} FORMAT JSONEachRow",
+            sums("sharded_events WHERE team_id = 1")
+        ),
+    );
+    let there = there
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap());
+    let there: Vec<Month> = there.collect();
+    let here = format!(
+        "{} SETTINGS do_not_merge_across_partitions_select_final = 1, max_threads = 2",
+        sums("events FINAL WHERE team_id = 1")
+    );
+    let here = ours.statement(&here).timeout(Duration::from_secs(900));
+    let here: Vec<Month> = here.rows().await.unwrap();
+    let count = |months: &[Month]| -> u64 {
+        months
+            .iter()
+            .map(|month| month.events.parse::<u64>().unwrap())
+            .sum()
+    };
+    println!(
+        "events at the source {}, here {}",
+        count(&there),
+        count(&here)
+    );
+    assert_eq!(there, here, "not the same events");
 
     if recordings == 0 {
+        parts.set("finished", "");
         return;
     }
     let store = format!("{state}/store");
     let folder = "session_recordings/30d";
-    let (raw, size) = objects(&std::path::Path::new(&store).join("posthog").join(folder));
-    let lengths = lengths().lock().unwrap().clone();
-    let list: Vec<String> = lengths.iter().map(ToString::to_string).collect();
-    println!(
-        "blocks of {} KB, {} KB unpacked, 4 per recording",
-        size / 1100,
-        raw / 1024
-    );
-    clickhouse(
-        &name,
-        &format!(
-            "INSERT INTO sharded_session_replay_events (session_id, team_id, distinct_id, \
+    if parts.get("recordings-made").is_none() {
+        if !parts.has(5) {
+            return;
+        }
+        let (raw, size) = objects(&std::path::Path::new(&store).join("posthog").join(folder));
+        let lengths = lengths().lock().unwrap().clone();
+        let list: Vec<String> = lengths.iter().map(ToString::to_string).collect();
+        println!(
+            "blocks of {} KB, {} KB unpacked, 4 per recording",
+            size / 1100,
+            raw / 1024
+        );
+        clickhouse(
+            &name,
+            &format!(
+                "INSERT INTO sharded_session_replay_events (session_id, team_id, distinct_id, \
          min_first_timestamp, max_last_timestamp, block_first_timestamps, block_last_timestamps, \
          block_urls, event_count, retention_period_days) \
          WITH [{}] AS lengths, now64(6) - toIntervalSecond(86400 + intDiv(number * 2400000, {recordings})) AS at, \
@@ -481,31 +712,41 @@ async fn measure() {
          arrayMap(b -> concat('s3://posthog/{folder}/', toString(1760000000000 + intDiv(b, 100)), \
          '-00000000000000aa?range=bytes=', toString((b % 100) * {size}), '-', \
          toString((b % 100) * {size} + lengths[b + 1] - 1)), blocks), 480, 90 FROM numbers({recordings})",
-            list.join(",")
-        ),
-    );
-    let mut bench = bench;
+                list.join(",")
+            ),
+        );
+        // One recording with 1,000 blocks, about 300 MB unpacked.
+        clickhouse(
+            &name,
+            "INSERT INTO sharded_session_replay_events (session_id, team_id, distinct_id, \
+             min_first_timestamp, max_last_timestamp, block_first_timestamps, \
+             block_last_timestamps, block_urls, event_count, retention_period_days) \
+             SELECT 'large', 1, 'user-1', now() - 90000, now() - 86400, \
+             arrayMap(x -> now64(6), urls), arrayMap(x -> now64(6), urls), \
+             arrayDistinct(arrayFlatten(groupArray(block_urls))) AS urls, 120000, 90 \
+             FROM sharded_session_replay_events WHERE startsWith(session_id, 'speed-0000')",
+        );
+        parts.set("recordings-made", "");
+    }
     bench.fixture.set("MIGRATE_SOURCE_STORE_3_NAME", "speed");
     bench.fixture.set(
         "MIGRATE_SOURCE_STORE_3_ENDPOINT",
         &format!("file://{store}"),
     );
-    let copy = ["copy", "--recordings"];
-    let run = bench.sample(&copy, None, Some(slow / 2));
-    let written = bench.written("recordings").await;
-    println!("{:.1} recordings per second", written as f64 / run.seconds);
-    let run = bench.sample(&copy, Some(4000), None);
+    if !bench.copy_on(&parts, "recordings", slow / 2).await {
+        return;
+    }
+    if !parts.has(recordings / 1000 + 2) {
+        return;
+    }
+    bench.sample(&["verify", "--recordings"], Some(4000), None);
     bench.tail();
-    let all = bench.written("recordings").await;
-    println!(
-        "{:.1} recordings per second",
-        (all - written) as f64 / run.seconds
-    );
-    println!("{}", {
-        let out = Command::new("du")
-            .args(["-sm", &format!("{state}/data")])
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    });
+    let sql = "SELECT toString(uniqExact(session_id)) AS sessions, toString(count()) AS blocks, \
+               toString(countIf(session_id = 'large')) AS of_large FROM replay_blocks FINAL \
+               WHERE team_id = 1 AND (session_id = 'large' OR startsWith(session_id, 'speed-'))";
+    let found: Vec<serde_json::Value> = ours.statement(sql).rows().await.unwrap();
+    println!("recordings here: {found:?}");
+    assert_eq!(found[0]["sessions"], (recordings + 1).to_string());
+    bench.disk();
+    parts.set("finished", "");
 }

@@ -44,6 +44,7 @@ sha1.workspace = true
 sha2.workspace = true
 snap.workspace = true
 sqlx.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
@@ -56,7 +57,6 @@ uuid.workspace = true
 app-core = { workspace = true, features = ["testing"] }
 http-body-util.workspace = true
 proptest.workspace = true
-tempfile.workspace = true
 tower.workspace = true
 wiremock.workspace = true
 zstd.workspace = true
