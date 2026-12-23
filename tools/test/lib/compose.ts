@@ -79,6 +79,17 @@ export class ComposeStack implements Running {
     await this.ready("app", 120);
   }
 
+  /** Commands of a page of the docs, as somebody types them in the folder of the compose file: with a terminal. */
+  async typed(commands: string): Promise<string> {
+    const file = join(dir, "typed.sh");
+    writeFileSync(file, `cd '${dir}'\nexport COMPOSE_PROJECT_NAME='${project}' COMPOSE_FILE=compose.yml:override.json\nset -e\n${commands}\n`);
+    // Errors are in the text too, as a terminal has only one stream.
+    const text = (await run("script", ["-qc", `bash '${file}'; echo "ended with $?"`, "/dev/null"])).replaceAll("\r", "").trimEnd();
+    await this.look("app");
+    if (!text.endsWith("ended with 0")) throw new Error(text.slice(-1000));
+    return text.slice(0, -"ended with 0".length);
+  }
+
   /** In the network of the app, where this machine can reach it without the port that is published. */
   async address(service: Service): Promise<string> {
     const text = await run("docker", ["inspect", "-f", `{{with index .NetworkSettings.Networks "${project}_web"}}{{.IPAddress}}{{end}}`, name(service)]);

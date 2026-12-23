@@ -1,7 +1,9 @@
 // The rescue of a server that an upload has stopped: an older version takes the upload and is killed again after each start.
 // A new version then starts on the same data, with the same memory. It has to get past the upload, and everything that was
-// acknowledged before and after it has to be there once. Runs only with RESCUE_IMAGE, the new version; `--image` is the old one.
+// acknowledged before and after it has to be there once. With RESCUE_KIND=page the old version stays, and is helped with the
+// commands of docs/operations.md, word for word. Runs only with RESCUE_IMAGE, the new version; `--image` is the old one.
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 import type { Case, Setting } from "../case.ts";
@@ -26,8 +28,9 @@ async function run({ stack, client, world }: Setting) {
   const kind: Kind = process.env.RESCUE_KIND === "logs" ? "logs" : "events";
   const problems: string[] = [];
   const facts: [string, string][] = [];
+  const isPage = process.env.RESCUE_KIND === "page";
   const say = (name: string, text: string) => {
-    facts.push([`rescue (${kind}): ${name}`, text]);
+    facts.push([`rescue (${isPage ? "page" : kind}): ${name}`, text]);
     console.log(facts.at(-1)!.join(": "));
   };
   const team = world.team.id;
@@ -77,6 +80,7 @@ async function run({ stack, client, world }: Setting) {
     return [...known[of]].filter((id) => !there.has(id));
   };
 
+  const allMissing = async () => (await missing("events")).length + (await missing("logs")).length;
   const soon = () => Date.now() + 60_000;
   for (let n = 0; n < BEFORE; n += 100) for (const of of ["events", "logs"] as const) await send(of, 100, 200, soon());
   for (let n = 0; n < 120 && ((await missing("events")).length || (await missing("logs")).length); n++) await sleep(500);
@@ -96,6 +100,11 @@ async function run({ stack, client, world }: Setting) {
   const answer = await client.send({ method: "POST", path, headers, body: gzipSync(text) });
   say("the upload", `answered with ${answer.status}`);
   if (answer.status !== 200) return { problems: [`rescue: the old version did not take the upload: ${answer.status} ${answer.text.slice(0, 200)}`], facts };
+
+  if (isPage) {
+    await page();
+    return { problems, facts };
+  }
 
   // While it is killed again and again it takes more in between.
   const start = Date.now();
@@ -205,4 +214,87 @@ async function run({ stack, client, world }: Setting) {
   say("after another restart", after ? `${after} are missing` : "new events and logs are stored");
   if (after) problems.push(`rescue: after another restart ${after} are missing`);
   return { problems, facts };
+
+  /** The section about an app that is killed again and again. Its other way, APP_MEMORY and `install`, is not in here. */
+  async function page() {
+    const section = readFileSync("docs/operations.md", "utf8").split("\n## ").find((it) => it.startsWith("The app restarts again and again"));
+    const blocks = [...(section ?? "").matchAll(/(?:^ {4}.*\n?)+/gm)].map((match) => match[0].replace(/^ {4}/gm, ""));
+    const signs = ["event=oom", "--memory 3g", "--memory 768m", "log accept"];
+    if (blocks.length !== signs.length || signs.some((sign, n) => !blocks[n]!.includes(sign))) {
+      problems.push("rescue: the page has other commands than this test knows, so none was tried");
+      return;
+    }
+    const app = "app=$(docker compose ps -aq app)\n";
+    /** As written. Whether it ended well, and what it said. */
+    const type = async (name: string, commands: string) => {
+      try {
+        const text = await stack.typed(commands);
+        say(`page, ${name}`, `ended well: ${text.trim().replaceAll("\n", " / ").slice(0, 300)}`);
+        return text;
+      } catch (error) {
+        say(`page, ${name}`, `failed: ${String(error).replaceAll("\n", " / ").slice(0, 500)}`);
+        problems.push(`rescue: the commands of the page for "${name}" fail`);
+        return "";
+      }
+    };
+    const stuckSince = async (before: number) => {
+      // Some more that are acknowledged behind the upload.
+      for (const of of ["events", "logs"] as const) await send(of, 10, 200, soon());
+      for (let n = 0; n < 150 && (await stack.crashes("app")) - before < KILLS; n++) await sleep(1000);
+      const kills = (await stack.crashes("app")) - before;
+      say("the old version", `killed ${kills} times, ${await allMissing()} acknowledged ones are not stored`);
+      if (kills < KILLS) problems.push("rescue: the old version is not stuck, so the page is not shown");
+      return kills >= KILLS;
+    };
+    const arrive = async (seconds: number) => {
+      const start = Date.now();
+      let left = await allMissing();
+      while (left && Date.now() - start < seconds * 1000) {
+        await sleep(1000);
+        left = await allMissing();
+      }
+      return { left, seconds: Math.round((Date.now() - start) / 1000) };
+    };
+
+    if (!(await stuckSince(crashes))) return;
+    const cause = await type("the cause", blocks[0]!);
+    if (!/^[1-9]\d* restarts/m.test(cause) || !/ oom /.test(cause)) problems.push("rescue: the commands for the cause do not show restarts and a lack of memory");
+
+    await type("more memory", app + blocks[1]!);
+    const more = await arrive(120);
+    const itself = (await rows(`SELECT count(), uniqExact(uuid) FROM analytics.events FINAL WHERE team_id = ${team} AND event = 'stuck ${mark}'`))[0];
+    say("with 3 GB", `${more.left} acknowledged ones are missing after ${more.seconds} s; of the upload ${itself?.replace("\t", " stored, different ")} of ${poison.length}`);
+    if (more.left || itself !== `${poison.length}\t${poison.length}`) problems.push("rescue: with the memory that the page says not everything gets stored");
+    const before = await stack.crashes("app");
+    await type("back", app + blocks[2]!);
+    for (const of of ["events", "logs"] as const) await send(of, 10, 200, soon());
+    const back = await arrive(60);
+    const killed = (await stack.crashes("app")) - before;
+    say("back at 768 MB", `${back.left} new ones are missing after ${back.seconds} s, killed ${killed} times`);
+    if (back.left || killed) problems.push(`rescue: after going back to 768 MB ${back.left} are missing, killed ${killed} times`);
+
+    // Stuck once more, for the last resort.
+    const again = poison.reduce((body, uuid) => body.replace(uuid, randomUUID()), text);
+    const second = await stack.crashes("app");
+    const taken = await client.send({ method: "POST", path, headers, body: gzipSync(again) });
+    if (taken.status !== 200) {
+      problems.push(`rescue: the upload was not taken a second time: ${taken.status}`);
+      return;
+    }
+    if (!(await stuckSince(second))) return;
+    const there = { events: new Set(await stored("events")), logs: new Set(await stored("logs")) };
+    await type("the last resort", app + blocks[3]!);
+    await stack.ready("app", 120).catch(() => problems.push("rescue: the app is not ready after the last resort"));
+    const says = /THE LOG IS MISSING/.test(await stack.logs("app", 20_000));
+    const kept = await stack.typed(`${app}docker run --rm --user 65532:65532 --volumes-from $app --entrypoint ls "$(docker inspect -f '{{.Image}}' "$(docker compose ps -q postgres)")" /data/log-stuck`).then((text) => text.trim().split("\n").filter(Boolean).length, () => 0);
+    const lost = await allMissing();
+    for (const of of ["events", "logs"] as const) {
+      // This way loses what was not stored, as the page says. Only the rest counts from here.
+      known[of] = new Set([...known[of]].filter((id) => there[of].has(id)));
+      await send(of, 10, 200, soon());
+    }
+    const last = await arrive(60);
+    say("after the last resort", `${lost} acknowledged ones are lost, as the page says; the app ${says ? "said" : "did not say"} THE LOG IS MISSING; ${kept} files in log-stuck; of those stored before and of new ones ${last.left} are missing after ${last.seconds} s`);
+    if (last.left || !says || !kept) problems.push("rescue: the last resort does not work as the page says");
+  }
 }

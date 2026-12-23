@@ -9,12 +9,15 @@ docker load -q < round.tmp/analytics-amd64.tar.gz && docker tag analytics:amd64 
 for image in old new; do docker run --rm "rescue:$image" version; done
 # The firewall keeps deliveries from the listener of the case.
 sudo iptables -I INPUT 1 -j ACCEPT
-echo "== REPEATED"; timeout 25m bash tools/test/run attack --seed 1 --image analytics:amd64 --quick --only cases/repeated 2>&1 | stdbuf -oL cut -c1-700 || code=1
-for kind in events logs; do
+echo "== REPEATED"; timeout 20m bash tools/test/run attack --seed 1 --image analytics:amd64 --quick --only cases/repeated 2>&1 | stdbuf -oL cut -c1-700 || code=1
+# `page`: the commands of docs/operations.md for an app that is stuck, as they are written there.
+for kind in events logs page; do
+  limit=11m
+  if [[ $kind == page ]]; then limit=9m; fi
   echo "== RESCUE $kind"
-  RESCUE_IMAGE=rescue:new RESCUE_KIND=$kind timeout 12m bash tools/test/run attack --seed 1 --image rescue:old --quick --only cases/rescue 2>&1 | stdbuf -oL cut -c1-700 || code=1
+  RESCUE_IMAGE=rescue:new RESCUE_KIND=$kind timeout $limit bash tools/test/run attack --seed 1 --image rescue:old --quick --only cases/rescue 2>&1 | stdbuf -oL cut -c1-700 || code=1
 done
 # Last, since it changes how the app finds names.
 bash tests/attack/gate/net.sh
-echo "== GUARD"; GUARD_NET=1 timeout 6m bash tools/test/run attack --seed 1 --image analytics:amd64 --quick --only cases/guard 2>&1 | stdbuf -oL cut -c1-900 || code=1
+echo "== GUARD"; GUARD_NET=1 timeout 5m bash tools/test/run attack --seed 1 --image analytics:amd64 --quick --only cases/guard 2>&1 | stdbuf -oL cut -c1-900 || code=1
 exit "$code"
