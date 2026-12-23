@@ -25,7 +25,7 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | H1 Reference PostHog, differential tests | running | h | tests/reference, tests/differential, tools/test/reference |
 | H2 SDK, load, crash and browser tests | PR 25, review running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
 | P1 Images, install, backup | PR 12, fixed (1892bcb), re-check running | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
-| A2 Capture endpoints | PR 18, fixed (9f2f600), short re-check, then merge | cap:22500 | crates/capture except disk_log |
+| A2 Capture endpoints | PR 18, fixing re-check findings (2 high: small requests starved, windows charged in full), then short re-check of those | cap:22500 | crates/capture except disk_log |
 | A3 Ingestion, writer, GeoIP, mirror | PR 24, fixing review findings (4 high); then `prepare` and `ingested_event` | ingest:22600 | crates/ingest |
 | B1 Persons, groups, merges | PR 16, fixing review findings (3 high); migration 0007 | b | crates/persons |
 | D1 Flags and remote config | PR 15, last fixes after re-check, then merge | d | crates/flags |
@@ -79,7 +79,9 @@ trend 22 ms, with `FINAL` 263 ms.
   lock, and the upgrade would make other queries queue behind it. For the guide.
 - Migration copies `is_email_verified`: null counts as confirmed, only `false` as not.
   Otherwise users lose their keys and second factor at the first password reset.
-- Allocator: jemalloc in the binary (after nine attacks 149 MiB stay, glibc 523 MiB). Server
+- Allocator: jemalloc in the binary (after nine attacks 149 MiB stay, glibc 523 MiB), with
+  `narenas:2,dirty_decay_ms:500,muzzy_decay_ms:0`: peak 421 MiB in a soak, one run each;
+  the default was once killed at 768 MB. Repeat the soak on the real server. Server
   start-up: HTTP/1 half-close with hyper-util's `auto::Builder` (`axum::serve` cannot: 8
   of 200 beacons of closing pages were stored, 200 with it), with a permanent test over a
   real socket; a header read timeout.
@@ -100,6 +102,9 @@ trend 22 ms, with `FINAL` 263 ms.
   organisations without mail, whom nobody else could reset.
 - Stricter than PostHog: API keys cannot invite, change members or `enforce_2fa`, or make a
   project public; deleting a project needs an organisation admin.
+- An oversized event in a v0 request: answer 413 and store the rest. PostHog stops at that
+  event and loses the later ones. Clients that then halve the batch send stored events
+  again, so removing duplicates by uuid is needed; events without a uuid get stored twice.
 - Rule: bytes of a deleted recording are wiped from shared files within 7 days.
 - The ClickHouse client sets `wait_end_of_query=1`, so ClickHouse writes every result to
   its own disk. Give the read client a `buffer_size` (lane E, after its review).
