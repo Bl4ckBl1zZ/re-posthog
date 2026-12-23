@@ -66,6 +66,14 @@ impl Error {
     }
 }
 
+/// The first setting that is not allowed. No limit, 0, is not allowed either.
+fn beyond(query: &[(String, String)]) -> Option<&(String, String)> {
+    query.iter().find(|(name, value)| {
+        let limit = READ_LIMITS.iter().find(|(limited, _)| limited == name);
+        limit.is_some_and(|(_, max)| !value.parse().is_ok_and(|asked| (1..=*max).contains(&asked)))
+    })
+}
+
 /// A safety net: a query that asks for too much gets what is allowed.
 fn lower(query: &mut [(String, String)]) {
     for (name, value) in query {
@@ -98,6 +106,7 @@ pub struct ClickHouse {
     config: Config,
     deletes: Locks,
     is_limited: bool,
+    is_strict: bool,
 }
 
 /// One statement. Values go in as parameters, `{name:Type}` in the SQL, and never
@@ -123,6 +132,7 @@ impl ClickHouse {
             config,
             deletes,
             is_limited: false,
+            is_strict: false,
         })
     }
 
@@ -130,6 +140,13 @@ impl ClickHouse {
     /// settings that ask for more. Not for the ClickHouse of somebody else.
     pub fn limited(mut self) -> Self {
         self.is_limited = true;
+        self
+    }
+
+    /// For tests, whose ClickHouse has no user with limits: refuses what such a user may
+    /// not set, as ClickHouse does on a server. So a caller that asks for too much is found.
+    pub fn strict(mut self) -> Self {
+        self.is_strict = true;
         self
     }
 
@@ -390,6 +407,12 @@ impl ClickHouse {
             let seconds = timeout.as_secs().max(1).to_string();
             query.push(("max_execution_time".into(), seconds));
         }
+        if self.is_strict
+            && let Some((name, value)) = beyond(&query)
+        {
+            let message = format!("the user for reading may not set {name} to {value}");
+            return Err(Error::Rejected { code: 452, message });
+        }
         if self.is_limited {
             lower(&mut query);
         }
@@ -453,6 +476,15 @@ mod tests {
         assert_eq!(lowered("max_memory_usage", "1500000000"), "1073741824");
         assert_eq!(lowered("max_rows_to_read", "7200"), "7200");
         assert_eq!(lowered("param_max_threads", "4"), "4");
+    }
+
+    #[test]
+    fn a_strict_client_refuses_what_a_server_would() {
+        let asked = |value: &str| beyond(&[("max_threads".into(), value.into())]).is_some();
+        assert!(!asked("2"));
+        for refused in ["0", "4", "many"] {
+            assert!(asked(refused), "{refused}");
+        }
     }
 
     #[test]

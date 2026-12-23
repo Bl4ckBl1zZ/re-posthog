@@ -63,7 +63,7 @@ SELECT toUUID(concat(substring(lower(hex(sipHash128(n))), 1, 8), '-', substring(
   at, toUUID(concat(substring(lower(hex(sipHash128(person, 7))), 1, 8), '-0000-4000-8000-', leftPad(hex(person), 12, '0'))), toDateTime64('2025-01-01 00:00:00', 3),
   concat('{"email":"user-', toString(person), '@customer.test","name":"User ', toString(person), '","plan":"pro","company":"Company ', toString(person % 9000), '","$initial_os":"Mac OS X","$initial_browser":"Chrome","$initial_referrer":"$direct","$initial_current_url":"https://app.example.test/start","$geoip_country_code":"DE","$geoip_city_name":"Example","seats":', toString(person % 50), ',"$creator_event_uuid":"', lower(hex(sipHash128(person, 9))), '"}'),
   'full', toDateTime(at), at
-FROM numbers({COUNT}) SETTINGS max_insert_threads = 2, max_threads = 8, min_insert_block_size_rows = 100000, min_insert_block_size_bytes = 100000000, max_partitions_per_insert_block = 0
+FROM numbers({COUNT}) SETTINGS max_insert_threads = 2, max_threads = 4, max_block_size = 8192, min_insert_block_size_rows = 50000, min_insert_block_size_bytes = 50000000, max_partitions_per_insert_block = 0
 "#;
 
 /// Prompt and answer of 6 KB each.

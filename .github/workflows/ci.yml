@@ -52,8 +52,10 @@ jobs:
           echo "4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31  nextest.tgz" | sha256sum -c
           tar -xzf nextest.tgz -C ~/.cargo/bin
           rm nextest.tgz
-      - name: Start an S3 store for the recording tests
-        run: bash crates/replay/tools/s3.sh
+      - name: Start S3 stores for the tests of recordings and batch exports
+        run: |
+          bash crates/replay/tools/s3.sh
+          bash crates/destinations/tools/s3.sh
       - run: cargo nextest run --workspace --locked --no-fail-fast
       - run: cargo test --workspace --locked --doc
       - name: OpenAPI document and client are up to date

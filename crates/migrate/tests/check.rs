@@ -70,7 +70,7 @@ async fn finds_everything_in_the_fixtures() {
         &found,
         &[
             // Access: a role and a read-only dashboard.
-            &["blocker access [environment 2]", "roles give access"],
+            &["warning access [environment 2]", "roles give access"],
             &["blocker access [environment 1, single dashboard, viewer]"],
             &["blocker users [users 2, 5]", "e-mail"],
             &["blocker flags [7]", "version 2", "does not evaluate"],
@@ -529,7 +529,7 @@ async fn products_in_use_stop() {
             &["warning transformations", "(1)"],
             &["warning destinations [own code]", "no template", "(1)"],
             &["blocker deletes [posthog_datadeletionrequest]", "(1)"],
-            &["blocker deletes [posthog_asyncdeletion]", "groups", "(1)"],
+            &["warning deletes [posthog_asyncdeletion]", "groups", "(1)"],
         ],
     );
     assert!(!report.to_string().contains("secret log text"));
@@ -572,4 +572,18 @@ async fn the_source_is_never_taken_for_the_target() {
     let run = fixture.run(&["check"]).await;
     assert_eq!(run.code, 4);
     assert!(run.said.contains("nothing is saved"));
+}
+
+/// Everything can be asked of the tables that a real PostHog has, and nothing of them is
+/// strange.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tables_of_a_real_posthog() {
+    let fixture = Fixture::real("real_tables").await;
+    let report = fixture.check().await;
+    let found = findings(&report);
+    let about = |found: &&String| {
+        found.contains("could not be checked") || found.contains(" schema [sharded_events")
+    };
+    let odd: Vec<&String> = found.iter().filter(about).collect();
+    assert!(odd.is_empty(), "{odd:#?}");
 }

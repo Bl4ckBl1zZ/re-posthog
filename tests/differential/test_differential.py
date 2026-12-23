@@ -521,6 +521,36 @@ class AddressTest(unittest.TestCase):
                 side.rows("SELECT 1")
 
 
+class WideTest(unittest.TestCase):
+    def differences(self, a, b, accepted=""):
+        meta = {"seed": 1, "events": 1, "namespace": "r~", "sections": ["random"]}
+        sides = [{"meta": meta, "random": {"utc trends 01": {"rows": rows, "has_more": more}}} for rows, more in ((a, None), (b, False))]
+        return [path for path, *_ in compare.compare(*sides, compare.Accepted(accepted))[0]]
+
+    def test_only_equal_values_change_places(self):
+        def rows(*pairs):
+            return [{"breakdown_value": name, "count": count, "data": [count]} for name, count in pairs]
+
+        self.assertEqual(self.differences(rows(("a", 2), ("b", 1), ("c", 1)), rows(("a", 2), ("c", 1), ("b", 1))), [])
+        self.assertTrue(self.differences(rows(("a", 2), ("b", 1)), rows(("b", 1), ("a", 2))))
+        self.assertTrue(self.differences(rows(("a", 2), ("b", 1)), rows(("a", 1), ("b", 2))))
+        self.assertTrue(self.differences(rows(("a", 1), ("b", 1)), rows(("a", 1), ("c", 1))))
+
+    def test_null_is_like_absent_but_not_like_empty(self):
+        self.assertEqual(self.differences([{"label": "a", "data": None}], [{"label": "a"}]), [])
+        self.assertTrue(self.differences([{"label": "a", "data": None}], [{"label": "a", "data": []}]))
+        self.assertTrue(self.differences([{"label": "a", "count": None}], [{"label": "a", "count": 0}]))
+
+    def test_within_and_more(self):
+        rule = '[[accept]]\npath = "random/*/rows/*/{}"\nreason = "only for this test, long enough"\n{}'
+        near = rule.format("count", "within = 1e-6")
+        self.assertEqual(self.differences([{"count": 1.0}], [{"count": 1.0000001}], near), [])
+        self.assertTrue(self.differences([{"count": 1.0}], [{"count": 1.001}], near))
+        more = rule.format("data", "more = true")
+        self.assertEqual(self.differences([{"data": [1, 2, 3]}], [{"data": [3, 1]}], more), [])
+        self.assertTrue(self.differences([{"data": [1, 2]}], [{"data": [1, 4]}], more))
+
+
 class PartsTest(unittest.TestCase):
     """A recording that is stopped goes on, and nothing that a stop broke is kept."""
 

@@ -3,7 +3,7 @@ import { INVITE_TOKEN, needsConfirmed, RESET_TOKEN, resetLink } from '@/features
 import { fail, type MockFeature, page } from '@/testing/mock'
 import { TEST_CODE } from '@/testing/world'
 
-import type { ApiKey, LoginSession, Member, PendingInvite, EnvironmentSettings } from './api'
+import type { Activity, ApiKey, EnvironmentSettings, LoginSession, Member, PendingInvite } from './api'
 
 const HOUR = 3_600_000
 const ago = (hours: number) => new Date(Date.now() - hours * HOUR).toISOString()
@@ -88,7 +88,14 @@ export const mock: MockFeature = (world) => {
     return {
       week_start_day: 0,
       anonymize_ips: false,
+      drop_events_older_than_seconds: null,
+      event_retention_days: null,
+      session_recording_opt_in: false,
+      replay_retention_days: 30,
+      test_account_filters: [],
+      path_cleaning_filters: [],
       app_urls: [team.id === 1 ? 'https://shop.example.com' : `https://app${team.id}.example.com`],
+      settings: {},
       ...settings.get(team.id),
       id: team.id,
       name: team.name,
@@ -140,7 +147,8 @@ export const mock: MockFeature = (world) => {
         throw fail(400, 'invalid_input', 'Each address must start with http:// or https://.', 'app_urls')
       }
       if (timezone !== undefined) team.timezone = timezone
-      settings.set(team.id, { ...settings.get(team.id), ...rest })
+      const merged = { ...settings.get(team.id)?.settings, ...rest.settings }
+      settings.set(team.id, { ...settings.get(team.id), ...rest, settings: merged })
       return toSettings(params.team)
     },
     'PATCH /api/environments/:team/reset_token/': ({ params }) => {
@@ -231,6 +239,25 @@ export const mock: MockFeature = (world) => {
     'DELETE /api/organizations/:id/members/:user/': ({ params }) => {
       const index = others.findIndex(({ user }) => user.uuid === params.user)
       if (index >= 0) others.splice(index, 1)
+    },
+    'GET /api/organizations/:id/activity_log/': ({ params, query }) => {
+      const { id, membership_level } = organization(params.id)
+      requireAdmin(membership_level)
+      const before = Number(query.get('before') ?? Infinity)
+      const all = Array.from({ length: 60 }, (_, index): Activity => {
+        const entry = {
+          id: 60 - index,
+          organization_id: id,
+          created_at: ago(index * 7 + 1),
+          user: index % 3 === 0 ? { uuid: 'u2', name: 'Kim Sample', email: 'kim@example.com' } : null,
+        }
+        return index % 2 === 0
+          ? { ...entry, scope: 'Team', item_id: '1', team_id: 1, activity: 'updated', detail: { fields: ['timezone', 'app_urls'] } }
+          : { ...entry, scope: 'Project', item_id: '1', team_id: null, activity: 'created', detail: {} }
+      })
+      const scope = query.get('scope')
+      const found = all.filter((entry) => entry.id < before && (scope === null || entry.scope === scope))
+      return { results: found.slice(0, Number(query.get('limit') ?? 100)) }
     },
     'GET /api/organizations/:id/invites/': () => page(invites),
     'POST /api/organizations/:id/invites/': ({ body }) => {

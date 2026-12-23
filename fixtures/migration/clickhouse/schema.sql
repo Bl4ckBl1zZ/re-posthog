@@ -10,6 +10,8 @@ CREATE TABLE sharded_events (
   person_mode Enum8('full' = 0, 'propertyless' = 1, 'force_upgrade' = 2), historical_migration Bool,
   `$session_id` String MATERIALIZED replaceRegexpAll(JSONExtractRaw(properties, '$session_id'), '^"|"$', '') COMMENT 'column_materializer::$session_id',
   `mat_plan` String MATERIALIZED replaceRegexpAll(JSONExtractRaw(properties, 'plan'), '^"|"$', '') COMMENT 'column_materializer::properties::plan',
+  properties_map_ephemeral Map(String, String) EPHEMERAL CAST(JSONExtractKeysAndValues(properties, 'String'), 'Map(String, String)'),
+  person_properties_map_ephemeral Map(String, String) EPHEMERAL CAST(JSONExtractKeysAndValues(person_properties, 'String'), 'Map(String, String)'),
   fork_only_column String DEFAULT '',
   _timestamp DateTime, _offset UInt64, is_deleted Bool DEFAULT false, inserted_at Nullable(DateTime64(6, 'UTC')) DEFAULT now64()
 ) ENGINE = ReplacingMergeTree(_timestamp)

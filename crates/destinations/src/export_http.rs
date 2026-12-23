@@ -3,6 +3,7 @@
 use app_core::auth::Scope;
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
+use app_core::http::with_slash;
 use app_core::ids::TeamId;
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
@@ -25,11 +26,13 @@ const MOST: i64 = 50;
 const MOST_RUNS: i64 = 1000;
 
 pub fn routes() -> OpenApiRouter<Context> {
-    OpenApiRouter::new()
-        .routes(routes!(list, create))
-        .routes(routes!(test))
-        .routes(routes!(get, update, delete))
-        .routes(routes!(runs, backfill))
+    let endpoints = [
+        routes!(list, create),
+        routes!(test),
+        routes!(get, update, delete),
+        routes!(runs, backfill),
+    ];
+    endpoints.into_iter().fold(OpenApiRouter::new(), with_slash)
 }
 
 type Body = Result<Json<Value>, JsonRejection>;
@@ -251,8 +254,7 @@ fn apply(
     if let Some(endpoint) = input.endpoint {
         let endpoint = endpoint.trim().trim_end_matches('/').to_owned();
         if !endpoint.is_empty() {
-            let checked =
-                app_core::outgoing::check_url(&endpoint, context.config.allow_private_network);
+            let checked = context.config.network().check(&endpoint);
             checked.map_err(|detail| ApiError::invalid("endpoint", detail))?;
         }
         export.endpoint = Some(endpoint).filter(|endpoint| !endpoint.is_empty());

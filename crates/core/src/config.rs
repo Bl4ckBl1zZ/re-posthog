@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use crate::clickhouse;
+use crate::network::{Network, PrivateHosts};
 
 /// A value that must not reach the logs.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -48,8 +49,10 @@ pub struct Config {
     pub log_max_bytes: u64,
     /// `SIGNUP_ENABLED`: anyone may make an account. The first one always works.
     pub signup_enabled: bool,
-    /// `ALLOW_PRIVATE_NETWORK`: webhooks may call private addresses.
+    /// `ALLOW_PRIVATE_NETWORK`: webhooks and the like may call private addresses.
     pub allow_private_network: bool,
+    /// `ALLOWED_PRIVATE_HOSTS`: they may call these.
+    pub private_hosts: PrivateHosts,
     /// Set if `MIRROR_URL` is.
     pub mirror: Option<Mirror>,
     /// Set if `SMTP_URL` is. Without it, links are shown to admins instead of sent.
@@ -168,10 +171,25 @@ impl Config {
                 get("ALLOW_PRIVATE_NETWORK"),
                 false,
             )?,
+            private_hosts: parse(
+                "ALLOWED_PRIVATE_HOSTS",
+                get("ALLOWED_PRIVATE_HOSTS"),
+                PrivateHosts::default(),
+            )?,
             mirror: mirror.transpose()?,
             email: email.transpose()?,
             s3: s3.transpose()?,
         })
+    }
+}
+
+impl Config {
+    /// For requests to addresses that people typed in.
+    pub fn network(&self) -> Network {
+        Network {
+            any: self.allow_private_network,
+            hosts: self.private_hosts.clone(),
+        }
     }
 }
 
@@ -227,6 +245,10 @@ mod tests {
         assert_eq!(
             error(&[("CACHE_BYTES", "1G")]),
             ConfigError::Invalid("CACHE_BYTES")
+        );
+        assert_eq!(
+            error(&[("ALLOWED_PRIVATE_HOSTS", "a.lan:80")]),
+            ConfigError::Invalid("ALLOWED_PRIVATE_HOSTS")
         );
         let mirror = error(&[("MIRROR_URL", "https://old.example")]);
         assert_eq!(mirror, ConfigError::Missing("MIRROR_MARKER"));

@@ -7,8 +7,10 @@ import { results, SERVICES, Stack } from "../../tools/test/lib/stack.ts";
 
 const directory = results("e2e");
 console.log(`e2e: results in ${directory}`);
-const stack = await Stack.start(app);
+// The tests receive webhooks themselves, which is a private address for the app.
+const stack = await Stack.start({ ...app, env: { ...app.env, ALLOW_PRIVATE_NETWORK: "true" } });
 let code: number;
+const problems: string[] = [];
 try {
   // The set-up runs in any case: the others depend on it. E2E_NO_SETUP=1 leaves it out.
   const filter = [...(only ? ["--grep", `${only}|sets the server up`] : []), ...(quick ? ["--grep-invert", "@slow"] : []), ...(process.env.E2E_NO_SETUP ? ["--no-deps"] : [])];
@@ -17,11 +19,14 @@ try {
       cwd: import.meta.dirname,
       stdio: "inherit",
       // The stand-in has two pages of its own and none of the product.
-      env: { ...process.env, ...(standin && { E2E_STANDIN: "1" }), E2E_URL: stack.url, E2E_RESULTS: directory },
+      env: { ...process.env, ...(standin && { E2E_STANDIN: "1" }), E2E_URL: stack.url, E2E_OUTSIDE: stack.outside, E2E_RESULTS: directory },
     });
     child.on("error", reject);
     child.on("close", (code) => resolve(code ?? 1));
   });
+  // The shipped limits of ClickHouse are lower than what a query asks for.
+  const lowered = (await stack.logs("app", 100_000)).split("\n").filter((line) => line.includes("lowered a setting of a query"));
+  problems.push(...new Set(lowered.map((line) => line.replace(/^\S+\s+/, ""))));
   for (const service of SERVICES) writeFileSync(join(directory, `${service}.log`), await stack.logs(service, 2000));
 } finally {
   await Stack.clean();
@@ -38,4 +43,5 @@ if (existsSync(pictures)) {
   writeFileSync(join(directory, "screenshots.html"), `<!doctype html><meta charset="utf-8"><title>Screenshots</title><style>${style}</style>${items.join("")}`);
   console.log(`${names.length} screenshots: ${join(directory, "screenshots.html")}`);
 }
-finish("e2e", code === 0 ? [] : ["Playwright reported failures, see above"], directory);
+if (code !== 0) problems.unshift("Playwright reported failures, see above");
+finish("e2e", problems, directory);

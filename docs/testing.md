@@ -1,7 +1,9 @@
 # Testing the whole product
 
 These suites use the built binary from outside, like users do. Every suite starts Postgres, ClickHouse and the app in
-containers on a small disk of their own, and removes them at the end. Unit tests are in the crates (`cargo nextest run`).
+containers on a small disk of their own, and removes them at the end. The containers are those of `deploy/compose.yml`,
+read from the file at each start: images, settings, users and limits of ClickHouse, memory, rights, networks, health checks.
+Other than there, the app is the binary of this lane, and nothing starts again by itself after a crash. Unit tests are in the crates (`cargo nextest run`).
 
     wsl -d rewrite -e dev run <lane>:<port> . -- bash tools/test/run <suite> [options]
 
@@ -18,7 +20,7 @@ The command builds what it needs and exits with 0 if all is well. It works in Gi
 | `load bursts`, `load idle`, `load overload` | Budgets of [architecture.md](architecture.md) | Before a release | 16, 12, 5 min | **Alone** |
 | `persons` | A million persons and 15 million events: how long people wait on the person pages, and whether the jobs and the outbox keep up, while 500 events a second arrive | After changes to persons, groups or their jobs | 15 min | A VM |
 | `load month` | A day of 15 million events a month, in one hour | Before a release | 62 min | **Alone** |
-| `load soak` | 6 hours at 40 events a second, for leaks | Before a release | 6 h | **Alone** |
+| `soak` | The real image with `deploy/compose.yml` and everything at once, for leaks and backlogs | Before a release, and `--minutes 3` after changes to jobs or destinations | 6 h | 1 slot, `--mem 5` |
 | `faults` | That the suites find mistakes, see below | After changes to these tools | 20 min | 1 slot, in parts: `--cases 0,1` |
 
 "Alone" means that no other slot is in use: the stack gets 2 CPUs and 4 GB in total, but other jobs still slow down the
@@ -32,6 +34,7 @@ disk and the caches of the processor, and may run on the same two CPUs (the last
 | `--minutes N` | Another length for `load` and `crash` |
 | `--only NAME` | SDKs whose name contains this (`python`, `browser 1.150`), kinds of disturbance (`power-cut,kill-app`), titles of browser tests, or cases of `faults` |
 | `--outage SECONDS` | How long a database is away, hangs, is slow or has no disk space in `crash`: `--only both-away --outage 600` |
+| `--image NAME` | `soak` with an image that is there, such as a published version, and not one built from this source |
 | `--standin` | Tests the stand-in server and not the product |
 | `--faults a,b=1` | The stand-in with faults, see `tests/standin/faults.rs` |
 
@@ -68,7 +71,17 @@ only a database is gone, the app must go on accepting events. Each of the three 
 also answers 503 for a moment. Each client has a project of its own, so anything unexpected is noticed too.
 
 **Memory growth**: the lowest memory of the app must not rise in each of the last three quarters by more than noise,
-12 MB in total. A quick run finds about 2 KB per event, the soak run about 50 bytes per event.
+12 MB in total. A quick run finds about 2 KB per event, a run of 6 hours at 40 events a second about 50 bytes per event.
+
+**Soak** runs the image with the limits, networks and settings of `deploy/compose.yml`, at 40 events a second for as long
+as `--minutes` says. At the same time: flags, recordings, exceptions, somebody who opens insights, an alert that is
+checked every minute, a webhook that fails now and then and a chat service that is sometimes busy. Each container is restarted
+or killed from time to time, the app only in the first half, so that the growth of its memory and its open files can be
+seen in the second. At the end:
+- every acknowledged event is visible exactly once, as in `load`, and every acknowledged exception
+- the webhook got every event it is for, and the chat service got none twice
+- no jobs or deliveries wait, none failed for good, nothing ended by itself or ran out of memory
+- no container has used more disk than its budget, which grows with the number of events: `BUDGETS` in `tests/soak/run.ts`
 
 ## Browser tests
 Write them in `tests/e2e/specs`, and import `test` from `../fixtures.ts`, which explains itself. Each test gets its own user,

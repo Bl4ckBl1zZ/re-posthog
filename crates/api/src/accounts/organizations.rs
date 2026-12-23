@@ -2,6 +2,7 @@
 
 use app_core::auth::{Level, Scope};
 use app_core::error::{ApiError, ErrorBody};
+use app_deletion::What;
 use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
@@ -63,7 +64,8 @@ impl Accounts {
         let mut all: Vec<OrganizationBasic> = sqlx::query_as(
             "SELECT o.id, o.name, o.slug, m.level AS membership_level
              FROM organization_members m JOIN organizations o ON o.id = m.organization_id
-             WHERE m.user_id = $1 ORDER BY o.name, o.id",
+             WHERE m.user_id = $1 AND o.deletion_requested_at IS NULL
+             ORDER BY o.name, o.id",
         )
         .bind(caller.user_id)
         .fetch_all(&self.pool)
@@ -89,7 +91,8 @@ impl Accounts {
                   WHERE organization_id = o.id) AS member_count
              FROM organizations o
              JOIN organization_members m ON m.organization_id = o.id AND m.user_id = $2
-             WHERE o.id = $1 AND ($3 OR NOT o.enforce_2fa)",
+             WHERE o.id = $1 AND ($3 OR NOT o.enforce_2fa)
+                 AND o.deletion_requested_at IS NULL",
         )
         .bind(id)
         .bind(caller.user_id)
@@ -279,7 +282,8 @@ pub async fn update(
 }
 
 /// Deletes the organisation with its projects, settings and tokens. Needs an
-/// owner with a session. Captured events are not removed by this.
+/// owner with a session. All of it is gone at once, and its data is deleted after a day,
+/// in which an instance admin can bring it back.
 #[utoipa::path(delete, path = "/api/organizations/{organization}/",
     operation_id = "deleteOrganization", tag = "organizations",
     params(("organization" = String, Path, description = "Id, or `@current`")),
@@ -298,10 +302,9 @@ pub async fn delete(
     let teams = accounts
         .team_tokens(&mut *db, None, Some(access.id))
         .await?;
-    sqlx::query("DELETE FROM organizations WHERE id = $1")
-        .bind(access.id)
-        .execute(&mut *db)
-        .await?;
+    let (id, user) = (access.id, access.caller.user_id);
+    app_deletion::request(&mut db, What::Organization(id), Some(user)).await?;
+    record_in_organization(&mut db, id, user, "Organization", id, "deleted", json!({})).await?;
     db.commit().await?;
     accounts.forget_teams(&teams).await;
     Ok(StatusCode::NO_CONTENT)

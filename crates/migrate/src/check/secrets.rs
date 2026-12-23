@@ -360,17 +360,17 @@ async fn flag_payloads(
             }
         }
     }
-    let reason =
-        "encrypted flag payloads that no given key opens. Apps would lose this configuration";
+    let reason = "encrypted flag payloads that no given key opens. Apps would lose this configuration. \
+         Give every key that the source has ever used";
     section.block("secrets", ITEM, reason, Found::of(&tally.failed));
-    let reason = "encrypted flag payloads that are not whole. Apps would lose this configuration";
-    section.block("secrets", ITEM, reason, Found::of(&tally.damaged));
+    let reason = "encrypted flag payloads that are not whole. The source cannot read them either";
+    section.warn("secrets", ITEM, reason, Found::of(&tally.damaged));
     if tally.failures() > 0 {
         let list = tally.failed.iter().chain(&tally.damaged);
         section.fact("flags whose payload does not open", ids(list));
     }
     let reason = "payloads of flags are JSON that this program cannot read, so nobody knows \
-                  whether the keys open them";
+                  whether the keys open them. Save these flags again at the source";
     section.block("secrets", ITEM, reason, Found::of(unreadable));
     let reason = "payloads of encrypted flags are stored in plain text";
     section.warn("secrets", ITEM, reason, Found::of(plain));

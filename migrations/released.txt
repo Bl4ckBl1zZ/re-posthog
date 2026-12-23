@@ -1,3 +1,4 @@
 # Files that a release had. They must not change any more: a test in crates/core/src/schema.rs
 # compares them. At each release, in this folder:
-#   (sed -n '/^#/p' released.txt; sha256sum postgres/* clickhouse/*) > new && mv new released.txt
+#   (sed -n '/^#/p' released.txt; sha256sum postgres/* clickhouse/*.sql clickhouse/0004*.gz) > new && mv new released.txt
+# Not 0011_new_exchange_rates.day and .tsv.gz: tools/exchange-rates makes them again for each release.

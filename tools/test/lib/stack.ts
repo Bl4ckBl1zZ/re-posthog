@@ -35,20 +35,39 @@ export function run(command: string, args: string[], input?: string): Promise<st
   });
 }
 
-/** The parts of deploy/compose.yml that decide how much CPU and memory the product
- * needs. The tests run with what is shipped, so their numbers are true for it. */
+interface Container {
+  image: string;
+  command: string[] | null;
+  environment: Record<string, string | null>;
+  mem_limit: string;
+  pids_limit?: number;
+  shm_size?: string;
+  read_only?: boolean;
+  cap_drop?: string[];
+  security_opt?: string[];
+  tmpfs?: string[];
+  ulimits?: Record<string, { soft: number; hard: number }>;
+  networks: Record<string, { aliases?: string[] } | null>;
+  volumes: { source: string; target: string }[];
+  configs?: { source: string; target: string }[];
+  healthcheck: { test: string[]; interval: string; timeout: string; retries: number; start_period: string; start_interval: string };
+}
 interface Shipped {
-  services: Record<Service, {
-    image: string; command: string[] | null; mem_limit: string; pids_limit?: number; shm_size?: string; healthcheck: { test: string[] };
-  }>;
-  configs: Record<"clickhouse-server" | "clickhouse-users", { content: string }>;
+  services: Record<Service, Container>;
+  networks: Record<string, { internal?: boolean }>;
+  configs: Record<string, { content: string }>;
 }
 
-async function shipped(): Promise<Shipped> {
-  const needed = ["ANALYTICS_IMAGE", "PUBLIC_URL", "SECRET_KEY", "POSTGRES_PASSWORD", "CLICKHOUSE_PASSWORD", "CLICKHOUSE_READ_PASSWORD"];
+/** What people install. All suites run with it, so that a limit or a right that the
+ * product does not get on a server is missing here too. */
+async function shipped(publicUrl: string): Promise<Shipped> {
+  const settings = {
+    ANALYTICS_IMAGE: "built", PUBLIC_URL: publicUrl, SECRET_KEY: Buffer.alloc(32, 7).toString("base64"),
+    POSTGRES_PASSWORD: "dev", CLICKHOUSE_PASSWORD: "dev", CLICKHOUSE_READ_PASSWORD: "dev",
+  };
   const file = new URL("../../../deploy/compose.yml", import.meta.url).pathname;
   const args = ["compose", "--env-file", "/dev/null", "-f", file, "config", "--format", "json"];
-  return JSON.parse(await run("env", [...needed.map((name) => `${name}=x`), "docker", ...args]));
+  return JSON.parse(await run("env", [...Object.entries(settings).map((pair) => pair.join("=")), "docker", ...args]));
 }
 
 const quiet = (command: string, args: string[]) => run(command, args).catch(() => "");
@@ -93,22 +112,37 @@ export interface Usage {
   writtenMb: number;
 }
 
+/** What the sampler and the generator need of a stack. */
+export interface Running {
+  /** Without a proxy in between, for load. */
+  readonly directUrl: string;
+  /** Zeroes while the service is down. */
+  usage(service: Service): Usage;
+  pressure(kind: "cpu" | "memory" | "io"): number;
+  outOfMemoryKills(): number;
+  diskMb(service: Service): Promise<number>;
+}
+
 const dir = join(LANE_DIR, "stack");
 /** Below it, one mounted disk for each service. */
 const mount = join(dir, "disk");
 const diskOf = (service: Service) => join(mount, service);
 const imageOf = (service: Service) => join(dir, `${service}.img`);
 const name = (service: Service) => `${LANE}-test-${service}`;
-const network = `${LANE}-test`;
+/** The networks of deploy/compose.yml, each with half of the addresses. */
+const networkOf = { web: `${LANE}-test`, data: `${LANE}-test-data` };
 const slice = `rwtest_${LANE}.slice`;
 const address = (last: number) => `10.211.${Math.floor(PORT / 100) % 256}.${last}`;
-const addresses = { postgres: address(2), clickhouse: address(3), app: address(4) };
+const addresses = { postgres: address(2), clickhouse: address(3), app: address(132) };
+const inNetwork = { web: { app: addresses.app }, data: { ...addresses, app: address(4) } };
 
-export class Stack {
+export class Stack implements Running {
   /** Without a proxy in between, for load. */
   readonly directUrl = `http://${addresses.app}:8000`;
   /** On localhost, which browsers treat as secure. */
   readonly url = `http://127.0.0.1:${port(0)}`;
+  /** Where the app reaches a server of a test, which must listen on this address. */
+  readonly outside = address(129);
   private options: Options;
   private killsBefore = 0;
   private clock: string[] = [];
@@ -134,7 +168,7 @@ export class Stack {
   /** Removes what this or an interrupted run left behind. */
   static async clean(): Promise<void> {
     await quiet("docker", ["rm", "-f", "-v", ...SERVICES.map(name)]);
-    await quiet("docker", ["network", "rm", network]);
+    await quiet("docker", ["network", "rm", ...Object.values(networkOf)]);
     if (!existsSync(dir)) return;
     await unmount();
     await run("sudo", ["rm", "-rf", "--one-file-system", dir]);
@@ -152,54 +186,18 @@ export class Stack {
     for (const service of SERVICES) await run("sudo", ["mkdir", "-m", "777", join(diskOf(service), "data")]);
     await this.limit(limits);
     this.killsBefore = this.countKills();
-    await run("docker", [
-      "network", "create", "--label", "job=rewrite", "--label", `lane=${LANE}`,
-      "--subnet", `${address(0)}/24`, network,
-    ]);
-    const { services, configs } = await shipped();
-    const [server, users] = [join(dir, "clickhouse.xml"), join(dir, "users.xml")];
-    writeFileSync(server, configs["clickhouse-server"].content);
-    writeFileSync(users, configs["clickhouse-users"].content);
-    // They cost some CPU too. The app has another path here.
-    const health = (service: Service) => {
-      const [kind, ...test] = services[service].healthcheck.test;
-      const command = service === "app" ? "/server health" : test.join(" ");
-      if (kind !== "CMD" && kind !== "CMD-SHELL") throw new Error(`unknown health check ${kind}`);
-      return ["--health-cmd", command, "--health-interval", "15s", "--health-timeout", "5s"];
-    };
-    await Promise.all([
-      this.container("postgres", services.postgres.mem_limit, [
-        ...health("postgres"), "--shm-size", services.postgres.shm_size ?? "64m",
-        "-e", "POSTGRES_USER=analytics", "-e", "POSTGRES_PASSWORD=dev", "-e", "POSTGRES_DB=analytics",
-        "-v", `${mount}/postgres/data:/var/lib/postgresql`,
-        services.postgres.image, ...(services.postgres.command ?? []),
-      ]),
-      this.container("clickhouse", services.clickhouse.mem_limit, [
-        ...health("clickhouse"),
-        "--ulimit", "nofile=262144:262144",
-        "-e", "CLICKHOUSE_USER=analytics", "-e", "CLICKHOUSE_PASSWORD=dev", "-e", "CLICKHOUSE_READ_PASSWORD=dev",
-        "-e", "CLICKHOUSE_DB=analytics", "-e", "CLICKHOUSE_SKIP_USER_SETUP=1",
-        "-v", `${mount}/clickhouse/data:/var/lib/clickhouse`,
-        "-v", `${server}:/etc/clickhouse-server/config.d/analytics.xml:ro`,
-        "-v", `${users}:/etc/clickhouse-server/users.d/analytics.xml:ro`,
-        services.clickhouse.image,
-      ]),
-    ]);
+    const product = await shipped(this.url);
+    for (const [key, half] of [["data", 0], ["web", 128]] as const) {
+      const internal = product.networks[key]?.internal ? ["--internal"] : [];
+      await run("docker", [
+        "network", "create", "--label", "job=rewrite", "--label", `lane=${LANE}`, ...internal,
+        "--subnet", `${address(half)}/25`, networkOf[key],
+      ]);
+    }
+    for (const [key, { content }] of Object.entries(product.configs)) writeFileSync(join(dir, `${key}.xml`), content);
+    await Promise.all([this.container("postgres", product), this.container("clickhouse", product)]);
     await Promise.all([this.ready("postgres", 60), this.ready("clickhouse", 60)]);
-    const settings = {
-      LISTEN: "0.0.0.0:8000",
-      PUBLIC_URL: this.url,
-      SECRET_KEY: Buffer.alloc(32, 7).toString("base64"),
-      DATA_DIR: "/data",
-      DATABASE_URL: `postgres://analytics:dev@${addresses.postgres}:5432/analytics`,
-      CLICKHOUSE_URL: `http://${addresses.clickhouse}:8123`,
-      CLICKHOUSE_DATABASE: "analytics",
-      CLICKHOUSE_USER: "analytics",
-      CLICKHOUSE_PASSWORD: "dev",
-      CLICKHOUSE_READ_USER: "analytics_read",
-      CLICKHOUSE_READ_PASSWORD: "dev",
-      ...this.options.env,
-    };
+    const settings: Record<string, string> = { ...this.options.env };
     if (this.options.clock) {
       const library = (await run("sh", ["-c", "ls /usr/lib/*/faketime/libfaketime.so.1"])).trim();
       writeFileSync(join(dir, "clock"), "+0\n");
@@ -211,19 +209,15 @@ export class Stack {
       this.clock = ["-v", `${library}:/faketime.so:ro`, "-v", `${dir}:/clock:ro`];
     }
     const assets = this.options.assets ? ["-v", `${realpathSync(this.options.assets)}:/assets:ro`, "-e", "ASSETS_DIR=/assets"] : [];
-    await this.container("app", services.app.mem_limit, [
-      ...health("app"), "--pids-limit", String(services.app.pids_limit ?? 512),
-      // Docker's default of 1024 is less than the connections of an overload.
-      "--ulimit", "nofile=65536:65536",
-      ...Object.entries(settings).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
+    await this.container("app", product, settings, [
       ...assets,
       ...this.clock,
       "-p", `127.0.0.1:${port(0)}:8000`,
-      "-v", `${mount}/app/data:/data`,
-      "-v", `${realpathSync(this.options.binary)}:/server:ro`,
-      // Any image with a recent glibc runs the binary; this one is here already.
-      "--entrypoint", "/server", services.postgres.image,
-    ]);
+      "-v", `${realpathSync(this.options.binary)}:/analytics:ro`,
+      // The user of the Dockerfile. Its image is empty, but this binary needs glibc,
+      // which any recent image has.
+      "--user", "65532:65532", "--entrypoint", "/analytics",
+    ], [product.services.postgres.image, "serve"]);
     await this.ready("app", 90);
     // For seed.ts. Far above the ids that the product gives, so they never meet.
     await this.sql("CREATE SEQUENCE test_ids START 1000000;");
@@ -243,10 +237,43 @@ export class Stack {
     ]);
   }
 
-  private async container(service: Service, memory: string, args: string[]) {
+  /** As Compose would start it, but on a disk of its own, and without `restart`: a
+   * program that ends by itself must not go unnoticed. */
+  private async container(service: Service, product: Shipped, env: Record<string, string> = {}, more: string[] = [], program?: string[]) {
+    const shipped = product.services[service];
+    const { healthcheck: health, volumes, networks } = shipped;
+    const [kind, ...test] = health.test;
+    if (kind !== "CMD" && kind !== "CMD-SHELL") throw new Error(`unknown health check ${kind}`);
+    const binds: string[] = [];
+    for (const [index, { target }] of volumes.entries()) {
+      // The first has the data. Another is the place for backups.
+      const path = join(diskOf(service), index === 0 ? "data" : `more${index}`);
+      if (index > 0) await run("sudo", ["mkdir", "-m", "777", path]);
+      binds.push(`${path}:${target}`);
+    }
+    for (const { source, target } of shipped.configs ?? []) binds.push(`${join(dir, `${source}.xml`)}:${target}:ro`);
+    const each = (flag: string, values: string[] = []) => values.flatMap((value) => [flag, value]);
     const id = await run("docker", [
       "run", "-d", "--name", name(service), "--label", "job=rewrite", "--label", `lane=${LANE}`,
-      "--memory", memory, "--network", network, "--ip", addresses[service], "--cgroup-parent", slice, ...args,
+      "--cgroup-parent", slice, "--memory", shipped.mem_limit,
+      ...(shipped.pids_limit ? ["--pids-limit", String(shipped.pids_limit)] : []),
+      ...(shipped.shm_size ? ["--shm-size", shipped.shm_size] : []),
+      ...(shipped.read_only ? ["--read-only"] : []),
+      ...each("--cap-drop", shipped.cap_drop),
+      ...each("--security-opt", shipped.security_opt),
+      ...each("--tmpfs", shipped.tmpfs),
+      ...each("--ulimit", Object.entries(shipped.ulimits ?? {}).map(([key, { soft, hard }]) => `${key}=${soft}:${hard}`)),
+      ...each("--network", Object.entries(networks).map(([key, options]) => {
+        const network = key as keyof typeof networkOf;
+        const ip = (inNetwork[network] as Partial<Record<Service, string>>)[service];
+        return [`name=${networkOf[network]}`, `ip=${ip}`, ...(options?.aliases ?? []).map((alias) => `alias=${alias}`)].join(",");
+      })),
+      ...each("-e", Object.entries({ ...shipped.environment, ...env }).map(([key, value]) => `${key}=${value ?? ""}`)),
+      ...each("-v", binds),
+      "--health-cmd", test.join(" "), "--health-interval", health.interval, "--health-timeout", health.timeout,
+      "--health-retries", String(health.retries), "--health-start-period", health.start_period,
+      "--health-start-interval", health.start_interval,
+      ...more, ...(program ?? [shipped.image, ...(shipped.command ?? [])]),
     ]);
     this.paths[service] = `/sys/fs/cgroup/${slice}/docker-${id.trim()}.scope`;
   }

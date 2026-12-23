@@ -642,6 +642,65 @@ async fn bad_alerts_are_refused() {
     }
 }
 
+/// Of alerts and subscriptions, also for addresses that were saved when it was allowed.
+#[tokio::test]
+async fn webhooks_do_not_call_this_machine() {
+    let server = Server::new().await;
+    let trap = testing::Trap::new().await;
+    let addresses = trap.urls();
+    let mut wanted = 0;
+    for chunk in addresses.chunks(4) {
+        let id = server.new_alert(json!({})).await;
+        for (number, address) in chunk.iter().enumerate() {
+            let kind = ["slack", "discord", "teams", "webhook"][number];
+            let body = json!({"type": kind, "webhook_url": address});
+            let path = format!("alerts/{id}/destinations/");
+            let (status, answer) = server.send("POST", &path, body).await;
+            assert_eq!(status, 201, "{address} {answer}");
+            wanted += 1;
+        }
+        let path = format!("alerts/{id}/test-delivery/");
+        assert_eq!(server.send("POST", &path, Value::Null).await.0, 202);
+    }
+    let change = json!({"target_type": "slack", "target_value": trap.urls()[0],
+        "send_test_now": true});
+    server.new_subscription(change).await;
+    let mut config = (*server.context.config).clone();
+    config.allow_private_network = false;
+    let strict = Server {
+        context: Context {
+            config: Arc::new(config),
+            ..server.context.clone()
+        },
+        ..server
+    };
+    for _ in 0..3 {
+        for kind in ["subscriptions.deliver", "alerts.send"] {
+            for payload in strict.take(kind) {
+                let _ = strict.run(kind, payload).await;
+            }
+        }
+    }
+    let rows: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT state, error, delivery_id IS NOT NULL FROM outgoing_messages
+         WHERE team_id = $1 AND channel <> 'email'",
+    )
+    .bind(strict.team.id)
+    .fetch_all(&strict.context.postgres)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), wanted + 1, "{rows:?}");
+    assert!(
+        rows.iter().any(|row| row.2),
+        "the subscription is there too"
+    );
+    for (state, error, _) in rows {
+        assert_eq!(state, "failed");
+        assert_eq!(error.as_deref(), Some(app_core::network::PRIVATE));
+    }
+    assert_eq!(trap.connections(), 0);
+}
+
 #[tokio::test]
 async fn others_have_no_access() {
     let server = Server::new().await;

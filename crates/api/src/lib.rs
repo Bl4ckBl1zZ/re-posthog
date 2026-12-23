@@ -47,6 +47,7 @@ fn modules() -> OpenApiRouter<Context> {
         .merge(app_ai::routes())
         .merge(app_capture::routes())
         .merge(app_definitions::routes())
+        .merge(app_deletion::routes())
         .merge(app_cohorts::routes())
         .merge(app_errors::routes())
         .merge(app_destinations::routes())
@@ -71,22 +72,27 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
 
 /// The whole server. Without a context it only has the health check and the web app.
 pub fn router(context: Option<Context>) -> Router {
+    let auth = context.as_ref().map(|context| context.auth.clone());
+    let router = plain_router(context);
+    match auth {
+        Some(auth) => addresses::with_own_team(router, auth),
+        None => router,
+    }
+}
+
+/// Without the step that names the caller's own team. A test reads its list of routes,
+/// which nobody sees from outside that step.
+pub fn plain_router(context: Option<Context>) -> Router {
     let mut router = base().split_for_parts().0.fallback(web::serve);
-    let mut auth = None;
     if let Some(context) = context {
-        auth = Some(context.auth.clone());
         let modules = modules().split_for_parts().0.with_state(context);
         let mcp = app_ai::mcp::router(modules.clone());
         router = router.fallback_service(addresses::others(modules.clone()));
         router = router.merge(modules).merge(mcp);
     }
     let doc = openapi();
-    let router = router
+    router
         .route("/_health/", get(health))
         .route("/api/openapi.json", get(move || async { Json(doc) }))
-        .layer(axum::middleware::from_fn(accounts::remember_peer));
-    match auth {
-        Some(auth) => addresses::with_own_team(router, auth),
-        None => router,
-    }
+        .layer(axum::middleware::from_fn(accounts::remember_peer))
 }

@@ -510,8 +510,16 @@ async fn currencies() {
         (format!("NULL, 'EUR', 100, {day}"), json!(0.0)),
         (format!("'XXX', 'XXX', 100, {day}"), json!(100.0)),
         (format!("'EUR', 'USD', NULL, {day}"), json!(null)),
-        // The last rate is 0.9621, and the first is of 2000.
-        ("'EUR', 'USD', 100".into(), json!(103.9393)),
+        // The last of the old rates is 0.9621, and the first of the new ones 0.9625566.
+        (
+            "'EUR', 'USD', 100, toDate('2024-12-31')".into(),
+            json!(103.9393),
+        ),
+        (
+            "'EUR', 'USD', 100, toDate('2025-01-01')".into(),
+            json!(103.89),
+        ),
+        // The first rate is of 2000.
         ("'EUR', 'USD', 100, toDate('1999-12-31')".into(), json!(0.0)),
     ] {
         let text = format!("SELECT round(convertCurrency({call}), 4)");
@@ -524,6 +532,16 @@ async fn currencies() {
             answer.results
         );
     }
+    // Days after the last rate have that one.
+    let day = |days| {
+        let day = app_core::schema::exchange_rates_until() + chrono::Duration::days(days);
+        format!("convertCurrency('EUR', 'USD', 1, toDate('{day}'))")
+    };
+    let text = format!("SELECT {}, {}, {}", day(0), day(1), day(4000));
+    let sql = json!({"kind": "HogQLQuery", "query": text});
+    let row = ask(&engine, &target, sql).await.unwrap().results[0].clone();
+    assert!(row[0].as_f64().unwrap() > 0.1, "{row}");
+    assert_eq!([&row[1], &row[2]], [&row[0], &row[0]]);
     let sums = async |currency: Value| {
         let mut query = price("sum");
         query["series"][0]["math_property_revenue_currency"] = currency;

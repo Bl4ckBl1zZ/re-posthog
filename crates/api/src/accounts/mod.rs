@@ -43,6 +43,7 @@ pub use app_core::mail;
 use app_core::password::Hasher;
 use clock::{Clock, RealClock};
 pub use http::remember_peer;
+pub use keys::SCOPE_OBJECTS;
 use limits::{Limits, Place, Queues, Running};
 pub use login::reset_link;
 use mail::{Mailer, SmtpMailer};
@@ -186,6 +187,10 @@ impl TeamDirectory for Accounts {
 
     async fn by_id(&self, id: TeamId) -> Result<Option<Arc<Team>>, ApiError> {
         self.directory.by_id(id).await
+    }
+
+    async fn forget(&self, teams: &[TeamId]) {
+        self.directory.forget_ids(teams).await;
     }
 }
 

@@ -132,14 +132,16 @@ try {
     await measure("person: flags", rounds, (n) => call("GET", `/feature_flags/evaluation_reasons/?distinct_id=user-${some(n)}`));
     await measure("group: events", rounds, (n) => run({ kind: "EventsQuery", select: ["uuid", "event", "timestamp"], orderBy: ["timestamp DESC"], after: "-30d", limit: 100,
       fixedProperties: [{ type: "group", key: "$group_key", group_type_index: 0, value: `group-${1 + n * 97}`, operator: "exact" }] }), some_rows);
-    await measure("group: people", rounds, (n) => run({ kind: "HogQLQuery", query: `SELECT toString(seen.person), p.email, p.name, seen.id, seen.last, seen.events FROM (
-          SELECT person_id AS person, argMax(distinct_id, timestamp) AS id, max(timestamp) AS last, count() AS events
+    // As the page does it: first who, then their names.
+    await measure("group: people", rounds, async (n) => {
+      const people = await run({ kind: "HogQLQuery", query: `SELECT toString(person_id) AS person, argMax(distinct_id, timestamp) AS id, max(timestamp) AS last, count() AS events
           FROM events WHERE $group_0 = {key} AND timestamp > now() - INTERVAL 90 DAY
-          GROUP BY person ORDER BY last DESC LIMIT 500
-        ) AS seen LEFT JOIN (
-          SELECT id, properties.email AS email, properties.name AS name FROM persons WHERE id IN (
-            SELECT person_id FROM events WHERE $group_0 = {key} AND timestamp > now() - INTERVAL 90 DAY)
-        ) AS p ON p.id = seen.person ORDER BY seen.last DESC`, values: { key: `group-${1 + n * 97}` } }), some_rows);
+          GROUP BY person ORDER BY last DESC LIMIT 500`, values: { key: `group-${1 + n * 97}` } });
+      if (people.status !== 200) return people;
+      const names = await run({ kind: "HogQLQuery", query: "SELECT toString(id), properties.email, properties.name FROM persons WHERE id IN {ids} LIMIT 500",
+        values: { ids: people.body.results.map(([id]: [string]) => id) } });
+      return { ...names, ms: people.ms + names.ms };
+    }, some_rows);
   };
 
   const outbox = () => stack.sql("SELECT count(*) || ' ' || coalesce(extract(epoch FROM clock_timestamp())::bigint - min((payload->>'version')::bigint) / 1000000, 0) FROM person_outbox;");

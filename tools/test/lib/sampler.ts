@@ -1,7 +1,7 @@
 // CPU, memory and disk per service, once a second.
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { SERVICES, type Service, type Stack } from "./stack.ts";
+import { SERVICES, type Running, type Service } from "./stack.ts";
 
 interface Sample {
   at: number;
@@ -31,7 +31,7 @@ const quantile = (values: number[], share: number) => {
 const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / Math.max(1, values.length);
 
 export class Sampler {
-  private stack: Stack;
+  private stack: Running;
   private file: string;
   private every: number;
   private samples: Sample[] = [];
@@ -42,7 +42,7 @@ export class Sampler {
   private start = Date.now();
   private pressures = { cpu: [] as number[], memory: [] as number[], io: [] as number[] };
 
-  constructor(stack: Stack, directory: string, every = 1) {
+  constructor(stack: Running, directory: string, every = 1) {
     this.stack = stack;
     this.every = every;
     this.file = join(directory, "usage.csv");
@@ -83,7 +83,11 @@ export class Sampler {
     for (const kind of ["cpu", "memory", "io"] as const) this.pressures[kind].push(this.stack.pressure(kind));
   }
 
-  async end() {
+  /** Seconds since `begin`. */
+  now = () => (Date.now() - this.start) / 1000;
+
+  /** `since`: the growth is measured from there on, for a run with restarts before. */
+  async end(since = 0) {
     clearInterval(this.timer);
     this.sample();
     const services = {} as Record<Service, Summary>;
@@ -112,7 +116,7 @@ export class Sampler {
         Object.entries(this.pressures).map(([kind, values]) => [kind, quantile(values, 0.95)]),
       ),
       outOfMemoryKills: this.stack.outOfMemoryKills(),
-      growth: growth(this.samples.filter((sample) => sample.service === "app").map((s) => [s.at, s.anonymousMb])),
+      growth: growth(this.samples.filter((sample) => sample.service === "app" && sample.at >= since).map((s) => [s.at, s.anonymousMb])),
     };
   }
 }

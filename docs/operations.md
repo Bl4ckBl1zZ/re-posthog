@@ -21,6 +21,11 @@ when it merges. Measured with 4 million events in 384 parts: 0.2 s for the files
 no file rewrites stored events. If one ever has to, the app starts working while the last
 rewrite goes on. Dropping an index took 17 ms for each part of the table (`system.parts`).
 
+One change of Postgres takes longer, once: 0033 adds an index for the search of persons and
+rewrites that table. That took 30 s for a million persons, in which nothing can be read from
+or written to it. Events are accepted meanwhile and processed afterwards. The table needs
+its own size again as free space on the disk for that time.
+
 ## When the databases do not work
 
 Events are accepted and kept on disk while Postgres or ClickHouse is away, slow or
@@ -169,6 +174,20 @@ after a restore. Delete them again.
 If a database is too damaged to start, `docker compose down` and remove only its
 volume (`docker volume rm re-posthog_clickhouse-data`), then the same: `install` and
 `restore <backup> --keep-log`.
+
+## Deleting a project
+
+A project, an environment or an organisation that someone deletes is gone at once for everyone,
+and its tokens are refused. Its data stays for 24 hours. Until then an instance admin can bring it
+back with `POST /api/instance/deletions/<id>/cancel/`; the list is at `GET /api/instance/deletions/`.
+
+Then the job `data.delete_due` deletes everything with the ids of its environments from Postgres,
+ClickHouse and the files, and counts what is left. The state is `done` only if that is nothing. If
+the server stops or a database is away, it goes on later. It waits while a migration is open.
+
+- Recordings can no longer be opened at once. Their files are erased within 7 days.
+- Backups keep the data until they expire. Files that a batch export wrote elsewhere stay there.
+- The row in the list stays, with the name of the project and the id of the user.
 
 ## Memory
 Measured with 2 CPUs on arm64, in MB, as `docker stats` shows it. "Loaded" is after

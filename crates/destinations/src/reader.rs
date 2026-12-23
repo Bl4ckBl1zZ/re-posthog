@@ -134,7 +134,8 @@ impl Reader {
     async fn refresh(&mut self) -> Result<(), ApiError> {
         let version: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(
             "SELECT id, updated_at FROM destinations
-             WHERE enabled AND deleted_at IS NULL ORDER BY id",
+             WHERE enabled AND deleted_at IS NULL
+                 AND team_id IN (SELECT id FROM live_teams) ORDER BY id",
         )
         .fetch_all(&self.context.postgres)
         .await?;
@@ -224,7 +225,8 @@ pub async fn active(
 ) -> Result<HashMap<TeamId, Vec<Active>>, ApiError> {
     let rows: Vec<(Uuid, TeamId, Value)> = sqlx::query_as(
         "SELECT id, team_id, filters FROM destinations
-         WHERE enabled AND deleted_at IS NULL AND ($1::bigint IS NULL OR team_id = $1)",
+         WHERE enabled AND deleted_at IS NULL AND ($1::bigint IS NULL OR team_id = $1)
+             AND team_id IN (SELECT id FROM live_teams)",
     )
     .bind(team)
     .fetch_all(&context.postgres)

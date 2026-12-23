@@ -214,6 +214,7 @@ dependencies = [
  "app-cohorts",
  "app-core",
  "app-definitions",
+ "app-deletion",
  "app-destinations",
  "app-errors",
  "app-experiments",
@@ -248,6 +249,7 @@ dependencies = [
  "pbkdf2",
  "proptest",
  "rand 0.10.5",
+ "regex-syntax",
  "reqwest",
  "rust-embed",
  "rustix",
@@ -395,6 +397,29 @@ dependencies = [
  "sqlx",
  "tokio",
  "tower",
+ "utoipa",
+ "utoipa-axum",
+ "uuid",
+]
+
+[[package]]
+name = "app-deletion"
+version = "0.1.0"
+dependencies = [
+ "app-core",
+ "app-persons",
+ "app-replay",
+ "async-trait",
+ "axum",
+ "chrono",
+ "http-body-util",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tokio-util",
+ "tower",
+ "tracing",
  "utoipa",
  "utoipa-axum",
  "uuid",

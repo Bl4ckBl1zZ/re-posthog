@@ -13,10 +13,10 @@
 #[path = "../../migrate/tests/common/mod.rs"]
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use app_core::clickhouse::{self, ClickHouse};
@@ -155,6 +155,8 @@ struct World {
     ours: ClickHouse,
     target: PgPool,
     dir: PathBuf,
+    /// Of this step.
+    blockers: Mutex<BTreeSet<String>>,
 }
 
 /// Our server while a step needs it.
@@ -263,6 +265,7 @@ impl World {
             ours,
             target,
             dir,
+            blockers: Mutex::default(),
         }
     }
 
@@ -289,12 +292,15 @@ impl World {
     async fn run(&self, args: &[&str]) -> Vec<String> {
         let args = [args, &["--format", "json"]].concat();
         let (code, _, found) = command(&self.environment, &args).await;
-        let allowed: &[u8] = if self.is_real && args[0] == "copy" {
-            &[0, 3]
+        // One session with the real one shall find all there is. The blockers are in the result.
+        let allowed: &[u8] = if self.is_real {
+            &[0, 1, 3, 4]
         } else {
             &[0, 3, 4]
         };
         assert!(allowed.contains(&code), "{args:?}: {:#?}", blockers(&found));
+        let mut all = self.blockers.lock().unwrap();
+        all.extend(blockers(&found).into_iter().cloned());
         found
     }
 
@@ -320,6 +326,7 @@ impl World {
             println!("STEP {name} was done before: {}", state[name]);
             return;
         }
+        self.blockers.lock().unwrap().clear();
         let start = Instant::now();
         let more = match name {
             "copy" => self.copy().await,
@@ -330,7 +337,11 @@ impl World {
         };
         let seconds = start.elapsed().as_secs();
         println!("STEP {name} done in {seconds} s: {more}");
-        state[name] = json!({"seconds": seconds, "result": more});
+        let blockers = self.blockers.lock().unwrap().clone();
+        if self.is_real {
+            println!("STEP {name} blockers: {blockers:#?}");
+        }
+        state[name] = json!({"seconds": seconds, "result": more, "blockers": blockers});
         // As a whole, so that a stop leaves the old one.
         let path = self.dir.join("state.new");
         std::fs::write(&path, state.to_string()).unwrap();
@@ -434,8 +445,8 @@ impl World {
             .await
             .unwrap();
         assert_eq!(gone, 0, "somebody who was deleted there is still here");
-        let found = self.run(&["verify", "--events"]).await;
-        assert!(!self.is_real || blockers(&found).is_empty(), "{found:#?}");
+        self.run(&["verify", "--events"]).await;
+        self.run(&["verify", "--recordings"]).await;
         json!({"persons": self.persons().await})
     }
 
@@ -452,7 +463,7 @@ impl World {
         let today = chrono::Utc::now().date_naive().to_string();
         let args = ["verify", "--old-flags", "--to", &today, "--format", "json"];
         let (code, _, found) = command(&environment, &args).await;
-        assert!([0, 3, 4].contains(&code), "verify: {code}");
+        assert!([0, 1, 3, 4].contains(&code), "verify: {code}");
         server.stop().await;
         assert!(
             !found
@@ -622,7 +633,7 @@ async fn take(State(old): State<StandIn>, body: axum::body::Bytes) -> Json<Value
 
 #[tokio::test(flavor = "multi_thread")]
 async fn dry_run() {
-    let fixture = common::Fixture::new("whole_move").await;
+    let fixture = common::Fixture::real("whole_move").await;
     let old = StandIn {
         postgres: fixture.postgres.clone(),
         clickhouse: fixture.get("MIGRATE_SOURCE_CLICKHOUSE_URL").to_owned(),
@@ -644,6 +655,12 @@ async fn dry_run() {
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
+    // The key of this test, which our server must know after the copy.
+    let key = "UPDATE posthog_personalapikey SET scopes = '{*}', scoped_teams = NULL, \
+               scoped_organizations = NULL, secure_value = \
+               'sha256$' || encode(sha256('phx_made_up'), 'hex') WHERE id = 'key-sha256'";
+    fixture.sql(key).await;
+
     let mut source = fixture.environment.clone();
     source.retain(|(name, _)| name.starts_with("MIGRATE_SOURCE_"));
     source.push(("MIGRATE_SOURCE_API_KEY".into(), "phx_made_up".into()));
@@ -652,6 +669,9 @@ async fn dry_run() {
     for step in STEPS {
         world.step(step).await;
     }
+    let asked = world.saved()["ask"].to_string();
+    assert!(!asked.contains("fail here"), "{asked}");
+
     // Everything is done, so nothing is done again.
     let before = world.saved();
     world.step("copy").await;

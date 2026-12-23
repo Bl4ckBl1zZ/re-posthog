@@ -1,14 +1,12 @@
 //! Loads scripts and their source maps from the web. The addresses come from anybody who
 //! can send events, so nothing in the own network may be reached.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
 use std::time::Duration;
 
+use app_core::network::{Client, Network, Redirects};
 use base64::Engine as _;
 use futures::StreamExt as _;
-use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use reqwest::{Client, Response, Url, header, redirect};
+use reqwest::{Response, Url, header};
 
 use crate::symbols::Missing;
 
@@ -21,61 +19,7 @@ pub struct Script {
     pub map: String,
 }
 
-pub struct Fetcher {
-    client: Option<Client>,
-    allow_private: bool,
-}
-
-struct Public {
-    allow_private: bool,
-}
-
-impl Resolve for Public {
-    fn resolve(&self, name: Name) -> Resolving {
-        let allow_private = self.allow_private;
-        Box::pin(async move {
-            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
-            let found = found.filter(|address| allow_private || is_public(address.ip()));
-            let found: Vec<SocketAddr> = found.collect();
-            Ok(Box::new(found.into_iter()) as Addrs)
-        })
-    }
-}
-
-fn is_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => is_public_v4(ip),
-        IpAddr::V6(ip) => is_public_v6(ip),
-    }
-}
-
-fn is_public_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
-    let is_special = ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_documentation()
-        || matches!((a, b, c), (0 | 224.., ..) | (100, 64..=127, _))
-        || matches!((a, b, c), (192, 0, 0) | (198, 18 | 19, _));
-    !is_special
-}
-
-fn is_public_v6(ip: Ipv6Addr) -> bool {
-    if let Some(ip) = ip.to_ipv4_mapped() {
-        return is_public_v4(ip);
-    }
-    // Only this part is in use, but some of it is for reaching IPv4 addresses.
-    let [a, b, ..] = ip.segments();
-    a & 0xe000 == 0x2000 && a != 0x2002 && !(a == 0x2001 && (b < 0x200 || b == 0xdb8))
-}
-
-/// Names are checked when they are looked up.
-fn is_allowed(url: &Url, allow_private: bool) -> bool {
-    let is_web = ["http", "https"].contains(&url.scheme());
-    let host = url.host_str().unwrap_or_default();
-    let ip = host.trim_start_matches('[').trim_end_matches(']').parse();
-    is_web && !host.is_empty() && (allow_private || ip.map_or(true, is_public))
-}
+pub struct Fetcher(Option<Client>);
 
 fn failed(reason: &str) -> Missing {
     Missing {
@@ -85,28 +29,12 @@ fn failed(reason: &str) -> Missing {
 }
 
 impl Fetcher {
-    pub fn new(allow_private: bool) -> Self {
-        let redirects = redirect::Policy::custom(move |attempt| {
-            if attempt.previous().len() > 5 || !is_allowed(attempt.url(), allow_private) {
-                attempt.stop()
-            } else {
-                attempt.follow()
-            }
-        });
-        let client = Client::builder()
-            .no_proxy()
-            .timeout(TIMEOUT)
-            .redirect(redirects)
-            .dns_resolver(Arc::new(Public { allow_private }))
-            .user_agent("source-map-loader")
-            .build();
+    pub fn new(network: &Network) -> Self {
+        let client = network.client(TIMEOUT, Redirects::Followed);
         if let Err(error) = &client {
             tracing::error!(%error, "source maps cannot be loaded from the web");
         }
-        Self {
-            client: client.ok(),
-            allow_private,
-        }
+        Self(client.ok())
     }
 
     pub async fn script(&self, url: &str) -> Result<Script, Missing> {
@@ -131,12 +59,14 @@ impl Fetcher {
         most: usize,
         what: &str,
     ) -> Result<(String, Option<String>), Missing> {
-        if !is_allowed(url, self.allow_private) {
-            return Err(failed(&format!("The address of the {what} is not public")));
-        }
-        let client = self.client.as_ref();
+        let client = self.0.as_ref();
         let client = client.ok_or_else(|| failed("Loading from the web is not possible"))?;
-        let answer = client.get(url.clone()).send().await;
+        let private = |_| failed(&format!("The address of the {what} is not public"));
+        let (client, url) = client.to(url.as_str()).map_err(private)?;
+        let answer = client
+            .get(url)
+            .header(header::USER_AGENT, "source-map-loader");
+        let answer = answer.send().await;
         let answer = answer.map_err(|_| failed(&format!("The {what} could not be loaded")))?;
         let status = answer.status();
         if !status.is_success() {
@@ -199,46 +129,47 @@ fn inline(data: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use app_core::testing::Trap;
     use wiremock::matchers::path;
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    #[test]
-    fn only_public_addresses() {
-        let is_allowed = |url: &str| is_allowed(&Url::parse(url).unwrap(), false);
-        for url in [
-            "http://127.0.0.1/a.js",
-            "http://0x7f000001/a.js",
-            "http://10.1.2.3/",
-            "http://169.254.169.254/latest",
-            "http://100.64.0.1/",
-            "http://0.0.0.0/",
-            "http://[::1]/",
-            "http://[::ffff:10.0.0.1]/",
-            "http://[fd00::1]/",
-            "http://[2002:7f00:1::]/",
-            "file:///etc/passwd",
-        ] {
-            assert!(!is_allowed(url), "{url}");
-        }
-        for url in [
-            "https://example.com/",
-            "http://1.1.1.1/",
-            "http://[2606:4700::1]/",
-        ] {
-            assert!(is_allowed(url), "{url}");
-        }
-    }
-
+    /// Anybody can send an event with such addresses.
     #[tokio::test]
-    async fn names_of_private_addresses_are_refused() {
-        let server = MockServer::start().await;
-        Mock::given(path("/a.js"))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(0)
-            .mount(&server)
-            .await;
-        let url = format!("http://localhost:{}/a.js", server.address().port());
-        assert!(Fetcher::new(false).script(&url).await.is_err());
+    async fn nothing_in_the_own_network_is_loaded() {
+        let trap = Trap::new().await;
+        let strict = Fetcher::new(&Network::default());
+        for url in trap.urls() {
+            assert!(strict.script(&url).await.is_err(), "{url}");
+        }
+        // Only the door may be called, but not where the redirect or the script leads.
+        let door = Network {
+            any: false,
+            hosts: "localhost".parse().unwrap(),
+        };
+        let fetcher = Fetcher::new(&door);
+        for url in trap
+            .urls()
+            .iter()
+            .filter(|url| !url.to_lowercase().contains("localhost"))
+        {
+            let redirect = Trap::redirecting(url).await;
+            let script = format!("http://localhost:{}/a.js", redirect.port());
+            assert!(fetcher.script(&script).await.is_err(), "{url}");
+            let server = MockServer::start().await;
+            let text = format!("a()\n//# sourceMappingURL={url}\n");
+            Mock::given(path("/a.js"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(text))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let script = format!("http://localhost:{}/a.js", server.address().port());
+            let missing = fetcher.script(&script).await.err().unwrap();
+            assert_eq!(
+                missing.reason, "The address of the source map is not public",
+                "{url}"
+            );
+        }
+        assert_eq!(trap.connections(), 0);
     }
 
     #[tokio::test]
@@ -264,7 +195,11 @@ mod tests {
         )
         .await;
         serve("/d.js", text("d()")).await;
-        let fetcher = Fetcher::new(true);
+        let network = Network {
+            any: true,
+            ..Network::default()
+        };
+        let fetcher = Fetcher::new(&network);
         let map = async |name: &str| {
             let script = fetcher.script(&format!("{}{name}", server.uri())).await;
             script

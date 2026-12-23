@@ -358,10 +358,12 @@ impl ClickHouseSchema {
             #[serde(flatten)]
             column: ChColumn,
         }
+        // An ephemeral column holds nothing and cannot be read: it only exists while rows
+        // are inserted. So for us it is not there.
         let columns: Vec<Row> = source
             .query(format!(
                 "SELECT database, table, name, type, default_kind, comment \
-                 FROM system.columns WHERE database {OURS}"
+                 FROM system.columns WHERE database {OURS} AND default_kind != 'EPHEMERAL'"
             ))
             .all()
             .await?;

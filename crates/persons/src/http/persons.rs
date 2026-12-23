@@ -785,6 +785,7 @@ pub(crate) struct DeletionFilter {
 
 /// A person whose events someone asked to delete.
 #[derive(Debug, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+#[schema(as = PersonDeletion)]
 pub(crate) struct Deletion {
     person_uuid: Uuid,
     created_at: DateTime<Utc>,

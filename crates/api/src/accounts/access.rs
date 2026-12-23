@@ -300,7 +300,8 @@ fn teams_outside(caller: &Caller, teams: &[i64]) -> bool {
 }
 
 impl Accounts {
-    /// Of the organisations of the caller, also those that `level_of` hides.
+    /// Of the organisations of the caller, also those that `level_of` hides. Not what
+    /// is marked as deleted: that is gone for everyone, though it can be brought back.
     pub async fn project_rows(
         &self,
         db: impl PgExecutor<'_>,
@@ -310,15 +311,18 @@ impl Accounts {
         sqlx::query_as(
             "SELECT p.id, p.organization_id, p.name, p.is_private, p.created_at, o.enforce_2fa,
                  m.level AS member_level, pm.is_admin AS project_admin,
-                 ARRAY(SELECT id FROM teams WHERE project_id = p.id) AS teams
+                 ARRAY(SELECT id FROM teams
+                     WHERE project_id = p.id AND deletion_requested_at IS NULL) AS teams
              FROM projects p
              JOIN organizations o ON o.id = p.organization_id
              JOIN organization_members m
                  ON m.organization_id = p.organization_id AND m.user_id = $1
              LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = m.user_id
-             WHERE ($2::uuid IS NULL OR p.organization_id = $2)
+             WHERE p.deletion_requested_at IS NULL AND o.deletion_requested_at IS NULL
+                 AND ($2::uuid IS NULL OR p.organization_id = $2)
                  AND ($3::bigint IS NULL OR p.id = $3)
-                 AND ($4::bigint IS NULL OR p.id = (SELECT project_id FROM teams WHERE id = $4))
+                 AND ($4::bigint IS NULL OR p.id = (SELECT project_id FROM teams
+                     WHERE id = $4 AND deletion_requested_at IS NULL))
              ORDER BY p.name, p.id",
         )
         .bind(caller.user_id)
@@ -459,8 +463,9 @@ impl Accounts {
 
     async fn team_key(&self, key: &str) -> Result<Principal, ApiError> {
         let row: Option<TeamKeyRow> = sqlx::query_as(
-            "SELECT id, team_id, scopes, last_used_at FROM team_secret_keys
-             WHERE secure_value = $1 AND revoked_at IS NULL",
+            "SELECT k.id, k.team_id, k.scopes, k.last_used_at
+             FROM team_secret_keys k JOIN live_teams live ON live.id = k.team_id
+             WHERE k.secure_value = $1 AND k.revoked_at IS NULL",
         )
         .bind(key_hash(key))
         .fetch_optional(&self.pool)
@@ -557,7 +562,8 @@ impl Accounts {
         let row: Option<(i16, bool)> = sqlx::query_as(
             "SELECT m.level, o.enforce_2fa
              FROM organization_members m JOIN organizations o ON o.id = m.organization_id
-             WHERE m.organization_id = $1 AND m.user_id = $2",
+             WHERE m.organization_id = $1 AND m.user_id = $2
+                 AND o.deletion_requested_at IS NULL",
         )
         .bind(id)
         .bind(caller.user_id)
@@ -584,9 +590,11 @@ impl Accounts {
     pub async fn current_organization(&self, caller: &Caller) -> Result<Option<Uuid>, ApiError> {
         let limit = caller.key().and_then(|key| key.organizations.clone());
         let id = sqlx::query_scalar(
-            "SELECT organization_id FROM organization_members
-             WHERE user_id = $1 AND ($2::uuid[] IS NULL OR organization_id = ANY($2))
-             ORDER BY organization_id IS NOT DISTINCT FROM $3 DESC, joined_at, id LIMIT 1",
+            "SELECT m.organization_id
+             FROM organization_members m JOIN organizations o ON o.id = m.organization_id
+             WHERE m.user_id = $1 AND ($2::uuid[] IS NULL OR m.organization_id = ANY($2))
+                 AND o.deletion_requested_at IS NULL
+             ORDER BY m.organization_id IS NOT DISTINCT FROM $3 DESC, m.joined_at, m.id LIMIT 1",
         )
         .bind(caller.user_id)
         .bind(limit)

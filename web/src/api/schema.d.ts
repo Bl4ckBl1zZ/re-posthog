@@ -49,8 +49,10 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Needs an admin of the organisation. The last environment of a project can only
-         *     go with the project. Captured events are not removed by this.
+         * Needs an admin of the organisation. It is gone at once, and its data is deleted after
+         *     a day, in which an instance admin can bring it back. The first environment of a
+         *     project has the dashboards and insights of all, so it can only go with the project,
+         *     like the last one.
          */
         delete: operations["deleteEnvironment"];
         options?: never;
@@ -179,6 +181,40 @@ export interface paths {
         put?: never;
         /** Checks a HogQL text without running it. */
         post: operations["validateQuery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/instance/deletions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The last 500 deletions of projects, environments and organisations, newest first. */
+        get: operations["listDataDeletions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/instance/deletions/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Brings back what was deleted, if its data is still there. */
+        post: operations["cancelDataDeletion"];
         delete?: never;
         options?: never;
         head?: never;
@@ -360,7 +396,8 @@ export interface paths {
         post?: never;
         /**
          * Deletes the organisation with its projects, settings and tokens. Needs an
-         *     owner with a session. Captured events are not removed by this.
+         *     owner with a session. All of it is gone at once, and its data is deleted after a day,
+         *     in which an instance admin can bring it back.
          */
         delete: operations["deleteOrganization"];
         options?: never;
@@ -777,7 +814,8 @@ export interface paths {
         post?: never;
         /**
          * Deletes the project with its environments, settings and tokens. Needs an admin
-         *     of the organisation. Captured events are not removed by this.
+         *     of the organisation. All of it is gone at once, and its data is deleted after a day, in
+         *     which an instance admin can bring it back.
          */
         delete: operations["deleteProject"];
         options?: never;
@@ -3680,6 +3718,285 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/surveys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the surveys of a project, the newest first. */
+        get: operations["listSurveys"];
+        put?: never;
+        /** Creates a survey. It starts when it is launched. */
+        post: operations["createSurvey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the changes of all surveys, the newest first. */
+        get: operations["listSurveysActivity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/question_labels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the texts of all questions by id, to read `$survey_response_<id>`. */
+        get: operations["listSurveyQuestionLabels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/responses_count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Counts the answers of each survey. Surveys without any are left out. */
+        get: operations["countSurveyResponses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Counts the events of all surveys that are not archived. */
+        get: operations["getSurveysStats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Returns one survey. */
+        get: operations["getSurvey"];
+        /** The same as PATCH. */
+        put: operations["replaceSurvey"];
+        post?: never;
+        /** Deletes a survey and its flags. The events stay. */
+        delete: operations["deleteSurvey"];
+        options?: never;
+        head?: never;
+        /** Changes a survey. `end_date: null` continues one that was stopped. */
+        patch: operations["updateSurvey"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the changes of a survey, also of a deleted one. */
+        get: operations["listSurveyActivity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}/archived-response-uuids": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the ids of the archived responses. */
+        get: operations["listArchivedSurveyResponses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}/duplicate_to_projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Copies a survey as a draft, to all of the projects or to none. Flags, actions and
+         *     events stay behind, except in the same project.
+         */
+        post: operations["duplicateSurvey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}/launch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Starts a survey now. Changes nothing if it runs. */
+        post: operations["launchSurvey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}/responses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the responses, the newest first. */
+        get: operations["listSurveyResponses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}/responses/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The newest 50,000 responses as CSV, with a column for each question. */
+        get: operations["exportSurveyResponses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}/responses/{response_id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Leaves a response out of the results. */
+        post: operations["archiveSurveyResponse"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}/responses/{response_id}/unarchive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Counts an archived response again. */
+        post: operations["unarchiveSurveyResponse"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Counts the events of a survey. */
+        get: operations["getSurveyStats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stops a survey now. Changes nothing if it was stopped before. */
+        post: operations["stopSurvey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/tracing/spans/attributes": {
         parameters: {
             query?: never;
@@ -4205,285 +4522,6 @@ export interface paths {
         put?: never;
         /** Confirms the address. The user of the link has to be signed in. */
         post: operations["verifyEmail"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/surveys": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Lists the surveys of a project, the newest first. */
-        get: operations["listSurveys"];
-        put?: never;
-        /** Creates a survey. It starts when it is launched. */
-        post: operations["createSurvey"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/surveys/activity": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Lists the changes of all surveys, the newest first. */
-        get: operations["listSurveysActivity"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/surveys/question_labels": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Lists the texts of all questions by id, to read `$survey_response_<id>`. */
-        get: operations["listSurveyQuestionLabels"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/surveys/responses_count": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Counts the answers of each survey. Surveys without any are left out. */
-        get: operations["countSurveyResponses"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/surveys/stats": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Counts the events of all surveys that are not archived. */
-        get: operations["getSurveysStats"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/surveys/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Returns one survey. */
-        get: operations["getSurvey"];
-        /** The same as PATCH. */
-        put: operations["replaceSurvey"];
-        post?: never;
-        /** Deletes a survey and its flags. The events stay. */
-        delete: operations["deleteSurvey"];
-        options?: never;
-        head?: never;
-        /** Changes a survey. `end_date: null` continues one that was stopped. */
-        patch: operations["updateSurvey"];
-        trace?: never;
-    };
-    "/api/projects/{team_id}/surveys/{id}/activity": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Lists the changes of a survey, also of a deleted one. */
-        get: operations["listSurveyActivity"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/surveys/{id}/archived-response-uuids": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Lists the ids of the archived responses. */
-        get: operations["listArchivedSurveyResponses"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/surveys/{id}/duplicate_to_projects": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Copies a survey as a draft, to all of the projects or to none. Flags, actions and
-         *     events stay behind, except in the same project.
-         */
-        post: operations["duplicateSurvey"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/surveys/{id}/launch": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Starts a survey now. Changes nothing if it runs. */
-        post: operations["launchSurvey"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/surveys/{id}/responses": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Lists the responses, the newest first. */
-        get: operations["listSurveyResponses"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/surveys/{id}/responses/export": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** The newest 50,000 responses as CSV, with a column for each question. */
-        get: operations["exportSurveyResponses"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/surveys/{id}/responses/{response_id}/archive": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Leaves a response out of the results. */
-        post: operations["archiveSurveyResponse"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/surveys/{id}/responses/{response_id}/unarchive": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Counts an archived response again. */
-        post: operations["unarchiveSurveyResponse"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/surveys/{id}/stats": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Counts the events of a survey. */
-        get: operations["getSurveyStats"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/surveys/{id}/stop": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Stops a survey now. Changes nothing if it was stopped before. */
-        post: operations["stopSurvey"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5169,6 +5207,39 @@ export interface components {
             /** @description Default: `feature_flag:read`, for flag evaluation in server SDKs. */
             scopes?: string[] | null;
         };
+        DataDeletion: {
+            /**
+             * Format: date-time
+             * @description When the data goes, or a little later.
+             */
+            due_at: string;
+            /** Format: date-time */
+            finished_at?: string | null;
+            /** Format: int64 */
+            id: number;
+            /** @description `organization`, `project` or `team`, which is an environment. */
+            kind: string;
+            name: string;
+            project_ids: number[];
+            /** Format: date-time */
+            requested_at: string;
+            /**
+             * Format: int64
+             * @description Id of the user who asked.
+             */
+            requested_by?: number | null;
+            /** Format: date-time */
+            started_at?: string | null;
+            state: components["schemas"]["DataDeletionState"];
+            /** @description The id of what is deleted. */
+            target: string;
+            team_ids: number[];
+        };
+        /** @enum {string} */
+        DataDeletionState: "waiting" | "running" | "done" | "cancelled";
+        DataDeletions: {
+            results: components["schemas"]["DataDeletion"][];
+        };
         DatabaseStatus: {
             /** Format: int64 */
             size_bytes?: number | null;
@@ -5193,20 +5264,6 @@ export interface components {
         };
         DeleteAlertDestinations: {
             destination_ids: string[];
-        };
-        /** @description A person whose events someone asked to delete. */
-        Deletion: {
-            /** Format: date-time */
-            created_at: string;
-            /**
-             * Format: date-time
-             * @description When the events were gone.
-             */
-            delete_verified_at?: string | null;
-            /** Format: uuid */
-            person_uuid: string;
-            /** @description `pending` or `completed`. */
-            status: string;
         };
         /** @description Deliveries of the last 24 hours. */
         DeliveryCounts: {
@@ -6896,27 +6953,6 @@ export interface components {
             }[];
         };
         /** @description One page of a list. */
-        Page_Deletion: {
-            /** Format: int64 */
-            count: number;
-            /** @description Address of the next page. */
-            next?: string | null;
-            previous?: string | null;
-            results: {
-                /** Format: date-time */
-                created_at: string;
-                /**
-                 * Format: date-time
-                 * @description When the events were gone.
-                 */
-                delete_verified_at?: string | null;
-                /** Format: uuid */
-                person_uuid: string;
-                /** @description `pending` or `completed`. */
-                status: string;
-            }[];
-        };
-        /** @description One page of a list. */
         Page_EarlyAccessFeature: {
             /** Format: int64 */
             count: number;
@@ -7197,6 +7233,27 @@ export interface components {
                 slug: string;
             }[];
         };
+        /** @description One page of a list. */
+        Page_PersonDeletion: {
+            /** Format: int64 */
+            count: number;
+            /** @description Address of the next page. */
+            next?: string | null;
+            previous?: string | null;
+            results: {
+                /** Format: date-time */
+                created_at: string;
+                /**
+                 * Format: date-time
+                 * @description When the events were gone.
+                 */
+                delete_verified_at?: string | null;
+                /** Format: uuid */
+                person_uuid: string;
+                /** @description `pending` or `completed`. */
+                status: string;
+            }[];
+        };
         /** @description A list in PostHog's format. */
         Page_Project: {
             /** @description In the whole list. */
@@ -7433,6 +7490,20 @@ export interface components {
         };
         PersonCohorts: {
             results: components["schemas"]["PersonCohort"][];
+        };
+        /** @description A person whose events someone asked to delete. */
+        PersonDeletion: {
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description When the events were gone.
+             */
+            delete_verified_at?: string | null;
+            /** Format: uuid */
+            person_uuid: string;
+            /** @description `pending` or `completed`. */
+            status: string;
         };
         PersonMerge: {
             /** @description Uuids of the persons that go into this one. At most 100. */
@@ -8033,6 +8104,11 @@ export interface components {
             scheduled_at: string | null;
         };
         Schema: {
+            /**
+             * Format: date
+             * @description The last day for which `convertCurrency` has rates. Later days have the same.
+             */
+            exchange_rates_until: string;
             tables: components["schemas"]["SchemaTable"][];
         };
         SchemaColumn: {
@@ -9397,6 +9473,95 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listDataDeletions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataDeletions"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    cancelDataDeletion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataDeletion"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description It has started */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13317,6 +13482,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": Record<string, never>;
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -19322,7 +19495,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page_Deletion"];
+                    "application/json": components["schemas"]["Page_PersonDeletion"];
                 };
             };
             400: {
@@ -21219,6 +21392,531 @@ export interface operations {
             };
         };
     };
+    listSurveys: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                /** @description In the name or the description. */
+                search?: string;
+                archived?: boolean;
+                type?: string;
+                /** @description `draft`, `running` or `complete`. */
+                status?: string;
+                linked_flag_id?: number;
+                created_by?: number;
+                /** @description Ids with commas. */
+                ids?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_SurveyView"];
+                };
+            };
+        };
+    };
+    createSurvey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SurveyChange"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyView"];
+                };
+            };
+        };
+    };
+    listSurveysActivity: {
+        parameters: {
+            query?: {
+                /** @description Entries per page, at most 100. */
+                limit?: number;
+                /** @description Starts at 1. */
+                page?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+        };
+    };
+    listSurveyQuestionLabels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+        };
+    };
+    countSurveyResponses: {
+        parameters: {
+            query?: {
+                exclude_archived?: boolean;
+                /** @description Ids with commas. */
+                survey_ids?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: number;
+                    };
+                };
+            };
+        };
+    };
+    getSurveysStats: {
+        parameters: {
+            query?: {
+                /** @description A time, or a relative date such as `-7d`. */
+                date_from?: string;
+                date_to?: string;
+                /** @description Leaves out archived answers. */
+                exclude_archived?: boolean;
+                /** @description Also counts the answers to each question. */
+                include_per_question_stats?: boolean;
+                /** @description Also counts the events of each day. */
+                include_days?: boolean;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GlobalStats"];
+                };
+            };
+        };
+    };
+    getSurvey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyView"];
+                };
+            };
+        };
+    };
+    replaceSurvey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SurveyChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyView"];
+                };
+            };
+        };
+    };
+    deleteSurvey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    updateSurvey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SurveyChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyView"];
+                };
+            };
+        };
+    };
+    listSurveyActivity: {
+        parameters: {
+            query?: {
+                /** @description Entries per page, at most 100. */
+                limit?: number;
+                /** @description Starts at 1. */
+                page?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+        };
+    };
+    listArchivedSurveyResponses: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string[];
+                };
+            };
+        };
+    };
+    duplicateSurvey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DuplicateRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Duplicates"];
+                };
+            };
+        };
+    };
+    launchSurvey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyView"];
+                };
+            };
+        };
+    };
+    listSurveyResponses: {
+        parameters: {
+            query?: {
+                /** @description A time, or a relative date such as `-7d`. */
+                since?: string;
+                until?: string;
+                /** @description Only responses with an answer to this question, and only that answer. */
+                question_id?: string;
+                /** @description Needs `question_id`, as does `score_gte`. */
+                score_lte?: number;
+                score_gte?: number;
+                exclude_archived?: boolean;
+                /** @description 1 to 500, or 100. */
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponsesPage"];
+                };
+            };
+        };
+    };
+    exportSurveyResponses: {
+        parameters: {
+            query?: {
+                /** @description A time, or a relative date such as `-7d`. */
+                since?: string;
+                until?: string;
+                /** @description Only responses with an answer to this question, and only that answer. */
+                question_id?: string;
+                /** @description Needs `question_id`, as does `score_gte`. */
+                score_lte?: number;
+                score_gte?: number;
+                exclude_archived?: boolean;
+                /** @description 1 to 500, or 100. */
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
+                };
+            };
+        };
+    };
+    archiveSurveyResponse: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+                response_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": number;
+                };
+            };
+        };
+    };
+    unarchiveSurveyResponse: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+                response_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": number;
+                };
+            };
+        };
+    };
+    getSurveyStats: {
+        parameters: {
+            query?: {
+                /** @description A time, or a relative date such as `-7d`. */
+                date_from?: string;
+                date_to?: string;
+                /** @description Leaves out archived answers. */
+                exclude_archived?: boolean;
+                /** @description Also counts the answers to each question. */
+                include_per_question_stats?: boolean;
+                /** @description Also counts the events of each day. */
+                include_days?: boolean;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyStats"];
+                };
+            };
+        };
+    };
+    stopSurvey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyView"];
+                };
+            };
+        };
+    };
     listSpanAttributes: {
         parameters: {
             query?: {
@@ -22745,531 +23443,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    listSurveys: {
-        parameters: {
-            query?: {
-                limit?: number;
-                offset?: number;
-                /** @description In the name or the description. */
-                search?: string;
-                archived?: boolean;
-                type?: string;
-                /** @description `draft`, `running` or `complete`. */
-                status?: string;
-                linked_flag_id?: number;
-                created_by?: number;
-                /** @description Ids with commas. */
-                ids?: string;
-            };
-            header?: never;
-            path: {
-                team_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Page_SurveyView"];
-                };
-            };
-        };
-    };
-    createSurvey: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SurveyChange"];
-            };
-        };
-        responses: {
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SurveyView"];
-                };
-            };
-        };
-    };
-    listSurveysActivity: {
-        parameters: {
-            query?: {
-                /** @description Entries per page, at most 100. */
-                limit?: number;
-                /** @description Starts at 1. */
-                page?: number;
-            };
-            header?: never;
-            path: {
-                team_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": Record<string, never>;
-                };
-            };
-        };
-    };
-    listSurveyQuestionLabels: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": Record<string, never>;
-                };
-            };
-        };
-    };
-    countSurveyResponses: {
-        parameters: {
-            query?: {
-                exclude_archived?: boolean;
-                /** @description Ids with commas. */
-                survey_ids?: string;
-            };
-            header?: never;
-            path: {
-                team_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: number;
-                    };
-                };
-            };
-        };
-    };
-    getSurveysStats: {
-        parameters: {
-            query?: {
-                /** @description A time, or a relative date such as `-7d`. */
-                date_from?: string;
-                date_to?: string;
-                /** @description Leaves out archived answers. */
-                exclude_archived?: boolean;
-                /** @description Also counts the answers to each question. */
-                include_per_question_stats?: boolean;
-                /** @description Also counts the events of each day. */
-                include_days?: boolean;
-            };
-            header?: never;
-            path: {
-                team_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GlobalStats"];
-                };
-            };
-        };
-    };
-    getSurvey: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SurveyView"];
-                };
-            };
-        };
-    };
-    replaceSurvey: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SurveyChange"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SurveyView"];
-                };
-            };
-        };
-    };
-    deleteSurvey: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    updateSurvey: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SurveyChange"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SurveyView"];
-                };
-            };
-        };
-    };
-    listSurveyActivity: {
-        parameters: {
-            query?: {
-                /** @description Entries per page, at most 100. */
-                limit?: number;
-                /** @description Starts at 1. */
-                page?: number;
-            };
-            header?: never;
-            path: {
-                team_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": Record<string, never>;
-                };
-            };
-        };
-    };
-    listArchivedSurveyResponses: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": string[];
-                };
-            };
-        };
-    };
-    duplicateSurvey: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DuplicateRequest"];
-            };
-        };
-        responses: {
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Duplicates"];
-                };
-            };
-        };
-    };
-    launchSurvey: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SurveyView"];
-                };
-            };
-        };
-    };
-    listSurveyResponses: {
-        parameters: {
-            query?: {
-                /** @description A time, or a relative date such as `-7d`. */
-                since?: string;
-                until?: string;
-                /** @description Only responses with an answer to this question, and only that answer. */
-                question_id?: string;
-                /** @description Needs `question_id`, as does `score_gte`. */
-                score_lte?: number;
-                score_gte?: number;
-                exclude_archived?: boolean;
-                /** @description 1 to 500, or 100. */
-                limit?: number;
-                offset?: number;
-            };
-            header?: never;
-            path: {
-                team_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ResponsesPage"];
-                };
-            };
-        };
-    };
-    exportSurveyResponses: {
-        parameters: {
-            query?: {
-                /** @description A time, or a relative date such as `-7d`. */
-                since?: string;
-                until?: string;
-                /** @description Only responses with an answer to this question, and only that answer. */
-                question_id?: string;
-                /** @description Needs `question_id`, as does `score_gte`. */
-                score_lte?: number;
-                score_gte?: number;
-                exclude_archived?: boolean;
-                /** @description 1 to 500, or 100. */
-                limit?: number;
-                offset?: number;
-            };
-            header?: never;
-            path: {
-                team_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "text/csv": string;
-                };
-            };
-        };
-    };
-    archiveSurveyResponse: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: string;
-                response_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "text/plain": number;
-                };
-            };
-        };
-    };
-    unarchiveSurveyResponse: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: string;
-                response_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "text/plain": number;
-                };
-            };
-        };
-    };
-    getSurveyStats: {
-        parameters: {
-            query?: {
-                /** @description A time, or a relative date such as `-7d`. */
-                date_from?: string;
-                date_to?: string;
-                /** @description Leaves out archived answers. */
-                exclude_archived?: boolean;
-                /** @description Also counts the answers to each question. */
-                include_per_question_stats?: boolean;
-                /** @description Also counts the events of each day. */
-                include_days?: boolean;
-            };
-            header?: never;
-            path: {
-                team_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SurveyStats"];
-                };
-            };
-        };
-    };
-    stopSurvey: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SurveyView"];
                 };
             };
         };

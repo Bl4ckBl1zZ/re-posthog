@@ -76,9 +76,12 @@ enum Command {
     /// Compares the copy with the source: rows, every person, the results of flags for a sample
     /// of them, and saved insights with their numbers, if there is a key for the old server.
     Verify {
-        /// The history of events instead: by environment, day and name.
-        #[arg(long)]
+        /// The history of events instead, with their contents and persons.
+        #[arg(long, conflicts_with = "recordings")]
         events: bool,
+        /// Recordings instead: reads all of them again at the source and here.
+        #[arg(long)]
+        recordings: bool,
         /// First day for the numbers of insights, such as 2026-01-31. Events of these days must
         /// be here [30 days before the last one]
         #[arg(long, value_name = "DATE")]
@@ -321,11 +324,16 @@ async fn last_recordings(
     say: &Say,
     cancel: &CancellationToken,
 ) -> Result<(), CliError> {
-    let step = Step::LastRecordings(chrono::Utc::now());
+    let since = chrono::Utc::now();
     loop {
-        let report = run_history(step, config, source, target, say).await?;
-        if !history::is_early(&report) {
-            return Ok(());
+        let copied = Step::LastRecordings(since);
+        let copied = run_history(copied, config, source, target, say).await?;
+        if !history::is_early(&copied) {
+            let compare = Step::VerifyLastRecordings(since);
+            let compared = run_history(compare, config, source, target, say).await?;
+            if !history::is_early(&compared) {
+                return Ok(());
+            }
         }
         let text = "some recordings are not complete yet, which can take 15 minutes after their \
                     last event. The copy is repeated until they are";
@@ -429,13 +437,18 @@ async fn work(
             print(&report, format, out)
         }
         Command::Verify {
-            events: true,
+            events,
+            recordings,
             format,
             ..
-        } => {
+        } if events || recordings => {
             let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
             let source = connect(config, say, cancel).await?;
-            let step = Step::VerifyEvents;
+            let step = if events {
+                Step::VerifyEvents
+            } else {
+                Step::VerifyRecordings
+            };
             let report = run_history(step, config, &source, &target, say).await?;
             print(&report, format, out)
         }

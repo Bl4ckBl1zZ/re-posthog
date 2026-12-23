@@ -1,6 +1,12 @@
-//! With the databases of the lane, and a server that plays the other side.
+//! With the databases of the lane, and a server that plays the other side. Those in `s3`
+//! need `tools/s3.sh`.
 #![allow(clippy::unwrap_used)]
 
+mod private;
+mod providers;
+mod s3;
+
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use app_core::context::Context;
@@ -60,6 +66,16 @@ impl World {
             team,
             router,
         }
+    }
+
+    /// As a server without special settings.
+    fn strict(mut self) -> Self {
+        let mut config = (*self.context.config).clone();
+        config.allow_private_network = false;
+        self.context.config = Arc::new(config);
+        let router = crate::routes().split_for_parts().0;
+        self.router = router.with_state(self.context.clone());
+        self
     }
 
     async fn call(&self, who: &str, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
@@ -473,6 +489,19 @@ async fn secrets_are_hidden_and_stay_with_their_server() {
     }
 }
 
+/// PostHog's paths end in a slash.
+#[tokio::test]
+async fn paths_work_with_and_without_a_slash() {
+    let world = World::new().await;
+    for path in ["destination_templates", "destinations", "batch_exports"] {
+        let plain = world.ok("GET", path, Value::Null).await;
+        assert_eq!(
+            world.ok("GET", &format!("{path}/"), Value::Null).await,
+            plain
+        );
+    }
+}
+
 #[tokio::test]
 async fn who_may_do_what() {
     let world = World::new().await;
@@ -590,7 +619,7 @@ fn hour(hour: u32) -> DateTime<Utc> {
 }
 
 /// Plays S3 for one upload in parts.
-async fn s3(server: &MockServer) {
+async fn mock_s3(server: &MockServer) {
     let answer = |body: &str| ResponseTemplate::new(200).set_body_string(body);
     let started = answer(
         "<InitiateMultipartUploadResult><UploadId>u1</UploadId></InitiateMultipartUploadResult>",
@@ -616,7 +645,7 @@ async fn s3(server: &MockServer) {
 async fn an_hour_becomes_a_file() {
     let world = World::new().await;
     let server = MockServer::start().await;
-    s3(&server).await;
+    mock_s3(&server).await;
     let uuids = world.send(&["paid", "viewed", "secret"], true).await;
     let now = Utc::now();
     for format in ["jsonl", "parquet"] {
@@ -632,7 +661,15 @@ async fn an_hour_becomes_a_file() {
         let id: Uuid = made["id"].as_str().unwrap().parse().unwrap();
         let row = row(&world, id).await;
         let day = chrono::Duration::days(1);
-        let written = export::write(&world.context, &row, now - day, now + day).await;
+        let written = export::write(
+            &world.context,
+            &row,
+            now - day,
+            now + day,
+            export::PART_ROWS,
+            &CancellationToken::new(),
+        )
+        .await;
         let written = written.unwrap();
         assert_eq!(written.rows, 2);
         let requests = server.received_requests().await.unwrap();
@@ -657,6 +694,59 @@ async fn an_hour_becomes_a_file() {
         assert_eq!(row["uuid"], uuids[0].to_string());
         assert_eq!(row["team_id"], world.team.id.0);
         assert_eq!(row["properties"], r#"{"$browser":"Firefox"}"#);
+    }
+}
+
+#[tokio::test]
+async fn many_events_are_exported_in_parts() {
+    let world = World::new().await;
+    let server = MockServer::start().await;
+    mock_s3(&server).await;
+    let uuids: Vec<Uuid> = (0..5).map(|_| Uuid::new_v4()).collect();
+    // Received in three different minutes: 2, 2 and 1.
+    let rows = uuids.iter().enumerate().map(|(index, uuid)| {
+        let received = hour(9) + chrono::Duration::minutes(index as i64 / 2 * 7);
+        let received = received.format("%Y-%m-%d %H:%M:%S").to_string();
+        let row = json!({"team_id": world.team.id, "uuid": uuid, "event": "paid",
+            "distinct_id": "ann", "timestamp": received, "created_at": received,
+            "properties": "{}", "person_id": Uuid::from_u128(5), "person_properties": "{}",
+            "version": 1});
+        format!("{row}\n")
+    });
+    let insert = world.context.clickhouse.statement(
+        "INSERT INTO events (team_id, uuid, event, distinct_id, timestamp, created_at, \
+        properties, person_id, person_properties, version) FORMAT JSONEachRow",
+    );
+    let rows = rows.collect::<String>().into();
+    insert.insert(rows, None).await.unwrap();
+    for (format, files) in [("jsonl", 1), ("parquet", 3)] {
+        let new = json!({"name": format, "interval": "hour", "format": format, "bucket": "files",
+            "endpoint": server.uri(), "access_key_id": "k", "secret_access_key": "s"});
+        let made = world.ok("POST", "batch_exports", new).await;
+        let row = row(&world, made["id"].as_str().unwrap().parse().unwrap()).await;
+        let before = server.received_requests().await.unwrap().len();
+        let stop = CancellationToken::new();
+        let written = export::write(&world.context, &row, hour(9), hour(10), 2, &stop).await;
+        assert_eq!(written.unwrap().rows, 5);
+        let requests = server.received_requests().await.unwrap().split_off(before);
+        let sent: Vec<_> = requests
+            .iter()
+            .filter(|it| it.method.as_str() == "PUT")
+            .collect();
+        assert_eq!(sent.len(), files);
+        let paths: BTreeSet<_> = sent.iter().map(|it| it.url.path()).collect();
+        assert_eq!(paths.len(), files, "{paths:?}");
+        if format == "jsonl" {
+            let mut text = String::new();
+            let mut reader = flate2::read::GzDecoder::new(sent[0].body.as_slice());
+            std::io::Read::read_to_string(&mut reader, &mut text).unwrap();
+            let found: BTreeSet<String> = text
+                .lines()
+                .map(|it| serde_json::from_str::<Value>(it).unwrap()["uuid"].to_string())
+                .collect();
+            let all = uuids.iter().map(|uuid| json!(uuid).to_string()).collect();
+            assert_eq!((text.lines().count(), found), (5, all));
+        }
     }
 }
 

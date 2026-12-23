@@ -166,7 +166,8 @@ impl Gate {
         self.sleep(until.saturating_duration_since(now)).await
     }
 
-    async fn sleep(&self, time: Duration) -> Result<(), SourceError> {
+    /// Ends early when the operator interrupts.
+    pub async fn sleep(&self, time: Duration) -> Result<(), SourceError> {
         let sleep = async {
             tokio::time::sleep(time).await;
             Ok(())

@@ -22,12 +22,14 @@ pub struct Destination {
     pub disabled_reason: Option<String>,
     pub failures: i32,
     pub failing_since: Option<DateTime<Utc>>,
+    /// The other side asked for it.
+    pub paused_until: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
 pub const COLUMNS: &str = "id, team_id, name, description, template_id, inputs, secret_inputs, \
-    filters, enabled, disabled_reason, failures, failing_since, created_at, updated_at";
+    filters, enabled, disabled_reason, failures, failing_since, paused_until, created_at, updated_at";
 
 fn purpose(id: Uuid) -> String {
     format!("destination:{id}")

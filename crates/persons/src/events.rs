@@ -94,6 +94,32 @@ impl Alone {
     }
 }
 
+/// The same for other crates: as long as it exists, no job here changes stored events.
+pub struct EventsLock(Alone);
+
+impl EventsLock {
+    pub async fn wait(context: &Context, stop: &CancellationToken) -> Result<Self, JobError> {
+        let alone = Alone::wait(context, stop).await;
+        alone.map(Self).map_err(|error| error.0)
+    }
+
+    /// Everything that Postgres has about persons and groups is in ClickHouse after this.
+    pub async fn flush(&self, context: &Context) -> Result<(), JobError> {
+        let done = outbox::flush(&context.postgres, &context.clickhouse).await;
+        done.map_err(|error| Retry::from(error).0)
+    }
+
+    /// Runs a statement that changes stored rows.
+    pub async fn change(
+        &mut self,
+        statement: clickhouse::Statement<'_>,
+        stop: &CancellationToken,
+    ) -> Result<(), JobError> {
+        let done = self.0.change(statement, stop).await;
+        done.map_err(|error| error.0)
+    }
+}
+
 /// ClickHouse goes on with a change after the process that asked for it is gone.
 async fn end_earlier_changes(context: &Context, stop: &CancellationToken) -> Result<(), Retry> {
     #[derive(Deserialize)]
@@ -126,6 +152,16 @@ async fn end_earlier_changes(context: &Context, stop: &CancellationToken) -> Res
         pause(stop).await?;
     }
     Err("an earlier change of events is not finished".into())
+}
+
+/// Whether a job of the server is changing stored events at this moment.
+pub async fn are_changing(postgres: &sqlx::PgPool) -> Result<bool, sqlx::Error> {
+    // Given back when the statement ends.
+    let is_free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock_shared($1)")
+        .bind(LOCK)
+        .fetch_one(postgres)
+        .await?;
+    Ok(!is_free)
 }
 
 async fn pause(stop: &CancellationToken) -> Result<(), Retry> {

@@ -266,8 +266,9 @@ pub async fn insights(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
         section.warn("insights", kind, reason, Found::of(list));
     }
     for (kind, list) in &newer.0 {
-        let reason = "insights in a newer version of the query format than we know";
-        section.block("insights", kind, reason, Found::of(list));
+        let reason = "insights in a newer version of the query format than we know. They are kept \
+                      as they are, and may not show";
+        section.warn("insights", kind, reason, Found::of(list));
     }
     for (kind, list) in &legacy.0 {
         let reason = "insights only in the old filter format. They are converted, and may be blank \
@@ -328,7 +329,8 @@ fn json_in(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<Value>, s
 }
 
 const UNREADABLE: &str = "have JSON that this program cannot read: a number above 1e308, or more \
-                          than 128 levels. They cannot be converted";
+                          than 128 levels. They cannot be converted and would be lost: repair them \
+                          at the source, or accept it";
 
 fn note_filters(value: &Value, id: i64, operators: &mut Tally, types: &mut Tally) {
     let mut found = Vec::new();
@@ -546,9 +548,15 @@ pub async fn flags(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErro
         (
             FORM_TWO,
             true,
-            "flags with filters in version 2 (rules), which the new instance does not evaluate",
+            "flags with filters in version 2 (rules), which the new instance does not evaluate. Apps \
+             would get no value: change them to the usual form at the source, or accept it",
         ),
-        (FORM_ODD, true, "flags whose filters have an unknown form"),
+        (
+            FORM_ODD,
+            true,
+            "flags whose filters have an unknown form. Apps would get no value: save them again at \
+             the source, or accept it",
+        ),
         (
             FORM_COLUMN,
             false,
@@ -580,7 +588,7 @@ pub async fn flags(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErro
     let odd = odd.chain(values.0.iter().map(|(name, list)| (name.clone(), list)));
     for (what, list) in odd {
         let reason = "flags with a condition that the new instance does not know. Users could get \
-                      another value";
+                      another value: change the condition at the source, or accept it";
         section.block(
             "flags",
             &format!("{what}: {}", ids(list)),
@@ -979,7 +987,8 @@ pub async fn cohorts(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
         }
     }
     for (kind, list) in &odd.0 {
-        let reason = "cohorts with a condition that the new instance does not know";
+        let reason = "cohorts with a condition that the new instance does not know. Flags that use \
+                      them would give other values: change the condition, or accept it";
         section.block(
             "cohorts",
             &format!("{kind}: {}", ids(list)),

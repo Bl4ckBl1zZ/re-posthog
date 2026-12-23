@@ -8,6 +8,7 @@ export type InstanceStatus = Schemas['InstanceStatus']
 export type Job = Schemas['Job']
 export type JobCount = Schemas['JobCount']
 export type JobState = Schemas['JobState']
+export type Deletion = Schemas['DataDeletion']
 
 export const statusQuery = queryOptions({
   queryKey: ['instance', 'status'],
@@ -34,3 +35,14 @@ export const jobsQuery = (state: JobState, kind: string | undefined) =>
 
 export const retryJob = (id: number) => unwrap(api.POST('/api/instance/jobs/{id}/retry', { params: { path: { id } } }))
 export const cancelJob = (id: number) => unwrap(api.POST('/api/instance/jobs/{id}/cancel', { params: { path: { id } } }))
+
+/** Projects, environments and organisations whose data goes or is gone, newest first. */
+export const deletionsQuery = queryOptions({
+  queryKey: ['instance', 'deletions'],
+  queryFn: async ({ signal }) => (await unwrap(api.GET('/api/instance/deletions', { signal }))).results,
+  refetchInterval: 15_000,
+})
+
+/** Brings all of it back. The server refuses that once the data is being deleted. */
+export const cancelDeletion = (id: number) =>
+  unwrap(api.POST('/api/instance/deletions/{id}/cancel', { params: { path: { id } } }))

@@ -431,7 +431,7 @@ async fn copy_to_project(
     headers: HeaderMap,
     Input(copying): Input<CopyingTo>,
 ) -> Result<(StatusCode, Json<ExperimentView>), ApiError> {
-    let source = access(&context, &headers, team, false).await?;
+    let source = access(&context, &headers, team, true).await?;
     let target = access(&context, &headers, copying.target_team_id, true).await?;
     if source.team.id == target.team.id {
         let detail = "Choose another project, or duplicate the experiment.";

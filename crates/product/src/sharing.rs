@@ -420,7 +420,8 @@ async fn link(context: &Context, token: &str) -> Result<Link, ApiError> {
             ARRAY(SELECT id FROM shared_link_passwords p WHERE p.token = l.token) AS passwords
          FROM shared_links l WHERE token = $1 AND enabled
             AND (expires_at IS NULL OR expires_at > now())
-            AND num_nonnulls(dashboard_id, insight_id) = 1",
+            AND num_nonnulls(dashboard_id, insight_id) = 1
+            AND team_id IN (SELECT id FROM live_teams)",
     );
     let found = found.bind(token).fetch_optional(&context.postgres).await?;
     found.ok_or(ApiError::NotFound)

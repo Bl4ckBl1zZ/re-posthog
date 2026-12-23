@@ -535,7 +535,7 @@ impl JobHandler for Schedule {
         // Members of static cohorts change when persons are merged or deleted.
         let due: Vec<(i64, i64, i64)> = sqlx::query_as(
             "SELECT c.id, t.id, coalesce(k.duration_ms, 1000) FROM cohorts c
-             JOIN teams t ON t.project_id = c.project_id
+             JOIN live_teams t ON t.project_id = c.project_id
              LEFT JOIN cohort_calculations k ON k.cohort_id = c.id AND k.team_id = t.id
              CROSS JOIN LATERAL (
                  SELECT greatest(k.calculated_at, k.last_error_at, k.started_at) AS last

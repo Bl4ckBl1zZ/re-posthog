@@ -47,7 +47,19 @@ impl Default for Limits {
     }
 }
 
+/// For queries that read the whole JSON of the events, which is most of the table.
+const JSON_TIMEOUT: Duration = Duration::from_secs(180);
+
 impl Limits {
+    /// Some properties are only in the whole JSON, and half a year of it takes longer than
+    /// other queries may.
+    fn for_query(mut self, query: &Compiled) -> Self {
+        if self.timeout == Self::default().timeout && query.sql.contains("r.properties") {
+            self.timeout = JSON_TIMEOUT;
+        }
+        self
+    }
+
     fn settings(&self) -> [(&'static str, u64); 24] {
         [
             ("max_execution_time", self.timeout.as_secs().max(1)),
@@ -218,6 +230,7 @@ pub(crate) async fn fetch<H: Send + 'static>(
     limits: Limits,
     hold: H,
 ) -> Result<Bytes, RunError> {
+    let limits = limits.for_query(query);
     let id = Uuid::new_v4().to_string();
     let statement = statement(database, query, limits, "JSONCompact", &id)
         // ClickHouse does not count a result that it makes in one piece.
@@ -267,6 +280,7 @@ pub(crate) async fn walk<H: Send + 'static>(
             Self::ClickHouse(error)
         }
     }
+    let limits = limits.for_query(query);
     let id = Uuid::new_v4().to_string();
     let statement = statement(database, query, limits, "JSONCompactEachRow", &id)
         .setting("http_write_exception_in_output_format", 0);

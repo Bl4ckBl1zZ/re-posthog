@@ -109,11 +109,17 @@ impl Plan {
             Ok(message) => message,
             Err(error) => return Failure::lasting(error).into(),
         };
-        match sender() {
-            Ok(sender) => sender.send(&context.config, &message).await,
-            Err(_) => Failure::temporary("This server cannot send requests now.").into(),
-        }
+        sender().send(&context.config, &message).await
     }
+}
+
+/// What the result of one delivery means for the others.
+enum Next {
+    Go,
+    /// The other side wants no requests until then.
+    Wait(DateTime<Utc>),
+    /// The destination is off.
+    End,
 }
 
 fn retry(error: impl std::fmt::Display) -> JobError {
@@ -156,6 +162,10 @@ async fn deliver(context: &Context, id: Uuid, stop: &CancellationToken) -> Resul
     let Some(destination) = destination else {
         return Ok(());
     };
+    if let Some(until) = destination.paused_until.filter(|until| *until > Utc::now()) {
+        context.jobs.enqueue(deliver_job(id, Some(until))).await?;
+        return Ok(());
+    }
     let Some(team) = context.teams.by_id(destination.team_id).await? else {
         return Ok(());
     };
@@ -175,7 +185,12 @@ async fn deliver(context: &Context, id: Uuid, stop: &CancellationToken) -> Resul
 
     let started = Instant::now();
     let mut in_a_row = 0;
-    while started.elapsed() < RUN && !stop.is_cancelled() && in_a_row < PAUSED_AFTER {
+    let mut paused: Option<DateTime<Utc>> = None;
+    while started.elapsed() < RUN
+        && !stop.is_cancelled()
+        && in_a_row < PAUSED_AFTER
+        && paused.is_none()
+    {
         let due: Vec<Delivery> = sqlx::query_as(
             "SELECT id, event_uuid, event, event_timestamp, event_data, attempts,
                  attempts > 0 AND error IS NULL AS is_interrupted
@@ -228,9 +243,14 @@ async fn deliver(context: &Context, id: Uuid, stop: &CancellationToken) -> Resul
             let (delivery, outcome, took) = sent?;
             let is_failure = outcome.as_ref().is_some_and(|it| it.error.is_some());
             in_a_row = if is_failure { in_a_row + 1 } else { 0 };
-            is_off |= finish(context, plan, &delivery, outcome, took).await?;
+            match finish(context, plan, &delivery, outcome, took).await? {
+                Next::Go => {}
+                Next::Wait(until) => paused = paused.max(Some(until)),
+                Next::End => is_off = true,
+            }
             // The rest is sent later, in the order in which it came.
-            if is_off || in_a_row >= PAUSED_AFTER || stop.is_cancelled() {
+            let is_stopped = stop.is_cancelled() || paused.is_some();
+            if is_off || in_a_row >= PAUSED_AFTER || is_stopped {
                 is_over.store(true, Relaxed);
             }
         }
@@ -250,6 +270,7 @@ async fn deliver(context: &Context, id: Uuid, stop: &CancellationToken) -> Resul
             true => Utc::now() + chrono::Duration::seconds(60),
             false => Utc::now(),
         };
+        let earliest = paused.unwrap_or(earliest);
         let job = deliver_job(id, Some(next.max(earliest)));
         context.jobs.enqueue(job).await?;
     }
@@ -279,14 +300,14 @@ async fn attempt(
     Ok(plan.send(context, event).await)
 }
 
-/// Stores the result. True if the destination was switched off by it.
+/// Stores the result.
 async fn finish(
     context: &Context,
     plan: &Plan,
     delivery: &Delivery,
     outcome: Option<Outcome>,
     took: Duration,
-) -> Result<bool, ApiError> {
+) -> Result<Next, ApiError> {
     let (postgres, id) = (&context.postgres, plan.id);
     let Some(outcome) = outcome else {
         sqlx::query(
@@ -296,8 +317,13 @@ async fn finish(
         .bind(delivery.id)
         .execute(postgres)
         .await?;
-        return Ok(false);
+        return Ok(Next::Go);
     };
+    // It says when to come back, so this is no attempt. It is about all requests: more of
+    // them would only make the wait longer.
+    let asked = outcome.error.as_ref().and_then(|error| error.retry_after);
+    let wait = asked.filter(|_| outcome.status_code == Some(429));
+    let wait = wait.map(|wait| wait.max(Duration::from_secs(1)).as_secs_f64());
     // A second message that nobody can tell from the first is worse than one that is
     // missing and shown as failed.
     let in_doubt = outcome
@@ -313,6 +339,7 @@ async fn finish(
     });
     let status = match (&outcome.error, delay) {
         (None, _) => "sent",
+        (Some(_), _) if wait.is_some() => "pending",
         (Some(_), Some(_)) => "pending",
         (Some(_), None) => "failed",
     };
@@ -329,15 +356,16 @@ async fn finish(
     sqlx::query(
         "UPDATE destination_deliveries SET status = $2,
              next_at = now() + make_interval(secs => $3), status_code = $4, error = $5,
-             duration_ms = $6, finished_at = CASE WHEN $2 <> 'pending' THEN now() END
+             duration_ms = $6, attempts = coalesce($7, attempts), finished_at = CASE WHEN $2 <> 'pending' THEN now() END
          WHERE id = $1",
     )
     .bind(delivery.id)
     .bind(status)
-    .bind(delay.unwrap_or(0) as f64)
+    .bind(wait.unwrap_or(delay.unwrap_or(0) as f64))
     .bind(outcome.status_code.map(i32::from))
     .bind(error)
     .bind(took.as_millis() as i32)
+    .bind(wait.map(|_| delivery.attempts))
     .execute(postgres)
     .await?;
     if outcome.error.is_none() {
@@ -349,23 +377,34 @@ async fn finish(
         .bind(id)
         .execute(postgres)
         .await?;
-        return Ok(false);
+        return Ok(Next::Go);
     }
     COUNTERS.failed.fetch_add(1, Relaxed);
-    let (failures, since): (i32, DateTime<Utc>) = sqlx::query_as(
+    if outcome.status_code == Some(410) {
+        let reason = "The other side says that this address is not used any more (status 410).";
+        switch_off(postgres, id, reason).await?;
+        return Ok(Next::End);
+    }
+    type Row = (i32, DateTime<Utc>, Option<DateTime<Utc>>);
+    let (failures, since, paused): Row = sqlx::query_as(
         "UPDATE destinations SET failures = failures + 1,
-             failing_since = coalesce(failing_since, now())
-         WHERE id = $1 RETURNING failures, failing_since",
+             failing_since = coalesce(failing_since, now()),
+             paused_until = greatest(paused_until, now() + make_interval(secs => $2))
+         WHERE id = $1 RETURNING failures, failing_since, paused_until",
     )
     .bind(id)
+    .bind(wait)
     .fetch_one(postgres)
     .await?;
     if failures < MOST_FAILURES || Utc::now() - since < FAILING {
-        return Ok(false);
+        return Ok(match (wait, paused) {
+            (Some(_), Some(until)) => Next::Wait(until),
+            _ => Next::Go,
+        });
     }
     let reason = format!("The last {failures} attempts failed.");
     switch_off(postgres, id, &reason).await?;
-    Ok(true)
+    Ok(Next::End)
 }
 
 pub struct CleanUp;
@@ -403,7 +442,8 @@ impl JobHandler for CleanUp {
         }
         // Deliveries whose job was lost, for example because it failed too often.
         let waiting: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM destinations d WHERE enabled AND deleted_at IS NULL AND EXISTS (
+            "SELECT id FROM destinations d WHERE enabled AND deleted_at IS NULL
+                 AND team_id IN (SELECT id FROM live_teams) AND EXISTS (
                  SELECT FROM destination_deliveries
                  WHERE destination_id = d.id AND status = 'pending'
                      AND next_at < now() - interval '10 minutes')",

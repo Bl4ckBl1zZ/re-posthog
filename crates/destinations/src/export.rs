@@ -8,11 +8,12 @@ use std::io::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
+use app_core::clickhouse::Statement;
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
 use app_core::jobs::{JobError, JobHandler, NewJob};
-use app_core::outgoing::client;
+use app_core::network::{Client, PRIVATE, Redirects, is_refused};
 use app_core::secrets::Secrets;
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -20,18 +21,25 @@ use chrono::{DateTime, Utc};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use object_store::aws::{AmazonS3, AmazonS3Builder};
-use object_store::client::{HttpClient, HttpConnector};
+use object_store::client::{
+    HttpClient, HttpConnector, HttpError, HttpErrorKind, HttpRequest, HttpResponse, HttpService,
+};
 use object_store::path::Path;
-use object_store::{ClientOptions, ObjectStoreExt as _, WriteMultipart};
+use object_store::{ClientOptions, ObjectStoreExt as _, RetryConfig, WriteMultipart};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const RUN: &str = "exports.run";
-/// For one file.
+/// For the answer to one query, which waits while the store is slow.
 const TIMEOUT: Duration = Duration::from_secs(2 * 3600);
+/// The most that the read user may ask for. A file with more rows than `PART_ROWS` is
+/// read with several queries, so that none comes near it.
+const QUERY_SECONDS: u64 = 300;
+pub const PART_ROWS: u64 = 500_000;
 const PART: usize = 8 << 20;
+const ABORT: Duration = Duration::from_secs(3);
 /// Time for events that were received at the end of the hour to get into the log.
 const MARGIN: chrono::Duration = chrono::Duration::seconds(60);
 const MOST_ATTEMPTS: i32 = 8;
@@ -115,19 +123,21 @@ pub fn floor(time: DateTime<Utc>, interval: &str) -> DateTime<Utc> {
 }
 
 /// Refuses private addresses, like all requests to places that users choose.
-#[derive(Debug)]
-struct Guarded {
-    allow_private: bool,
-}
+#[derive(Debug, Clone)]
+struct Guarded(Client);
 
 impl HttpConnector for Guarded {
     fn connect(&self, _options: &ClientOptions) -> object_store::Result<HttpClient> {
-        let client = client(self.allow_private, Duration::from_secs(300));
-        let client = client.map_err(|error| object_store::Error::Generic {
-            store: "S3",
-            source: Box::new(error),
-        })?;
-        Ok(HttpClient::new(client))
+        Ok(HttpClient::new(self.clone()))
+    }
+}
+
+#[async_trait]
+impl HttpService for Guarded {
+    async fn call(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        let refused = |why: String| HttpError::new_boxed(HttpErrorKind::InvalidRequest, why.into());
+        let (client, _) = self.0.to(&request.uri().to_string()).map_err(refused)?;
+        client.call(request).await
     }
 }
 
@@ -137,10 +147,12 @@ pub fn store(
     credentials: &Credentials,
 ) -> Result<AmazonS3, String> {
     let endpoint = export.endpoint.as_deref();
-    let allow_private = context.config.allow_private_network;
+    let network = context.config.network();
     if let Some(endpoint) = endpoint {
-        app_core::outgoing::check_url(endpoint, allow_private)?;
+        network.check(endpoint)?;
     }
+    let client = network.client(Duration::from_secs(300), Redirects::Refused);
+    let client = client.map_err(|_| "This server cannot send requests now.".to_owned())?;
     let is_plain = endpoint.is_some_and(|endpoint| endpoint.starts_with("http://"));
     let mut builder = AmazonS3Builder::new()
         .with_bucket_name(&export.bucket)
@@ -148,7 +160,13 @@ pub fn store(
         .with_access_key_id(&credentials.access_key_id)
         .with_secret_access_key(&credentials.secret_access_key)
         .with_allow_http(is_plain)
-        .with_http_connector(Guarded { allow_private });
+        .with_http_connector(Guarded(client))
+        // The job tries the whole file again.
+        .with_retry(RetryConfig {
+            max_retries: 4,
+            retry_timeout: Duration::from_secs(60),
+            ..RetryConfig::default()
+        });
     if let Some(endpoint) = endpoint {
         builder = builder
             .with_endpoint(endpoint)
@@ -161,12 +179,8 @@ pub fn store(
 /// its signature.
 pub fn describe(error: &object_store::Error) -> String {
     use object_store::Error;
-    let mut cause: Option<&dyn std::error::Error> = Some(error);
-    while let Some(inner) = cause {
-        if inner.to_string() == app_core::outgoing::PRIVATE {
-            return app_core::outgoing::PRIVATE.into();
-        }
-        cause = inner.source();
+    if is_refused(error) {
+        return PRIVATE.into();
     }
     let code = |text: &str| {
         let start = text.find("<Code>")? + 6;
@@ -245,7 +259,8 @@ impl JobHandler for Schedule {
 pub async fn schedule(context: &Context, now: DateTime<Utc>) -> Result<(), ApiError> {
     let sql = format!(
         "SELECT {COLUMNS} FROM batch_exports
-         WHERE enabled AND deleted_at IS NULL AND exported_until < $1"
+         WHERE enabled AND deleted_at IS NULL AND exported_until < $1
+             AND team_id IN (SELECT id FROM live_teams)"
     );
     let due: Vec<Export> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(now - chrono::Duration::hours(1))
@@ -328,14 +343,11 @@ impl JobHandler for Run {
     ) -> Result<(), JobError> {
         let id = payload["run"].as_i64();
         let id = id.ok_or_else(|| JobError::Fatal("payload".into()))?;
-        match stop.run_until_cancelled(run(context, id)).await {
-            Some(result) => result,
-            None => Err(retry("stopped")),
-        }
+        run(context, id, &stop).await
     }
 }
 
-async fn run(context: &Context, id: i64) -> Result<(), JobError> {
+async fn run(context: &Context, id: i64, stop: &CancellationToken) -> Result<(), JobError> {
     let postgres = &context.postgres;
     let started: Option<(Uuid, DateTime<Utc>, DateTime<Utc>, i32)> = sqlx::query_as(
         "UPDATE batch_export_runs SET status = 'running', attempts = attempts + 1
@@ -357,7 +369,7 @@ async fn run(context: &Context, id: i64) -> Result<(), JobError> {
     let Some(export) = export else {
         return Ok(());
     };
-    let error = match write(context, &export, from, to).await {
+    let error = match write(context, &export, from, to, PART_ROWS, stop).await {
         Ok(written) => {
             COUNTERS.done.fetch_add(1, Relaxed);
             sqlx::query(
@@ -375,6 +387,17 @@ async fn run(context: &Context, id: i64) -> Result<(), JobError> {
         }
         Err(error) => error,
     };
+    if stop.is_cancelled() {
+        // It is not to blame for that.
+        sqlx::query(
+            "UPDATE batch_export_runs SET status = 'waiting', attempts = attempts - 1 WHERE id = $1",
+        )
+        .bind(id)
+        .execute(postgres)
+        .await
+        .map_err(retry)?;
+        return Err(retry("stopped"));
+    }
     COUNTERS.failed.fetch_add(1, Relaxed);
     let is_last = attempts >= MOST_ATTEMPTS;
     sqlx::query(
@@ -425,91 +448,188 @@ fn select(columns: &str) -> String {
     format!("SELECT {columns} FROM events WHERE {CONDITION} AND NOT historical_migration")
 }
 
+/// From a time to just before another.
+type Span = (DateTime<Utc>, DateTime<Utc>);
+
+/// The minutes from `from` to `to` in groups of up to `most` events, and their number.
+/// A minute with more is a group of its own.
+async fn parts(
+    context: &Context,
+    export: &Export,
+    (from, to): Span,
+    most: u64,
+) -> Result<(Vec<Span>, u64), app_core::clickhouse::Error> {
+    #[derive(Deserialize)]
+    struct Minute {
+        minute: i64,
+        events: u64,
+    }
+    let columns = "toUnixTimestamp(toStartOfMinute(created_at)) AS minute, count() AS events";
+    let sql = format!("{} GROUP BY minute ORDER BY minute", select(columns));
+    let statement = ask(context, export, (from, to), sql);
+    let statement = statement.setting("output_format_json_quote_64bit_integers", 0);
+    let mut parts = vec![];
+    let (mut start, mut in_part, mut rows) = (from, 0, 0);
+    for Minute { minute, events } in statement.rows().await? {
+        let minute = DateTime::from_timestamp(minute, 0).unwrap_or(from);
+        if in_part > 0 && in_part + events > most && minute > start {
+            parts.push((start, minute));
+            (start, in_part) = (minute, 0);
+        }
+        in_part += events;
+        rows += events;
+    }
+    parts.push((start, to));
+    Ok((parts, rows))
+}
+
+fn ask<'a>(context: &'a Context, export: &Export, (from, to): Span, sql: String) -> Statement<'a> {
+    context
+        .clickhouse_read
+        .statement(sql)
+        .param("team", export.team_id)
+        .param("from", from.timestamp_micros())
+        .param("to", to.timestamp_micros())
+        .param_array("include", &export.include_events)
+        .param_array("exclude", &export.exclude_events)
+        .timeout(TIMEOUT)
+        .setting("max_execution_time", QUERY_SECONDS)
+        .setting("max_threads", 2)
+}
+
+fn unreadable(export: &Export, error: &app_core::clickhouse::Error) -> String {
+    tracing::warn!(%error, export = %export.id, "an export cannot read events");
+    "The events could not be read. It is tried again.".to_owned()
+}
+
+fn stopped() -> String {
+    "The server stopped.".to_owned()
+}
+
+/// Parquet files cannot be joined, so each part becomes a file. The parts of a JSON file
+/// follow each other in one.
 pub async fn write(
     context: &Context,
     export: &Export,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
+    part_rows: u64,
+    stop: &CancellationToken,
 ) -> Result<Written, String> {
     let credentials = Credentials::open(&context.secrets, export)?;
     let store = store(context, export, &credentials)?;
-    let file = file_name(export, from, to);
-    let path = Path::parse(&file).map_err(|_| "The folder is not valid.".to_owned())?;
-    let failed = |error: app_core::clickhouse::Error| {
-        tracing::warn!(%error, export = %export.id, "an export cannot read events");
-        "The events could not be read. It is tried again.".to_owned()
-    };
-    let ask = |sql: String| {
-        context
-            .clickhouse_read
-            .statement(sql)
-            .param("team", export.team_id)
-            .param("from", from.timestamp_micros())
-            .param("to", to.timestamp_micros())
-            .param_array("include", &export.include_events)
-            .param_array("exclude", &export.exclude_events)
-            .timeout(TIMEOUT)
-            .setting("max_threads", 2)
-    };
-    let count = ask(select("count()")).execute().await.map_err(failed)?;
-    let rows: u64 = String::from_utf8_lossy(&count).trim().parse().unwrap_or(0);
+    let name = file_name(export, from, to);
+    let parts = parts(context, export, (from, to), part_rows);
+    let parts = stop.run_until_cancelled(parts).await.ok_or_else(stopped)?;
+    let (parts, rows) = parts.map_err(|error| unreadable(export, &error))?;
+    let mut file = name.clone();
+    let mut bytes = 0;
+    if export.format == "parquet" {
+        for (index, part) in parts.iter().enumerate() {
+            let name = match index {
+                0 => name.clone(),
+                _ => part_name(&name, index + 1),
+            };
+            bytes += write_file(context, export, &store, &name, &[*part], stop).await?;
+        }
+        if parts.len() > 1 {
+            file = format!("{name} and {} more", parts.len() - 1);
+        }
+    } else {
+        bytes = write_file(context, export, &store, &name, &parts, stop).await?;
+    }
+    Ok(Written { rows, bytes, file })
+}
 
+/// `a.parquet` to `a.part-2.parquet`.
+fn part_name(name: &str, number: usize) -> String {
+    let stem = name.strip_suffix(".parquet").unwrap_or(name);
+    format!("{stem}.part-{number}.parquet")
+}
+
+/// The number of bytes in the file.
+async fn write_file(
+    context: &Context,
+    export: &Export,
+    store: &AmazonS3,
+    name: &str,
+    parts: &[Span],
+    stop: &CancellationToken,
+) -> Result<u64, String> {
+    let path = Path::parse(name).map_err(|_| "The folder is not valid.".to_owned())?;
+    let upload = store.put_multipart(&path).await;
+    let upload = upload.map_err(|error| describe(&error))?;
+    // Parts of a file that is never finished stay in the store, and cost money. An upload
+    // aborts only when it is told to, so every way out does that.
+    let mut upload = WriteMultipart::new_with_chunk_size(upload, PART);
+    let filled = stop.run_until_cancelled(fill(context, export, &mut upload, parts));
+    let filled = filled.await.unwrap_or_else(|| Err(stopped()));
+    match filled {
+        Ok(bytes) => {
+            upload.finish().await.map_err(|error| describe(&error))?;
+            Ok(bytes)
+        }
+        Err(error) => {
+            // A server that stops has only some seconds.
+            let _ = tokio::time::timeout(ABORT, upload.abort()).await;
+            Err(error)
+        }
+    }
+}
+
+async fn fill(
+    context: &Context,
+    export: &Export,
+    upload: &mut WriteMultipart,
+    parts: &[Span],
+) -> Result<u64, String> {
     let is_parquet = export.format == "parquet";
     let columns = "toString(uuid) AS uuid, event, distinct_id, timestamp, \
         created_at AS received_at, properties, elements_chain, toString(person_id) AS person_id, \
         person_properties, session_id, team_id";
     let format = if is_parquet { "Parquet" } else { "JSONEachRow" };
-    let mut statement = ask(format!("{} FORMAT {format}", select(columns)));
-    statement = match is_parquet {
-        true => statement
-            .setting("output_format_parquet_string_as_string", 1)
-            .setting("output_format_parquet_row_group_size_bytes", 64 << 20)
-            .setting("output_format_parquet_compression_method", "zstd"),
-        false => statement
-            .setting("output_format_json_quote_64bit_integers", 0)
-            .setting("date_time_output_format", "iso"),
-    };
-    let mut answer = statement.read().await.map_err(failed)?;
-
-    let upload = store.put_multipart(&path).await;
-    let upload = upload.map_err(|error| describe(&error))?;
-    // Aborts by itself only when it is told to, so every way out does that.
-    let mut upload = WriteMultipart::new_with_chunk_size(upload, PART);
+    let sql = format!("{} FORMAT {format}", select(columns));
+    let broken = |_| "The file cannot be compressed.".to_owned();
     let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
     let mut bytes = 0;
-    let result = loop {
-        let part = match answer.part().await {
-            Ok(Some(part)) => part,
-            Ok(None) => break Ok(()),
-            Err(error) => break Err(failed(error)),
+    for part in parts {
+        let statement = ask(context, export, *part, sql.clone());
+        let statement = match is_parquet {
+            true => statement
+                .setting("output_format_parquet_string_as_string", 1)
+                .setting("output_format_parquet_row_group_size_bytes", 64 << 20)
+                .setting("output_format_parquet_compression_method", "zstd"),
+            false => statement
+                .setting("output_format_json_quote_64bit_integers", 0)
+                .setting("date_time_output_format", "iso"),
         };
-        let part = if is_parquet {
-            part
-        } else {
-            if gzip.write_all(&part).is_err() {
-                break Err("The file cannot be compressed.".into());
-            }
-            Bytes::from(std::mem::take(gzip.get_mut()))
-        };
-        bytes += part.len() as u64;
-        upload.write(&part);
-        if let Err(error) = upload.wait_for_capacity(3).await {
-            break Err(describe(&error));
+        let mut answer = statement
+            .read()
+            .await
+            .map_err(|error| unreadable(export, &error))?;
+        while let Some(data) = answer
+            .part()
+            .await
+            .map_err(|error| unreadable(export, &error))?
+        {
+            let data = if is_parquet {
+                data
+            } else {
+                gzip.write_all(&data).map_err(broken)?;
+                Bytes::from(std::mem::take(gzip.get_mut()))
+            };
+            bytes += data.len() as u64;
+            upload.write(&data);
+            let room = upload.wait_for_capacity(3).await;
+            room.map_err(|error| describe(&error))?;
         }
-    };
-    if let Err(error) = result {
-        let _ = upload.abort().await;
-        return Err(error);
     }
     if !is_parquet {
-        let rest = gzip
-            .finish()
-            .map_err(|_| "The file cannot be compressed.".to_owned())?;
+        let rest = gzip.finish().map_err(broken)?;
         bytes += rest.len() as u64;
         upload.write(&rest);
     }
-    upload.finish().await.map_err(|error| describe(&error))?;
-    Ok(Written { rows, bytes, file })
+    Ok(bytes)
 }
 
 /// Writes and deletes a small file.

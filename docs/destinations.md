@@ -24,8 +24,8 @@ Code: `crates/destinations`, `web/src/features/destinations`, tables in migratio
   is sent when it is switched on again.
 - Deliveries are kept for 7 days, also those that wait.
 
-Private addresses are refused when an address is saved, and when its name is looked up, unless
-`ALLOW_PRIVATE_NETWORK` is set. Redirects are not followed. E-mail needs `SMTP_URL`. Secrets are
+Private addresses are refused, see [configuration.md](configuration.md#requests-to-other-servers).
+Redirects are not followed. E-mail needs `SMTP_URL`. Secrets are
 encrypted, never shown again, and have to be entered again when the address changes to another server.
 
 ## Events of error tracking
@@ -65,7 +65,8 @@ chat services, values are escaped, so that an event cannot mention everybody.
 
 ## Batch exports
 One file in S3 for each hour or day in UTC: `<folder>/2026/12/22/13/<from>--<to>.parquet`, or
-`.jsonl.gz`. An event is in the file of the time when it was received. JSON columns are text.
+`.jsonl.gz`. Parquet of more than about 500,000 events is in several files, with `.part-2.parquet`
+and so on. An event is in the file of the time when it was received. JSON columns are text.
 
 - A file is written once ingestion has stored everything that was received in its time. Events that
   were set aside because their project kept failing can be missing: export that day again.
@@ -73,3 +74,6 @@ One file in S3 for each hour or day in UTC: `<folder>/2026/12/22/13/<from>--<to>
 - A run is tried 8 times. After 5 runs in a row that failed, the export is switched off. Switched on
   again, it writes the files that are missing.
 - Events copied from another instance are left out.
+- A run that fails or is stopped removes what it has uploaded. A server that is killed cannot do that:
+  give the bucket a lifecycle rule that aborts multipart uploads that are not finished after a day.
+- Files from before a change of the format or the folder stay where they are.

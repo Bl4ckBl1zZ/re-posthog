@@ -203,3 +203,105 @@ reason = "PostHog subtracts seconds since 1970 as floating point numbers, which 
 path = "dashboards/tile funnel*/*/median_conversion_time"
 near = 1e-8
 reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+# The fourth snapshot, questions of wide.py.
+
+[[accept]]
+path = "wide/*/rows/average_conversion_time"
+within = 1e-6
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "wide/*/rows/median_conversion_time"
+within = 1e-6
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "wide/*/rows/*/average_conversion_time"
+within = 1e-6
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "wide/*/rows/*/median_conversion_time"
+within = 1e-6
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "wide/*/rows/*/*/average_conversion_time"
+within = 1e-6
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "wide/*/rows/*/*/median_conversion_time"
+within = 1e-6
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "random/*/rows/average_conversion_time"
+within = 1e-6
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "random/*/rows/median_conversion_time"
+within = 1e-6
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "random/*/rows/*/average_conversion_time"
+within = 1e-6
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "random/*/rows/*/median_conversion_time"
+within = 1e-6
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "random/*/rows/*/*/average_conversion_time"
+within = 1e-6
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "random/*/rows/*/*/median_conversion_time"
+within = 1e-6
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "wide/*/resolved_date_range/read_from"
+b = "(missing)"
+reason = "From where PostHog read events, for its own diagnosis. No chart shows it."
+
+[[accept]]
+path = "random/*/resolved_date_range/read_from"
+b = "(missing)"
+reason = "From where PostHog read events, for its own diagnosis. No chart shows it."
+
+[[accept]]
+path = "web/*/resolved_date_range"
+a = "(missing)"
+reason = "We also tell the period of web analytics, as both do for insights. PostHog leaves it out there."
+
+[[accept]]
+path = "web/*/resolved_compare_date_range"
+a = "(missing)"
+reason = "We also tell the period of web analytics, as both do for insights. PostHog leaves it out there."
+
+[[accept]]
+path = "people/*stickiness*/people"
+more = true
+reason = "With several series or a comparison, PostHog lists the people of all series and periods together (to_actors_query in stickiness_query_runner.py). We list those of the point that was clicked, as many as the chart says."
+
+[[accept]]
+path = "persons/*/properties/$os"
+sent = true
+reason = "The same as $current_url: stored only together with another change."
+
+[[accept]]
+path = "persons/*/properties/$viewport_height"
+sent = true
+reason = "The same as $current_url: stored only together with another change."
+
+[[accept]]
+path = "persons/*/properties/$viewport_width"
+sent = true
+reason = "The same as $current_url: stored only together with another change."

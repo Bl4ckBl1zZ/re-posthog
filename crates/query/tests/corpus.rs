@@ -298,6 +298,79 @@ async fn property_columns_say_the_same_as_the_json() {
     }
 }
 
+/// Those of the SDKs too, except for some that are large or that nobody filters by. The
+/// answers must be the same from wherever they come.
+#[tokio::test]
+async fn dollar_properties_say_the_same_as_the_json() {
+    let context = common::context().await;
+    let team = testing::new_team(&context).await.id;
+    let long = format!(r#"{{"$a": "{}"}}"#, "x".repeat(100_000));
+    let texts = [
+        r#"{"$a": "x", "a": "no", "$b": {"$a": "deep"}, "$raw_user_agent": "Mozilla/5.0"}"#,
+        r#"{"$a": 1.50, "$set": {"$a": "inner"}, "$insert_id": "id-1"}"#,
+        r#"{"$a": 12345678901234567890123, "$b": true, "$browser": {"name": "nested"}}"#,
+        r#"{"$a": null, "$b": [1, {"c": null}], "$raw_user_agent": null}"#,
+        r#"{"$a": "", "$raw_user_agent": ""}"#,
+        r#"{"$a": "q\"uo\\te\n\u00e9\u0000", "$q\"u.o": "odd", "$ключ": "é😀", "$": "only"}"#,
+        r#"{"$a": "first", "$a": "second"}"#,
+        r#"{"$\u0061": "escaped name"}"#,
+        r#"{"$feature/beta": "test", "$groups": {"company": "acme"}}"#,
+        long.as_str(),
+        "{}",
+        "[]",
+        "",
+        "not json",
+        r#"{"$a": "cut"#,
+    ];
+    let rows: Vec<_> = texts
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
+            let id = format!("{index:02}");
+            let mut row = event(team, "x", &id, "2024-03-01 09:00:00", json!({}));
+            row["properties"] = (*text).into();
+            row
+        })
+        .collect();
+    insert(&context.clickhouse, "events", &rows).await;
+    let env = Environment::new(team);
+    for (column, path) in [
+        ("p_dollar", vec!["$a"]),
+        ("p_dollar", vec!["$b"]),
+        ("p_dollar", vec!["$b", "$a"]),
+        ("p_dollar", vec!["$q\"u.o"]),
+        ("p_dollar", vec!["$ключ"]),
+        ("p_dollar", vec!["$"]),
+        ("p_dollar", vec!["$feature/beta"]),
+        ("p_dollar", vec!["$missing"]),
+        ("p_raw_user_agent", vec!["$raw_user_agent"]),
+        // These are not in the smaller JSON.
+        ("properties", vec!["$set", "$a"]),
+        ("properties", vec!["$insert_id"]),
+        ("properties", vec!["$groups", "company"]),
+        ("properties", vec!["$browser", "name"]),
+    ] {
+        let (mut own, mut whole) = ("properties".to_owned(), String::new());
+        for part in &path {
+            own += &format!(".`{part}`");
+            whole += &format!("'{part}', ");
+        }
+        let query = format!(
+            "SELECT {own}, JSONExtract(properties, {whole}'Nullable(String)') FROM events ORDER BY distinct_id"
+        );
+        let only = app_query::hogql::parse_query(&format!("SELECT {own} FROM events")).unwrap();
+        let only = app_query::hogql::compile(&only, &env, &Default::default()).unwrap();
+        assert!(only.sql.contains(&format!("r.{column}")), "{}", only.sql);
+        let found = common::run(&context, &env, &query).await.unwrap().rows;
+        assert_eq!(found.len(), texts.len());
+        for row in &found {
+            assert_eq!(row[0], row[1], "{path:?}");
+        }
+        let known = found.iter().filter(|row| !row[0].is_null()).count();
+        assert_eq!(known > 0, path != ["$missing"], "{path:?}");
+    }
+}
+
 /// Those of the team itself are in a smaller JSON. The answers must be the same.
 #[tokio::test]
 async fn custom_properties_say_the_same_as_the_json() {

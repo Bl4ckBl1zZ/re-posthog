@@ -569,7 +569,8 @@ async fn find_invite(db: impl sqlx::PgExecutor<'_>, token: &str) -> Result<Invit
         "SELECT i.organization_id, o.name AS organization_name, i.email, i.level,
              EXISTS (SELECT 1 FROM users u WHERE lower(u.email) = lower(i.email)) AS has_account
          FROM organization_invites i JOIN organizations o ON o.id = i.organization_id
-         WHERE i.token_hash = $1 AND i.expires_at > now()",
+         WHERE i.token_hash = $1 AND i.expires_at > now()
+             AND o.deletion_requested_at IS NULL",
     );
     let invite = invite.bind(sha256(token)).fetch_optional(db).await?;
     invite.ok_or(ApiError::NotFound)
@@ -1018,7 +1019,8 @@ pub async fn check_reset(
     let organizations = sqlx::query_as(
         "SELECT o.id, o.name, m.joined_at
          FROM organization_members m JOIN organizations o ON o.id = m.organization_id
-         WHERE m.user_id = $1 AND NOT $2 ORDER BY o.name, o.id",
+         WHERE m.user_id = $1 AND NOT $2 AND o.deletion_requested_at IS NULL
+         ORDER BY o.name, o.id",
     );
     let organizations = organizations.bind(link.user_id).bind(link.is_confirmed);
     Ok(Json(ResetInfo {
@@ -1175,10 +1177,8 @@ pub async fn complete_reset(
             if is_alone && !has_events {
                 let teams = accounts.team_tokens(&mut *own.db, None, Some(organization));
                 gone.extend(teams.await?);
-                sqlx::query("DELETE FROM organizations WHERE id = $1")
-                    .bind(organization)
-                    .execute(&mut *own.db)
-                    .await?;
+                let what = app_deletion::What::Organization(organization);
+                app_deletion::request(&mut own.db, what, Some(user_id)).await?;
                 left_organizations += 1;
                 deleted_organizations += 1;
                 continue;

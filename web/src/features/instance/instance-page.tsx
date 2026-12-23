@@ -28,6 +28,7 @@ import {
   retryJob,
   statusQuery,
 } from './api'
+import { Deletions } from './deletions'
 import { formatBytes, formatSeconds, warnings } from './values'
 
 const route = getRouteApi('/signed-in/project/$teamId/instance')
@@ -54,6 +55,7 @@ function Content() {
       ) : (
         <LoadingState />
       )}
+      <Deletions />
       <Jobs />
       <Panel
         title="Prometheus"

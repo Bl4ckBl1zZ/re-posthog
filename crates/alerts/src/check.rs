@@ -209,6 +209,7 @@ impl JobHandler for FindDue {
         let due: Vec<Uuid> = sqlx::query_scalar(
             "SELECT a.id FROM alerts a JOIN insights i ON i.id = a.insight_id
              WHERE a.enabled AND a.next_check_at <= now() AND i.deleted_at IS NULL
+                 AND a.team_id IN (SELECT id FROM live_teams)
                  AND (a.snoozed_until IS NULL OR a.snoozed_until <= now())
              ORDER BY a.next_check_at LIMIT $1",
         )

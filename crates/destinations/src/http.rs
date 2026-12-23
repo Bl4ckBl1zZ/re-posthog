@@ -6,6 +6,7 @@ use app_core::activity;
 use app_core::auth::{Scope, TeamAccess};
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
+use app_core::http::with_slash;
 use app_core::ids::TeamId;
 use app_core::outgoing::Outcome;
 use axum::Json;
@@ -33,13 +34,15 @@ const MOST: i64 = 200;
 const MAX_INPUTS: usize = 256 << 10;
 
 pub fn routes() -> OpenApiRouter<Context> {
-    OpenApiRouter::new()
-        .routes(routes!(list_templates))
-        .routes(routes!(list, create))
-        .routes(routes!(test))
-        .routes(routes!(get, update, delete))
-        .routes(routes!(deliveries))
-        .routes(routes!(retry))
+    let endpoints = [
+        routes!(list_templates),
+        routes!(list, create),
+        routes!(test),
+        routes!(get, update, delete),
+        routes!(deliveries),
+        routes!(retry),
+    ];
+    endpoints.into_iter().fold(OpenApiRouter::new(), with_slash)
 }
 
 type Inputs = Map<String, Value>;
@@ -352,7 +355,7 @@ fn prepare(
         let detail = "The address belongs to another server now. Enter the secrets again.";
         return Err(ApiError::invalid("inputs.url", detail));
     }
-    let checked = template.check(&new, context.config.allow_private_network);
+    let checked = template.check(&new, &context.config.network());
     let checked =
         checked.map_err(|(key, detail)| ApiError::invalid(&format!("inputs.{key}"), detail))?;
     Ok(checked
@@ -496,6 +499,7 @@ async fn update(
              disabled_reason = CASE WHEN $7 IS NULL THEN disabled_reason END,
              failures = CASE WHEN $8 THEN 0 ELSE failures END,
              failing_since = CASE WHEN $8 THEN NULL ELSE failing_since END,
+             paused_until = CASE WHEN $8 OR $9 THEN NULL ELSE paused_until END,
              updated_at = now()
          WHERE id = $1",
     )
@@ -507,6 +511,8 @@ async fn update(
     .bind(change.filters.map(Value::from))
     .bind(change.enabled)
     .bind(is_switched_on)
+    // It can be another address now.
+    .bind(fields.contains(&"inputs"))
     .execute(&mut *transaction)
     .await?;
     if is_switched_on {

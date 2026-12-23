@@ -294,16 +294,17 @@ async fn projects_and_environments() {
     assert_eq!(paged["results"][0]["id"], second["id"]);
     assert_eq!(paged["count"], 2);
 
-    // Two at the same time: one environment stays.
+    // Two at the same time: the first environment stays.
     let one = format!("/api/environments/{id}/");
     let two = format!("/api/environments/{}/", second["id"]);
     let (a, b) = tokio::join!(
         server.call(who, "DELETE", &one, Value::Null),
         server.call(who, "DELETE", &two, Value::Null),
     );
-    let mut statuses = [a.status.as_u16(), b.status.as_u16()];
-    statuses.sort_unstable();
-    assert_eq!(statuses, [204, 409]);
+    // The first one, because dashboards belong to it, or because it is the only one by now.
+    assert!([400, 409].contains(&a.status.as_u16()), "{}", a.body);
+    b.expect(204);
+    server.get(who, &one).await.expect(200);
     server
         .call(who, "DELETE", &path, Value::Null)
         .await
@@ -342,7 +343,7 @@ async fn environment_settings() {
         "cookieless_enabled": true, "drop_events_older_than_seconds": 3600,
         "event_retention_days": 400,
         "session_recording_opt_in": true, "replay_retention_days": 90,
-        "test_account_filters": [{ "key": "email" }], "path_cleaning_filters": [{ "alias": "x" }],
+        "test_account_filters": [{ "key": "email" }], "path_cleaning_filters": [{ "alias": "x", "regex": "\\d+" }],
         "app_urls": ["https://a.example"],
         "settings": { "autocapture_opt_out": true, "surveys_opt_in": true },
     });

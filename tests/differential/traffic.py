@@ -27,7 +27,7 @@ BATCH = 500
 WINDOW = ("2026-11-01", "2026-11-29")
 FULL = 20_000    # events up to this number are compared one by one
 SAMPLE = 50_000  # and about so many of the rest
-SENT = ("$current_url", "$pathname")  # see `sent` in accepted.toml
+SENT = ("$current_url", "$pathname", "$os", "$viewport_height", "$viewport_width")  # see `sent` in accepted.toml
 
 PATHS = ["/", "/pricing", "/docs", "/docs/install", "/signup", "/app", "/app/settings", "/café/日本語"]
 BROWSERS = ["Chrome", "Firefox", "Safari", "Edge"]

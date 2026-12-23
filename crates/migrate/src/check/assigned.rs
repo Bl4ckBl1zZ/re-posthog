@@ -250,8 +250,15 @@ pub async fn postgres(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
         if !matches!(fate, None | Some(Fate::Left(_) | Fate::MadeAgain)) {
             continue;
         }
+        // Those without an environment come with PostHog, nobody made them.
+        let shipped = ["posthog_dashboardtemplate", "posthog_datacolortheme"];
+        let own = if shipped.contains(&name.as_str()) && schema.main.has(&name, "team_id") {
+            "WHERE team_id IS NOT NULL"
+        } else {
+            ""
+        };
         let sql = format!(
-            "SELECT count(*) FROM (SELECT 1 FROM {path} LIMIT {}) t",
+            "SELECT count(*) FROM (SELECT 1 FROM {path} {own} LIMIT {}) t",
             ENOUGH + 1
         );
         let query = database.query(sql).time(ctx.config.limits.count_time);
@@ -277,7 +284,7 @@ pub async fn postgres(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
             None => {
                 if sounds_like_access(&name) && !is_technical(&name) {
                     let reason = "is not in our map and sounds like rules for access, which would \
-                                  be lost. Find out what it does";
+                                  be lost. Find out what it does, and accept it if nobody gets more rights without it";
                     section.block("tables", &name, reason, rows);
                 }
                 unknown.push((
