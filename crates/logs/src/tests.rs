@@ -583,7 +583,10 @@ async fn the_batches_of_exporters_are_taken() {
             ("/i/v1/logs", logs.into_bytes()),
         ] {
             let size = body.len();
-            let status = send(&s.context, path, token, body).await;
+            // As the collector does. Unpacked, one may have 8 MB.
+            let mut gzip = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
+            gzip.write_all(&body).unwrap();
+            let status = send(&s.context, path, token, gzip.finish().unwrap()).await;
             assert_eq!(
                 status, 200,
                 "{path}: {rows} rows with {attributes}, {size} bytes"

@@ -394,7 +394,7 @@ logs 96 MB, and events always have a quarter that no other kind can take.
   | | Largest upload, unpacked | And at most |
   |---|---|---|
   | Events, recordings | 25 MB, on `/i/v1/` 50 MB | 100,000 events or parts of a recording |
-  | Logs and spans | 16 MB | about 72 MB in memory: 8,192 rows with 20 attributes, as the OpenTelemetry Collector sends them, fit. With `send_batch_max_size: 8192` it never sends more |
+  | Logs and spans | 16 MB, and 8 MB as sent | about 72 MB in memory: 8,192 rows with 20 attributes, as the OpenTelemetry Collector sends them, fit. With `send_batch_max_size: 8192` it never sends more |
   | AI spans | 25 MB | 300,000 values, 1,000 spans |
   | Flags | 4 MB | 100,000 values |
   | MCP | 1 MB | 20,000 values |
