@@ -1,5 +1,5 @@
-"""Is the migration source still complete after a restart, and do all addresses
-in its credentials file work? Run it as:
+"""Is the migration source still complete after a restart? Checks the API and
+ClickHouse, not the direct Postgres and S3 addresses. Run it as:
 
     migration-source run -- python3 -I tests/reference/check_source.py
 """

@@ -20,8 +20,8 @@ Prefer `run`: it cannot be forgotten. One reference runs at a time; it holds a
 it in `dev run` or `dev slot`. Do your thinking with it stopped: write a script
 that records everything in one go.
 
-Starting takes about 1 min 45 s, `prepare` about 35 min. All services together use
-4.7 GB when idle and 6.4 GB under the differential runs; web 2 GB, worker 1.5 GB
+Starting takes 1.5 to 3 min, `prepare` about 35 min. All services together use
+4.7 GB when idle and up to 6.7 GB under the differential runs; web 2 GB, worker 1.5 GB
 and ClickHouse 0.7 GB are the largest. Container limits are peaks per service, so
 their sum (about 11 GB) is above the 7 GB that the slot reserves.
 
