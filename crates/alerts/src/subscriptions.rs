@@ -188,6 +188,7 @@ struct Shown {
 impl From<Shown> for Subscription {
     fn from(shown: Shown) -> Self {
         let record = shown.record;
+        let needs_address = record.target_type == "slack" && record.sealed_url.is_none();
         Self {
             summary: record.rule("").summary(),
             id: record.id,
@@ -216,7 +217,7 @@ impl From<Shown> for Subscription {
             created_by: shown.created_by_user,
             created_at: shown.created_at,
             integration_id: None,
-            needs_address: record.target_type == "slack" && record.sealed_url.is_none(),
+            needs_address,
             moved_note: record.moved_note,
         }
     }
