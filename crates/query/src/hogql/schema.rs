@@ -478,6 +478,8 @@ pub(crate) struct Shared<'a> {
     pub sessions: bool,
     /// See [`super::Compiled::finds_null`].
     pub finds_null: bool,
+    /// See [`super::Options::own_columns`].
+    pub own_columns: bool,
 }
 
 impl Shared<'_> {
@@ -1081,6 +1083,14 @@ impl TableUse {
             && let Some(found) = self.first_visit(shared, &row("properties"), first)
         {
             return Ok(found);
+        }
+        if shared.own_columns
+            && self.view == View::Events
+            && rest.is_empty()
+            && let Some(column) = [CUSTOM, DOLLAR].into_iter().find(|column| *column == first)
+        {
+            self.more.insert(column);
+            return Ok((row(column), Type::new(Base::String)));
         }
         let info = self
             .view

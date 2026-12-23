@@ -24,6 +24,7 @@ pub use error::{Error, Span};
 pub use functions::{is_aggregate, native_functions};
 pub use inputs::{Input, Inputs};
 pub use parser::{parse_column, parse_expr, parse_order_by, parse_query};
+pub(crate) use schema::PROPERTY_COLUMNS;
 pub use schema::{Action, Cohort, Environment, PropertyOwner, PropertyType};
 pub use sql::{Param, ParamValue, Params};
 pub(crate) use stack::with_stack;

@@ -200,6 +200,11 @@ fn other_tables_and_columns_are_refused() {
         "SELECT * FROM posthog.person_overrides",
         "SELECT expires_at FROM logs",
         "SELECT is_copy FROM trace_spans",
+        // For queries of the server itself: see `Options::own_columns`.
+        "SELECT p_dollar FROM events",
+        "SELECT p_custom FROM events",
+        "SELECT e.p_dollar FROM events AS e",
+        "SELECT a FROM (SELECT p_dollar AS a FROM events)",
         "SELECT * FROM lane_e.events",
         "SELECT * FROM numbers_mt(10)",
         "SELECT * FROM system.numbers",

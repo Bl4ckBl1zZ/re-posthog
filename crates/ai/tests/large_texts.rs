@@ -1,6 +1,7 @@
 //! What the AI pages and SQL need for a day with very large prompts. Prints a table:
 //! `cargo nextest run -p app-ai --test large_texts --run-ignored only --no-capture`
-//! With `LARGE_EVENTS`, normally 100, of 24 MB each in 20 traces.
+//! With `LARGE_EVENTS`, normally 100, of 24 MB each in 20 traces, among many small ones. What
+//! needs no texts must work.
 #![allow(clippy::unwrap_used)]
 
 use std::sync::Arc;
@@ -57,6 +58,29 @@ async fn a_day_with_large_prompts() {
         let insert = context.clickhouse.statement(sql);
         insert.execute().await.unwrap();
     }
+    // `FINAL` reads rows of parts that overlap together, so the small ones are all around.
+    for part in 0..5 {
+        let sql = format!(
+            "INSERT INTO events (team_id, uuid, event, distinct_id, timestamp, created_at, \
+             properties, version) SELECT {id}, generateUUIDv4(), '$ai_generation', \
+             'user-' || (number % 5), now64(6) - INTERVAL (number % {count}) SECOND, now64(6), \
+             '{{\"$ai_trace_id\":\"small-' || (number % 3000) || '\",\"$ai_model\":\"m\",\
+             \"$ai_total_cost_usd\":0.01,\"$ai_span_name\":\"part {part}\"}}', 1 FROM numbers(4000)"
+        );
+        let insert = context.clickhouse.statement(sql);
+        insert.execute().await.unwrap();
+    }
+    let sql = format!(
+        "SELECT toString(max(uuid)) AS sql, 0 AS code, 0 AS mb, 0 AS ms FROM events \
+        WHERE team_id = {id} AND length(properties) > 1000000"
+    );
+
+    let found = context
+        .clickhouse
+        .statement(sql.to_owned())
+        .rows::<Needed>()
+        .await;
+    let large = format!("events/{}/", found.unwrap()[0].sql);
     let ai = app_ai::routes().split_for_parts().0;
     let router = ai
         .merge(app_query::routes().split_for_parts().0)
@@ -87,6 +111,7 @@ async fn a_day_with_large_prompts() {
     let one = json!({"query": {"kind": "TraceQuery", "traceId": "t1",
         "dateRange": {"date_from": "-7d"}}});
     let query = format!("/api/environments/{id}/query/");
+    let mut wrong = vec![];
     for (method, path, body) in [
         page("overview/"),
         page("traces/"),
@@ -94,6 +119,7 @@ async fn a_day_with_large_prompts() {
         page("events/"),
         page("events/?limit=10&errors=true"),
         page("sessions/"),
+        page(&large),
         ("POST", query.clone(), traces),
         ("POST", query, one),
         sql("SELECT count(), sum(toFloat(properties.$ai_total_cost_usd)) FROM events"),
@@ -143,5 +169,21 @@ async fn a_day_with_large_prompts() {
             answer.len(),
             if status == 200 { "" } else { &text }
         );
+        let is_page = !path.ends_with("/query/") || what.starts_with("Trace");
+        // The one event is shown with its text. The other two first try it with the texts.
+        let has_texts = path.contains(&large) || what.starts_with("Trace");
+        if is_page && (status != 200 || needed.mb > 300 && !has_texts) {
+            wrong.push(format!("{what}: {status}, {} MB", needed.mb));
+        }
+        if what == "TraceQuery" {
+            let answer: Value = serde_json::from_slice(&answer).unwrap();
+            let all = &answer["results"][0]["events"][0]["properties"];
+            let expected = json!({"$ai_trace_id": "t1", "$ai_session_id": "s1", "$ai_model": "m",
+                "$ai_provider": "p", "$ai_total_cost_usd": 0.25, "$ai_input_tokens": 10,
+                "$ai_output_tokens": 5, "$ai_latency": 1.5, "$ai_is_error": false,
+                "$ai_error": "no", "plan": "free", "$ai_texts_left_out": true});
+            assert_eq!(all, &expected);
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

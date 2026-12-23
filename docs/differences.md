@@ -138,6 +138,7 @@ These are others:
 | Very large exceptions | At most 100 exceptions and 2,000 frames of an event are kept, and an event is stored with at most 64 KB and 20 times the size it had, or 8 MB. One that takes more than 1.5 s of a processor is stored as it came, without an issue | `$cymbal_errors` of the event | Small events could otherwise take all memory or time of the server |
 | No bundles of Java and Kotlin sources | Not built | Class, method and line are readable with the ProGuard mapping, but no lines of code are next to them | - |
 | `posthog-cli login` does not work | It needs a login page for programs, which is not built | The browser shows "not found" | Set `POSTHOG_CLI_HOST`, `POSTHOG_CLI_PROJECT_ID` and `POSTHOG_CLI_API_KEY` |
+| `TracesQuery`, `TraceQuery` and `SessionQuery`: if the prompts and answers of all traces asked for need more than 1 GB of memory, the events come without them | A small server | `$ai_texts_left_out` is true in their properties, and `inputState` and `outputState` can be missing. Costs, tokens, names and errors are all there | Fewer traces at once (`limit`), or the event itself, on the page of the trace |
 | AI observability: no evaluations, data sets, clusters or playground | Not built | Those pages do not exist | [ai.md](ai.md) |
 | `$ai_` costs come from a price list in the program | No download | New models have no cost until an update | Send `$ai_input_token_price` |
 | The MCP server has no sessions, so no `switch-project` | Simpler | Each tool takes a `project_id` | - |

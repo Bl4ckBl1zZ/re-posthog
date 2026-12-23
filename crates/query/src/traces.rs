@@ -1,7 +1,8 @@
 //! `TracesQuery`, `TraceQuery` and `SessionQuery`: AI traces in PostHog's format.
 //!
 //! First come the ids of the traces, then their numbers, and then the events. Prompts are
-//! read only for the traces that are shown.
+//! read only for the traces that are shown. If all of them together are too large, the events
+//! come without them.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -12,6 +13,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::engine::{Engine, Target, read};
+use crate::execute::{TOO_LARGE, TOO_MUCH_MEMORY};
+use crate::hogql::PROPERTY_COLUMNS;
 use crate::insights::DateInput;
 
 pub(crate) const KINDS: [&str; 3] = ["TracesQuery", "TraceQuery", "SessionQuery"];
@@ -25,6 +28,8 @@ const AROUND: TimeDelta = TimeDelta::minutes(10);
 const AFTER: TimeDelta = TimeDelta::days(7);
 const MAX_TRACES: u32 = 1000;
 const MAX_EVENTS: u32 = 50_000;
+/// Marks an event whose large properties are missing here.
+const LEFT_OUT: &str = "$ai_texts_left_out";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -74,7 +79,12 @@ impl Reader<'_> {
             variables_override: None,
             ..self.request.clone()
         };
-        let answer = self.engine.hogql(self.target, &node, &request).await;
+        let engine = self.engine;
+        // Filters can have SQL that somebody typed.
+        let own_columns = !filtered;
+        let answer = engine
+            .hogql_with(self.target, &node, &request, own_columns)
+            .await;
         let answer = answer.map_err(|error| match error {
             // Not that of the author: they did not write the SQL.
             ApiError::Invalid {
@@ -140,6 +150,47 @@ fn parsed(value: Value) -> Value {
     }
 }
 
+/// Whether the texts are too large to be read together.
+fn is_too_large(error: &ApiError) -> bool {
+    let limits = [TOO_MUCH_MEMORY, TOO_LARGE];
+    matches!(error, ApiError::Invalid { detail, .. } if limits.contains(&detail.as_str()))
+}
+
+/// The columns of [`small_properties`]: all but the texts, and what SDKs need for themselves.
+fn small_columns() -> String {
+    let own = PROPERTY_COLUMNS
+        .iter()
+        .filter(|(name, _)| name.starts_with('$'));
+    let own = own.map(|(name, column)| format!(", properties.{name} AS {column}"));
+    format!(
+        "events.p_custom AS custom, events.p_dollar AS dollar{}",
+        own.collect::<String>()
+    )
+}
+
+fn small_properties(row: &mut BTreeMap<String, Value>) -> Value {
+    let mut all = Map::new();
+    for name in ["custom", "dollar"] {
+        if let Value::Object(more) = parsed(row.remove(name).unwrap_or_default()) {
+            all.extend(more);
+        }
+    }
+    for (name, column) in PROPERTY_COLUMNS {
+        let value = match row.remove(column) {
+            None | Some(Value::Null) => continue,
+            // The columns have everything as text.
+            Some(Value::String(text)) if name == "$ai_is_error" => match text.parse::<bool>() {
+                Ok(is_error) => is_error.into(),
+                Err(_) => text.into(),
+            },
+            Some(value) => value,
+        };
+        all.insert(name.into(), value);
+    }
+    all.insert(LEFT_OUT.into(), true.into());
+    all.into()
+}
+
 /// Some SDKs send numbers as text.
 fn properties(value: Value) -> Value {
     let Value::Object(mut map) = parsed(value) else {
@@ -186,8 +237,6 @@ fn totals() -> String {
             {input_tokens} AS input_tokens, {output_tokens} AS output_tokens, \
             {input} AS input_cost, {output} AS output_cost, {request} AS request_cost, \
             {search} AS search_cost, {total} AS total_cost, \
-            argMinIf(properties.$ai_input_state, timestamp, event = '$ai_trace') AS input_state, \
-            argMinIf(properties.$ai_output_state, timestamp, event = '$ai_trace') AS output_state, \
             argMinIf({name}, timestamp, event = '$ai_trace' AND {name} IS NOT NULL) AS trace_name, \
             argMinIf({name}, timestamp, {name} IS NOT NULL) AS first_name, \
             countIf(properties.$ai_error IS NOT NULL OR properties.$ai_is_error = 'true') AS errors, \
@@ -275,9 +324,13 @@ fn trace(mut row: BTreeMap<String, Value>, events: Vec<Value>) -> Value {
 }
 
 fn one_event(mut row: BTreeMap<String, Value>) -> Value {
+    let all = match row.remove("properties") {
+        Some(all) => all,
+        None => small_properties(&mut row),
+    };
     let mut take = |name: &str| row.remove(name).unwrap_or_default();
     json!({"id": take("uuid"), "event": take("event"), "createdAt": take("timestamp"),
-        "properties": properties(take("properties"))})
+        "properties": properties(all)})
 }
 
 pub(crate) async fn run(
@@ -361,7 +414,16 @@ pub(crate) async fn run(
              ORDER BY {order} LIMIT {} OFFSET {offset}",
             limit + 1
         );
-        let mut found = reader.rows(sql, values, true).await?.rows;
+        let found = reader.rows(sql, values, true).await;
+        let found = found.map_err(|error| match is_too_large(&error) && !term.is_empty() {
+            true => {
+                let text = "The prompts and answers of this time are too large to search. \
+                    Choose a shorter time.";
+                ApiError::invalid("query", text)
+            }
+            false => error,
+        });
+        let mut found = found?.rows;
         has_more = found.len() > limit as usize;
         found.truncate(limit as usize);
         let ids = found.iter().filter_map(|row| row.get("trace")?.as_str());
@@ -386,6 +448,21 @@ pub(crate) async fn run(
     // 2. What they cost, and what happened in them.
     let values = json!({"from": reader.time(from - AROUND), "to": reader.time(until), "ids": ids});
     let table = reader.rows(totals(), values.clone(), false).await?;
+    let states = "SELECT properties.$ai_trace_id AS trace, \
+            argMin(properties.$ai_input_state, timestamp) AS input_state, \
+            argMin(properties.$ai_output_state, timestamp) AS output_state \
+         FROM events WHERE event = '$ai_trace' AND timestamp >= {from} AND timestamp <= {to} \
+             AND properties.$ai_trace_id IN {ids} GROUP BY trace LIMIT 1000";
+    let states = reader.rows(states.into(), values.clone(), false).await;
+    let states = match states {
+        Err(error) if is_too_large(&error) => vec![],
+        states => states?.rows,
+    };
+    let states = states.into_iter().filter_map(|mut row| {
+        let trace = row.remove("trace")?.as_str()?.to_owned();
+        Some((trace, row))
+    });
+    let mut states: HashMap<_, _> = states.collect();
     let (which, most) = match kind {
         // As in PostHog, lists have only what is directly below the trace.
         "TracesQuery" => (
@@ -399,14 +476,23 @@ pub(crate) async fn run(
                 .map_or(MAX_EVENTS, |limit| limit.saturating_add(1).min(MAX_EVENTS)),
         ),
     };
-    let sql = format!(
-        "SELECT properties.$ai_trace_id AS trace, uuid, event, timestamp, properties FROM events \
-         WHERE {EVENTS} AND {which} AND timestamp >= {{from}} AND timestamp <= {{to}} \
-             AND properties.$ai_trace_id IN {{ids}} \
-         ORDER BY timestamp, uuid LIMIT {most}"
-    );
+    let sql = |columns: &str| {
+        format!(
+            "SELECT properties.$ai_trace_id AS trace, uuid, event, timestamp, {columns} FROM events \
+             WHERE {EVENTS} AND {which} AND timestamp >= {{from}} AND timestamp <= {{to}} \
+                 AND properties.$ai_trace_id IN {{ids}} \
+             ORDER BY timestamp, uuid LIMIT {most}"
+        )
+    };
+    let found = reader.rows(sql("properties"), values.clone(), false).await;
+    let found = match found {
+        Err(error) if is_too_large(&error) => {
+            reader.rows(sql(&small_columns()), values, false).await?
+        }
+        found => found?,
+    };
     let mut events: HashMap<String, Vec<Value>> = HashMap::new();
-    for row in reader.rows(sql, values, false).await?.rows {
+    for row in found.rows {
         let trace = row.get("trace").and_then(Value::as_str).unwrap_or_default();
         events
             .entry(trace.to_owned())
@@ -427,9 +513,10 @@ pub(crate) async fn run(
         };
         rows.sort_by_key(place);
     }
-    let traces = rows.into_iter().map(|row| {
+    let traces = rows.into_iter().map(|mut row| {
         let id = row.get("id").and_then(Value::as_str).unwrap_or_default();
         let events = events.remove(id).unwrap_or_default();
+        row.extend(states.remove(id).unwrap_or_default());
         trace(row, events)
     });
     answer.results = traces.collect();

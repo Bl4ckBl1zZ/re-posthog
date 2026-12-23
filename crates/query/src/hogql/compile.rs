@@ -31,6 +31,9 @@ pub struct Options {
     pub filters: Option<Filters>,
     /// What relative dates in the filters count from.
     pub now: DateTime<Utc>,
+    /// Whether events have the columns of the table with the JSON of small properties. For
+    /// queries that the server writes itself, never for typed ones: `p_custom` and `p_dollar`.
+    pub own_columns: bool,
 }
 
 impl Default for Options {
@@ -41,6 +44,7 @@ impl Default for Options {
             max_limit: 50_000,
             filters: None,
             now: Utc::now(),
+            own_columns: false,
         }
     }
 }
@@ -110,6 +114,7 @@ fn compile_here(query: &ast::Query, env: &Environment, options: &Options) -> Res
             whole_json: false,
             sessions: false,
             finds_null: false,
+            own_columns: options.own_columns,
         },
         scopes: vec![],
         withs: vec![],
@@ -952,6 +957,7 @@ impl Compiler<'_> {
                 whole_json: false,
                 sessions: false,
                 finds_null: false,
+                own_columns: false,
             };
             let mut table = TableUse::new(table.view, table.name);
             let path = [Key::Name(name.to_owned())];

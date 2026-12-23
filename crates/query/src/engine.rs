@@ -1179,11 +1179,22 @@ fn unwrap(mut query: &Value) -> &Value {
 }
 
 impl Engine {
-    pub(crate) async fn hogql(
+    async fn hogql(
         &self,
         target: &Target,
         node: &Value,
         request: &QueryRequest,
+    ) -> Result<QueryResponse, ApiError> {
+        self.hogql_with(target, node, request, false).await
+    }
+
+    /// `own_columns` as in [`Options`]: only for queries that the server writes.
+    pub(crate) async fn hogql_with(
+        &self,
+        target: &Target,
+        node: &Value,
+        request: &QueryRequest,
+        own_columns: bool,
     ) -> Result<QueryResponse, ApiError> {
         let mut node: HogQlQuery = read("query", node)?;
         node.overlay(
@@ -1200,6 +1211,7 @@ impl Engine {
             let options = Options {
                 filters: Some(filters),
                 now: own.clock.now,
+                own_columns,
                 ..Options::default()
             };
             let newest = Newest::of(&query, &options, own.clock.now, own.environment.timezone);
