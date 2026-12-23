@@ -1108,6 +1108,13 @@ impl Parser {
         }
         let mut expr = self.primary()?;
         loop {
+            // `* . 1` would be written as `*.1`, which is something else.
+            let has_more = [".", "?.", "[", "::"]
+                .iter()
+                .any(|next| self.is_symbol(next));
+            if matches!(expr.kind, ExprKind::Asterisk { .. }) && has_more {
+                return Err(self.unexpected("the end of the column after `*`"));
+            }
             let kind = if self.symbol(".") || self.symbol("?.") {
                 match self.advance() {
                     // `properties?.['a']`
