@@ -7,8 +7,8 @@ The commit meant for the release is `1107cf16`. Unless a line names another one,
 evening of 23 December, only tests, tools and documents changed after it, not the program, the web app or the deployment.
 **OPEN** marks what has no result yet. All data in the tests was made up.
 
-The published version will be one more build, after the migrations are frozen. The results below stay those of `1107cf16`.
-**OPEN:** what differs between the two.
+The published version will be a newer build. It adds the fix of the open security finding, some small corrections and frozen
+migrations. The results below stay those of `1107cf16`; those of the new build are in [The final build](#the-final-build).
 
 ## In short
 
@@ -57,7 +57,7 @@ Found by reading code and tests at `7fc77b15`; [completeness.md](completeness.md
 | Changes of persons under load | **OPEN:** running |
 | 6 hours without a break | **OPEN:** still running, on the older `96e1db1b` |
 | The images for x86 and ARM start, answer and pass their self-test | Passed, ARM under emulation. Countries and cities: passed on x86, not run on ARM |
-| Install, backup, restore, update and Dokploy with the final image | **OPEN:** only run on earlier versions, [see below](#install-backup-and-update) |
+| Install, backup, restore, update and Dokploy with the final image | Only run on earlier versions, [see below](#install-backup-and-update) |
 | The whole [move runbook](move-runbook.md) beside a real PostHog, with made-up data | Passed, also the way back, a second copy and the closing. 16 of 16 kinds of exceptions stayed in their moved issue, one of them with a source map. 104 of 104 answers of web analytics were the same before and after. A first try was repeated for a fault in the test's own script |
 
 ### The 7 failed server tests
@@ -111,7 +111,7 @@ that was built anew for each request (`5119dee2`).
 
 Open:
 
-- **OPEN, high:** somebody who is signed in can use up the memory of the server. Strangers cannot. High if people of other
+- **OPEN, high, being fixed before the release:** somebody who is signed in can use up the memory of the server. Strangers cannot. High if people of other
   owners have projects on the server, medium if all belong to one owner. The details follow once it is fixed.
 - **OPEN, running:** a reading of what changed late in error tracking, experiments, logs, capture, AI, flags, recordings and surveys, and a
   first separate review of the requests that the server sends to others (destinations, alerts, source maps, storage). So far
@@ -157,6 +157,19 @@ job more than a minute late. Whether events are missing or doubled is only check
 
 It will not say everything about the release. 86 commits lie between `96e1db1b` and `1107cf16`, also in how events are
 stored and tried again. It also does not show the log on disk being trimmed, which happens after 48 hours or at 8 GiB.
+
+## The final build
+
+**OPEN.** Its commit, what differs from `1107cf16`, and what ran on it:
+
+| Suite | Result |
+|---|---|
+| Kills, power cuts, full disks and databases away | **OPEN** |
+| Bursts | **OPEN** |
+| Browser tests, real SDKs | **OPEN** |
+| Server tests | **OPEN** |
+| Attacks | **OPEN** |
+| The images, install, backup, restore, update | **OPEN** |
 
 ## Memory and CPU
 
@@ -222,6 +235,9 @@ is sent only once, and can be lost if the app is killed just then. [Numbers](ope
 **An event stored twice, once.** In a flood in an earlier version, an event that was sent again across midnight UTC was stored
 on both days. The cause is not confirmed.
 
+**An exception without its issue.** In one server test, 2 of 2 times on one machine, an exception was stored but belonged to no issue.
+It passed 13 of 13 times on another machine. The cause is not found.
+
 **ARM** was only tried under emulation. Nothing ever ran on a real ARM server, so try it on one before you move there.
 
 **Not covered by any test:** a real broken disk or a real power cut, file systems other than ext4, and outages of more than 10
@@ -246,18 +262,16 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 
 ## Open before the release
 
-- [ ] **OPEN** Decide on the open high finding of the security review, and fix it
+- [ ] **OPEN** The fix of the high finding of the security review
 - [ ] **OPEN** The end of the two security reviews that still run
-- [ ] **OPEN** Decide on the server test that still fails: use less memory, or raise its limit
-- [ ] **OPEN** The cause of the exception without an issue
+- [ ] **OPEN** A limit that fits what was measured, for the server test that still fails. The program stays as it is
 - [ ] **OPEN** Changes of persons under load on `1107cf16`
 - [ ] **OPEN** The run over 90 million events
 - [ ] **OPEN** The end of the 6-hour run
 - [ ] **OPEN** Install, backup, restore, update and Dokploy with the final image
 - [ ] **OPEN, a condition:** a first run on a real ARM server. The [early check](move-early-check.md) can give it, if that server is
       ARM. It shows that the program runs there, not yet the whole stack with its databases and proxy
-- [ ] **OPEN** Freeze the migrations. That is a new commit, so **both images must be built and tested once more**: those of `1107cf16`
-      cannot be published as v0.1.0
+- [ ] **OPEN** Freeze the migrations, build both images once more, and test them: [The final build](#the-final-build)
 - [ ] **OPEN** The files for both architectures and the branch `release-v0.1.0`
 - [ ] **OPEN** Clean-up: the rented machines and the saved one, containers, volumes and folders of the tests on the development
       machine, worktrees and branches. Volumes without a label of this project have an unknown owner and must stay
