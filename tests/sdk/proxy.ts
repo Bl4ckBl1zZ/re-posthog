@@ -33,7 +33,7 @@ export interface Exchange {
   snapshots: Map<string, number>;
 }
 
-const CAPTURE = /^\/(e|i\/v0\/e|batch|capture|track|engage|i\/v1\/analytics\/events|i\/v1\/ai\/events|i\/v0\/ai\/otel)\/?$/;
+const CAPTURE = /^\/(e|i\/v0\/e|batch|capture|track|engage|i\/v1\/analytics\/events|i\/v1\/ai\/events|i\/v0\/ai\/(?:otel|batch))\/?$/;
 const REPLAY = /^\/s\/?$/;
 const FLAGS = /^\/(flags|decide)\/?$/;
 
@@ -188,7 +188,8 @@ export class Proxy {
 
   private pass(request: IncomingMessage, body: Buffer): Promise<{ status: number; headers: Json; body: Buffer }> {
     return new Promise((resolve, reject) => {
-      const headers = { ...request.headers, host: this.target.host, "content-length": String(body.length) };
+      // The answers are read here, so they come as they are.
+      const headers = { ...request.headers, host: this.target.host, "content-length": String(body.length), "accept-encoding": "identity" };
       delete (headers as Json)["transfer-encoding"];
       const outgoing = forward(
         { host: this.target.hostname, port: this.target.port, method: request.method, path: request.url, headers },

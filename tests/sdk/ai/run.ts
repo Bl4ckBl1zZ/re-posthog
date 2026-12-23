@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { isDeepStrictEqual } from "node:util";
+import { inspect, isDeepStrictEqual } from "node:util";
 import { Api, type StoredEvent } from "../../../tools/test/lib/api.ts";
 import { app, finish, only } from "../../../tools/test/lib/options.ts";
 import { seedAccounts, type Team } from "../../../tools/test/lib/seed.ts";
@@ -129,7 +129,7 @@ try {
       const listed = await api.run(team, { kind: "TracesQuery", limit: 100 });
       if (listed.results.length !== traces.size) found.push(`${listed.results.length} of ${traces.size} traces are listed`);
     } catch (error) {
-      found.push(error instanceof Error ? (error.stack ?? error.message) : String(error));
+      found.push(inspect(error));
     } finally {
       proxy.close();
       writeFileSync(join(directory, `${client.name}.json`), JSON.stringify({ exchanges: proxy.captures, stored, problems: found }));

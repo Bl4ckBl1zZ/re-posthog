@@ -10,7 +10,7 @@ need, so that they do not read prompts and answers.
 | Address | From |
 |---|---|
 | `/batch`, `/i/v0/e` and the others, `/i/v1/ai/events` | SDKs |
-| `/i/v0/ai/batch` | the same as `/batch`, only AI events, up to 8 MB each |
+| `/i/v0/ai/batch` | the same as `/batch`, only AI events, up to 12 MB each |
 | `/i/v0/ai` | one event as a form, with its properties as a part of their own |
 | `/i/v0/ai/otel`, `/i/v0/ai/otel/v1/traces` | OpenTelemetry, protobuf or JSON |
 
