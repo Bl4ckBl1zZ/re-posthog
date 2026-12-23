@@ -71,6 +71,9 @@ services:
   postgres:
     <<: *service
     image: postgres:18.7-trixie@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+    # Process 1 gets what others leave behind. Postgres takes such a stranger that ends with an error, like
+    # a health check that Docker cut off on a busy server, for a crash of its own, and ends all connections.
+    init: true
     mem_limit: ${POSTGRES_MEMORY:-512m}
     shm_size: 128m
     environment:
