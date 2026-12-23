@@ -2,6 +2,7 @@
 # Time, load and space of backups and a restore at a real size, on 2 CPUs: 90 million
 # events, 500,000 persons, 20 GB of recordings. Needs 130 GB of free disk and an hour,
 # so only on a VM. Usage: [EVENTS=90000000] [RECORDINGS=20000] size.sh <image>
+# To try the script: EVENTS=3000000 RECORDINGS=300 FILL_MEMORY=3g FILL_JOBS=2
 source "$(dirname "$0")/lib.sh"
 begin size 22495
 image=$1 events=${EVENTS:-90000000} recordings=${RECORDINGS:-20000}
@@ -11,7 +12,7 @@ gb() { awk -v b="$1" 'BEGIN { printf "%.1f GB", b / 1e9 }'; }
 used() { df -B1 --output=used / | tail -1; }
 in_backups() { inside "du -sB1 /b/$1 | cut -f1"; }
 
-export CLICKHOUSE_MEMORY=12g
+export CLICKHOUSE_MEMORY=${FILL_MEMORY:-12g}
 quietly analytics install --image "$image" --bind "127.0.0.1:$PORT" --url "$URL"
 client signup
 note "$(nproc) CPUs, $(df -BG --output=avail / | tail -1) free"
@@ -23,7 +24,7 @@ fill() { # from count total
 export -f fill ch service
 export ROOT start COMPOSE_PROJECT_NAME
 # shellcheck disable=SC2016
-seq 0 1000000 $((events - 1)) | xargs -P 6 -I{} bash -c "fill {} 1000000 $events"
+seq 0 1000000 $((events - 1)) | xargs -P "${FILL_JOBS:-6}" -I{} bash -c "fill {} 1000000 $events"
 note "events are in after $SECONDS s"
 pg "INSERT INTO persons (team_id, uuid, properties, created_at) SELECT 1, gen_random_uuid(), jsonb_build_object('email', 'user-' || n || '@example.com', 'plan', 'pro', 'name', md5(n::text)), now() FROM generate_series(1, 500000) n" &
 # shellcheck disable=SC2016
