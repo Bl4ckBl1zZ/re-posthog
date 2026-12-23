@@ -181,6 +181,8 @@ struct Copier<'a> {
     kept_here: HashSet<(TeamId, String)>,
     /// Sizes of objects by store and address. One object has blocks of many sessions.
     sizes: HashMap<(usize, String), Option<u64>>,
+    /// For a comparison: when the day was copied.
+    copied_at: Option<DateTime<Utc>>,
 }
 
 const NOT_HERE: (Severity, &str) = (
@@ -258,6 +260,7 @@ async fn go(history: &History<'_>, is_check: bool, rest: bool) -> Result<Section
         .map(|(team, id)| (TeamId(team), id))
         .collect(),
         sizes: HashMap::new(),
+        copied_at: None,
     };
     let mut notes = Notes::default();
     let mut left: BTreeSet<(i64, String)> = copier.pinned.keys().cloned().collect();
@@ -707,7 +710,10 @@ impl Copier<'_> {
                 }
             }
         };
-        if !self.is_check {
+        if self.is_check {
+            let copy = history.progress.unit(&UnitId::new(DAYS, &name)).await?;
+            self.copied_at = copy.and_then(|copy| copy.completed_at);
+        } else {
             // What was compared before does not count any more.
             let id = UnitId::new(COMPARED, &name);
             let open = Unit::default();
@@ -867,6 +873,10 @@ impl Copier<'_> {
         let mut copied: i64 = 0;
         let (mut expected, mut found) = (Expected::new(), Found::new());
         let mut failed = BTreeSet::new();
+        // Recordings that the copy may have left for later: see [`RECENT`].
+        let mut left = HashSet::new();
+        let recent = TimeDelta::from_std(self.history.config.limits.recent).unwrap_or_default();
+        let settled = self.copied_at.map(|at| (at - recent).timestamp_millis());
         let (mut batch, mut size) = (Vec::new(), 0);
         for (n, session) in sessions.into_iter().enumerate() {
             if n % LOGS_AT_ONCE == 0 {
@@ -901,6 +911,11 @@ impl Copier<'_> {
             *is_open |= content.is_open;
             let live = starts.get(&session.id);
             if self.history.target.mirror.is_some() {
+                let stored = |part: &Part| part.stored.unwrap_or(part.times.last_until_now);
+                let is_left = |part| settled.is_some_and(|settled| stored(part) > settled);
+                if content.parts.iter().any(is_left) {
+                    left.insert(session.id.clone());
+                }
                 let late = late(&content.parts, live, self.history.config.limits.recent);
                 let since = self.history.finishing.map(|time| time.timestamp_millis());
                 let is_new = |window: &str| {
@@ -969,7 +984,10 @@ impl Copier<'_> {
             .await?;
         for (reason, session) in &found {
             let is_known = *reason == OTHER && found.contains(&(NOT_HERE, session.clone()));
-            if !is_known {
+            if *reason == NOT_HERE && left.contains(session) {
+                tally.add(RECENT, session);
+                *is_open = true;
+            } else if !is_known {
                 tally.add(*reason, session);
             }
         }

@@ -721,6 +721,10 @@ async fn a_recording_that_may_still_arrive_here_is_not_copied_yet() {
              'none', 5, now() + 1000000)"
         ))
         .await;
+    // The copy has left the rest for later, so it is not missing.
+    let (_, report) = history.report(&["verify", "--recordings"]).await;
+    assert!(has(&report, "are too recent"), "{:#?}", findings(&report));
+    assert!(!has(&report, "not here."), "{:#?}", findings(&report));
     let (_, report) = history.report(&["copy", "--recordings"]).await;
     assert!(!has(&report, "are too recent"), "{:#?}", findings(&report));
     #[derive(Deserialize)]
