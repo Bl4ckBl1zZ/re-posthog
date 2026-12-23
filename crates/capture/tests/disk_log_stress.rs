@@ -66,8 +66,9 @@ fn say(lines: &str) {
     out.flush().unwrap();
 }
 
-/// Reports `a stream offset id` for acknowledged records, `p stream offset id` for
-/// consumed ones, `t token hash` for batches, `c stream offset` for commits.
+/// Reports `a stream offset id` for acknowledged records, `p stream consumer offset
+/// id` for consumed ones, `t token hash` for batches, `c stream consumer offset` for
+/// commits, and `r stream consumer offset` before a reset.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "started by the stress test"]
 async fn child() {
@@ -131,7 +132,7 @@ async fn produce(log: Arc<DiskLog>, caller: u64) {
 }
 
 async fn consume(log: Arc<DiskLog>, stream: Stream, consumer: Consumer) {
-    let name = stream.name();
+    let name = format!("{} {}", stream.name(), consumer.name());
     loop {
         let position = log.position(stream, consumer).await.unwrap();
         let start = position.committed;
@@ -139,7 +140,9 @@ async fn consume(log: Arc<DiskLog>, stream: Stream, consumer: Consumer) {
             Some(end) => end,
             None if consumer == Mirror && below(150) == 0 => {
                 let bounds = log.bounds(stream).await.unwrap();
-                let back = bounds.start + below(bounds.end - bounds.start + 1);
+                // Only back: a jump ahead would skip records that nobody reads then.
+                let back = bounds.start + below(start - bounds.start + 1);
+                say(&format!("r {name} {back}\n"));
                 match log.reset(stream, consumer, Start::At(back)).await {
                     Ok(_) | Err(LogError::OutOfRange { .. }) => continue,
                     Err(error) => panic!("reset: {error}"),
@@ -172,17 +175,13 @@ async fn consume(log: Arc<DiskLog>, stream: Stream, consumer: Consumer) {
                 next += 1;
                 let id = id_of(&record.payload);
                 hash = crc32c::crc32c_append(hash, id.as_bytes());
-                if consumer == Ingest {
-                    lines += &format!("p {name} {} {id}\n", record.offset);
-                }
+                lines += &format!("p {name} {} {id}\n", record.offset);
             }
             assert_eq!(next, batch.next);
         }
         say(&format!("{lines}t {token} {hash}\n"));
         log.commit(stream, consumer, end).await.unwrap();
-        if consumer == Ingest {
-            say(&format!("c {name} {end}\n"));
-        }
+        say(&format!("c {name} {end}\n"));
         if below(20) == 0 {
             tokio::time::sleep(Duration::from_millis(below(60))).await;
         }
@@ -195,10 +194,12 @@ type Records = HashMap<(String, Offset), String>;
 struct Seen {
     /// Acknowledged, or found in the log.
     stored: Records,
-    consumed: Records,
+    /// By consumer.
+    consumed: HashMap<String, Records>,
     /// Contents of the batch of each token.
     batches: HashMap<String, String>,
-    committed: HashMap<String, Offset>,
+    /// By stream and consumer: it cannot have less after a restart.
+    committed: HashMap<(String, String), Offset>,
 }
 
 impl Seen {
@@ -214,52 +215,86 @@ impl Seen {
                 let key = (stream.to_owned(), number(offset));
                 same(self.stored.insert(key, id.to_owned()), id);
             }
-            ["p", stream, offset, id] => {
+            ["p", stream, consumer, offset, id] => {
                 let key = (stream.to_owned(), number(offset));
-                same(self.consumed.insert(key, id.to_owned()), id);
+                let consumed = self.consumed.entry(consumer.to_owned()).or_default();
+                same(consumed.insert(key, id.to_owned()), id);
             }
             ["t", token, hash] => {
                 same(self.batches.insert(token.into(), hash.into()), hash);
             }
-            ["c", stream, end] => {
-                self.committed.insert(stream.into(), number(end));
+            ["c", stream, consumer, end] => {
+                let key = (stream.to_owned(), consumer.to_owned());
+                self.committed.insert(key, number(end));
+            }
+            ["r", stream, consumer, back] => {
+                let key = (stream.to_owned(), consumer.to_owned());
+                let committed = self.committed.entry(key).or_default();
+                *committed = number(back).min(*committed);
             }
             _ => {}
         }
     }
 
-    /// Everything that was acknowledged is there, or was consumed and deleted. A
-    /// copy ends earlier.
+    /// Everything that was acknowledged is there, or was consumed by everybody and
+    /// deleted. A copy ends earlier.
     async fn check(&mut self, dir: &Path, is_copy: bool) {
         let log = DiskLog::open(config(dir)).await.unwrap();
         for stream in [Events, Replay] {
             let name = stream.name();
-            let position = log.position(stream, Ingest).await.unwrap();
-            let bounds = log.bounds(stream).await.unwrap();
-            assert!(bounds.start <= position.committed);
-            if !is_copy {
-                assert!(position.committed >= self.committed.get(name).copied().unwrap_or(0));
+            // Nobody moves these now, so nothing from here on may be deleted.
+            let mut needed = Offset::MAX;
+            for consumer in [Ingest, Mirror] {
+                let committed = log.position(stream, consumer).await.unwrap().committed;
+                let key = (name.to_owned(), consumer.name().to_owned());
+                let before = self.committed.get(&key).copied().unwrap_or(0);
+                assert!(
+                    is_copy || committed >= before,
+                    "{key:?} {committed} {before}"
+                );
+                needed = needed.min(committed);
             }
+            let bounds = log.bounds(stream).await.unwrap();
+            assert!(bounds.start <= needed, "{name} {bounds:?} {needed}");
             let (mut next, mut here) = (bounds.start, HashMap::new());
             while next < bounds.end {
-                let batch = log.read(stream, next, None, 1 << 20).await.unwrap();
+                let batch = match log.read(stream, next, None, 1 << 20).await {
+                    Ok(batch) => batch,
+                    // The log deletes expired segments also now. What it deletes is
+                    // checked below, like everything else that is not here.
+                    Err(LogError::OutOfRange { first, .. }) if next < first && first <= needed => {
+                        next = first;
+                        continue;
+                    }
+                    Err(error) => panic!("{name} {next}, needed {needed}: {error:?}"),
+                };
                 for entry in batch.entries {
                     let Entry::Record(record) = entry else {
                         panic!("copy: {is_copy}, {entry:?}")
                     };
+                    assert_eq!(record.offset, next);
+                    next += 1;
                     here.insert(record.offset, id_of(&record.payload));
                 }
-                next = batch.next;
+                assert_eq!(next, batch.next);
             }
-            for ((of, offset), id) in self.stored.iter().chain(&self.consumed) {
+            let kept = log.bounds(stream).await.unwrap().start;
+            assert!(kept <= needed, "{name} {kept} {needed}");
+            let consumed = self.consumed.values().flatten();
+            for ((of, offset), id) in self.stored.iter().chain(consumed) {
                 if of != name || (is_copy && *offset >= bounds.end) {
                     continue;
                 }
-                if *offset >= bounds.start {
-                    assert_eq!(here.get(offset), Some(id), "{name} {offset} {is_copy}");
-                } else {
-                    let read = self.consumed.get(&(of.clone(), *offset));
-                    assert_eq!(read, Some(id), "{name} {offset} was deleted unread");
+                if let Some(found) = here.get(offset) {
+                    assert_eq!(found, id, "{name} {offset} {is_copy}");
+                    continue;
+                }
+                assert!(*offset < kept, "{name} {offset} is gone, {kept} {is_copy}");
+                for consumer in [Ingest, Mirror] {
+                    let consumed = self.consumed.get(consumer.name());
+                    let read = consumed.and_then(|c| c.get(&(of.clone(), *offset)));
+                    let consumer = consumer.name();
+                    assert_eq!(read, Some(id), "{name} {offset} not read by {consumer}");
                 }
             }
             if !is_copy {
@@ -268,13 +303,10 @@ impl Seen {
                 }
             }
         }
-        let lost = log
-            .metrics()
-            .streams
-            .iter()
-            .map(|m| m.lost_records)
-            .sum::<u64>();
-        assert_eq!(lost, 0);
+        for metrics in log.metrics().streams {
+            // Nothing is written here, so there is no reason to delete early.
+            assert_eq!((metrics.lost_records, metrics.deleted_early), (0, 0));
+        }
     }
 }
 
@@ -352,8 +384,8 @@ async fn stress(duration: Duration) {
                 Ok(positions) => {
                     went_back += 1;
                     for (stream, position) in positions {
-                        let name = stream.name().to_owned();
-                        seen.committed.insert(name, position.committed);
+                        let key = (stream.name().to_owned(), Ingest.name().to_owned());
+                        seen.committed.insert(key, position.committed);
                     }
                 }
                 Err(LogError::OutOfRange { .. }) => {}

@@ -176,6 +176,10 @@ mutant deletes_out_of_order stream.rs 'test(space::)' \
     'let _deleting = lock(&self.deleting);' ''
 mutant deleted_while_reading_is_lost stream.rs 'test(space::)' \
     'if file.is_err() && self.state().first > batch.next {' 'if false {'
+mutant deletes_what_one_consumer_still_needs stream.rs 'test(a_short_stress)' \
+    'self.floors.values().copied().min()' 'self.floors.values().copied().max()'
+mutant deletes_a_segment_too_much stream.rs 'test(a_short_stress)' \
+    'oldest.end > passed' 'oldest.base >= passed'
 # Recovery.
 mutant end_file_before_the_sync writer.rs "$fast + test(a_restart_and)" \
     'let synced = active.file.sync();' \
