@@ -31,8 +31,8 @@ use crate::execute::{
     Database, Limits, Rows, RunError, TOO_MUCH_MEMORY, count_values, fetch, walk,
 };
 use crate::filters::{Filters, Rules, Scope, constant, properties};
-use crate::hogql::ast::{self, ExprKind};
-use crate::hogql::build::{call, field, select};
+use crate::hogql::ast::{self, Expr, ExprKind};
+use crate::hogql::build::{self, call, field, select};
 use crate::hogql::schema::View;
 use crate::hogql::{
     self, Action, Cohort, Compiled, Environment, Input, Inputs, Options, Param, ParamValue,
@@ -832,6 +832,58 @@ struct Variable {
     value: Value,
     #[serde(default, rename = "isNull")]
     is_null: Option<bool>,
+    /// As the project has it. A query can also use a name that is not there any more.
+    #[serde(skip)]
+    known: Option<KnownVariable>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct KnownVariable {
+    code_name: String,
+    #[sqlx(rename = "type")]
+    kind: String,
+    default_value: Option<Value>,
+    is_multi: bool,
+}
+
+impl Variable {
+    /// The value as PostHog reads it: `replace_variables` in `posthog/hogql/variables.py`.
+    fn expr(&self, target: &Target) -> Result<Expr, hogql::Error> {
+        let kind = self.known.as_ref().map(|known| known.kind.as_str());
+        let is_multi = self.known.as_ref().is_some_and(|known| known.is_multi);
+        let default = self.known.as_ref();
+        let default = default.and_then(|known| known.default_value.as_ref());
+        let value = match &self.value {
+            _ if self.is_null == Some(true) => &Value::Null,
+            Value::Null => default.unwrap_or(&Value::Null),
+            value => value,
+        };
+        match (kind, value) {
+            // Always a list, also with a value from before it could have several.
+            (Some("List"), Value::Null) if is_multi => constant(&Value::Array(vec![])),
+            (Some("List"), Value::Array(_)) if is_multi => constant(value),
+            (Some("List"), one) if is_multi => Ok(build::array([constant(one)?])),
+            (Some("List"), Value::Array(list)) => constant(list.first().unwrap_or(&Value::Null)),
+            // `-7d` is a moment. Other texts are dates for ClickHouse to read.
+            (Some("Date"), Value::String(text)) if is_relative(text) => {
+                match target.clock.parse(text) {
+                    Some((time, _)) => Ok(time.into()),
+                    None => constant(value),
+                }
+            }
+            _ => constant(value),
+        }
+    }
+}
+
+fn is_relative(text: &str) -> bool {
+    let text = text.strip_prefix('-').unwrap_or(text);
+    let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let mut letters = rest.chars();
+    letters
+        .next()
+        .is_some_and(|unit| "hdwmqysHDWMQY".contains(unit))
+        && ["", "Start", "End"].contains(&letters.as_str())
 }
 
 /// Filters of a dashboard.
@@ -854,6 +906,33 @@ pub(crate) fn read<T: for<'de> Deserialize<'de>>(attr: &str, value: &Value) -> R
 }
 
 impl HogQlQuery {
+    /// Finds the variables of the project that the query uses.
+    pub(crate) async fn look_up(
+        &mut self,
+        postgres: &sqlx::PgPool,
+        target: &Target,
+    ) -> Result<(), ApiError> {
+        let Some(variables) = self.variables.as_mut().filter(|all| !all.is_empty()) else {
+            return Ok(());
+        };
+        let names: Vec<&str> = variables.values().map(|v| v.code_name.as_str()).collect();
+        let known: Vec<KnownVariable> = sqlx::query_as(
+            "SELECT code_name, type, default_value, is_multi FROM query_variables \
+             WHERE project_id = $1 AND code_name = ANY($2)",
+        )
+        .bind(target.team.project_id)
+        .bind(&names)
+        .fetch_all(postgres)
+        .await?;
+        for one in known {
+            let mut own = variables.values_mut();
+            if let Some(variable) = own.find(|own| own.code_name == one.code_name) {
+                variable.known = Some(one);
+            }
+        }
+        Ok(())
+    }
+
     /// Lays the filters and variables of a dashboard over those of the query.
     pub(crate) fn overlay(
         &mut self,
@@ -907,14 +986,8 @@ impl HogQlQuery {
             inputs.set(name, constant(value)?);
         }
         for variable in self.variables.iter().flat_map(BTreeMap::values) {
-            let value = match variable.is_null {
-                Some(true) => &Value::Null,
-                _ => &variable.value,
-            };
-            inputs.set(
-                format!("variables.{}", variable.code_name),
-                constant(value)?,
-            );
+            let name = format!("variables.{}", variable.code_name);
+            inputs.set(name, variable.expr(target)?);
         }
         let none = HogQlFilters::default();
         let given = self.filters.as_ref().unwrap_or(&none);
@@ -1027,6 +1100,7 @@ impl Engine {
             request.filters_override.as_ref(),
             request.variables_override.as_ref(),
         )?;
+        node.look_up(&self.postgres, target).await?;
         let text = node.query.clone();
         let author = |error: QueryError| error.for_author(&text);
         let own = target.clone();
@@ -1201,7 +1275,8 @@ pub(crate) const MAX_PEOPLE: usize = 1_000_000;
 
 impl Engine {
     async fn hogql_people(&self, target: &Target, node: &Value) -> Result<People, ApiError> {
-        let node: HogQlQuery = read("query", node)?;
+        let mut node: HogQlQuery = read("query", node)?;
+        node.look_up(&self.postgres, target).await?;
         let author = |error: QueryError| error.for_author(&node.query);
         let made = || {
             let mut query = parse_query(&node.query)?;

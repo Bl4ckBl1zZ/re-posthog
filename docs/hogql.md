@@ -106,7 +106,7 @@ Limits: 200,000 bytes of text, and 100 levels of nesting.
 | `{filters.previous}`, `{filters.previous.dateRange.from}` and `.to` | The same for the period before, or for the one that `compareFilter.compare_to` names, such as `-1y` |
 | `{filters.interval}`, `{filters.interval('week')}` | The interval; `day`, or the given one, if none is set |
 | `{filters.breakdown(properties.plan AS 'plan')}` | The column for the chosen breakdown, `NULL` if there is none |
-| `{variables.name}` | A variable of the insight or dashboard. A list works with `IN` |
+| `{variables.name}` | A variable of the insight or dashboard. A list works with `IN`, a variable with several values is always a list, `-7d` in a date is the moment 7 days ago, and one without a value has its default |
 | `{name}` | An entry of `values` in the query node |
 
 They are put into the syntax tree and not the text, so a value is always a value.

@@ -238,8 +238,9 @@ async fn validate(
 ) -> Result<Json<Validation>, ApiError> {
     let access = context.auth.team(&headers, team, READ).await?;
     let target = engine::target(&context, access.team).await?;
-    let validation = aside(move || Ok::<_, QueryError>(editor::validate(&body, &target)));
-    Ok(Json(validation.await.map_err(QueryError::for_reader)??))
+    let node = editor::node_of(&body, &target, &context.postgres).await?;
+    let validation = aside(move || Ok::<_, QueryError>(editor::validate(&body, &node, &target)));
+    Ok(Json(validation.await.map_err(QueryError::for_reader)?))
 }
 
 #[derive(Debug, Serialize, ToSchema)]

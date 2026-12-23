@@ -331,11 +331,6 @@
       ]
     },
     "posthog_insightvariable": {
-      "lost": {
-        "is_multi": "several values at once",
-        "values_query": "a query that gives the values",
-        "values_query_connection_id": "where that query runs"
-      },
       "own": [
         "updated_at",
         "created_by_id",

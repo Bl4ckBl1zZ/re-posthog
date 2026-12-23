@@ -62,12 +62,26 @@ fn from_utf16(text: &str, at: usize) -> usize {
     text.len()
 }
 
-pub(crate) fn validate(request: &ValidateRequest, target: &Target) -> Result<Validation, ApiError> {
+pub(crate) async fn node_of(
+    request: &ValidateRequest,
+    target: &Target,
+    postgres: &sqlx::PgPool,
+) -> Result<HogQlQuery, ApiError> {
     let text = &request.query;
     let node = serde_json::json!({
         "query": text, "filters": request.filters, "variables": request.variables,
     });
-    let node: HogQlQuery = read("query", &node)?;
+    let mut node: HogQlQuery = read("query", &node)?;
+    node.look_up(postgres, target).await?;
+    Ok(node)
+}
+
+pub(crate) fn validate(
+    request: &ValidateRequest,
+    node: &HogQlQuery,
+    target: &Target,
+) -> Validation {
+    let text = &request.query;
     let check = || {
         let mut query = match request.expression {
             true => build::select([parse_expr(text)?]).from("events").build(),
@@ -80,7 +94,7 @@ pub(crate) fn validate(request: &ValidateRequest, target: &Target) -> Result<Val
         };
         compile(&query, &target.environment, &options)
     };
-    Ok(match check() {
+    match check() {
         Ok(compiled) => Validation {
             valid: true,
             errors: vec![],
@@ -104,7 +118,7 @@ pub(crate) fn validate(request: &ValidateRequest, target: &Target) -> Result<Val
                 columns: vec![],
             }
         }
-    })
+    }
 }
 
 #[derive(Debug, Serialize, ToSchema)]

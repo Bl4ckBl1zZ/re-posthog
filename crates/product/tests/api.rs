@@ -562,6 +562,21 @@ async fn templates_and_variables() {
         (&changed["code_name"], &changed["default_value"]),
         (&json!("my_land"), &Value::Null)
     );
+    assert_eq!(
+        (&changed["is_multi"], &changed["values_query"]),
+        (&json!(false), &Value::Null)
+    );
+    let more = json!({"is_multi": true, "values_query": " SELECT DISTINCT event FROM events "});
+    let changed = api.ok("PATCH", &path, more).await;
+    assert_eq!(
+        (&changed["is_multi"], &changed["values_query"]),
+        (&json!(true), &json!("SELECT DISTINCT event FROM events"))
+    );
+    let changed = api.ok("PATCH", &path, json!({"values_query": null})).await;
+    assert_eq!(
+        (&changed["is_multi"], &changed["values_query"]),
+        (&json!(true), &Value::Null)
+    );
     api.ok("DELETE", &path, Value::Null).await;
     assert_eq!(
         api.ok("GET", "insight_variables/", Value::Null).await["count"],

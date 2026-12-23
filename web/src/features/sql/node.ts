@@ -48,7 +48,7 @@ export function variablesIn(sql: string): string[] {
 export const usesFilters = (sql: string) => /\{\s*filters\b/.test(codeOf(sql))
 
 export function valueOf(draft: Draft, code: string, variable: Variable | undefined): unknown {
-  return Object.hasOwn(draft.values, code) ? draft.values[code] : (variable?.default_value ?? '')
+  return Object.hasOwn(draft.values, code) ? draft.values[code] : (variable?.default_value ?? (variable?.is_multi ? [] : ''))
 }
 
 /** The query as it runs. Filters and variables are only in it where the text uses them. */
@@ -59,7 +59,9 @@ export function toQuery(draft: Draft, variables: readonly Variable[]): HogQlNode
   for (const code of variablesIn(sql)) {
     const variable = variables.find(({ code_name }) => code_name === code)
     const id = variable?.id ?? code
-    used[id] = { variableId: id, code_name: code, value: valueOf(draft, code, variable) }
+    const value = valueOf(draft, code, variable)
+    // Without a value the server takes the default.
+    used[id] = { variableId: id, code_name: code, value, ...(value === null && { isNull: true }) }
   }
   return {
     ...rest,
@@ -106,7 +108,9 @@ export function fromInsight(query: QueryNode | null): Draft | null {
   const base: QueryNode =
     query?.kind === 'DataVisualizationNode' ? query : { kind: 'DataVisualizationNode', source }
   const { xAxis, yAxis, seriesBreakdownColumn: breakdown } = (base.chartSettings ?? {}) as StoredChart
-  const values = Object.values(source.variables ?? {}).map(({ code_name, value }) => [code_name, value] as const)
+  const values = Object.values(source.variables ?? {})
+    .filter(({ value, isNull }) => isNull === true || (value !== null && value !== undefined))
+    .map(({ code_name, value, isNull }) => [code_name, isNull === true ? null : value] as const)
   return {
     sql: source.query,
     filters: source.filters ?? {},

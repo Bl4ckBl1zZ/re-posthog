@@ -294,6 +294,8 @@ export interface QueryVariable {
   type: 'String' | 'Number' | 'Boolean' | 'List' | 'Date'
   default_value: unknown
   values: unknown[] | null
+  is_multi: boolean
+  values_query: string | null
 }
 
 export const variablesQuery = (teamId: number) =>

@@ -47,6 +47,7 @@ export const DEMO = {
   top: 'SELECT event, count() AS total FROM events GROUP BY event ORDER BY total DESC',
   slow: 'SELECT count() FROM events WHERE slow',
   variable: 'SELECT event FROM events WHERE event = {variables.event_name} LIMIT 3',
+  browsers: 'SELECT DISTINCT properties.$browser FROM events',
   filtered: 'SELECT count() AS total FROM events WHERE {filters}',
 }
 
@@ -59,6 +60,8 @@ const EVENT_NAME: Variable = {
   type: 'String',
   default_value: '$pageview',
   values: null,
+  is_multi: false,
+  values_query: null,
 }
 
 /** Variables and insights are those of the dashboards and insights, whose mocks have the endpoints. */
@@ -85,6 +88,7 @@ export const mock: MockFeature = (world) => {
         const { value } = Object.values(variables as Record<string, { value: string }>)[0] ?? {}
         return { columns: ['event'], types: [['event', 'String']], results: [[value]] }
       }
+      if (query === DEMO.browsers) return { columns: ['browser', 'label'], types: [], results: [['ch', 'Chrome'], ['ff', 'Firefox'], ['ch', 'Again'], [null]] }
       if (query === DEMO.filtered) return { columns: ['total'], types: [['total', 'UInt64']], results: [[1234]] }
       if (query === DEMO.slow) {
         return new Promise((resolve) => setTimeout(() => resolve({ columns: ['n'], types: [['n', 'UInt64']], results: [[1]] }), 4000))

@@ -13,7 +13,7 @@ export interface HogQlFilters {
 }
 
 /** A value for `{variables.code_name}`, below the id of the variable. */
-export type QueryVariables = Record<string, { variableId: string; code_name: string; value: unknown }>
+export type QueryVariables = Record<string, { variableId: string; code_name: string; value: unknown; isNull?: boolean }>
 
 /** The `kind` and what else PostHog stores in it is kept as it is. */
 export interface HogQlNode extends QueryNode {
@@ -147,7 +147,11 @@ export interface Variable {
   type: 'String' | 'Number' | 'Boolean' | 'List' | 'Date'
   default_value: unknown
   /** The choices of a `List`. */
-  values: string[] | null
+  values: unknown[] | null
+  /** The value is a list. */
+  is_multi: boolean
+  /** Gives the choices instead of `values`: the first column, with a label in the second one. */
+  values_query: string | null
 }
 
 export const variablesQuery = (teamId: number) =>
