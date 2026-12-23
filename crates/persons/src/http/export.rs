@@ -204,14 +204,16 @@ fn sent(
             let _ = sender.send(None).await;
         }
     });
-    stream::unfold(Some(receiver), async |receiver| {
+    let pages = stream::unfold(Some(receiver), async |receiver| {
         let mut receiver = receiver?;
         match receiver.recv().await {
             Some(Some(page)) => Some((Ok(page), Some(receiver))),
             Some(None) => None,
             None => Some((Err(io::Error::other("the export broke off")), None)),
         }
-    })
+    });
+    // The compression asks once more after the end, which `unfold` answers with a panic.
+    pages.fuse()
 }
 
 async fn which(context: &Context, team: TeamId, selection: Selection) -> Result<Which, ApiError> {
@@ -385,6 +387,32 @@ mod tests {
         assert_eq!(whole, [bytes("a"), bytes("b"), bytes("c")]);
         let broken = read(vec![page("a"), Err(ApiError::NotFound), page("c")]).await;
         assert_eq!(broken, [bytes("a"), None]);
+    }
+
+    /// One that breaks off must not look whole behind the compression of the server either.
+    #[tokio::test]
+    async fn compression_keeps_the_end_of_a_file() {
+        use axum::http::Request;
+        use http_body_util::BodyExt as _;
+        use tower::{Layer as _, ServiceExt as _, service_fn};
+        use tower_http::compression::CompressionLayer;
+
+        for is_whole in [true, false] {
+            let answer = service_fn(move |_: Request<Body>| async move {
+                let mut pages = vec![Ok("line\n".repeat(20_000)), Ok("line\n".repeat(20_000))];
+                if !is_whole {
+                    pages.push(Err(ApiError::NotFound));
+                }
+                let pages = sent(TeamId(1), stream::iter(pages), LONG);
+                Ok::<_, std::convert::Infallible>(Response::new(Body::from_stream(pages)))
+            });
+            let request = Request::builder().header("accept-encoding", "gzip");
+            let request = request.body(Body::empty()).unwrap();
+            let answer = CompressionLayer::new().layer(answer);
+            let answer = answer.oneshot(request).await.unwrap();
+            assert_eq!(answer.headers()["content-encoding"], "gzip");
+            assert_eq!(answer.into_body().collect().await.is_ok(), is_whole);
+        }
     }
 
     /// Both a reader that stops reading and one that goes away.

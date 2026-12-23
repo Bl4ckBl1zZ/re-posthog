@@ -174,6 +174,26 @@ async fn events_go_in_and_come_out() {
     // The person is there, and the page is served with its policy.
     let persons = get(&format!("/api/projects/{team}/persons/")).await;
     assert_eq!(persons["results"][0]["properties"]["plan"], "pro");
+    // A browser gets the file of persons compressed, and it is whole.
+    for encoding in ["gzip", "identity"] {
+        let request = http.get(format!("{url}/api/projects/{team}/persons/export"));
+        let request = request.header("cookie", &cookie);
+        let answer = request.header("accept-encoding", encoding).send().await;
+        let answer = answer.unwrap();
+        assert_eq!(answer.status(), 200, "{encoding}");
+        let is_packed = answer.headers().contains_key("content-encoding");
+        assert_eq!(is_packed, encoding == "gzip");
+        let file = answer.bytes().await.unwrap();
+        let mut text = String::new();
+        if is_packed {
+            let mut file = flate2::read::GzDecoder::new(&file[..]);
+            std::io::Read::read_to_string(&mut file, &mut text).unwrap();
+        } else {
+            text = String::from_utf8(file.to_vec()).unwrap();
+        }
+        assert_eq!(text.lines().count(), 2, "{encoding}: {text}");
+        assert!(text.contains(&person), "{encoding}: {text}");
+    }
     let page = http.get(&url).header("accept", "text/html").send().await;
     assert!(
         page.unwrap()

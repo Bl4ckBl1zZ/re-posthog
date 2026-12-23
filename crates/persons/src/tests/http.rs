@@ -13,6 +13,7 @@ use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
+use tower_http::compression::CompressionLayer;
 use uuid::Uuid;
 
 use super::support::{Setup, at, change, merge, object};
@@ -1403,4 +1404,79 @@ async fn a_user_has_one_export_at_a_time() {
     let file = first.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(file.iter().filter(|byte| **byte == b'\n').count(), 2001);
     assert_eq!(api.file("persons/export").await.len(), 2000);
+}
+
+/// As the server does it: the compression asks for more after the end of a file. Each of
+/// these exports also needs the place of the one before it.
+#[tokio::test]
+async fn an_export_is_whole_with_and_without_compression() {
+    let api = Api::new().await;
+    let app = api.app.clone().layer(CompressionLayer::new());
+    let open = async |encoding: Option<&str>| {
+        let uri = format!("/api/projects/{}/persons/export", api.setup.team());
+        let mut request = Request::builder().uri(uri);
+        request = request.header("authorization", &api.credentials);
+        if let Some(encoding) = encoding {
+            request = request.header("accept-encoding", encoding);
+        }
+        let request = request.body(Body::empty()).unwrap();
+        app.clone().oneshot(request).await.unwrap()
+    };
+    let add = async |persons: i32| {
+        sqlx::query(
+            "INSERT INTO persons (team_id, uuid, properties, created_at)
+             SELECT $1, gen_random_uuid(), '{}', now() FROM generate_series(1, $2)",
+        )
+        .bind(api.setup.team())
+        .bind(persons)
+        .execute(&api.setup.context.postgres)
+        .await
+        .unwrap();
+    };
+    let mut persons = 0;
+    // None, a few, and a file of many pieces.
+    for more in [0, 13, 5000] {
+        add(more).await;
+        persons += more as usize;
+        for encoding in [None, Some("gzip, deflate, br, zstd"), Some("identity")] {
+            let answer = open(encoding).await;
+            assert_eq!(answer.status(), 200, "{persons} {encoding:?}");
+            let used = answer.headers().get("content-encoding").cloned();
+            let mut body = answer.into_body();
+            let (mut file, mut pieces) = (vec![], 0);
+            while let Some(frame) = body.frame().await {
+                file.extend_from_slice(&frame.unwrap().into_data().unwrap());
+                pieces += 1;
+            }
+            let is_packed = encoding.is_some_and(|encoding| encoding.starts_with("gzip"));
+            assert_eq!(used.is_some(), is_packed, "{persons} {encoding:?}");
+            if is_packed {
+                let mut text = vec![];
+                let mut packed = flate2::read::GzDecoder::new(&file[..]);
+                std::io::Read::read_to_end(&mut packed, &mut text).unwrap();
+                file = text;
+            }
+            let lines = file.iter().filter(|byte| **byte == b'\n').count();
+            assert_eq!(lines, persons + 1, "{encoding:?}");
+            assert!(pieces > 1 || persons < 5000, "{pieces} pieces");
+        }
+    }
+
+    // A client that goes away in the middle frees its place too.
+    for encoding in [None, Some("gzip")] {
+        let mut gone = open(encoding).await.into_body();
+        assert!(gone.frame().await.unwrap().is_ok());
+        assert_eq!(open(encoding).await.status(), 503, "{encoding:?}");
+        drop(gone);
+        let mut status = StatusCode::SERVICE_UNAVAILABLE;
+        for _ in 0..100 {
+            status = open(encoding).await.status();
+            if status == 200 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(status, 200, "{encoding:?}");
+    }
+    api.setup.finish().await;
 }
