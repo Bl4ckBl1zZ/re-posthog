@@ -208,6 +208,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "clap",
+ "flate2",
  "futures",
  "hmac 0.13.0",
  "http-body-util",
@@ -465,6 +466,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "siphasher",
  "sqlx",
  "tempfile",
@@ -550,6 +552,7 @@ dependencies = [
  "utoipa-axum",
  "uuid",
  "wiremock",
+ "zstd",
 ]
 
 [[package]]

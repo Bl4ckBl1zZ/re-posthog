@@ -405,6 +405,30 @@ async fn an_environment_that_is_not_here_stops_the_migration() {
     history.end().await;
 }
 
+/// Events can have parts that posthog-js has packed: one character per byte. They are
+/// copied as they are, and the samples show them unpacked.
+fn unpack(event: &mut Value) {
+    if event.as_object_mut().unwrap().remove("cv").is_none() {
+        return;
+    }
+    let open = |value: &mut Value| {
+        let Some(text) = value.as_str() else { return };
+        let bytes: Vec<u8> = text
+            .chars()
+            .map(|c| u8::try_from(u32::from(c)).unwrap())
+            .collect();
+        let data = flate2::read::GzDecoder::new(&*bytes);
+        *value = serde_json::from_reader(data).unwrap();
+    };
+    let data = &mut event["data"];
+    open(data);
+    for part in ["adds", "removes", "texts", "attributes"] {
+        if let Some(part) = data.get_mut(part) {
+            open(part);
+        }
+    }
+}
+
 /// By session and window: the events.
 type Recordings = BTreeMap<String, BTreeMap<String, Vec<Value>>>;
 
@@ -432,7 +456,8 @@ impl History {
                 .split(|byte| *byte == b'\n')
                 .filter(|line| !line.is_empty())
             {
-                let (window, event): (String, Value) = serde_json::from_slice(line).unwrap();
+                let (window, mut event): (String, Value) = serde_json::from_slice(line).unwrap();
+                unpack(&mut event);
                 session.entry(window).or_default().push(event);
             }
         }
@@ -440,7 +465,15 @@ impl History {
     }
 }
 
+/// Those that the stores and the index of the fixtures have.
 fn expected() -> Recordings {
+    let mut sessions = samples();
+    // A file and rows in older formats. The rows are only reported.
+    sessions.retain(|id, _| id != "lts" && id != "session-ch");
+    sessions
+}
+
+fn samples() -> Recordings {
     let text = std::fs::read_to_string(root().join("recordings/expected.json")).unwrap();
     let mut file: Value = serde_json::from_str(&text).unwrap();
     let sessions: BTreeMap<String, Option<BTreeMap<String, Vec<Value>>>> =
@@ -489,11 +522,9 @@ async fn recordings_are_copied_from_all_stores() {
     let (code, report) = history.report(&["copy", "--recordings"]).await;
     assert_eq!(code, 3, "{:#?}", findings(&report));
     let mut found = history.recordings().await;
-    assert!(
-        found
-            .remove("session-lts")
-            .is_some_and(|windows| !windows.is_empty())
-    );
+    let pinned = found.remove("session-lts");
+    assert!(pinned.is_some());
+    assert_eq!(pinned, samples().remove("lts"));
     let want = expected();
     assert_eq!(
         found.keys().collect::<Vec<_>>(),

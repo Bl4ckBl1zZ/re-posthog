@@ -299,11 +299,17 @@ async fn days(history: &History<'_>, index: &ChTable) -> Result<Vec<Day>> {
     } else {
         "0"
     };
+    // With a longer retention, sessions that were left out can be copied.
+    let days = if index.has("retention_period_days") {
+        "ifNull(max(retention_period_days), 30)"
+    } else {
+        "30"
+    };
     let sql = format!(
         "SELECT team_id AS team, toString(toDate(start)) AS day, count() AS sessions, \
-         toString(sum(cityHash64(session_id, blocks, last))) AS mark FROM \
+         toString(sum(cityHash64(session_id, blocks, last, days))) AS mark FROM \
          (SELECT team_id, session_id, min(min_first_timestamp) AS start, \
-         {blocks} AS blocks, max(max_last_timestamp) AS last FROM {} \
+         {blocks} AS blocks, max(max_last_timestamp) AS last, {days} AS days FROM {} \
          WHERE distinct_id != '' GROUP BY team_id, session_id) \
          GROUP BY team, day ORDER BY team, day",
         index.path()
