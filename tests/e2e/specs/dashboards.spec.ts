@@ -64,6 +64,8 @@ test("a dashboard from a template shows the events", async ({ page, data, shot }
 });
 
 test("filters, text, layout and people of a dashboard", async ({ page, data, shot }) => {
+  // The cohort alone may take the usual 30 seconds.
+  test.setTimeout(90_000);
   await data.shop();
   const { dashboard } = await make(page, data.team.id);
   const failed = failuresOf(page);

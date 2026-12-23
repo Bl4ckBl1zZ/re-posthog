@@ -150,8 +150,6 @@ export class Stack implements Running {
   readonly parts: Part[];
   /** On localhost, which browsers treat as secure. */
   readonly url = `http://127.0.0.1:${port(0)}`;
-  /** Where the app reaches a server of a test, which must listen on this address. */
-  readonly outside = address(129);
   private options: Options;
   private killsBefore = 0;
   private clock: string[] = [];
@@ -178,7 +176,7 @@ export class Stack implements Running {
 
   /** Removes what this or an interrupted run left behind. */
   static async clean(): Promise<void> {
-    await quiet("docker", ["rm", "-f", "-v", ...SERVICES.map(name), name("gate")]);
+    await quiet("docker", ["rm", "-f", "-v", ...SERVICES.map(name), name("gate"), `${LANE}-test-neighbour`]);
     await quiet("docker", ["network", "rm", ...Object.values(networkOf)]);
     if (!existsSync(dir)) return;
     await unmount();
@@ -290,6 +288,22 @@ export class Stack implements Running {
       ...more, ...(program ?? [shipped.image, ...(shipped.command ?? [])]),
     ]);
     this.paths[service] = `/sys/fs/cgroup/${slice}/docker-${id.trim()}.scope`;
+  }
+
+  /** A script of a test as a server on port 8000, next to the app. Returns its address, which
+   * is the same for the app and for the test. */
+  async neighbour(script: string): Promise<string> {
+    const image = readFileSync(join(import.meta.dirname, "../../../Dockerfile"), "utf8").match(/ (node:\S+) AS web$/m)?.[1];
+    if (!image) throw new Error("the Dockerfile has no image with Node");
+    await run("docker", [
+      "run", "-d", "--name", `${LANE}-test-neighbour`, "--label", "job=rewrite", "--label", `lane=${LANE}`,
+      "--memory", "128m", "--read-only", "--user", "65532:65532", "--cap-drop", "ALL",
+      "--network", `name=${networkOf.web},ip=${address(134)}`, "-v", `${realpathSync(script)}:/server.mjs:ro`,
+      image, "node", "/server.mjs",
+    ]);
+    const url = `http://${address(134)}:8000`;
+    await until("the server next to the app is ready", 30, async () => (await fetch(url, { signal: AbortSignal.timeout(2000) })).ok);
+    return url;
   }
 
   async healthy(service: Service): Promise<boolean> {
