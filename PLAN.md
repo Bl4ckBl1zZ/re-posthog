@@ -13,7 +13,8 @@ Every area of v1, v2 and v3 is on master. All 1,371 server tests pass together a
 |---|---|---|
 | Disk log: random model, 75 min | A1 | 3,444,000 cases, 0 failed (b74d19ab) |
 | 21 disturbances on the shipped settings | H2 | passed: 86,700 events, 867 recordings, none missing or doubled |
-| 10-minute outages, clock jumps, random kills | A1 | running |
+| 10-minute outages: Postgres, ClickHouse, both | A1 | passed: 3 x 183,900 events, 0 missing, 0 doubled |
+| Clock jumps, random kills with more seeds | A1 | running |
 | Broken disk, wrong or missing log, full disk with real images | P1 | open; update, backup, restore, Dokploy pass |
 | Whole move and rollback with the real PostHog | G1, A3, H1 | dry run passes; needs a window with ~15 GB free |
 | Compare with the 4th snapshot (1,800 questions) | H1 | queued |
