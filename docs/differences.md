@@ -46,6 +46,7 @@ when it is solved. No row for what works as in PostHog.
 | Rules for tags look at each exception | PostHog looks at new issues, and once a day at the others | An issue gets its tag earlier | - |
 | Issues have no links to tickets elsewhere and no summaries by AI | Not built | They are missing on the issue | A destination on "issue created" |
 | Recordings: no comments and no summaries by AI | Not built | They are missing in the player | Playlists |
+| Recordings show no pictures and fonts from other servers until somebody turns them on | Those servers would see who watches | Empty places where a page had pictures of its own server | The button "Load pictures and fonts from other servers" in the player; the browser remembers it |
 | AI observability: no evaluations, data sets, clusters or playground | Not built | Those pages do not exist | [ai.md](ai.md) |
 | Web analytics has no saved filters | Not built | They are missing on the page | A bookmark: the address has the filters |
 | Widgets on dashboards for metrics, notebooks, support tickets and canvas apps show no content | Those products do not exist here | The name of the widget and that it cannot be shown. Its settings are kept | - |

@@ -260,6 +260,16 @@ the server stops or a database is away, it goes on later. It waits while a migra
 - Backups keep the data until they expire. Files that a batch export wrote elsewhere stay there.
 - The row in the list stays, with the name of the project and the id of the user.
 
+## Privacy
+- Recordings show pages of other people. The player shows only what is in the recording. Whoever watches can turn on "Load
+  pictures and fonts from other servers" in their browser. Then the servers that the recorded page names see the IP address
+  of whoever watches, but not which recording it is.
+- Anybody can ask for a new password for an address that they know. An address gets at most 10 such mails at once, then one
+  every 5 minutes. While somebody uses them up, its owner has to wait too, unless they have signed in from that place
+  before. An admin of the organisation can make a link at any time.
+- The token of a project is public, as it is in your pages. With it, anybody can send events and invent persons and names of
+  events, but read nothing except flags, surveys and settings of the SDK. As in PostHog, there is no limit on events.
+
 ## Memory
 Measured with 2 CPUs on arm64, in MB, as `docker stats` shows it. "Loaded" is after
 3 million events (245 MB on disk) and seven typical queries. The last columns are
