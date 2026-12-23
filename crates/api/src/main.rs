@@ -50,7 +50,12 @@ async fn serve() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(&config.listen)
         .await
         .with_context(|| format!("cannot listen on {}", config.listen))?;
-    tracing::info!("listening on {}", listener.local_addr()?);
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        commit = app_api::commit(),
+        "listening on {}",
+        listener.local_addr()?
+    );
     let stop = CancellationToken::new();
     tokio::spawn({
         let stop = stop.clone();

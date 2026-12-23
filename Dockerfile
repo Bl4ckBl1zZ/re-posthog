@@ -49,6 +49,9 @@ FROM scratch
 COPY --from=build /out /
 # A new volume mounted at /data takes over this owner.
 USER 65532:65532
+# In GET /_health and at the start of the log.
+ARG COMMIT=unknown
+ENV ANALYTICS_COMMIT=$COMMIT
 EXPOSE 8000
 ENTRYPOINT ["/analytics"]
 CMD ["serve"]

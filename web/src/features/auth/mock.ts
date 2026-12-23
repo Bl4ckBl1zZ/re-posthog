@@ -74,7 +74,7 @@ export function needsConfirmed(world: World) {
 
 export const mock: MockFeature = (world) => ({
   'GET /_preflight/': () => world.preflight,
-  'GET /_health/': () => ({ version: '0.1.0', web_version: 'test' }),
+  'GET /_health/': () => ({ commit: 'unknown', version: '0.1.0', web_version: 'test' }),
   'GET /api/users/@me/': () => toMe(world),
   'PATCH /api/users/@me/': ({ body }) => {
     if (body.password !== undefined) {

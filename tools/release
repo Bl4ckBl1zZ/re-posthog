@@ -47,7 +47,7 @@ for arch in "${architectures[@]}"; do
   started=$SECONDS
   # File times in the image, so that the same sources give the same image.
   SOURCE_DATE_EPOCH=315532800 docker buildx build --builder "$builder" --platform "linux/$arch" --load --provenance=false --progress plain \
-    --build-arg CARGO_BUILD_JOBS="${BUILD_JOBS:-3}" --label "org.opencontainers.image.revision=$commit" \
+    --build-arg CARGO_BUILD_JOBS="${BUILD_JOBS:-3}" --build-arg COMMIT="$commit" --label "org.opencontainers.image.revision=$commit" \
     --label org.opencontainers.image.source=https://github.com/Bl4ckBl1zZ/re-posthog -t "analytics:$arch" .
   echo "==> built in $((SECONDS - started)) s"
   if [[ $arch == "$native" ]] || docker run --rm --platform "linux/$arch" "analytics:$arch" openapi > /dev/null 2>&1; then

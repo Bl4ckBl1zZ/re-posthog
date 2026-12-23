@@ -6405,6 +6405,8 @@ export interface components {
             hasSpans: boolean;
         };
         Health: {
+            /** @description Commit that the running server was built from, or `unknown`. */
+            commit: string;
             /** @description Version of the running server. */
             version: string;
             /** @description Changes when the embedded web app changes. */

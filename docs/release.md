@@ -15,6 +15,9 @@ On the machine for development, in a slot:
 
 The worktree is copied when the job starts, so a job that waits can still get a newer commit.
 
+The commit is in the label `org.opencontainers.image.revision`, in `GET /_health`, in the
+menu of the account and in the first line of the log.
+
 Before `--push`, test the image that will be published:
 
 | Test | Time |
