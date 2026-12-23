@@ -40,7 +40,8 @@ const chosen = only?.split(",") ?? [];
 const outage = asked ?? (quick ? 8 : 120);
 const problems: string[] = [];
 const notes: Note[] = [];
-const stack = await Stack.start({ ...app, diskGb: 4, clock: chosen.includes(CLOCK) });
+// Logs and traces are refused when less than 5 GB are free.
+const stack = await Stack.start({ ...app, diskGb: 8, clock: chosen.includes(CLOCK) });
 let begin = Date.now();
 const now = () => (Date.now() - begin) / 1000;
 
@@ -188,8 +189,10 @@ async function undoUpdates() {
   const migration = readFileSync(new URL("../../migrations/clickhouse/0003_property_columns.sql", import.meta.url), "utf8");
   const columns = [...migration.matchAll(/ADD COLUMN IF NOT EXISTS (\w+)/g)].map(([, name]) => `DROP COLUMN ${name}`);
   await stack.clickhouse(
-    `ALTER TABLE analytics.events ${columns.join(", ")} SETTINGS mutations_sync = 2;
-     DELETE FROM analytics.schema_migrations WHERE name = '0003_property_columns';`,
+    // Sessions are made from these columns, by a view of a later migration.
+    `DROP VIEW analytics.sessions_from_events SYNC;
+     ALTER TABLE analytics.events ${columns.join(", ")} SETTINGS mutations_sync = 2;
+     DELETE FROM analytics.schema_migrations WHERE name IN ('0003_property_columns', '0013_sessions');`,
   );
 }
 
@@ -220,6 +223,48 @@ async function firstStart() {
   else console.log("first start: the schemas are the same");
 }
 
+const others: Record<string, string> = {};
+
+/** Exceptions, AI events, logs and spans are there, and sessions are what the events say. */
+async function checkOthers(load: LoadReport, settle: number) {
+  const run = `run-${seed}`;
+  const ofEvents = (event: string) =>
+    `SELECT toString(uuid) FROM analytics.events FINAL WHERE event = '${event}' AND JSONExtractString(properties, 'lt_others') = '${run}'`;
+  // A log and a span have no id by which the server could know that one came twice.
+  const kinds: [string, string, boolean][] = [
+    ["exception", ofEvents("$exception"), true],
+    ["ai", ofEvents("$ai_generation"), true],
+    ["log", `SELECT body FROM analytics.logs WHERE service_name = '${run}'`, false],
+    ["span", `SELECT name FROM analytics.trace_spans WHERE service_name = '${run}'`, false],
+  ];
+  const deadline = Date.now() + settle * 1000;
+  for (const [kind, sql, once] of kinds) {
+    const wanted = load.acknowledged_others[kind] ?? [];
+    let [missing, doubled] = [wanted.length, 0];
+    for (;;) {
+      const found = (await stack.clickhouse(sql)).split("\n").filter(Boolean);
+      const there = new Set(found);
+      missing = wanted.filter((id) => !there.has(id)).length;
+      doubled = found.length - there.size;
+      if (!missing || Date.now() > deadline) break;
+      await sleep(2000);
+    }
+    others[kind] = `${wanted.length - missing} of ${wanted.length}`;
+    if (!wanted.length) problems.push(`no ${kind} was acknowledged`);
+    if (missing) problems.push(`${missing} of ${wanted.length} acknowledged ${kind}s are missing`);
+    if (once && doubled && !chosen.includes(CLOCK)) problems.push(`${doubled} ${kind}s are there more than once`);
+  }
+  // Days, sessions and ids, and how many pages these have seen.
+  const sums = async (sql: string) => (await stack.clickhouse(sql)).trim();
+  const events = await sums(
+    `SELECT uniqExact(team_id, toDate(timestamp), session_id, distinct_id),
+       uniqExactIf((team_id, session_id, distinct_id, uuid, timestamp), event IN ('$pageview', '$screen'))
+     FROM analytics.events FINAL WHERE session_id != ''`);
+  const sessions = await sums("SELECT count(), sum(length(pages)) FROM analytics.sessions FINAL");
+  others.sessions = sessions.replace("\t", " with pages ");
+  if (events !== sessions) problems.push(`sessions and their pages are ${sessions}, but the events say ${events}`);
+}
+
 const NAMES = chosen.length ? chosen : Object.keys(ACTIONS).filter((name) => name !== CLOCK);
 const unknown = NAMES.find((name) => !ACTIONS[name]);
 if (unknown) throw new Error(`unknown action ${unknown}: ${Object.keys(ACTIONS).join(", ")}`);
@@ -248,7 +293,7 @@ try {
   await stack.settle();
   begin = Date.now();
   // Longer than SDKs try, so that the run shows what the server does with everything.
-  const options = { attempts: 100_000, "max-delay-ms": 2000, grace: 90, resend: 0.02 };
+  const options = { attempts: 100_000, "max-delay-ms": 2000, grace: 90, resend: 0.02, "others-per-event": 0.01 };
   const loading = generate(stack, team, directory, seed, [{ seconds: duration, from: RATE, to: RATE }], options);
   loading.catch(() => {});
   await sleep(3000);
@@ -268,6 +313,7 @@ try {
   }
   load = await loading;
   if (isUp) checked = await check(stack, accounts, team, directory, seed, quick && !asked ? 90 : 600, chosen.includes(CLOCK) ? 3 * DAY : 0);
+  if (isUp) await checkOthers(load, quick && !asked ? 90 : 600);
   for (const service of SERVICES) writeFileSync(join(directory, `${service}.log`), await stack.logs(service, 5000));
 } finally {
   await Stack.clean();
@@ -298,6 +344,8 @@ const lines = [
       `${checked.compared} compared in full, ${checked.wrong_count} differences. Recordings: ${checked.replays.visible} of ${load.acknowledged_replays}. ` +
       `All visible ${checked.seconds_until_visible.toFixed(0)} s after the end.`
     : "Not checked.",
+  "",
+  `Also there: ${Object.entries(others).map(([kind, text]) => `${kind} ${text}`).join(", ") || "not checked"}.`,
   "",
   "| From s | To s | What |",
   "|---|---|---|",

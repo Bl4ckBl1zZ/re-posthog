@@ -885,6 +885,74 @@ async fn persons_by_filters_and_their_cohorts() {
             "{query}"
         );
     }
+    // 30 persons of 600 KB do not fit into one answer.
+    let team = setup.team();
+    for statement in [
+        "INSERT INTO persons (team_id, uuid, created_at, properties)
+         SELECT $1, gen_random_uuid(), now(), jsonb_build_object('id', 'large' || n,
+             'plan', 'large', 'text', repeat('x', 600000)) FROM generate_series(1, 30) AS n",
+        "INSERT INTO person_distinct_ids (team_id, distinct_id, person_id, version)
+         SELECT $1, properties->>'id', id, 0 FROM persons
+         WHERE team_id = $1 AND properties->>'plan' = 'large'",
+        "INSERT INTO person_distinct_ids (team_id, distinct_id, person_id, version)
+         SELECT $1, 'same' || n, person_id, 0 FROM person_distinct_ids, generate_series(1, 30) n
+         WHERE team_id = $1 AND distinct_id = 'large1'",
+    ] {
+        setup.execute(statement).await;
+    }
+    let large: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT uuid FROM persons WHERE team_id = $1 AND properties->>'plan' = 'large'",
+    )
+    .bind(team)
+    .fetch_all(&setup.context.postgres)
+    .await
+    .unwrap();
+    let rows = large.iter().map(|uuid| {
+        let row = json!({"team_id": team, "id": uuid, "properties": r#"{"plan":"large"}"#,
+            "is_identified": 0, "version": 1, "is_deleted": 0,
+            "created_at": "2026-01-01 00:00:00.000"});
+        row.to_string()
+    });
+    let rows = rows.collect::<Vec<_>>().join("\n");
+    let insert = clickhouse.statement("INSERT INTO persons FORMAT JSONEachRow");
+    insert.insert(rows.into(), None).await.unwrap();
+    let mut next = Some(format!(
+        "persons?{}&limit=20",
+        pro.replace("pro%22", "large%22")
+    ));
+    let (mut found, mut pages) = (std::collections::HashSet::new(), 0);
+    while let Some(path) = next {
+        let page = api.get(&path).await;
+        let results = page["results"].as_array().unwrap();
+        assert!((1..15).contains(&results.len()), "{}", results.len());
+        for person in results {
+            assert!(found.insert(person["uuid"].clone()), "twice");
+        }
+        pages += 1;
+        next = page["next"].as_str().map(str::to_owned);
+    }
+    assert_eq!((found.len(), pages), (30, 3));
+    let same: Vec<_> = (1..=30).map(|n| format!("same{n}")).collect();
+    let several: Vec<_> = (1..=30).map(|n| format!("large{n}")).collect();
+    let bodies = [
+        ("persons/batch_by_uuids/", json!({"uuids": large})),
+        (
+            "persons/batch_by_distinct_ids/",
+            json!({"distinct_ids": several}),
+        ),
+        (
+            "persons/batch_by_distinct_ids/",
+            json!({"distinct_ids": same}),
+        ),
+    ];
+    for (path, body) in bodies {
+        let (status, answer) = api.call(post(path, body)).await;
+        assert_eq!(status, 200);
+        let shown = answer["results"].as_object().unwrap().len();
+        let left_out = answer["left_out"].as_array().unwrap().len();
+        assert_eq!((shown, left_out), (13, 17), "{path}");
+    }
+
     let first = api.get(&format!("persons?{pro}&limit=1")).await;
     let second = api.get(first["next"].as_str().unwrap()).await;
     assert_eq!(

@@ -270,6 +270,49 @@ async fn single_events_and_the_space_on_disk() {
     setup.finish().await;
 }
 
+/// They are done in the order of their ids, so the first one has the trouble.
+#[tokio::test]
+async fn one_project_that_fails_does_not_keep_the_others_waiting() {
+    let setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    for team in &setup.teams {
+        sqlx::query("INSERT INTO event_deletions (team_id, event_uuid) VALUES ($1, $2)")
+            .bind(team.id)
+            .bind(Uuid::new_v4())
+            .execute(&setup.context.postgres)
+            .await
+            .unwrap();
+    }
+    let first = setup.teams.iter().map(|team| team.id).min().unwrap();
+    let refuse = format!(
+        "ALTER TABLE event_deletions ADD CONSTRAINT broken
+         CHECK (team_id <> {first} OR events_deleted_at IS NULL)"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(refuse))
+        .execute(&setup.context.postgres)
+        .await
+        .unwrap();
+    let stop = CancellationToken::new();
+    let delete = async || {
+        let done = erase::delete_events(&setup.context, &stop).await;
+        done.map_err(|error| error.0.to_string())
+    };
+    let error = delete().await.unwrap_err();
+    assert!(error.starts_with("failed for 1 projects"), "{error}");
+    let left: Vec<app_core::ids::TeamId> =
+        sqlx::query_scalar("SELECT team_id FROM event_deletions WHERE events_deleted_at IS NULL")
+            .fetch_all(&setup.context.postgres)
+            .await
+            .unwrap();
+    assert_eq!(left, [first]);
+    sqlx::query("ALTER TABLE event_deletions DROP CONSTRAINT broken")
+        .execute(&setup.context.postgres)
+        .await
+        .unwrap();
+    delete().await.unwrap();
+    setup.finish().await;
+}
+
 const EVENTS: &str = "SELECT event, toString(person_id) AS person FROM events FINAL
     WHERE team_id = {team:Int64} ORDER BY event";
 const OVERRIDES: &str = "SELECT distinct_id FROM person_overrides FINAL

@@ -28,25 +28,76 @@ export interface ActionsNode extends Common {
   name?: string
 }
 
+/** Several events as one series. As in PostHog, what is counted stands on it and on each of its events. */
+export interface GroupNode<Node = SeriesNode> extends Common {
+  kind: 'GroupNode'
+  /** The server knows only `OR`. */
+  operator?: string
+  nodes: Node[]
+  /** The names of its events. Stored ones can lack `nodes`, which then is a series that cannot run. */
+  name?: string
+  /** Such as `optionalInFunnel`. */
+  [key: string]: unknown
+}
+
 /** Kinds that the editor shows and keeps, but cannot change. */
 export interface OtherNode {
-  kind: 'GroupNode' | 'DataWarehouseNode'
+  kind: 'DataWarehouseNode'
   custom_name?: string
   name?: string
   [key: string]: unknown
 }
 
 /** One entry of `series` in a query, as PostHog stores it. */
-export type SeriesNode = EventsNode | ActionsNode | OtherNode
+export type SeriesNode = EventsNode | ActionsNode | GroupNode | OtherNode
 
 export const isEditableSeries = (node: SeriesNode): node is EventsNode | ActionsNode =>
   node.kind === 'EventsNode' || node.kind === 'ActionsNode'
+
+export type EventGroup = GroupNode<EventsNode | ActionsNode>
+
+/** Several events that the editor can change. Others, such as tables, are only shown. */
+export const isEventGroup = (node: SeriesNode): node is EventGroup =>
+  node.kind === 'GroupNode' && (node.operator ?? 'OR') === 'OR' && !!node.nodes?.length && node.nodes.every(isEditableSeries)
+
+/** A series whose measure, filters and events can be changed. */
+export type MeasuredNode = EventsNode | ActionsNode | EventGroup
+export const isMeasured = (node: SeriesNode): node is MeasuredNode => isEditableSeries(node) || isEventGroup(node)
+
+const MEASURE = ['math', 'math_property', 'math_property_type', 'math_hogql', 'math_group_type_index'] as const
+
+function measureOf(node: Measure): Measure {
+  return Object.fromEntries(MEASURE.flatMap((key) => (node[key] === undefined ? [] : [[key, node[key]]])))
+}
+
+/** Sets the events of a group. One event alone is no group any more, but keeps the measure and the name. */
+export function withEvents(group: EventGroup, nodes: (EventsNode | ActionsNode)[]): MeasuredNode {
+  const [only] = nodes
+  if (nodes.length !== 1 || !only) return { ...group, nodes, name: nodes.map(entityName).join(', ') }
+  const { kind: _kind, operator: _operator, nodes: _nodes, name: _name, properties = [], ...kept } = group
+  const filters = [...(only.properties ?? []), ...properties]
+  return { ...kept, ...only, ...(filters.length > 0 && { properties: filters }) }
+}
+
+/** Counts another event in the same series. */
+export function combine(node: MeasuredNode, added: EventsNode | ActionsNode): EventGroup {
+  if (isEventGroup(node)) {
+    const nodes = [...node.nodes, { ...added, ...measureOf(node) }]
+    return { ...node, nodes, name: nodes.map(entityName).join(', ') }
+  }
+  const { kind: _kind, custom_name, properties: _filters, name: _name, ...rest } = node
+  const { event: _event, id: _id, ...shared } = { event: undefined, id: undefined, ...rest }
+  const { custom_name: _own, ...first } = node
+  const group: EventGroup = { ...shared, kind: 'GroupNode', operator: 'OR', nodes: [first], ...(custom_name && { custom_name }) }
+  return combine(group, added)
+}
 
 /** What the series is called, without a name that someone gave it. */
 export function entityName(node: SeriesNode): string {
   if (node.kind === 'EventsNode') return node.event ?? 'All events'
   if (node.kind === 'ActionsNode') return node.name ?? `Action ${node.id}`
-  return node.name ?? (node.kind === 'GroupNode' ? 'Several events' : 'Data warehouse')
+  if (node.kind === 'GroupNode') return node.nodes?.map(entityName).join(', ') || node.name || 'Several events'
+  return node.name ?? 'Data warehouse'
 }
 
 export const seriesName = (node: SeriesNode): string => node.custom_name || entityName(node)
@@ -136,7 +187,20 @@ export function mathValue(node: Measure): string {
 }
 
 /** Sets what is counted and drops what belonged to the last choice. */
-export function withMath<N extends EventsNode | ActionsNode>(node: N, value: string): N {
+export function withMath<N extends MeasuredNode>(node: N, value: string): N {
+  if (isEventGroup(node)) {
+    const { nodes, ...group } = node
+    return { ...changeMath(group as Measure, value), nodes: nodes.map((one) => changeMath(one, value)) } as N
+  }
+  return changeMath(node, value)
+}
+
+/** Sets a part of the measure, such as its property. */
+export function withMeasure<N extends MeasuredNode>(node: N, part: Measure): N {
+  return isEventGroup(node) ? { ...node, ...part, nodes: node.nodes.map((one) => ({ ...one, ...part })) } : { ...node, ...part }
+}
+
+function changeMath<N extends Measure>(node: N, value: string): N {
   const { math, math_property, math_property_type, math_hogql, math_group_type_index: _index, ...rest } = node
   const needs = (name: string | undefined) => [...PROPERTY, HOGQL].find((item) => item.value === name)?.needs
   const next = { ...rest } as N
@@ -155,13 +219,15 @@ export function withMath<N extends EventsNode | ActionsNode>(node: N, value: str
 
 /** False while something is missing, such as the property of an average. */
 export function isSeriesComplete(node: SeriesNode): boolean {
-  if (!isEditableSeries(node)) return true
+  if (!isMeasured(node)) return true
   if (PROPERTY.some(({ value }) => value === node.math)) return Boolean(node.math_property)
   return node.math !== 'hogql' || Boolean(node.math_hogql?.trim())
 }
 
 /** For sending: without filters that are not finished. */
 export const completeSeries = (series: readonly SeriesNode[]): SeriesNode[] =>
-  series.map((node) =>
-    isEditableSeries(node) && node.properties ? { ...node, properties: node.properties.filter(isComplete) } : node,
-  )
+  series.map((node) => {
+    if (!isMeasured(node)) return node
+    const next = node.properties ? { ...node, properties: node.properties.filter(isComplete) } : node
+    return isEventGroup(next) ? { ...next, nodes: completeSeries(next.nodes) } : next
+  })

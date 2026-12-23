@@ -40,13 +40,13 @@ export function QueryEditor(props: EditorProps) {
     <div className="flex min-w-0 flex-col">
       {kind === 'TrendsQuery' && (
         <Section title="Series">
-          <SeriesEditor teamId={teamId} series={series} onChange={(next) => change({ series: next })} />
+          <SeriesEditor teamId={teamId} series={series} onChange={(next) => change({ series: next })} canCombine />
           <Formulas {...props} />
         </Section>
       )}
       {kind === 'StickinessQuery' && (
         <Section title="Series">
-          <SeriesEditor teamId={teamId} series={series} onChange={(next) => change({ series: next })} math="stickiness" />
+          <SeriesEditor teamId={teamId} series={series} onChange={(next) => change({ series: next })} math="stickiness" canCombine />
         </Section>
       )}
       {kind === 'LifecycleQuery' && (

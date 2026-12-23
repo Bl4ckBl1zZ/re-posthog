@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
 use app_core::jobs::JobQueue;
-use app_core::persons::{GroupChange, MAX_PROPERTIES_BYTES, Properties};
+use app_core::persons::{MAX_PROPERTIES_BYTES, Properties};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -184,14 +184,10 @@ impl PgPersons {
             return Ok(out);
         }
         let mut work = self.begin(team).await?;
-        let named = groups.iter().map(|group| GroupChange {
-            type_index: group.key.type_index,
-            key: clean(&group.key.key),
-            set: Properties::new(),
-            timestamp: group.key.created_at,
-        });
-        let named: Vec<_> = named.collect();
-        let mut stored = load_groups(&mut work, &named).await?;
+        let places = groups.iter();
+        let places = places.map(|group| (group.key.type_index, clean(&group.key.key)));
+        let places: Vec<_> = places.collect();
+        let mut stored = load_groups(&mut work, places.iter()).await?;
         for group in groups {
             let now = clean_all(group.now);
             let place = (group.key.type_index, clean(&group.key.key));

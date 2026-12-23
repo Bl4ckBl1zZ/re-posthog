@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use app_core::persons::{MergeRefusal, PersonMode, PersonResult, Properties};
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
+use serde_json::Value;
 use uuid::Uuid;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -23,6 +24,35 @@ struct Snapshot {
     base: Option<usize>,
     set: Properties,
     unset: Vec<String>,
+}
+
+/// The same as [`Stored`], without copies of the properties.
+#[derive(Serialize)]
+struct Storing<'a> {
+    properties: Vec<Difference<'a>>,
+    results: Vec<Row>,
+}
+
+/// See [`Snapshot`].
+#[derive(Serialize)]
+struct Difference<'a> {
+    base: Option<usize>,
+    set: Pairs<'a>,
+    unset: Vec<&'a String>,
+}
+
+enum Pairs<'a> {
+    All(&'a Properties),
+    Some(Vec<(&'a String, &'a Value)>),
+}
+
+impl Serialize for Pairs<'_> {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::All(properties) => properties.serialize(to),
+            Self::Some(pairs) => to.collect_map(pairs.iter().copied()),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -50,7 +80,7 @@ pub(crate) fn encode(
         let index = *known.entry(Arc::as_ptr(&result.properties)).or_insert(next);
         if index == next {
             let base = last.get(&result.person_id);
-            properties.push(snapshot(base.copied(), &result.properties));
+            properties.push(difference(base.copied(), &result.properties));
         }
         last.insert(result.person_id, (index, &result.properties));
         rows.push(Row {
@@ -63,13 +93,13 @@ pub(crate) fn encode(
             too_large: result.too_large,
         });
     }
-    write(&Stored {
+    write(&Storing {
         properties,
         results: rows,
     })
 }
 
-fn write(stored: &Stored) -> std::io::Result<Vec<u8>> {
+fn write(stored: &impl Serialize) -> std::io::Result<Vec<u8>> {
     let mut out = zstd::Encoder::new(Vec::new(), 1)?;
     serde_json::to_writer(std::io::BufWriter::new(&mut out), stored)?;
     out.finish()
@@ -80,23 +110,25 @@ fn read(stored: &[u8]) -> Result<Stored, Error> {
     Ok(serde_json::from_reader(stored)?)
 }
 
-fn snapshot(base: Option<(usize, &Arc<Properties>)>, now: &Properties) -> Snapshot {
+fn difference<'a>(
+    base: Option<(usize, &'a Arc<Properties>)>,
+    now: &'a Properties,
+) -> Difference<'a> {
     let Some((base, before)) = base else {
-        return Snapshot {
-            set: now.clone(),
-            ..Snapshot::default()
+        return Difference {
+            base: None,
+            set: Pairs::All(now),
+            unset: vec![],
         };
     };
     let changed = now
         .iter()
         .filter(|(key, value)| before.get(*key) != Some(value));
     let gone = before.keys().filter(|key| !now.contains_key(*key));
-    Snapshot {
+    Difference {
         base: Some(base),
-        set: changed
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect(),
-        unset: gone.cloned().collect(),
+        set: Pairs::Some(changed.collect()),
+        unset: gone.collect(),
     }
 }
 

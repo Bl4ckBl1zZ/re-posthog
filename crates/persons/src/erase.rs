@@ -272,20 +272,47 @@ pub(crate) async fn delete_events(
     let mut alone = Alone::wait(context, stop).await?;
     settle(context, stop).await?;
     sessions::refresh(context, &mut alone, stop).await?;
+    let mut failed = 0;
+    let mut last = None;
     for events in waiting.chunk_by(|a, b| a.0 == b.0) {
-        for part in events.chunks(1_000) {
-            let team = part[0].0;
-            let uuids: Vec<_> = part.iter().map(|(_, uuid)| *uuid).collect();
-            delete_by_uuid(context, team, &uuids, &mut alone, stop).await?;
-            sqlx::query(
-                "UPDATE event_deletions SET events_deleted_at = now()
-                 WHERE team_id = $1 AND event_uuid = ANY($2)",
-            )
-            .bind(team)
-            .bind(uuids)
-            .execute(&context.postgres)
-            .await?;
+        // One that always fails must not keep the others waiting.
+        if let Err(Retry(error)) = delete_of_team(context, events, &mut alone, stop).await {
+            if stop.is_cancelled() {
+                return Err(Retry(error));
+            }
+            let team = events[0].0;
+            tracing::warn!(%team, "the events of a project could not be deleted");
+            failed += 1;
+            last = Some(error);
         }
+    }
+    match last {
+        None => Ok(()),
+        Some(JobError::Retry(last)) => Err(Retry(JobError::Retry(format!(
+            "failed for {failed} projects, the last time with: {last}"
+        )))),
+        Some(last) => Err(Retry(last)),
+    }
+}
+
+async fn delete_of_team(
+    context: &Context,
+    events: &[(TeamId, Uuid)],
+    alone: &mut Alone,
+    stop: &CancellationToken,
+) -> Result<(), Retry> {
+    for part in events.chunks(1_000) {
+        let team = part[0].0;
+        let uuids: Vec<_> = part.iter().map(|(_, uuid)| *uuid).collect();
+        delete_by_uuid(context, team, &uuids, alone, stop).await?;
+        sqlx::query(
+            "UPDATE event_deletions SET events_deleted_at = now()
+             WHERE team_id = $1 AND event_uuid = ANY($2)",
+        )
+        .bind(team)
+        .bind(uuids)
+        .execute(&context.postgres)
+        .await?;
     }
     Ok(())
 }
