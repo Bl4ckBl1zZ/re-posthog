@@ -285,6 +285,26 @@ the server stops or a database is away, it goes on later. It waits while a migra
 - The token of a project is public, as it is in your pages. With it, anybody can send events and invent persons and names of
   events, but read nothing except flags, surveys and settings of the SDK. As in PostHog, there is no limit on events.
 
+## Events that cannot be read
+If a disk loses data, some events that wait on it can become unreadable. The server first reads out every event that is
+still whole, before and after the damage, and stores it as usual. Only the rest is kept, as files in `DATA_DIR`:
+
+- `ingest/parked/*.damaged`: events of a project that kept failing, whose file was damaged.
+- `ingest/unreadable/*`: single records of the log.
+
+**They are deleted 30 days after they were found**, because they can hold personal data. Until then the page "Instance"
+shows a warning with their number, size, and the day on which the first one goes, and the log of the server repeats it
+every day. For Prometheus: `ingest_unreadable_files` and `ingest_unreadable_bytes`; more than 0 is worth an alarm.
+
+To keep them, copy them to another place before that day, with their times:
+
+    docker compose cp --archive app:/data/ingest/unreadable ./unreadable
+    docker compose cp --archive app:/data/ingest/parked ./parked
+
+The copy holds events of people, so protect it, and think of it when somebody asks for a deletion: the server does not
+know it. Files without the ending `damaged` in `ingest/parked` are fine and only wait. Events of a newer version of the
+server are never deleted: they wait until that version runs again.
+
 ## Memory
 Measured with 2 CPUs on arm64, in MB, as `docker stats` shows it. "Loaded" is after
 3 million events (245 MB on disk) and seven typical queries. The last columns are

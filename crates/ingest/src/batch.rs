@@ -692,7 +692,7 @@ impl Consumer {
     /// Keeps a record that cannot be read. Durable before the commit, because after
     /// that the log forgets it.
     async fn keep(&self, record: Record) {
-        let directory = crate::unreadable(&self.context);
+        let directory = crate::unreadable::directory(&self.context);
         let path = directory.join(format!("{}-{}", self.context.log.log_id(), record.offset));
         until_done("unreadable", self.options.retry, async |_| {
             let (path, payload) = (path.clone(), record.payload.clone());

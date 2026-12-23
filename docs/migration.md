@@ -73,8 +73,8 @@ every event and recording, and going back loses none of them.
    here and goes on sending: switch that off by hand. Look at the old instance that its own are on.
 5. **Switch the clients** to the old instance, in DNS or in the proxy. Do not leave a gap in which
    neither answers (see below). Keep this instance and its mirror running.
-6. **`migrate rollback`** again, until it says that no event is only here. With DNS some clients
-   come here for hours more: their events are forwarded.
+6. **`migrate rollback`** again, until it says that no event is only here, and none is set aside.
+   With DNS some clients come here for hours more: their events are forwarded.
 
 ### If the mirror was off
 
@@ -132,7 +132,9 @@ instance. The hash is made with `SECRET_KEY`; the id itself is not kept.
 
 - **How long:** during the migration, and for 30 days after the cutover. Then a weekly job removes
   all of them, so the last ones are gone after 37 days at most. `migrate cutover --finish` says so.
-- **Earlier:** `migrate close` gives up the way back and removes them at once.
+- **Earlier:** `migrate close` gives up the way back and removes them at once. It also empties
+  `migration_replaced`, the only record of the values that the old instance's have replaced here.
+  Look at it before, and copy what you still need. Without `close` that table stays.
 - **After that** a second move does not copy events as long as people were deleted here: it could
   not leave out all of theirs. Delete them at the old instance too and wait until it has done it, or
   accept it with `migrate copy --events --deleted-people-may-return`.

@@ -558,6 +558,7 @@ async fn a_second_cutover_after_a_way_back() {
     assert!(close.out.starts_with("1 hashes"), "{}", close.out);
     let left = "SELECT count(*) FROM erased_distinct_ids";
     assert_eq!(rows(&fixture, left).await, json!([{"count": 0}]));
+    assert_eq!(rows(&fixture, count).await, json!([{"count": 0}]));
     let late = fixture.run(&["rollback", "--start"]).await;
     assert!(
         late.out.contains("1 persons were deleted here"),

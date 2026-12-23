@@ -498,7 +498,9 @@ async fn a_parked_file_that_goes_bad_stops_nobody() {
     let entry = std::fs::read_dir(&directory).unwrap().next().unwrap();
     let path = entry.unwrap().path();
     let mut content = std::fs::read(&path).unwrap();
-    content[20] ^= 1;
+    // In the second of three events: the header is at both ends.
+    let middle = content.len() / 2;
+    content[middle] ^= 1;
     std::fs::write(&path, &content).unwrap();
     teams.broken.lock().unwrap().clear();
     let work = async {
@@ -517,10 +519,12 @@ async fn a_parked_file_that_goes_bad_stops_nobody() {
         numbers(&world.context, &world.other).await,
         [0, 1, 2, 3, 4, 5]
     );
-    assert_eq!(numbers(&world.context, &world.team).await, [3, 4, 5]);
-    // For somebody who wants to repair it.
+    assert_eq!(numbers(&world.context, &world.team).await, [0, 2, 3, 4, 5]);
+    // The other one is kept for somebody who wants to repair it.
     let kept = std::fs::read(path.with_extension("damaged")).unwrap();
-    assert_eq!(kept, content);
+    let part = &content[middle - 10..middle + 10];
+    assert!(kept.windows(part.len()).any(|at| at == part));
+    assert!(kept.len() < content.len() / 2 + 100);
 }
 
 /// Another log can have other records at the offsets of the parked ones.

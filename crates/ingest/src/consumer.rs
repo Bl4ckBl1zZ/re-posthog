@@ -304,10 +304,14 @@ impl Consumer {
         let records = match Parked::records(&file) {
             Ok(records) => records,
             Err(error) if matches!(error.kind(), InvalidData | NotFound | UnexpectedEof) => {
-                until_done("parked", retry, async |_| self.parked.move_aside(&file)).await;
+                let rescue = async |_| self.parked.rescue(&file);
+                let lost = until_done("parked", retry, rescue).await;
+                if lost == 0 {
+                    return;
+                }
                 let mut warnings = Warnings::default();
                 let sample = json!({ "first": file.first });
-                warnings.add(None, "parked_file_damaged", Utc::now(), file.count, sample);
+                warnings.add(None, "parked_file_damaged", Utc::now(), lost, sample);
                 let postgres = &self.context.postgres;
                 return until_done("warnings", retry, async |_| {
                     warnings.save(postgres, &file.batch).await

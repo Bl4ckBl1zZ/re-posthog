@@ -18,8 +18,9 @@ pub struct Metrics {
     /// Events set aside on disk because their project keeps failing, while others work.
     /// They are stored as soon as it works again.
     pub events_parked: u64,
-    /// Files with such events that cannot be read any more, for example because the disk
-    /// lost data. They are kept in `ingest/parked` with the ending `damaged`.
+    /// Files with such events of which some cannot be read any more, for example because the
+    /// disk lost data. These events are kept for 30 days in `ingest/parked`, in files with
+    /// the ending `damaged`.
     pub parked_files_damaged: u64,
     /// What does not go on until somebody does something, by part: `ingest`,
     /// `mirror_events` or `mirror_replay`, with the reason.

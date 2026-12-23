@@ -1,4 +1,4 @@
-import { formatNumber } from '@/lib/format'
+import { formatDate, formatNumber, plural } from '@/lib/format'
 
 import type { InstanceStatus } from './api'
 
@@ -28,6 +28,13 @@ export function warnings(status: InstanceStatus): string[] {
     if (level === 'full') texts.push(`The log for ${stream} is full, so new data is refused.`)
     else if (level === 'critical') texts.push(`The log for ${stream} is nearly full.`)
     for (const problem of problems) texts.push(`Log for ${stream}: ${problem}`)
+  }
+  if (status.unreadable) {
+    const { files, bytes, since, deleted_at } = status.unreadable
+    texts.push(
+      `Some events cannot be read: ${plural(files, 'file')}, ${formatBytes(bytes)}, since ${formatDate(since)}. They are deleted from ` +
+        `${formatDate(deleted_at)} on. To keep them, copy them before, as the operations guide says.`,
+    )
   }
   if (!status.postgres.version) texts.push('Postgres does not answer.')
   if (!status.clickhouse.version) texts.push('ClickHouse does not answer.')

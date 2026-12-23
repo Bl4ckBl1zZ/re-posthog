@@ -29957,6 +29957,17 @@
             },
             "description": "The largest tables of both databases."
           },
+          "unreadable": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Unreadable",
+                "description": "Files with events that cannot be read, if there are any. Somebody should keep a copy."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "version": {
             "type": "string"
           },
@@ -31058,7 +31069,7 @@
           "parked_files_damaged": {
             "type": "integer",
             "format": "int64",
-            "description": "Files with such events that cannot be read any more, for example because the disk\nlost data. They are kept in `ingest/parked` with the ending `damaged`.",
+            "description": "Files with such events of which some cannot be read any more, for example because the\ndisk lost data. These events are kept for 30 days in `ingest/parked`, in files with\nthe ending `damaged`.",
             "minimum": 0
           },
           "records_lost": {
@@ -38986,6 +38997,38 @@
           },
           "is_enabled": {
             "type": "boolean"
+          }
+        }
+      },
+      "Unreadable": {
+        "type": "object",
+        "description": "Files with events that cannot be read. They are deleted 30 days after they were found.",
+        "required": [
+          "files",
+          "bytes",
+          "since",
+          "deleted_at"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "deleted_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the first of them is deleted."
+          },
+          "files": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the first of them was found."
           }
         }
       },

@@ -53,7 +53,8 @@ pub async fn remembers_deletes(db: impl PgExecutor<'_>) -> Result<bool, sqlx::Er
 }
 
 /// Empties `erased_distinct_ids` once no way back is prepared for any more. `now`: the operator
-/// gives up the way back. Returns how many there were, or None if a migration is open or it is
+/// gives up the way back, and with it the values that the copy has replaced here. Without that
+/// they stay, since nothing else knows them. Returns how many there were, or None if a migration is open or it is
 /// too early.
 pub async fn forget_deletes(db: &PgPool, now: bool) -> Result<Option<u64>, sqlx::Error> {
     let mut transaction = db.begin().await?;
@@ -73,6 +74,11 @@ pub async fn forget_deletes(db: &PgPool, now: bool) -> Result<Option<u64>, sqlx:
     sqlx::query("DELETE FROM migration_sent_back")
         .execute(&mut *transaction)
         .await?;
+    if now {
+        sqlx::query("DELETE FROM migration_replaced")
+            .execute(&mut *transaction)
+            .await?;
+    }
     let gone = sqlx::query("DELETE FROM erased_distinct_ids")
         .execute(&mut *transaction)
         .await?;
