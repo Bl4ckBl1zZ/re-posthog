@@ -37,6 +37,7 @@ import { Select } from '@/components/select'
 import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { toast } from '@/components/toast'
 import { UnsavedGuard } from '@/components/unsaved-guard'
+import { MessagesMenu } from '@/features/alerts/messages-menu'
 import { cx } from '@/lib/cx'
 
 import {
@@ -262,6 +263,7 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
       />
       {!full && (
         <>
+          <MessagesMenu kind="dashboard" source={{ id: dashboard.id, name: dashboard.name, query: null }} />
           <Menu
             align="end"
             trigger={<IconButton label="More" icon={<Ellipsis size={16} aria-hidden />} />}

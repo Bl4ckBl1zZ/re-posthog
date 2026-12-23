@@ -19,6 +19,7 @@ import { Select } from '@/components/select'
 import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { toast } from '@/components/toast'
 import { UnsavedGuard } from '@/components/unsaved-guard'
+import { MessagesMenu } from '@/features/alerts/messages-menu'
 import { SharingDialog } from '@/features/dashboards/sharing-dialog'
 import { RatesNote } from '@/features/sql/rates-note'
 import { useSettled } from '@/lib/use-settled'
@@ -203,6 +204,7 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
                   icon={<Star size={16} aria-hidden fill={insight.favorited ? 'currentColor' : 'none'} />}
                   onClick={() => update.mutate({ favorited: !insight.favorited })}
                 />
+                <MessagesMenu kind="insight" source={insight} />
                 <Menu align="end" trigger={<IconButton label="More" icon={<Ellipsis size={16} aria-hidden />} />}>
                   <MenuItem icon={<Pencil size={14} aria-hidden />} onSelect={() => setOpen('details')}>
                     Name, description and tags

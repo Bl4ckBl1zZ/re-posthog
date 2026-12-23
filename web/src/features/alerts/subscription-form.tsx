@@ -17,6 +17,7 @@ import {
   createSubscription,
   FREQUENCIES,
   type Frequency,
+  type Source,
   type Subscription,
   type SubscriptionInput,
   type TargetType,
@@ -104,16 +105,18 @@ function InsightsOfDashboard({ teamId, dashboard, values, onChange }: InsightsPr
 interface SubscriptionDialogProps {
   /** The one to change, or null for a new one. */
   subscription: Subscription | null
+  /** What a new one sends. */
+  source?: Source & Pick<Values, 'kind'>
   onClose: () => void
   onSaved: (subscription: Subscription) => void
 }
 
-export function SubscriptionDialog({ subscription, onClose, onSaved }: SubscriptionDialogProps) {
+export function SubscriptionDialog({ subscription, source, onClose, onSaved }: SubscriptionDialogProps) {
   const { team } = useCurrentProject()
   const zone = team.timezone
   const me = useMe()
   const [before] = useState(() => toValues(subscription, me.email, zone))
-  const [values, setValues] = useState(before)
+  const [values, setValues] = useState(() => (source ? { ...before, kind: source.kind, source: source.id } : before))
   const [sendNow, setSendNow] = useState(subscription === null)
   const edit = (next: Partial<Values>) => setValues((now) => ({ ...now, ...next }))
   const save = useMutation({
@@ -164,7 +167,10 @@ export function SubscriptionDialog({ subscription, onClose, onSaved }: Subscript
               key={values.kind}
               kind={values.kind}
               value={values.source}
-              valueLabel={subscription?.resource_name ?? undefined}
+              valueLabel={
+                subscription?.resource_name ??
+                (source?.kind === values.kind ? source.name || `Untitled ${source.kind}` : undefined)
+              }
               onChange={({ id }) => edit({ source: id, insights: id === values.source ? values.insights : [] })}
             />
           </Field>

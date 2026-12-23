@@ -12,7 +12,7 @@ import { Select } from '@/components/select'
 import { Switch } from '@/components/switch'
 import { membersQuery } from '@/features/settings/api'
 
-import { type Alert, createAlert, INTERVALS, updateAlert } from './api'
+import { type Alert, createAlert, INTERVALS, type Source, updateAlert } from './api'
 import { SourcePicker } from './source-picker'
 import { type AlertValues, difference, type InsightKind, kindOf, kindOfConfig, toInput, toValues } from './values'
 
@@ -38,17 +38,19 @@ const ROWS = [
 interface AlertDialogProps {
   /** The one to change, or null for a new one. */
   alert: Alert | null
+  /** The insight that a new one is for. */
+  source?: Source
   onClose: () => void
   onSaved: (alert: Alert) => void
 }
 
-export function AlertDialog({ alert, onClose, onSaved }: AlertDialogProps) {
+export function AlertDialog({ alert, source, onClose, onSaved }: AlertDialogProps) {
   const { team, organization } = useCurrentProject()
   const me = useMe()
   const members = useQuery(membersQuery(organization.id))
   const [before] = useState(() => toValues(alert, me.uuid))
-  const [values, setValues] = useState(before)
-  const [kind, setKind] = useState<InsightKind | null>(() => kindOfConfig(alert?.config?.type))
+  const [values, setValues] = useState(() => (source ? { ...before, insight: source.id } : before))
+  const [kind, setKind] = useState<InsightKind | null>(() => (source ? kindOf(source.query) : kindOfConfig(alert?.config?.type)))
   const edit = (next: Partial<AlertValues>) => setValues((now) => ({ ...now, ...next }))
   const save = useMutation({
     mutationFn: () => {
@@ -80,7 +82,7 @@ export function AlertDialog({ alert, onClose, onSaved }: AlertDialogProps) {
           <SourcePicker
             kind="insight"
             value={values.insight}
-            valueLabel={alert?.insight_display_name}
+            valueLabel={alert?.insight_display_name ?? (source && (source.name || 'Untitled insight'))}
             onChange={(source) => {
               edit({ insight: source.id })
               setKind(kindOf(source.query))
