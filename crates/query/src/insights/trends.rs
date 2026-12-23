@@ -435,6 +435,10 @@ impl Insight<'_> {
         let made = Made::all(done.iter().map(|(_, lines)| lines.made));
         let has_all = cohorts.contains(&Some(0)) || cohorts.len() == 1;
         let compares = ranges.len() > 1;
+        // With all users beside cohorts, PostHog asks for each on its own, and then names the
+        // event also when there is only one series.
+        let names_event =
+            query.series.len() > 1 || (cohorts.len() > 1 && cohorts.contains(&Some(0)));
         let mut series: Vec<Vec<Item>> = vec![];
         for (job, lines) in done {
             if !job.node.exists(self.target) {
@@ -450,7 +454,7 @@ impl Insight<'_> {
                 let mut value = None;
                 if let Some(breakdown) = &breakdown {
                     let own = breakdown.label(&values, self.target);
-                    label = match query.series.len() > 1 {
+                    label = match names_event {
                         true => format!("{label} - {own}"),
                         false => own,
                     };

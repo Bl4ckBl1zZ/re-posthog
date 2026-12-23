@@ -361,6 +361,39 @@ async fn whole_answer() {
     );
 }
 
+/// As in the answers of PostHog: the event is named beside a cohort if there is another series,
+/// or if all users are asked for too.
+#[tokio::test]
+async fn names_of_cohorts() {
+    let context = common::context().await;
+    let (engine, target) = setup(&context).await;
+    let sql = "INSERT INTO cohorts (project_id, name) VALUES ($1, 'fans') RETURNING id";
+    let fans = sqlx::query_scalar::<_, i64>(sql).bind(target.team.project_id);
+    let fans = fans.fetch_one(&context.postgres).await.unwrap();
+    let sql = "INSERT INTO cohort_calculations (cohort_id, team_id, version) VALUES ($1, $2, 1)";
+    let calculated = sqlx::query(sql).bind(fans).bind(target.team.id);
+    calculated.execute(&context.postgres).await.unwrap();
+    let ann =
+        json!({"team_id": target.team.id, "cohort_id": fans, "version": 1, "person_id": person(1)});
+    insert(&context.clickhouse, "cohort_members", &[ann]).await;
+    for (breakdown, expected) in [
+        (json!([fans]), vec!["fans"]),
+        (json!(["all"]), vec!["all users"]),
+        (
+            json!(["all", fans]),
+            vec!["view - all users", "view - fans"],
+        ),
+    ] {
+        let query = json!({"kind": "TrendsQuery", "series": [{"kind": "EventsNode", "event": "view"}],
+            "dateRange": {"date_from": "2024-03-01", "date_to": "2024-03-05"},
+            "breakdownFilter": {"breakdown": breakdown, "breakdown_type": "cohort"}});
+        let answer = ask(&engine, &target, query).await.unwrap();
+        let labels = answer.results.as_array().unwrap().iter();
+        let labels: Vec<_> = labels.map(|line| line["label"].as_str().unwrap()).collect();
+        assert_eq!(labels, expected, "{breakdown}");
+    }
+}
+
 /// The shown value has the largest sum of what is shown, not of the events.
 #[tokio::test]
 async fn smoothing_decides_which_values_are_shown() {
