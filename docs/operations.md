@@ -195,6 +195,8 @@ Then the job `data.delete_due` deletes everything with the ids of its environmen
 ClickHouse and the files, and counts what is left. The state is `done` only if that is nothing. If
 the server stops or a database is away, it goes on later. It waits while a migration is open.
 
+- The first environment of a project cannot be deleted while it has others, because the dashboards
+  and insights of the whole project are kept with it. Delete the project instead.
 - Recordings can no longer be opened at once. Their files are erased within 7 days.
 - Backups keep the data until they expire. Files that a batch export wrote elsewhere stay there.
 - The row in the list stays, with the name of the project and the id of the user.

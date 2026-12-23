@@ -148,6 +148,15 @@ async fn start(context: &Context, id: i64) -> sqlx::Result<Option<Deletion>> {
         State::Done | State::Cancelled => return Ok(None),
         State::Waiting => {}
     }
+    // The request is refused already. This is for one that came another way.
+    if deletion.kind == "team" && request::others_need(&mut transaction, &deletion.target).await? {
+        tracing::warn!(
+            id,
+            "not deleting the first environment of a project that has others. Cancel it, \
+             or delete the project"
+        );
+        return Ok(None);
+    }
     let table = request::table(&deletion.kind);
     // Whoever cancels takes the mark away. A row that is gone went with another deletion.
     let is_live: Option<bool> = sqlx::query_scalar(AssertSqlSafe(format!(
