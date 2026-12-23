@@ -176,6 +176,8 @@ struct Sim {
     lie_about_files: bool,
     lie_about_dirs: bool,
     rng: Option<Rng>,
+    /// Some calls take longer.
+    delays: Option<Rng>,
 }
 
 pub const ROOT: &str = "/log";
@@ -192,6 +194,20 @@ impl SimFs {
         };
         sim.dirs.insert(0, Dir::default());
         Self(Arc::new((Mutex::new(sim), Condvar::new())))
+    }
+
+    /// Some calls take a little longer, so that the threads of the log and the test
+    /// overtake each other more often than on a quiet machine.
+    pub fn set_delays(&self, rng: Rng) {
+        self.with(|sim| sim.delays = Some(rng));
+    }
+
+    /// Before a call that changes the disk, outside of the lock.
+    fn delay(&self) {
+        let wait = self.with(|sim| sim.delays.as_mut().map_or(0, |rng| rng.below(400)));
+        if (1..20).contains(&wait) {
+            std::thread::sleep(std::time::Duration::from_micros(wait * 10));
+        }
     }
 
     fn with<T>(&self, f: impl FnOnce(&mut Sim) -> T) -> T {
@@ -259,6 +275,7 @@ impl SimFs {
     }
 
     pub fn clear_faults(&self) {
+        self.delay();
         self.with(|sim| sim.faults.clear());
     }
 
@@ -285,6 +302,7 @@ impl SimFs {
 
     /// Waits while this call is held.
     fn enter(&self, call: Held, path: &Path) -> MutexGuard<'_, Sim> {
+        self.delay();
         let (mutex, changed) = &*self.0;
         let mut sim = mutex.lock().unwrap();
         let path = path.to_str().unwrap();
@@ -320,7 +338,13 @@ impl SimFs {
     }
 
     pub fn names(&self, dir: &str) -> Vec<String> {
-        self.list(&Path::new(ROOT).join(dir)).unwrap().unwrap()
+        self.try_names(dir).unwrap()
+    }
+
+    /// `None` without power.
+    pub fn try_names(&self, dir: &str) -> Option<Vec<String>> {
+        self.delay();
+        self.list(&Path::new(ROOT).join(dir)).ok().flatten()
     }
 
     pub fn contents(&self, path: &str) -> Vec<u8> {
@@ -652,6 +676,7 @@ impl File for Handle {
     }
 
     fn write_at(&self, buf: &[u8], pos: u64) -> io::Result<usize> {
+        self.fs.delay();
         self.fs.with(|sim| {
             let fault = sim.call(Op::Write)?;
             if std::mem::take(&mut sim.full_once) {

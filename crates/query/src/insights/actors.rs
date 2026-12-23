@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use app_core::error::ApiError;
-use app_core::query::QueryResponse;
+use app_core::query::{People, QueryResponse};
 use chrono::Duration;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -215,6 +215,17 @@ impl Who {
     }
 }
 
+/// Only persons can be in cohorts.
+fn whole(ids: Vec<String>, who: Who) -> Result<People, ApiError> {
+    match who {
+        Who::Person | Who::DistinctId => Ok(People {
+            ids,
+            are_distinct_ids: who == Who::DistinctId,
+        }),
+        _ => Err(bad("The query has groups or sessions, and not persons.")),
+    }
+}
+
 impl Insight<'_> {
     /// `ActorsQuery`.
     pub async fn actors(&self, node: &Value) -> Result<QueryResponse, ApiError> {
@@ -353,6 +364,43 @@ impl Insight<'_> {
             .more
             .insert("missing_actors_count".into(), missing.into());
         Ok(response)
+    }
+
+    /// The ids of all persons of an `ActorsQuery`, without pages.
+    pub async fn people(&self, node: &Value) -> Result<People, ApiError> {
+        let query: ActorsQuery = read(node)?;
+        let query = ActorsQuery {
+            select: None,
+            order_by: Some(vec![]),
+            limit: None,
+            offset: None,
+            ..query
+        };
+        let actors = match &query.source {
+            Value::Null => Actors::Everyone,
+            source => self.actors_of(source, &read(source)?).await?,
+        };
+        let (source, who) = match actors {
+            Actors::Everyone => (None, Who::Person),
+            Actors::Query(source, who) => (Some(*source), who),
+            Actors::List(ids, who) => {
+                // These are complete, and only need the filters.
+                let page = (u32::MAX, 0);
+                let page = self.listed_actors(&query, &[Shape::Id], ids, who, page);
+                let ids = page.await?.rows.into_iter().map(|row| row.id).collect();
+                return whole(ids, who);
+            }
+        };
+        whole(vec![], who)?;
+        let found = self.actors_query(&query, &[Shape::Id], source, who, false);
+        let found = found.map_err(hogql)?.build();
+        let ids = select([field(["found", "actor"]).named("id")]);
+        let ids = ids.distinct().from_query(found, "found").build();
+        let options = crate::hogql::Options {
+            now: self.target.clock.now,
+            ..Default::default()
+        };
+        whole(self.engine.all_ids(self.target, &ids, options).await?, who)
     }
 
     /// The actors of one data point. Insights add their own here.
@@ -701,7 +749,7 @@ impl Insight<'_> {
         if is_descending {
             ids.reverse();
         }
-        let has_more = ids.len() > (offset + limit) as usize;
+        let has_more = ids.len() > offset as usize + limit as usize;
         let ids: Vec<String> = ids
             .into_iter()
             .skip(offset as usize)

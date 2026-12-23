@@ -6,6 +6,7 @@ import { Button } from '@/components/button'
 import { QueryView } from '@/components/query-view'
 import { SidePanel } from '@/components/side-panel'
 import { EmptyState } from '@/components/states'
+import { SaveAsCohort } from '@/features/cohorts/save-as-cohort'
 import { plural } from '@/lib/format'
 
 import type { Actors } from './actors'
@@ -34,12 +35,14 @@ export function PersonsPanel({ teamId, actors, onClose }: { teamId: number; acto
   if (actors && actors !== last) setLast(actors)
   return (
     <SidePanel open={actors !== null} onClose={onClose} title={last?.title ?? 'Persons'} contentKey={JSON.stringify(last?.source)}>
-      {last && <Persons teamId={teamId} source={last.source} />}
+      {last && <Persons teamId={teamId} source={last.source} title={last.title} />}
     </SidePanel>
   )
 }
 
-function Persons({ teamId, source }: { teamId: number; source: QueryNode }) {
+const isGroups = (rows: readonly [Actor, ...unknown[]][]) => rows[0]?.[0].group_type_index !== undefined
+
+function Persons({ teamId, source, title }: { teamId: number; source: QueryNode; title: string }) {
   const [limit, setLimit] = useState(PAGE)
   const run = useQueryRun<[Actor, ...unknown[]][]>(teamId, {
     query: { kind: 'ActorsQuery', source, select: ['actor'], orderBy: [], limit },
@@ -51,9 +54,14 @@ function Persons({ teamId, source }: { teamId: number; source: QueryNode }) {
           <EmptyState title="Nobody">Nobody stands behind this value.</EmptyState>
         ) : (
           <div className="flex flex-col gap-3">
-            <p className="text-muted">
-              {hasMore ? `The first ${results.length}` : plural(results.length, results[0]?.[0].group_type_index === undefined ? 'person' : 'group')}
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-muted">
+                {hasMore ? `The first ${results.length}` : plural(results.length, isGroups(results) ? 'group' : 'person')}
+              </p>
+              {!isGroups(results) && (
+                <SaveAsCohort teamId={teamId} name={title} query={{ kind: 'ActorsQuery', source, select: ['actor'] }} />
+              )}
+            </div>
             <ul className="flex flex-col divide-y divide-line">
               {results.map(([actor]) => (
                 <li key={actor.id} className="flex flex-col py-2">

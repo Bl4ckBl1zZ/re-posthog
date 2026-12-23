@@ -186,6 +186,8 @@ function Editor({ teamId, timezone }: { teamId: number; timezone: string }) {
           <Results
             key={`results ${active.id}`}
             run={run}
+            teamId={teamId}
+            query={started[active.id]?.query}
             title={active.title}
             timezone={timezone}
             display={draft.display}
