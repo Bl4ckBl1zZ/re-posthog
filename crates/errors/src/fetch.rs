@@ -12,6 +12,7 @@ use reqwest::{Response, Url, header};
 use crate::symbols::Missing;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
+const USER_AGENT: &str = "source-map-loader";
 const MAX_SCRIPT: usize = 20 << 20;
 const MAX_MAP: usize = 50 << 20;
 
@@ -51,10 +52,14 @@ pub struct Script {
 
 pub struct Fetcher(Option<Client>);
 
+/// The only failure that says something about the script: there is none to be found, so
+/// maybe it needs none.
+pub const NO_MAP: &str = "The script names no source map";
+
 fn failed(reason: &str) -> Missing {
     Missing {
         reason: reason.to_owned(),
-        may_be_plain: true,
+        may_be_plain: reason == NO_MAP,
     }
 }
 
@@ -70,8 +75,10 @@ impl Fetcher {
     pub async fn script(&self, url: &str, room: &Room) -> Result<Script, Missing> {
         let url = Url::parse(url).map_err(|_| failed("The address of the script is not valid"))?;
         let (text, header) = self.load(&url, (room, MAX_SCRIPT), "script").await?;
-        let link = header.or_else(|| link(&text));
-        let link = link.ok_or_else(|| failed("The script names no source map"))?;
+        let link = match header.or_else(|| link(&text)) {
+            Some(link) => link,
+            None => self.beside(&url).await.ok_or_else(|| failed(NO_MAP))?,
+        };
         let map = match link.strip_prefix("data:") {
             Some(data) => {
                 let map = inline(data);
@@ -88,6 +95,16 @@ impl Fetcher {
         Ok(Script { text, map })
     }
 
+    /// The usual address of a map that is not named, if something is there.
+    async fn beside(&self, script: &Url) -> Option<String> {
+        let mut url = script.clone();
+        url.set_path(&format!("{}.map", script.path()));
+        let (client, url) = self.0.as_ref()?.to(url.as_str()).ok()?;
+        let ask = client.head(url.clone());
+        let answer = ask.header(header::USER_AGENT, USER_AGENT).send().await;
+        answer.ok()?.status().is_success().then(|| url.into())
+    }
+
     async fn load(
         &self,
         url: &Url,
@@ -98,9 +115,7 @@ impl Fetcher {
         let client = client.ok_or_else(|| failed("Loading from the web is not possible"))?;
         let private = |_| failed(&format!("The address of the {what} is not public"));
         let (client, url) = client.to(url.as_str()).map_err(private)?;
-        let answer = client
-            .get(url)
-            .header(header::USER_AGENT, "source-map-loader");
+        let answer = client.get(url).header(header::USER_AGENT, USER_AGENT);
         let answer = answer.send().await;
         let answer = answer.map_err(|_| failed(&format!("The {what} could not be loaded")))?;
         let status = answer.status();
@@ -240,6 +255,8 @@ mod tests {
         )
         .await;
         serve("/d.js", text("d()")).await;
+        serve("/e.js", text("e()")).await;
+        serve("/e.js.map", text("map e")).await;
         let network = Network {
             any: true,
             ..Network::default()
@@ -256,10 +273,8 @@ mod tests {
         assert_eq!(map("/js/a.js").await.unwrap(), "map a");
         assert_eq!(map("/b.js").await.unwrap(), "map a");
         assert_eq!(map("/c.js").await.unwrap(), "map c");
-        assert_eq!(
-            map("/d.js").await.unwrap_err(),
-            "The script names no source map"
-        );
+        assert_eq!(map("/e.js").await.unwrap(), "map e");
+        assert_eq!(map("/d.js").await.unwrap_err(), NO_MAP);
         assert!(map("/none.js").await.unwrap_err().ends_with("status 404"));
     }
 }

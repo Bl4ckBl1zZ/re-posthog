@@ -19,7 +19,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
 /// A server of scripts that answers only while it is open. The scripts name no source map,
-/// which is found out by loading them.
+/// which is found out by loading them, and there is none beside them.
 struct Scripts {
     address: String,
     is_open: Arc<AtomicBool>,
@@ -35,12 +35,24 @@ impl Scripts {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let open = open.clone();
                 tokio::spawn(async move {
-                    let _ = stream.read(&mut [0; 4096]).await;
+                    let mut request = [0; 4096];
+                    let length = stream.read(&mut request).await.unwrap_or_default();
+                    let request = String::from_utf8_lossy(&request[..length]);
+                    let is_map = request
+                        .lines()
+                        .next()
+                        .is_some_and(|line| line.contains(".map"));
                     while !open.load(SeqCst) {
                         tokio::time::sleep(Duration::from_millis(5)).await;
                     }
-                    let answer =
-                        "HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\na()";
+                    let answer = match is_map {
+                        true => {
+                            "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                        }
+                        false => {
+                            "HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\na()"
+                        }
+                    };
                     let _ = stream.write_all(answer.as_bytes()).await;
                 });
             }

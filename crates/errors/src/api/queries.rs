@@ -293,7 +293,7 @@ pub async fn list(
         "SELECT {{issue}} AS issue, count() AS occurrences, count(DISTINCT person_id), \
              uniqIf($session_id, $session_id != ''), max(timestamp), \
              argMax(properties.$lib, timestamp), \
-             argMax(JSONExtractString(properties.$exception_sources, 1), timestamp) \
+             argMax(JSONExtractString(properties.$exception_sources, -1), timestamp) \
          FROM events WHERE event = '$exception' AND {{filters}} \
              AND properties.$exception_issue_id IS NOT NULL \
          GROUP BY issue ORDER BY occurrences DESC LIMIT {MAX_ISSUES}"
