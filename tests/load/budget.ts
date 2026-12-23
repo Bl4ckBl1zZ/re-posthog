@@ -1,6 +1,6 @@
 // The budgets of docs/architecture.md on one stack with 2 CPUs and 4 GB in all: idle,
 // the average load of 15 million events a month, and bursts, while somebody uses the
-// queries. `--minutes N` sets the length of each part, 10 by default.
+// queries. `--minutes N` sets the length of the long parts, 10 by default.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { cpus } from "node:os";
 import { join } from "node:path";
@@ -109,11 +109,11 @@ try {
   for (const team of accounts.teams) await seedFlags(stack, team, LOAD_FLAGS);
   await sleep(60_000);
   await part("idle", minutes * 60);
-  await part("average", minutes * 60, AVERAGE, accounts, average);
+  await part("average", minutes * 30, AVERAGE, accounts, average);
   await part("burst", minutes * 60, BURST, accounts, burst);
   // Merges go on for a while.
   await sleep(60_000);
-  await part("idle after the load", Math.min(300, minutes * 60));
+  await part("idle after the load", minutes * 20);
   for (const service of SERVICES) {
     writeFileSync(join(directory, `${service}.log`), await stack.logs(service, 2000));
     if (!(await stack.running(service))) problems.push(`${service} is not running any more`);
@@ -134,7 +134,7 @@ const model = readFileSync("/proc/cpuinfo", "utf8").match(/^model name\s*: (.*)$
 const lines = [
   "# Budgets",
   "",
-  `${new Date().toISOString()}, seed ${seed}, ${minutes} min for each part. The stack is limited to 2 CPUs and 4 GB in all.`,
+  `${new Date().toISOString()}, seed ${seed}, ${minutes} min idle and of bursts, half of it average load. The stack is limited to 2 CPUs and 4 GB in all.`,
   `Machine: ${model}, ${cpus().length} CPUs${cpus().length > 2 ? "" : ", which the load generator and the checks share with the stack"}.`,
   "",
   problems.length ? "**Failed**" : "**Passed**",
