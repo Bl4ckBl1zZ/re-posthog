@@ -1011,12 +1011,16 @@ mod tests {
         assert_eq!(system.source.as_deref(), Some("UIKitCore +0x19000000"));
         assert_eq!((&*system.mangled_name, &*system.lang), ("", "swift"));
         assert!(!system.in_app && !system.resolved && system.resolved_name.is_none());
-        let named = json!({"platform": "native", "function": "_ZN4shop4cartEv",
+        let named = json!({"platform": "native", "function": "_ZN4shop4cart17h0123456789abcdefE",
             "filename": "/home/a/.cargo/registry/src/x/shop.rs"});
         let named = RawFrame(&named, NONE).unknown("none", false);
-        assert_eq!(named.resolved_name.as_deref(), Some("shop::cart()"));
+        assert_eq!(named.resolved_name.as_deref(), Some("shop::cart"));
         assert!(!named.in_app);
         assert_eq!(named.lang, "rust");
+        // Of C++. Reading it could take days.
+        let named = json!({"platform": "native", "function": "_ZN4shop4cartEv"});
+        let named = RawFrame(&named, NONE).unknown("none", false);
+        assert_eq!(named.resolved_name.as_deref(), Some("_ZN4shop4cartEv"));
     }
 
     #[test]
