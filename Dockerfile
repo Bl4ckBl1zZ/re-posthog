@@ -29,6 +29,9 @@ ARG CARGO_BUILD_JOBS
 COPY Cargo.toml Cargo.lock ./
 COPY --parents crates/*/Cargo.toml tests/Cargo.toml ./
 RUN for crate in crates/* tests; do mkdir "$crate/src" && touch "$crate/src/lib.rs"; done \
+    # Tests that a manifest names must be there too.
+    && for manifest in crates/*/Cargo.toml; do sed -n '/^\[\[test\]\]/,/^$/s/^name = "\(.*\)"/\1/p' "$manifest" \
+      | while read -r name; do mkdir -p "${manifest%/*}/tests" && touch "${manifest%/*}/tests/$name.rs"; done; done \
     && echo 'fn main() {}' > crates/api/src/main.rs \
     && xx-cargo build --release --locked -p app-api --bin analytics \
     && rm -r crates
