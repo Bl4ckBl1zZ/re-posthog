@@ -1,0 +1,78 @@
+import { useState } from 'react'
+
+import { type QueryNode, useQueryRun } from '@/api/query'
+import { Button } from '@/components/button'
+import { QueryView } from '@/components/query-view'
+import { SidePanel } from '@/components/side-panel'
+import { EmptyState } from '@/components/states'
+import { plural } from '@/lib/format'
+
+import type { Actors } from './actors'
+
+interface Actor {
+  id: string
+  distinct_ids?: string[]
+  /** Missing for a person who was deleted or merged since. */
+  properties?: Record<string, unknown>
+  group_type_index?: number
+}
+
+const PAGE = 100
+
+const word = (value: unknown) => (typeof value === 'string' && value.trim() !== '' ? value : undefined)
+
+/** What a person is called: mail address, name, or the id that the app gave. */
+export function actorName({ id, distinct_ids, properties = {} }: Actor): string {
+  return word(properties.email) ?? word(properties.name) ?? word(properties.username) ?? distinct_ids?.[0] ?? id
+}
+
+/** The persons behind a value of a chart, at the side of the page. */
+export function PersonsPanel({ teamId, actors, onClose }: { teamId: number; actors: Actors | null; onClose: () => void }) {
+  // Keeps its content while it slides away.
+  const [last, setLast] = useState(actors)
+  if (actors && actors !== last) setLast(actors)
+  return (
+    <SidePanel open={actors !== null} onClose={onClose} title={last?.title ?? 'Persons'} contentKey={JSON.stringify(last?.source)}>
+      {last && <Persons teamId={teamId} source={last.source} />}
+    </SidePanel>
+  )
+}
+
+function Persons({ teamId, source }: { teamId: number; source: QueryNode }) {
+  const [limit, setLimit] = useState(PAGE)
+  const run = useQueryRun<[Actor, ...unknown[]][]>(teamId, {
+    query: { kind: 'ActorsQuery', source, select: ['actor'], orderBy: [], limit },
+  })
+  return (
+    <QueryView run={run}>
+      {({ results, hasMore }) =>
+        results.length === 0 ? (
+          <EmptyState title="Nobody">Nobody stands behind this value.</EmptyState>
+        ) : (
+          <div className="flex flex-col gap-3">
+            <p className="text-muted">
+              {hasMore ? `The first ${results.length}` : plural(results.length, results[0]?.[0].group_type_index === undefined ? 'person' : 'group')}
+            </p>
+            <ul className="flex flex-col divide-y divide-line">
+              {results.map(([actor]) => (
+                <li key={actor.id} className="flex flex-col py-2">
+                  <span className="wrap-anywhere">{actorName(actor)}</span>
+                  {actor.distinct_ids?.[0] !== undefined && actorName(actor) !== actor.distinct_ids[0] && (
+                    <span className="font-mono text-xs wrap-anywhere text-muted">{actor.distinct_ids[0]}</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+            {hasMore && (
+              <div>
+                <Button size="sm" onClick={() => setLimit(limit + PAGE)} loading={run.isRunning}>
+                  Load more
+                </Button>
+              </div>
+            )}
+          </div>
+        )
+      }
+    </QueryView>
+  )
+}

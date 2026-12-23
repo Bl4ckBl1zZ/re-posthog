@@ -24,6 +24,7 @@ app-ingest.workspace = true
 app-jobs.workspace = true
 app-migrate.workspace = true
 app-persons.workspace = true
+app-product.workspace = true
 app-query.workspace = true
 app-replay.workspace = true
 anyhow.workspace = true

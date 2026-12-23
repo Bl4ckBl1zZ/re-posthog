@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use app_core::error::ApiError;
+use crate::error::ApiError;
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher as _, PasswordVerifier as _};
 use argon2::{Argon2, Params};
@@ -13,7 +13,9 @@ use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 use tokio::sync::Semaphore;
 
-use super::crypto::hex;
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
 
 /// How the hashes that we make start. Anything else is replaced at login.
 const CURRENT: &str = "$argon2id$v=19$m=19456,t=2,p=1$";
@@ -56,11 +58,14 @@ pub struct Verified {
 }
 
 impl Hasher {
+    /// # Panics
+    /// Never: the parameters are fixed.
+    #[must_use]
     pub fn new(parallel: usize) -> Self {
         Self {
             slots: Arc::new(Semaphore::new(parallel.max(1))),
             waiting: Arc::new(Semaphore::new(MAX_WAITING)),
-            dummy: hash(&super::crypto::random_token("")).expect("the parameters are valid"),
+            dummy: hash(&hex(&rand::random::<[u8; 16]>())).expect("the parameters are valid"),
         }
     }
 
@@ -199,7 +204,7 @@ mod tests {
     use super::*;
 
     fn vectors() -> serde_json::Value {
-        let file = include_str!("../../../../fixtures/migration/secrets/vectors.json");
+        let file = include_str!("../../../fixtures/migration/secrets/vectors.json");
         serde_json::from_str(file).unwrap()
     }
 
@@ -307,7 +312,7 @@ mod tests {
             let expected = match stored.split('$').nth(1).unwrap() {
                 "390000" => legacy_key_hash(&key, 390_000),
                 "260000" => legacy_key_hash(&key, 260_000),
-                _ => super::super::crypto::key_hash(&key),
+                _ => format!("sha256${}", hex(&Sha256::digest(key.as_bytes()))),
             };
             assert_eq!(expected, stored);
         }

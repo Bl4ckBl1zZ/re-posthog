@@ -50,7 +50,7 @@ const RETRY: Duration = Duration::from_secs(2);
 
 /// The app has no scripts from elsewhere and none in the page itself. Styles set by
 /// scripts are allowed, because charts and lists place their parts that way.
-const CONTENT_POLICY: &str = "default-src 'self'; script-src 'self'; \
+pub(crate) const CONTENT_POLICY: &str = "default-src 'self'; script-src 'self'; \
     style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; \
     font-src 'self' data: https:; media-src 'self' data: blob: https:; connect-src 'self'; \
     worker-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; \
@@ -279,6 +279,7 @@ async fn background(
     handlers.extend(app_ingest::jobs());
     handlers.extend(app_jobs::jobs());
     handlers.extend(app_persons::jobs());
+    handlers.extend(app_product::jobs());
     handlers.extend(app_query::jobs());
     handlers.extend(app_replay::jobs());
 
@@ -295,6 +296,7 @@ async fn background(
     start!("flags", app_flags::run);
     start!("ingestion", app_ingest::run);
     start!("persons", app_persons::run);
+    start!("insights", app_product::run);
     start!("queries", app_query::run);
     start!("recordings", app_replay::run);
     start!("jobs", app_jobs::run, handlers);

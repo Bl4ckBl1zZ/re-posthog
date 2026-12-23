@@ -18,6 +18,7 @@ pub mod jobs;
 pub mod live;
 pub mod log;
 pub mod migration;
+pub mod password;
 pub mod persons;
 pub mod query;
 pub mod schema;

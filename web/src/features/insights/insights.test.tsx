@@ -1,0 +1,127 @@
+import { screen, waitFor, within } from '@testing-library/react'
+import { expect, test } from 'vitest'
+
+import { fail } from '@/testing/mock'
+import { queryAnswers } from '@/testing/query'
+import { renderApp } from '@/testing/render'
+import { sent, type World } from '@/testing/world'
+
+import { insights } from './mock'
+
+const lastQuery = (world: World) => sent(world, 'POST', '/api/environments/1/query/').at(-1)?.query as Record<string, unknown> | undefined
+
+test('finds, filters and stars insights', async () => {
+  const { world, user, router } = renderApp('/project/1/insights')
+  const table = await screen.findByRole('table', { name: 'Insights' })
+  expect(await within(table).findByText('Visits per day')).toBeTruthy()
+  // Without a name, the query says what it is.
+  expect(within(table).getByText('Stickiness of $pageview')).toBeTruthy()
+
+  await user.type(screen.getByRole('searchbox', { name: 'Search insights' }), 'order')
+  await waitFor(() => expect(within(table).queryByText('Visits per day')).toBeNull())
+  expect(router.state.location.search).toMatchObject({ search: 'order' })
+  await user.click(screen.getByRole('button', { name: 'Add to favourites: From visit to order' }))
+  await waitFor(() => expect(insights(world).items[1]?.favorited).toBe(true))
+
+  await user.type(screen.getByRole('searchbox', { name: 'Search insights' }), ' nothing like it')
+  expect(await screen.findByText('No insight fits')).toBeTruthy()
+})
+
+test('a new insight is made, saved and opened', async () => {
+  const { world, user, router } = renderApp('/project/1/insights/new')
+  await waitFor(() => expect(lastQuery(world)).toMatchObject({ kind: 'TrendsQuery' }))
+  await user.click(await screen.findByRole('button', { name: 'Funnel' }))
+  expect((await screen.findAllByText('Add at least two steps.')).length).toBeGreaterThan(0)
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true)
+
+  await user.click(screen.getByRole('button', { name: 'Add step' }))
+  await user.click(await screen.findByRole('option', { name: 'order placed' }))
+  await waitFor(() => expect(lastQuery(world)).toMatchObject({ kind: 'FunnelsQuery', series: [{ event: '$pageview' }, { event: 'order placed' }] }))
+  // Someone can send the address before anything is saved.
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ q: { kind: 'FunnelsQuery' } }))
+
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Save insight' })
+  await user.type(within(dialog).getByLabelText('Name'), 'Orders')
+  await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+  expect(await screen.findByRole('heading', { name: 'Orders' })).toBeTruthy()
+  expect(router.state.location.pathname).toBe('/project/1/insights/insight15')
+  expect(insights(world).items.at(-1)).toMatchObject({ name: 'Orders', query: { kind: 'InsightVizNode', source: { kind: 'FunnelsQuery' } } })
+})
+
+test('changes are saved, and only what was changed', async () => {
+  const { world, user } = renderApp('/project/1/insights/insight1')
+  expect(await screen.findByRole('heading', { name: 'Visits per day' })).toBeTruthy()
+  const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save' })
+  expect(save.disabled).toBe(true)
+  await user.click(screen.getByRole('switch', { name: 'Leave out internal and test users' }))
+  await waitFor(() => expect(lastQuery(world)).toMatchObject({ filterTestAccounts: true }))
+  await user.click(save)
+  await waitFor(() => expect(save.disabled).toBe(true))
+  const [body] = sent(world, 'PATCH', '/api/projects/1/insights/insight1/')
+  expect(Object.keys(body ?? {})).toEqual(['query'])
+  expect(body?.query).toMatchObject({ source: { filterTestAccounts: true, trendsFilter: { display: 'ActionsLineGraph' } } })
+
+  await user.click(screen.getByRole('button', { name: 'More' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Name, description and tags' }))
+  const dialog = await screen.findByRole('dialog')
+  await user.clear(within(dialog).getByLabelText('Name'))
+  await user.type(within(dialog).getByLabelText('Name'), 'Visits')
+  await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+  expect(await screen.findByRole('heading', { name: 'Visits' })).toBeTruthy()
+  expect(sent(world, 'PATCH', '/api/projects/1/insights/insight1/').at(-1)).toEqual({ name: 'Visits' })
+
+  await user.click(screen.getByRole('button', { name: 'More' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'History' }))
+  expect(await screen.findByText(/Robin Example updated this: name/)).toBeTruthy()
+})
+
+test('going back to a kind brings its settings back', async () => {
+  const { user } = renderApp('/project/1/insights/insight3')
+  await user.click(await screen.findByRole('button', { name: 'Trends' }))
+  await user.click(await screen.findByRole('button', { name: 'Add formula' }))
+  await user.type(screen.getByRole('textbox', { name: 'Formula 1' }), 'A * 2')
+  await user.click(screen.getByRole('button', { name: 'Paths' }))
+  expect(await screen.findByRole('textbox', { name: 'Start at' })).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Trends' }))
+  expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Formula 1' }).value).toBe('A * 2')
+  await user.click(screen.getByRole('button', { name: 'Discard changes' }))
+  expect(await screen.findByRole('group', { name: 'First event' })).toBeTruthy()
+})
+
+test('duplicates and deletes', async () => {
+  const { world, user, router } = renderApp('/project/1/insights/insight2')
+  await user.click(await screen.findByRole('button', { name: 'More' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Duplicate' }))
+  await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Save' }))
+  expect(await screen.findByRole('heading', { name: 'From visit to order (copy)' })).toBeTruthy()
+  expect(insights(world).items.at(-1)).toMatchObject({ tags: ['shop'], query: insights(world).items[1]?.query })
+
+  await user.click(screen.getByRole('button', { name: 'More' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+  await waitFor(() => expect(router.state.location.pathname).toBe('/project/1/insights'))
+  expect(insights(world).items.at(-1)?.deleted).toBe(true)
+})
+
+test('what is missing or wrong is said', async () => {
+  const { world } = renderApp('/project/1/insights/gone')
+  expect(await screen.findByText('This insight does not exist')).toBeTruthy()
+  expect(world.requests.some(({ path }) => path.endsWith('/insights/viewed/'))).toBe(false)
+})
+
+test('a query with a mistake keeps the editor', async () => {
+  renderApp('/project/1/insights/insight1', (world) => {
+    queryAnswers(world).kinds.TrendsQuery = () => {
+      throw fail(400, 'invalid_input', 'Formula 1 has a mistake.', 'query')
+    }
+  })
+  expect(await screen.findByText('Formula 1 has a mistake.')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Add series' })).toBeTruthy()
+})
+
+test('results of SQL are rows, and old addresses still work', async () => {
+  const { router } = renderApp('/project/1/insights/insight7/edit')
+  expect(await screen.findByRole('cell', { name: '4210' })).toBeTruthy()
+  expect(router.state.location.pathname).toBe('/project/1/insights/insight7')
+})

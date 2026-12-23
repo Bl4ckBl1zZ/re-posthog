@@ -1,0 +1,368 @@
+import type { QueryNode } from '@/api/query'
+import { isComplete, type PropertyFilter } from '@/components/property-filter/filter'
+import { completeGroups, type FilterGroup, toGroups } from '@/components/property-filter/groups'
+import type { BreakdownFilter } from '@/components/series/breakdown'
+import { completeSeries, isEditableSeries, isSeriesComplete, seriesName, type SeriesNode } from '@/components/series/series'
+
+/**
+ * Queries of insights, in the format in which PostHog stores them. Everything that this app does not
+ * know stays in them.
+ */
+export const KINDS = [
+  { kind: 'TrendsQuery', type: 'TRENDS', label: 'Trends', hint: 'How often something happens over time.' },
+  { kind: 'FunnelsQuery', type: 'FUNNELS', label: 'Funnel', hint: 'How many people get from step to step.' },
+  { kind: 'RetentionQuery', type: 'RETENTION', label: 'Retention', hint: 'How many people come back.' },
+  { kind: 'PathsQuery', type: 'PATHS', label: 'Paths', hint: 'The ways that people take through pages and events.' },
+  { kind: 'StickinessQuery', type: 'STICKINESS', label: 'Stickiness', hint: 'On how many days people do something.' },
+  { kind: 'LifecycleQuery', type: 'LIFECYCLE', label: 'Lifecycle', hint: 'New, returning, resurrecting and dormant people.' },
+] as const
+
+export type InsightKind = (typeof KINDS)[number]['kind']
+export type InsightType = (typeof KINDS)[number]['type'] | 'SQL' | 'JSON'
+
+export type QueryInterval = 'minute' | 'hour' | 'day' | 'week' | 'month'
+
+export interface GoalLine {
+  label: string
+  value: number
+  displayIfCrossed?: boolean | undefined
+}
+
+export interface FormulaNode {
+  formula: string
+  custom_name?: string | undefined
+}
+
+export interface TrendsFilter {
+  display?: string | undefined
+  formula?: string | undefined
+  formulas?: string[] | undefined
+  formulaNodes?: FormulaNode[] | undefined
+  smoothingIntervals?: number | undefined
+  aggregationAxisFormat?: string | undefined
+  aggregationAxisPrefix?: string | undefined
+  aggregationAxisPostfix?: string | undefined
+  decimalPlaces?: number | undefined
+  showPercentStackView?: boolean | undefined
+  yAxisScaleType?: string | undefined
+  goalLines?: GoalLine[] | undefined
+  [key: string]: unknown
+}
+
+export type Exclusion = SeriesNode & { funnelFromStep: number; funnelToStep: number }
+
+export interface FunnelsFilter {
+  funnelVizType?: string | undefined
+  funnelOrderType?: string | undefined
+  funnelWindowInterval?: number | undefined
+  funnelWindowIntervalUnit?: string | undefined
+  funnelStepReference?: string | undefined
+  layout?: string | undefined
+  exclusions?: Exclusion[] | undefined
+  breakdownAttributionType?: string | undefined
+  breakdownAttributionValue?: number | undefined
+  funnelFromStep?: number | undefined
+  funnelToStep?: number | undefined
+  binCount?: number | string | undefined
+  goalLines?: GoalLine[] | undefined
+  [key: string]: unknown
+}
+
+export interface RetentionEntity {
+  /** Name of an event or id of an action. `null` is every event. */
+  id?: string | number | null | undefined
+  type?: string | undefined
+  name?: string | null | undefined
+  properties?: PropertyFilter[] | undefined
+  [key: string]: unknown
+}
+
+export interface RetentionFilter {
+  period?: string | undefined
+  totalIntervals?: number | undefined
+  retentionType?: string | undefined
+  retentionReference?: string | undefined
+  meanRetentionCalculation?: string | undefined
+  targetEntity?: RetentionEntity | undefined
+  returningEntity?: RetentionEntity | undefined
+  display?: string | undefined
+  cumulative?: boolean | undefined
+  aggregationType?: string | undefined
+  goalLines?: GoalLine[] | undefined
+  [key: string]: unknown
+}
+
+export interface PathsFilter {
+  includeEventTypes?: string[] | undefined
+  startPoint?: string | undefined
+  endPoint?: string | undefined
+  stepLimit?: number | undefined
+  edgeLimit?: number | undefined
+  excludeEvents?: string[] | undefined
+  pathGroupings?: string[] | undefined
+  pathsHogQLExpression?: string | undefined
+  [key: string]: unknown
+}
+
+export interface StickinessFilter {
+  display?: string | undefined
+  computedAs?: string | undefined
+  stickinessCriteria?: { operator: string; value: number } | undefined
+  [key: string]: unknown
+}
+
+export interface LifecycleFilter {
+  toggledLifecycles?: string[] | undefined
+  [key: string]: unknown
+}
+
+export interface InsightQuery extends QueryNode {
+  kind: InsightKind
+  series?: SeriesNode[] | undefined
+  interval?: QueryInterval | undefined
+  dateRange?: { date_from?: string | null | undefined; date_to?: string | null | undefined } | null | undefined
+  properties?: PropertyFilter[] | { type?: 'AND' | 'OR'; values?: (PropertyFilter | FilterGroup)[] } | null | undefined
+  filterTestAccounts?: boolean | undefined
+  aggregation_group_type_index?: number | null | undefined
+  samplingFactor?: number | null | undefined
+  breakdownFilter?: BreakdownFilter | null | undefined
+  compareFilter?: { compare?: boolean | undefined; compare_to?: string | undefined } | null | undefined
+  trendsFilter?: TrendsFilter | undefined
+  funnelsFilter?: FunnelsFilter | undefined
+  retentionFilter?: RetentionFilter | undefined
+  pathsFilter?: PathsFilter | undefined
+  stickinessFilter?: StickinessFilter | undefined
+  lifecycleFilter?: LifecycleFilter | undefined
+}
+
+export const isInsightQuery = (query: QueryNode | null | undefined): query is InsightQuery =>
+  KINDS.some(({ kind }) => kind === query?.kind)
+
+/** Drops what is `undefined`, as JSON does. */
+export function without<T extends object>(value: T): T {
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as T
+}
+
+/** A stored query is the query itself inside a node that says how to show it. */
+export function sourceOf(stored: QueryNode): QueryNode {
+  const { source } = stored
+  const wraps = ['InsightVizNode', 'DataTableNode', 'DataVisualizationNode'].includes(stored.kind)
+  return wraps && typeof source === 'object' && source !== null && 'kind' in source ? (source as QueryNode) : stored
+}
+
+/** The same node around another query. */
+export function withSource(stored: QueryNode | null, source: QueryNode): QueryNode {
+  if (stored && sourceOf(stored) !== stored) return { ...stored, source }
+  return isInsightQuery(source) ? { kind: 'InsightVizNode', source } : source
+}
+
+export function typeOf(stored: QueryNode | null): InsightType {
+  const source = stored && sourceOf(stored)
+  if (source?.kind === 'HogQLQuery') return 'SQL'
+  return KINDS.find(({ kind }) => kind === source?.kind)?.type ?? 'JSON'
+}
+
+export const typeLabel = (type: InsightType): string =>
+  type === 'SQL' ? 'SQL' : (KINDS.find((item) => item.type === type)?.label ?? 'Other')
+
+const PAGEVIEW: SeriesNode = { kind: 'EventsNode', event: '$pageview', name: '$pageview' }
+const VISIT: RetentionEntity = { id: '$pageview', name: '$pageview', type: 'events' }
+
+export function defaultQuery(kind: InsightKind): InsightQuery {
+  switch (kind) {
+    case 'TrendsQuery':
+      return { kind, series: [PAGEVIEW], interval: 'day', dateRange: { date_from: '-7d' }, trendsFilter: { display: 'ActionsLineGraph' } }
+    case 'FunnelsQuery':
+      return { kind, series: [PAGEVIEW], dateRange: { date_from: '-7d' }, funnelsFilter: { funnelVizType: 'steps' } }
+    case 'RetentionQuery':
+      return {
+        kind,
+        dateRange: { date_from: '-7d' },
+        retentionFilter: {
+          period: 'Day',
+          totalIntervals: 8,
+          retentionType: 'retention_first_time',
+          targetEntity: VISIT,
+          returningEntity: VISIT,
+        },
+      }
+    case 'PathsQuery':
+      return { kind, dateRange: { date_from: '-7d' }, pathsFilter: { includeEventTypes: ['$pageview'], stepLimit: 5, edgeLimit: 50 } }
+    case 'StickinessQuery':
+      return { kind, series: [{ ...PAGEVIEW, math: 'dau' }], interval: 'day', dateRange: { date_from: '-30d' }, stickinessFilter: {} }
+    case 'LifecycleQuery':
+      return { kind, series: [PAGEVIEW], interval: 'day', dateRange: { date_from: '-30d' }, lifecycleFilter: {} }
+  }
+}
+
+/** Another kind of insight with the events, dates and filters of this one. */
+export function switchKind(query: InsightQuery, kind: InsightKind): InsightQuery {
+  const next = defaultQuery(kind)
+  for (const key of ['dateRange', 'properties', 'filterTestAccounts', 'samplingFactor'] as const) {
+    if (query[key] !== undefined) (next as QueryNode)[key] = query[key]
+  }
+  const target = query.retentionFilter?.targetEntity
+  const series = query.series ?? (target ? [seriesOfEntity(target)] : undefined)
+  const [first] = series ?? []
+  if (kind === 'RetentionQuery') {
+    if (first && isEditableSeries(first)) {
+      const entity = entityOfSeries(first)
+      next.retentionFilter = { ...next.retentionFilter, targetEntity: entity, returningEntity: entity }
+    }
+    return next
+  }
+  if (!series || !next.series) return next
+  next.series = (kind === 'LifecycleQuery' ? series.slice(0, 1) : series).map((node) => fitMath(node, kind))
+  return next
+}
+
+/** What is counted has other names in each kind. */
+function fitMath(node: SeriesNode, kind: InsightKind): SeriesNode {
+  if (!isEditableSeries(node)) return node
+  const keeps = kind === 'TrendsQuery' && !node.math?.startsWith('first_time_for_user_with')
+  if (keeps) return node
+  const { math: _math, math_property: _p, math_property_type: _t, math_hogql: _h, math_group_type_index: _g, ...rest } = node
+  return kind === 'StickinessQuery' ? { ...rest, math: 'dau' } : rest
+}
+
+export function seriesOfEntity(entity: RetentionEntity): SeriesNode {
+  const shared = entity.properties ? { properties: entity.properties } : {}
+  return entity.type === 'actions'
+    ? { kind: 'ActionsNode', id: Number(entity.id), ...(entity.name && { name: entity.name }), ...shared }
+    : { kind: 'EventsNode', event: entity.id === null || entity.id === undefined ? null : String(entity.id), ...shared }
+}
+
+export function entityOfSeries(node: SeriesNode): RetentionEntity {
+  if (!isEditableSeries(node)) return VISIT
+  const shared = node.properties?.length ? { properties: node.properties } : {}
+  return node.kind === 'ActionsNode'
+    ? { id: node.id, name: node.name ?? null, type: 'actions', ...shared }
+    : { id: node.event, name: node.event, type: 'events', ...shared }
+}
+
+export const DISPLAYS = [
+  { value: 'ActionsLineGraph', label: 'Lines', group: 'time' },
+  { value: 'ActionsAreaGraph', label: 'Areas', group: 'time' },
+  { value: 'ActionsBar', label: 'Stacked bars', group: 'time' },
+  { value: 'ActionsUnstackedBar', label: 'Bars side by side', group: 'time' },
+  { value: 'ActionsLineGraphCumulative', label: 'Running total', group: 'time' },
+  { value: 'BoldNumber', label: 'Number', group: 'total' },
+  { value: 'Metric', label: 'Number with trend', group: 'time' },
+  { value: 'ActionsBarValue', label: 'Ranking', group: 'total' },
+  { value: 'ActionsPie', label: 'Pie', group: 'total' },
+  { value: 'ActionsDonut', label: 'Ring', group: 'total' },
+  { value: 'ActionsTable', label: 'Table', group: 'total' },
+  { value: 'WorldMap', label: 'World map', group: 'total' },
+  { value: 'SlopeGraph', label: 'Start and end', group: 'time' },
+] as const
+
+export const displayOf = (query: InsightQuery): string => query.trendsFilter?.display || 'ActionsLineGraph'
+
+/** One value for the whole range, so no interval is needed. */
+export const isTotal = (display: string): boolean =>
+  DISPLAYS.some(({ value, group }) => value === display && group === 'total') || display === 'ActionsProportionBar'
+
+/** A map needs countries. */
+export function withDisplay(query: InsightQuery, display: string): InsightQuery {
+  const next: InsightQuery = { ...query, trendsFilter: { ...query.trendsFilter, display } }
+  if (display !== 'WorldMap') return next
+  return { ...next, breakdownFilter: { breakdown: '$geoip_country_code', breakdown_type: 'person' }, series: query.series?.slice(0, 1) }
+}
+
+/** The formulas of any of the three stored forms. */
+export function formulasOf({ formula, formulas, formulaNodes }: TrendsFilter): FormulaNode[] {
+  if (formulaNodes?.length) return formulaNodes
+  if (formulas?.length) return formulas.map((item) => ({ formula: item }))
+  return formula ? [{ formula }] : []
+}
+
+export function withFormulas({ formula: _one, formulas: _many, ...filter }: TrendsFilter, nodes: FormulaNode[]): TrendsFilter {
+  return without({ ...filter, formulaNodes: nodes.length > 0 ? nodes : undefined })
+}
+
+/** Only change how a result is drawn, so changing them must not calculate again. */
+const DRAWING: Record<string, readonly string[]> = {
+  trendsFilter: [
+    'aggregationAxisFormat',
+    'aggregationAxisPrefix',
+    'aggregationAxisPostfix',
+    'decimalPlaces',
+    'showPercentStackView',
+    'yAxisScaleType',
+    'goalLines',
+    'showLegend',
+    'showValuesOnSeries',
+  ],
+  funnelsFilter: ['layout', 'funnelStepReference', 'goalLines'],
+  retentionFilter: ['display', 'retentionReference', 'meanRetentionCalculation', 'goalLines'],
+  stickinessFilter: ['display'],
+  lifecycleFilter: ['toggledLifecycles'],
+}
+
+/** What is sent to the server. `null` while something is missing. */
+export function runnable(query: InsightQuery): InsightQuery | null {
+  if (whatIsMissing(query)) return null
+  const next: InsightQuery = { ...query, properties: completeGroups(toGroups(query.properties)) }
+  if (query.series) next.series = completeSeries(query.series)
+  if (query.trendsFilter) {
+    const formulas = formulasOf(query.trendsFilter).filter(({ formula }) => formula.trim() !== '')
+    next.trendsFilter = withFormulas(query.trendsFilter, formulas)
+  }
+  if (query.retentionFilter) {
+    const clean = (entity: RetentionEntity | undefined) =>
+      entity?.properties ? { ...entity, properties: entity.properties.filter(isComplete) } : entity
+    const { targetEntity, returningEntity } = query.retentionFilter
+    next.retentionFilter = without({
+      ...query.retentionFilter,
+      targetEntity: clean(targetEntity),
+      returningEntity: clean(returningEntity),
+    })
+  }
+  for (const [name, keys] of Object.entries(DRAWING)) {
+    const filter = next[name]
+    if (typeof filter !== 'object' || filter === null) continue
+    ;(next as QueryNode)[name] = Object.fromEntries(Object.entries(filter).filter(([key]) => !keys.includes(key)))
+  }
+  return without(next)
+}
+
+/** What still has to be chosen before the query can run, in words. */
+export function whatIsMissing(query: InsightQuery): string | null {
+  const { kind, series = [] } = query
+  if (kind === 'RetentionQuery' || kind === 'PathsQuery') return null
+  if (series.length === 0) return 'Add an event or action.'
+  if (kind === 'FunnelsQuery' && series.length < 2) return 'Add at least two steps.'
+  return series.every(isSeriesComplete) ? null : 'Choose the property or expression that is counted.'
+}
+
+export function periodOf(query: InsightQuery): QueryInterval {
+  if (query.kind === 'RetentionQuery') return (query.retentionFilter?.period?.toLowerCase() ?? 'day') as QueryInterval
+  return query.interval ?? 'day'
+}
+
+/** A name for an insight without one, such as "$pageview, order placed". */
+export function describeQuery(stored: QueryNode | null): string {
+  const query = stored && sourceOf(stored)
+  if (!isInsightQuery(query)) return query?.kind === 'HogQLQuery' ? 'SQL query' : 'Insight'
+  const names = (query.series ?? []).slice(0, 4).map(seriesName)
+  const formulas = formulasOf(query.trendsFilter ?? {}).map(({ custom_name, formula }) => custom_name || formula)
+  switch (query.kind) {
+    case 'TrendsQuery':
+      return (formulas.length > 0 ? formulas : names).join(', ') || 'Trends'
+    case 'FunnelsQuery':
+      return names.join(' → ') || 'Funnel'
+    case 'RetentionQuery': {
+      const name = (entity: RetentionEntity | undefined) => entity?.name ?? 'any event'
+      const { targetEntity, returningEntity } = query.retentionFilter ?? {}
+      return `Retention: ${name(targetEntity)}, then ${name(returningEntity)}`
+    }
+    case 'PathsQuery': {
+      const { startPoint, endPoint } = query.pathsFilter ?? {}
+      return ['Paths', startPoint && `from ${startPoint}`, endPoint && `to ${endPoint}`].filter(Boolean).join(' ')
+    }
+    case 'StickinessQuery':
+      return `Stickiness of ${names.join(', ')}`
+    case 'LifecycleQuery':
+      return `Lifecycle of ${names.join(', ')}`
+  }
+}

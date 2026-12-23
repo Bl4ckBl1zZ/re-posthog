@@ -37,16 +37,15 @@ mod login;
 pub mod mail;
 mod me;
 mod organizations;
-mod password;
 mod projects;
 mod teams;
 
+use app_core::password::Hasher;
 use clock::{Clock, RealClock};
 pub use http::remember_peer;
 use limits::{Limits, Place, Queues, Running};
 pub use login::reset_link;
 use mail::{Mailer, SmtpMailer};
-use password::Hasher;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SetupError {
@@ -100,7 +99,7 @@ impl Accounts {
             signup_enabled: config.signup_enabled,
             hasher: Hasher::new(cpus.div_ceil(2).min(4)),
             key_hasher: Hasher::new(cpus.div_ceil(4).min(2)),
-            old_key_queues: Queues::new(password::MAX_WAITING),
+            old_key_queues: Queues::new(app_core::password::MAX_WAITING),
             limits: Limits::new(&clock),
             clock,
             logins: Running::default(),

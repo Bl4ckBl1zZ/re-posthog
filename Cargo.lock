@@ -165,6 +165,7 @@ dependencies = [
  "app-jobs",
  "app-migrate",
  "app-persons",
+ "app-product",
  "app-query",
  "app-replay",
  "argon2",
@@ -258,20 +259,27 @@ name = "app-core"
 version = "0.1.0"
 dependencies = [
  "app-core",
+ "argon2",
  "async-trait",
  "axum",
  "base64 0.23.1",
+ "bcrypt",
  "bytes",
  "chacha20poly1305",
  "chrono",
+ "futures",
  "hmac 0.13.0",
+ "pbkdf2",
  "proptest",
  "rand",
  "reqwest",
+ "scrypt",
  "serde",
  "serde_json",
+ "sha1",
  "sha2 0.11.3",
  "sqlx",
+ "subtle",
  "thiserror",
  "tokio",
  "tokio-util",
@@ -480,6 +488,35 @@ dependencies = [
  "utoipa-axum",
  "uuid",
  "zstd",
+]
+
+[[package]]
+name = "app-product"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "app-core",
+ "app-migrate",
+ "async-trait",
+ "axum",
+ "bytes",
+ "chrono",
+ "form_urlencoded",
+ "futures",
+ "http-body-util",
+ "moka",
+ "rand",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "tokio",
+ "tokio-util",
+ "tower",
+ "tracing",
+ "utoipa",
+ "utoipa-axum",
+ "uuid",
 ]
 
 [[package]]

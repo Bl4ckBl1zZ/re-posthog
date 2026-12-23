@@ -33,6 +33,7 @@ app-ingest = { path = "crates/ingest" }
 app-jobs = { path = "crates/jobs" }
 app-migrate = { path = "crates/migrate" }
 app-persons = { path = "crates/persons" }
+app-product = { path = "crates/product" }
 app-query = { path = "crates/query" }
 app-replay = { path = "crates/replay" }
 
