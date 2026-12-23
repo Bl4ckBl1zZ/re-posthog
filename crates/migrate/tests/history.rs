@@ -859,6 +859,7 @@ async fn the_end_waits_for_what_is_still_on_its_way() {
         &["copy", "--events"],
         &["verify", "--events"],
         &["copy", "--recordings"],
+        &["verify", "--recordings"],
     ] {
         let run = history.fixture.run(args).await;
         assert!([0, 3, 4].contains(&run.code), "{args:?}: {}", run.said);
@@ -932,5 +933,303 @@ async fn the_end_waits_for_what_is_still_on_its_way() {
                WHERE session_id = 'session-now' AND version = 0";
     assert_eq!(history.rows::<Row>(sql).await[0].events, 1);
     drop(store);
+    history.end().await;
+}
+
+/// What goes wrong at a real move, one after the other: each has to be found, the end has
+/// to wait for it, and the next copy has to repair what it can.
+#[tokio::test]
+async fn planted_faults_in_events_are_found_and_repaired() {
+    let history = History::new("history_faults").await;
+    history.report(&["copy", "--events"]).await;
+    let (code, report) = history.report(&["verify", "--events"]).await;
+    assert_eq!(code, 0, "{:#?}", findings(&report));
+    let one = |id: &str| format!("team_id = {ONE} AND endsWith(toString(uuid), '{id}')");
+    let again = |id: &str, change: &str| {
+        format!(
+            "INSERT INTO events SELECT * REPLACE({change}) FROM events FINAL WHERE {}",
+            one(id)
+        )
+    };
+    let delete = |what: &str| format!("DELETE FROM events WHERE {what}");
+    let missing = "events of the source that are not here";
+    let only_here = "copied events that the source does not have";
+    let changed = "events whose properties or elements are not here as they are";
+    let faults: Vec<(&str, Vec<String>, &str, Option<String>)> = vec![
+        ("missing", vec![delete(&one("e09"))], missing, None),
+        (
+            "a day without events",
+            vec![delete(&format!(
+                "team_id = {ONE} AND toDate(timestamp) = '2026-03-02'"
+            ))],
+            missing,
+            None,
+        ),
+        (
+            "doubled under another id",
+            vec![again("e09", "'somebody else' AS distinct_id")],
+            only_here,
+            Some(delete("distinct_id = 'somebody else'")),
+        ),
+        (
+            "doubled on a day that the source does not have",
+            vec![again("e09", "timestamp - INTERVAL 40 DAY AS timestamp")],
+            only_here,
+            Some(delete(&format!(
+                "{} AND timestamp < '2026-02-10'",
+                one("e09")
+            ))),
+        ),
+        (
+            "doubled under a name that the source does not have",
+            vec![again("e09", "'no such event' AS event")],
+            only_here,
+            Some(delete("event = 'no such event'")),
+        ),
+        (
+            "a changed property",
+            vec![again(
+                "e01",
+                r#"replaceOne(properties, '"pro"', '"free"') AS properties"#,
+            )],
+            changed,
+            None,
+        ),
+        (
+            "a changed property of an AI event",
+            vec![again(
+                "e13",
+                "replaceOne(properties, 'example-model', 'other-model') AS properties",
+            )],
+            changed,
+            None,
+        ),
+        (
+            "a changed answer",
+            vec![again(
+                "e13",
+                "replaceOne(properties, 'plain text', 'other text') AS properties",
+            )],
+            "whose prompts, answers or files are not here",
+            None,
+        ),
+        (
+            "another timezone on the same day",
+            vec![again(
+                "e09",
+                "if(toHour(timestamp) < 12, timestamp + INTERVAL 2 HOUR, \
+                 timestamp - INTERVAL 2 HOUR) AS timestamp",
+            )],
+            "events with another time here",
+            None,
+        ),
+        (
+            "another person",
+            vec![again("e09", "generateUUIDv4() AS person_id")],
+            "events with another person",
+            None,
+        ),
+        (
+            "merged into another person",
+            vec![format!(
+                "INSERT INTO person_overrides SELECT * REPLACE(generateUUIDv4() AS person_id) \
+                 FROM person_overrides FINAL WHERE team_id = {ONE} AND distinct_id = 'anon-1'"
+            )],
+            "belong to another person here than after the merges",
+            None,
+        ),
+    ];
+    for (name, faults, text, repair) in faults {
+        for sql in faults {
+            history.sql(&sql).await;
+        }
+        let (code, report) = history.report(&["verify", "--events"]).await;
+        assert!(has(&report, text), "{name}: {:#?}", findings(&report));
+        assert_eq!(code, 4, "{name}");
+        let open = history.fixture.run(&["cutover", "--finish"]).await;
+        assert_eq!(open.code, 4, "{name}");
+        let open = history.fixture.run(&["cutover"]).await.out;
+        assert!(open.contains(text), "{name}: {open}");
+        if let Some(sql) = repair {
+            history.sql(&sql).await;
+        }
+        let run = history.fixture.run(&["copy", "--events"]).await;
+        assert_eq!(run.code, 3, "{name}: {}", run.said);
+        let (code, report) = history.report(&["verify", "--events"]).await;
+        assert_eq!(code, 0, "{name} is not repaired: {:#?}", findings(&report));
+    }
+
+    // Shifted over midnight: missing on one day, too much on the other.
+    history
+        .sql(&again("e09", "timestamp + INTERVAL 1 DAY AS timestamp"))
+        .await;
+    history
+        .sql(&delete(&format!(
+            "{} AND toDate(timestamp) = '2026-03-02'",
+            one("e09")
+        )))
+        .await;
+    let (code, report) = history.report(&["verify", "--events"]).await;
+    assert_eq!(code, 4);
+    assert!(
+        has(&report, missing) && has(&report, only_here),
+        "{:#?}",
+        findings(&report)
+    );
+    history.end().await;
+}
+
+#[tokio::test]
+async fn an_older_state_and_a_second_copy_do_no_harm() {
+    let history = History::new("history_state").await;
+    let count = async || {
+        #[derive(Deserialize)]
+        struct Count {
+            count: u64,
+        }
+        let sql = "SELECT count() AS count FROM events FINAL";
+        history.rows::<Count>(sql).await[0].count
+    };
+    // In the middle of the first copy somebody keeps the state, as in a backup.
+    let run = history
+        .fixture
+        .run_until(&["copy", "--events"], |line| line.contains("2025-12-24"))
+        .await;
+    assert_eq!(run.code, 5, "{}", run.said);
+    let target = &history.fixture.target;
+    let keep = "CREATE TABLE kept_units AS SELECT * FROM migration_units";
+    sqlx::query(keep).execute(target).await.unwrap();
+    let (code, _) = history.report(&["copy", "--events"]).await;
+    assert_eq!(code, 3);
+    let first = count().await;
+    history.source(
+        "INSERT INTO sharded_events (uuid, event, properties, timestamp, team_id, distinct_id, \
+         created_at, person_id, person_mode, _timestamp, inserted_at) VALUES \
+         ('00000000-0000-7000-8000-000000000c01', 'late', '{}', '2026-03-01 07:00:00', 1, 'alice', \
+         now(), '00000000-0000-4000-8000-000000000401', 'full', now(), now());",
+    );
+    let sql = "DELETE FROM migration_units; INSERT INTO migration_units SELECT * FROM kept_units";
+    sqlx::raw_sql(sql).execute(target).await.unwrap();
+    let open = history.fixture.run(&["cutover"]).await;
+    assert!(open.out.contains("- events: "), "{}", open.out);
+
+    // The second one starts while the first one is at work.
+    let (started, wait) = tokio::sync::oneshot::channel();
+    let started = std::sync::Mutex::new(Some(started));
+    let copy = history
+        .fixture
+        .run_until(&["copy", "--events"], move |line| {
+            if line.contains("events copied")
+                && let Some(started) = started.lock().unwrap().take()
+            {
+                let _ = started.send(());
+                std::thread::sleep(std::time::Duration::from_secs(3));
+            }
+            false
+        });
+    let second = async {
+        wait.await.unwrap();
+        history.fixture.run(&["copy", "--events"]).await
+    };
+    let (copy, second) = tokio::join!(tokio::task::unconstrained(copy), second);
+    assert_eq!(copy.code, 3, "{}", copy.said);
+    assert_eq!(second.code, 1, "{}", second.said);
+    assert!(!second.said.contains("events copied"), "{}", second.said);
+    assert_eq!(count().await, first + 1);
+    let (code, report) = history.report(&["verify", "--events"]).await;
+    assert_eq!(code, 0, "{:#?}", findings(&report));
+    history.end().await;
+}
+
+/// Columns that older versions of PostHog do not have.
+#[tokio::test]
+async fn events_of_an_older_version() {
+    let history = History::new("history_old").await;
+    history.source(
+        "SYSTEM START MERGES sharded_events; ALTER TABLE sharded_events DROP COLUMN inserted_at, \
+         DROP COLUMN person_mode, DROP COLUMN historical_migration, DROP COLUMN is_deleted; \
+         DROP TABLE sharded_ai_events SYNC;",
+    );
+    let (code, report) = history.report(&["copy", "--events"]).await;
+    assert_eq!(code, 3, "{:#?}", findings(&report));
+    let (code, report) = history.report(&["verify", "--events"]).await;
+    assert_eq!(code, 0, "{:#?}", findings(&report));
+    history.end().await;
+}
+
+#[tokio::test]
+async fn planted_faults_in_recordings_are_found_and_repaired() {
+    let history = History::new("history_blocks").await;
+    history.source(KEEP);
+    let early = history.fixture.run(&["verify", "--recordings"]).await;
+    assert_eq!(early.code, 1, "{}", early.said);
+    history.report(&["copy", "--recordings"]).await;
+    let open = history.fixture.run(&["cutover"]).await.out;
+    assert!(open.contains("- recordings: 1 of "), "{open}");
+    let (code, report) = history.report(&["verify", "--recordings"]).await;
+    assert_eq!(code, 0, "{:#?}", findings(&report));
+    let table = &report["sections"][0]["tables"][0]["rows"][0];
+    assert!(
+        table[1].as_i64().unwrap() > 1 && table[2] == json!(0),
+        "{table}"
+    );
+    let open = history.fixture.run(&["cutover"]).await.out;
+    assert!(!open.contains("- recordings"), "{open}");
+
+    #[derive(Deserialize)]
+    struct Block {
+        block_id: Uuid,
+        location: String,
+    }
+    let blocks = "SELECT block_id, location FROM replay_blocks FINAL \
+                  WHERE session_id = 'session-a' ORDER BY block_id";
+    let missing = "or parts of them are not here";
+    let expect = async |name: &str, text: &str| {
+        let (code, report) = history.report(&["verify", "--recordings"]).await;
+        assert!(has(&report, text), "{name}: {:#?}", findings(&report));
+        assert_eq!(code, 4, "{name}");
+        let open = history.fixture.run(&["cutover"]).await.out;
+        assert!(open.contains(text), "{name}: {open}");
+    };
+    let repair = async |name: &str| {
+        history.report(&["copy", "--recordings"]).await;
+        let (code, report) = history.report(&["verify", "--recordings"]).await;
+        assert_eq!(code, 0, "{name} is not repaired: {:#?}", findings(&report));
+    };
+
+    let block = &history.rows::<Block>(blocks).await[0];
+    let sql = format!(
+        "DELETE FROM replay_blocks WHERE block_id = '{}'",
+        block.block_id
+    );
+    history.sql(&sql).await;
+    expect("a block is missing", missing).await;
+    repair("a block").await;
+
+    let file = |block: &Block| history.files.path().join("blobs").join(&block.location);
+    let block = &history.rows::<Block>(blocks).await[0];
+    std::fs::remove_file(file(block)).unwrap();
+    expect("a file is missing", missing).await;
+    repair("a file").await;
+
+    // Damaged. The copy leaves it, since it is there.
+    let block = &history.rows::<Block>(blocks).await[0];
+    let good = std::fs::read(file(block)).unwrap();
+    let damaged: Vec<u8> = good.iter().map(|byte| byte ^ 0x55).collect();
+    std::fs::write(file(block), damaged).unwrap();
+    expect("a damaged file", "or their files here are damaged").await;
+    std::fs::write(file(block), good).unwrap();
+    repair("a damaged file").await;
+
+    // Deleted at the source after the copy.
+    history.source(
+        "INSERT INTO sharded_session_replay_events (session_id, team_id, min_first_timestamp, \
+         max_last_timestamp, is_deleted) VALUES ('session-a', 1, now(), now(), 1);",
+    );
+    expect(
+        "a deleted recording",
+        "were deleted at the source, but are still here",
+    )
+    .await;
     history.end().await;
 }

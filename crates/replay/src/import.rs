@@ -106,6 +106,42 @@ pub async fn import(context: &Context, blocks: Vec<OldBlock>) -> Result<ImportRe
     Ok(report)
 }
 
+/// What is here of an old block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    Same,
+    /// Its row or its file is gone.
+    Missing,
+    /// It has other events, or cannot be read.
+    Other,
+}
+
+/// Reads the blocks back and compares them with what they should be.
+pub async fn compare(context: &Context, blocks: &[OldBlock]) -> anyhow::Result<Vec<Kept>> {
+    let ids = blocks.iter().map(OldBlock::id);
+    let stored = stored_blocks(context, ids).await?.blocks;
+    let mut kept = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        let copy = stored.get(&block.id()).and_then(|copies| copies.first());
+        let Some(copy) = copy else {
+            kept.push(Kept::Missing);
+            continue;
+        };
+        let data = context.blobs.get(&copy.location, copy.range.clone()).await;
+        let is_same = match data {
+            Ok(data) => {
+                let lines = spawn_blocking(move || zstd::decode_all(&data[..])).await?;
+                lines.is_ok_and(|lines| lines == block.lines)
+            }
+            // The file is shorter than its index says.
+            Err(app_core::blob::BlobError::NotFound) => false,
+            Err(error) => return Err(error.into()),
+        };
+        kept.push(if is_same { Kept::Same } else { Kept::Other });
+    }
+    Ok(kept)
+}
+
 /// Where another import or an upload added the same block at the same time.
 async fn note_replaced_copies(context: &Context, ids: Vec<BlockId>) -> anyhow::Result<()> {
     let stored = stored_blocks(context, ids).await?.blocks.into_values();

@@ -5,7 +5,7 @@
 //! that have arrived since the pass before began. An interrupted pass goes on where it
 //! was. Copied events have version 0, so an event that came here directly stays.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
@@ -65,6 +65,9 @@ pub struct Pass {
     pub watermark: String,
     /// The watermark of the pass before.
     since: Option<String>,
+    /// Days where the last comparison has found something, as `<environment>/<day>`.
+    #[serde(default)]
+    again: BTreeSet<String>,
 }
 
 impl Pass {
@@ -390,6 +393,7 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
                 number: old.number + 1,
                 since: Some(old.watermark),
                 watermark: String::new(),
+                again: again(history).await?,
             };
             (next, true)
         }
@@ -416,6 +420,7 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
         days.entry(day.team).or_default().push(day);
     }
     let done = history.progress.units(DAYS).await?;
+    let mut open = pass.again.clone();
     for (name, unit) in &done {
         // Our own events can have arrived here after those that we sent there, and a store
         // can answer again.
@@ -425,7 +430,12 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
             let reasons = [LOST_HERE.1, ai::UNREAD.1];
             reasons.iter().any(|why| cursor.tally.0.contains_key(*why))
         });
-        let Some((team, day)) = name.split_once('/').filter(|_| is_open) else {
+        if is_open {
+            open.insert(name.clone());
+        }
+    }
+    for name in &open {
+        let Some((team, day)) = name.split_once('/') else {
             continue;
         };
         let days = days.entry(team.parse().unwrap_or_default()).or_default();
@@ -489,6 +499,15 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
         "Copied events",
     );
     Ok(section)
+}
+
+/// Days that have to be copied again, says the last comparison.
+async fn again(history: &History<'_>) -> Result<BTreeSet<String>> {
+    let unit = history.progress.unit(&UnitId::new(DAYS, VERIFIED)).await?;
+    let days = unit.and_then(|unit| unit.cursor);
+    Ok(days
+        .and_then(|days| serde_json::from_value(days).ok())
+        .unwrap_or_default())
 }
 
 #[allow(clippy::too_many_arguments)]

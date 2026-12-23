@@ -223,6 +223,15 @@ fn columns(table: &ChTable) -> String {
     format!("[{}]", columns.join(", "))
 }
 
+/// The properties of an AI event without the texts, in an order of its own, as SQL.
+pub fn without_texts() -> String {
+    let names = TEXTS.map(|(name, _)| format!("'{name}'")).join(", ");
+    format!(
+        "toString(arraySort(arrayFilter(x -> x.1 NOT IN ({names}), \
+         JSONExtractKeysAndValuesRaw(properties))))"
+    )
+}
+
 pub fn is_ai(event: &str) -> bool {
     event.starts_with("$ai_")
 }
@@ -536,6 +545,52 @@ impl std::fmt::LowerHex for HexOf<'_> {
     }
 }
 
+/// Which of the AI events have other properties here, apart from the texts. JSON can be
+/// written in more than one way, so this compares the text that was copied.
+pub async fn changed(
+    history: &History<'_>,
+    (team, here): (i64, TeamId),
+    day: &str,
+    ids: &[Uuid],
+) -> Result<Vec<Uuid>> {
+    #[derive(Deserialize)]
+    struct Row {
+        id: Uuid,
+        properties: String,
+    }
+    let table = history.events()?;
+    let sql = format!(
+        "SELECT uuid AS id, properties FROM {} WHERE team_id = {{team:Int64}} \
+         AND toDate(timestamp) = {{day:Date}} AND startsWith(event, '$ai_') \
+         AND uuid IN {{uuids:Array(UUID)}} ORDER BY _timestamp",
+        table.path()
+    );
+    let mut changed = Vec::new();
+    for part in ids.chunks(OURS_AT_ONCE) {
+        let rows = history.source.clickhouse.query(sql.clone());
+        let rows = rows
+            .param("team", team)
+            .param("day", day)
+            .param_array("uuids", part.iter().map(Uuid::to_string));
+        let there: Vec<Row> = rows.all().await?;
+        // Of several versions the last one counts.
+        let there: HashMap<Uuid, String> = there
+            .into_iter()
+            .map(|row| (row.id, row.properties))
+            .collect();
+        let here: HashMap<Uuid, String> =
+            ours(history, here, day, part).await?.into_iter().collect();
+        for (id, there) in there {
+            let start = there.trim_end();
+            let start = start.strip_suffix('}').unwrap_or(start);
+            if here.get(&id).is_some_and(|here| !here.starts_with(start)) {
+                changed.push(id);
+            }
+        }
+    }
+    Ok(changed)
+}
+
 /// Properties of events that were copied.
 async fn ours(
     history: &History<'_>,
@@ -596,8 +651,10 @@ fn is_same(there: &Texts, here: &Texts) -> bool {
     })
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 pub struct Compared {
+    /// With differences.
+    pub days: BTreeSet<String>,
     pub events: i64,
     pub differ: i64,
     pub alone: i64,
@@ -690,11 +747,13 @@ impl Source<'_> {
                     differ.push((row.id, row.micros));
                 } else if ours.is_copy == 0 && ours.has_text < row.has_text {
                     result.differ += 1;
+                    result.days.insert(day.clone());
                     tally.add(DIFFER, row.id);
                 }
             }
             for id in self.look_at((team, here), &day, &differ).await? {
                 result.differ += 1;
+                result.days.insert(day.clone());
                 tally.add(DIFFER, id);
             }
         }
