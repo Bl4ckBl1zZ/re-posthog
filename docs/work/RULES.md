@@ -34,7 +34,7 @@ actions; 0023 dashboards; 0024 alerts; 0025 early access;
 0026 destinations; 0027 cohort_fingerprints; 0028 cohort_history; 0029 event_retention;
 0030 error_spikes; 0031 recording_unknown_parts; 0032 repeated_flag_changes; 0033 person_search;
 0034 migration_paused; 0035 destination_pause; 0036 disk_log; 0037 data_deletions; 0038 survey_pages;
-0039 erased_distinct_ids; 0040 experiment_history; 0041 logs_sampling_rules (N8); 0042 organization_settings (C1); 0043 migration_return (A3); 0044 error_severity (A2); 0045 moved_things (N10); 0046 error_tags (A2); 0047 logs_uploads (N8); 0048 error_attempts (A2); 0049 dashboard_looks (N4); 0050 variable_choices (G2); 0051 personal_settings (C1); the next free one is 0052: push the line here before you use it.
+0039 erased_distinct_ids; 0040 experiment_history; 0041 logs_sampling_rules (N8); 0042 organization_settings (C1); 0043 migration_return (A3); 0044 error_severity (A2); 0045 moved_things (N10); 0046 error_tags (A2); 0047 logs_uploads (N8); 0048 error_attempts (A2); 0049 dashboard_looks (N4); 0050 variable_choices (G2); 0051 personal_settings (C1); 0052 persons_newest (B1); the next free one is 0053: push the line here before you use it.
 ClickHouse: 0004 error tracking; 0005 logs; 0006 AI; 0007 insights speed; 0008 web analytics;
 0009 person and group index; 0010 other `$` properties (N1); 0011 exchange rates after 2024 (N7); 0012 copied logs and spans (N8);
 0013 sessions (web analytics); 0014 person columns; the next free one is 0015.
