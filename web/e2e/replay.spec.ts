@@ -9,6 +9,12 @@ test('list with filters', async ({ page, checkPage }) => {
   await page.getByRole('button', { name: 'Filters' }).click()
   await page.getByRole('button', { name: 'Add a property or cohort' }).click()
   await page.getByRole('option', { name: 'Paying customers' }).click()
+  await page.getByRole('button', { name: 'Add a property or cohort' }).click()
+  await page.getByRole('option', { name: '$browser' }).first().click()
+  await expect(page.getByRole('combobox', { name: 'Condition' })).toHaveCount(2)
+  await page.getByRole('combobox', { name: 'Values' }).fill('Firefox')
+  await page.getByRole('option', { name: 'Firefox' }).first().click()
+  await page.keyboard.press('Escape')
   await checkPage('replay-filters')
 })
 

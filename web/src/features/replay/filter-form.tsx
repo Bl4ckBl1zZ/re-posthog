@@ -96,7 +96,11 @@ export function FilterForm({ filters, onApply }: { filters: Filters; onApply: (f
             <Checkbox label="Leave out internal and test users" checked={withoutTests} onChange={setWithoutTests} />
           </div>
         </div>
-        <Field label="Properties and cohorts" hint="There is an event in the session for each of them. One that excludes, such as “is not”, fits if no event has it.">
+        {/* Not a field: its label would become the name of every box in it. */}
+        <div role="group" aria-labelledby="replay-properties" className="flex flex-col gap-1">
+          <span id="replay-properties" className="font-medium">
+            Properties and cohorts
+          </span>
           <PropertyFilterEditor
             teamId={teamId}
             types={TYPES}
@@ -104,7 +108,10 @@ export function FilterForm({ filters, onApply }: { filters: Filters; onApply: (f
             onChange={setProperties}
             addLabel="Add a property or cohort"
           />
-        </Field>
+          <p className="text-xs text-muted">
+            There is an event in the session for each of them. One that excludes, such as “is not”, fits if no event has it.
+          </p>
+        </div>
         <div>
           <Button type="submit" variant="primary">
             Apply filters

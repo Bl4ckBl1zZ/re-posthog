@@ -133,7 +133,7 @@ test("triggers for recordings reach the SDK", async ({ page, data, shot }) => {
   await page.getByLabel("Shortest session (seconds)").fill("2");
   await page.getByLabel("On these pages", { exact: true }).fill("/checkout");
   await page.getByLabel("Never on these pages").fill("/admin");
-  await page.getByRole("combobox", { name: "Add an event" }).click();
+  await page.getByRole("combobox", { name: "After one of these events" }).click();
   await page.getByRole("option", { name: "order completed" }).click();
   await page.getByRole("combobox", { name: "For people with this feature flag" }).click();
   await page.getByRole("option", { name: "record-me" }).click();

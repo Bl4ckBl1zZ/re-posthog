@@ -17,6 +17,7 @@ import { experimentsQuery } from '@/features/experiments/api'
 import { LEVELS, servicesQuery, viewsQuery } from '@/features/logs/api'
 import { playlistsQuery } from '@/features/replay/api'
 import { surveysQuery } from '@/features/surveys/api'
+import type { Settings } from '@/lib/stored-settings'
 
 import type { TileWidget } from '../api'
 import { widgetOf } from '../names'
@@ -28,7 +29,6 @@ import {
   readLogs,
   readRecordings,
   readSurvey,
-  type Settings,
   type TestUsers,
 } from './settings'
 
