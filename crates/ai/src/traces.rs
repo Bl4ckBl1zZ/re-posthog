@@ -244,9 +244,15 @@ fn json_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Box<RawValue>
 }
 
 pub(crate) fn unreadable(error: clickhouse::Error) -> ApiError {
-    if matches!(error, clickhouse::Error::Rejected { code: 241, .. }) {
+    if matches!(
+        error,
+        clickhouse::Error::Rejected {
+            code: 241 | 396,
+            ..
+        }
+    ) {
         let text =
-            "This needs too much memory, such as for very long prompts. Choose a shorter time.";
+            "This is too much, such as very long prompts. Choose a shorter time or fewer rows.";
         return ApiError::Invalid {
             code: "query_limit",
             detail: text.into(),

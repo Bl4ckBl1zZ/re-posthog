@@ -675,14 +675,23 @@ struct ResponsesPage {
     offset: usize,
 }
 
+/// Which responses somebody asks for.
+struct Wanted {
+    team: TeamId,
+    survey: Survey,
+    window: Window,
+    archived: Vec<Uuid>,
+    selection: Selection,
+}
+
 /// Reading what people wrote also needs the scope for queries.
-async fn find_responses(
+async fn wanted_responses(
     context: &Context,
     headers: &HeaderMap,
     (team, id): (i64, Uuid),
     query: ResponsesQuery,
     max: usize,
-) -> Result<(Survey, ResponsesPage), ApiError> {
+) -> Result<Wanted, ApiError> {
     let access = access(context, headers, team, false).await?;
     context
         .auth
@@ -712,17 +721,15 @@ async fn find_responses(
             .unwrap_or(if max > 500 { max } else { 100 })
             .clamp(1, max),
         offset: query.offset.unwrap_or(0),
+        ..Selection::default()
     };
-    let (results, has_more) =
-        results::responses(context, team.id, &window, &survey, &archived, &selection).await?;
-    let Selection { limit, offset, .. } = selection;
-    let page = ResponsesPage {
-        results,
-        has_more,
-        limit,
-        offset,
-    };
-    Ok((survey, page))
+    Ok(Wanted {
+        team: team.id,
+        survey,
+        window,
+        archived,
+        selection,
+    })
 }
 
 /// Lists the responses, the newest first.
@@ -736,11 +743,22 @@ async fn responses(
     QueryOf(query): QueryOf<ResponsesQuery>,
     headers: HeaderMap,
 ) -> Result<Json<ResponsesPage>, ApiError> {
-    Ok(Json(
-        find_responses(&context, &headers, params, query, 500)
-            .await?
-            .1,
-    ))
+    let wanted = wanted_responses(&context, &headers, params, query, 500).await?;
+    let Wanted {
+        team,
+        survey,
+        window,
+        archived,
+        selection,
+    } = &wanted;
+    let (results, has_more) =
+        results::responses(&context, *team, window, survey, archived, selection).await?;
+    Ok(Json(ResponsesPage {
+        results,
+        has_more,
+        limit: selection.limit,
+        offset: selection.offset,
+    }))
 }
 
 /// The newest 50,000 responses as CSV, with a column for each question.
@@ -754,13 +772,20 @@ async fn export(
     QueryOf(query): QueryOf<ResponsesQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let (survey, page) = find_responses(&context, &headers, params, query, MAX_EXPORT).await?;
+    let Wanted {
+        team,
+        survey,
+        window,
+        archived,
+        selection,
+    } = wanted_responses(&context, &headers, params, query, MAX_EXPORT).await?;
+    let csv = results::export(&context, team, &window, &survey, &archived, selection).await?;
     let name = format!("attachment; filename=\"survey-{}.csv\"", survey.id);
     let headers = [
         (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),
         (header::CONTENT_DISPOSITION, name),
     ];
-    Ok((headers, results::csv(&survey, &page.results)).into_response())
+    Ok((headers, csv).into_response())
 }
 
 async fn set_archived(

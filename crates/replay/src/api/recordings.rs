@@ -302,7 +302,8 @@ impl Sql {
             .setting("max_memory_usage", 1_u64 << 30)
             .setting("max_bytes_before_external_group_by", 384_u64 << 20)
             .setting("output_format_json_quote_64bit_integers", 0)
-            .timeout(std::time::Duration::from_secs(30));
+            .timeout(std::time::Duration::from_secs(30))
+            .max_answer(super::MAX_ANSWER);
         query.rows().await.map_err(query_failed)
     }
 }

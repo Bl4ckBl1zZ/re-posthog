@@ -48,8 +48,17 @@ pub fn routes() -> OpenApiRouter<Context> {
     endpoints.into_iter().fold(OpenApiRouter::new(), with_slash)
 }
 
+/// The most that one answer of the database can have, since anybody can send long texts.
+const MAX_ANSWER: u64 = 64 * 1024 * 1024;
+
 fn query_failed(error: clickhouse::Error) -> ApiError {
     match error {
+        // The answer is longer than `MAX_ANSWER`.
+        clickhouse::Error::Rejected { code: 396, .. } => ApiError::Invalid {
+            code: "too_large",
+            detail: "The texts are too long for one page. Ask for fewer.".into(),
+            attr: None,
+        },
         error if error.is_temporary() => {
             tracing::warn!(%error, "a query on recordings failed");
             ApiError::Unavailable("The query took too long or the database is busy.".into())

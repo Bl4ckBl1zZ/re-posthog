@@ -890,3 +890,69 @@ async fn spreads_responses() {
     assert_eq!(off["response_sampling_start_date"], Value::Null);
     assert_eq!(off["response_sampling_daily_limits"], Value::Null);
 }
+
+/// Anybody can send answers of nearly 1 MB.
+#[tokio::test]
+async fn long_answers() {
+    let api = Api::start().await;
+    let mut long = survey("Long");
+    long["questions"] = (0..10)
+        .map(|n| json!({"type": "open", "id": format!("q{n}"), "question": format!("Q{n}")}))
+        .collect();
+    let (path, created) = api.create(long).await;
+    api.ok("POST", &format!("{path}/launch"), json!({})).await;
+    let send = async |count: usize, properties: Value| {
+        let mut event = json!({"event": "survey sent", "properties": properties});
+        event["properties"]["$survey_id"] = created["id"].clone();
+        api.events(&vec![event; count]).await;
+    };
+    let text = "ü\n\"".repeat(200_000);
+    let properties = json!({"$survey_response_q0": text, "$survey_response_q1": ["a", text],
+        "$survey_response_q2": "short", "$current_url": "u".repeat(300_000)});
+    send(20, properties).await;
+
+    let list = format!("{path}/responses?limit=500");
+    let found = api.ok("GET", &list, json!(null)).await;
+    let results = found["results"].as_array().unwrap();
+    assert_eq!(results.len(), 20);
+    let answers = &results[0]["answers"];
+    let start = text.chars().take(20_000).collect::<String>() + " …";
+    assert!(answers[0]["answer"] == *start);
+    let choices = answers[1]["answer"].as_str().unwrap();
+    assert!(choices.starts_with("[\"a\",") && choices.ends_with(" …"));
+    assert_eq!(answers[2]["answer"], "short");
+    let url = "u".repeat(20_000) + " …";
+    assert!(results[0]["extra"]["current_url"] == *url);
+    let stats = format!("{path}/stats?include_per_question_stats=true");
+    api.ok("GET", &stats, json!(null)).await;
+
+    // More than one answer of the database can have, so it takes some pages.
+    let auth = format!("Test {}", api.team.id);
+    let export = api.path(&format!("{path}/responses/export"));
+    let (status, csv) = api.raw(Some(&auth), "GET", &export, "").await;
+    assert_eq!(status, 200);
+    let last: Vec<&str> = csv
+        .split("\r\n")
+        .filter_map(|row| row.rsplit(',').next())
+        .collect();
+    let ids: std::collections::HashSet<&str> = last
+        .iter()
+        .copied()
+        .filter(|id| Uuid::parse_str(id).is_ok())
+        .collect();
+    assert_eq!((last.len(), ids.len()), (22, 20));
+    assert_eq!(csv.matches(&text.replace('"', "\"\"")).count(), 40);
+
+    // Even the first characters of all of them are too much for one page.
+    let middle = "x".repeat(20_000);
+    let all: serde_json::Map<String, Value> = (0..10)
+        .map(|n| (format!("$survey_response_q{n}"), json!(middle)))
+        .collect();
+    send(200, all.into()).await;
+    let (status, body) = api.raw(Some(&auth), "GET", &api.path(&list), "").await;
+    assert_eq!(status, 400, "{}", &body[..body.len().min(300)]);
+    assert!(body.contains("too long for one page"), "{body}");
+    let few = format!("{path}/responses?limit=50");
+    let few = api.ok("GET", &few, json!(null)).await;
+    assert_eq!(few["results"].as_array().unwrap().len(), 50);
+}

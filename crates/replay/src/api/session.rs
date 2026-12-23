@@ -13,7 +13,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use super::recordings::{check_exists, recordings_by_id};
-use super::{READ, query_failed};
+use super::{MAX_ANSWER, READ, query_failed};
 
 const MAX_PAGE: u32 = 5000;
 const DAY_MS: i64 = 24 * 3600 * 1000;
@@ -131,7 +131,8 @@ pub async fn events(
         .param("session", session_id)
         .param("from", recording.start_time.timestamp_millis() - DAY_MS)
         .param("to", recording.end_time.timestamp_millis() + DAY_MS)
-        .setting("output_format_json_quote_64bit_integers", 0);
+        .setting("output_format_json_quote_64bit_integers", 0)
+        .max_answer(MAX_ANSWER);
     if let Some((time, id)) = after {
         statement = statement.param("after", time).param("after_id", id);
     }
@@ -250,7 +251,8 @@ pub async fn console(
         .statement(sql)
         .param("team", team)
         .param("session", session_id)
-        .setting("output_format_json_quote_64bit_integers", 0);
+        .setting("output_format_json_quote_64bit_integers", 0)
+        .max_answer(MAX_ANSWER);
     if let Some(search) = search {
         statement = statement.param("search", search);
     }

@@ -131,6 +131,7 @@ belongs in `tests/attack/world.ts`; the report names ids that nothing was made f
 - *Cases*: one file each in `tests/attack/cases` for what the general shapes do not find, see `case.ts`. `--only cases/NAME` runs one.
   `dense` sends bodies that are small when sent and large once read to every route with a public token.
   `rule-memory` saves rules with many regular expressions, and starts from stored ones that are too many.
+  `large-answers` opens the answers of a survey and the events of a recording that have 200 texts of 900 KB from strangers.
   `slow` holds ten kinds of requests open that never end, 16,000 connections in all: at most 65 % of the memory limit.
 - *Calm*: how long events take when nobody attacks. Give it an older image to compare.
 - *Pressure*: the same while the slow connections come from 10 addresses, then from 750. No event may be lost or doubled.

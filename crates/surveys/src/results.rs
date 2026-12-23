@@ -26,15 +26,44 @@ const OTHER: &str = "<other>";
 /// Queries that run at the same time, for all projects. Others wait.
 static ROOM: Semaphore = Semaphore::const_new(4);
 
+/// The most that one answer of the database can have, since anybody can send long texts.
+const MAX_ANSWER: u64 = 32 * 1024 * 1024;
+
+/// Lists show this many characters of a text. An export has all of them.
+const SHOWN: usize = 20_000;
+
+/// Responses that an export reads at once, if their texts are not long.
+const EXPORT_PAGE: usize = 5000;
+
+/// The most that an export can have.
+const MAX_CSV: usize = 64 * 1024 * 1024;
+
+/// An export can take much memory, so there is one at a time. Others wait.
+static EXPORT: Semaphore = Semaphore::const_new(1);
+
+const TOO_LARGE: &str = "too_large";
+
 async fn rows<T: DeserializeOwned>(statement: Statement<'_>) -> Result<Vec<T>, ApiError> {
     let _turn = clickhouse::turn(&ROOM).await?;
     statement.rows().await.map_err(unavailable)
 }
 
 pub fn unavailable(error: clickhouse::Error) -> ApiError {
-    match error.is_temporary() {
-        true => ApiError::Unavailable("The database is busy.".into()),
-        false => ApiError::internal(error),
+    match error {
+        // The answer is longer than `MAX_ANSWER`.
+        clickhouse::Error::Rejected { code: 396, .. } => {
+            too_large("The texts are too long for one page. Ask for fewer or a shorter time.")
+        }
+        error if error.is_temporary() => ApiError::Unavailable("The database is busy.".into()),
+        error => ApiError::internal(error),
+    }
+}
+
+fn too_large(detail: &str) -> ApiError {
+    ApiError::Invalid {
+        code: TOO_LARGE,
+        detail: detail.into(),
+        attr: None,
     }
 }
 
@@ -119,12 +148,12 @@ fn events(window: &Window, surveys: Option<&[Uuid]>, extra: &str) -> String {
     if window.to.is_some() {
         sql.push_str(" AND timestamp <= parseDateTime64BestEffort({to:String}, 6, 'UTC')");
     }
-    if let Some(surveys) = surveys {
-        let _ = match surveys.is_empty() {
-            true => write!(sql, " AND false"),
-            false => write!(sql, " AND survey IN ({})", list(surveys)),
-        };
-    }
+    let _ = match surveys {
+        // Other texts are not ids, and can be long.
+        None => write!(sql, " AND length(survey) = 36"),
+        Some([]) => write!(sql, " AND false"),
+        Some(surveys) => write!(sql, " AND survey IN ({})", list(surveys)),
+    };
     sql
 }
 
@@ -150,7 +179,8 @@ fn statement<'a>(
         .statement(sql)
         .param("team", team)
         .setting("do_not_merge_across_partitions_select_final", 1)
-        .setting("max_query_size", 64 << 20);
+        .setting("max_query_size", 64 << 20)
+        .max_answer(MAX_ANSWER);
     for (name, time) in [("from", window.from), ("to", window.to)] {
         if let Some(time) = time {
             statement = statement.param(name, time.format("%Y-%m-%d %H:%M:%S%.6f"));
@@ -361,6 +391,23 @@ fn answer_sql(index: usize, question: &Value) -> String {
     }
 }
 
+/// The same JSON, or its first characters as a JSON text if it is long.
+fn cut_answer(raw: &str) -> String {
+    let text = format!("if(startsWith({raw}, '\"'), JSONExtractString({raw}), {raw})");
+    format!(
+        "if(lengthUTF8({text}) > {SHOWN}, toJSONString({}), {raw})",
+        start(&text)
+    )
+}
+
+fn cut_text(text: &str) -> String {
+    format!("if(lengthUTF8({text}) > {SHOWN}, {}, {text})", start(text))
+}
+
+fn start(text: &str) -> String {
+    format!("concat(substringUTF8({text}, 1, {SHOWN}), ' …')")
+}
+
 /// An answer as a text, or a list of texts.
 fn read_answer(raw: &str) -> Value {
     let text = |value: Value| match value {
@@ -456,7 +503,7 @@ pub async fn questions(
             events(
                 window,
                 Some(&[survey.id]),
-                &format!(", {} AS raw", answer_sql(index, question))
+                &format!(", {} AS raw", cut_answer(&answer_sql(index, question)))
             ),
             not_archived(window)
         );
@@ -563,6 +610,10 @@ pub struct Selection {
     pub score_gte: Option<f64>,
     pub limit: usize,
     pub offset: usize,
+    /// Only those that come later in the list than this one: its time and id.
+    pub after: Option<(String, Uuid)>,
+    /// With all of a long text.
+    pub whole: bool,
 }
 
 const EXTRA: [(&str, &str); 9] = [
@@ -620,9 +671,18 @@ pub async fn responses(
             let _ = write!(conditions, " AND {score} >= {{gte:Float64}}");
         }
     }
+    if selection.after.is_some() {
+        conditions.push_str(" AND (at < {at:String} OR at = {at:String} AND id > {after:UUID})");
+    }
     let (mut raw, mut last) = (String::new(), Vec::new());
     for (index, question) in &questions {
-        let _ = write!(raw, ", {} AS raw_{index}", answer_sql(*index, question));
+        let answer = answer_sql(*index, question);
+        let answer = if selection.whole {
+            answer
+        } else {
+            cut_answer(&answer)
+        };
+        let _ = write!(raw, ", {answer} AS raw_{index}");
         last.push(format!(
             "argMaxIf(raw_{index}, timestamp, raw_{index} IS NOT NULL)"
         ));
@@ -630,6 +690,10 @@ pub async fn responses(
     let extra: Vec<String> = EXTRA
         .iter()
         .map(|(_, name)| format!("trim(BOTH '\"' FROM JSONExtractRaw(properties, '{name}'))"))
+        .map(|text| match selection.whole {
+            true => text,
+            false => cut_text(&text),
+        })
         .collect();
     let _ = write!(
         raw,
@@ -650,9 +714,12 @@ pub async fn responses(
         selection.limit + 1,
         selection.offset
     );
-    let statement = statement(context, team, window, sql)
+    let mut statement = statement(context, team, window, sql)
         .param("lte", selection.score_lte.unwrap_or_default())
         .param("gte", selection.score_gte.unwrap_or_default());
+    if let Some((at, id)) = &selection.after {
+        statement = statement.param("at", at).param("after", id);
+    }
     let mut rows = rows::<Row>(statement).await?;
     let has_more = rows.len() > selection.limit;
     rows.truncate(selection.limit);
@@ -694,14 +761,59 @@ pub async fn responses(
     Ok((rows.into_iter().map(show).collect(), has_more))
 }
 
-/// A table with one column for each question.
-pub fn csv(survey: &Survey, responses: &[Response]) -> String {
+/// All that `selection` has as CSV, or an error if that is too much. It is read in pages.
+pub async fn export(
+    context: &Context,
+    team: TeamId,
+    window: &Window,
+    survey: &Survey,
+    archived: &[Uuid],
+    mut selection: Selection,
+) -> Result<String, ApiError> {
+    let _turn = clickhouse::turn(&EXPORT).await?;
+    let mut out = csv_header(survey);
+    let mut left = selection.limit;
+    let mut size = EXPORT_PAGE;
+    selection.whole = true;
+    while left > 0 {
+        selection.limit = size.min(left);
+        let page = responses(context, team, window, survey, archived, &selection).await;
+        let (page, has_more) = match page {
+            Err(ApiError::Invalid {
+                code: TOO_LARGE, ..
+            }) if selection.limit > 1 => {
+                size = (selection.limit / 4).max(1);
+                continue;
+            }
+            page => page?,
+        };
+        csv_lines(survey, &page, &mut out);
+        if out.len() > MAX_CSV {
+            return Err(too_large(
+                "This is too much for one file. Export a shorter time.",
+            ));
+        }
+        left -= page.len();
+        let Some(last) = page.last().filter(|_| has_more) else {
+            break;
+        };
+        // Not by number, since new responses can come in between.
+        let at = last.submitted_at.replace('T', " ");
+        selection.after = Some((at.trim_end_matches('Z').to_owned(), last.uuid));
+        selection.offset = 0;
+    }
+    Ok(out)
+}
+
+fn csv_line(out: &mut String, cells: impl Iterator<Item = String>) {
+    let cells: Vec<String> = cells.map(|text| cell(&text)).collect();
+    out.push_str(&cells.join(","));
+    out.push_str("\r\n");
+}
+
+/// One column for each question.
+fn csv_header(survey: &Survey) -> String {
     let mut out = String::new();
-    let mut line = |cells: &mut dyn Iterator<Item = String>| {
-        let cells: Vec<String> = cells.map(|text| cell(&text)).collect();
-        out.push_str(&cells.join(","));
-        out.push_str("\r\n");
-    };
     let questions = survey.questions();
     let fixed = ["submitted_at", "distinct_id", "person_id", "completed"];
     let headers = fixed.into_iter().map(str::to_owned);
@@ -709,12 +821,13 @@ pub fn csv(survey: &Survey, responses: &[Response]) -> String {
         .iter()
         .map(|question| question["question"].as_str().unwrap_or_default().to_owned());
     let extra = EXTRA.iter().map(|(name, _)| (*name).to_owned());
-    line(
-        &mut headers
-            .chain(texts)
-            .chain(extra)
-            .chain(["session_id".into(), "uuid".into()]),
-    );
+    let ids = ["session_id".into(), "uuid".into()];
+    csv_line(&mut out, headers.chain(texts).chain(extra).chain(ids));
+    out
+}
+
+fn csv_lines(survey: &Survey, responses: &[Response], out: &mut String) {
+    let questions = survey.questions();
     for response in responses {
         let fixed = [
             response.submitted_at.clone(),
@@ -748,9 +861,11 @@ pub fn csv(survey: &Survey, responses: &[Response]) -> String {
             response.session_id.clone().unwrap_or_default(),
             response.uuid.to_string(),
         ];
-        line(&mut fixed.into_iter().chain(answers).chain(extra).chain(ids));
+        csv_line(
+            out,
+            fixed.into_iter().chain(answers).chain(extra).chain(ids),
+        );
     }
-    out
 }
 
 #[cfg(test)]

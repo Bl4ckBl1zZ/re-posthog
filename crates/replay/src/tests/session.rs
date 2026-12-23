@@ -148,3 +148,37 @@ async fn console_messages() {
     let bad = s.call(Method::GET, "/s/console?level=loud", None).await;
     assert_eq!(bad.status, StatusCode::BAD_REQUEST);
 }
+
+/// Anybody can send events of nearly 1 MB.
+#[tokio::test]
+async fn long_texts() {
+    let s = setup().await;
+    let start = now() - 60_000;
+    s.store(&[upload(
+        &s.team,
+        "s",
+        &json!([click(start), click(start + 9000)]),
+    )])
+    .await;
+    let properties = json!({"$current_url": "x".repeat(900_000)}).to_string();
+    let insert = "INSERT INTO events FORMAT JSONEachRow";
+    for part in 0..8 {
+        let rows: Vec<String> = (0..10)
+            .map(|n| {
+                let at = time(start + part * 10 + n);
+                json!({"team_id": s.team.id, "uuid": Uuid::new_v4(), "event": "$pageview",
+                    "distinct_id": "x", "session_id": "s", "properties": properties,
+                    "timestamp": at.format("%Y-%m-%d %H:%M:%S%.3f").to_string()})
+                .to_string()
+            })
+            .collect();
+        let insert = s.context.clickhouse.statement(insert);
+        insert.insert(rows.join("\n").into(), None).await.unwrap();
+    }
+    let answer = s.call(Method::GET, "/s/events", None).await;
+    assert_eq!(answer.status, 400);
+    assert_eq!(answer.json()["code"], "too_large");
+    let few = s.get("/s/events?limit=50").await;
+    assert_eq!(few["results"].as_array().unwrap().len(), 50);
+    assert!(few["next"].is_string());
+}

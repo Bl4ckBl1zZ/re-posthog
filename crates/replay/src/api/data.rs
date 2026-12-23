@@ -96,7 +96,9 @@ async fn read_rows(
     if let Some((time, id)) = selection.after {
         query = query.param("after", time).param("after_id", id);
     }
-    let query = query.setting("output_format_json_quote_64bit_integers", 0);
+    let query = query
+        .setting("output_format_json_quote_64bit_integers", 0)
+        .max_answer(super::MAX_ANSWER);
     query.rows().await.map_err(query_failed)
 }
 
