@@ -11,6 +11,8 @@ const OUT = "44.55.66.77";
 const META = "169.254.169.254";
 const SECRET = "INSIDE-REACHED";
 async function run({ stack, client, world, host }: Setting) {
+  // It needs addresses and a firewall as `gate/net.sh` makes them on a VM.
+  if (!process.env.GUARD_NET) return { problems: [], facts: [["guard", "not run: there is no GUARD_NET"]] };
   const problems: string[] = [];
   const facts: [string, string][] = [];
   const say = (name: string, text: string) => { facts.push([name, text]); console.log(`GUARD ${name}: ${text}`); };

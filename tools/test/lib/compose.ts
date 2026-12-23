@@ -57,6 +57,17 @@ export class ComposeStack implements Running {
     await this.ready("app", 120);
   }
 
+  /** Another version of the app on the same data. The old one is stopped before, as somebody does it by hand. */
+  async updateApp(image: string) {
+    await compose("stop", "app");
+    const file = join(dir, "override.json");
+    const override = JSON.parse(readFileSync(file, "utf8"));
+    override.services.app.image = image;
+    writeFileSync(file, JSON.stringify(override));
+    await compose("up", "-d");
+    await this.look("app");
+  }
+
   /** The app with nothing on its disk, also nothing that it cannot get past. The databases stay. */
   async emptyApp() {
     await compose("rm", "--stop", "--force", "app");
