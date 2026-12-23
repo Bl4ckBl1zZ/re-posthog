@@ -1,0 +1,106 @@
+import { screen, waitFor, within } from '@testing-library/react'
+import { expect, test } from 'vitest'
+
+import { renderApp } from '@/testing/render'
+import type { World } from '@/testing/world'
+
+import { findMistakes, toInputs, toTexts } from './inputs'
+import { destinations } from './mock'
+
+/** Renders and gives the state of the fake server. */
+function open(path: string) {
+  let world: World | undefined
+  const app = renderApp(path, (created) => {
+    world = created
+  })
+  return { ...app, state: () => destinations(world as World) }
+}
+
+test('lists what there is and why one is off', async () => {
+  const { user } = open('/project/1/destinations')
+  const row = (await screen.findByText('Orders to the shop')).closest('tr') as HTMLElement
+  expect(within(row).getByText('Switched off')).toBeTruthy()
+  await user.click(screen.getByRole('tab', { name: 'Batch exports' }))
+  expect(await screen.findByText('Data lake')).toBeTruthy()
+})
+
+test('makes a webhook, after a mistake', async () => {
+  const { user, state } = open('/project/1/destinations/new')
+  await user.click(await screen.findByRole('link', { name: /Webhook/ }))
+  const address = await screen.findByRole('textbox', { name: 'Address' })
+  await user.type(address, 'shop')
+  await user.click(screen.getByRole('button', { name: 'Create destination' }))
+  expect(await screen.findByText(/must start with https/)).toBeTruthy()
+  await user.clear(address)
+  await user.type(address, 'https://a.example/x')
+  await user.type(screen.getByRole('textbox', { name: /^Secret headers/ }), 'Authorization: Bearer 1:2')
+  await user.click(screen.getByRole('button', { name: 'Create destination' }))
+  expect(await screen.findByRole('heading', { name: 'Webhook', level: 1 })).toBeTruthy()
+  const made = state().items.at(-1)
+  expect(made?.inputs['url']).toBe('https://a.example/x')
+  expect(made?.inputs['secret_headers']).toEqual({ secret: true })
+  expect(made?.inputs['body']).toEqual({ event: '{event}', person: '{person}' })
+})
+
+test('sends a test and saves a change without touching the secret', async () => {
+  const { user, state } = open('/project/1/destinations/a1')
+  const text = await screen.findByRole('textbox', { name: 'Message' })
+  await user.clear(text)
+  await user.type(text, 'Hello')
+  await user.click(screen.getByRole('button', { name: 'Send a test' }))
+  expect(await screen.findByText(/It worked with the last "signed_up" event/)).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(state().items[0]?.inputs).toEqual({ url: { secret: true }, text: 'Hello' }))
+})
+
+test('shows deliveries and sends failed ones again', async () => {
+  const { user, state } = open('/project/1/destinations/a1?tab=deliveries&status=failed')
+  expect(await screen.findByText('The other side refused it: status 404.')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Send all failed again' }))
+  expect(await screen.findByText('1 event will be sent again')).toBeTruthy()
+  expect(state().deliveries.filter(({ status }) => status === 'pending')).toHaveLength(1)
+})
+
+test('switches one on again and deletes it', async () => {
+  const { user, state } = open('/project/1/destinations/b2')
+  expect(await screen.findByText(/The last 50 attempts failed/)).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Switch on' }))
+  expect(await screen.findByRole('button', { name: 'Switch off' })).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Delete' }))
+  await user.click(await screen.findByRole('button', { name: 'Delete destination' }))
+  await waitFor(() => expect(state().items).toHaveLength(1))
+  expect(await screen.findByRole('heading', { name: 'Destinations', level: 1 })).toBeTruthy()
+})
+
+test('tests and makes a batch export', async () => {
+  const { user, state } = open('/project/1/batch_exports/new')
+  await user.type(await screen.findByLabelText('Name'), 'Archive')
+  await user.type(screen.getByLabelText('Bucket'), 'missing')
+  await user.type(screen.getByLabelText('Access key'), 'key')
+  await user.type(screen.getByLabelText('Secret key'), 'secret')
+  await user.click(screen.getByRole('button', { name: 'Test the connection' }))
+  expect(await screen.findByText('The bucket does not exist.')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Create export' }))
+  expect(await screen.findByRole('heading', { name: 'Archive', level: 1 })).toBeTruthy()
+  expect(state().exports.at(-1)).toMatchObject({ bucket: 'missing', interval: 'day', format: 'parquet' })
+})
+
+test('inputs become text and back', () => {
+  const field = (key: string, type: 'json' | 'dictionary' | 'string', secret = false) => ({
+    key,
+    type,
+    label: key,
+    description: '',
+    required: false,
+    secret,
+    default: null,
+    choices: [],
+  })
+  const fields = [field('body', 'json'), field('headers', 'dictionary'), field('token', 'string', true)]
+  const saved = { body: { a: ['{event.event}'] }, headers: { 'X-A': 'b: c' }, token: { secret: true } }
+  const texts = toTexts(fields, saved)
+  expect(texts['token']).toBe('')
+  expect(toInputs(fields, texts, saved)).toEqual(saved)
+  expect(toInputs(fields, { ...texts, token: 'new' }, saved)['token']).toBe('new')
+  expect(Object.keys(findMistakes(fields, { body: '{', headers: 'no colon', token: '' }))).toEqual(['body', 'headers'])
+})

@@ -145,7 +145,7 @@ pub fn all() -> Vec<Template> {
                     .secret()
                     .about(
                         "Signs each request as in standardwebhooks.com, with the headers \
-                         webhook-id, webhook-timestamp and webhook-signature.",
+                         webhook-timestamp and webhook-signature.",
                     ),
             ],
         },
@@ -273,6 +273,12 @@ fn escape_of(template: &str, key: &str) -> Option<Escape> {
 }
 
 impl Template {
+    /// The receiver can see by the header `webhook-id` that it has a message already. Chat
+    /// services and mail servers have nothing like that.
+    pub fn has_message_id(&self) -> bool {
+        ["webhook", "http"].contains(&self.id)
+    }
+
     /// Checks inputs from the form. The error is the input and what is wrong with it.
     /// Unknown ones are left out.
     pub fn check(
@@ -383,6 +389,9 @@ impl Template {
                     _ => (word("text"), word("content_type")),
                 };
                 headers.insert(0, ("Content-Type".into(), content_type));
+                // The same when it is sent again.
+                headers.retain(|(name, _)| !name.trim().eq_ignore_ascii_case("webhook-id"));
+                headers.push(("webhook-id".into(), id.into()));
                 let key = word("signing_secret");
                 if !key.is_empty() {
                     headers.extend(signature(&key, id, &body));
@@ -462,7 +471,7 @@ fn cut(text: &str, most: usize) -> String {
 }
 
 /// See standardwebhooks.com.
-fn signature(key: &str, id: &str, body: &str) -> [(String, String); 3] {
+fn signature(key: &str, id: &str, body: &str) -> [(String, String); 2] {
     let time = Utc::now().timestamp().to_string();
     let raw = key
         .strip_prefix("whsec_")
@@ -473,7 +482,6 @@ fn signature(key: &str, id: &str, body: &str) -> [(String, String); 3] {
     mac.update(format!("{id}.{time}.{body}").as_bytes());
     let signed = STANDARD.encode(mac.finalize().into_bytes());
     [
-        ("webhook-id".into(), id.into()),
         ("webhook-timestamp".into(), time),
         ("webhook-signature".into(), format!("v1,{signed}")),
     ]

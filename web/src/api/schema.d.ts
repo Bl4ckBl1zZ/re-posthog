@@ -1048,6 +1048,76 @@ export interface paths {
         patch: operations["updateAnnotation"];
         trace?: never;
     };
+    "/api/projects/{team_id}/batch_exports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listBatchExports"];
+        put?: never;
+        /** The first file is that of the hour or day which has just begun. */
+        post: operations["createBatchExport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/batch_exports/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Writes a small file to the bucket and deletes it, without saving anything. */
+        post: operations["testBatchExport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/batch_exports/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getBatchExport"];
+        put?: never;
+        post?: never;
+        /** Files that were written stay. */
+        delete: operations["deleteBatchExport"];
+        options?: never;
+        head?: never;
+        /** An export that is switched on again also makes the files that are missing. */
+        patch: operations["updateBatchExport"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/batch_exports/{id}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The newest hours or days first. */
+        get: operations["listBatchExportRuns"];
+        put?: never;
+        /** Writes the files of a past time, also those that exist already. */
+        post: operations["backfillBatchExport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/cohorts": {
         parameters: {
             query?: never;
@@ -1430,6 +1500,107 @@ export interface paths {
         put?: never;
         /** Changes the text tile `tile_id`: `body`, `layouts` and `color`, as far as given. */
         post: operations["updateDashboardText"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/destination_templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What a destination can be, with the fields of each form. */
+        get: operations["listDestinationTemplates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/destinations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listDestinations"];
+        put?: never;
+        post: operations["createDestination"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/destinations/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sends the newest event that matches, without saving anything. */
+        post: operations["testDestination"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/destinations/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getDestination"];
+        put?: never;
+        post?: never;
+        delete: operations["deleteDestination"];
+        options?: never;
+        head?: never;
+        /** Switching it on again also sends what has waited since. */
+        patch: operations["updateDestination"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/destinations/{id}/deliveries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What was sent, newest first. Kept for 7 days. */
+        get: operations["listDeliveries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/destinations/{id}/deliveries/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sends events again. */
+        post: operations["retryDeliveries"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3605,6 +3776,16 @@ export interface components {
             position: number;
             query: string;
         };
+        Backfill: {
+            /** Format: date-time */
+            from: string;
+            /** Format: date-time */
+            to: string;
+        };
+        BackfillStarted: {
+            /** Format: int64 */
+            runs: number;
+        };
         BackupCodes: {
             /** @description Each works once in place of a code from the app. Shown only now. */
             backup_codes: string[];
@@ -3884,6 +4065,100 @@ export interface components {
         DeleteAlertDestinations: {
             destination_ids: string[];
         };
+        /** @description Deliveries of the last 24 hours. */
+        DeliveryCounts: {
+            /** Format: int64 */
+            failed: number;
+            /** Format: int64 */
+            pending: number;
+            /** Format: int64 */
+            sent: number;
+        };
+        DeliveryPage: {
+            /**
+             * Format: int64
+             * @description Pass as `before` for the next page.
+             */
+            next?: number | null;
+            results: components["schemas"]["DeliveryView"][];
+        };
+        DeliveryView: {
+            /** Format: int32 */
+            attempts: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: int32 */
+            duration_ms?: number | null;
+            error?: string | null;
+            event: string;
+            /** Format: date-time */
+            event_timestamp: string;
+            /** Format: uuid */
+            event_uuid: string;
+            /** Format: date-time */
+            finished_at?: string | null;
+            /** Format: int64 */
+            id: number;
+            /**
+             * Format: date-time
+             * @description Of the next attempt, if it is pending.
+             */
+            next_at: string;
+            /** @description `pending`, `sent`, `failed`, or `skipped` if the event was deleted. */
+            status: string;
+            /** Format: int32 */
+            status_code?: number | null;
+        };
+        /** @description What is absent stays as it is. */
+        DestinationChange: {
+            /** @default null */
+            description: string | null;
+            /** @default null */
+            enabled: boolean | null;
+            filters?: Record<string, never> | null;
+            /**
+             * @description All of them. A secret that is absent or `{"secret": true}` stays, and null
+             *     removes it.
+             */
+            inputs?: Record<string, never> | null;
+            /** @default null */
+            name: string | null;
+        };
+        DestinationTest: {
+            filters?: Record<string, never>;
+            /**
+             * Format: uuid
+             * @description A saved one, whose secrets are used where none are given.
+             */
+            id?: string | null;
+            inputs?: Record<string, never>;
+            template_id: string;
+        };
+        DestinationView: {
+            /** Format: date-time */
+            created_at: string;
+            description: string;
+            /** @description Why it was switched off by itself. */
+            disabled_reason?: string | null;
+            enabled: boolean;
+            /** Format: date-time */
+            failing_since?: string | null;
+            /**
+             * Format: int32
+             * @description Failed attempts since the last one that worked.
+             */
+            failures: number;
+            filters: Record<string, never>;
+            /** Format: uuid */
+            id: string;
+            /** @description Secret ones that are set are `{"secret": true}`. */
+            inputs: Record<string, never>;
+            last_day: components["schemas"]["DeliveryCounts"];
+            name: string;
+            template_id: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
         Disk: {
             /** Format: int64 */
             free_bytes: number;
@@ -4139,6 +4414,118 @@ export interface components {
             /** Format: uuid */
             uuid: string;
         };
+        /**
+         * @description For a new export everything but the lists, the endpoint and the prefix is needed. For
+         *     a change, what is absent stays as it is.
+         */
+        ExportInput: {
+            /**
+             * @description Both parts are needed, or none. They have to be entered again if the endpoint or
+             *     the bucket changes.
+             * @default null
+             */
+            access_key_id: string | null;
+            /** @default null */
+            bucket: string | null;
+            /** @default null */
+            enabled: boolean | null;
+            /**
+             * @description For stores other than AWS. Empty: AWS.
+             * @default null
+             */
+            endpoint: string | null;
+            /** @default null */
+            exclude_events: string[] | null;
+            /** @default null */
+            format: string | null;
+            /**
+             * @description Empty: all.
+             * @default null
+             */
+            include_events: string[] | null;
+            /** @default null */
+            interval: string | null;
+            /** @default null */
+            name: string | null;
+            /**
+             * @description Folder in the bucket.
+             * @default null
+             */
+            prefix: string | null;
+            /** @default null */
+            region: string | null;
+            /** @default null */
+            secret_access_key: string | null;
+        };
+        ExportRun: {
+            /** Format: int32 */
+            attempts: number;
+            /** Format: int64 */
+            bytes?: number | null;
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description The events received from here on, until `data_to`.
+             */
+            data_from: string;
+            /** Format: date-time */
+            data_to: string;
+            error?: string | null;
+            file?: string | null;
+            /** Format: date-time */
+            finished_at?: string | null;
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            rows?: number | null;
+            /** @description `waiting`, `running`, `done` or `failed`. */
+            status: string;
+        };
+        ExportRunPage: {
+            /**
+             * Format: int64
+             * @description Pass as `offset` for the next page.
+             */
+            next?: number | null;
+            results: components["schemas"]["ExportRun"][];
+        };
+        ExportTest: components["schemas"]["ExportInput"] & {
+            /**
+             * Format: uuid
+             * @description A saved one, whose access key is used if none is given.
+             */
+            id?: string | null;
+        };
+        ExportTestResult: {
+            error?: string | null;
+            ok: boolean;
+        };
+        /** @description The access key is never shown. */
+        ExportView: {
+            bucket: string;
+            /** Format: date-time */
+            created_at: string;
+            disabled_reason?: string | null;
+            enabled: boolean;
+            endpoint?: string | null;
+            exclude_events: string[];
+            /** Format: date-time */
+            exported_until: string;
+            /** @description `parquet`, or `jsonl` for JSON lines with gzip. */
+            format: string;
+            /** Format: uuid */
+            id: string;
+            include_events: string[];
+            /** @description `hour` or `day`, in UTC. */
+            interval: string;
+            last_run?: components["schemas"]["ExportRun"] | null;
+            name: string;
+            prefix: string;
+            region: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
         /** @description A feature flag, in the format of PostHog's API. */
         FeatureFlag: {
             active: boolean;
@@ -4331,6 +4718,20 @@ export interface components {
         IngestionWarnings: {
             results: components["schemas"]["IngestionWarning"][];
         };
+        /** @description A field of the form. */
+        Input: {
+            choices: string[];
+            default: Record<string, never>;
+            description: string;
+            key: string;
+            label: string;
+            required: boolean;
+            /** @description Never shown again after it is saved, and used as it is, without templates. */
+            secret: boolean;
+            type: components["schemas"]["InputType"];
+        };
+        /** @enum {string} */
+        InputType: "string" | "text" | "json" | "dictionary" | "choice";
         InstanceStatus: {
             can_send_mail: boolean;
             clickhouse: components["schemas"]["DatabaseStatus"];
@@ -4720,6 +5121,15 @@ export interface components {
             /** @description `slack`, `discord`, `teams` or `webhook`. */
             type: string;
             webhook_url: string;
+        };
+        NewDestination: {
+            description?: string;
+            enabled?: boolean;
+            /** @description PostHog's format: `events`, `actions`, `properties`, `filter_test_accounts`. */
+            filters?: Record<string, never>;
+            inputs?: Record<string, never>;
+            name: string;
+            template_id: string;
         };
         NewInvite: components["schemas"]["Invite"] & {
             /** @description A mail server has accepted the mail. */
@@ -5827,6 +6237,14 @@ export interface components {
             /** @description The newest first, at most 1000. */
             versions: components["schemas"]["Prompt"][];
         };
+        Retried: {
+            /** Format: int64 */
+            count: number;
+        };
+        RetryDeliveries: {
+            /** @description All that failed, if this is absent. */
+            ids?: number[] | null;
+        };
         /** @description What is missing stays as it is. */
         RuleInput: {
             assignee?: components["schemas"]["Assignee"] | null;
@@ -6225,6 +6643,12 @@ export interface components {
             /** Format: int64 */
             size_bytes: number;
         };
+        Template: {
+            description: string;
+            id: string;
+            inputs: components["schemas"]["Input"][];
+            name: string;
+        };
         TestRequest: {
             /** @description Either this or `person_id`. */
             distinct_id?: string | null;
@@ -6239,16 +6663,16 @@ export interface components {
             timestamp?: string | null;
         };
         TestResult: {
-            condition_index?: number | null;
-            evaluation_distinct_id: string;
-            flag_key: string;
-            payload?: Record<string, never> | null;
-            /** @description The person's properties that the flag reads. */
-            person_properties: Record<string, never>;
-            reason: string;
-            reason_description?: string | null;
-            /** @description The variant, or whether the flag is on. */
-            result: Record<string, never>;
+            /** @description Start of the answer. */
+            answer: string;
+            error?: string | null;
+            /** @description The event that was sent. */
+            event: string;
+            /** @description No event of the last 7 days matches the filters, so this one was made up. */
+            is_example: boolean;
+            ok: boolean;
+            /** Format: int32 */
+            status_code?: number | null;
         };
         ToolUse: {
             /** Format: int64 */
@@ -9740,6 +10164,395 @@ export interface operations {
             };
         };
     };
+    listBatchExports: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportView"][];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createBatchExport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportInput"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    testBatchExport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportTest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportTestResult"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getBatchExport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportView"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteBatchExport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateBatchExport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listBatchExportRuns: {
+        parameters: {
+            query?: {
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportRunPage"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    backfillBatchExport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Backfill"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackfillStarted"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     listCohorts: {
         parameters: {
             query?: {
@@ -10726,6 +11539,433 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listDestinationTemplates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Template"][];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listDestinations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DestinationView"][];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createDestination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewDestination"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DestinationView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    testDestination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DestinationTest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestResult"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getDestination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DestinationView"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteDestination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateDestination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DestinationChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DestinationView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listDeliveries: {
+        parameters: {
+            query?: {
+                status?: string;
+                before?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryPage"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    retryDeliveries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetryDeliveries"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Retried"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

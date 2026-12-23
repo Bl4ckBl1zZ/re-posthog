@@ -498,6 +498,8 @@ async fn metrics(
         let replay = serde_json::to_value(replay).unwrap_or_default();
         text.object("replay", &replay, &gauges);
     }
+    let destinations = serde_json::to_value(app_destinations::metrics()).unwrap_or_default();
+    text.object("destinations", &destinations, &[]);
     let persons = app_persons::metrics();
     text.add("persons_outbox_rows", &[], persons.rows() as f64);
     text.add(

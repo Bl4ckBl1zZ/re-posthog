@@ -1,0 +1,628 @@
+//! With the databases of the lane, and a server that plays the other side.
+#![allow(clippy::unwrap_used)]
+
+use std::sync::Arc;
+
+use app_core::context::Context;
+use app_core::event::{CapturedEvent, LogRecord as _};
+use app_core::jobs::{JobHandler, NewJob};
+use app_core::log::{Consumer, Start, Stream};
+use app_core::teams::Team;
+use app_core::testing::{RecordedJobs, context_with, new_team, seed, team};
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use chrono::{DateTime, TimeZone as _, Utc};
+use http_body_util::BodyExt as _;
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use crate::deliver::Deliver;
+use crate::export;
+use crate::reader::Reader;
+
+struct World {
+    context: Context,
+    jobs: RecordedJobs,
+    team: Team,
+    router: Router,
+}
+
+impl World {
+    async fn new() -> Self {
+        let first = context_with(vec![]);
+        seed(&first).await;
+        let team = new_team(&first).await;
+        let mut context = context_with(vec![team.clone(), self::team(1)]);
+        let mut config = (*context.config).clone();
+        config.allow_private_network = true;
+        context.config = Arc::new(config);
+        let jobs = RecordedJobs::default();
+        context.jobs = Arc::new(jobs.clone());
+        let router = crate::routes().split_for_parts().0;
+        let router = router.with_state(context.clone());
+        let log = &context.log;
+        // As at the start of a server: the log forgets what all of its readers have read,
+        // and the mirror here never reads, so that a crash can be repeated.
+        for consumer in [Consumer::Ingest, Consumer::Destinations, Consumer::Mirror] {
+            log.register(Stream::Events, consumer, Start::Oldest)
+                .await
+                .unwrap();
+        }
+        Self {
+            context,
+            jobs,
+            team,
+            router,
+        }
+    }
+
+    async fn call(&self, who: &str, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("/api/projects/{}/{path}", self.team.id))
+            .header("authorization", who)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let answer = self.router.clone().oneshot(request).await.unwrap();
+        let status = answer.status();
+        let body = answer.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&body).unwrap_or_default())
+    }
+
+    async fn ok(&self, method: &str, path: &str, body: Value) -> Value {
+        let who = format!("Test {}", self.team.id);
+        let (status, body) = self.call(&who, method, path, body).await;
+        assert!(status.is_success(), "{method} {path}: {status} {body}");
+        body
+    }
+
+    /// Puts events into the log, and into ClickHouse as ingestion does.
+    async fn send(&self, names: &[&str], stored: bool) -> Vec<Uuid> {
+        let mut records = vec![];
+        let mut rows = String::new();
+        let mut uuids = vec![];
+        for name in names {
+            let event = CapturedEvent {
+                token: self.team.api_token.clone(),
+                uuid: Uuid::new_v4(),
+                event: (*name).into(),
+                distinct_id: "ann".into(),
+                timestamp: Utc::now(),
+                received_at: Utc::now(),
+                sent_at: None,
+                ip: None,
+                historical_migration: false,
+                skip_person_processing: false,
+                properties: serde_json::from_str(r#"{"$browser":"Firefox"}"#).unwrap(),
+            };
+            let time = event.timestamp.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+            let row = json!({"team_id": self.team.id, "uuid": event.uuid, "event": name,
+                "distinct_id": "ann", "timestamp": time,
+                "created_at": time, "properties": event.properties.get(),
+                "person_id": Uuid::from_u128(5), "person_properties": r#"{"name":"Ann"}"#,
+                "version": 1});
+            rows += &format!("{row}\n");
+            uuids.push(event.uuid);
+            records.push(event.encode().unwrap());
+        }
+        if stored {
+            self.context
+                .clickhouse
+                .statement(
+                    "INSERT INTO events (team_id, uuid, event, distinct_id, timestamp, created_at, \
+                    properties, person_id, person_properties, version) FORMAT JSONEachRow",
+                )
+                .setting("max_partitions_per_insert_block", 0)
+                .insert(rows.into(), None)
+                .await
+                .unwrap();
+        }
+        let log = &self.context.log;
+        log.append(Stream::Events, records).await.unwrap();
+        uuids
+    }
+
+    async fn ingested(&self) {
+        let log = &self.context.log;
+        let end = log.bounds(Stream::Events).await.unwrap().end;
+        log.commit(Stream::Events, Consumer::Ingest, end)
+            .await
+            .unwrap();
+    }
+
+    fn take_jobs(&self) -> Vec<NewJob> {
+        std::mem::take(&mut *self.jobs.0.lock().unwrap())
+    }
+
+    async fn deliver(&self, id: &Value) {
+        let job = Deliver.run(
+            &self.context,
+            json!({"destination": id}),
+            CancellationToken::new(),
+        );
+        job.await.unwrap();
+    }
+
+    async fn statuses(&self, id: &Value) -> Vec<String> {
+        let path = format!("destinations/{}/deliveries", id.as_str().unwrap());
+        let page = self.ok("GET", &path, Value::Null).await;
+        let rows = page["results"].as_array().unwrap();
+        rows.iter()
+            .map(|row| row["status"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+fn webhook(server: &MockServer) -> Value {
+    json!({"name": "Hook", "template_id": "webhook",
+        "inputs": {"url": format!("{}/hook", server.uri()), "secret_headers": {"X-Key": "s3cret"},
+            "body": {"what": "{event.event}", "who": "{person.name}"}},
+        "filters": {"events": [{"id": "paid"}]}})
+}
+
+#[tokio::test]
+async fn an_event_that_matches_is_sent_once() {
+    let world = World::new().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/hook"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let id = world.ok("POST", "destinations", webhook(&server)).await["id"].clone();
+
+    let mut reader = Reader::new(world.context.clone());
+    world.send(&["viewed", "paid"], true).await;
+    let position = async || {
+        let log = &world.context.log;
+        let position = log.position(Stream::Events, Consumer::Destinations).await;
+        position.unwrap().committed
+    };
+    reader.step(false).await.unwrap();
+    assert_eq!(position().await, 0, "ingestion has not stored it yet");
+    world.ingested().await;
+    reader.step(false).await.unwrap();
+    assert_eq!(position().await, 2);
+    assert_eq!(world.take_jobs().len(), 1);
+
+    // As after a crash: the same events again.
+    let log = &world.context.log;
+    log.reset(Stream::Events, Consumer::Destinations, Start::Oldest)
+        .await
+        .unwrap();
+    reader.step(false).await.unwrap();
+    world.deliver(&id).await;
+    world.deliver(&id).await;
+    assert_eq!(world.statuses(&id).await, ["sent"]);
+    let received = server.received_requests().await.unwrap();
+    assert_eq!(received[0].headers["x-key"], "s3cret");
+    let body: Value = received[0].body_json().unwrap();
+    assert_eq!(body, json!({"what": "paid", "who": "Ann"}));
+}
+
+#[tokio::test]
+async fn failures_are_tried_again_and_then_switch_it_off() {
+    let world = World::new().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(503).set_body_string("busy"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    let view = world.ok("POST", "destinations", webhook(&server)).await;
+    let id = view["id"].clone();
+    let uuid: Uuid = id.as_str().unwrap().parse().unwrap();
+    let mut reader = Reader::new(world.context.clone());
+    world.send(&["paid"], true).await;
+    world.ingested().await;
+    reader.step(false).await.unwrap();
+    world.take_jobs();
+
+    world.deliver(&id).await;
+    assert_eq!(world.statuses(&id).await, ["pending"]);
+    let next = world.take_jobs().pop().unwrap().run_at.unwrap();
+    assert!(next > Utc::now() + chrono::Duration::seconds(5));
+    let pool = &world.context.postgres;
+    let due = "UPDATE destination_deliveries SET next_at = now() WHERE destination_id = $1";
+    sqlx::query(due).bind(uuid).execute(pool).await.unwrap();
+    // It has failed for long already.
+    let long = "UPDATE destinations SET failures = 49, failing_since = now() - interval '2 hours'
+        WHERE id = $1";
+    sqlx::query(long).bind(uuid).execute(pool).await.unwrap();
+    world.deliver(&id).await;
+    assert_eq!(
+        world.statuses(&id).await,
+        ["failed"],
+        "404 is not tried again"
+    );
+    let path = format!("destinations/{}", id.as_str().unwrap());
+    let off = world.ok("GET", &path, Value::Null).await;
+    assert_eq!(off["enabled"], false);
+    assert!(
+        off["disabled_reason"]
+            .as_str()
+            .unwrap()
+            .contains("50 attempts")
+    );
+
+    let retry = format!("{path}/deliveries/retry");
+    let who = format!("Test {}", world.team.id);
+    let refused = world.call(&who, "POST", &retry, json!({})).await;
+    assert_eq!(refused.0, StatusCode::CONFLICT);
+    let on = world.ok("PATCH", &path, json!({"enabled": true})).await;
+    assert_eq!(
+        (&on["failures"], &on["disabled_reason"]),
+        (&json!(0), &Value::Null)
+    );
+    assert_eq!(world.ok("POST", &retry, json!({})).await["count"], 1);
+    assert_eq!(world.statuses(&id).await, ["pending"]);
+}
+
+/// A chat service cannot tell a second message from the first, a webhook can.
+#[tokio::test]
+async fn what_may_have_arrived_is_repeated_only_with_an_id() {
+    let world = World::new().await;
+    let server = MockServer::start().await;
+    let answer = |status| ResponseTemplate::new(status);
+    Mock::given(path("/hook"))
+        .respond_with(answer(502))
+        .mount(&server)
+        .await;
+    Mock::given(path("/busy"))
+        .respond_with(answer(503))
+        .mount(&server)
+        .await;
+    let chat = |place: &str| {
+        json!({"name": place, "template_id": "slack",
+            "inputs": {"url": format!("{}/{place}", server.uri()), "text": "{event.event}"}})
+    };
+    let mut ids = vec![];
+    for new in [webhook(&server), chat("hook"), chat("busy")] {
+        ids.push(world.ok("POST", "destinations", new).await["id"].clone());
+    }
+    world.send(&["paid"], true).await;
+    world.ingested().await;
+    let mut reader = Reader::new(world.context.clone());
+    reader.step(false).await.unwrap();
+    for id in &ids {
+        world.deliver(id).await;
+    }
+    assert_eq!(world.statuses(&ids[0]).await, ["pending"]);
+    assert_eq!(
+        world.statuses(&ids[1]).await,
+        ["failed"],
+        "502: it may have arrived"
+    );
+    assert_eq!(
+        world.statuses(&ids[2]).await,
+        ["pending"],
+        "503: it surely did not"
+    );
+
+    // The server stopped after an attempt had begun.
+    let begun = "UPDATE destination_deliveries SET status = 'pending', attempts = 1, error = NULL,
+        next_at = now() WHERE destination_id = ANY($1)";
+    let uuids: Vec<Uuid> = ids
+        .iter()
+        .map(|id| id.as_str().unwrap().parse().unwrap())
+        .collect();
+    let pool = &world.context.postgres;
+    sqlx::query(begun).bind(uuids).execute(pool).await.unwrap();
+    let before = server.received_requests().await.unwrap().len();
+    for id in &ids {
+        world.deliver(id).await;
+    }
+    let received = server.received_requests().await.unwrap();
+    assert_eq!(received.len(), before + 1, "only the webhook");
+    assert_eq!(
+        received[0].headers["webhook-id"],
+        received[before].headers["webhook-id"]
+    );
+    assert_eq!(world.statuses(&ids[2]).await, ["failed"]);
+}
+
+#[tokio::test]
+async fn an_event_that_ingestion_dropped_is_not_sent() {
+    let world = World::new().await;
+    let server = MockServer::start().await;
+    let id = world.ok("POST", "destinations", webhook(&server)).await["id"].clone();
+    world.send(&["paid"], false).await;
+    world.ingested().await;
+    let mut reader = Reader::new(world.context.clone());
+    reader.step(false).await.unwrap();
+    assert!(world.statuses(&id).await.is_empty() && world.take_jobs().is_empty());
+    // If the reader cannot go on, the events are left to a job.
+    world.send(&["paid"], false).await;
+    world.ingested().await;
+    reader.step(true).await.unwrap();
+    assert_eq!(world.take_jobs()[0].kind, "destinations.late");
+}
+
+#[tokio::test]
+async fn secrets_are_hidden_and_stay_with_their_server() {
+    let world = World::new().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("thanks"))
+        .mount(&server)
+        .await;
+    let made = world.ok("POST", "destinations", webhook(&server)).await;
+    assert_eq!(made["inputs"]["secret_headers"], json!({"secret": true}));
+    assert!(!made.to_string().contains("s3cret"));
+    let path = format!("destinations/{}", made["id"].as_str().unwrap());
+
+    let mut inputs = made["inputs"].clone();
+    inputs["body"] = json!({"new": 1});
+    let test = json!({"id": made["id"], "template_id": "webhook", "inputs": inputs});
+    let result = world.ok("POST", "destinations/test", test.clone()).await;
+    assert_eq!(
+        (&result["ok"], &result["answer"]),
+        (&json!(true), &json!("thanks"))
+    );
+    assert_eq!(result["is_example"], true);
+    let received = server.received_requests().await.unwrap();
+    assert_eq!(received[0].headers["x-key"], "s3cret");
+
+    world.ok("PATCH", &path, json!({"inputs": inputs})).await;
+    let who = format!("Test {}", world.team.id);
+    inputs["url"] = "https://elsewhere.example/hook".into();
+    let mut moved = test;
+    moved["inputs"] = inputs.clone();
+    for (method, path, body) in [
+        ("PATCH", path.as_str(), json!({"inputs": inputs})),
+        ("POST", "destinations/test", moved),
+    ] {
+        let (status, body) = world.call(&who, method, path, body).await;
+        assert_eq!(
+            (status, &body["attr"]),
+            (StatusCode::BAD_REQUEST, &json!("inputs.url"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn who_may_do_what() {
+    let world = World::new().await;
+    let server = MockServer::start().await;
+    let made = world.ok("POST", "destinations", webhook(&server)).await;
+    let one = format!("destinations/{}", made["id"].as_str().unwrap());
+    let bucket = json!({"name": "a", "interval": "hour", "format": "jsonl", "bucket": "b",
+        "access_key_id": "k", "secret_access_key": "s3cret"});
+    let export = world.ok("POST", "batch_exports", bucket.clone()).await;
+    assert!(!export.to_string().contains("s3cret"));
+    let one_export = format!("batch_exports/{}", export["id"].as_str().unwrap());
+    let mine = world.team.id;
+    for (method, path, body) in [
+        ("GET", "destinations".to_owned(), json!({})),
+        ("POST", "destinations".into(), webhook(&server)),
+        ("GET", "destination_templates".into(), json!({})),
+        ("PATCH", one.clone(), json!({"name": "x"})),
+        ("GET", format!("{one}/deliveries"), json!({})),
+        ("POST", format!("{one}/deliveries/retry"), json!({})),
+        ("DELETE", one.clone(), json!({})),
+        ("GET", one_export.clone(), json!({})),
+        ("POST", "batch_exports".into(), bucket),
+        ("GET", format!("{one_export}/runs"), json!({})),
+        ("DELETE", one_export.clone(), json!({})),
+    ] {
+        let status = async |who: String| world.call(&who, method, &path, body.clone()).await.0;
+        assert_eq!(
+            status(String::new()).await,
+            StatusCode::UNAUTHORIZED,
+            "{method} {path}"
+        );
+        assert_eq!(
+            status("Test 1".into()).await,
+            StatusCode::NOT_FOUND,
+            "{method} {path}"
+        );
+        if method != "GET" {
+            let readonly = format!("Test {mine} readonly");
+            assert_eq!(
+                status(readonly).await,
+                StatusCode::FORBIDDEN,
+                "{method} {path}"
+            );
+        }
+    }
+    // The id of another project's destination.
+    let other = Request::builder()
+        .uri(format!("/api/projects/1/{one}"))
+        .header("authorization", "Test 1")
+        .body(Body::empty())
+        .unwrap();
+    let answer = world.router.clone().oneshot(other).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+
+    let who = format!("Test {mine}");
+    for (method, path, body, attr) in [
+        (
+            "POST",
+            "destinations",
+            json!({"name": "", "template_id": "webhook"}),
+            "name",
+        ),
+        (
+            "POST",
+            "destinations",
+            json!({"name": "a", "template_id": "fax"}),
+            "template_id",
+        ),
+        (
+            "POST",
+            "destinations",
+            json!({"name": "a", "template_id": "webhook"}),
+            "inputs.url",
+        ),
+        (
+            "PATCH",
+            one.as_str(),
+            json!({"filters": {"properties": [{"type": "hogql"}]}}),
+            "filters",
+        ),
+        (
+            "POST",
+            "batch_exports",
+            json!({"name": "a", "interval": "year"}),
+            "interval",
+        ),
+        (
+            "PATCH",
+            one_export.as_str(),
+            json!({"bucket": "other"}),
+            "access_key_id",
+        ),
+        (
+            "PATCH",
+            one_export.as_str(),
+            json!({"prefix": "../x"}),
+            "prefix",
+        ),
+    ] {
+        let (status, body) = world.call(&who, method, path, body).await;
+        assert_eq!(
+            (status, &body["attr"]),
+            (StatusCode::BAD_REQUEST, &json!(attr)),
+            "{body}"
+        );
+    }
+    let (status, _) = world.call(&who, "DELETE", &one, json!({})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = world.call(&who, "GET", &one, json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+fn hour(hour: u32) -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 22, hour, 0, 0).unwrap()
+}
+
+/// Plays S3 for one upload in parts.
+async fn s3(server: &MockServer) {
+    let answer = |body: &str| ResponseTemplate::new(200).set_body_string(body);
+    let started = answer(
+        "<InitiateMultipartUploadResult><UploadId>u1</UploadId></InitiateMultipartUploadResult>",
+    );
+    Mock::given(method("POST"))
+        .and(wiremock::matchers::query_param_is_missing("uploadId"))
+        .respond_with(started)
+        .mount(server)
+        .await;
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(200).insert_header("ETag", "\"e\""))
+        .mount(server)
+        .await;
+    let done = "<CompleteMultipartUploadResult><ETag>e</ETag></CompleteMultipartUploadResult>";
+    Mock::given(method("POST"))
+        .and(wiremock::matchers::query_param("uploadId", "u1"))
+        .respond_with(answer(done))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn an_hour_becomes_a_file() {
+    let world = World::new().await;
+    let server = MockServer::start().await;
+    s3(&server).await;
+    let uuids = world.send(&["paid", "viewed", "secret"], true).await;
+    let now = Utc::now();
+    for format in ["jsonl", "parquet"] {
+        let made = world
+            .ok(
+                "POST",
+                "batch_exports",
+                json!({"name": format, "interval": "hour", "format": format, "bucket": "files",
+                    "endpoint": server.uri(), "prefix": "events", "access_key_id": "k",
+                    "secret_access_key": "s", "exclude_events": ["secret"]}),
+            )
+            .await;
+        let id: Uuid = made["id"].as_str().unwrap().parse().unwrap();
+        let row = row(&world, id).await;
+        let day = chrono::Duration::days(1);
+        let written = export::write(&world.context, &row, now - day, now + day).await;
+        let written = written.unwrap();
+        assert_eq!(written.rows, 2);
+        let requests = server.received_requests().await.unwrap();
+        let file = requests
+            .iter()
+            .rfind(|it| it.method.as_str() == "PUT")
+            .unwrap();
+        assert_eq!(file.url.path(), format!("/files/{}", written.file));
+        assert_eq!(file.body.len() as u64, written.bytes);
+        if format == "parquet" {
+            assert!(file.body.starts_with(b"PAR1") && file.body.ends_with(b"PAR1"));
+            continue;
+        }
+        let mut text = String::new();
+        let mut reader = flate2::read::GzDecoder::new(file.body.as_slice());
+        std::io::Read::read_to_string(&mut reader, &mut text).unwrap();
+        let rows: Vec<Value> = text
+            .lines()
+            .map(|it| serde_json::from_str(it).unwrap())
+            .collect();
+        let row = rows.iter().find(|row| row["event"] == "paid").unwrap();
+        assert_eq!(row["uuid"], uuids[0].to_string());
+        assert_eq!(row["team_id"], world.team.id.0);
+        assert_eq!(row["properties"], r#"{"$browser":"Firefox"}"#);
+    }
+}
+
+#[tokio::test]
+async fn runs_follow_the_clock() {
+    let world = World::new().await;
+    let new = json!({"name": "a", "interval": "hour", "format": "parquet", "bucket": "b",
+        "access_key_id": "k", "secret_access_key": "s"});
+    let made = world.ok("POST", "batch_exports", new).await;
+    let path = format!("batch_exports/{}", made["id"].as_str().unwrap());
+    let id: Uuid = made["id"].as_str().unwrap().parse().unwrap();
+    let pool = &world.context.postgres;
+    let from = "UPDATE batch_exports SET exported_until = $2 WHERE id = $1";
+    let from = sqlx::query(from).bind(id).bind(hour(10));
+    from.execute(pool).await.unwrap();
+    // The third hour has just ended, and its last events can still be on their way.
+    let now = hour(13) + chrono::Duration::seconds(30);
+    export::schedule(&world.context, now).await.unwrap();
+    export::schedule(&world.context, now).await.unwrap();
+    let runs = async || {
+        let page = world.ok("GET", &format!("{path}/runs"), Value::Null).await;
+        let runs = page["results"].as_array().unwrap().iter();
+        runs.map(|run| run["data_from"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(runs().await, [json!(hour(11)), json!(hour(10))]);
+    let again = json!({"from": hour(9), "to": hour(11)});
+    let started = world.ok("POST", &format!("{path}/runs"), again).await;
+    assert_eq!(started["runs"], 2);
+    assert_eq!(runs().await.len(), 3);
+    let names = export::file_name(
+        &export::Export {
+            prefix: "/x/".into(),
+            ..row(&world, id).await
+        },
+        hour(9),
+        hour(10),
+    );
+    assert_eq!(
+        names,
+        "x/2026/12/22/09/2026-12-22T09-00-00Z--2026-12-22T10-00-00Z.parquet"
+    );
+}
+
+async fn row(world: &World, id: Uuid) -> export::Export {
+    let sql = format!(
+        "SELECT {} FROM batch_exports WHERE id = $1",
+        export::COLUMNS
+    );
+    let row = sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(id);
+    row.fetch_one(&world.context.postgres).await.unwrap()
+}
