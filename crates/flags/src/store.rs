@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
+use app_core::json::weight;
 use app_core::teams::Team;
 use chrono::{DateTime, Utc};
 use moka::future::Cache;
@@ -41,6 +42,8 @@ const OLD: Duration = Duration::from_secs(10);
 const REPORT_EVERY: Duration = Duration::from_secs(60);
 /// The share of `cache_bytes` for flags: a quarter, for both caches together.
 const CACHE_SHARE: u64 = 8;
+/// For the flags and cohorts of a team as values. A thousand usual ones need a tenth of it.
+const MOST_FILTERS: usize = 64 << 20;
 
 /// When an answer must be there.
 #[derive(Debug, Clone, Copy)]
@@ -185,7 +188,7 @@ impl Store {
         deadline: Deadline,
     ) -> Result<Arc<Definitions>, ApiError> {
         let build = |_: &Team, rows: Rows| {
-            let size = rows.size.saturating_mul(4);
+            let size = rows.size;
             let definitions = Definitions::new(rows.flags, rows.cohorts, rows.group_types);
             let size = size.saturating_add(definitions.pattern_bytes);
             (definitions, size)
@@ -474,7 +477,10 @@ pub struct Rows {
     pub flags: Vec<FlagRow>,
     pub cohorts: Vec<CohortRow>,
     pub group_types: Vec<(String, i32)>,
+    /// About the memory that they take, for the cache.
     size: usize,
+    /// While they are values.
+    _turn: turns::Turn,
 }
 
 impl Rows {
@@ -484,7 +490,7 @@ impl Rows {
     }
 }
 
-pub async fn load(context: &Context, team: &Team) -> Result<Rows, sqlx::Error> {
+pub async fn load(context: &Context, team: &Team) -> Result<Rows, ApiError> {
     let (_, rows) = read(context, team, None).await?;
     Ok(rows.unwrap_or_default())
 }
@@ -525,7 +531,7 @@ async fn read(
     context: &Context,
     team: &Team,
     known: Option<&str>,
-) -> Result<(String, Option<Rows>), sqlx::Error> {
+) -> Result<(String, Option<Rows>), ApiError> {
     let found = sqlx::query(READ)
         .bind(team.id)
         .bind(team.project_id)
@@ -535,19 +541,41 @@ async fn read(
         .await?;
     let mut fingerprint = String::new();
     let mut rows = Rows::default();
-    for row in found {
+    let mut weights = Vec::with_capacity(found.len());
+    for row in &found {
+        let text = row.try_get::<Option<Json<&RawValue>>, _>("filters")?;
+        let text = text.map_or("", |Json(raw)| raw.get());
+        weights.push(weight(text));
+        rows.size += text.len();
+    }
+    let sum: usize = weights.iter().sum();
+    rows._turn = turns::read(sum).await?;
+    rows.size = rows.size.saturating_mul(4);
+    if turns::is_much(sum) {
+        rows.size = rows.size.max(sum.min(MOST_FILTERS));
+    }
+    if sum > MOST_FILTERS {
+        tracing::warn!(team = %team.id, "the flags and cohorts of a team need too much memory");
+    }
+    let mut left = MOST_FILTERS;
+    for (row, weight) in found.into_iter().zip(weights) {
         let kind: i32 = row.try_get("kind")?;
-        let raw: sqlx::postgres::PgValueRef<'_> = row.try_get_raw("filters")?;
-        rows.size += raw.as_bytes().map_or(0, <[u8]>::len);
-        // Null is something else than a document that serde cannot hold.
-        let document = || -> Result<(Value, Option<Format>), sqlx::Error> {
-            if let Ok(filters) = row.try_get::<Option<Json<Value>>, _>("filters") {
-                return Ok((filters.map_or(Value::Null, |Json(filters)| filters), None));
+        // Null is something else than a document that serde cannot hold. One that would take
+        // too much memory counts as such a document: its flag fails, and every answer says so.
+        let document = |left: &mut usize| -> Result<(Value, Option<Format>), sqlx::Error> {
+            let Some(Json(raw)) = row.try_get::<Option<Json<&RawValue>>, _>("filters")? else {
+                return Ok((Value::Null, None));
+            };
+            let after = left.checked_sub(weight);
+            if let Some(after) = after
+                && let Ok(filters) = serde_json::from_str(raw.get())
+            {
+                *left = after;
+                return Ok((filters, None));
             }
-            let Json(raw): Json<Box<RawValue>> = row.try_get("filters")?;
             Ok((Value::Null, Some(Format::of_text(raw.get()))))
         };
-        let (filters, undecodable) = document()?;
+        let (filters, undecodable) = document(&mut left)?;
         match kind {
             0 => fingerprint = row.try_get("key")?,
             1 => rows.flags.push(FlagRow {

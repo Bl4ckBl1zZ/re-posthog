@@ -844,7 +844,7 @@ mod tests {
 
     use super::*;
 
-    const KEYS: [&str; 11] = [
+    const KEYS: &[&str] = &[
         "$os",
         "$os_name",
         "$initial_os",
@@ -886,7 +886,7 @@ mod tests {
 
     fn properties() -> impl Strategy<Value = Map<String, Value>> {
         let value = prop_oneof![Just(Value::Null), (0..9).prop_map(Value::from)];
-        let all = prop::collection::hash_map(select(&KEYS[..]), value, 0..6);
+        let all = prop::collection::hash_map(select(KEYS), value, 0..6);
         all.prop_map(|all| {
             { all.into_iter() }
                 .map(|(key, it)| (key.to_owned(), it))
@@ -901,7 +901,7 @@ mod tests {
         fn a_property_is_that_of_the_merged_ones(
             stored in properties(),
             given in properties(),
-            absent in prop::collection::hash_set(select(&KEYS[..]), 0..4),
+            absent in prop::collection::hash_set(select(KEYS), 0..4),
         ) {
             let subject = Subject {
                 person_properties: given,
@@ -928,7 +928,7 @@ mod tests {
                 failed: HashSet::new(),
                 cohorts: HashMap::new().into(),
             };
-            for key in KEYS {
+            for &key in KEYS {
                 prop_assert_eq!(evaluator.person(key), expected.get(key), "{}", key);
             }
         }
@@ -937,7 +937,7 @@ mod tests {
         fn the_sources_of_a_property_are_enough(
             all in properties(),
             given in properties(),
-            key in select(&KEYS[..]),
+            key in select(KEYS),
         ) {
             let subject = Subject { person_properties: given, ..Subject::default() };
             let mut stored = Stored { person_properties: all, ..Stored::default() };

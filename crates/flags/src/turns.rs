@@ -51,6 +51,16 @@ pub async fn build(are_large: bool) -> Result<Turn, ApiError> {
     take(&TURNS, are_large, BUILD_WAIT).await
 }
 
+/// Before many flags and cohorts become values, which can take a hundred times their text.
+pub async fn read(weight: usize) -> Result<Turn, ApiError> {
+    static TURNS: Semaphore = Semaphore::const_new(1);
+    take(&TURNS, is_much(weight), BUILD_WAIT).await
+}
+
+pub fn is_much(weight: usize) -> bool {
+    weight > LARGE
+}
+
 /// Before the patterns of a flag that somebody saves are compiled. Nobody who has this waits
 /// for a build.
 pub async fn check(are_large: bool) -> Result<Turn, ApiError> {
@@ -65,7 +75,7 @@ async fn take(turns: &'static Semaphore, needed: bool, wait: Duration) -> Result
     match tokio::time::timeout(wait, turns.acquire()).await {
         Ok(turn) => turn.map(Some).map_err(ApiError::internal),
         Err(_) => {
-            let detail = "The server compiles large patterns of other flags. Try again.";
+            let detail = "The server is busy with other large flags. Try again.";
             Err(ApiError::Unavailable(detail.into()))
         }
     }

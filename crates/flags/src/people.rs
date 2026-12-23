@@ -142,7 +142,7 @@ async fn count(
     let is_large = turns::are_large(filters.chain(rows.cohorts.iter().map(|row| &row.filters)));
     let turn = turns::build(is_large).await?;
     let build = move || {
-        let _turn = turn;
+        let (_turn, rows) = (turn, rows);
         Definitions::new(vec![flag], rows.cohorts, rows.group_types)
     };
     let definitions = tokio::task::spawn_blocking(build).await;

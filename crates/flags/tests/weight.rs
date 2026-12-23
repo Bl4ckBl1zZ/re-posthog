@@ -27,8 +27,11 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 static ALONE: Mutex<()> = Mutex::const_new(());
 
 const PERSON_BYTES: usize = 655_360;
-/// More would need longer than an SDK waits, in a build without optimisation.
-const AT_ONCE: usize = 24;
+/// `AT_ONCE` can ask for more. Without optimisation they need longer than an SDK waits.
+fn at_once() -> usize {
+    let number = std::env::var("AT_ONCE").ok();
+    number.map_or(24, |number| number.parse().unwrap())
+}
 
 /// Many tiny values, as large as the properties of a person may be.
 fn tiny_values() -> Value {
@@ -179,7 +182,7 @@ impl Server {
                 let server = self.clone();
                 tokio::spawn(async move { server.ask(path, &Value::Null).await })
             };
-            let answers = futures::future::join_all((0..AT_ONCE).map(ask)).await;
+            let answers = futures::future::join_all((0..at_once()).map(ask)).await;
             answers.into_iter().map(Result::unwrap).collect()
         })
         .await
@@ -224,7 +227,7 @@ async fn what_no_flag_looks_at_takes_no_memory() {
     server.person("one", person).await;
     let _nothing_left = everything();
     let (answers, growth) = server.ask_often("/flags/?v=2").await;
-    println!("{AT_ONCE} requests at once: {growth} MB more");
+    println!("{} requests at once: {growth} MB more", at_once());
     for (status, answer) in answers {
         assert_eq!(status, 200);
         assert_on(&answer, "plan");
@@ -256,7 +259,10 @@ async fn what_flags_look_at_has_a_limit_for_all_together() {
             assert_failed(&answer, "junk");
         }
     }
-    println!("{AT_ONCE} requests at once: {growth} MB more, {right} with every flag");
+    println!(
+        "{} requests at once: {growth} MB more, {right} with every flag",
+        at_once()
+    );
     assert!(right > 0);
     assert!(growth < 180, "{growth} MB");
     // The place is free again.
@@ -393,4 +399,25 @@ async fn people_who_manage_flags_get_no_wrong_answer_either() {
     assert_eq!(answers[1]["result"], true);
     assert_eq!(answers[1]["person_properties"]["junk"], tiny_values());
     assert_eq!(answers[2]["junk"]["value"], true);
+}
+
+/// Members can store them, but then every request of an SDK would read them.
+#[tokio::test]
+async fn flags_of_tiny_values_do_not_fill_the_memory() {
+    let everybody = |more: Value| json!({"groups": [{"properties": [], "sort_key": more}]});
+    let mut tiny = tiny_values();
+    tiny.as_array_mut().unwrap().truncate(60_000);
+    let names = ["a", "b", "c", "d", "e", "f"];
+    let mut flags: Vec<_> = names.map(|name| (name, everybody(tiny.clone()))).into();
+    flags.push(("small", everybody(1.into())));
+    let server = Server::start(&flags).await;
+    let ((status, answer), growth) = growth(server.ask("/flags/?v=2", &Value::Null)).await;
+    println!("{} flags of tiny values: {growth} MB more", names.len());
+    assert_eq!(status, 200);
+    assert_on(&answer, "a");
+    assert_on(&answer, "small");
+    // SDKs keep the last value of those that are not there.
+    assert_eq!(answer["flags"].as_object().unwrap().len(), 2);
+    assert_eq!(answer["errorsWhileComputingFlags"], true);
+    assert!(growth < 150, "{growth} MB");
 }
