@@ -23,6 +23,7 @@ use crate::cookieless::{self, Visit};
 use crate::files;
 use crate::json::{Object, clean};
 use crate::metrics::COUNTERS;
+use crate::parked::Kind;
 use crate::plan::{Plan, PlannedTeam};
 use crate::retry::{Cause, json_cause, until_done};
 use crate::rows::{self, Row, Rows, live_version};
@@ -45,8 +46,10 @@ pub struct Batch {
     pub entries: Vec<Entry>,
     /// It may have been started before.
     pub is_repeat: bool,
-    /// For parked events: their project.
+    /// For events that were set aside: their project.
     pub found: Option<Found>,
+    /// They are exceptions that waited for their source maps.
+    pub is_waiting: bool,
 }
 
 /// By API token. `None`: no team has it.
@@ -104,7 +107,8 @@ struct Asked {
 
 impl Consumer {
     /// Everything but the commit. Returns the number of events that are stored. `None`:
-    /// their project still fails. Only for parked events, and nothing has happened then.
+    /// their project still fails, or their source maps are not loaded yet. Only for events
+    /// that were set aside, and nothing has happened then.
     pub async fn process(&mut self, batch: Batch) -> Option<u64> {
         let Batch {
             token,
@@ -112,6 +116,7 @@ impl Consumer {
             entries,
             is_repeat,
             found,
+            is_waiting,
         } = batch;
         let retry = self.options.retry;
         let is_parked = found.is_some();
@@ -148,6 +153,8 @@ impl Consumer {
             let load = async |_| self.plan_file.load(&token).await;
             plan = until_done("plan", retry, load).await;
         }
+        // Some of it may be stored already, and must come out the same. So nothing more waits.
+        let is_again = plan.is_some();
         let (mut plan, mut fresh) = match plan {
             Some(plan) => {
                 let fresh = self.remember(&events, &plan);
@@ -165,16 +172,20 @@ impl Consumer {
         self.park(&token, &events, &plan).await;
 
         // 2. Work out the rows, and change persons and groups.
-        let (ready, failing) = self
+        let (ready, mut failing, waiting) = self
             .work(
                 &log_token,
                 &events,
                 &plan,
                 (!is_parked).then_some(self.options.patience),
+                is_again,
             )
             .await;
-        if !failing.is_empty() {
-            if is_parked {
+        if is_waiting && !waiting.is_empty() {
+            failing.extend(ready.pending.iter().map(|one| one.team));
+        }
+        if !failing.is_empty() || !waiting.is_empty() {
+            if is_waiting || (is_parked && !failing.is_empty()) {
                 for (_, key) in fresh {
                     self.window.remove(&key);
                 }
@@ -182,6 +193,7 @@ impl Consumer {
                 return None;
             }
             self.set_aside(&failing, &events, &mut plan, &mut fresh);
+            self.let_wait(&waiting, &events, &mut plan, &mut fresh);
             self.save_plan(&token, &plan).await;
             self.park(&token, &events, &plan).await;
         }
@@ -272,14 +284,16 @@ impl Consumer {
     }
 
     /// Works out all rows. Persons and groups are changed on the way, with one call
-    /// each per team. Also returns the teams for which that fails.
+    /// each per team. Also returns the teams for which that fails, and the exceptions whose
+    /// source maps are not loaded yet.
     async fn work(
         &mut self,
         log_token: &str,
         events: &[Event],
         plan: &Plan,
         mut patience: Option<Duration>,
-    ) -> (Ready, BTreeSet<TeamId>) {
+        is_again: bool,
+    ) -> (Ready, BTreeSet<TeamId>, BTreeSet<Offset>) {
         let geoip = self.context.geoip.clone();
         let persons = self.context.persons.clone();
         // After one project had all the time, the others can have less: it is probably
@@ -293,7 +307,10 @@ impl Consumer {
             if n % EVENTS_PER_TURN == EVENTS_PER_TURN - 1 {
                 tokio::task::yield_now().await;
             }
-            if plan.skipped.contains_key(offset) || plan.parked.contains(offset) {
+            if plan.skipped.contains_key(offset)
+                || plan.parked.contains(offset)
+                || plan.waiting.contains(offset)
+            {
                 continue;
             }
             let Some(Some(team)) = plan.teams.get(&captured.token) else {
@@ -359,7 +376,21 @@ impl Consumer {
             });
         }
 
-        self.group_errors(&mut ready.pending, &wanted, &mut failing, patience)
+        let tokens = plan.teams.iter();
+        let tokens = tokens.filter_map(|(token, team)| Some((team.as_ref()?.id, &**token)));
+        let may_wait: BTreeSet<TeamId> = tokens
+            .filter(|(_, token)| self.may_wait(token))
+            .map(|(team, _)| team)
+            .collect();
+        let may_wait = (!is_again).then_some(may_wait);
+        let mut waiting = self
+            .group_errors(
+                &mut ready.pending,
+                &wanted,
+                &mut failing,
+                patience,
+                may_wait,
+            )
             .await;
         let mut room = Room::default();
         for (team, wanted) in wanted {
@@ -413,18 +444,24 @@ impl Consumer {
         }
         if !failing.is_empty() {
             ready.pending.retain(|one| !failing.contains(&one.team));
+            // They are parked with the others of their project.
+            waiting.retain(|_, team| !failing.contains(team));
         }
-        (ready, failing)
+        (ready, failing, waiting.into_keys().collect())
     }
 
-    /// Gives exceptions their issues. Those that nobody wants to see are left out.
+    /// Gives exceptions their issues. Those that nobody wants to see are left out, and those
+    /// whose source maps are not loaded yet, which it returns. `may_wait`: the teams whose
+    /// exceptions may do that. `None`: they are loaded here.
     async fn group_errors(
         &mut self,
         pending: &mut Vec<Pending>,
         wanted: &BTreeMap<TeamId, Wanted>,
         failing: &mut BTreeSet<TeamId>,
         patience: Option<Duration>,
-    ) {
+        may_wait: Option<BTreeSet<TeamId>>,
+    ) -> BTreeMap<Offset, TeamId> {
+        let mut waiting = BTreeMap::new();
         let mut found: BTreeMap<TeamId, Vec<usize>> = BTreeMap::new();
         for (at, one) in pending.iter().enumerate() {
             if one.built.event == app_errors::EVENT && !failing.contains(&one.team) {
@@ -441,6 +478,16 @@ impl Consumer {
                 timestamp: pending[at].built.timestamp,
                 is_historical: pending[at].captured.historical_migration,
                 properties: std::mem::take(&mut pending[at].built.properties),
+                patience: match &may_wait {
+                    None => app_errors::Patience::Here,
+                    Some(teams)
+                        if teams.contains(&team)
+                            && !self.is_over(pending[at].captured.received_at) =>
+                    {
+                        app_errors::Patience::Later
+                    }
+                    Some(_) => app_errors::Patience::Over,
+                },
             });
             let items: Vec<app_errors::Item> = items.collect();
             let work = async || self.errors.process(team, &items).await;
@@ -459,11 +506,15 @@ impl Consumer {
                         COUNTERS.skipped("suppressed_error");
                         dropped.insert(one.offset);
                     }
+                    app_errors::Outcome::Waiting => {
+                        waiting.insert(one.offset, team);
+                    }
                 }
             }
         }
         // Exceptions never change a person, so no result is left over.
-        pending.retain(|one| !dropped.contains(&one.offset));
+        pending.retain(|one| !dropped.contains(&one.offset) && !waiting.contains_key(&one.offset));
+        waiting
     }
 
     /// The known persons among these.
@@ -504,6 +555,33 @@ impl Consumer {
         Ok(found)
     }
 
+    /// Changes the plan so that these exceptions wait for their source maps.
+    fn let_wait(
+        &mut self,
+        waiting: &BTreeSet<Offset>,
+        events: &[Event],
+        plan: &mut Plan,
+        fresh: &mut Fresh,
+    ) {
+        for Event { offset, captured } in events {
+            let Some(Some(team)) = plan.teams.get(&captured.token) else {
+                continue;
+            };
+            if !waiting.contains(offset) {
+                continue;
+            }
+            // It is decided about again when it is worked off, and is new then.
+            let key = event_key(team.id, captured, captured.timestamp);
+            let count = fresh.len();
+            fresh.retain(|(_, fresh)| *fresh != key);
+            if fresh.len() < count {
+                self.window.remove(&key);
+            }
+            plan.waiting.insert(*offset);
+            plan.cookieless.remove(offset);
+        }
+    }
+
     /// Changes the plan so that all events of these teams are parked, as if their
     /// projects could not be looked up. Nothing of the batch is in ClickHouse yet, or
     /// it was stored before a crash, and then the window has it.
@@ -540,27 +618,42 @@ impl Consumer {
     /// Sets the events aside whose project keeps failing. Doing it again changes
     /// nothing.
     async fn park(&mut self, batch: &str, events: &[Event], plan: &Plan) {
-        if plan.parked.is_empty() {
+        self.put_away(Kind::Parked, batch, events, &plan.parked)
+            .await;
+        self.put_away(Kind::Waiting, batch, events, &plan.waiting)
+            .await;
+    }
+
+    async fn put_away(
+        &mut self,
+        kind: Kind,
+        batch: &str,
+        events: &[Event],
+        which: &BTreeSet<Offset>,
+    ) {
+        if which.is_empty() {
             return;
         }
         let mut by_token: BTreeMap<&str, Vec<&Event>> = BTreeMap::new();
         for event in events {
-            if plan.parked.contains(&event.offset) {
+            if which.contains(&event.offset) {
                 let token = &event.captured.token;
                 by_token.entry(token).or_default().push(event);
             }
         }
         for (token, events) in by_token {
+            let since = events.iter().map(|event| event.captured.received_at).min();
+            let since = since.filter(|_| kind == Kind::Waiting);
             until_done("parked", self.options.retry, async |_| {
                 let records = events.iter().map(|event| {
                     let record = event.captured.encode().map_err(std::io::Error::other)?;
                     Ok((event.offset, record))
                 });
                 let records = records.collect::<std::io::Result<Vec<_>>>()?;
-                self.parked.add(token, batch, &records)
+                self.files(kind).add(token, batch, &records, since)
             })
             .await;
-            if !self.is_postponed(token) {
+            if kind == Kind::Parked && !self.is_postponed(token) {
                 self.postpone(token);
             }
         }
@@ -639,6 +732,7 @@ impl Consumer {
             if let Some(Some(team)) = plan.teams.get(&captured.token)
                 && !plan.skipped.contains_key(offset)
                 && !plan.parked.contains(offset)
+                && !plan.waiting.contains(offset)
             {
                 let key = event_key(team.id, captured, captured.timestamp);
                 if self.window.insert(key) {

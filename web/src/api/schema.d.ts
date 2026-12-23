@@ -7111,6 +7111,17 @@ export interface components {
             };
             /** Format: int64 */
             events_stored: number;
+            /**
+             * Format: int64
+             * @description Exceptions that wait on disk until their source maps are loaded, for some minutes at
+             *     most. Everything else goes on.
+             */
+            exceptions_waiting: number;
+            /**
+             * Format: int64
+             * @description Since when the oldest of them does, in seconds, or 0.
+             */
+            exceptions_waiting_seconds: number;
             ingest: components["schemas"]["Lag"];
             /**
              * Format: int64
@@ -7125,9 +7136,9 @@ export interface components {
             mirror_replay?: components["schemas"]["Mirror"] | null;
             /**
              * Format: int64
-             * @description Files with such events of which some cannot be read any more, for example because the
-             *     disk lost data. These events are kept for 30 days in `ingest/parked`, in files with
-             *     the ending `damaged`.
+             * @description Files with events that are set aside or wait, of which some cannot be read any more,
+             *     for example because the disk lost data. These events are kept for 30 days in
+             *     `ingest/parked` or `ingest/waiting`, in files with the ending `damaged`.
              */
             parked_files_damaged: number;
             /** Format: int64 */

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering::Relaxed};
 
 use app_core::event::{CapturedEvent, CapturedReplay, LogRecord};
 use app_core::log::{Consumer, DurableLog, Entry, Offset, Stream};
@@ -18,9 +18,14 @@ pub struct Metrics {
     /// Events set aside on disk because their project keeps failing, while others work.
     /// They are stored as soon as it works again.
     pub events_parked: u64,
-    /// Files with such events of which some cannot be read any more, for example because the
-    /// disk lost data. These events are kept for 30 days in `ingest/parked`, in files with
-    /// the ending `damaged`.
+    /// Exceptions that wait on disk until their source maps are loaded, for some minutes at
+    /// most. Everything else goes on.
+    pub exceptions_waiting: u64,
+    /// Since when the oldest of them does, in seconds, or 0.
+    pub exceptions_waiting_seconds: u64,
+    /// Files with events that are set aside or wait, of which some cannot be read any more,
+    /// for example because the disk lost data. These events are kept for 30 days in
+    /// `ingest/parked` or `ingest/waiting`, in files with the ending `damaged`.
     pub parked_files_damaged: u64,
     /// What does not go on until somebody does something, by part: `ingest`,
     /// `mirror_events` or `mirror_replay`, with the reason.
@@ -59,6 +64,9 @@ pub struct Mirror {
 pub struct Counters {
     pub events_stored: AtomicU64,
     pub events_parked: AtomicU64,
+    pub exceptions_waiting: AtomicU64,
+    /// Unix time, or 0.
+    pub waiting_since: AtomicI64,
     pub parked_files_damaged: AtomicU64,
     pub records_lost: AtomicU64,
     pub batches: AtomicU64,
@@ -162,6 +170,11 @@ pub async fn metrics(log: &dyn DurableLog) -> Metrics {
         events_stored: c.events_stored.load(Relaxed),
         events_skipped,
         events_parked: c.events_parked.load(Relaxed),
+        exceptions_waiting: c.exceptions_waiting.load(Relaxed),
+        exceptions_waiting_seconds: match c.waiting_since.load(Relaxed) {
+            0 => 0,
+            since => u64::try_from(Utc::now().timestamp() - since).unwrap_or(0),
+        },
         parked_files_damaged: c.parked_files_damaged.load(Relaxed),
         stopped,
         records_lost: c.records_lost.load(Relaxed),

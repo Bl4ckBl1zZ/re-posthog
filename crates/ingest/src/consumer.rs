@@ -27,7 +27,7 @@ use crate::batch::{Batch, Event, Found};
 use crate::definitions::Definitions;
 use crate::files;
 use crate::metrics::COUNTERS;
-use crate::parked::{self, Parked};
+use crate::parked::{self, Kind, Parked};
 use crate::plan::{PlanFile, PlannedTeam};
 use crate::retry::{Backoff, Cause, until_done};
 use crate::rules::Rules;
@@ -54,6 +54,9 @@ pub struct Options {
     /// How long a step for one project may fail, while Postgres answers, before its
     /// events are set aside so that the others go on.
     pub patience: Duration,
+    /// How long after its arrival an exception is stored without the source maps that are
+    /// not loaded by then.
+    pub maps_patience: Duration,
 }
 
 impl Default for Options {
@@ -67,6 +70,7 @@ impl Default for Options {
             retry: Duration::from_secs(30),
             insert_timeout: Duration::from_secs(60),
             patience: Duration::from_secs(30),
+            maps_patience: Duration::from_secs(5 * 60),
         }
     }
 }
@@ -84,6 +88,12 @@ const MOST_UNKNOWN: usize = 10_000;
 /// Most time between two attempts to work off the events of a project, as a multiple
 /// of `retry`.
 const MOST_POSTPONED: u32 = 16;
+/// How often to look whether the source maps of a project are loaded.
+const LOOK_AGAIN: Duration = Duration::from_millis(500);
+/// And when loading ended without them, to try again.
+const TRY_AGAIN: Duration = Duration::from_secs(5);
+/// Files with waiting exceptions of one project. Each is stored on its own.
+const MOST_WAITING_FILES: usize = 100;
 
 pub struct Consumer {
     pub context: Context,
@@ -101,11 +111,15 @@ pub struct Consumer {
     /// Tokens that no team has, and when that was confirmed.
     unknown: HashMap<String, Instant>,
     pub parked: Parked,
-    /// Parked events that were being worked off when the process ended.
-    unfinished: Option<parked::File>,
+    /// Exceptions whose source maps are loaded.
+    pub waiting: Parked,
+    /// Events that were being worked off when the process ended.
+    unfinished: Option<(Kind, parked::File)>,
     /// When to try the parked events of a token again, and the wait after that. All
     /// others are due.
     postponed: HashMap<String, (Instant, Duration)>,
+    /// When to look at the waiting exceptions of a token again.
+    looked: HashMap<String, Instant>,
 }
 
 /// A batch of the log that was just prepared.
@@ -133,27 +147,33 @@ impl Consumer {
         let directory = context.config.data_dir.join("ingest");
         until_done("parked", retry, async |_| {
             files::prepare(&directory)?;
-            files::prepare(&directory.join("parked"))
+            files::prepare(&directory.join(Kind::Parked.name()))?;
+            files::prepare(&directory.join(Kind::Waiting.name()))
         })
         .await;
         let plan_file = PlanFile::new(&directory);
-        let parked = until_done("parked", retry, async |_| {
-            Parked::open(directory.join("parked"))
-        });
-        let mut parked = parked.await;
-        // The log still has these: the process ended before the commit, or the position
-        // was moved back after a restore. They come again from there, in order.
-        for file in parked.since(position.committed) {
-            if until_done("parked", retry, async |_| {
-                is_in_log(&*context.log, &file).await
-            })
-            .await
-            {
-                until_done("parked", retry, async |_| parked.remove(&file)).await;
+        let mut both = vec![];
+        for kind in [Kind::Parked, Kind::Waiting] {
+            let open = async |_| Parked::open(directory.join(kind.name()), kind);
+            let mut files = until_done("parked", retry, open).await;
+            // The log still has these: the process ended before the commit, or the position
+            // was moved back after a restore. They come again from there, in order.
+            for file in files.since(position.committed) {
+                let look = async |_| is_in_log(&*context.log, &file).await;
+                if until_done("parked", retry, look).await {
+                    until_done("parked", retry, async |_| files.remove(&file)).await;
+                }
             }
+            both.push(files);
         }
         let plan = until_done("plan", retry, async |_| plan_file.last().await).await;
-        let unfinished = plan.and_then(|(batch, _)| parked.named(&batch).cloned());
+        let unfinished = plan.and_then(|(batch, _)| {
+            both.iter()
+                .find_map(|files| Some((files.kind, files.named(&batch)?.clone())))
+        });
+        let (Some(waiting), Some(parked)) = (both.pop(), both.pop()) else {
+            unreachable!("both were opened");
+        };
         tracing::info!(events = window.len(), "ingestion starts");
         Self {
             plan_file,
@@ -167,8 +187,10 @@ impl Consumer {
             last: None,
             unknown: HashMap::new(),
             parked,
+            waiting,
             unfinished,
             postponed: HashMap::new(),
+            looked: HashMap::new(),
         }
     }
 
@@ -201,25 +223,36 @@ impl Consumer {
             }
             None => {
                 // One batch is finished before the next begins, since there is one plan.
-                if let Some(file) = self.unfinished.take() {
-                    return self.work_off(file, true).await;
+                if let Some((kind, file)) = self.unfinished.take() {
+                    return self.work_off(kind, file, true).await;
+                }
+                if let Some(file) = self.next_waiting().await {
+                    return self.work_off(Kind::Waiting, file, false).await;
                 }
                 let next_due = self.next_due();
                 if let Some((token, due)) = &next_due
                     && *due <= Instant::now()
                     && let Some(file) = self.parked.first(token).cloned()
                 {
-                    return self.work_off(file, false).await;
+                    return self.work_off(Kind::Parked, file, false).await;
                 }
-                let has_due = next_due.is_some();
+                let has_parked = next_due.is_some();
+                let look = self.waiting.tokens().into_iter();
+                let look = look.map(|token| self.looked.get(&token).copied());
+                let look = look.map(|due| due.unwrap_or_else(Instant::now)).min();
+                let has_due = has_parked || look.is_some();
                 let due = next_due.map_or_else(Instant::now, |(_, due)| due);
                 // These files are not part of the log's limit, so they need one too.
                 // The log is the better place to wait.
-                if has_due && self.parked.bytes() >= self.context.config.log_max_bytes / 10 {
+                if has_parked && self.parked.bytes() >= self.context.config.log_max_bytes / 10 {
                     let reason = "too many events of failing projects are set aside";
                     COUNTERS.stopped("ingest", reason.into());
                     return tokio::time::sleep_until(due).await;
                 }
+                let due = match look {
+                    Some(look) if !has_parked || look < due => look,
+                    _ => due,
+                };
                 let next = tokio::select! {
                     next = self.next(start) => next,
                     () = tokio::time::sleep_until(due), if has_due => return,
@@ -248,6 +281,7 @@ impl Consumer {
             entries,
             is_repeat,
             found: None,
+            is_waiting: false,
         };
         let stored = self.process(batch).await.unwrap_or(0);
         until_done("commit", retry, async |_| {
@@ -282,6 +316,57 @@ impl Consumer {
         due.min_by_key(|(_, due)| *due)
     }
 
+    /// The next exceptions whose source maps are loaded, or do not come in time.
+    async fn next_waiting(&mut self) -> Option<parked::File> {
+        let mut tokens = self.waiting.tokens();
+        self.looked.retain(|token, _| tokens.contains(token));
+        let now = Instant::now();
+        tokens.retain(|token| self.looked.get(token).is_none_or(|due| *due <= now));
+        tokens.sort_by_key(|token| self.looked.get(token).copied());
+        for token in tokens {
+            let file = self.waiting.first(&token)?.clone();
+            let is_over = file.since.is_none_or(|since| self.is_over(since));
+            let team = self.context.teams.by_token(&token).await;
+            let is_loading = matches!(team, Ok(Some(team)) if self.errors.is_loading(team.id));
+            if is_over || !is_loading {
+                return Some(file);
+            }
+            self.looked.insert(token, now + LOOK_AGAIN);
+        }
+        None
+    }
+
+    /// Whether an exception that arrived then has waited long enough for its source maps.
+    pub fn is_over(&self, arrived: DateTime<Utc>) -> bool {
+        let waited = (Utc::now() - arrived).to_std().unwrap_or_default();
+        waited >= self.options.maps_patience
+    }
+
+    /// Whether more exceptions of this project may wait. Otherwise they are stored without
+    /// their source maps: nobody else may have to wait for them.
+    pub fn may_wait(&self, token: &str) -> bool {
+        let most = self.context.config.log_max_bytes / 20;
+        let (files, bytes) = self.waiting.size_of(token);
+        files < MOST_WAITING_FILES && bytes < most / 4 && self.waiting.bytes() < most
+    }
+
+    pub fn files(&mut self, kind: Kind) -> &mut Parked {
+        match kind {
+            Kind::Parked => &mut self.parked,
+            Kind::Waiting => &mut self.waiting,
+        }
+    }
+
+    fn put_off(&mut self, kind: Kind, token: &str) {
+        match kind {
+            Kind::Parked => self.postpone(token),
+            Kind::Waiting => {
+                let due = Instant::now() + TRY_AGAIN.min(self.options.retry);
+                self.looked.insert(token.to_owned(), due);
+            }
+        }
+    }
+
     /// Tries the parked events of a token later, and then later still.
     pub fn postpone(&mut self, token: &str) {
         let retry = self.options.retry;
@@ -295,16 +380,16 @@ impl Consumer {
         self.postponed.contains_key(token)
     }
 
-    /// Stores parked events, as a batch of their own. If their project still fails,
-    /// they stay.
-    async fn work_off(&mut self, file: parked::File, is_repeat: bool) {
+    /// Stores events that were set aside, as a batch of their own. If their project still
+    /// fails, or their source maps are not there, they stay.
+    async fn work_off(&mut self, kind: Kind, file: parked::File, is_repeat: bool) {
         use std::io::ErrorKind::{InvalidData, NotFound, UnexpectedEof};
         let retry = self.options.retry;
         let token = file.token.clone();
         let records = match Parked::records(&file) {
             Ok(records) => records,
             Err(error) if matches!(error.kind(), InvalidData | NotFound | UnexpectedEof) => {
-                let rescue = async |_| self.parked.rescue(&file);
+                let rescue = async |_| self.files(kind).rescue(&file);
                 let lost = until_done("parked", retry, rescue).await;
                 if lost == 0 {
                     return;
@@ -321,7 +406,7 @@ impl Consumer {
             Err(error) => {
                 COUNTERS.error("parked");
                 tracing::warn!(cause = error.reason(), "parked events cannot be read now");
-                return self.postpone(&token);
+                return self.put_off(kind, &token);
             }
         };
         let entries: Vec<_> = records.into_iter().map(Entry::Record).collect();
@@ -330,7 +415,7 @@ impl Consumer {
                 version,
                 "parked events are of a newer version of this server"
             );
-            return self.postpone(&token);
+            return self.put_off(kind, &token);
         }
         // A plan has the project already.
         let mut found = Found::new();
@@ -343,7 +428,7 @@ impl Consumer {
                     COUNTERS.error("teams");
                     let cause = error.reason();
                     tracing::warn!(cause, "the project of parked events cannot be looked up");
-                    return self.postpone(&token);
+                    return self.put_off(kind, &token);
                 }
             }
         }
@@ -353,14 +438,19 @@ impl Consumer {
             entries,
             is_repeat,
             found: Some(found),
+            is_waiting: kind == Kind::Waiting,
         };
         if self.process(batch).await.is_none() {
-            return self.postpone(&token);
+            return self.put_off(kind, &token);
         }
         // As the commit: from here on it is done.
-        until_done("parked", retry, async |_| self.parked.remove(&file)).await;
+        until_done("parked", retry, async |_| self.files(kind).remove(&file)).await;
         until_done("plan", retry, async |_| self.plan_file.clear().await).await;
-        self.postponed.remove(&token);
+        match kind {
+            Kind::Parked => drop(self.postponed.remove(&token)),
+            // The next file of the project.
+            Kind::Waiting => drop(self.looked.remove(&token)),
+        }
     }
 
     /// Fixes the batch. Returns its token, which is the same after a restart.

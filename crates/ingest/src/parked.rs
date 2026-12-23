@@ -4,6 +4,9 @@
 //! failing would hold up all others. Its events move from the log to files here before
 //! the log may forget them, and are worked off once it works again. While a project has
 //! files, its new events come here as well, so that they stay in order.
+//!
+//! In a second folder, exceptions wait for their source maps. The other events of their
+//! project go on meanwhile: exceptions change no person, so their order does not matter.
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::Hasher;
@@ -13,6 +16,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use app_core::event::{CapturedEvent, LogRecord as _};
 use app_core::log::{Offset, Record};
 use bytes::Bytes;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use siphasher::sip::SipHasher24;
 
@@ -34,6 +38,9 @@ struct Header {
     /// A checksum of each record. None in files of older versions.
     #[serde(default)]
     sums: Vec<u64>,
+    /// When the oldest of them arrived. Only for events that wait.
+    #[serde(default)]
+    since: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -45,10 +52,29 @@ pub struct File {
     pub first: Offset,
     pub count: u64,
     bytes: u64,
+    pub since: Option<DateTime<Utc>>,
+}
+
+/// Why events are here. Also the name of the folder.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// Their project fails.
+    Parked,
+    /// Their source maps are loaded.
+    Waiting,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Parked => "parked",
+            Self::Waiting => "waiting",
+        }
+    }
 }
 
 /// Where they are, in `DATA_DIR`.
-pub const FOLDERS: [&str; 1] = ["ingest/parked"];
+pub const FOLDERS: [&str; 2] = ["ingest/parked", "ingest/waiting"];
 
 /// How many events are set aside, by API token. Only looks, so it can run beside the server.
 /// `None`: this is not the directory of a server.
@@ -83,13 +109,14 @@ pub fn set_aside(data_dir: &Path) -> std::io::Result<Option<BTreeMap<String, u64
 pub const DAMAGED: &str = "damaged";
 
 pub struct Parked {
+    pub kind: Kind,
     directory: PathBuf,
     /// By API token, the oldest first.
     files: HashMap<String, Vec<File>>,
 }
 
 impl Parked {
-    pub fn open(directory: PathBuf) -> std::io::Result<Self> {
+    pub fn open(directory: PathBuf, kind: Kind) -> std::io::Result<Self> {
         let mut files: HashMap<String, Vec<File>> = HashMap::new();
         let mut damaged = Vec::new();
         match std::fs::read_dir(&directory) {
@@ -116,7 +143,11 @@ impl Parked {
                 }
             }
         }
-        let mut parked = Self { directory, files };
+        let mut parked = Self {
+            kind,
+            directory,
+            files,
+        };
         for path in damaged {
             let saved = rescue(&path)?;
             parked.insert(saved);
@@ -144,6 +175,12 @@ impl Parked {
         self.files.values().flatten().map(|file| file.bytes).sum()
     }
 
+    /// How much one token has: files and bytes.
+    pub fn size_of(&self, token: &str) -> (usize, u64) {
+        let files = self.files.get(token).map_or(&[][..], Vec::as_slice);
+        (files.len(), files.iter().map(|file| file.bytes).sum())
+    }
+
     pub fn first(&self, token: &str) -> Option<&File> {
         self.files.get(token)?.first()
     }
@@ -167,15 +204,20 @@ impl Parked {
         token: &str,
         batch: &str,
         records: &[(Offset, Bytes)],
+        since: Option<DateTime<Utc>>,
     ) -> std::io::Result<()> {
         if records.is_empty() {
             return Ok(());
         }
-        let name = format!("{batch}/parked-{:016x}", hash(token.as_bytes()));
+        let name = format!(
+            "{batch}/{}-{:016x}",
+            self.kind.name(),
+            hash(token.as_bytes())
+        );
         if self.named(&name).is_some() {
             return Ok(());
         }
-        let file = store(&self.directory, token, &name, batch, records)?;
+        let file = store(&self.directory, token, &name, batch, records, since)?;
         self.insert(Some(file));
         self.count();
         Ok(())
@@ -234,7 +276,15 @@ impl Parked {
 
     fn count(&self) {
         let events = self.files.values().flatten().map(|file| file.count).sum();
-        COUNTERS.events_parked.store(events, Relaxed);
+        match self.kind {
+            Kind::Parked => COUNTERS.events_parked.store(events, Relaxed),
+            Kind::Waiting => {
+                COUNTERS.exceptions_waiting.store(events, Relaxed);
+                let since = self.files.values().flatten().filter_map(|file| file.since);
+                let since = since.min().map_or(0, |since| since.timestamp());
+                COUNTERS.waiting_since.store(since, Relaxed);
+            }
+        }
     }
 }
 
@@ -267,6 +317,7 @@ fn parse(path: &Path, content: &Bytes) -> Option<(String, File, Vec<Record>)> {
         first: records.first()?.offset,
         count: records.len() as u64,
         bytes: content.len() as u64,
+        since: header.since,
     };
     Some((header.token, file, records))
 }
@@ -278,6 +329,7 @@ fn store(
     batch: &str,
     log_batch: &str,
     records: &[(Offset, Bytes)],
+    since: Option<DateTime<Utc>>,
 ) -> std::io::Result<File> {
     let header = Header {
         token: token.into(),
@@ -288,6 +340,7 @@ fn store(
             .map(|(offset, record)| (*offset, record.len()))
             .collect(),
         sums: records.iter().map(|(_, record)| hash(record)).collect(),
+        since,
     };
     let mut header = serde_json::to_vec(&header)?;
     header.push(b'\n');
@@ -308,6 +361,7 @@ fn store(
         first: records.first().map_or(0, |(offset, _)| *offset),
         count: records.len() as u64,
         bytes: content.len() as u64,
+        since,
     })
 }
 
@@ -329,7 +383,14 @@ fn rescue(path: &Path) -> std::io::Result<Option<File>> {
     let Header { token, batch, .. } = &found.header;
     let batch = format!("{batch}/saved");
     let directory = path.parent().unwrap_or(Path::new("."));
-    let file = store(directory, token, &batch, &batch, &found.whole)?;
+    let file = store(
+        directory,
+        token,
+        &batch,
+        &batch,
+        &found.whole,
+        found.header.since,
+    )?;
     if !found.rest.is_empty() {
         let mut header = serde_json::to_vec(&found.header)?;
         header.push(b'\n');
@@ -417,8 +478,9 @@ mod tests {
         damage: impl Fn(&mut Vec<u8>),
     ) -> (Vec<Offset>, Vec<u8>) {
         let directory = tempfile::tempdir().unwrap();
-        let mut parked = Parked::open(directory.path().into()).unwrap();
-        parked.add("a", "batch", records).unwrap();
+        let mut parked = Parked::open(directory.path().into(), Kind::Waiting).unwrap();
+        let since = Some(chrono::DateTime::UNIX_EPOCH);
+        parked.add("a", "batch", records, since).unwrap();
         let file = parked.first("a").unwrap().clone();
         let mut content = std::fs::read(&file.path).unwrap();
         damage(&mut content);
@@ -433,9 +495,10 @@ mod tests {
             records.collect::<Vec<Record>>()
         };
         let saved = found(&parked);
+        assert!(parked.first("a").is_none_or(|file| file.since == since));
         assert_eq!(lost, (records.len() - saved.len()) as u64);
         std::fs::write(&file.path, &content).unwrap();
-        let parked = Parked::open(directory.path().into()).unwrap();
+        let parked = Parked::open(directory.path().into(), Kind::Waiting).unwrap();
         assert_eq!(found(&parked), saved);
         assert!(!file.path.exists());
         for record in &saved {
@@ -490,15 +553,15 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         assert_eq!(set_aside(directory.path()).unwrap(), None);
         let path = directory.path().join("ingest/parked");
-        let mut parked = Parked::open(path.clone()).unwrap();
+        let mut parked = Parked::open(path.clone(), Kind::Parked).unwrap();
         assert!(parked.is_empty());
         let record = |n: u64| (n, Bytes::from(format!("record\n{n}")));
         parked
-            .add("a", "batch-2", &[record(12), record(14)])
+            .add("a", "batch-2", &[record(12), record(14)], None)
             .unwrap();
-        parked.add("a", "batch-1", &[record(3)]).unwrap();
-        parked.add("b", "batch-1", &[record(4)]).unwrap();
-        parked.add("b", "batch-1", &[record(4)]).unwrap();
+        parked.add("a", "batch-1", &[record(3)], None).unwrap();
+        parked.add("b", "batch-1", &[record(4)], None).unwrap();
+        parked.add("b", "batch-1", &[record(4)], None).unwrap();
         std::fs::write(path.join("cut.new"), "x").unwrap();
         std::fs::write(path.join("damaged"), "0123456789").unwrap();
 
@@ -506,7 +569,7 @@ mod tests {
         assert_eq!(count, BTreeMap::from([("a".into(), 3), ("b".into(), 1)]));
         assert!(path.join("cut.new").exists() && path.join("damaged").exists());
 
-        let mut parked = Parked::open(path.clone()).unwrap();
+        let mut parked = Parked::open(path.clone(), Kind::Parked).unwrap();
         assert!(parked.has("a") && parked.has("b") && !parked.has("c"));
         let mut offsets = vec![];
         while let Some(file) = parked.first("a").cloned() {

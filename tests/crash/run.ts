@@ -43,7 +43,7 @@ const outage = asked ?? (quick ? 8 : 120);
 const problems: string[] = [];
 const notes: Note[] = [];
 // Logs and traces are refused when less than 5 GB are free.
-const stack = await Stack.start({ ...app, gate, diskGb: 8, clock: chosen.includes(CLOCK) });
+const stack = await Stack.start({ ...app, gate, env: { ...app.env, ALLOW_PRIVATE_NETWORK: "true" }, diskGb: 8, clock: chosen.includes(CLOCK) });
 let begin = Date.now();
 const now = () => (Date.now() - begin) / 1000;
 
@@ -295,6 +295,11 @@ async function checkOthers(load: LoadReport, settle: number) {
     if (missing) problems.push(`${missing} of ${wanted.length} acknowledged ${kind}s are missing`);
     if (once && doubled && !chosen.includes(CLOCK)) problems.push(`${doubled} ${kind}s are there more than once`);
   }
+  if (!standin) {
+    const maps = await stack.sql("SELECT count(*) FROM error_symbol_sets WHERE is_fetched AND content_hash IS NOT NULL;");
+    others.maps = maps.trim();
+    if (others.maps === "0") problems.push("no source map was loaded, so no exception has waited for one");
+  }
   // Days, sessions and ids, and how many pages these have seen.
   const sums = async (sql: string) => (await stack.clickhouse(sql)).trim();
   const events = await sums(
@@ -339,10 +344,12 @@ try {
   const accounts = await seedAccounts(stack, ["crash"]);
   const [team] = accounts.teams;
   await seedFlags(stack, team, LOAD_FLAGS);
+  // Some exceptions wait for their source maps while services are killed.
+  const scripts = standin ? undefined : await stack.neighbour(join(import.meta.dirname, "scripts.mjs"));
   await stack.settle();
   begin = Date.now();
   // Longer than SDKs try, so that the run shows what the server does with everything.
-  const options = { attempts: 100_000, "max-delay-ms": 2000, grace: 90, resend: 0.02, "others-per-event": 0.01 };
+  const options = { attempts: 100_000, "max-delay-ms": 2000, grace: 90, resend: 0.02, "others-per-event": 0.01, ...(scripts && { scripts }) };
   const loading = generate(stack, team, directory, seed, [{ seconds: duration, from: RATE, to: RATE }], options);
   loading.catch(() => {});
   await sleep(3000);

@@ -30976,6 +30976,8 @@
           "events_stored",
           "events_skipped",
           "events_parked",
+          "exceptions_waiting",
+          "exceptions_waiting_seconds",
           "parked_files_damaged",
           "stopped",
           "records_lost",
@@ -31027,6 +31029,18 @@
             "format": "int64",
             "minimum": 0
           },
+          "exceptions_waiting": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Exceptions that wait on disk until their source maps are loaded, for some minutes at\nmost. Everything else goes on.",
+            "minimum": 0
+          },
+          "exceptions_waiting_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Since when the oldest of them does, in seconds, or 0.",
+            "minimum": 0
+          },
           "ingest": {
             "$ref": "#/components/schemas/Lag"
           },
@@ -31069,7 +31083,7 @@
           "parked_files_damaged": {
             "type": "integer",
             "format": "int64",
-            "description": "Files with such events of which some cannot be read any more, for example because the\ndisk lost data. These events are kept for 30 days in `ingest/parked`, in files with\nthe ending `damaged`.",
+            "description": "Files with events that are set aside or wait, of which some cannot be read any more,\nfor example because the disk lost data. These events are kept for 30 days in\n`ingest/parked` or `ingest/waiting`, in files with the ending `damaged`.",
             "minimum": 0
           },
           "records_lost": {

@@ -702,18 +702,25 @@ impl Symbols {
     }
 
     /// The maps for these scripts. An error means that Postgres or the files do not
-    /// answer, and that it should be tried again.
-    pub async fn load(&self, team: TeamId, scripts: &[ScriptRef]) -> Result<Maps, ApiError> {
+    /// answer, and that it should be tried again. `may_take_long`: also those that nobody has
+    /// read yet, and from the web. Otherwise their names are given back too.
+    pub async fn load(
+        &self,
+        team: TeamId,
+        scripts: &[ScriptRef],
+        may_take_long: bool,
+    ) -> Result<(Maps, HashSet<String>), ApiError> {
         let mut names = HashSet::new();
         for script in scripts {
             names.extend(script.chunk_id.clone());
             names.extend(script.url.clone());
         }
         if names.is_empty() {
-            return Ok(Maps::new());
+            return Ok(Default::default());
         }
         let known = self.known(team, &names).await?;
         let mut maps = Maps::new();
+        let mut open = HashSet::new();
         let mut held = 0;
         let mut known: Vec<_> = known.into_iter().collect();
         // Uploads first, as anybody can name scripts.
@@ -723,7 +730,13 @@ impl Symbols {
             if let (Some(key), true, None) = (&known.file_key, known.is_ready, &failure) {
                 let map = match held > MAX_HELD {
                     true => Err(missing("Too many large source maps at once")),
-                    false => self.map(team, key, known).await?,
+                    false => match self.map(team, key, known, may_take_long).await? {
+                        Some(map) => map,
+                        None => {
+                            open.insert(name.clone());
+                            continue;
+                        }
+                    },
                 };
                 held += map.as_ref().map_or(0, |map| map.size());
                 maps.insert(name.clone(), map);
@@ -744,10 +757,11 @@ impl Symbols {
             let has_chunk = script
                 .chunk_id
                 .as_ref()
-                .is_some_and(|id| maps.contains_key(id));
+                .is_some_and(|id| maps.contains_key(id) || open.contains(id));
             if let Some(url) = &script.url
                 && !has_chunk
                 && !maps.contains_key(url)
+                && !open.contains(url)
             {
                 wanted.insert(url.clone());
             }
@@ -755,7 +769,11 @@ impl Symbols {
         let waited = self.waited.get_with(team, Arc::default);
         wanted.retain(|url| !self.late.contains_key(&(team, url.clone())));
         if wanted.is_empty() || waited.load(Ordering::Relaxed) > MAX_WAIT {
-            return Ok(maps);
+            return Ok((maps, open));
+        }
+        if !may_take_long {
+            open.extend(wanted);
+            return Ok((maps, open));
         }
         let start = tokio::time::Instant::now();
         let end = start + FETCH_TIME;
@@ -791,7 +809,7 @@ impl Symbols {
         }
         let taken = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         waited.fetch_add(taken, Ordering::Relaxed);
-        Ok(maps)
+        Ok((maps, open))
     }
 
     async fn known(
@@ -841,13 +859,28 @@ impl Symbols {
         Ok(known)
     }
 
-    async fn map(&self, team: TeamId, key: &str, known: &Known) -> Result<Loaded, ApiError> {
+    /// `None`: it would take long.
+    async fn map(
+        &self,
+        team: TeamId,
+        key: &str,
+        known: &Known,
+        may_take_long: bool,
+    ) -> Result<Option<Loaded>, ApiError> {
         if let Some(map) = self.maps.get(key).await {
-            return Ok(map);
+            return Ok(Some(map));
+        }
+        if let Some(map) = self.quick(key).await? {
+            let map = Ok(Arc::new(map));
+            self.maps.insert(key.to_owned(), map.clone()).await;
+            return Ok(Some(map));
         }
         let waited = self.waited.get_with(team, Arc::default);
         if known.is_fetched && waited.load(Ordering::Relaxed) > MAX_WAIT {
-            return Ok(Err(missing("Reading the source maps took too long")));
+            return Ok(Some(Err(missing("Reading the source maps took too long"))));
+        }
+        if !may_take_long {
+            return Ok(None);
         }
         let start = tokio::time::Instant::now();
         let map = self.stored(key, known.size).await?;
@@ -856,13 +889,10 @@ impl Symbols {
             waited.fetch_add(taken, Ordering::Relaxed);
         }
         self.maps.insert(key.to_owned(), map.clone()).await;
-        Ok(map)
+        Ok(Some(map))
     }
 
     async fn stored(&self, key: &str, size: i64) -> Result<Loaded, ApiError> {
-        if let Some(map) = self.quick(key).await? {
-            return Ok(Ok(Arc::new(map)));
-        }
         let data = self.context.blobs.get(key, 0..size.max(0) as u64).await;
         let data = match data {
             Ok(data) => data,
@@ -986,7 +1016,7 @@ impl Symbols {
     }
 }
 
-fn missing(reason: &str) -> Missing {
+pub fn missing(reason: &str) -> Missing {
     Missing {
         reason: reason.to_owned(),
         may_be_plain: false,

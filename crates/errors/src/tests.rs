@@ -21,7 +21,7 @@ use uuid::Uuid;
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::process::{Item, Outcome, Processor};
+use crate::process::{Item, Outcome, Patience, Processor};
 use crate::symbols::{DSYM, ELF, HERMES_MAP, PROGUARD, pack, pack_as};
 
 const SCRIPT: &str = "function vendor(){} function app(){}";
@@ -121,12 +121,27 @@ impl Setup {
             timestamp,
             is_historical: false,
             properties: properties.to_string(),
+            patience: Patience::Later,
         }];
-        let outcomes = self.processor.process(self.team.id, &items).await;
-        match outcomes.unwrap().remove(0) {
+        let start = std::time::Instant::now();
+        let outcome = loop {
+            let outcomes = self.processor.process(self.team.id, &items).await;
+            match outcomes.unwrap().remove(0) {
+                Outcome::Waiting => {}
+                outcome => break outcome,
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(90),
+                "it never arrives"
+            );
+            while self.processor.is_loading(self.team.id) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        match outcome {
             Outcome::AsItWas => Some(properties.clone()),
             Outcome::Stored(text) => Some(serde_json::from_str(&text).unwrap()),
-            Outcome::Dropped => None,
+            Outcome::Dropped | Outcome::Waiting => None,
         }
     }
 
@@ -708,6 +723,7 @@ async fn many_small_frames() {
         uuid: Uuid::new_v4(),
         timestamp: Utc::now(),
         is_historical: false,
+        patience: Patience::Here,
         properties: event.to_string(),
     };
     let many: Vec<Item> = (0..100)
@@ -743,6 +759,7 @@ async fn an_exception_that_does_not_end() {
             uuid: Uuid::new_v4(),
             timestamp: Utc::now(),
             is_historical: false,
+            patience: Patience::Here,
             properties: json!({"$exception_list": [{"type": "E", "value": value}]}).to_string(),
         })
         .collect();
@@ -833,6 +850,7 @@ async fn long_names_for_many_frames() {
         uuid: Uuid::new_v4(),
         timestamp: Utc::now(),
         is_historical: false,
+        patience: Patience::Here,
         properties: event.to_string(),
     };
     let many: Vec<Item> = (0..8).map(|n| item(event(1 + n * 1900))).collect();
@@ -1107,6 +1125,74 @@ async fn source_maps_from_the_web() {
     }
 }
 
+/// The others go on while a map is loaded.
+#[tokio::test]
+async fn exceptions_wait_for_their_maps() {
+    let s = setup().await;
+    let server = MockServer::start().await;
+    for (name, text) in [
+        ("/a.js", format!("{SCRIPT}\n//# sourceMappingURL=a.js.map")),
+        ("/a.js.map", MAP.to_owned()),
+    ] {
+        let answer = ResponseTemplate::new(200).set_body_string(text);
+        let slow = answer.set_delay(Duration::from_secs(1));
+        Mock::given(path(name))
+            .respond_with(slow)
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let script = browser(&format!("{}/a.js", server.uri()), None);
+    let item = |event: &Value, patience: Patience| Item {
+        uuid: Uuid::now_v7(),
+        timestamp: Utc::now(),
+        is_historical: false,
+        properties: event.to_string(),
+        patience,
+    };
+    let issues = async || -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM error_issues WHERE team_id = $1")
+            .bind(s.team.id)
+            .fetch_one(&s.context.postgres)
+            .await
+            .unwrap()
+    };
+    let items = [
+        item(&script, Patience::Later),
+        item(&error("Other", "x"), Patience::Later),
+    ];
+    for _ in 0..2 {
+        let start = std::time::Instant::now();
+        let outcomes = s.processor.process(s.team.id, &items).await.unwrap();
+        assert!(start.elapsed() < Duration::from_millis(900));
+        assert!(matches!(
+            outcomes[..],
+            [Outcome::Waiting, Outcome::Stored(_)]
+        ));
+        assert_eq!(issues().await, 1);
+        assert!(s.processor.is_loading(s.team.id) && !s.processor.is_loading(s.other.id));
+    }
+    // One that cannot wait any more.
+    let over = [item(&script, Patience::Over)];
+    let over = s.processor.process(s.team.id, &over).await.unwrap();
+    let Outcome::Stored(over) = &over[0] else {
+        panic!("it is stored");
+    };
+    assert!(over.contains("did not arrive in time") && over.contains("$exception_issue_id"));
+
+    while s.processor.is_loading(s.team.id) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let outcomes = s.processor.process(s.team.id, &items).await.unwrap();
+    let Outcome::Stored(done) = &outcomes[0] else {
+        panic!("its map is there");
+    };
+    assert!(done.contains("src/app.js"), "{done}");
+    // One message for each issue: with the map, without it, and the other one, which came
+    // three times.
+    assert_eq!(names(&s.messages()), ["created"; 3]);
+}
+
 #[tokio::test]
 async fn resolved_and_suppressed_issues() {
     let s = setup().await;
@@ -1167,6 +1253,7 @@ async fn messages_about_issues() {
         uuid: Uuid::now_v7(),
         timestamp: at,
         is_historical: true,
+        patience: Patience::Here,
         properties: long.to_string(),
     };
     let done = s.processor.process(s.team.id, &[old]).await.unwrap();
@@ -1185,6 +1272,7 @@ async fn messages_about_issues() {
         uuid: Uuid::now_v7(),
         timestamp: at,
         is_historical: true,
+        patience: Patience::Here,
         properties: python("old").to_string(),
     };
     s.processor.process(s.team.id, &[again]).await.unwrap();
@@ -1365,6 +1453,7 @@ async fn stored_maps_are_read_once_and_not_all_together() {
         uuid: Uuid::now_v7(),
         timestamp: Utc::now(),
         is_historical: false,
+        patience: Patience::Here,
         properties: json!({"$exception_list": [{"type": "E", "value": "v",
             "stacktrace": {"type": "raw", "frames": frames}}]})
         .to_string(),
@@ -1448,6 +1537,7 @@ async fn rules_for_severity_and_tags() {
         uuid: Uuid::now_v7(),
         timestamp: Utc::now(),
         is_historical: false,
+        patience: Patience::Here,
         properties: body.to_string(),
     };
     let fresh = Processor::new(s.context.clone());
@@ -1798,6 +1888,7 @@ async fn nothing_changes_if_postgres_is_away() {
         uuid: Uuid::now_v7(),
         timestamp: Utc::now(),
         is_historical: false,
+        patience: Patience::Here,
         properties: python("buy").to_string(),
     }];
     let result = Processor::new(context).process(s.team.id, &items).await;

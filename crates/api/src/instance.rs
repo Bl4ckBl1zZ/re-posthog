@@ -422,6 +422,8 @@ fn log_metrics(text: &mut Text, log: &ServerLog) {
 fn ingest_metrics(text: &mut Text, metrics: &app_ingest::Metrics) {
     let gauges = [
         "events_parked",
+        "exceptions_waiting",
+        "exceptions_waiting_seconds",
         "last_batch_events",
         "last_batch_bytes",
         "last_batch_ms",

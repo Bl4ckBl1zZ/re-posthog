@@ -14,7 +14,7 @@ use app_core::event::{CapturedEvent, LogRecord as _};
 use app_core::jobs::{JobError, JobHandler, NewJob};
 use app_core::log::{Consumer, Start, Stream};
 use app_core::teams::Team;
-use app_core::testing::{RecordedJobs, context_with, new_team, seed, team};
+use app_core::testing::{MemoryBlobs, RecordedJobs, context_with, new_team, seed, team};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -31,7 +31,7 @@ use crate::deliver::Deliver;
 use crate::events;
 use crate::export;
 use crate::internal::InternalEvent;
-use crate::reader::Reader;
+use crate::reader::{Late, Reader};
 
 struct World {
     context: Context,
@@ -422,6 +422,80 @@ async fn an_event_that_ingestion_dropped_is_not_sent() {
     world.ingested().await;
     reader.step(true).await.unwrap();
     assert_eq!(world.take_jobs()[0].kind, "destinations.late");
+}
+
+/// The reader comes to it while its source map is loaded, and it is not stored yet.
+#[tokio::test]
+async fn an_exception_that_waited_is_sent_once() {
+    let mut world = World::new().await;
+    let directory = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let mut config = (*world.context.config).clone();
+    config.data_dir.clone_from(&directory);
+    world.context.config = Arc::new(config);
+    world.context.blobs = Arc::new(MemoryBlobs::default());
+    let server = MockServer::start().await;
+    Mock::given(path("/a.js"))
+        .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(2)))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let mut new = webhook(&server);
+    new["filters"] = json!({"events": [{"id": "$exception"}]});
+    let id = world.ok("POST", "destinations", new).await["id"].clone();
+    let sent = async || {
+        world.deliver(&id).await;
+        let all = server.received_requests().await.unwrap();
+        all.iter()
+            .filter(|one| one.method.as_str() == "POST")
+            .count()
+    };
+
+    let frame = json!({"platform": "web:javascript", "function": "a", "lineno": 1, "colno": 1,
+        "filename": format!("{}/a.js", server.uri())});
+    let properties = json!({"$exception_list": [{"type": "E", "value": "v",
+        "stacktrace": {"type": "raw", "frames": [frame]}}]});
+    world
+        .send_with(&["$exception"], false, &properties.to_string())
+        .await;
+    let options = app_ingest::Options {
+        interval: std::time::Duration::ZERO,
+        gather: std::time::Duration::ZERO,
+        ..app_ingest::Options::default()
+    };
+    let mut ingestion = app_ingest::Consumer::open(world.context.clone(), options).await;
+    let log = world.context.log.clone();
+    let waiting = async || app_ingest::metrics(&*log).await.exceptions_waiting;
+    ingestion.step().await;
+    assert_eq!(waiting().await, 1);
+    Reader::new(world.context.clone())
+        .step(false)
+        .await
+        .unwrap();
+    let jobs = world.take_jobs();
+    let late: Vec<_> = jobs
+        .iter()
+        .filter(|job| job.kind == "destinations.late")
+        .collect();
+    assert_eq!(late.len(), 1);
+    let run = async || {
+        let stop = CancellationToken::new();
+        Late.run(&world.context, late[0].payload.clone(), stop)
+            .await
+    };
+    assert!(matches!(run().await, Err(JobError::Retry(_))));
+    assert_eq!(sent().await, 0);
+
+    while waiting().await > 0 {
+        ingestion.step().await;
+    }
+    for _ in 0..2 {
+        run().await.unwrap();
+        assert_eq!(sent().await, 1);
+    }
+    let _ = std::fs::remove_dir_all(directory);
 }
 
 #[tokio::test]

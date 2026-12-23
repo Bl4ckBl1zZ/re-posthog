@@ -19,11 +19,14 @@ use uuid::Uuid;
 use crate::api::issues::Severity;
 use crate::attempts;
 use crate::fingerprint::{self, Fingerprint};
+use crate::loader::Loader;
 use crate::messages::{self, Change};
 use crate::releases::{self, Release, Wanted};
 use crate::rules::{self, Rule};
-use crate::stack::{self, Exception, Frame, Images, Kind, RawFrame, Spot, Stack, clean, shortened};
-use crate::symbols::{Maps, Missing, Symbols, choose};
+use crate::stack::{
+    self, Exception, Frame, Images, Kind, RawFrame, ScriptRef, Spot, Stack, clean, shortened,
+};
+use crate::symbols::{Maps, Missing, Symbols, choose, missing};
 
 pub const EVENT: &str = "$exception";
 const MAX_NAME: usize = 255;
@@ -71,11 +74,25 @@ pub struct Item {
     pub is_historical: bool,
     /// JSON.
     pub properties: String,
+    pub patience: Patience,
+}
+
+/// What to do about source maps that are not loaded yet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Patience {
+    /// Load them here, while everything else waits. For a batch that was stored in part
+    /// already, whose exceptions must come out as they did.
+    Here,
+    /// Load them meanwhile. The outcome is [`Outcome::Waiting`].
+    Later,
+    /// Go on without them.
+    Over,
 }
 
 pub struct Processor {
     context: Context,
-    symbols: Symbols,
+    symbols: Arc<Symbols>,
+    loader: Loader,
     frames: moka::sync::Cache<(TeamId, String), ()>,
     /// What rules gave to issues, so that it is not written with every event.
     tags: moka::sync::Cache<(Uuid, String), ()>,
@@ -143,6 +160,8 @@ pub enum Outcome {
     Stored(String),
     /// A rule or the status of its issue says that it is not stored.
     Dropped,
+    /// Its source maps are loaded now. Nothing has happened for it yet.
+    Waiting,
 }
 
 struct Issue {
@@ -176,8 +195,10 @@ fn without_nul(value: &mut Value) {
 
 impl Processor {
     pub fn new(context: Context) -> Self {
+        let symbols = Arc::new(Symbols::new(context.clone()));
         Self {
-            symbols: Symbols::new(context.clone()),
+            loader: Loader::new(symbols.clone()),
+            symbols,
             frames: moka::sync::Cache::builder()
                 .max_capacity(KNOWN_FRAMES)
                 .time_to_live(std::time::Duration::from_secs(12 * 60 * 60))
@@ -191,6 +212,12 @@ impl Processor {
             marked: moka::sync::Cache::new(KNOWN_FRAMES),
             context,
         }
+    }
+
+    /// Whether source maps of the project are loaded right now, so that asking again about
+    /// what waits has no use.
+    pub fn is_loading(&self, team: TeamId) -> bool {
+        self.loader.is_busy(team)
     }
 
     /// One outcome per item, in their order. Can be repeated.
@@ -302,7 +329,21 @@ impl Processor {
         let scripts = scripts.filter_map(|raw| raw.script());
         let scripts: HashSet<_> = scripts.collect();
         let scripts: Vec<_> = scripts.into_iter().collect();
-        let maps = self.symbols.load(team, &scripts).await?;
+        let is_here = items.iter().any(|item| item.patience == Patience::Here);
+        let (mut maps, open) = self.symbols.load(team, &scripts, is_here).await?;
+        if !open.is_empty() {
+            works.retain(|(at, work)| {
+                let mut wanted = work.open_scripts(&open).peekable();
+                if items[*at].patience != Patience::Later || wanted.peek().is_none() {
+                    return true;
+                }
+                self.loader.load(team, wanted);
+                outcomes[*at] = Outcome::Waiting;
+                false
+            });
+            let late = || Err(missing("The source map did not arrive in time"));
+            maps.extend(open.into_iter().map(|name| (name, late())));
+        }
         let wanted: Vec<Wanted> = works.iter().map(|(_, work)| work.release(&maps)).collect();
         let found = releases::find(&self.context.postgres, team, &wanted).await?;
         for ((_, work), release) in works.iter_mut().zip(found) {
@@ -791,6 +832,19 @@ impl Work {
             _ => None,
         });
         raw.flatten().map(|raw| RawFrame(raw, &self.images))
+    }
+
+    /// Those of its scripts whose maps have these names.
+    fn open_scripts(&self, open: &HashSet<String>) -> impl Iterator<Item = ScriptRef> {
+        let scripts = self.raw_frames().filter_map(|raw| raw.script());
+        scripts.filter_map(|script| {
+            let is_open = |name: &Option<String>| name.as_ref().is_some_and(|n| open.contains(n));
+            (is_open(&script.chunk_id) || is_open(&script.url)).then_some(ScriptRef {
+                line: 1,
+                column: 1,
+                ..script
+            })
+        })
     }
 
     /// Before the stacks are resolved.

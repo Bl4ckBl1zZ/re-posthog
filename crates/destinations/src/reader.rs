@@ -195,11 +195,13 @@ impl Reader {
                 true => refs,
                 false => {
                     let active = self.active.get(&team).map(Vec::as_slice);
+                    // Before looking for them: whatever goes on in the meantime, it is stored
+                    // before it is not set aside any more.
+                    let metrics = app_ingest::metrics(&*self.context.log).await;
                     let missing =
                         enqueue(&self.context, team, active.unwrap_or_default(), refs).await?;
                     // Otherwise ingestion dropped them on purpose.
-                    let metrics = app_ingest::metrics(&*self.context.log).await;
-                    match metrics.events_parked > 0 {
+                    match metrics.events_parked + metrics.exceptions_waiting > 0 {
                         true => missing,
                         false => vec![],
                     }
