@@ -57,6 +57,17 @@ export class ComposeStack implements Running {
     await this.ready("app", 120);
   }
 
+  /** The app with nothing on its disk, also nothing that it cannot get past. The databases stay. */
+  async emptyApp() {
+    await compose("rm", "--stop", "--force", "app");
+    await run("docker", ["volume", "rm", "-f", `${project}_app-data`]);
+    await compose("up", "-d");
+    // Without this it takes no events, as somebody could have lost the volume.
+    await until("the app gives up the old log", 60, () => run("docker", ["exec", name("app"), "/analytics", "log", "accept"]).then(() => true, () => false));
+    await this.restart("app");
+    await this.ready("app", 120);
+  }
+
   /** In the network of the app, where this machine can reach it without the port that is published. */
   async address(service: Service): Promise<string> {
     const text = await run("docker", ["inspect", "-f", `{{with index .NetworkSettings.Networks "${project}_web"}}{{.IPAddress}}{{end}}`, name(service)]);
