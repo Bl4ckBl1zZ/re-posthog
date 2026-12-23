@@ -251,13 +251,16 @@ async fn deliver(context: &Context, id: Uuid) -> Result<(), JobError> {
     let team = TeamId(subscription.team_id);
     let mut sections = vec![];
     let mut snapshot = vec![];
-    for id in &content.insights {
+    for insight_id in &content.insights {
         const ONE: &str = concat!(
             "SELECT ",
             insight_columns!(),
             " FROM insights i WHERE i.id = $1 AND i.deleted_at IS NULL"
         );
-        let insight = sqlx::query_as(ONE).bind(id).fetch_optional(pool).await;
+        let insight = sqlx::query_as(ONE)
+            .bind(insight_id)
+            .fetch_optional(pool)
+            .await;
         let insight: Option<Insight> = insight.map_err(retry)?;
         // Somebody has just deleted it.
         let Some(insight) = insight else {
