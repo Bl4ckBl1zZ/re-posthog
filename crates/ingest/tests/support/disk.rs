@@ -15,7 +15,7 @@ use app_core::log::{
 };
 use app_core::persons::{
     GroupChange, ImportReport, ImportedPerson, Merge, MergeKind, Person, PersonChange,
-    PersonResult, PersonStore, Properties, Unread,
+    PersonResult, PersonStore, Properties,
 };
 use app_core::testing::{MemoryLog, MemoryPersons};
 use async_trait::async_trait;
@@ -374,7 +374,7 @@ fn write(change: &PersonChange) -> Value {
         "source": merge.map(|merge| &merge.source),
         "force": merge.is_some_and(|merge| merge.kind == MergeKind::Force),
         "set": change.set, "set_once": change.set_once, "unset": change.unset,
-        "unread": change.unread.as_ref().map(|unread| (&unread.set, &unread.set_once, &unread.unset)),
+        "unread": change.unread,
     })
 }
 
@@ -399,13 +399,7 @@ fn read(json: &Value) -> PersonChange {
         set: serde_json::from_value(get("set")).unwrap(),
         set_once: serde_json::from_value(get("set_once")).unwrap(),
         unset: serde_json::from_value(get("unset")).unwrap(),
-        unread: serde_json::from_value::<Option<(String, String, String)>>(get("unread"))
-            .unwrap()
-            .map(|(set, set_once, unset)| Unread {
-                set,
-                set_once,
-                unset,
-            }),
+        unread: serde_json::from_value(get("unread")).unwrap(),
     }
 }
 

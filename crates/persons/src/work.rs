@@ -529,7 +529,7 @@ impl Work {
         self.persons[person].uuid
     }
 
-    /// The change must be clean: see [`clean_change`].
+    /// The change must be clean: see [`clean_change`]. If it is not read, it is too large for that.
     pub(crate) fn apply(&mut self, change: &PersonChange) -> PersonResult {
         let own = change.distinct_id.as_str();
         let known = self.persons.len();
@@ -555,7 +555,7 @@ impl Work {
             self.persons[person].changed = true;
         }
         let forced = is_new || change.identify || change.merge.is_some() || change.force;
-        let too_large = self.update(person, change, forced);
+        let too_large = change.unread.is_some() || self.update(person, change, forced);
         if is_new {
             // The event cannot choose it.
             let creator = Value::from(change.event_uuid.to_string());
@@ -1272,13 +1272,13 @@ pub(crate) struct Need<'a> {
 }
 
 /// About what the properties of a row take in memory, divided by [`WEIGHT`], and at least their
-/// text. They are not read for it.
+/// text. They are not read for it. With `OFFSET 0` the text is made only once.
 ///
 /// [`WEIGHT`]: crate::text::WEIGHT
 pub(crate) const TEXT_SIZE: &str = "(SELECT octet_length(text)
     + 49 * (octet_length(text) - octet_length(replace(text, '{', '')))
     + 10 * (octet_length(text) - octet_length(replace(text, '[', '')))
-    FROM (SELECT properties::text) AS row (text))::bigint";
+    FROM (SELECT properties::text OFFSET 0) AS row (text))::bigint";
 
 pub(crate) fn clean_change(change: PersonChange) -> PersonChange {
     let mut merge = change.merge;

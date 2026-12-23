@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use app_core::persons::{
     GroupChange, ImportedPerson, MAX_PROPERTIES_BYTES, MergeKind, MergeRefusal, PersonMode,
-    PersonResult, PersonStore, Room, person_uuid,
+    PersonResult, PersonStore, Room, Unread, person_uuid,
 };
 use app_core::testing::check_person_store_contract;
 use serde_json::{Value, json};
@@ -782,5 +782,26 @@ async fn persons_with_large_changes_are_saved_in_parts() {
     let results = setup.apply(vec![last]).await;
     assert!(results[0].too_large);
     assert_eq!(setup.now("p1").await.unwrap().1["n"], 1);
+    setup.finish().await;
+}
+
+/// Nobody reads it, but its merge counts, and so do the changes around it.
+#[tokio::test]
+async fn a_change_that_is_too_large_to_be_read_still_merges() {
+    let setup = Setup::new().await;
+    let mut large = merge("user", 2, "anon", MergeKind::Safe);
+    large.unread = Some(Unread::TooLarge);
+    let changes = vec![
+        change("anon", 1, json!({"a": 1})),
+        large,
+        change("anon", 3, json!({"b": 2})),
+    ];
+    let results = setup.apply(changes).await;
+    let too_large: Vec<_> = results.iter().map(|result| result.too_large).collect();
+    assert_eq!(too_large, [false, true, false]);
+    assert_eq!(results[0].person_id, results[1].person_id);
+    assert_eq!(results[1].properties["a"], 1);
+    let (_, now) = setup.now("user").await.unwrap();
+    assert_eq!((&now["a"], &now["b"]), (&json!(1), &json!(2)));
     setup.finish().await;
 }

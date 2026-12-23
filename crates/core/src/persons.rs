@@ -73,34 +73,44 @@ pub struct PersonChange {
     pub set_once: Properties,
     pub unset: Vec<String>,
     /// If it is there, `set`, `set_once` and `unset` are empty, and [`PersonChange::read`] gives
-    /// them.
+    /// them, unless it is too large.
     pub unread: Option<Unread>,
 }
 
 /// What an event sets, as JSON objects, and the list of what it removes. Small values take up to a hundred times the memory of
 /// their text, and a batch can be full of them. So a large change stays a text until its person
 /// is worked on, one after the other.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unread {
-    pub set: String,
-    pub set_once: String,
-    pub unset: String,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Unread {
+    Text {
+        set: String,
+        set_once: String,
+        unset: String,
+    },
+    /// Reading it alone would fill the memory, and no person can hold it. The person stays as it
+    /// is, apart from merges, and the result says so.
+    TooLarge,
 }
 
 impl PersonChange {
-    /// The same change with everything read.
+    /// The same change with everything read, unless it is [`Unread::TooLarge`].
     #[must_use]
     pub fn read(&self) -> Self {
-        let Some(unread) = &self.unread else {
+        let Some(Unread::Text {
+            set,
+            set_once,
+            unset,
+        }) = &self.unread
+        else {
             return self.clone();
         };
-        let set = read_object(&unread.set);
-        let mut set_once = read_object(&unread.set_once);
+        let set = read_object(set);
+        let mut set_once = read_object(set_once);
         set_once.retain(|key, _| !set.contains_key(key));
         Self {
             distinct_id: self.distinct_id.clone(),
             merge: self.merge.clone(),
-            unset: serde_json::from_str(&unread.unset).unwrap_or_default(),
+            unset: serde_json::from_str(unset).unwrap_or_default(),
             set,
             set_once,
             unread: None,

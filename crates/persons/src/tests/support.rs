@@ -229,7 +229,7 @@ pub fn merge(distinct_id: &str, second: i64, source: &str, kind: MergeKind) -> P
 pub fn unread(change: PersonChange) -> PersonChange {
     let text = |properties: &Properties| serde_json::to_string(properties).unwrap();
     PersonChange {
-        unread: Some(Unread {
+        unread: Some(Unread::Text {
             set: text(&change.set),
             set_once: text(&change.set_once),
             unset: serde_json::to_string(&change.unset).unwrap(),

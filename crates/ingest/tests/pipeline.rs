@@ -11,6 +11,7 @@ use std::sync::atomic::{
 };
 use std::time::Duration;
 
+use app_core::event::CapturedEvent;
 use app_core::log::{DurableLog, Start, Stream};
 use app_ingest::Options;
 use futures::StreamExt;
@@ -351,44 +352,89 @@ async fn a_batch_can_need_several_inserts() {
         .await;
 }
 
+/// The most memory that was needed to work off these events, in megabytes. They are in the log
+/// before the consumer starts, as after a restart.
+async fn peak_of(world: &World, events: Vec<CapturedEvent>) -> usize {
+    append(&*world.context.log, &events).await;
+    drop(events);
+    std::fs::write("/proc/self/clear_refs", "5").unwrap();
+    drain(&world.context, fast()).await;
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find(|line| line.starts_with("VmHWM"));
+    let kilobytes = line.unwrap().split_whitespace().nth(1).unwrap();
+    let peak = kilobytes.parse::<usize>().unwrap() / 1024;
+    println!("{peak} MB");
+    peak
+}
+
+/// A list of small objects as text. As values, the test itself would fill the memory.
+fn small_values(bytes: usize) -> String {
+    format!("[{}0]", r#"{"":0},"#.repeat(bytes / 7))
+}
+
+fn with_text(mut event: CapturedEvent, properties: String) -> CapturedEvent {
+    event.properties = serde_json::value::RawValue::from_string(properties).unwrap();
+    event
+}
+
 /// Ten kilobytes once they are packed. They took 1.1 GB, again after each start, and nobody's
 /// events were stored any more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn small_values_in_the_log_do_not_fill_the_memory() {
-    let peak = || {
-        let status = std::fs::read_to_string("/proc/self/status").unwrap();
-        let line = status.lines().find(|line| line.starts_with("VmHWM"));
-        let kilobytes = line.unwrap().split_whitespace().nth(1).unwrap();
-        kilobytes.parse::<usize>().unwrap() / 1024
-    };
     let world = world(|_| {}).await;
-    let list = Value::from(vec![json!({"": 0}); 100_000]);
+    let list = small_values(740_000);
     let events = (0..8).map(|n| {
-        let properties = match n % 4 {
-            0 => json!({"$set": {"a": list}}),
-            1 => json!({"$set_once": {"a": list}}),
-            2 => json!({"$unset": list}),
-            _ => json!({"$group_type": "company", "$group_key": "a", "$group_set": {"a": list}}),
+        let (name, properties) = match n % 4 {
+            0 => ("$set", format!(r#"{{"$set":{{"a":{list}}}}}"#)),
+            1 => ("$set", format!(r#"{{"$set_once":{{"a":{list}}}}}"#)),
+            2 => ("$set", format!(r#"{{"$unset":{list}}}"#)),
+            _ => {
+                let group = r#""$group_type":"company","$group_key":"a""#;
+                let properties = format!(r#"{{{group},"$group_set":{{"a":{list}}}}}"#);
+                ("$groupidentify", properties)
+            }
         };
-        let name = if n % 4 == 3 { "$groupidentify" } else { "$set" };
-        event(&world.team, name, &format!("user-{n}"), n, &properties)
+        let event = event(&world.team, name, &format!("user-{n}"), n, &json!({}));
+        with_text(event, properties)
     });
     let mut events: Vec<_> = events.collect();
-    drop(list);
     let small = json!({"$set": {"b": 1}});
     events.push(event(&world.team, "$set", "user-0", 8, &small));
-    append(&*world.context.log, &events).await;
-    std::fs::write("/proc/self/clear_refs", "5").unwrap();
-    let before = peak();
-    drain(&world.context, fast()).await;
-    let after = peak();
-    println!("{before} MB before, at most {after} MB");
-    assert!(after < 500, "{before} MB before, then {after} MB");
+    let peak = peak_of(&world, events).await;
+    assert!(peak < 500, "{peak} MB");
     assert_eq!(stored(&world.context, &world.team).await.len(), 9);
     let person = world.context.persons.person(world.team.id, "user-0").await;
     let properties = person.unwrap().unwrap().properties;
     assert_eq!(properties["b"], 1);
     assert!(!properties.contains_key("a"), "over the limit of a person");
+}
+
+/// Capture takes AI events of up to 12 MB, and one alone would become more than a gigabyte.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn small_values_of_an_ai_event_do_not_fill_the_memory() {
+    let world = world(|_| {}).await;
+    let list = small_values(11_900_000);
+    let ai = |n, properties: String| {
+        let event = event(&world.team, "$ai_generation", "user", n, &json!({}));
+        with_text(event, format!(r#"{{"$ai_model":"m",{properties}}}"#))
+    };
+    let events = vec![
+        event(&world.team, "$set", "user", 0, &json!({"$set": {"b": 1}})),
+        ai(1, format!(r#""$set":{{"a":{list}}}"#)),
+        ai(2, format!(r#""$set_once":{{"a":{list}}}"#)),
+        ai(3, format!(r#""$unset":{list}"#)),
+        event(&world.team, "$set", "user", 4, &json!({"$set": {"c": 1}})),
+    ];
+    let peak = peak_of(&world, events).await;
+    assert!(peak < 600, "{peak} MB");
+    let person = world.context.persons.person(world.team.id, "user").await;
+    let properties = person.unwrap().unwrap().properties;
+    assert_eq!((&properties["b"], &properties["c"]), (&json!(1), &json!(1)));
+    assert!(!properties.contains_key("a"));
+    // The events are all there, and show the person.
+    let rows = stored(&world.context, &world.team).await;
+    assert_eq!(rows.len(), 5);
+    assert!(rows.iter().all(|row| row.person_properties()["b"] == 1));
 }
 
 /// Changes that stay a text until their person is worked on, between others of the same person.

@@ -10,7 +10,7 @@ use app_core::ids::{ProjectId, TeamId};
 use app_core::json::weight;
 use app_core::persons::{
     GroupChange, ImportReport, ImportedPerson, MAX_PROPERTIES_BYTES, Person, PersonChange,
-    PersonResult, PersonStore, Properties, Room,
+    PersonResult, PersonStore, Properties, Room, Unread,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -319,8 +319,10 @@ fn needs(change: &PersonChange) -> Need<'_> {
     let source = source.map(|merge| merge.source.as_str());
     let source = source.filter(|source| !is_illegal(source));
     let own = Some(change.distinct_id.as_str()).filter(|id| !is_long(id));
-    let adds = change.unread.as_ref();
-    let adds = adds.map_or(0, |unread| weight(&unread.set) + weight(&unread.set_once));
+    let adds = match &change.unread {
+        Some(Unread::Text { set, set_once, .. }) => weight(set) + weight(set_once),
+        _ => 0,
+    };
     Need {
         ids: own.into_iter().chain(source).collect(),
         adds: adds / WEIGHT,

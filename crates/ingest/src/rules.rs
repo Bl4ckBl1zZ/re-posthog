@@ -321,7 +321,7 @@ pub struct Built {
     pub session_id: String,
     /// Applied on top of the person's properties in the row, because an event shows
     /// what it sets, also if that was changed before it was stored.
-    /// JSON, since those of a whole batch are held at once.
+    /// JSON, since those of a whole batch are held at once. Empty if it is too large for a person.
     pub set: String,
     /// `None`: the event stays without a person, or only reads it.
     pub change: Option<PersonChange>,
@@ -339,6 +339,10 @@ pub struct Built {
 /// Bytes in memory from which a change stays a text: see [`Unread`]. A batch has at most 10,000
 /// events, so what is read early has a limit too.
 const HEAVY: usize = 8 << 10;
+
+/// Bytes in memory from which a change is never read. More than the largest person takes, so it
+/// could not be stored. AI events can have 12 MB, which would become a gigabyte.
+const TOO_LARGE: usize = 96 << 20;
 
 /// What [`build`] needs besides the event.
 pub struct Surroundings<'a> {
@@ -420,11 +424,6 @@ pub fn build<'a>(
             }
         }
     }
-    let unset = if changes_person {
-        unset_keys(&properties)
-    } else {
-        vec![]
-    };
     if !changes_person {
         let keys = ["$set", "$set_once", "$unset"];
         for key in &keys[..if reads_person { 2 } else { 3 }] {
@@ -455,6 +454,15 @@ pub fn build<'a>(
     });
 
     let set_json = set.to_json();
+    let once_json = set_once.to_json();
+    let unset_weight = properties.get("$unset").map_or(0, weight);
+    let set_weight = weight(&set_json) + weight(&once_json) + unset_weight;
+    let is_too_large = set_weight > TOO_LARGE;
+    let unset = if changes_person && !is_too_large {
+        unset_keys(&properties)
+    } else {
+        vec![]
+    };
     let has_change = !event.skip_person_processing && !reads_person;
     let change = has_change.then(|| {
         let merge = process
@@ -466,20 +474,19 @@ pub fn build<'a>(
         let identify = merge.as_ref().is_some_and(|merge| {
             merge.source != distinct_id && is_id(&merge.source) && is_id(&distinct_id)
         });
-        let once_json = set_once.to_json();
-        let unset_json = serde_json::to_string(&unset).unwrap_or_default();
-        let is_heavy = weight(&set_json) + weight(&once_json) + weight(&unset_json) > HEAVY;
-        let (set, mut once, unset, unread) = match is_heavy {
-            false => (set.to_properties(), set_once.to_properties(), unset, None),
-            true => {
-                let (set, set_once) = (set_json.clone(), once_json);
-                let unread = Unread {
-                    set,
-                    set_once,
-                    unset: unset_json,
-                };
-                (Properties::new(), Properties::new(), vec![], Some(unread))
-            }
+        let nothing = || (Properties::new(), Properties::new(), vec![]);
+        let ((set, mut once, unset), unread) = if is_too_large {
+            (nothing(), Some(Unread::TooLarge))
+        } else if set_weight > HEAVY {
+            let unread = Unread::Text {
+                set: set_json.clone(),
+                set_once: once_json,
+                unset: serde_json::to_string(&unset).unwrap_or_default(),
+            };
+            (nothing(), Some(unread))
+        } else {
+            let read = (set.to_properties(), set_once.to_properties(), unset);
+            (read, None)
         };
         once.retain(|key, _| !set.contains_key(key));
         PersonChange {
@@ -523,7 +530,10 @@ pub fn build<'a>(
         properties: properties.to_json(),
         elements_chain,
         groups,
-        set: set_json,
+        set: match is_too_large {
+            true => "{}".into(),
+            false => set_json,
+        },
         has_person: change.is_some(),
         reads_person,
         person_opt_out: rules.person_processing_opt_out,
@@ -704,9 +714,11 @@ fn add_groups(
     let (kind, key) = (given("$group_type")?, given("$group_key")?);
     let set = object_in(properties, "$group_set");
     let json = set.to_json();
-    let (set, unread) = match weight(&json) > HEAVY {
-        true => (Properties::new(), Some(json)),
-        false => (set.to_properties(), None),
+    let (set, unread) = match weight(&json) {
+        // The group is there, but gets nothing.
+        TOO_LARGE.. => (Properties::new(), None),
+        HEAVY.. => (Properties::new(), Some(json)),
+        _ => (set.to_properties(), None),
     };
     Some(GroupChange {
         type_index: index(&text_of(kind))?,

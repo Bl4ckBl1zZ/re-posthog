@@ -214,7 +214,8 @@ pub(crate) const WEIGHT: usize = 13;
 
 /// A value that takes more memory than this can count as more than its text.
 const HEAVY: usize = 64 << 10;
-/// From how many bytes of memory for each byte of text it does. Lists of ordinary objects take less.
+/// From how many bytes of memory for each byte of text it does. Most lists of objects take
+/// less.
 const MAX_WEIGHT: usize = 40;
 
 /// Bytes of one property in JSON text. They add up, so a total can be kept current. Values like

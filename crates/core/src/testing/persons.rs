@@ -115,7 +115,7 @@ impl State {
         for key in unset {
             properties.remove(&key);
         }
-        let too_large = too_large(&properties);
+        let too_large = change.unread.is_some() || too_large(&properties);
         if !too_large {
             person.properties = properties;
         }

@@ -181,12 +181,16 @@ async fn measure_small_values() {
         for persons in [1, 8] {
             let list = vec![value; (1 << 20) / (value.len() + 1)].join(",");
             let changes = (0..8).map(|n| PersonChange {
-                unread: Some(Unread {
+                unread: Some(Unread::Text {
                     set: format!("{{\"a\":[{list}]}}"),
                     set_once: "{}".into(),
                     unset: "[]".into(),
                 }),
-                ..change(&format!("{value}-{persons}-{}", n % persons), n as i64, json!({}))
+                ..change(
+                    &format!("{value}-{persons}-{}", n % persons),
+                    n as i64,
+                    json!({}),
+                )
             });
             let changes = changes.collect();
             std::fs::write("/proc/self/clear_refs", "5").unwrap();
