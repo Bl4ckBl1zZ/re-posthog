@@ -726,6 +726,70 @@ async fn links_tags_files_and_other_ways_in() {
 }
 
 /// Weeks can pass between the first copy and the last one.
+/// One bad value costs one row, and not the copy. What an earlier run has brought stays.
+#[tokio::test]
+async fn a_value_that_does_not_fit_costs_one_row() {
+    let fixture = Fixture::new("copy_bad_value").await;
+    // As a fork could have it, so that the source can hold what we cannot.
+    fixture
+        .sql(
+            "ALTER TABLE posthog_dashboard ALTER created_at TYPE text USING to_char(created_at, 'YYYY-MM-DD\"Z\"'); \
+             INSERT INTO posthog_dashboard (id, team_id, name, created_at) VALUES \
+             (901, 1, 'one', '2025-01-01Z'), (902, 1, 'two', '2025-01-01Z'), (903, 1, 'three', '2025-01-01Z')",
+        )
+        .await;
+    checked(&fixture).await;
+    copied(&fixture).await;
+    let sql = "SELECT name FROM dashboards WHERE id > 900 ORDER BY id";
+    let names = async || -> Vec<String> {
+        let rows = rows(&fixture, sql).await;
+        let rows = rows.as_array().unwrap().iter();
+        rows.map(|row| row["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(names().await, ["one", "two", "three"]);
+
+    fixture
+        .sql(
+            "UPDATE posthog_dashboard SET name = name || ' new' WHERE id > 900; \
+             UPDATE posthog_dashboard SET created_at = '2025-13-45Z' WHERE id = 902; \
+             DELETE FROM posthog_dashboard WHERE id = 903; \
+             INSERT INTO posthog_dashboard (id, team_id, name, created_at) VALUES \
+             (904, 1, 'four', '2025-01-01Z'), (905, 1, 'never', 'no time')",
+        )
+        .await;
+    let said = async || -> Vec<String> {
+        let report = copied(&fixture).await.report();
+        let list = report["findings"].as_array().unwrap().iter();
+        let list = list.filter(|one| one["entity"] == "dashboards");
+        list.map(|one| format!("{} {} {}", one["severity"], one["reason"], one["count"]))
+            .collect()
+    };
+    let found = said().await;
+    let has = |found: &[String], start: &str, part: &str| {
+        let mut found = found.iter();
+        found.any(|one| one.starts_with(start) && one.contains(part))
+    };
+    assert!(
+        found.iter().any(|one| one.starts_with("\"blocker\"")
+            && one.contains("cannot store")
+            && one.ends_with(" 2")),
+        "{found:#?}"
+    );
+    assert!(
+        has(&found, "\"warning\"", "nothing was removed"),
+        "{found:#?}"
+    );
+    // The second one is as it was, and nothing was removed on a list with gaps.
+    assert_eq!(names().await, ["one new", "two", "three", "four"]);
+
+    let repair = "UPDATE posthog_dashboard SET created_at = '2025-01-01Z' WHERE id IN (902, 905)";
+    fixture.sql(repair).await;
+    let found = said().await;
+    assert!(!has(&found, "\"blocker\"", "cannot store"), "{found:#?}");
+    assert_eq!(names().await, ["one new", "two new", "four", "never"]);
+}
+
 /// Everybody who has the public token can send this, so it must not stop a migration.
 #[tokio::test]
 async fn properties_of_any_depth_are_copied() {

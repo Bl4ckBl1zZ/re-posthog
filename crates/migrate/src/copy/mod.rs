@@ -405,11 +405,11 @@ impl Copy<'_> {
         at.page > 0 && at.after.is_none()
     }
 
-    fn unit(at: &mut At, next: Option<Cursor>, sums: Sums, unreadable: i64) -> (UnitId, Unit) {
+    fn unit(at: &mut At, next: Option<Cursor>, sums: Sums) -> (UnitId, Unit) {
         at.page += 1;
         let unit = Unit {
             cursor: Some(json!({
-                "next": next, "refused": sums.refused, "unreadable": unreadable
+                "next": next, "refused": sums.refused, "unreadable": sums.unreadable
             })),
             read: sums.read,
             written: sums.written,
@@ -430,7 +430,7 @@ impl Copy<'_> {
         sums: Sums,
         notes: Notes,
     ) -> Result<bool, CopyError> {
-        let (id, unit) = Self::unit(at, next, sums, 0);
+        let (id, unit) = Self::unit(at, next, sums);
         let findings = notes.findings(at.entity);
         self.target.save(&id, &unit, STEP, &findings).await?;
         Ok(at.after.is_some())
@@ -599,7 +599,8 @@ impl Copy<'_> {
             .await?;
         sums.read += unreadable;
         sums.skipped += unreadable;
-        let (id, unit) = Self::unit(at, page.next, sums, unreadable);
+        sums.unreadable += unreadable;
+        let (id, unit) = Self::unit(at, page.next, sums);
         let findings = notes.findings(at.entity);
         self.target
             .save_in(&mut transaction, &id, &unit, STEP, &findings)
@@ -684,7 +685,7 @@ impl Copy<'_> {
                     &mut notes,
                 )
                 .await?;
-            let (id, unit) = Self::unit(&mut at, None, sums, 0);
+            let (id, unit) = Self::unit(&mut at, None, sums);
             let findings = notes.findings(entity);
             self.target
                 .save_in(&mut transaction, &id, &unit, STEP, &findings)

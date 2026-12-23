@@ -548,7 +548,7 @@ pub async fn overrides(copy: &Copy<'_>) -> Result<(), CopyError> {
             read: page.rows.len() as i64,
             written: found,
             skipped: page.rows.len() as i64 - found,
-            refused: 0,
+            ..Sums::default()
         };
         if sums.skipped > 0 {
             let reason = "kept values of flags belong to persons that were deleted, or to no \

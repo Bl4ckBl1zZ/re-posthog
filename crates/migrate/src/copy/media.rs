@@ -109,7 +109,7 @@ pub async fn copy(copy: &Copy<'_>) -> Result<(), CopyError> {
         let sums = writer
             .write(&mut transaction, &MEDIA, made, &mut notes)
             .await?;
-        let (id, unit) = Copy::unit(&mut at, page.next, sums, 0);
+        let (id, unit) = Copy::unit(&mut at, page.next, sums);
         let findings = notes.findings(MEDIA.entity);
         let saved = copy
             .target

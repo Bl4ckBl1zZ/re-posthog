@@ -188,6 +188,8 @@ impl Notes {
 pub struct Sums {
     /// Rows that the target did not allow, maybe because of one that is gone at the source.
     pub refused: i64,
+    /// Of an earlier run they can still be here, and must not be taken for gone.
+    pub unreadable: i64,
     pub read: i64,
     pub written: i64,
     pub skipped: i64,
@@ -250,6 +252,8 @@ fn refused(error: &sqlx::Error) -> bool {
 
 const TAKEN: &str = "were not copied: the new instance does not allow them, since something else \
                      there has the same unique value, or a value is out of range";
+const BAD: &str = "hold a value that the new instance cannot store, such as a number or a time out \
+                   of range. They were not copied. Repair them at the source";
 const EDITED: &str = "were changed on both sides after the last copy. The change at the new \
                       instance stays, and that of the source was not copied";
 const REPLACED: &str = "were changed on both sides. The clients were back at the old instance, so \
@@ -301,19 +305,16 @@ impl Writer<'_> {
             }
         }
         let mut good: Vec<bool> = made.iter().map(|one| !one.rows.is_empty()).collect();
-        let table = quoted(target.table);
-        // As the target would show them: the same numbers, times and order of keys.
-        let sql = format!(
-            "SELECT e.n - 1, to_jsonb(r)::text FROM jsonb_array_elements($1) WITH ORDINALITY e (v, n), \
-             LATERAL jsonb_populate_record(null::{table}, e.v) r ORDER BY e.n"
-        );
-        let normal: Vec<(i64, String)> = sqlx::query_as(AssertSqlSafe(sql))
-            .bind(Value::Array(all.clone()))
-            .fetch_all(&mut *db)
-            .await?;
         let mut rows: Vec<(usize, String, Row)> = Vec::new();
-        for (n, text) in normal {
-            let n = usize::try_from(n).unwrap_or_default();
+        for (n, text) in normal(db, target, &all).await?.into_iter().enumerate() {
+            let Some(text) = text else {
+                if good[from[n]] {
+                    good[from[n]] = false;
+                    sums.unreadable += 1;
+                    notes.add(Severity::Blocker, "", BAD, &made[from[n]].id);
+                }
+                continue;
+            };
             // Only the columns that we write.
             let wanted = all[n].as_object();
             let mut row = parse(&text)?;
@@ -578,6 +579,54 @@ impl Writer<'_> {
         .execute(&mut *db)
         .await?;
         Ok(gone.len())
+    }
+}
+
+/// The rows as the target would show them: the same numbers, times and order of keys. None:
+/// it cannot store a value of this one. Writes nothing.
+async fn normal(
+    db: &mut PgConnection,
+    target: &Target,
+    rows: &[Value],
+) -> Result<Vec<Option<String>>, CopyError> {
+    if let Some(all) = normal_all(db, target, rows).await? {
+        return Ok(all.into_iter().map(Some).collect());
+    }
+    // Each on its own, to keep the others.
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let found = normal_all(db, target, std::slice::from_ref(row)).await?;
+        out.push(found.and_then(|mut found| found.pop()));
+    }
+    Ok(out)
+}
+
+/// None: one of them has a bad value.
+async fn normal_all(
+    db: &mut PgConnection,
+    target: &Target,
+    rows: &[Value],
+) -> Result<Option<Vec<String>>, CopyError> {
+    let sql = format!(
+        "SELECT to_jsonb(r)::text FROM jsonb_array_elements($1) WITH ORDINALITY e (v, n), \
+         LATERAL jsonb_populate_record(null::{}, e.v) r ORDER BY e.n",
+        quoted(target.table)
+    );
+    let mut inner = db.begin().await?;
+    let found = sqlx::query_scalar(AssertSqlSafe(sql))
+        .bind(Value::Array(rows.to_vec()))
+        .fetch_all(&mut *inner)
+        .await;
+    match found {
+        Ok(found) => {
+            inner.commit().await?;
+            Ok(Some(found))
+        }
+        Err(error) if refused(&error) => {
+            inner.rollback().await?;
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
     }
 }
 
