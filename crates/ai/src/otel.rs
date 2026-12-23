@@ -18,6 +18,8 @@ use serde_json::{Map, Value, json};
 use utoipa_axum::router::OpenApiRouter;
 use uuid::Uuid;
 
+use crate::{json_values, parse_text};
+
 /// Of the body as it was sent.
 const SENT_BYTES: usize = 4 * 1024 * 1024;
 const DECODED_BYTES: usize = 25 * 1024 * 1024;
@@ -28,7 +30,7 @@ const LIMITS: UploadLimits = UploadLimits {
     decoded: DECODED_BYTES,
     copies: 4,
 };
-/// Of attributes and what is in them. Each takes about 100 bytes, and can be sent in 2.
+/// Of attributes and what is in them, and as many again in the JSON of texts. Each takes about 100 bytes, and can be sent in 2.
 const MAX_VALUES: usize = 300_000;
 const MAX_SPANS: usize = 1000;
 const MAX_AI_SPANS: usize = 100;
@@ -283,9 +285,10 @@ fn records(
         from_proto(body)?
     };
     let mut bytes = 0;
+    let mut left = MAX_VALUES;
     let mut records = vec![];
     for (resource, span) in spans {
-        let Some(event) = event(token, &resource, span, now) else {
+        let Some(event) = event(token, &resource, span, now, &mut left) else {
             continue;
         };
         if records.len() == MAX_AI_SPANS {
@@ -302,28 +305,6 @@ fn records(
         records.push(record);
     }
     Ok(records)
-}
-
-/// At least the number of values in a JSON text.
-fn json_values(body: &[u8]) -> usize {
-    let mut count = 1;
-    let mut bytes = body.iter();
-    while let Some(byte) = bytes.next() {
-        match byte {
-            b',' | b':' | b'[' | b'{' => count += 1,
-            b'"' => {
-                while let Some(byte) = bytes.next() {
-                    match byte {
-                        b'\\' => _ = bytes.next(),
-                        b'"' => break,
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    count
 }
 
 /// The messages of `proto` that can be there many times, or have such.
@@ -625,6 +606,7 @@ fn event(
     resource: &Attributes,
     mut span: Span,
     now: DateTime<Utc>,
+    left: &mut usize,
 ) -> Option<CapturedEvent> {
     let mut name = event_name(&span.attributes)?;
     let noise = |key: &str| {
@@ -658,9 +640,7 @@ fn event(
             continue;
         }
         if JSON.contains(&to)
-            && let Some(parsed) = value
-                .as_str()
-                .and_then(|text| serde_json::from_str(text).ok())
+            && let Some(parsed) = value.as_str().and_then(|text| parse_text(text, left))
         {
             value = parsed;
         }
@@ -669,13 +649,13 @@ fn event(
         }
         properties.insert(to.into(), value);
     }
-    add_instructions(&mut properties);
+    add_instructions(&mut properties, left);
     add_indexed(&mut properties, "gen_ai.prompt.", "$ai_input");
     add_indexed(&mut properties, "gen_ai.completion.", "$ai_output_choices");
     if is_anthropic {
         add_anthropic(&mut properties);
     }
-    add_states(&mut properties, is_general);
+    add_states(&mut properties, is_general, left);
     for key in [
         "gen_ai.operation.name",
         "llm.request.type",
@@ -799,7 +779,7 @@ fn add_indexed(properties: &mut Attributes, prefix: &str, to: &str) {
 }
 
 /// What went into a tool or an agent and what came out, and why a model stopped.
-fn add_states(properties: &mut Attributes, is_general: bool) {
+fn add_states(properties: &mut Attributes, is_general: bool, left: &mut usize) {
     for (from, to) in [
         ("ai.toolCall.args", "$ai_input_state"),
         ("gen_ai.tool.call.arguments", "$ai_input_state"),
@@ -838,9 +818,7 @@ fn add_states(properties: &mut Attributes, is_general: bool) {
             continue;
         }
         if to.ends_with("_state")
-            && let Some(parsed) = value
-                .as_str()
-                .and_then(|text| serde_json::from_str(text).ok())
+            && let Some(parsed) = value.as_str().and_then(|text| parse_text(text, left))
         {
             value = parsed;
         }
@@ -977,13 +955,11 @@ fn web_searches(messages: Option<&Value>) -> usize {
 }
 
 /// Some libraries send the system prompt apart from the messages.
-fn add_instructions(properties: &mut Attributes) {
+fn add_instructions(properties: &mut Attributes, left: &mut usize) {
     let Some(value) = properties.remove("gen_ai.system_instructions") else {
         return;
     };
-    let parsed = value
-        .as_str()
-        .and_then(|text| serde_json::from_str(text).ok());
+    let parsed = value.as_str().and_then(|text| parse_text(text, left));
     let text = match parsed.unwrap_or(value) {
         Value::String(text) => text,
         Value::Array(parts) => {
@@ -1290,6 +1266,11 @@ mod tests {
         };
         let list = pair("gen_ai.x", proto::Any::Array(list));
         let values = export(vec![span(1, None, vec![list])]);
+        // The same inside of a text, where the message has one value.
+        let lists = format!("[{}]", vec!["[0]"; 3_000_000].join(","));
+        let chat = text("gen_ai.operation.name", "chat");
+        let input = text("gen_ai.input.messages", &lists);
+        let inside = export(vec![span(1, None, vec![chat, input])]);
         let mut wrong = vec![];
         for (name, kind, body, expected) in [
             ("shared", "application/x-protobuf", shared, 200),
@@ -1297,6 +1278,7 @@ mod tests {
             ("calls", "application/x-protobuf", calls, 200),
             ("json", "application/json", json, 413),
             ("values", "application/x-protobuf", values, 413),
+            ("inside", "application/x-protobuf", inside, 200),
         ] {
             let mut zip = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
             std::io::Write::write_all(&mut zip, &body).unwrap();
