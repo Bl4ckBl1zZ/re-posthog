@@ -7,7 +7,7 @@ import { useGroupTypes } from '@/components/property-filter/api'
 import { Select } from '@/components/select'
 import { Switch } from '@/components/switch'
 
-import { type GoalLine, type InsightQuery, without } from './query'
+import { type GoalLine, type InsightQuery, type TrendsFilter, without } from './query'
 
 export interface EditorProps {
   teamId: number
@@ -88,10 +88,7 @@ const LEVELS = [
   { value: 'organization', label: 'Of the organisation' },
 ]
 
-interface NotesShown {
-  showAnnotations?: boolean | undefined
-  annotationsScope?: string | undefined
-}
+type NotesShown = Pick<TrendsFilter, 'showAnnotations' | 'annotationsScope'>
 
 export function Notes({ filter, onChange }: { filter: NotesShown; onChange: (next: NotesShown) => void }) {
   const isOn = filter.showAnnotations !== false
