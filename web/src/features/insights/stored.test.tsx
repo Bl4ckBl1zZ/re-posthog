@@ -1,4 +1,4 @@
-import { cleanup } from '@testing-library/react'
+import { act, cleanup } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
 
 import type { QueryNode } from '@/api/query'
@@ -65,13 +65,15 @@ function fieldsOf(value: unknown, path = ''): string[] {
 }
 const ofEachForm = [...new Map(insights.map((item) => [[...new Set(fieldsOf(item[1]))].sort().join(), item])).values()]
 
-test('the editor shows every form of query, and changes nothing by itself', () => {
+test('the editor shows every form of query, and changes nothing by itself', async () => {
   const wrong: string[] = []
   const onChange = vi.fn()
   const editor = (id: string, query: InsightQuery) => <QueryEditor key={id} teamId={1} query={query} onChange={onChange} />
   // One page for all, as a page for each would take minutes.
   let page: ReturnType<typeof renderWithData> | null = null
-  for (const [id, query] of ofEachForm) {
+  for (const [index, [id, query]] of ofEachForm.entries()) {
+    // Without a pause nothing is freed, and the test needs more than 2 GB.
+    if (index % 20 === 19) await act(() => new Promise((done) => setTimeout(done)))
     try {
       if (page) page.rerender(editor(id, query))
       else page = renderWithData(editor(id, query))
