@@ -42,7 +42,7 @@ mod teams;
 pub use app_core::mail;
 use app_core::password::Hasher;
 use clock::{Clock, RealClock};
-pub use http::remember_peer;
+pub use http::{check_large, remember_peer};
 pub use keys::SCOPE_OBJECTS;
 use limits::{Limits, Place, Queues, Running};
 pub use login::reset_link;

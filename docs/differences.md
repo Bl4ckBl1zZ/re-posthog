@@ -22,6 +22,9 @@ when it is solved. No row for what works as in PostHog.
 | Insights cannot use tables of a data warehouse | No data warehouse | Such a series is an error | Send the data as events |
 | Two queries run at the same time, each with up to 60 s | Made for a small server | A large dashboard fills up tile by tile | Results are kept for some minutes, so the next person waits less |
 | Filters on some `$` properties read all of the JSON: `$set`, `$insert_id`, `$device_id`, `$pageview_id`, `$groups`, stack traces, texts of AI and settings of the SDK. The full list is `LEFT_OUT` in `crates/query/src/hogql/schema.rs` | Nobody filters by most of them, and a copy would need much disk | The results are the same, but months of events take minutes, with up to 180 s | A property of your own, or a shorter time |
+| Retention by hour shows every hour when summer time ends | PostHog counts the hours by the local clock and leaves out the last one | One row more than PostHog for a period with that night | - |
+| Retention in 24-hour windows with a breakdown is empty if nobody begins | PostHog takes 1970 as the beginning of everyone else | No tables of zeros | - |
+| Retention in 24-hour windows with a limited breakdown shows the largest groups by the people who begin | PostHog also counts people who never begin, so it may hide a larger group under "Other" | Other browsers can have a line of their own than in PostHog. The numbers of each are the same | - |
 
 ### Products
 
@@ -34,7 +37,7 @@ when it is solved. No row for what works as in PostHog.
 | Alerts tell by e-mail, Slack, Discord, Teams and webhook, and not when one ends | Not built | No message "back to normal" | - |
 | Metrics of old experiments count in another way after a move. Funnels are measured against everybody exposed and not against the first step; trends count all events of a person after the first exposure and not those that carried the variant. The time window of an old funnel goes, its order stays | PostHog calculates the old forms no more, and converts them in the same way | Other numbers than PostHog showed before, with a note at each metric. Some cannot be converted and have no numbers | [migration.md](migration.md#metrics-of-old-experiments) |
 | Experiments: no breakdown of metrics and no quantile metrics | Not built | An error when saving | One metric for each value, with a filter |
-| Surveys: no page of their own, and no spreading of answers over days | Not built | The type cannot be chosen | Popover, widget or API; `responses_limit` |
+| Surveys: no summaries of answers by AI | Not built | They are missing in the results | Export the answers as CSV |
 | Error tracking reads source maps only: no iOS (dSYM), Android (ProGuard), Hermes or native symbols | Not built | Frames without names, with the reason | Send readable names from the app |
 | Error tracking has no severity, tags, tickets elsewhere, or summaries by AI | Not built | They are missing on the issue | A destination on "issue created" |
 | Recordings: no comments and no summaries by AI | Not built | They are missing in the player | Playlists |

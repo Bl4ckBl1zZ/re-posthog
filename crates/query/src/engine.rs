@@ -224,7 +224,12 @@ pub struct Engine {
     queue: Queue,
     reading: Arc<Semaphore>,
     results: Cache<[u8; 32], Arc<Kept>>,
+    /// Whether the table `sessions` is filled, and when that was asked.
+    has_sessions: std::sync::Mutex<Option<(Instant, bool)>>,
 }
+
+/// How long the answer to that is used. Whoever empties the table waits for longer.
+const SESSIONS_ASKED: Duration = Duration::from_secs(30);
 
 impl Engine {
     /// `cache_bytes` is for all kept results together.
@@ -251,12 +256,37 @@ impl Engine {
             queue: Queue::new(RUNNING),
             reading: Arc::new(Semaphore::new(READING as usize)),
             results,
+            has_sessions: std::sync::Mutex::new(None),
         }
     }
 
     pub async fn target(&self, team: TeamId) -> Result<Target, ApiError> {
         let team = self.teams.by_id(team).await?.ok_or(ApiError::NotFound)?;
-        load_target(&self.postgres, &*self.persons, team).await
+        let mut target = load_target(&self.postgres, &*self.persons, team).await?;
+        Arc::make_mut(&mut target.environment).has_sessions = self.has_sessions().await;
+        Ok(target)
+    }
+
+    /// For tests: reads sessions only from the table, or only from the events.
+    pub fn read_stored_sessions(&self, answer: bool) {
+        let mut known = self.has_sessions.lock().unwrap_or_else(|e| e.into_inner());
+        *known = Some((Instant::now() + Duration::from_secs(86_400), answer));
+    }
+
+    /// If it cannot be asked, queries read the events, which are always right.
+    async fn has_sessions(&self) -> bool {
+        let known = *self.has_sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((asked, answer)) = known
+            && asked.elapsed() < SESSIONS_ASKED
+        {
+            return answer;
+        }
+        // A migration writes events again: see `crates/persons/src/sessions.rs`.
+        let is_open = app_core::migration::is_open(&self.postgres).await;
+        let answer = matches!(is_open, Ok(false)) && self.database.has_sessions().await;
+        let mut known = self.has_sessions.lock().unwrap_or_else(|e| e.into_inner());
+        *known = Some((Instant::now(), answer));
+        answer
     }
 
     /// Runs a query, or gives a recent result of the same one. Equal queries that

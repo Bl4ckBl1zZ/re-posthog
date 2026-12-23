@@ -12,6 +12,8 @@ use sqlx::PgConnection;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::pace::Pace;
+
 macro_rules! flag_json {
     ($id:literal) => {
         concat!(
@@ -58,7 +60,7 @@ pub struct Survey {
     pub name: String,
     /// Notes for the team. SDKs never get them.
     pub description: String,
-    /// `popover`, `widget` or `api`.
+    /// `popover`, `widget`, `api`, or `external_survey` for a page of its own.
     #[sqlx(rename = "type")]
     pub r#type: String,
     #[schema(value_type = Option<Vec<Object>>)]
@@ -96,6 +98,16 @@ pub struct Survey {
     pub enable_partial_responses: Option<bool>,
     /// It stops after so many answers.
     pub responses_limit: Option<i32>,
+    /// It gets `response_sampling_limit` responses in each interval, spread over its days.
+    pub response_sampling_start_date: Option<DateTime<Utc>>,
+    /// `day`, `week` or `month`.
+    pub response_sampling_interval_type: Option<String>,
+    pub response_sampling_interval: Option<i32>,
+    pub response_sampling_limit: Option<i32>,
+    /// The day has enough responses.
+    pub paused_until: Option<DateTime<Utc>>,
+    /// Whether other sites may show its page inside theirs.
+    pub enable_iframe_embedding: bool,
     pub start_date: Option<DateTime<Utc>>,
     pub end_date: Option<DateTime<Utc>>,
     #[serde(skip)]
@@ -120,7 +132,8 @@ pub struct SurveyView {
     #[schema(value_type = Vec<Object>)]
     feature_flag_keys: Value,
     iteration_start_dates: Vec<DateTime<Utc>>,
-    enable_iframe_embedding: bool,
+    /// The plan of the first interval, as JSON in a text.
+    response_sampling_daily_limits: Option<String>,
     user_access_level: &'static str,
 }
 
@@ -189,9 +202,9 @@ impl Survey {
         self.appearance = self.appearance.take().map(surveys::appearance);
         SurveyView {
             iteration_start_dates: self.iteration_starts(),
+            response_sampling_daily_limits: Pace::of(&self).map(|pace| pace.daily_limits()),
             survey: self,
             feature_flag_keys,
-            enable_iframe_embedding: false,
             user_access_level: "editor",
         }
     }

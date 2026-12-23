@@ -151,6 +151,14 @@ CREATE TABLE posthog_survey (id uuid PRIMARY KEY, team_id int, name varchar(400)
 INSERT INTO posthog_survey VALUES
   ('00000000-0000-4000-8000-000000000b01', 1, 'Feedback', '', 'popover', '[{"id": "q", "type": "open", "question": "Well?"}]', '{"url": "/a"}', 1, 'once', 0, 5, '2025-01-01Z', false, '2025-01-01Z'),
   ('00000000-0000-4000-8000-000000000b02', 1, 'Feedback', '', 'api', '[]', NULL, 999, NULL, 9, NULL, NULL, true, '2025-01-01Z');
+ALTER TABLE posthog_survey ADD targeting_flag_id int, ADD internal_targeting_flag_id int, ADD end_date timestamptz, ADD response_sampling_start_date timestamptz, ADD response_sampling_interval_type varchar(6), ADD response_sampling_interval int, ADD iteration_count int, ADD iteration_frequency_days int, ADD current_iteration int, ADD enable_iframe_embedding boolean, ADD headline_summary text, ADD base_language varchar(20);
+ALTER TABLE posthog_team ADD COLUMN IF NOT EXISTS surveys_opt_in boolean;
+UPDATE posthog_team SET surveys_opt_in = true WHERE id = 1;
+INSERT INTO posthog_featureflag (id, team_id, key, name, filters, active, created_at) VALUES
+  (30, 1, 'survey-targeting-88af4df282-custom', 'Internal', '{"groups": [{"variant": "", "properties": [{"key": "$survey_dismissed/00000000-0000-4000-8000-000000000c01", "type": "person", "value": "is_not_set", "operator": "is_not_set"}, {"key": "$survey_responded/00000000-0000-4000-8000-000000000c01", "type": "person", "value": "is_not_set", "operator": "is_not_set"}], "rollout_percentage": 100}]}', true, '2025-01-01Z');
+INSERT INTO posthog_survey (id, team_id, name, type, conditions, linked_flag_id, internal_targeting_flag_id, start_date, archived, created_at, schedule, response_sampling_start_date, response_sampling_interval_type, response_sampling_interval, response_sampling_limit, iteration_count, iteration_frequency_days, current_iteration, enable_iframe_embedding, headline_summary, base_language) VALUES
+  ('00000000-0000-4000-8000-000000000c01', 1, 'Running', 'popover', '{"url": "/a", "actions": {"values": [{"id": 77, "name": "Old", "created_by": {"email": "a@example.test"}}]}}', NULL, 30, '2025-01-02Z', false, '2025-01-01Z', 'once', '2025-01-02Z', 'week', 1, 70, NULL, NULL, NULL, false, 'People like it', 'en'),
+  ('00000000-0000-4000-8000-000000000c02', 1, '', 'external_survey', NULL, 1, NULL, '2025-01-02Z', false, '2025-01-01Z', NULL, NULL, 'week', NULL, NULL, 2, 30, 2, true, NULL, 'de');
 CREATE TABLE posthog_survey_actions (id serial PRIMARY KEY, survey_id uuid, action_id int);
 INSERT INTO posthog_survey_actions (survey_id, action_id) VALUES ('00000000-0000-4000-8000-000000000b01', 1);
 CREATE TABLE posthog_surveyresponsearchive (id uuid PRIMARY KEY, team_id int, survey_id uuid, response_uuid uuid, archived_at timestamptz);
@@ -403,7 +411,7 @@ async fn experiments_and_surveys(fixture: &Fixture, found: &[String]) {
 
     let surveys = "SELECT name, conditions, linked_flag_id AS flag, responses_limit AS most, archived, \
                    (SELECT count(*) FROM survey_response_archives a WHERE a.survey_id = s.id) AS hidden \
-                   FROM surveys s ORDER BY id";
+                   FROM surveys s WHERE id::text LIKE '%b0_' ORDER BY id";
     assert_eq!(
         rows(fixture, surveys).await,
         json!([
@@ -413,7 +421,37 @@ async fn experiments_and_surveys(fixture: &Fixture, found: &[String]) {
              "archived": true, "hidden": 0},
         ])
     );
-    has(found, "warning surveys [sampling]", "(1)");
+    let more = "SELECT name, type, internal_targeting_flag_id AS internal, linked_flag_id AS linked, \
+                conditions, schedule, iteration_count AS repeats, current_iteration AS now, \
+                response_sampling_limit AS pace, base_language AS lang, \
+                enable_iframe_embedding AS embed, resumed_at::date AS resumed \
+                FROM surveys WHERE id::text LIKE '%c0_' ORDER BY id";
+    assert_eq!(
+        rows(fixture, more).await,
+        json!([
+            {"name": "Running", "type": "popover", "internal": 30, "linked": null,
+             "conditions": {"url": "/a", "actions": {"values": [{"id": 77}]}},
+             "schedule": "once", "repeats": null, "now": null, "pace": 70,
+             "lang": "en", "embed": false, "resumed": null},
+            {"name": "Untitled", "type": "external_survey", "internal": null, "linked": null,
+             "conditions": null, "schedule": "recurring", "repeats": 2, "now": 2,
+             "pace": null, "lang": "de", "embed": true, "resumed": "2025-03-03"},
+        ])
+    );
+    has(found, "info surveys [summaries]", "(1)");
+    // Whoever has answered there has this property, and is not asked again.
+    let asked = "SELECT active, p->>'key' AS key, p->>'operator' AS operator FROM feature_flags, \
+                 jsonb_path_query(filters, '$.groups[*].properties[*]') p WHERE id = 30 ORDER BY key";
+    let id = "00000000-0000-4000-8000-000000000c01";
+    assert_eq!(
+        rows(fixture, asked).await,
+        json!([
+            {"active": true, "key": format!("$survey_dismissed/{id}"), "operator": "is_not_set"},
+            {"active": true, "key": format!("$survey_responded/{id}"), "operator": "is_not_set"},
+        ])
+    );
+    let switch = "SELECT settings->'surveys_opt_in' AS surveys FROM teams WHERE id = 1";
+    assert_eq!(rows(fixture, switch).await, json!([{"surveys": true}]));
 
     // Web analytics: goals, path cleaning and channels.
     let web = "SELECT t.path_cleaning_filters #>> '{0,alias}' AS alias, \

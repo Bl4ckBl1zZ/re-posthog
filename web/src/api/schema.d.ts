@@ -930,6 +930,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/actions/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Shows which events of the last 7 days match, before the action is saved. */
+        post: operations["previewAction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/actions/{id}": {
         parameters: {
             query?: never;
@@ -1223,6 +1240,23 @@ export interface paths {
         head?: never;
         /** Adds persons to a static cohort. */
         patch: operations["addPersonsToCohort"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/cohorts/{id}/calculation_history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The last calculations, the newest first. The server keeps 200 of them. */
+        get: operations["getCohortHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/projects/{team_id}/cohorts/{id}/duplicate_as_static_cohort": {
@@ -5201,6 +5235,20 @@ export interface components {
             persons_deleted: number;
             persons_found: number;
         };
+        Calculation: {
+            /**
+             * Format: int64
+             * @description Members it found. Null if it failed.
+             */
+            count?: number | null;
+            /** Format: int64 */
+            duration_ms: number;
+            error_message?: string | null;
+            /** Format: date-time */
+            finished_at: string;
+            /** Format: int64 */
+            id: number;
+        };
         ChangeLogsSettings: {
             /**
              * Format: int64
@@ -5297,6 +5345,8 @@ export interface components {
              *     environment in the address.
              */
             version?: number | null;
+            /** @description The last calculation worked, but not as somebody may expect. */
+            warning?: string | null;
         };
         /**
          * @description What can be set. Whatever is left out stays. PostHog's web app sends a form
@@ -6782,6 +6832,16 @@ export interface components {
              */
             traces_retention_days: number;
         };
+        MatchingEvent: {
+            distinct_id: string;
+            event: string;
+            /** @description Of the element that was clicked. */
+            text?: string | null;
+            timestamp: string;
+            /** @description Of the page. */
+            url?: string | null;
+            uuid: string;
+        };
         MatchingIds: {
             ids: number[];
             total: number;
@@ -7167,6 +7227,28 @@ export interface components {
             }[];
         };
         /** @description One page of a list. */
+        Page_Calculation: {
+            /** Format: int64 */
+            count: number;
+            /** @description Address of the next page. */
+            next?: string | null;
+            previous?: string | null;
+            results: {
+                /**
+                 * Format: int64
+                 * @description Members it found. Null if it failed.
+                 */
+                count?: number | null;
+                /** Format: int64 */
+                duration_ms: number;
+                error_message?: string | null;
+                /** Format: date-time */
+                finished_at: string;
+                /** Format: int64 */
+                id: number;
+            }[];
+        };
+        /** @description One page of a list. */
         Page_Cohort: {
             /** Format: int64 */
             count: number;
@@ -7216,6 +7298,8 @@ export interface components {
                  *     environment in the address.
                  */
                 version?: number | null;
+                /** @description The last calculation worked, but not as somebody may expect. */
+                warning?: string | null;
             }[];
         };
         /** @description One page of a list. */
@@ -7726,10 +7810,11 @@ export interface components {
             next?: string | null;
             previous?: string | null;
             results: (components["schemas"]["Survey"] & {
-                enable_iframe_embedding: boolean;
                 /** @description The keys of its flags, as `{key, value}`. */
                 feature_flag_keys: Record<string, never>[];
                 iteration_start_dates: string[];
+                /** @description The plan of the first interval, as JSON in a text. */
+                response_sampling_daily_limits?: string | null;
                 user_access_level: string;
             })[];
         };
@@ -7897,6 +7982,18 @@ export interface components {
             email_service_available: boolean;
             /** @description False until there is a user. The first one manages the instance. */
             initiated: boolean;
+        };
+        Preview: {
+            /**
+             * Format: int64
+             * @description Matching events of the last 7 days.
+             */
+            count: number;
+            /** @description The newest 10 of them. */
+            results: components["schemas"]["MatchingEvent"][];
+        };
+        PreviewRequest: {
+            steps: components["schemas"]["ActionStep"][];
         };
         Problem: {
             end: number;
@@ -8863,6 +8960,8 @@ export interface components {
             current_iteration_start_date?: string | null;
             /** @description Notes for the team. SDKs never get them. */
             description: string;
+            /** @description Whether other sites may show its page inside theirs. */
+            enable_iframe_embedding: boolean;
             enable_partial_responses?: boolean | null;
             /** Format: date-time */
             end_date?: string | null;
@@ -8881,8 +8980,24 @@ export interface components {
             /** Format: int64 */
             linked_insight_id?: number | null;
             name: string;
+            /**
+             * Format: date-time
+             * @description The day has enough responses.
+             */
+            paused_until?: string | null;
             questions?: Record<string, never>[] | null;
             repeat_until_stopped: boolean;
+            /** Format: int32 */
+            response_sampling_interval?: number | null;
+            /** @description `day`, `week` or `month`. */
+            response_sampling_interval_type?: string | null;
+            /** Format: int32 */
+            response_sampling_limit?: number | null;
+            /**
+             * Format: date-time
+             * @description It gets `response_sampling_limit` responses in each interval, spread over its days.
+             */
+            response_sampling_start_date?: string | null;
             /**
              * Format: int32
              * @description It stops after so many answers.
@@ -8895,7 +9010,7 @@ export interface components {
             /** @description Who can see it. Belongs to the survey. */
             targeting_flag?: Record<string, never> | null;
             translations?: Record<string, never> | null;
-            /** @description `popover`, `widget` or `api`. */
+            /** @description `popover`, `widget`, `api`, or `external_survey` for a page of its own. */
             type: string;
             /** Format: date-time */
             updated_at: string;
@@ -8913,6 +9028,11 @@ export interface components {
              * @default null
              */
             description: string | null;
+            /**
+             * @description Whether other sites may show the page of an `external_survey` inside theirs.
+             * @default null
+             */
+            enable_iframe_embedding: boolean | null;
             /** @default null */
             enable_partial_responses: boolean | null;
             /**
@@ -8951,11 +9071,27 @@ export interface components {
             /** @default null */
             repeat_until_stopped: boolean | null;
             /**
-             * Format: int64
-             * @description Not supported.
+             * Format: int32
+             * @default null
+             */
+            response_sampling_interval: number | null;
+            /**
+             * @description `day`, `week` or `month`.
+             * @default null
+             */
+            response_sampling_interval_type: string | null;
+            /**
+             * Format: int32
+             * @description So many responses in each interval, spread evenly over its days. Null or 0 for no
+             *     limit.
              * @default null
              */
             response_sampling_limit: number | null;
+            /**
+             * @description The first interval begins then. Now, if it is left out.
+             * @default null
+             */
+            response_sampling_start_date: string | null;
             /**
              * Format: int32
              * @default null
@@ -8979,7 +9115,7 @@ export interface components {
             /** @description Texts of the whole survey by language. Those of questions are in the questions. */
             translations?: Record<string, never> | null;
             /**
-             * @description `popover`, `widget` or `api`.
+             * @description `popover`, `widget`, `api`, or `external_survey` for a page of its own.
              * @default null
              */
             type: string | null;
@@ -8998,10 +9134,11 @@ export interface components {
             survey_id: string;
         };
         SurveyView: components["schemas"]["Survey"] & {
-            enable_iframe_embedding: boolean;
             /** @description The keys of its flags, as `{key, value}`. */
             feature_flag_keys: Record<string, never>[];
             iteration_start_dates: string[];
+            /** @description The plan of the first interval, as JSON in a text. */
+            response_sampling_daily_limits?: string | null;
             user_access_level: string;
         };
         SymbolSet: {
@@ -12196,6 +12333,39 @@ export interface operations {
             };
         };
     };
+    previewAction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Preview"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     getAction: {
         parameters: {
             query?: never;
@@ -13399,6 +13569,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getCohortHistory: {
+        parameters: {
+            query?: {
+                /** @description At most 1,000; 100 if not given. */
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_Calculation"];
                 };
             };
             404: {

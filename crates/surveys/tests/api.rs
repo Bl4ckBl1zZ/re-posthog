@@ -400,7 +400,30 @@ async fn bad_input() {
     for (attr, change) in [
         ("name", json!({"name": " "})),
         ("name", json!({"name": "One"})),
-        ("type", json!({"name": "a", "type": "external_survey"})),
+        ("type", json!({"name": "a", "type": "page"})),
+        (
+            "conditions",
+            json!({"name": "a", "type": "external_survey", "conditions": {"url": "/a"}}),
+        ),
+        (
+            "targeting_flag_filters",
+            json!({"name": "a", "type": "external_survey",
+                "targeting_flag_filters": {"groups": [{"rollout_percentage": 20}]}}),
+        ),
+        (
+            "response_sampling_limit",
+            json!({"name": "a", "response_sampling_limit": -1}),
+        ),
+        (
+            "response_sampling_interval_type",
+            json!({"name": "a", "response_sampling_limit": 5,
+                "response_sampling_interval_type": "year"}),
+        ),
+        (
+            "response_sampling_interval",
+            json!({"name": "a", "response_sampling_limit": 5,
+                "response_sampling_interval_type": "month", "response_sampling_interval": 13}),
+        ),
         (
             "questions",
             json!({"name": "a", "questions": [{"type": "open"}]}),
@@ -757,4 +780,106 @@ async fn limits_and_repeats() {
         age(31).await["end_date"].is_string(),
         "after the last repeat"
     );
+}
+
+#[tokio::test]
+async fn pages() {
+    let api = Api::start().await;
+    let mut draft = survey("Page </script><script>alert(1)</script>");
+    draft["type"] = "external_survey".into();
+    // How to compare is no condition.
+    draft["conditions"] = json!({"urlMatchType": "icontains", "url": ""});
+    let (path, created) = api.create(draft).await;
+    let page = format!("/external_surveys/{}", created["id"].as_str().unwrap());
+    let get = async |path: &str| {
+        let request = Request::get(path).body(Body::empty()).unwrap();
+        let response = api.router.clone().oneshot(request).await.unwrap();
+        let status = response.status().as_u16();
+        let policy = response.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, policy, String::from_utf8(body.to_vec()).unwrap())
+    };
+    // A draft, one that never was, no id, and a pop-up: nobody can tell them apart.
+    let draft = get(&page).await;
+    assert_eq!(draft.0, 404);
+    let unknown = format!("/external_surveys/{}", Uuid::now_v7());
+    let (popup, popup_id) = api.create(survey("Pop-up")).await;
+    api.ok("POST", &format!("{popup}/launch"), json!({})).await;
+    let popup_page = format!("/external_surveys/{}", popup_id["id"].as_str().unwrap());
+    for other in [&unknown, "/external_surveys/nothing", &popup_page] {
+        assert_eq!(get(other).await, draft, "{other}");
+    }
+
+    api.ok("POST", &format!("{path}/launch"), json!({})).await;
+    let (status, policy, html) = get(&page).await;
+    assert_eq!(status, 200, "{html}");
+    assert!(policy.starts_with("sandbox ") && !policy.contains("allow-same-origin"));
+    assert!(policy.contains("frame-ancestors 'none'"), "{policy}");
+    assert!(html.contains(&api.team.api_token));
+    assert!(!html.contains("<script>alert"), "{html}");
+    assert!(html.contains("<title>Page &lt;/script&gt;"), "{html}");
+    // Nothing of it is for the team only.
+    for private in ["created_by", "internal_targeting", "responses_limit"] {
+        assert!(!html.contains(private), "{private}: {html}");
+    }
+
+    let embed = json!({"enable_iframe_embedding": true});
+    api.ok("PATCH", &path, embed).await;
+    assert!(get(&page).await.1.contains("frame-ancestors *"));
+    api.ok("POST", &format!("{path}/stop"), json!({})).await;
+    assert_eq!(get(&page).await, draft);
+}
+
+#[tokio::test]
+async fn spreads_responses() {
+    let api = Api::start().await;
+    let mut spread = survey("Spread");
+    // Two on the first day.
+    spread["response_sampling_limit"] = 8.into();
+    let (path, created) = api.create(spread).await;
+    assert_eq!(created["response_sampling_interval_type"], "week");
+    let plan = created["response_sampling_daily_limits"].as_str().unwrap();
+    let plan: Value = serde_json::from_str(plan).unwrap();
+    assert_eq!(plan[0]["daily_response_limit"], 2, "{plan}");
+    assert_eq!(plan[6]["daily_response_limit"], 8, "{plan}");
+    api.ok("POST", &format!("{path}/launch"), json!({})).await;
+    let is_shown = async || {
+        let shown = api.for_sdk(&api.team).await;
+        shown.iter().any(|survey| survey["id"] == created["id"])
+    };
+    let sent = json!({"event": "survey sent", "properties": {"$survey_id": created["id"]}});
+    api.events(std::slice::from_ref(&sent)).await;
+    api.upkeep().await;
+    assert!(is_shown().await);
+    api.events(&[sent]).await;
+    api.upkeep().await;
+    assert!(!is_shown().await, "enough for today");
+    // It only waits.
+    assert_eq!(
+        api.ok("GET", &path, json!(null)).await["end_date"],
+        Value::Null
+    );
+
+    // A day later there is room again.
+    let id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+    sqlx::query(
+        "UPDATE surveys SET paused_until = paused_until - interval '1 day', \
+         response_sampling_start_date = response_sampling_start_date - interval '1 day' \
+         WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&api.context.postgres)
+    .await
+    .unwrap();
+    app_flags::surveys::changed(api.team.id).await;
+    api.upkeep().await;
+    assert!(is_shown().await, "the next day");
+
+    let off = json!({"response_sampling_limit": 0});
+    let off = api.ok("PATCH", &path, off).await;
+    assert_eq!(off["response_sampling_start_date"], Value::Null);
+    assert_eq!(off["response_sampling_daily_limits"], Value::Null);
 }

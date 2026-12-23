@@ -153,24 +153,20 @@ pub async fn counts(
     context: &Context,
     team: TeamId,
     surveys: Option<&[Uuid]>,
-    archived: &[Uuid],
+    window: &Window,
 ) -> Result<HashMap<Uuid, i64>, ApiError> {
     #[derive(Deserialize)]
     struct Row {
         survey: String,
         answers: i64,
     }
-    let window = Window {
-        archived: archived.to_vec(),
-        ..Window::default()
-    };
     let sql = format!(
         "SELECT survey, toInt32(count()) AS answers FROM (SELECT survey, submission FROM ({}) \
          WHERE answer GROUP BY survey, submission HAVING {}) GROUP BY survey",
-        events(&window, surveys, ""),
-        not_archived(&window)
+        events(window, surveys, ""),
+        not_archived(window)
     );
-    let rows = statement(context, team, &window, sql).rows::<Row>().await;
+    let rows = statement(context, team, window, sql).rows::<Row>().await;
     let rows = rows.map_err(unavailable)?.into_iter();
     Ok(rows
         .filter_map(|row| Some((row.survey.parse().ok()?, row.answers)))
@@ -750,7 +746,10 @@ pub fn csv(survey: &Survey, responses: &[Response]) -> String {
 
 /// Spreadsheets run what starts like a formula, and anybody can send an answer.
 fn cell_text(text: &str) -> String {
-    let risky = text.starts_with(['=', '+', '-', '@', '\t', '\r']) && text.parse::<f64>().is_err();
+    // Also behind spaces.
+    let is_formula = text.trim_start().starts_with(['=', '+', '-', '@']);
+    let risky = is_formula || text.starts_with(['\t', '\r', '\n']);
+    let risky = risky && text.parse::<f64>().is_err();
     let text = if risky {
         format!("'{text}")
     } else {
@@ -821,7 +820,10 @@ mod tests {
     #[test]
     fn cells() {
         assert_eq!(cell_text("a, \"b\""), "\"a, \"\"b\"\"\"");
-        assert_eq!(cell_text("=1+1"), "'=1+1");
+        for formula in ["=1+1", "  =1+1", "\u{a0}@SUM(A1)", "\t+1", "-1+1"] {
+            assert_eq!(cell_text(formula), format!("'{formula}"));
+        }
+        assert_eq!(cell_text("\n=1"), "\"'\n=1\"");
         assert_eq!(cell_text("-5"), "-5");
     }
 }

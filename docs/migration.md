@@ -54,7 +54,7 @@ people would get everything twice. `verify` warns about it.
 | Batch exports to S3 | Copied and **off, also after the cutover**. The page says what to check, and has a button to start |
 | Experiments, holdouts, shared metrics | The same, with their conclusions. For metrics of the older forms see below |
 | Error tracking: issues, rules, releases, source maps, and the code around old errors | The same, with the gaps below |
-| Surveys | The same. A daily limit on how many people see one does not exist here |
+| Surveys | The same, with their public pages. Nobody who has answered is asked again. Summaries by AI are not copied |
 | Web analytics: channels, path cleaning, pinned actions as goals | The same |
 | AI prompts, early access features | The same |
 

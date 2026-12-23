@@ -1,6 +1,6 @@
 //! Makes the query for the members of a cohort.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use app_core::error::ApiError;
 use app_core::ids::ProjectId;
@@ -63,6 +63,19 @@ impl Known {
         self.cohorts.insert(id, definition);
     }
 
+    /// What these criteria name themselves and does not exist.
+    pub fn missing(&self, filters: &Value) -> BTreeSet<Missing> {
+        let Ok(criteria) = criteria::read(filters) else {
+            return BTreeSet::new();
+        };
+        let cohorts = criteria.root.cohorts().into_iter();
+        let cohorts = cohorts.filter(|id| !self.cohorts.contains_key(id));
+        let actions = criteria.root.actions().into_iter();
+        let actions = actions.filter(|id| !self.actions.contains_key(id));
+        let actions = actions.map(Missing::Action);
+        cohorts.map(Missing::Cohort).chain(actions).collect()
+    }
+
     /// Dynamic cohorts whose members depend on this one, also through others.
     pub fn dependents(&self, id: i64) -> Vec<i64> {
         let mut found = vec![id];
@@ -119,20 +132,40 @@ struct Planner<'a> {
     known: &'a Known,
     /// The cohorts that are being worked on, to find circles.
     path: Vec<i64>,
+    /// Names of what is used but does not exist any more.
+    missing: BTreeSet<Missing>,
+}
+
+/// Projects that were moved here can have criteria on what was deleted before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Missing {
+    Cohort(i64),
+    Action(i64),
+}
+
+impl std::fmt::Display for Missing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cohort(id) => write!(f, "cohort {id}"),
+            Self::Action(id) => write!(f, "action {id}"),
+        }
+    }
 }
 
 /// The ids of all members of the dynamic cohort `id`. A cohort inside a cohort
 /// is put in with its criteria, so that the result does not depend on when the other one
-/// was calculated.
-pub fn members(target: &Target, known: &Known, id: i64) -> Result<Query> {
+/// was calculated. Also gives what it names and does not exist: nobody is in such a cohort,
+/// and nobody did such an action, as in PostHog.
+pub fn members(target: &Target, known: &Known, id: i64) -> Result<(Query, BTreeSet<Missing>)> {
     let mut planner = Planner {
         target,
         known,
         path: vec![],
+        missing: BTreeSet::new(),
     };
     let condition = planner.cohort(id)?;
     let query = select([field(["persons", "id"])]).from("persons");
-    Ok(query.filter(condition).build())
+    Ok((query.filter(condition).build(), planner.missing))
 }
 
 fn op(compare: Compare) -> CompareOp {
@@ -156,7 +189,8 @@ fn time() -> Expr {
 impl Planner<'_> {
     fn cohort(&mut self, id: i64) -> Result<Expr> {
         let Some(definition) = self.known.cohorts.get(&id) else {
-            return Err(wrong(format!("The cohort {id} does not exist any more.")));
+            self.missing.insert(Missing::Cohort(id));
+            return Ok(false.into());
         };
         if definition.is_static {
             return Ok(compare(CompareOp::InCohort, field(["persons", "id"]), id));
@@ -203,7 +237,10 @@ impl Planner<'_> {
                         compare(CompareOp::In, field(["persons", "id"]), query)
                     }
                 };
-                Ok(match negated {
+                let is_gone =
+                    matches!(what, Criterion::Cohort(id) if !self.known.cohorts.contains_key(id));
+                // PostHog does not turn this one around.
+                Ok(match *negated && !is_gone {
                     true => not(condition),
                     false => condition,
                 })
@@ -211,12 +248,15 @@ impl Planner<'_> {
         }
     }
 
-    fn subject(&self, subject: &Subject) -> Result<Expr> {
+    fn subject(&mut self, subject: &Subject) -> Result<Expr> {
         match subject {
             Subject::Event(name) => Ok(eq(field(["events", "event"]), name.as_str())),
             Subject::Action(id) => match self.known.actions.get(id) {
                 Some(steps) => self.target.action("events", steps),
-                None => Err(wrong(format!("The action {id} does not exist any more."))),
+                None => {
+                    self.missing.insert(Missing::Action(*id));
+                    Ok(false.into())
+                }
             },
         }
     }
@@ -242,7 +282,7 @@ impl Planner<'_> {
     }
 
     /// The ids of the persons who did it.
-    fn behaviour(&self, behaviour: &Behaviour) -> Result<Query> {
+    fn behaviour(&mut self, behaviour: &Behaviour) -> Result<Query> {
         let event = self.subject(&behaviour.event)?;
         let filters = match &behaviour.filters {
             Value::Null => None,

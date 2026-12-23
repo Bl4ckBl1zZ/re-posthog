@@ -195,3 +195,13 @@ test('the next date filter moves up with its own kind of date', async () => {
   await user.click(screen.getByRole('button', { name: 'Remove filter 1' }))
   expect((screen.getByLabelText<HTMLInputElement>('Date')).value).toBe('2026-12-01')
 })
+
+test('Escape closes the list and keeps the values, also when it is closed already', async () => {
+  const { user } = renderWithData(<Editor start={[{ type: 'event', key: '$browser', operator: 'exact', value: ['Firefox'] }]} />)
+  await user.click(screen.getByRole('combobox', { name: 'Values' }))
+  await screen.findByRole('option', { name: 'Firefox' })
+  onChange.mockClear()
+  await user.keyboard('{Escape}{Escape}{Escape}')
+  expect(onChange).not.toHaveBeenCalled()
+  expect(screen.getByRole('button', { name: 'Remove Firefox' })).toBeTruthy()
+})

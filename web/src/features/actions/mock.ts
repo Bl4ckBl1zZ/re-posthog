@@ -53,6 +53,19 @@ export const mock: MockFeature = (world) => {
       checkName(body.name, null)
       return add(body)
     },
+    'POST /api/projects/:team/actions/preview/': () => ({
+      count: 1204,
+      results: [
+        {
+          uuid: '0195eeee-0000-7000-8000-000000000001',
+          event: '$autocapture',
+          distinct_id: 'user-1',
+          timestamp: '2026-12-01T08:58:00Z',
+          url: 'https://shop.example.com/checkout',
+          text: 'Buy now',
+        },
+      ],
+    }),
     'GET /api/projects/:team/actions/:id/': ({ params }) => find(params.id),
     'PATCH /api/projects/:team/actions/:id/': ({ params, body }) => {
       const item = find(params.id)

@@ -5,6 +5,7 @@ import { type ReactNode, useState } from 'react'
 
 import { useCurrentProject } from '@/app/session'
 import { IconButton, LinkButton } from '@/components/button'
+import { CopyField } from '@/components/code-block'
 import { DateRangePicker } from '@/components/date-range-picker'
 import { PageHeader, Panel } from '@/components/page'
 import { describeFilter } from '@/components/property-filter'
@@ -13,7 +14,7 @@ import { Tabs } from '@/components/tabs'
 import { formatDateTime, plural } from '@/lib/format'
 
 import { surveyQuery } from './api'
-import { languageName, languagesOf, type Survey, toDraft } from './model'
+import { languageName, languagesOf, publicUrl, type Survey, statusOf, toDraft } from './model'
 import { SurveyPreview } from './preview'
 import { Responses, Results } from './results'
 import { LifecycleButton, StatusBadge, SurveyMenu } from './survey-actions'
@@ -65,7 +66,18 @@ export function SurveyPage() {
         }
       />
       <div className="flex flex-col gap-4">
-        <TurnOn />
+        {survey.type === 'external_survey' ? (
+          <Panel
+            title="Link"
+            description={
+              statusOf(survey) === 'running' ? 'Anybody with it can answer.' : 'It works while the survey is running.'
+            }
+          >
+            <CopyField value={publicUrl(survey.id)} label="Link of the survey" />
+          </Panel>
+        ) : (
+          <TurnOn />
+        )}
         {tab !== 'setup' && (
           <div>
             <DateRangePicker
@@ -134,6 +146,12 @@ function Setup({ survey }: { survey: Survey }) {
         : SCHEDULES[draft.schedule],
     ],
     ['Stops after', survey.responses_limit === null ? null : plural(survey.responses_limit, 'response')],
+    [
+      'Spread',
+      survey.response_sampling_limit === null
+        ? null
+        : `${plural(survey.response_sampling_limit, 'response')} every ${plural(survey.response_sampling_interval ?? 1, survey.response_sampling_interval_type ?? 'week')}`,
+    ],
     ['Languages', languages.length === 0 ? null : [draft.base_language, ...languages].map(languageName).join(', ')],
     ['Survey ID', <code key="id">{survey.id}</code>],
   ]

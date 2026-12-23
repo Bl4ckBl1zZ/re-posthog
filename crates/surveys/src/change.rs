@@ -32,7 +32,7 @@ pub struct SurveyChange {
     pub name: Option<String>,
     /// Notes for the team. SDKs never get them.
     pub description: Option<String>,
-    /// `popover`, `widget` or `api`.
+    /// `popover`, `widget`, `api`, or `external_survey` for a page of its own.
     pub r#type: Option<String>,
     #[serde(deserialize_with = "given")]
     #[schema(value_type = Option<Vec<Object>>)]
@@ -87,8 +87,24 @@ pub struct SurveyChange {
     #[schema(value_type = Option<String>)]
     pub end_date: Option<Option<DateTime<Utc>>>,
     pub archived: Option<bool>,
-    /// Not supported.
-    pub response_sampling_limit: Option<i64>,
+    /// So many responses in each interval, spread evenly over its days. Null or 0 for no
+    /// limit.
+    #[serde(deserialize_with = "given")]
+    #[schema(value_type = Option<i32>)]
+    pub response_sampling_limit: Option<Option<i32>>,
+    #[serde(deserialize_with = "given")]
+    #[schema(value_type = Option<i32>)]
+    pub response_sampling_interval: Option<Option<i32>>,
+    /// `day`, `week` or `month`.
+    #[serde(deserialize_with = "given")]
+    #[schema(value_type = Option<String>)]
+    pub response_sampling_interval_type: Option<Option<String>>,
+    /// The first interval begins then. Now, if it is left out.
+    #[serde(deserialize_with = "given")]
+    #[schema(value_type = Option<String>)]
+    pub response_sampling_start_date: Option<Option<DateTime<Utc>>>,
+    /// Whether other sites may show the page of an `external_survey` inside theirs.
+    pub enable_iframe_embedding: Option<bool>,
 }
 
 impl SurveyChange {
@@ -140,6 +156,12 @@ pub async fn create(
         current_iteration_start_date: None,
         enable_partial_responses: Some(false),
         responses_limit: None,
+        response_sampling_start_date: None,
+        response_sampling_interval_type: None,
+        response_sampling_interval: None,
+        response_sampling_limit: None,
+        paused_until: None,
+        enable_iframe_embedding: false,
         start_date: None,
         end_date: None,
         resumed_at: None,
@@ -232,6 +254,11 @@ async fn save(
         return Err(ApiError::invalid("targeting_flag_id", detail));
     }
     apply(&mut next, change, before.is_none())?;
+    let targeted = match &targeting {
+        Some(filters) => !filters.is_empty(),
+        None => next.targeting_flag_id.is_some() && !remove,
+    };
+    check_page(&next, targeted)?;
     check_references(connection, team, &mut next, before).await?;
     next.update_iteration(Utc::now());
 
@@ -251,13 +278,7 @@ async fn save(
 }
 
 fn apply(next: &mut Survey, change: SurveyChange, is_new: bool) -> Result<(), ApiError> {
-    if change
-        .response_sampling_limit
-        .is_some_and(|limit| limit > 0)
-    {
-        let detail = "Spreading answers over days is not supported. Use responses_limit.";
-        return Err(ApiError::invalid("response_sampling_limit", detail));
-    }
+    pace(next, &change)?;
     if let Some(name) = change.name {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 400 {
@@ -272,12 +293,9 @@ fn apply(next: &mut Survey, change: SurveyChange, is_new: bool) -> Result<(), Ap
         .description
         .unwrap_or_else(|| next.description.clone());
     if let Some(kind) = change.r#type.filter(|kind| *kind != next.r#type) {
-        if kind == "external_survey" {
-            let detail = "Surveys on a page of their own are not supported.";
+        if !["popover", "widget", "api", "external_survey"].contains(&kind.as_str()) {
+            let detail = "Must be popover, widget, api or external_survey.";
             return Err(ApiError::invalid("type", detail));
-        }
-        if !["popover", "widget", "api"].contains(&kind.as_str()) {
-            return Err(ApiError::invalid("type", "Must be popover, widget or api."));
         }
         next.r#type = kind;
     }
@@ -358,6 +376,10 @@ fn apply(next: &mut Survey, change: SurveyChange, is_new: bool) -> Result<(), Ap
         .flatten()
         .is_some_and(|count| count > 0)
         || change.repeat_until_stopped == Some(true);
+    let touches_repeats = change.schedule.is_some()
+        || change.iteration_count.is_some()
+        || change.iteration_frequency_days.is_some()
+        || change.repeat_until_stopped.is_some();
     match change.schedule {
         Some(Some(schedule)) if !["once", "recurring", "always"].contains(&schedule.as_str()) => {
             return Err(ApiError::invalid(
@@ -388,7 +410,7 @@ fn apply(next: &mut Survey, change: SurveyChange, is_new: bool) -> Result<(), Ap
                 format!("Must be between 1 and {MAX_ITERATIONS}, or repeat until stopped.");
             return Err(ApiError::invalid("iteration_count", detail));
         }
-    } else {
+    } else if is_new || touches_repeats {
         (next.iteration_count, next.iteration_frequency_days) = (None, None);
         next.repeat_until_stopped = false;
     }
@@ -408,6 +430,9 @@ fn apply(next: &mut Survey, change: SurveyChange, is_new: bool) -> Result<(), Ap
         return Err(ApiError::invalid("end_date", "It ends before it starts."));
     }
     next.archived = change.archived.unwrap_or(next.archived);
+    next.enable_iframe_embedding = change
+        .enable_iframe_embedding
+        .unwrap_or(next.enable_iframe_embedding);
     if next.is_running() && next.questions().is_empty() {
         let detail = "Add a question before you launch the survey.";
         return Err(ApiError::invalid("questions", detail));
@@ -426,6 +451,91 @@ fn apply(next: &mut Survey, change: SurveyChange, is_new: bool) -> Result<(), Ap
         return Err(ApiError::invalid("appearance", detail));
     }
     Ok(())
+}
+
+/// How responses are spread over time.
+fn pace(next: &mut Survey, change: &SurveyChange) -> Result<(), ApiError> {
+    let kind = &change.response_sampling_interval_type;
+    if change.response_sampling_limit.is_none()
+        && change.response_sampling_interval.is_none()
+        && change.response_sampling_start_date.is_none()
+        && kind.is_none()
+    {
+        return Ok(());
+    }
+    // The number of today is another one now.
+    next.paused_until = None;
+    let limit = change
+        .response_sampling_limit
+        .unwrap_or(next.response_sampling_limit);
+    let Some(limit) = limit.filter(|limit| *limit != 0) else {
+        next.response_sampling_limit = None;
+        next.response_sampling_interval = None;
+        next.response_sampling_interval_type = None;
+        next.response_sampling_start_date = None;
+        return Ok(());
+    };
+    let refuse = |field: &str, detail: &str| {
+        let attr = format!("response_sampling_{field}");
+        Err(ApiError::invalid(&attr, detail))
+    };
+    if limit < 0 {
+        return refuse("limit", "Must be above 0.");
+    }
+    let kind = match kind {
+        Some(kind) => kind.clone(),
+        None => next.response_sampling_interval_type.clone(),
+    };
+    let kind = kind.unwrap_or_else(|| "week".into());
+    if !["day", "week", "month"].contains(&kind.as_str()) {
+        return refuse("interval_type", "Must be day, week or month.");
+    }
+    let count = change
+        .response_sampling_interval
+        .unwrap_or(next.response_sampling_interval)
+        .unwrap_or(1);
+    if count < 1 || crate::pace::days(&kind, count) > i64::from(MAX_DAYS) {
+        return refuse("interval", "Must be between 1 day and 1 year.");
+    }
+    let start = change
+        .response_sampling_start_date
+        .unwrap_or(next.response_sampling_start_date);
+    next.response_sampling_limit = Some(limit);
+    next.response_sampling_interval = Some(count);
+    next.response_sampling_interval_type = Some(kind);
+    next.response_sampling_start_date = Some(start.unwrap_or_else(Utc::now));
+    Ok(())
+}
+
+/// The page of a survey knows nobody: no flags, no address and no events.
+fn check_page(next: &Survey, has_targeting: bool) -> Result<(), ApiError> {
+    if next.r#type != "external_survey" {
+        return Ok(());
+    }
+    let is_given = |value: &Value| match value {
+        Value::Null => false,
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(group) => group
+            .get("values")
+            .and_then(Value::as_array)
+            .is_some_and(|all| !all.is_empty()),
+        Value::Number(number) => number.as_f64() != Some(0.0),
+        Value::Bool(_) => true,
+    };
+    let conditions = next.conditions.as_ref().and_then(Value::as_object);
+    let mut conditions = conditions.into_iter().flatten();
+    let attr = match () {
+        () if next.linked_flag_id.is_some() => "linked_flag_id",
+        () if has_targeting => "targeting_flag_filters",
+        // How to compare something is no condition of its own.
+        () if conditions.any(|(name, value)| !name.ends_with("MatchType") && is_given(value)) => {
+            "conditions"
+        }
+        () => return Ok(()),
+    };
+    let detail = "This does not work for a survey on a page of its own. Remove it.";
+    Err(ApiError::invalid(attr, detail))
 }
 
 /// What it names belongs to the same project.
@@ -743,9 +853,12 @@ async fn write(connection: &mut PgConnection, survey: &Survey) -> Result<(), Api
           targeting_flag_id, internal_targeting_flag_id, linked_insight_id, schedule, \
           iteration_count, iteration_frequency_days, repeat_until_stopped, current_iteration, \
           current_iteration_start_date, enable_partial_responses, responses_limit, start_date, \
-          end_date, resumed_at, archived, created_by) \
+          end_date, resumed_at, archived, created_by, enable_iframe_embedding, \
+          response_sampling_start_date, response_sampling_interval_type, \
+          response_sampling_interval, response_sampling_limit, paused_until) \
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, \
-          $19, $20, $21, $22, $23, $24, $25, $26, $27, $28) \
+          $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, \
+          $29, $30, $31, $32, $33, $34) \
         ON CONFLICT (id) DO UPDATE SET name = excluded.name, description = excluded.description, \
           type = excluded.type, questions = excluded.questions, conditions = excluded.conditions, \
           appearance = excluded.appearance, translations = excluded.translations, \
@@ -761,7 +874,13 @@ async fn write(connection: &mut PgConnection, survey: &Survey) -> Result<(), Api
           enable_partial_responses = excluded.enable_partial_responses, \
           responses_limit = excluded.responses_limit, start_date = excluded.start_date, \
           end_date = excluded.end_date, resumed_at = excluded.resumed_at, \
-          archived = excluded.archived, updated_at = now()";
+          archived = excluded.archived, \
+          enable_iframe_embedding = excluded.enable_iframe_embedding, \
+          response_sampling_start_date = excluded.response_sampling_start_date, \
+          response_sampling_interval_type = excluded.response_sampling_interval_type, \
+          response_sampling_interval = excluded.response_sampling_interval, \
+          response_sampling_limit = excluded.response_sampling_limit, \
+          paused_until = excluded.paused_until, updated_at = now()";
     sqlx::query(WRITE)
         .bind(survey.id)
         .bind(survey.team_id)
@@ -791,6 +910,12 @@ async fn write(connection: &mut PgConnection, survey: &Survey) -> Result<(), Api
         .bind(survey.resumed_at)
         .bind(survey.archived)
         .bind(survey.created_by)
+        .bind(survey.enable_iframe_embedding)
+        .bind(survey.response_sampling_start_date)
+        .bind(&survey.response_sampling_interval_type)
+        .bind(survey.response_sampling_interval)
+        .bind(survey.response_sampling_limit)
+        .bind(survey.paused_until)
         .execute(connection)
         .await?;
     Ok(())
@@ -812,7 +937,9 @@ fn describe(before: Option<&Survey>, after: &Survey) -> (&'static str, Vec<&'sta
     compare!(name description r#type questions conditions appearance translations base_language
              form_content linked_flag_id targeting_flag linked_insight_id schedule iteration_count
              iteration_frequency_days repeat_until_stopped current_iteration
-             enable_partial_responses responses_limit start_date end_date archived);
+             enable_partial_responses responses_limit start_date end_date archived
+             enable_iframe_embedding response_sampling_limit response_sampling_interval
+             response_sampling_interval_type);
     let action = match () {
         () if before.start_date.is_none() && after.start_date.is_some() => "launched",
         () if before.end_date.is_none() && after.end_date.is_some() => "stopped",

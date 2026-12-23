@@ -195,6 +195,8 @@ Then the job `data.delete_due` deletes everything with the ids of its environmen
 ClickHouse and the files, and counts what is left. The state is `done` only if that is nothing. If
 the server stops or a database is away, it goes on later. It waits while a migration is open.
 
+- The first environment of a project cannot be deleted while it has others, because the dashboards
+  and insights of the whole project are kept with it. Delete the project instead.
 - Recordings can no longer be opened at once. Their files are erased within 7 days.
 - Backups keep the data until they expire. Files that a batch export wrote elsewhere stay there.
 - The row in the list stays, with the name of the project and the id of the user.
@@ -259,6 +261,17 @@ three times in a row is a good sign:
     done
     EOF
     docker stop lost
+
+## Sessions
+
+The ClickHouse table `sessions` makes queries about sessions fast. It is made from `events` and
+has nothing of its own. Every insert into `events` adds to it, a failure there never stops the
+insert, and a job compares the last three days with the events once a day. If it repairs
+something, the log says `sessions differed from their events and are made again`.
+
+After an update from a version without the table, and after a migration from PostHog, the server
+fills it in the background, day by day. Until that is done, queries read the events and are
+slower. To make all of it again: `docker compose exec app /analytics sessions rebuild`.
 
 ## State and numbers
 Someone who manages the installation finds "Instance" at the bottom of the menu: versions, how far ingestion is

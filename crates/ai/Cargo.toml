@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+app-capture.workspace = true
 app-core.workspace = true
 app-query.workspace = true
 anyhow.workspace = true

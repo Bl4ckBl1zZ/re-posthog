@@ -196,7 +196,9 @@ export function MultiCombobox({
       multiple
       items={groups}
       value={selected}
-      onValueChange={(next) => {
+      onValueChange={(next, { reason }) => {
+        // Escape closes the list. With a closed list it would remove all that was chosen.
+        if (reason === 'escape-key') return
         onChange(next.map((option) => option.value))
         setSearch('')
       }}

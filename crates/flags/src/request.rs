@@ -9,6 +9,7 @@ use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::errors::SdkError;
 use crate::evaluate::{Selection, Subject};
@@ -24,6 +25,12 @@ const MAX_ABSENT_KEYS: usize = 1000;
 pub const COOKIELESS: &str = "$posthog_cookieless";
 /// Nesting beyond this cannot be useful, and is refused before it is read.
 const MAX_DEPTH: usize = 100;
+/// Values in the JSON. Each takes up to 64 bytes, and can be sent in 2.
+const MAX_VALUES: usize = 100_000;
+/// Requests that need less than this are never refused for the memory of others.
+const SMALL: usize = 256 * 1024;
+/// In KB, for the others together.
+static MEMORY: Semaphore = Semaphore::const_new(128 * 1024);
 
 type Groups<T> = HashMap<String, T>;
 
@@ -52,6 +59,9 @@ pub struct FlagsRequest {
     #[serde(alias = "evaluation_environments")]
     evaluation_contexts: Option<Vec<String>>,
     evaluation_runtime: Option<String>,
+    /// About the memory it takes, in bytes.
+    #[serde(skip)]
+    memory: usize,
 }
 
 fn distinct_id<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
@@ -118,6 +128,16 @@ impl FlagsRequest {
                 "unsupported content type: {content_type}"
             ))),
         }
+    }
+
+    /// Keep it as long as the request. Anybody can send large ones, also many at once.
+    pub fn place(&self) -> Result<Option<SemaphorePermit<'static>>, SdkError> {
+        if self.memory <= SMALL {
+            return Ok(None);
+        }
+        let kilobytes = u32::try_from(self.memory / 1024).unwrap_or(u32::MAX);
+        let place = MEMORY.try_acquire_many(kilobytes);
+        place.map(Some).map_err(|_| SdkError::NotReady)
     }
 
     pub fn token(&self) -> Result<&str, SdkError> {
@@ -299,6 +319,10 @@ fn percent_decode(text: &str) -> Vec<u8> {
 
 fn parse(body: &[u8]) -> Result<FlagsRequest, SdkError> {
     let text = String::from_utf8_lossy(body);
+    let values = count_values(body);
+    if values > MAX_VALUES {
+        return Err(SdkError::Undecodable("too many values".into()));
+    }
     // Python's json writes NaN and Infinity, which are no JSON.
     let value: Value = serde_json::from_str(&text)
         .or_else(|_| serde_json::from_str(&without_non_finite(&text)))
@@ -306,7 +330,32 @@ fn parse(body: &[u8]) -> Result<FlagsRequest, SdkError> {
     if !crate::model::depth_within(&value, MAX_DEPTH) {
         return Err(invalid_json());
     }
-    FlagsRequest::deserialize(value).map_err(|_| invalid_json())
+    let mut request = FlagsRequest::deserialize(value).map_err(|_| invalid_json())?;
+    // What was sent, and the copy that is completed.
+    request.memory = 2 * (body.len() + values * 64);
+    Ok(request)
+}
+
+/// At least the number of values in a JSON text.
+fn count_values(text: &[u8]) -> usize {
+    let mut count = 1;
+    let mut bytes = text.iter();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b',' | b':' | b'[' | b'{' => count += 1,
+            b'"' => {
+                while let Some(byte) = bytes.next() {
+                    match byte {
+                        b'\\' => _ = bytes.next(),
+                        b'"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    count
 }
 
 /// Replaces `NaN` and `Infinity` outside strings with null.
@@ -376,4 +425,33 @@ fn runtime_of_agent(agent: &str) -> Option<Runtime> {
         return Some(Runtime::Client);
     }
     contains(&["python-requests/", "curl/"]).then_some(Runtime::Server)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode(body: String) -> Result<FlagsRequest, SdkError> {
+        FlagsRequest::decode(&HeaderMap::new(), None, &body.into())
+    }
+
+    #[test]
+    fn the_memory_of_requests_is_limited() {
+        let request = |values: usize, text: usize| {
+            let (values, text) = (vec!["0"; values].join(","), "a,".repeat(text));
+            decode(format!(
+                r#"{{"token":"a","distinct_id":"b","person_properties":{{"a\"":[{values}],"b":"{text}"}}}}"#
+            ))
+        };
+        let error = request(1_000_000, 0).unwrap_err();
+        assert!(matches!(error, SdkError::Undecodable(_)), "{error}");
+        assert!(request(10, 10).unwrap().place().unwrap().is_none());
+        // Commas in a text are none.
+        let large = request(10, 1_500_000).unwrap();
+        let places: Vec<_> = std::iter::from_fn(|| large.place().ok()).collect();
+        assert!((10..30).contains(&places.len()), "{}", places.len());
+        assert!(request(10, 10).unwrap().place().is_ok());
+        drop(places);
+        assert!(large.place().unwrap().is_some());
+    }
 }

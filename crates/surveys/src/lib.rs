@@ -3,7 +3,9 @@
 mod api;
 mod change;
 mod check;
+mod hosted;
 mod jobs;
+mod pace;
 mod record;
 mod results;
 
@@ -15,7 +17,7 @@ use utoipa_axum::router::OpenApiRouter;
 
 /// All HTTP endpoints of this module.
 pub fn routes() -> OpenApiRouter<Context> {
-    api::routes()
+    api::routes().merge(OpenApiRouter::from(hosted::routes()))
 }
 
 /// Handlers for the background jobs of this module.

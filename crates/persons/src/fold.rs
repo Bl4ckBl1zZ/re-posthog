@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::erase::MAX_ROUNDS;
 use crate::events::{Alone, Retry, TIMEOUT, settle};
+use crate::sessions;
 
 /// Overrides per run. About 40 MB of memory in ClickHouse.
 const MAX: u64 = 200_000;
@@ -147,6 +148,28 @@ pub(crate) async fn fold(context: &Context, stop: &CancellationToken) -> Result<
         ));
         alone.change(update, stop).await?;
     }
+    // The same for the sessions. They have the person of each distinct id, and no time of
+    // arrival: rows whose person came back later are made again from their events.
+    let came_back = format!(
+        "({key}) IN (SELECT {key} FROM {TABLE} WHERE is_deleted = 0)
+         AND created_at > fromUnixTimestamp64Micro({until})"
+    );
+    sessions::mark(&context.clickhouse, &came_back)
+        .execute()
+        .await?;
+    let wrong = format!(
+        "({key}) IN (SELECT {key} FROM {TABLE} WHERE is_deleted = 0)
+         AND person_id != joinGet('{table}', 'person_id', {JOINED})"
+    );
+    let first = run(format!("SELECT day FROM sessions WHERE {wrong} LIMIT 1"));
+    if !first.rows::<serde::de::IgnoredAny>().await?.is_empty() {
+        let update = run(format!(
+            "ALTER TABLE sessions UPDATE person_id = joinGet('{table}', 'person_id', {JOINED})
+             WHERE {wrong}"
+        ));
+        alone.change(update, stop).await?;
+    }
+    sessions::refresh(context, &mut alone, stop).await?;
     // Nobody can open a migration until the overrides are gone.
     let mut transaction = context.postgres.begin().await?;
     if !migration::is_open(&mut *transaction).await? {

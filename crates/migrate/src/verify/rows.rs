@@ -70,6 +70,17 @@ const VITAL: &[(&str, &[&str])] = &[
     ("experiments", &["team_id", "feature_flag_id"]),
     ("error_fingerprints", &["issue_id", "is_moved"]),
     ("error_rules", &["team_id", "kind", "filters"]),
+    (
+        "surveys",
+        &[
+            "team_id",
+            "type",
+            "questions",
+            "linked_flag_id",
+            "targeting_flag_id",
+            "internal_targeting_flag_id",
+        ],
+    ),
     // These say where data goes.
     (
         "destinations",

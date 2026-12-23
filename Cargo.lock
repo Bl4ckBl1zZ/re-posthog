@@ -154,6 +154,7 @@ name = "app-ai"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "app-capture",
  "app-core",
  "app-query",
  "axum",

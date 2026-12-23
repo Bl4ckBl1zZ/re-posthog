@@ -65,6 +65,8 @@ export function AppearanceEditor({ draft, onEdit }: PartProps) {
         onChange={(next) =>
           onEdit({
             type: next,
+            // A page knows nothing about who opens it, so nothing can be asked for.
+            ...(next === 'external_survey' && { conditions: {}, linked_flag_id: null, targeting: null }),
             ...(next === 'widget' &&
               !appearance.widgetType && {
                 appearance: { ...appearance, widgetType: 'tab', widgetLabel: 'Feedback', widgetColor: '#000000' },
@@ -74,9 +76,17 @@ export function AppearanceEditor({ draft, onEdit }: PartProps) {
         options={[
           { value: 'popover', label: 'Pop-up', hint: 'Opens by itself when the conditions fit.' },
           { value: 'widget', label: 'Feedback button', hint: 'Opens when people click a button on the page.' },
+          { value: 'external_survey', label: 'Page of its own', hint: 'Anybody with the link can answer.' },
           { value: 'api', label: 'API', hint: 'Your own code shows it and sends the answers.' },
         ]}
       />
+      {type === 'external_survey' && (
+        <Switch
+          label="Other sites can show it inside their pages"
+          checked={draft.enable_iframe_embedding}
+          onChange={(on) => onEdit({ enable_iframe_embedding: on })}
+        />
+      )}
       {type === 'widget' && (
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Button">
@@ -107,9 +117,11 @@ export function AppearanceEditor({ draft, onEdit }: PartProps) {
       {type !== 'api' && (
         <>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Position">
-              <Select options={POSITIONS} value={text('position') || 'right'} onChange={(position) => edit({ position })} />
-            </Field>
+            {type !== 'external_survey' && (
+              <Field label="Position">
+                <Select options={POSITIONS} value={text('position') || 'right'} onChange={(position) => edit({ position })} />
+              </Field>
+            )}
             {type === 'popover' && (
               <CountField
                 label="Wait before it opens, in seconds"
@@ -187,28 +199,37 @@ function Colour({ label, value, onChange }: { label: string; value: string; onCh
   )
 }
 
+const PACE_UNITS = [
+  { value: 'day', label: 'Days' },
+  { value: 'week', label: 'Weeks' },
+  { value: 'month', label: 'Months of 30 days' },
+] as const
+
 /** How often it is shown, and when it ends. */
 export function LimitsEditor({ draft, onEdit }: PartProps) {
+  const unit = draft.response_sampling_interval_type ?? 'week'
   return (
     <div className="flex flex-col gap-5">
-      <RadioGroup
-        label="How often one person sees it"
-        name="schedule"
-        value={draft.schedule}
-        onChange={(schedule) =>
-          onEdit({
-            schedule,
-            iteration_count: schedule === 'recurring' ? (draft.iteration_count ?? 2) : null,
-            iteration_frequency_days: schedule === 'recurring' ? (draft.iteration_frequency_days ?? 90) : null,
-            repeat_until_stopped: schedule === 'recurring' && draft.repeat_until_stopped,
-          })
-        }
-        options={[
-          { value: 'once', label: 'Until they answer or close it' },
-          { value: 'recurring', label: 'Again after some time' },
-          { value: 'always', label: 'Every time the conditions fit' },
-        ]}
-      />
+      {draft.type !== 'external_survey' && (
+        <RadioGroup
+          label="How often one person sees it"
+          name="schedule"
+          value={draft.schedule}
+          onChange={(schedule) =>
+            onEdit({
+              schedule,
+              iteration_count: schedule === 'recurring' ? (draft.iteration_count ?? 2) : null,
+              iteration_frequency_days: schedule === 'recurring' ? (draft.iteration_frequency_days ?? 90) : null,
+              repeat_until_stopped: schedule === 'recurring' && draft.repeat_until_stopped,
+            })
+          }
+          options={[
+            { value: 'once', label: 'Until they answer or close it' },
+            { value: 'recurring', label: 'Again after some time' },
+            { value: 'always', label: 'Every time the conditions fit' },
+          ]}
+        />
+      )}
       {draft.schedule === 'recurring' && (
         <div className="grid gap-4 sm:grid-cols-2">
           <CountField
@@ -237,6 +258,39 @@ export function LimitsEditor({ draft, onEdit }: PartProps) {
         value={draft.responses_limit}
         onChange={(limit) => onEdit({ responses_limit: limit })}
       />
+      <Switch
+        label="Spread the responses over days"
+        hint="Shows it each day only until an even share has arrived."
+        checked={draft.response_sampling_limit !== null}
+        onChange={(on) =>
+          onEdit({
+            response_sampling_limit: on ? 100 : null,
+            response_sampling_interval: on ? 1 : null,
+            response_sampling_interval_type: on ? 'week' : null,
+          })
+        }
+      />
+      {draft.response_sampling_limit !== null && (
+        <div className="grid gap-4 sm:grid-cols-3">
+          <CountField
+            label="Responses"
+            value={draft.response_sampling_limit}
+            onChange={(limit) => onEdit({ response_sampling_limit: limit ?? 0 })}
+          />
+          <CountField
+            label="In each"
+            value={draft.response_sampling_interval}
+            onChange={(count) => onEdit({ response_sampling_interval: count })}
+          />
+          <Field label="Unit">
+            <Select
+              options={PACE_UNITS}
+              value={unit}
+              onChange={(next) => onEdit({ response_sampling_interval_type: next })}
+            />
+          </Field>
+        </div>
+      )}
       <Switch
         label="Keep answers of people who do not finish"
         checked={draft.enable_partial_responses}

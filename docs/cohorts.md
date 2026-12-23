@@ -21,8 +21,11 @@ The job `cohort_calculate` writes the members under a new version, then sets
 
 - after a change of the cohort, or of a cohort inside it
 - after persons were added to or removed from a static cohort
-- each hour, or less often for one that takes longer than 72 seconds (50 times its duration)
+- each hour, the oldest first. If all of them together take more than 15 minutes in an hour, each waits longer
 - after a failure 1, 2, 4 ... hours later
+
+It uses one processor and gives way to the queries of people. Members are only written again if somebody
+came or went. `cohort_history` keeps the last 200 calculations of each cohort.
 
 A dynamic cohort inside another one is put in with its criteria, so its own last calculation does not matter.
 
@@ -36,7 +39,8 @@ Different from PostHog:
 - Only negative criteria are allowed: "did not buy" is everybody else.
 - Persons without a profile are never members.
 - `restarted_performing_event` looks at `event_filters`; PostHog ignores them there.
-- A criterion on a deleted cohort or action is an error; PostHog takes it as matching nobody.
+- New criteria cannot name a deleted cohort or action. Those that are there already, such as after a move, match
+  nobody, as in PostHog, and the cohort shows a warning.
 
 ## Static cohorts
 

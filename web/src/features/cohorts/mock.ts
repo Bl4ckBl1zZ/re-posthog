@@ -22,6 +22,7 @@ const cohort = (id: number, name: string, rest: Partial<Cohort> = {}): Cohort =>
   last_calculation: '2026-12-01T09:00:00Z',
   errors_calculating: 0,
   last_error_message: null,
+  warning: null,
   count: 2,
   last_import_total_count: null,
   last_import_unmatched_count: null,
@@ -120,6 +121,11 @@ export const mock: MockFeature = (world) => {
       return Object.assign(item, body, csv !== undefined && imported(csv))
     },
     'GET /api/projects/:team/cohorts/:id/persons/': () => page(state.members),
+    'GET /api/projects/:team/cohorts/:id/calculation_history/': () =>
+      page([
+        { id: 2, finished_at: '2026-12-01T09:00:00Z', duration_ms: 1840, count: 2, error_message: null },
+        { id: 1, finished_at: '2026-12-01T08:00:00Z', duration_ms: 60_000, count: null, error_message: 'It took too long.' },
+      ]),
     'GET /api/projects/:team/cohorts/:id/used_in/': ({ params }) => ({
       feature_flags: none,
       insights: none,
