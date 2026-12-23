@@ -16,7 +16,10 @@ use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use super::{MAX_PAGE_BYTES, body, next, pattern, query, search, team, too_slow, unreadable};
+use super::{
+    MAX_PAGE_BYTES, begin_search, body, is_too_slow, next, pattern, query, team, too_slow,
+    unreadable,
+};
 use crate::edit::{self, Key, Selection, Split};
 use crate::text::clean;
 
@@ -219,6 +222,57 @@ async fn filtered(
     Ok((rows.await?, has_more))
 }
 
+/// One row more than `limit`, if there is one.
+async fn search(
+    context: &Context,
+    begin: &'static str,
+    team: TeamId,
+    limit: i64,
+    (filters, term, email, distinct_id): (
+        &Filters,
+        &Option<String>,
+        &Option<String>,
+        &Option<String>,
+    ),
+) -> Result<Vec<Row>, sqlx::Error> {
+    let mut transaction = context.postgres.begin_with(begin).await?;
+    // The column `search` has the address and the name, for its index.
+    let rows = sqlx::query_as(
+        "SELECT * FROM (
+             SELECT *, count(*) OVER () AS found, row_number() OVER (ORDER BY id DESC) AS position,
+                 sum(octet_length(properties::text)) OVER (ORDER BY id DESC) AS total
+             FROM (
+         SELECT id, uuid, created_at, is_identified, properties FROM persons
+         WHERE team_id = $1 AND ($2::bigint IS NULL OR id < $2)
+             AND ($3::text IS NULL OR id = (SELECT person_id FROM person_distinct_ids
+                 WHERE team_id = $1 AND distinct_id = $3))
+             AND ($4::text IS NULL OR properties->>'email' = $4 AND search ILIKE $10)
+             AND ($5::text IS NULL OR uuid = $6
+                 OR id = (SELECT person_id FROM person_distinct_ids
+                     WHERE team_id = $1 AND distinct_id = $5)
+                 OR search ILIKE $7
+                     AND (properties->>'email' ILIKE $7 OR properties->>'name' ILIKE $7))
+         ORDER BY id DESC LIMIT $8
+             ) AS found
+         ) AS page
+         WHERE total <= $9 OR position = 1 ORDER BY id DESC",
+    )
+    .bind(team)
+    .bind(filters.cursor)
+    .bind(distinct_id)
+    .bind(email)
+    .bind(term)
+    .bind(term.as_ref().and_then(|term| term.parse::<Uuid>().ok()))
+    .bind(term.as_deref().map(pattern))
+    .bind(limit + 1)
+    .bind(MAX_PAGE_BYTES)
+    .bind(email.as_deref().map(pattern))
+    .fetch_all(&mut *transaction)
+    .await?;
+    transaction.rollback().await?;
+    Ok(rows)
+}
+
 /// Newest first.
 #[utoipa::path(get, path = "/api/projects/{team_id}/persons", operation_id = "listPersons",
     params(("team_id" = i64, Path), Filters),
@@ -253,15 +307,40 @@ pub(crate) async fn list(
         .filter(|id| !id.is_empty())
         .map(clean);
 
-    if let Some(properties) = given(&filters.properties) {
+    // Postgres is slow at terms that its index does not help with, such as two letters
+    // that nobody has. ClickHouse reads only the properties. Its pages have a negative
+    // cursor, so that the next one comes from there too.
+    let is_plain = filters.properties.is_none() && email.is_none() && distinct_id.is_none();
+    let mut properties = given(&filters.properties);
+    if is_plain && filters.cursor.is_some_and(|cursor| cursor < 0) {
+        properties = Some("[]".into());
+    }
+    let mut rows = vec![];
+    if properties.is_none() {
+        // Not in the middle of a list: the two have different orders.
+        let can_ask_clickhouse = is_plain && term.is_some() && filters.cursor.is_none();
+        let begin = match can_ask_clickhouse {
+            true => begin_search!("1s"),
+            false => begin_search!("20s"),
+        };
+        let wanted = (&filters, &term, &email, &distinct_id);
+        match search(&context, begin, team, limit, wanted).await {
+            Ok(found) => rows = found,
+            Err(error) if can_ask_clickhouse && is_too_slow(&error) => {
+                properties = Some("[]".into());
+            }
+            Err(error) => return Err(too_slow(error)),
+        }
+    }
+    if let Some(properties) = properties {
         let term = term.or(email).or(distinct_id);
-        let from = filters.cursor.unwrap_or(0).max(0);
+        let from = filters.cursor.unwrap_or(0).saturating_abs();
         let (rows, has_more) = filtered(&context, team, &properties, &term, limit, from).await?;
         let params = [
             ("search", term),
-            ("properties", Some(properties)),
+            ("properties", Some(properties).filter(|_| !is_plain)),
             ("limit", Some(limit.to_string())),
-            ("cursor", Some((from + limit).to_string())),
+            ("cursor", Some((-(from + limit)).to_string())),
         ];
         let path = format!("/api/projects/{team}/persons");
         return Ok(Json(PersonPage {
@@ -270,39 +349,6 @@ pub(crate) async fn list(
             results: with_ids(&context, team, rows, FEW_IDS).await?,
         }));
     }
-    let mut transaction = search(&context).await?;
-    let mut rows: Vec<Row> = sqlx::query_as(
-        "SELECT * FROM (
-             SELECT *, count(*) OVER () AS found, row_number() OVER (ORDER BY id DESC) AS position,
-                 sum(octet_length(properties::text)) OVER (ORDER BY id DESC) AS total
-             FROM (
-         SELECT id, uuid, created_at, is_identified, properties FROM persons
-         WHERE team_id = $1 AND ($2::bigint IS NULL OR id < $2)
-             AND ($3::text IS NULL OR id = (SELECT person_id FROM person_distinct_ids
-                 WHERE team_id = $1 AND distinct_id = $3))
-             AND ($4::text IS NULL OR properties->>'email' = $4)
-             AND ($5::text IS NULL OR uuid = $6
-                 OR id = (SELECT person_id FROM person_distinct_ids
-                     WHERE team_id = $1 AND distinct_id = $5)
-                 OR properties->>'email' ILIKE $7 OR properties->>'name' ILIKE $7)
-         ORDER BY id DESC LIMIT $8
-             ) AS found
-         ) AS page
-         WHERE total <= $9 OR position = 1 ORDER BY id DESC",
-    )
-    .bind(team)
-    .bind(filters.cursor)
-    .bind(&distinct_id)
-    .bind(&email)
-    .bind(&term)
-    .bind(term.as_ref().and_then(|term| term.parse::<Uuid>().ok()))
-    .bind(term.as_deref().map(pattern))
-    .bind(limit + 1)
-    .bind(MAX_PAGE_BYTES)
-    .fetch_all(&mut *transaction)
-    .await
-    .map_err(too_slow)?;
-    transaction.rollback().await?;
     rows.truncate(limit as usize);
     let has_more = rows
         .first()

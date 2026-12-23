@@ -66,6 +66,8 @@ export interface Options {
   diskGb?: number;
   /** Limit for the three together. */
   limits?: { cpus: number; memoryMb: number };
+  /** Of Postgres alone. 1 GB if not given. */
+  postgresMb?: number;
 }
 
 export interface Usage {
@@ -127,15 +129,7 @@ export class Stack {
     await run("mkfs.ext4", ["-q", "-m", "0", image]);
     await run("sudo", ["mount", "-o", "loop", image, mount]);
     await run("sudo", ["mkdir", "-m", "777", join(mount, "postgres"), join(mount, "clickhouse"), join(mount, "app")]);
-    const memory = limits ? `${limits.memoryMb}M` : "infinity";
-    await run("sudo", [
-      "systemctl", "set-property", "--runtime", slice,
-      `CPUQuota=${limits ? `${limits.cpus * 100}%` : ""}`, `MemoryMax=${memory}`,
-      `MemorySwapMax=${limits ? "0" : "infinity"}`,
-      // Programs choose their number of threads by the CPUs they see, and a quota
-      // does not show. These are two threads of one core, like 2 vCPU of a server.
-      `AllowedCPUs=${limits ? `${cpus().length - limits.cpus}-${cpus().length - 1}` : ""}`,
-    ]);
+    await this.limit(limits);
     this.killsBefore = this.countKills();
     await run("docker", [
       "network", "create", "--label", "job=rewrite", "--label", `lane=${LANE}`,
@@ -144,7 +138,7 @@ export class Stack {
     const config = join(dir, "clickhouse.xml");
     writeFileSync(config, readFileSync(new URL("./clickhouse.xml", import.meta.url)));
     await Promise.all([
-      this.container("postgres", "1g", [
+      this.container("postgres", `${this.options.postgresMb ?? 1024}m`, [
         "--shm-size", "256m",
         "-e", "POSTGRES_USER=dev", "-e", "POSTGRES_PASSWORD=dev", "-e", "POSTGRES_DB=analytics",
         "-v", `${mount}/postgres:/var/lib/postgresql`,
@@ -186,6 +180,19 @@ export class Stack {
     await this.ready("app", 60);
     // For seed.ts. Far above the ids that the product gives, so they never meet.
     await this.sql("CREATE SEQUENCE test_ids START 1000000;");
+  }
+
+  /** Also for a stack that runs, for example after its data was made. */
+  async limit(limits: Options["limits"]) {
+    const memory = limits ? `${limits.memoryMb}M` : "infinity";
+    await run("sudo", [
+      "systemctl", "set-property", "--runtime", slice,
+      `CPUQuota=${limits ? `${limits.cpus * 100}%` : ""}`, `MemoryMax=${memory}`,
+      `MemorySwapMax=${limits ? "0" : "infinity"}`,
+      // Programs choose their number of threads by the CPUs they see, and a quota
+      // does not show. These are two threads of one core, like 2 vCPU of a server.
+      `AllowedCPUs=${limits ? `${cpus().length - limits.cpus}-${cpus().length - 1}` : ""}`,
+    ]);
   }
 
   private async container(service: Service, memory: string, args: string[]) {
@@ -250,6 +257,11 @@ export class Stack {
   }
 
   sql = sql;
+
+  /** Runs one statement in ClickHouse. `{postgres}` in it becomes the address of Postgres. */
+  clickhouse = (text: string) =>
+    run("docker", ["exec", "-i", name("clickhouse"), "clickhouse-client", "--user", "dev", "--password", "dev", "-d", "analytics"],
+      text.replaceAll("{postgres}", `${addresses.postgres}:5432`));
 
   async logs(service: Service, lines = 200): Promise<string> {
     return new Promise((resolve) => {

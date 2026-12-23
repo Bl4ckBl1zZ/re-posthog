@@ -132,17 +132,27 @@ fn escape(value: &str) -> String {
     out
 }
 
-/// A search reads many rows if few match. It must not hold up everything else.
-async fn search<'a>(context: &Context) -> Result<sqlx::Transaction<'a, sqlx::Postgres>, ApiError> {
-    let begin = "BEGIN READ ONLY; SET LOCAL statement_timeout = '20s'";
-    Ok(context.postgres.begin_with(begin).await?)
+/// A search can read many rows if few match. It must not hold up everything else. The
+/// best way to search depends on the term, so each one gets its own plan.
+macro_rules! begin_search {
+    ($most:literal) => {
+        concat!(
+            "BEGIN READ ONLY; SET LOCAL plan_cache_mode = force_custom_plan; \
+             SET LOCAL statement_timeout = '",
+            $most,
+            "'"
+        )
+    };
+}
+use begin_search;
+
+fn is_too_slow(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Database(cause) if cause.code().as_deref() == Some("57014"))
 }
 
 fn too_slow(error: sqlx::Error) -> ApiError {
-    match &error {
-        sqlx::Error::Database(cause) if cause.code().as_deref() == Some("57014") => {
-            ApiError::Unavailable("The search took too long. Try an exact value.".into())
-        }
-        _ => error.into(),
+    if is_too_slow(&error) {
+        return ApiError::Unavailable("The search took too long. Try an exact value.".into());
     }
+    error.into()
 }
