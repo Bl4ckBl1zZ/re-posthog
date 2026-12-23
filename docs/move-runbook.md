@@ -22,8 +22,9 @@ decision 2.** From there every event of your apps and every flag comes from the 
 | 9 Do by hand what cannot be copied | up to an hour of yours | Not touched |
 | 10 Keep both | two weeks | Gets a copy of every event |
 
-**State of this page:** its commands were run as they stand here on a test server up to decision 2, with made-up
-data. The steps from the mirror on are still being tried in this form. Do not use them before this note is gone.
+**State of this page:** all its commands were run as they stand here on a test server, from the first to the last,
+with a few made-up events beside a stand-in for PostHog. The switch of the address was tested apart from them, in a
+Dokploy. Not yet run: the page beside a whole, real PostHog.
 
 Replace these names everywhere on this page:
 
@@ -285,7 +286,7 @@ Test it with the token of one of your projects:
 cd "/etc/dokploy/compose/$NEW/code/deploy"
 TOKEN=phc_your_project_token
 curl -sS -H 'content-type: application/json' https://new.example.com/batch/ \
-  -d "{\"api_key\": \"$TOKEN\", \"batch\": [{\"event\": \"move_test\", \"distinct_id\": \"move-test\"}]}"
+  -d "{\"api_key\": \"$TOKEN\", \"batch\": [{\"event\": \"move_test\", \"distinct_id\": \"move-test\"}]}"; echo
 sleep 60
 docker exec "$OLD-clickhouse-1" clickhouse-client -d posthog -q "SELECT count() FROM events WHERE event = 'move_test'"
 ```
@@ -299,8 +300,10 @@ docker logs --since 10m "$NEW-app-1" 2>&1 | grep -i mirror
 
 Then `MIRROR_URL` is wrong, or a firewall keeps the containers of this server from its own address.
 
-**6b. Switch the address.** Both instances run all the time, and PostHog is not touched. *This order is being
-tested with a request every 50 ms. It is not proven yet.*
+**6b. Switch the address.** Both instances run all the time, and PostHog is not touched. Tested in a
+Dokploy with 20 requests a second, there and back several times: none of 1,481 failed, and the slowest took a second.
+The old product was a small stand-in there and not a PostHog. More about it:
+[install.md](install.md#an-address-that-another-product-has).
 
 1. In the *Environment* of the new service, change these two lines, and deploy it:
 
@@ -312,7 +315,7 @@ tested with a request every 50 ms. It is not proven yet.*
 
 ```bash
 cd "/etc/dokploy/compose/$NEW/code/deploy"
-curl -sS https://analytics.example.com/_ready
+curl -sS https://analytics.example.com/_ready; echo
 curl -sS -o /dev/null -w '%{http_code}\n' https://old.example.com/_health
 ```
 

@@ -319,6 +319,16 @@ follow 'OLD='
 follow 'free -h'
 follow 'sharded_session_replay_events'
 deploy "PUBLIC_URL=http://127.0.0.1:$port"
+# Can the network of the app reach the old instance? Not a question to the product.
+reaches() { docker run --rm "${label[@]}" --memory 64m --network "${new}_web" "$old_image" timeout 5 bash -c "< /dev/tcp/$address/18080"; }
+if ! reaches 2> /dev/null; then
+  echo 'containers do not reach this machine:'
+  iptables -S INPUT | head
+  # Only on a VM that is thrown away.
+  [[ -z $is_real ]] || fail 'the firewall of this machine keeps containers from it'
+  iptables -I INPUT -i 'br-+' -j ACCEPT
+  reaches || fail 'the network of the app does not reach the old instance'
+fi
 follow 'GeoLite2-City.mmdb'
 geoip=GEOIP_DATABASE=/data/GeoLite2-City.mmdb
 deploy "PUBLIC_URL=http://127.0.0.1:$port" "$geoip"
@@ -345,16 +355,6 @@ again "$(block 'migrate verify --events')" 'the first comparison'
 sed -i "s/you@example.com/${ADMIN:-owner@example.test}/; s/person@example.com/${PERSON:-sso@example.test}/" "$work"/[0-9]*.sh
 follow 'make-admin'
 deploy "PUBLIC_URL=http://127.0.0.1:$port" "MIRROR_URL=http://$address:18080" MIRROR_MARKER=move-2026 "$geoip"
-# Can the network of the app reach the old instance? Not a question to the product.
-reaches() { docker run --rm "${label[@]}" --memory 64m --network "${new}_web" "$old_image" timeout 5 bash -c "< /dev/tcp/$address/18080"; }
-if ! reaches 2> /dev/null; then
-  echo 'containers do not reach this machine:'
-  iptables -S INPUT | head
-  # Only on a VM that is thrown away.
-  [[ -z $is_real ]] || fail 'the firewall of this machine keeps containers from it'
-  iptables -I INPUT -i 'br-+' -j ACCEPT
-  reaches || fail 'the network of the app does not reach the old instance'
-fi
 step mirror
 follow 'move_test'
 [[ $(tail -1 "$work/out") == 1 ]] || { ch "SELECT event, team_id, timestamp FROM $database.sharded_events ORDER BY inserted_at DESC LIMIT 5"; curl -sS "http://127.0.0.1:$port/metrics" | grep -i mirror | head -30; } || true
