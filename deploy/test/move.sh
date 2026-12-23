@@ -3,8 +3,9 @@
 # against the fixtures of a PostHog and a small server that answers for it. Only what a
 # person does in Dokploy is done here in another way, and the names are replaced.
 # Before that it follows docs/move-early-check.md, and compares all data there before and after.
-# Usage: [ONLY_EARLY=1|SKIP_EARLY=1] move.sh <program> <the test program whole_move>, both built on this machine. Only on
-# a VM that is thrown away: it writes to /etc/dokploy.
+# Usage: [ONLY_EARLY=1|SKIP_EARLY=1] move.sh <program> <the test program whole_move>, both built on this machine or by
+# tools/round. In place of the program it takes a release image too: analytics-amd64.tar.gz. Only on a VM that is
+# thrown away: it writes to /etc/dokploy.
 # With a PostHog that already runs, and made-up data in it:
 #   OLD_PROJECT=<its Compose project> OLD_URL=http://127.0.0.1:<port> OLD_TOKEN=phc_... OLD_KEY=phx_... \
 #   BASE=<an empty folder> [PORT=8001] [HOOK=<command>] [VERIFY_DAYS='--from ... --to ...'] \
@@ -15,8 +16,8 @@
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 is_real=${OLD_PROJECT:-}
-usage() { sed -n 2,16p "$0" >&2; exit 2; }
-[[ -x ${1:-} ]] || usage
+usage() { sed -n 2,17p "$0" >&2; exit 2; }
+[[ -x ${1:-} || ( ${1:-} == *.tar.gz && -f $1 ) ]] || usage
 program=$(realpath "$1") test_program=''
 if [[ -n $is_real ]]; then
   : "${OLD_URL:?}" "${OLD_TOKEN:?}" "${OLD_KEY:?}" "${BASE:?}"
@@ -126,12 +127,18 @@ done >> "$work/memory" 2> /dev/null &
 
 # --- what Dokploy does -----------------------------------------------------------
 
-release=$(sed -n 's/^VERSION_ID="\(.*\)"/\1/p' /etc/os-release)
-cp "$program" "$work/analytics"
-# As in the real image: no client for HTTP starts without it.
-cp /etc/ssl/certs/ca-certificates.crt "$work/"
-printf 'FROM ubuntu:%s\nRUN mkdir /data && chown 65532:65532 /data\nCOPY analytics /analytics\nCOPY ca-certificates.crt /etc/ssl/certs/\nUSER 65532:65532\nENTRYPOINT ["/analytics"]\nCMD ["serve"]\n' "$release" |
-  docker build -q "${label[@]}" -t analytics:move -f - "$work" > /dev/null || fail 'no image'
+if [[ $program == *.tar.gz ]]; then
+  image=$(docker load -i "$program" | sed -n 's/^Loaded image: //p')
+  docker tag "$image" analytics:move || fail 'no image'
+  docker image inspect -f 'the image is {{.Id}} of commit {{index .Config.Labels "org.opencontainers.image.revision"}}' analytics:move
+else
+  release=$(sed -n 's/^VERSION_ID="\(.*\)"/\1/p' /etc/os-release)
+  cp "$program" "$work/analytics"
+  # As in the real image: no client for HTTP starts without it.
+  cp /etc/ssl/certs/ca-certificates.crt "$work/"
+  printf 'FROM ubuntu:%s\nRUN mkdir /data && chown 65532:65532 /data\nCOPY analytics /analytics\nCOPY ca-certificates.crt /etc/ssl/certs/\nUSER 65532:65532\nENTRYPOINT ["/analytics"]\nCMD ["serve"]\n' "$release" |
+    docker build -q "${label[@]}" -t analytics:move -f - "$work" > /dev/null || fail 'no image'
+fi
 key=$(head -c 32 /dev/urandom | base64 -w 0) password=$(openssl rand -hex 32)
 deploy() { # more settings
   rm -rf "$stack/code"
