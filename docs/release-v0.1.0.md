@@ -17,7 +17,7 @@ migrations. The results below stay those of `1107cf16`; those of the new build a
 - **Two serious security findings in `1107cf16`:** somebody who is signed in can use up the memory of the server, or end the app.
   The first is fixed for the final build, the second is **OPEN**.
 - Of the server tests, **one failed again when repeated**: large results took a little more memory than its limit, which was then raised. Six others failed first and passed when repeated.
-  Parts of the attack suite failed on 4 CPUs.
+  Parts of the attack suite failed on 4 CPUs. The test of changes to persons under load failed too.
 - Install, backup, restore and update passed on x86. **On ARM it was only tried under emulation, and mostly in an earlier version.**
 - Large questions over 90 million events can take minutes or fail.
 
@@ -54,7 +54,8 @@ Found by reading code and tests at `7fc77b15`; [completeness.md](completeness.md
 | The load of 15 million events a month, for 40 minutes on an empty stack | Passed: 18,833 of 18,833, none doubled. At most 267 MB for the whole stack, and no growth of the app's memory |
 | Idle for 10 minutes, empty stack | Passed: at most 161 MB for the whole stack, 3.7 % of one CPU, no growth of the app's memory |
 | A move of surveys, shown by the real posthog-js before and after | Passed |
-| Changes of persons under load | **OPEN:** running |
+| Changes of persons under load, with 1 million persons and 15 million events | **Failed:** the events of about 2,000 deleted persons were not deleted within 10 minutes. The test stopped there, so later jobs and whether all events were stored were not checked. All pages of persons and groups came within 1.1 s. See [Limits](#known-limits) |
+| The test tools find planted faults, with a stand-in for the server | As wanted in all 18 cases, over several runs and in part with earlier versions of the tools |
 | 6 hours without a break | **OPEN:** still running, on the older `96e1db1b` |
 | The images for x86 and ARM start, answer and pass their self-test | Passed, ARM under emulation. Countries and cities: passed on x86, not run on ARM |
 | Install, backup, restore, update, full disks and Dokploy | Passed on x86, not run on ARM, [see below](#install-backup-and-update) |
@@ -263,6 +264,10 @@ is sent only once, and can be lost if the app is killed just then. [Numbers](ope
 **An event stored twice, once.** In a flood in an earlier version, an event that was sent again across midnight UTC was stored
 on both days. The cause is not confirmed.
 
+**Deleting many persons with their events can take longer than 10 minutes** while 500 events a second arrive. The persons are gone at once, their
+events were not after 10 minutes. The cause is not found, and it was not repeated. In an earlier version of the same day, with as many persons
+and events, it took 81 s. No complete run of this suite without a failure is known, in any version.
+
 **An exception without its issue.** In one server test, 2 of 2 times on one machine, an exception was stored but belonged to no issue.
 It passed 13 of 13 times on another machine. The cause is not found.
 
@@ -292,7 +297,7 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 
 - [ ] **OPEN** The fix of the second high finding of the security review
 - [ ] **OPEN** The end of the security review that still runs
-- [ ] **OPEN** Changes of persons under load on `1107cf16`
+- [ ] **OPEN** Why the events of deleted persons were not deleted within 10 minutes, and a run of that test to its end
 - [ ] **OPEN** The run over 90 million events
 - [ ] **OPEN** The end of the 6-hour run
 - [ ] **OPEN, a condition:** a first run on a real ARM server. The [early check](move-early-check.md) can give it, if that server is
