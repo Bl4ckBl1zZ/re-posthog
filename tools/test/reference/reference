@@ -238,7 +238,10 @@ start_stack() {
   export REFERENCE_SET REFERENCE_MIGRATE
   say "starting set $1"
   start_services
-  python3 -I "$here/setup.py" "http://127.0.0.1:$REFERENCE_PORT" "$HOME_DIR/$1.json" "$STACK/.env"
+  # Without the app there is nobody to ask, and what it made is known.
+  if [[ $REFERENCE_MIGRATE == 1 || " ${services[*]} " == *" web "* ]]; then
+    python3 -I "$here/setup.py" "http://127.0.0.1:$REFERENCE_PORT" "$HOME_DIR/$1.json" "$STACK/.env"
+  fi
   say "ready after $((SECONDS - began)) s, credentials in $HOME_DIR/$1.json"
 }
 

@@ -30,7 +30,7 @@ and ClickHouse 0.7 GB are the largest. Container limits are peaks per service, s
 their sum (about 11 GB) is above the 7 GB that the slot reserves.
 
 A recording of insights needs less. `stages.txt` has three stages, for loading events,
-making cohorts and asking, and `small.yaml` has lower limits for them, 8.1 GB in all at
+making cohorts and asking, and `small.yaml` has lower limits for them, 9.2 GB in all at
 most. `tests/differential/record` goes through the stages and keeps every part, so it can
 go on after a stop. Recordings of flags, saved insights or replay need all services.
 

@@ -2,7 +2,7 @@
 # A limit also bounds the files that Linux caches for the container.
 services:
   db: { mem_limit: 320m }
-  clickhouse: { mem_limit: 1536m }
+  clickhouse: { mem_limit: 2560m }   # some experiments need more than 1.5 GB
   web:
     mem_limit: 3g   # 2.2 GB before the first question
     # One process with PostHog in it, not two: there is only one worker to share with.

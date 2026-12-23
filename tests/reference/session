@@ -11,6 +11,8 @@ repo=$(readlink -f "$here/../..")
 reference=$repo/tools/test/reference/reference
 failed=0
 
+options=(--kind mixed --seed 4 --events 10000 --ns u~ --sections "events,persons,groups,wide,random,people,web,experiments")
+
 begin() { echo "== $1 at $(date +%T)"; }
 lane() { eval "$(dev lane-env "$1")"; }
 # step <name> <stage> <command...>: once, in this stage. A failure does not end the session.
@@ -35,6 +37,13 @@ move() {
   touch "$folder/move.started"
   lane g && cd "$repo" && env ${fresh[@]+"${fresh[@]}"} WHOLE_MOVE="$1" "$MOVE" --ignored --exact real --nocapture
 }
+# Experiments that PostHog refused for want of memory, once more. The other answers stay.
+again() {
+  rm -rf "$folder/again" && mkdir "$folder/again" && cp "$folder"/*.json.gz "$folder/again/" &&
+    rm -f "$folder"/again/{answers,experiment-answers-*,section-experiments}.json.gz &&
+    python3 -I "$repo/tests/differential/diff.py" collect --to "$REFERENCE_CREDENTIALS" -o "$folder/again/answers.json.gz" \
+      --parts "$folder/again" --stage ask "${options[@]}"
+}
 mirror() { lane ingest:22600 && cd "$repo" && "$MIRROR" --ignored --nocapture; }
 
 if [[ ${1:-} != inside ]]; then
@@ -52,7 +61,14 @@ if [[ ${1:-} != inside ]]; then
   first=load
   if [[ -e $folder/load.done ]]; then first=prepare; fi
   if [[ -e $folder/prepare.done ]]; then first=ask; fi
-  if [[ -e $folder/recorded.done ]]; then first=databases; fi
+  if [[ -e $folder/recorded.done ]]; then
+    # The stage of the first step that is left.
+    first=databases
+    for next in definitions:prepare refused:ask recordings:rehearsal move-copy:databases move-mirror:ingest mirror:ingest \
+      move-history:databases move-ask:verify move-finish:ingest; do
+      if [[ ! -e $folder/${next%:*}.done ]]; then first=${next#*:}; break; fi
+    done
+  fi
   exec bash "$reference" run --set rehearsal ${fresh[@]+"${fresh[@]}"} --stage "$first" -- bash "$0" inside "$folder"
 fi
 
@@ -62,14 +78,14 @@ definitions=(python3 -I "$repo/tools/test/reference/source.py" --only-definition
 export WITH_PREPARE="${definitions[*]@Q} && touch '$folder/definitions.done'"
 if [[ ! -e $folder/recorded.done ]]; then
   begin recording
-  bash "$repo/tests/differential/record" "$folder" "$folder/answers.json.gz" --kind mixed --seed 4 --events 10000 --ns u~ \
-    --sections events,persons,groups,wide,random,people,web,experiments || echo "== the recording has errors: $?"
+  bash "$repo/tests/differential/record" "$folder" "$folder/answers.json.gz" "${options[@]}" || echo "== the recording has errors: $?"
   # Without the events there is nothing to move. An answer with an error does not matter to the others.
   [[ -e $folder/prepare.done && -s $folder/answers.json.gz ]] || exit 1
   touch "$folder/recorded.done"
 fi
 if [[ ${ONLY:-} == recording ]]; then exit "$failed"; fi
 step definitions prepare "${definitions[@]}" || true
+step refused ask again || true
 step recordings rehearsal python3 -I "$repo/tools/test/reference/source.py" --only-recordings 12 || true
 moving=1
 if [[ -z ${MOVE:-} ]]; then moving=0; fi
