@@ -430,7 +430,9 @@ async fn an_id_of_a_deleted_person_that_is_imported_with_another_one() {
         .await
         .unwrap();
     setup.apply(vec![personless("c", 1)]).await;
-    let person = copy(Uuid::from_u128(9), 0, &[("c", 0)], json!({}));
+    // Made there after the deletion here, or it would be the deleted one.
+    let mut person = copy(Uuid::from_u128(9), 0, &[("c", 0)], json!({}));
+    person.created_at = chrono::Utc::now() + chrono::TimeDelta::hours(1);
     setup
         .store
         .import(setup.team(), vec![person])

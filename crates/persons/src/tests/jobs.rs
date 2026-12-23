@@ -367,8 +367,11 @@ async fn no_folding_during_a_migration() {
     migration::close(pool).await.unwrap();
     let mut transaction = pool.begin().await.unwrap();
     assert!(!migration::is_open(&mut *transaction).await.unwrap());
-    let open = tokio::time::timeout(Duration::from_millis(300), migration::open(pool)).await;
-    assert!(open.is_err());
+    let mut other = pool.begin().await.unwrap();
+    let limit = sqlx::query("SET LOCAL lock_timeout = '300ms'");
+    limit.execute(&mut *other).await.unwrap();
+    assert!(migration::open(&mut *other).await.is_err());
+    other.rollback().await.unwrap();
     transaction.rollback().await.unwrap();
     fold_now(&setup).await.unwrap();
     assert_eq!(rows(&setup, OVERRIDES).await.len(), 0);

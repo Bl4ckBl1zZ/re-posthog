@@ -70,9 +70,27 @@ impl Alone {
         Err("another job is changing events".into())
     }
 
-    /// Before each change: the lock ends with its connection.
-    pub(crate) async fn check(&mut self) -> Result<(), Retry> {
-        Ok(self.0.ping().await?)
+    /// Runs a statement that changes stored rows. Each one makes ClickHouse look at
+    /// every part of the table, also if it names a partition. So few large ones are
+    /// much cheaper than one for each month.
+    pub(crate) async fn change(
+        &mut self,
+        statement: clickhouse::Statement<'_>,
+        stop: &CancellationToken,
+    ) -> Result<(), Retry> {
+        // The lock ends with its connection.
+        self.0.ping().await?;
+        let statement = statement.timeout(TIMEOUT);
+        let statement = statement.setting("mutations_sync", 1);
+        let statement = statement.setting("lightweight_deletes_sync", 1);
+        tokio::select! {
+            // ClickHouse goes on with it, and the next job waits for that.
+            () = stop.cancelled() => Err("stopped".into()),
+            done = statement.execute() => {
+                done?;
+                Ok(())
+            }
+        }
     }
 }
 
@@ -168,11 +186,3 @@ pub(crate) fn parts<T>(values: Vec<T>, text: impl Fn(&T) -> &str) -> Vec<Vec<T>>
     }
     parts
 }
-
-/// The month of an event in the partition key of the table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-#[serde(transparent)]
-pub(crate) struct Month(pub(crate) u32);
-
-pub(crate) const MONTH: &str = "toYYYYMM(least(greatest(timestamp, \
-    toDateTime64('2010-01-01', 6, 'UTC')), toDateTime64('2040-01-01', 6, 'UTC')))";

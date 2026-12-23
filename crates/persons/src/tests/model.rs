@@ -172,7 +172,8 @@ impl Model {
 
     fn import(&mut self, new: &ImportedPerson) {
         let mut ids: Vec<_> = new.distinct_ids.iter().map(|(id, _)| id).collect();
-        if self.deleted.contains(&new.uuid) || ids.iter().any(|id| self.deleted_ids.contains(*id)) {
+        let is_old = new.created_at < at(LATER);
+        if is_old && (self.deleted.contains(&new.uuid) || ids.iter().any(|id| self.deleted_ids.contains(*id))) {
             return;
         }
         if ids.iter().any(|id| *id != ids[0]) {
@@ -248,6 +249,9 @@ enum Step {
     SplitOff(String),
 }
 
+/// Years after the tests run, so after every deletion in them.
+const LATER: i64 = 1_000_000_000;
+
 const IDS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
 
 fn id() -> impl Strategy<Value = String> {
@@ -305,7 +309,7 @@ fn an_import() -> impl Strategy<Value = ImportedPerson> {
     let ids = proptest::collection::vec((id(), 0..5_i64), 1..3);
     (
         0..4_u128,
-        0..200_i64,
+        prop_oneof![3 => 0..200_i64, 1 => LATER..LATER + 200],
         any::<bool>(),
         0..5_i64,
         some_properties(),

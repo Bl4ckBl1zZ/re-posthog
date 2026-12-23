@@ -3,8 +3,8 @@
 //!
 //! 1. Copy the overrides that exist now, in a table that is kept in memory.
 //! 2. Wait until all events whose person was decided before that are stored.
-//! 3. Correct the events, one month at a time. Only the column `person_id` is
-//!    written again, and only in parts that need it.
+//! 3. Correct the events. Only the column `person_id` is written again, and only in
+//!    parts that need it.
 //! 4. Remove the overrides up to the copied versions. A newer one stays.
 //!
 //! Not while a migration is open: copied events arrive with the person that the old
@@ -12,7 +12,6 @@
 //!
 //! A crash at any point leaves overrides that are applied once more.
 
-use std::collections::HashMap;
 use std::time::Duration;
 
 use app_core::context::Context;
@@ -24,7 +23,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::events::{Alone, MONTH, Month, Retry, TIMEOUT, settle};
+use crate::events::{Alone, Retry, TIMEOUT, settle};
 
 /// Overrides per run. About 40 MB of memory in ClickHouse.
 const MAX: u64 = 200_000;
@@ -129,36 +128,22 @@ pub(crate) async fn fold(context: &Context, stop: &CancellationToken) -> Result<
          AND person_id != joinGet('{table}', 'person_id', {JOINED})
          AND created_at <= fromUnixTimestamp64Micro({until})"
     );
-    let months = run(format!(
-        "SELECT DISTINCT {MONTH} AS month FROM events WHERE {wrong}"
-    ));
-    let months: Vec<HashMap<String, Month>> = months.rows().await?;
-    let mut months: Vec<_> = months.into_iter().flat_map(HashMap::into_values).collect();
-    months.sort_unstable();
-    for month in months {
-        if stop.is_cancelled() {
-            return Err("stopped".into());
-        }
-        alone.check().await?;
+    let first = run(format!("SELECT version FROM events WHERE {wrong} LIMIT 1"));
+    if !first.rows::<serde::de::IgnoredAny>().await?.is_empty() {
         let update = run(format!(
             "ALTER TABLE events UPDATE person_id = joinGet('{table}', 'person_id', {JOINED})
-             IN PARTITION {} WHERE {wrong}",
-            month.0
+             WHERE {wrong}"
         ));
-        update.setting("mutations_sync", 1).execute().await?;
+        alone.change(update, stop).await?;
     }
     // Nobody can open a migration until the overrides are gone.
     let mut transaction = context.postgres.begin().await?;
     if !migration::is_open(&mut *transaction).await? {
-        alone.check().await?;
         let remove = run(format!(
             "ALTER TABLE person_overrides DELETE WHERE ({key}) IN (SELECT {key} FROM {TABLE})
                  AND version <= joinGet('{table}', 'version', {JOINED})"
         ));
-        remove
-            .setting("mutations_sync", 1)
-            .execute()
-            .await?;
+        alone.change(remove, stop).await?;
     }
     transaction.rollback().await?;
     run(format!("DROP TABLE {TABLE} SYNC")).execute().await?;

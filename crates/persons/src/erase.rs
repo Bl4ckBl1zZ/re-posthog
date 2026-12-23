@@ -3,7 +3,7 @@
 //! Rows are marked first, which is cheap and hides them at once. A weekly job then
 //! rewrites the parts that have marked rows, which removes them from the disk.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use app_core::context::Context;
@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::work::detached_ids;
-use crate::events::{Alone, MONTH, Month, Retry, TIMEOUT, parts, settle};
+use crate::events::{Alone, Retry, TIMEOUT, parts, settle};
 
 const PERSON_EVENTS: &str = "persons.delete_events";
 
@@ -72,7 +72,6 @@ impl JobHandler for DeletePersonEvents {
 struct Found {
     distinct_id: String,
     person_id: Uuid,
-    month: Month,
 }
 
 pub(crate) async fn delete_person_events(
@@ -122,7 +121,7 @@ async fn find(
     let (team, until) = (request.team, request.requested_at.timestamp_micros());
     let select = |condition: &str| {
         let sql = format!(
-            "SELECT DISTINCT distinct_id, person_id, {MONTH} AS month FROM events
+            "SELECT DISTINCT distinct_id, person_id FROM events
              WHERE team_id = {{team:Int64}} AND {condition}
                  AND timestamp <= fromUnixTimestamp64Micro({{until:Int64}})
                  AND created_at <= fromUnixTimestamp64Micro({{until:Int64}})"
@@ -175,37 +174,20 @@ async fn delete(
     alone: &mut Alone,
     stop: &CancellationToken,
 ) -> Result<(), Retry> {
-    let mut months: BTreeMap<Month, Vec<(String, Uuid)>> = BTreeMap::new();
-    for found in found {
-        let pairs = months.entry(found.month).or_default();
-        pairs.push((found.distinct_id, found.person_id));
-    }
-    for (month, pairs) in months {
-        for part in parts(pairs, |(id, _)| id) {
-            if stop.is_cancelled() {
-                return Err("stopped".into());
-            }
-            let sql = format!(
-                "DELETE FROM events IN PARTITION {} WHERE team_id = {{team:Int64}}
-                     AND distinct_id IN {{ids:Array(String)}}
-                     AND (distinct_id, person_id)
-                         IN arrayZip({{ids:Array(String)}}, {{persons:Array(UUID)}})
-                     AND timestamp <= fromUnixTimestamp64Micro({{until:Int64}})
-                     AND created_at <= fromUnixTimestamp64Micro({{until:Int64}})",
-                month.0
-            );
-            let delete = context.clickhouse.statement(sql).timeout(TIMEOUT);
-            let delete = delete
-                .param("team", request.team)
-                .param("until", request.requested_at.timestamp_micros())
-                .param_array("ids", part.iter().map(|(id, _)| id))
-                .param_array("persons", part.iter().map(|(_, uuid)| uuid.to_string()));
-            alone.check().await?;
-            delete
-                .setting("lightweight_deletes_sync", 1)
-                .execute()
-                .await?;
-        }
+    for part in parts(found, |found| &found.distinct_id) {
+        let delete = context.clickhouse.statement(
+            "DELETE FROM events WHERE team_id = {team:Int64}
+                 AND distinct_id IN {ids:Array(String)}
+                 AND (distinct_id, person_id) IN arrayZip({ids:Array(String)}, {persons:Array(UUID)})
+                 AND timestamp <= fromUnixTimestamp64Micro({until:Int64})
+                 AND created_at <= fromUnixTimestamp64Micro({until:Int64})",
+        );
+        let delete = delete
+            .param("team", request.team)
+            .param("until", request.requested_at.timestamp_micros())
+            .param_array("ids", part.iter().map(|found| &found.distinct_id))
+            .param_array("persons", part.iter().map(|found| found.person_id.to_string()));
+        alone.change(delete, stop).await?;
     }
     Ok(())
 }
@@ -303,33 +285,20 @@ async fn delete_by_uuid(
 ) -> Result<(), Retry> {
     let uuids: Vec<_> = uuids.iter().map(Uuid::to_string).collect();
     for _ in 0..MAX_ROUNDS {
-        let sql = format!(
-            "SELECT DISTINCT {MONTH} AS month FROM events
-             WHERE team_id = {{team:Int64}} AND uuid IN {{uuids:Array(UUID)}}"
+        let first = context.clickhouse.statement(
+            "SELECT version FROM events
+             WHERE team_id = {team:Int64} AND uuid IN {uuids:Array(UUID)} LIMIT 1",
         );
-        let months = context.clickhouse.statement(sql).timeout(TIMEOUT);
-        let months = months.param("team", team).param_array("uuids", &uuids);
-        let months: Vec<HashMap<String, Month>> = months.rows().await?;
-        if months.is_empty() {
+        let first = first.param("team", team).param_array("uuids", &uuids);
+        let first = first.timeout(TIMEOUT).rows::<serde::de::IgnoredAny>().await?;
+        if first.is_empty() {
             return Ok(());
         }
-        for month in months.into_iter().flat_map(HashMap::into_values) {
-            if stop.is_cancelled() {
-                return Err("stopped".into());
-            }
-            let sql = format!(
-                "DELETE FROM events IN PARTITION {} WHERE team_id = {{team:Int64}}
-                     AND uuid IN {{uuids:Array(UUID)}}",
-                month.0
-            );
-            let delete = context.clickhouse.statement(sql).timeout(TIMEOUT);
-            let delete = delete.param("team", team).param_array("uuids", &uuids);
-            alone.check().await?;
-            delete
-                .setting("lightweight_deletes_sync", 1)
-                .execute()
-                .await?;
-        }
+        let delete = context.clickhouse.statement(
+            "DELETE FROM events WHERE team_id = {team:Int64} AND uuid IN {uuids:Array(UUID)}",
+        );
+        let delete = delete.param("team", team).param_array("uuids", &uuids);
+        alone.change(delete, stop).await?;
     }
     Err("there are still events to delete".into())
 }
@@ -363,32 +332,24 @@ impl JobHandler for Purge {
 
 pub(crate) async fn purge(context: &Context, stop: &CancellationToken) -> Result<(), Retry> {
     let mut alone = Alone::wait(context, stop).await?;
-    let partitions = context.clickhouse.statement(
-        "SELECT DISTINCT partition_id FROM system.parts
-         WHERE database = currentDatabase() AND table = 'events' AND active
-             AND has_lightweight_delete ORDER BY partition_id",
+    let marked = context.clickhouse.statement(
+        "SELECT name FROM system.parts WHERE database = currentDatabase()
+             AND table = 'events' AND active AND has_lightweight_delete LIMIT 1",
     );
-    let partitions: Vec<HashMap<String, String>> = partitions.rows().await?;
-    for partition in partitions.into_iter().flat_map(HashMap::into_values) {
-        if stop.is_cancelled() {
-            return Err("stopped".into());
-        }
-        let apply = context
-            .clickhouse
-            .statement("ALTER TABLE events APPLY DELETED MASK IN PARTITION ID {partition:String}");
-        let apply = apply.param("partition", partition).timeout(TIMEOUT);
-        alone.check().await?;
-        apply
-            .setting("mutations_sync", 1)
-            .execute()
-            .await?;
+    if !marked.rows::<serde::de::IgnoredAny>().await?.is_empty() {
+        let apply = "ALTER TABLE events APPLY DELETED MASK";
+        alone.change(context.clickhouse.statement(apply), stop).await?;
     }
-    purge_persons(context, &mut alone).await
+    purge_persons(context, &mut alone, stop).await
 }
 
 /// A deleted person has a row that says so. The rows from before stay until ClickHouse
 /// happens to merge them with it, which can take for ever.
-async fn purge_persons(context: &Context, alone: &mut Alone) -> Result<(), Retry> {
+async fn purge_persons(
+    context: &Context,
+    alone: &mut Alone,
+    stop: &CancellationToken,
+) -> Result<(), Retry> {
     const OLD: &str = "is_deleted = 0 AND (team_id, id, version) IN (
         SELECT team_id, id, version FROM persons AS person
         INNER JOIN (SELECT team_id, id, max(version) AS deleted FROM persons
@@ -401,13 +362,8 @@ async fn purge_persons(context: &Context, alone: &mut Alone) -> Result<(), Retry
     if count.iter().flat_map(HashMap::values).all(|rows| rows == "0") {
         return Ok(());
     }
-    alone.check().await?;
     let remove = format!("ALTER TABLE persons DELETE WHERE {OLD}");
-    let remove = context.clickhouse.statement(remove).timeout(TIMEOUT);
-    remove
-        .setting("mutations_sync", 1)
-        .setting("allow_nondeterministic_mutations", 1)
-        .execute()
-        .await?;
-    Ok(())
+    let remove = context.clickhouse.statement(remove);
+    let remove = remove.setting("allow_nondeterministic_mutations", 1);
+    alone.change(remove, stop).await
 }
