@@ -18,7 +18,7 @@ use utoipa_axum::router::OpenApiRouter;
 use uuid::Uuid;
 
 use crate::record::{Head, Signal};
-use crate::rows;
+use crate::{repeats, rows};
 use crate::settings::Usage;
 
 pub const LIMITS: UploadLimits = UploadLimits {
@@ -186,11 +186,12 @@ async fn receive(
     };
 
     let record = move |body: &[u8]| {
-        let row_bytes = rows::estimate(signal, body).map_err(|error| {
+        let estimate = rows::estimate(signal, body).map_err(|error| {
             Refusal::bad(format!(
                 "This is not a valid OpenTelemetry request: {error}"
             ))
         })?;
+        let row_bytes = estimate.row_bytes;
         if row_bytes > MAX_ROW_BYTES {
             return Err(Refusal::too_large(MAX_ROW_BYTES));
         }
@@ -198,7 +199,12 @@ async fn receive(
             return Ok(None);
         }
         let head = Head {
-            id: Uuid::new_v4(),
+            id: if estimate.is_unique {
+                repeats::id_of(&token, signal, max_age_days, body)
+            } else {
+                Uuid::new_v4()
+            },
+            is_by_content: estimate.is_unique,
             token,
             signal,
             received_at: Utc::now(),

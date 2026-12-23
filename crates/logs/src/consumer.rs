@@ -13,6 +13,7 @@ use tokio::task::spawn_blocking;
 use tokio::time::sleep;
 
 use crate::record::{Head, Signal};
+use crate::repeats::{self, Reader};
 use crate::rows::{Rows, Target};
 use crate::sampling::{self, Buckets, Rules};
 use crate::settings;
@@ -135,8 +136,16 @@ async fn process(
     let mut targets = HashMap::new();
     let mut rows = Rows::new(buckets.clone());
     loop {
+        let heads = heads(&batch, end);
+        let uploads: Vec<_> = heads.iter().map(|(offset, head)| (*offset, head)).collect();
+        // Before anything is stored, and the same again after a crash.
+        let repeats = repeats::find(&context.postgres, Reader::Store, &uploads).await?;
+        if !repeats.is_empty() {
+            tracing::info!(count = repeats.len(), "left out uploads of logs that were sent again");
+        }
         for entry in batch.entries {
             match entry {
+                Entry::Record(record) if repeats.contains(&record.offset) => {}
                 Entry::Record(record) if record.offset < end => {
                     rows = add(context, &mut targets, rows, record).await?;
                 }
@@ -168,6 +177,18 @@ async fn process(
     // Not before, since a batch that fails comes again.
     *buckets = left;
     Ok(())
+}
+
+/// Of the uploads before `end`. What cannot be read is dealt with later.
+fn heads(batch: &Batch, end: Offset) -> Vec<(Offset, Head)> {
+    let records = batch.entries.iter().filter_map(|entry| match entry {
+        Entry::Record(record) if record.offset < end => Some(record),
+        _ => None,
+    });
+    let heads = records.map(|record| (record.offset, Head::decode(&record.payload)));
+    heads
+        .filter_map(|(offset, head)| Some((offset, head.ok()?.0)))
+        .collect()
 }
 
 /// Where rows of a token go, with the rules for logs and for spans.

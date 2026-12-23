@@ -26,8 +26,15 @@ session with `sessionId` and the like. More names can be set under Logs, Setting
 ## What happens to an upload
 
 It is on the disk log before the answer, so nothing that was accepted is lost. A batch that is
-processed again after a crash changes nothing. If the same upload is sent twice by the client,
-because it got no answer, its rows are there twice: OTLP has no id for them.
+processed again after a crash changes nothing. A client that got no answer
+sends the same upload again, and so does the gate in front after a crash. Such a repeat within 6
+hours is left out, here and in the mirror. It is known by its content: the bytes after unpacking,
+the project and the kind. Two equal lines in one upload stay two.
+
+An upload is only taken for a repeat if something in it cannot be there twice: the id of a span,
+or a time finer than a second. If all its lines have no time, or whole seconds, nothing tells a
+repeat from another equal line. Then both are stored, since a line too many is better than one
+too few. Clients that repeat with other bytes, such as in another order, also give two.
 
 A time that is older than 24 hours, or more than a day ahead, is replaced by the time of arrival.
 The attribute `posthog.original_timestamp` then keeps the first one.

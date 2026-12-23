@@ -26,6 +26,7 @@ use tokio::time::sleep;
 
 use crate::otlp::{self, Any, AnyValue, KeyValue, LogsRequest, Resource, TracesRequest};
 use crate::record::{Head, Signal};
+use crate::repeats::{self, Reader};
 use crate::rows::row_id;
 
 pub const MIRRORED_BY: &str = "$mirrored_by";
@@ -210,7 +211,17 @@ impl Mirror<'_> {
                 // The consumer reports it.
                 Entry::Lost { .. } => None,
             });
-            let sends = futures::stream::iter(records.map(|record| self.send(record)));
+            let mut records: Vec<_> = records.collect();
+            let heads: Vec<_> = records
+                .iter()
+                .filter_map(|record| Some((record.offset, Head::decode(&record.payload).ok()?.0)))
+                .collect();
+            let uploads: Vec<_> = heads.iter().map(|(offset, head)| (*offset, head)).collect();
+            // Those that are not stored here either.
+            let postgres = &self.context.postgres;
+            let repeats = repeats::find(postgres, Reader::Mirror, &uploads).await?;
+            records.retain(|record| !repeats.contains(&record.offset));
+            let sends = futures::stream::iter(records.into_iter().map(|record| self.send(record)));
             let results: Vec<_> = sends.buffer_unordered(AT_ONCE).collect().await;
             let mut missing: Vec<_> = results.into_iter().flatten().collect();
             missing.sort_unstable();

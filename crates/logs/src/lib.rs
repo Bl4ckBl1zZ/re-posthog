@@ -14,6 +14,7 @@ mod mirror;
 mod otlp;
 mod patterns;
 mod record;
+mod repeats;
 mod rows;
 mod sampling;
 mod settings;

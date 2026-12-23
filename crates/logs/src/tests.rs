@@ -1403,3 +1403,110 @@ async fn rules_leave_out_logs_and_spans() {
     let (status, _) = s.call(&auth, "GET", &one, json!({})).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upload_that_is_sent_again_is_stored_once() {
+    let mut s = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = || disk_log::Config::new(dir.path(), 100 << 20);
+    s.context.log = Arc::new(DiskLog::open(config()).await.unwrap());
+    // The same line twice in one upload is two lines.
+    let mut line = log(1, "info", "same", json!({"n": 1}));
+    line["timeUnixNano"] = (nanos(5).parse::<u64>().unwrap() | 1).to_string().into();
+    let lines = logs("a", vec![line.clone(), line.clone()]).to_string();
+    let spans = json!([span(1, 0, "a", 0, 5)]);
+    let spans = json!({"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]}).to_string();
+    let send_both = async |s: &Setup| {
+        for (path, body) in [("/i/v1/logs", &lines), ("/i/v1/traces", &spans)] {
+            let status = send(&s.context, path, &s.team.api_token, body.clone()).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+    };
+    send_both(&s).await;
+    send_both(&s).await;
+    drain(&s.context).await;
+    assert_eq!(stored(&s).await, (2, 1, 2));
+    // After a restart, and in a batch of its own.
+    s.context.log = Arc::new(MemoryLog::default());
+    s.context.log = Arc::new(DiskLog::open(config()).await.unwrap());
+    send_both(&s).await;
+    drain(&s.context).await;
+    assert_eq!(stored(&s).await, (2, 1, 2));
+    // Another project, and another upload.
+    let status = send(&s.context, "/i/v1/logs", &s.other.api_token, lines.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let one = logs("a", vec![line]).to_string();
+    send(&s.context, "/i/v1/logs", &s.team.api_token, one).await;
+    drain(&s.context).await;
+    assert_eq!(stored(&s).await.0, 3);
+    let sql = format!("SELECT count() FROM logs WHERE team_id = {}", s.other.id);
+    let rows = s.context.clickhouse.statement(sql).execute().await.unwrap();
+    assert_eq!(&*rows, b"2\n");
+}
+
+/// The writer stops at each place where it waits, with a repeat in the same batch.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_does_not_take_an_upload_for_its_own_repeat() {
+    for count in 0..30 {
+        let mut s = setup().await;
+        let dir = tempfile::tempdir().unwrap();
+        let config = || disk_log::Config::new(dir.path(), 100 << 20);
+        s.context.log = Arc::new(DiskLog::open(config()).await.unwrap());
+        let body = logs("a", vec![log(1, "info", "x", json!({"n": 1}))]).to_string();
+        for _ in 0..2 {
+            send(&s.context, "/i/v1/logs", &s.team.api_token, body.clone()).await;
+        }
+        let end = s.context.log.bounds(STREAM).await.unwrap().end;
+        tokio::select! {
+            _ = poll_times(consumer::run(&s.context, FAST), count) => {}
+            () = stored_up_to(&s.context, end) => {}
+        }
+        s.context.log = Arc::new(MemoryLog::default());
+        s.context.log = Arc::new(DiskLog::open(config()).await.unwrap());
+        send(&s.context, "/i/v1/logs", &s.team.api_token, body).await;
+        drain(&s.context).await;
+        assert_eq!(stored(&s).await, (1, 0, 1), "stopped after {count}");
+    }
+}
+
+/// The server gives them their time, so nothing tells whether they are the same.
+#[tokio::test]
+async fn equal_lines_without_an_exact_time_are_all_kept() {
+    let s = setup().await;
+    for time in [Value::Null, format!("{}000000000", Utc::now().timestamp()).into()] {
+        let mut line = log(1, "info", "tick", json!({}));
+        line["timeUnixNano"] = time;
+        for _ in 0..2 {
+            s.store("/i/v1/logs", logs("a", vec![line.clone()])).await;
+        }
+    }
+    assert_eq!(stored(&s).await.0, 4);
+}
+
+#[tokio::test]
+async fn an_old_upload_is_no_repeat() {
+    use crate::record::{Head, Signal};
+    use crate::repeats::{Reader, find, id_of};
+    let s = setup().await;
+    let head = |hours_ago| Head {
+        id: id_of(&s.team.api_token, Signal::Logs, 1, b"x"),
+        is_by_content: true,
+        token: s.team.api_token.clone(),
+        signal: Signal::Logs,
+        received_at: Utc::now() - chrono::TimeDelta::hours(hours_ago),
+        max_age_days: 1,
+        row_bytes: 1,
+        body_bytes: 1,
+    };
+    let (old, new) = (head(7), head(0));
+    let is_repeat = async |reader, offset, head| {
+        let found = find(&s.context.postgres, reader, &[(offset, head)]).await;
+        !found.unwrap().is_empty()
+    };
+    // Others can have removed it already, since this list is for all projects.
+    assert!(!is_repeat(Reader::Store, 1, &old).await);
+    assert!(!is_repeat(Reader::Store, 2, &new).await);
+    assert!(!is_repeat(Reader::Store, 2, &new).await, "itself");
+    assert!(is_repeat(Reader::Store, 3, &new).await);
+    assert!(!is_repeat(Reader::Mirror, 3, &new).await);
+}

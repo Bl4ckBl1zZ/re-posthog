@@ -202,9 +202,23 @@ fn expiry(time: DateTime<Utc>, days: u32) -> i64 {
     (time.timestamp() + i64::from(days) * 86_400).clamp(0, u32::MAX.into())
 }
 
-/// About the size of the rows that a request gives. Each repeats its source.
-pub fn estimate(signal: Signal, body: &[u8]) -> Result<usize, String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Estimate {
+    /// About the size of the rows that a request gives. Each repeats its source.
+    pub row_bytes: usize,
+    /// Whether something in it is there only once, so that another request with the same
+    /// content is a repeat: an id of a span, or a time that is not just a whole second. Two
+    /// lines without that can be the same and still two.
+    pub is_unique: bool,
+}
+
+fn is_exact(nanos: u64) -> bool {
+    nanos % 1_000_000_000 != 0
+}
+
+pub fn estimate(signal: Signal, body: &[u8]) -> Result<Estimate, String> {
     let mut sum = 0;
+    let mut is_unique = false;
     let mut add = |resource: &Option<Resource>, scope: &Option<Scope>, own: usize| {
         let resource = resource.as_ref().map_or(0, otlp_size);
         let scope = scope.as_ref().map_or(0, otlp_size);
@@ -217,6 +231,8 @@ pub fn estimate(signal: Signal, body: &[u8]) -> Result<usize, String> {
                 for scope in &source.scope_logs {
                     for log in &scope.log_records {
                         add(&source.resource, &scope.scope, otlp_size(log));
+                        is_unique |= is_exact(log.time_unix_nano)
+                            || is_exact(log.observed_time_unix_nano);
                     }
                 }
             }
@@ -227,12 +243,17 @@ pub fn estimate(signal: Signal, body: &[u8]) -> Result<usize, String> {
                 for scope in &source.scope_spans {
                     for span in &scope.spans {
                         add(&source.resource, &scope.scope, otlp_size(span));
+                        is_unique |= is_exact(span.start_time_unix_nano)
+                            || span.span_id.iter().any(|byte| *byte != 0);
                     }
                 }
             }
         }
     }
-    Ok(sum)
+    Ok(Estimate {
+        row_bytes: sum,
+        is_unique,
+    })
 }
 
 /// With quotes and names of fields.
