@@ -110,8 +110,8 @@ impl Quantile {
         if below.n <= 0.0 || below.sum < 0.0 || below.sum > events.sum {
             return Err(Unusable("the events do not fit the people"));
         }
-        let ends = references().zip(grid[1..].chunks_exact(2));
-        let ends = ends.map(|(reference, ends)| (reference, ends[0], ends[1]));
+        let ends = references().zip(grid[1..].as_chunks::<2>().0);
+        let ends = ends.map(|(reference, [low, high])| (reference, *low, *high));
         let chosen = ends
             .enumerate()
             .filter(|(index, (reference, ..))| *index == 0 || *reference <= events.sum)

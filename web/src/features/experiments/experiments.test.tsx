@@ -126,7 +126,7 @@ test('settings send only what changed, and a conflict is shown', async () => {
     stats_config: { method: 'frequentist' },
     version: 3,
     allow_unknown_events: true,
-    original_experiment: expect.objectContaining({ id: 1, stats_config: { method: 'bayesian' }, saved_metrics_ids: [] }),
+    original_experiment: expect.objectContaining({ id: 1, stats_config: { method: 'bayesian' }, saved_metrics_ids: [] }) as unknown,
   })
   expect(more).toEqual([])
 })
@@ -150,7 +150,7 @@ test('makes a metric of a percentile, for parts of the people', async () => {
   await user.click(await screen.findByRole('button', { name: 'Add to goal metrics' }))
   await user.click(await screen.findByRole('menuitem', { name: 'New metric' }))
   await user.click(await screen.findByRole('combobox', { name: 'Type' }))
-  await user.click(await screen.findByRole('option', { name: 'Percentile' }))
+  await user.click(await screen.findByRole('option', { name: /^Percentile/ }))
   await user.click(screen.getByRole('button', { name: 'Save metric' }))
   expect(await screen.findByText('Choose the property to measure.')).toBeTruthy()
 })
