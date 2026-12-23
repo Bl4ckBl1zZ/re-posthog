@@ -17,6 +17,11 @@ use futures::StreamExt as _;
 use serde_json::json;
 use tower::ServiceExt as _;
 
+/// As in the server: the usual one keeps the memory of a flood of requests.
+#[cfg(not(target_env = "msvc"))]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 /// Memory of this process now, in MB.
 fn used() -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();

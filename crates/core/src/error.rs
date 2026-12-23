@@ -73,6 +73,17 @@ impl From<sqlx::Error> for ApiError {
             {
                 Self::Unavailable("The database is busy.".into())
             }
+            // Postgres stores every character but this one, and nothing here has it, so it
+            // is from the request.
+            sqlx::Error::Database(cause)
+                if matches!(cause.code().as_deref(), Some("22021" | "22P05")) =>
+            {
+                Self::Invalid {
+                    code: "invalid_input",
+                    detail: "A text has the character U+0000, which cannot be stored.".into(),
+                    attr: None,
+                }
+            }
             other => Self::internal(other),
         }
     }

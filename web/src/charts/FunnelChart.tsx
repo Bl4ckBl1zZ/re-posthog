@@ -16,6 +16,8 @@ export interface FunnelChartProps extends ChartProps, LegendProps {
   results: FunnelStepsResult
   /** `right`: steps as columns from left to right. `down`: steps as rows. Default right. */
   direction?: 'right' | 'down'
+  /** Places of the steps that people can leave out, from 0. */
+  optional?: readonly number[]
   /** What the percentages compare with. Default the first step. */
   reference?: 'first' | 'previous'
   /** `converted` tells whether the filled bar or the drop-off was clicked. */
@@ -23,12 +25,13 @@ export interface FunnelChartProps extends ChartProps, LegendProps {
 }
 
 const measure = (text: string) => textWidth(text)
+const NONE: readonly number[] = []
 
 /** Conversion per step. The hatched part of a bar is who dropped off. */
-export function FunnelChart({ results, direction = 'right', reference = 'first', onPointClick, ...props }: FunnelChartProps) {
+export function FunnelChart({ results, optional = NONE, direction = 'right', reference = 'first', onPointClick, ...props }: FunnelChartProps) {
   const { locale } = props
   const id = useId()
-  const { names, groups } = useMemo(() => readFunnel(results), [results])
+  const { names, groups } = useMemo(() => readFunnel(results, optional), [results, optional])
   const hidden = useHidden(
     [...new Set(groups.map(({ key }) => key))],
     props.hidden,
@@ -161,8 +164,7 @@ export function FunnelChart({ results, direction = 'right', reference = 'first',
               if (!step) return
               const left = x + bar * (thick + 2)
               const y = bottom - step.fromFirst * (bottom - top)
-              const before = index ? group.steps[index - 1]!.fromFirst : step.fromFirst
-              const from = Math.min(y, bottom - before * (bottom - top))
+              const from = y - (step.dropped / (group.steps[0]!.count || 1)) * (bottom - top)
               const height = Math.max(bottom - y, step.count ? 1 : 0)
               bars.push({
                 key: `${index} ${group.previous} ${group.key}`,
@@ -186,11 +188,10 @@ export function FunnelChart({ results, direction = 'right', reference = 'first',
               (sum, { steps }) => {
                 const step = steps[index]
                 const first = steps[0]
-                const before = steps[index - 1] ?? first
                 return {
                   count: sum.count + (step?.count ?? 0),
                   first: sum.first + (first?.count ?? 0),
-                  before: sum.before + (before?.count ?? 0),
+                  before: sum.before + (step?.base ?? 0),
                   dropped: sum.dropped + (step?.dropped ?? 0),
                 }
               },
@@ -213,7 +214,7 @@ export function FunnelChart({ results, direction = 'right', reference = 'first',
                 <text x={x} y={bottom + 35}>
                   {truncate(rateOf(all), room, measure)}
                 </text>
-                {index > 0 && (
+                {index > 0 && !optional.includes(index) && (
                   <text className="muted" x={x} y={bottom + 51}>
                     {truncate(`${count(all.dropped)} dropped off`, room, measure)}
                   </text>
@@ -250,9 +251,8 @@ export function FunnelChart({ results, direction = 'right', reference = 'first',
               const step = group.steps[index]
               if (!step) return
               const top = y + 22 + bar * (thick + 4)
-              const before = index ? group.steps[index - 1]!.fromFirst : step.fromFirst
               const converted = Math.max(step.fromFirst * span, step.count ? 1 : 0)
-              const drop = Math.max(0, before * span - converted)
+              const drop = Math.max(0, (step.fromFirst + step.dropped / (group.steps[0]!.count || 1)) * span - converted)
               bars.push({
                 key: `${index} ${group.previous} ${group.key}`,
                 slot: group.slot,

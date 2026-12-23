@@ -1,7 +1,9 @@
 import { expect, test } from 'vitest'
 
 import serverQueries from '../../../../fixtures/insights/editor-queries.json'
-import { funnelActors, pathActors, retentionActors, trendActors } from './actors'
+import { funnelActors, pathActors, pathsAround, retentionActors, trendActors } from './actors'
+import type { SeriesNode } from '@/components/series/series'
+
 import {
   defaultQuery,
   describeQuery,
@@ -107,6 +109,24 @@ test('the persons behind a value', () => {
   expect(paths.source).toMatchObject({ source: { pathsFilter: { pathStartKey: '1_/', pathEndKey: '2_/pricing', stepLimit: 5 } } })
 })
 
+test('the ways of the people of a funnel step', () => {
+  const step: SeriesNode = { kind: 'EventsNode', event: 'order placed' }
+  const funnel: InsightQuery = { ...defaultQuery('FunnelsQuery'), series: [step, { ...step, optionalInFunnel: true } as SeriesNode, step] }
+  const around = (place: number, converted: boolean, breakdown_value?: string) =>
+    pathsAround(funnelActors.step(funnel, { step: place, converted, breakdown_value, compare_label: 'current', count: 1 }).source).map(({ query }) => {
+      const { funnelPathType, funnelStep, funnelSource } = query.funnelPathsFilter!
+      expect(funnelSource).toEqual(funnel)
+      return `${funnelPathType?.replace('funnel_path_', '')} ${funnelStep}`
+    })
+  expect(around(0, true)).toEqual(['before_step 1', 'after_step 1'])
+  expect(around(2, true)).toEqual(['before_step 3', 'between_steps 3', 'after_step 3'])
+  expect(around(2, false)).toEqual(['before_step -3', 'after_step -3'])
+  // Nobody knows when an optional step was, and paths know no breakdown.
+  expect(around(1, true)).toEqual([])
+  expect(around(0, true, 'Chrome')).toEqual([])
+  expect(pathsAround(trends)).toEqual([])
+})
+
 /** `crates/api/tests/insights/editor.rs` sends these to the real server. */
 test('the queries that the server is tested with are those of the editor', () => {
   const steps: InsightQuery = {
@@ -117,6 +137,8 @@ test('the queries that the server is tested with are those of the editor', () =>
     ],
   }
   const trend = defaultQuery('TrendsQuery')
+  const retention = defaultQuery('RetentionQuery')
+  const [, between] = pathsAround(funnelActors.step(steps, { step: 1, converted: true, breakdown_value: undefined, compare_label: 'current', count: 1 }).source)
   const queries = {
     trends: trend,
     number: withDisplay(trend, 'BoldNumber'),
@@ -133,8 +155,21 @@ test('the queries that the server is tested with are those of the editor', () =>
     funnel: steps,
     funnel_trend: { ...steps, funnelsFilter: { funnelVizType: 'trends' }, interval: 'day' } satisfies InsightQuery,
     funnel_time: { ...steps, funnelsFilter: { funnelVizType: 'time_to_convert' } },
-    retention: defaultQuery('RetentionQuery'),
+    funnel_of_values: { ...steps, funnelsFilter: { funnelVizType: 'steps', funnelAggregateByHogQL: 'distinct_id' } },
+    funnel_optional: { ...steps, series: [steps.series![0]!, { ...steps.series![1]!, optionalInFunnel: true } as SeriesNode, { kind: 'EventsNode', event: null }] } satisfies InsightQuery,
+    retention,
+    retention_cumulative: {
+      ...retention,
+      retentionFilter: { ...retention.retentionFilter, cumulative: true, minimumOccurrences: 2, retentionCustomBrackets: [1, 3, 7] },
+    },
+    retention_rolling: { ...retention, retentionFilter: { ...retention.retentionFilter, timeWindowMode: '24_hour_windows' } },
+    retention_sum: {
+      ...retention,
+      retentionFilter: { ...retention.retentionFilter, aggregationType: 'sum', aggregationProperty: 'amount', aggregationPropertyType: 'event' },
+    },
     paths: defaultQuery('PathsQuery'),
+    paths_clean: { ...defaultQuery('PathsQuery'), pathsFilter: { ...defaultQuery('PathsQuery').pathsFilter, pathReplacements: true, stripQueryString: true } },
+    paths_between: between!.query,
     stickiness: defaultQuery('StickinessQuery'),
     lifecycle: defaultQuery('LifecycleQuery'),
   }

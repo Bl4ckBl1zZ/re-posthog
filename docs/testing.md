@@ -22,6 +22,7 @@ The command builds what it needs and exits with 0 if all is well. It works in Gi
 | `persons` | A million persons and 15 million events: how long people wait on the person pages, and whether the jobs and the outbox keep up, while 500 events a second arrive | After changes to persons, groups or their jobs | 15 min | A VM |
 | `load month` | A day of 15 million events a month, in one hour | Before a release | 62 min | **Alone** |
 | `soak` | The real image with `deploy/compose.yml` and everything at once, for leaks and backlogs | Before a release, and `--minutes 3` after changes to jobs or destinations | 6 h | 1 slot, `--mem 5` |
+| `skipped <part>` | The [skipped tests](#skipped-tests) that nothing else runs | Before a release, and after changes to what they test | 1 to 12 min each, `ingest` longer | A VM |
 | `faults` | That the suites find mistakes, see below | After changes to these tools | 20 min | 1 slot, in parts: `--cases 0,1` |
 
 "Alone" means that no other slot is in use: the stack gets 2 CPUs and 4 GB in total, but other jobs still slow down the
@@ -120,6 +121,51 @@ first repair of that which could hide the whole log.
 **Known limits:** an event that an SDK sends again after its clock, or that of the server, jumped by days is stored on both days.
 A copy of the data directory that was made by hand from a running server is refused if Postgres knows newer events, but
 that is noted only every 10 seconds, so after a crash the last ones may be missing unnoticed.
+
+## Skipped tests
+
+`cargo nextest run` skips 37 tests, marked `#[ignore]`. This table names all of them, and
+`tools/test/run skipped list` fails if one is missing. State of 23 December 2026, on `7da046d1` if nothing else is said.
+
+`tools/test/run skipped <part>` runs those that no other tool runs, without the limit of a few minutes per test in
+`.config/nextest.toml`. Best on a VM; `log` and `ingest` take about 12 and 7 minutes, the other parts 1 to 3.
+
+| Tests | Why skipped | What runs them | Last run and result |
+|---|---|---|---|
+| `app-capture::disk_log child`, `app-capture::disk_log_stress child`, `app-errors reader::tests::reader`, `app-ingest::pipeline child`, `app-replay tests::crashes::child` | Not tests: processes that others start, and most of them kill | The normal run, through those tests | With each full run |
+| `app-capture::disk_log a_full_file_system_stops_only_appends` | Needs a disk of 20 MB | `skipped log` | Passed, 34 s |
+| `app-capture::disk_log_stress a_long_stress_test` | Takes minutes | `skipped log` | Passed: 10 minutes, 11,848 batches |
+| `app-ingest::own_clickhouse clickhouse_is_killed_again_and_again` | A ClickHouse of its own | `skipped ingest` | Passed: killed 8 times, 6,000 of 6,000 events, none twice |
+| `app-ingest::teams parked_events_survive_a_restore` | A ClickHouse of its own | `skipped ingest` | Passed, 10 s |
+| `app-ingest::pipeline a_crash_at_every_point_changes_nothing` | Takes minutes. The normal run takes every second point | `skipped ingest` | Passed: 121 points, a crash at each |
+| `app-ingest::own_clickhouse measure_throughput`, `app-ingest::own_clickhouse measure_parts`, `app-ingest::own_clickhouse measure_fsync`, `app-ingest::own_clickhouse measure_idle` | Measurements | `skipped ingest` | Ran. With 2 CPUs and 2 GB for ClickHouse: 3,934 events/s from a backlog, 96 µs of CPU per event here and 246 µs in ClickHouse, at most 198 MiB here. At 500 events/s 5 % and 29 % of a CPU. Idle: 17 MiB, 0.05 % of a CPU. `measure_throughput` first ended at a limit of 60 s, now 10 min |
+| `app-query::memory forty_large_results_at_once` | Measures the memory of its process | `skipped query` | Passed: at most 144 MB, the limit is 150. It first failed with 242 MB, because it ran on another allocator than the server |
+| `app-query::performance five_million_events` | 5 million events | `skipped query` | Passed: 14 queries of 34 ms to 1.7 s, the limit is 10 s |
+| `app-persons tests::measure::measure_batches`, `app-persons tests::measure::measure_reads` | Measurements | `skipped persons` | Ran. 5,000 events of 5,000 persons: 304 ms in the middle if all are new, at most 2.3 s for one batch. With 300,000 persons, a filter for an e-mail takes 0.8 s, a search 5 ms |
+| `app-replay tests::sizes::a_million_blocks`, `app-replay tests::sizes::largest_upload`, `app-replay tests::sizes::levels`, `app-replay tests::sizes::storing_hours`, `app-replay tests::sizes::storing_memory` | Measurements | `skipped replay` | Ran. Lists of 10,000 recordings in at most 82 ms; an hour of recording is stored in 155 ms and 1.9 to 2.6 MB; at most 69 MB of memory for full batches |
+| `app-deletion tests::neighbours_with_similar_ids_keep_everything_in_s3` | Needs an S3 store, and empties it | `skipped s3` | Passed |
+| `app-api::whole_move surveys::nobody_is_asked_twice` | Needs a browser | `tools/test/run survey-move` | Passed, 54 s |
+| `app-query::insight_speed fill`, `app-query::insight_speed measure`, `app-query::insight_speed load` | 90 million events | `tools/test/insight-speed` | Run by E1, N1 and N5, result to come |
+| `app-query::web_speed measure`, `app-query::web_speed web_page` | The same events | `tools/test/insight-speed web` and `web-page` | Run by E1, N1 and N5, result to come |
+| `app-cohorts::speed fill`, `app-cohorts::speed measure`, `app-cohorts::speed clean_up` | The same events and a million persons | `tools/test/cohort-speed` | Run by E1, N1 and N5, result to come |
+| `app-migrate::history_speed measure` | Takes an hour | `tools/test/history-speed` | Run by A3 with 60 million events, result to come |
+| `app-tests::differential answers_like_posthog` | Compares with stored answers of PostHog, takes minutes | By hand: `tests/differential/README.md` | Run by H1 on master, result to come. The section `experiments` of the fourth snapshot: 0 differences on 23 December |
+| `app-api::whole_move real` | Needs a real PostHog. The normal run has it with a stand-in: `dry_run` | `tests/reference/session` | Passed on 23 December at 09:39 and, with the way back, at 12:27, with made-up data: `PLAN.md`, and the marks that `session` leaves for each step |
+| `app-api::rehearsal a_real_posthog_is_mirrored_copied_and_compared` | Needs a real PostHog | `tools/test/reference/rehearsal`, `tests/reference/session` | Passed on 23 December at 12:20, by the marks of `session` |
+
+**Browser tests** have no `.only` and no `todo`, and two conditions:
+
+| Test | Skipped | Does it run elsewhere? |
+|---|---|---|
+| `web/e2e/dashboards.spec.ts`, drag and resize a tile | At phone width, where tiles stand below each other | Yes, in both desktop projects |
+| `tests/e2e/specs/setup.spec.ts` | If the server has a user already | Yes: `tools/test/run e2e` starts with an empty database |
+
+`e2e --quick` also leaves out the two tests marked `@slow`; the whole `e2e` has them (run by H2, result to come). All of
+`web/e2e` ran on 23 December: 452 passed, and 6 failed in two files, which are fixed and passed after that.
+
+**Only the CI workflow runs these, and it starts by hand:** the tests of the comparison itself
+(`python3 -I -m unittest discover -s tests/differential`: 58 passed) and the two documentation tests (passed). Nothing runs
+`tests/reference/test_session.sh` (passed) and `tests/reference/test_stop.sh` (passed, takes a minute); they test the tools for the real PostHog.
 
 ## Browser tests
 Write them in `tests/e2e/specs`, and import `test` from `../fixtures.ts`, which explains itself. Each test gets its own user,

@@ -21,7 +21,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use serde_json::{Value, json};
 use support::server::Server;
-use support::{World, append, drain, event, fast, world};
+use support::{World, append, drain, drain_within, event, fast, world};
 use tokio::sync::{Mutex, Notify};
 
 fn with(world: &World, clickhouse: ClickHouse) -> app_core::context::Context {
@@ -300,7 +300,8 @@ async fn measure_throughput() {
         interval: Duration::from_secs(5),
         ..Options::default()
     };
-    drain(&context, options).await;
+    // A slow machine shows a number too.
+    drain_within(Duration::from_secs(600), &context, options).await;
     let time = started.elapsed().as_secs_f64();
     let (cpu_after, _, most) = own_usage();
     let (server_cpu_after, server_memory) = server.usage();

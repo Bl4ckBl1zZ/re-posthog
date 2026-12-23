@@ -1,5 +1,6 @@
 import '../charts.css'
-import { useRef, useState, type ReactNode } from 'react'
+import { use, useRef, useState, type ReactNode } from 'react'
+import { ChartCaution } from '../core/caution'
 import { toCsv, type TableData } from '../core/csv'
 import { useSeen, useWidth } from '../core/hooks'
 import { download, toPng } from '../core/png'
@@ -17,11 +18,13 @@ interface FrameProps {
   empty?: boolean
   /** The drawing already is a table, so there is nothing to switch to. */
   isTable?: boolean
+  /** It can be wider than a phone, so the keyboard must be able to scroll it. */
+  scrolls?: boolean
   children: (width: number, height: number) => ReactNode
 }
 
 /** Everything around a drawing: legend, table view, export, and waiting until it is on screen. */
-export function Frame({ chart, table, legend, notes = [], empty = false, isTable = false, children }: FrameProps) {
+export function Frame({ chart, table, legend, notes = [], empty = false, isTable = false, scrolls = false, children }: FrameProps) {
   const { title, height = DEFAULT_HEIGHT, loading = false, toolbar = true } = chart
   const root = useRef<HTMLElement>(null)
   const body = useRef<HTMLDivElement>(null)
@@ -29,6 +32,7 @@ export function Frame({ chart, table, legend, notes = [], empty = false, isTable
   const width = useWidth(body)
   const [asTable, setAsTable] = useState(false)
   const [failed, setFailed] = useState(false)
+  const caution = use(ChartCaution)
   const texts = notes.filter((note) => typeof note === 'string')
   const exportPng = () => {
     if (!root.current) return
@@ -54,7 +58,7 @@ export function Frame({ chart, table, legend, notes = [], empty = false, isTable
                 type="button"
                 aria-label="Download as CSV"
                 // The mark makes Excel read the file as UTF-8.
-                onClick={() => download(new Blob(['\ufeff', toCsv(table())], { type: 'text/csv' }), title, 'csv')}
+                onClick={() => download(new Blob(['\ufeff', toCsv(table(), caution)], { type: 'text/csv' }), title, 'csv')}
               >
                 CSV
               </button>
@@ -65,7 +69,13 @@ export function Frame({ chart, table, legend, notes = [], empty = false, isTable
           )}
         </div>
       )}
-      <div className="chart-body" ref={body} style={{ height }} data-loading={loading}>
+      <div
+        className="chart-body"
+        ref={body}
+        style={{ height }}
+        data-loading={loading}
+        {...(scrolls && !empty && { tabIndex: 0, role: 'group', 'aria-label': title })}
+      >
         {empty ? (
           <div className="chart-empty">{loading ? 'Loading…' : 'No data for this period'}</div>
         ) : !seen || width === 0 ? null : asTable ? (
@@ -75,6 +85,7 @@ export function Frame({ chart, table, legend, notes = [], empty = false, isTable
         )}
       </div>
       {!empty && !asTable && texts.length > 0 && <p className="chart-notes">{texts.join(' · ')}</p>}
+      {!empty && caution !== null && <p className="chart-notes">{caution}</p>}
       {failed && (
         <p className="chart-notes" role="alert" data-no-export>
           The image could not be made.

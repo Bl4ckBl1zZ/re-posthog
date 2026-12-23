@@ -165,7 +165,12 @@ All of these give an error that says so, with its position:
 - `{filters(column AS 'key')}` and `{filters.compareDate(...)}` do not exist.
 - `matchesInsight` gives an error.
 - `getSurveyResponse` and `uniqueSurveySubmissionsFilter` work as in PostHog. `explainCSPReport`,
-  `embedText`, `languageCodeToName`, `lookupDomainType` and its relatives, `tumble`, `hop`, `percentile_cont` and the `$virt_` columns of persons do not exist.
+  `embedText`, `languageCodeToName`, `lookupDomainType` and its relatives, `tumble`, `hop` and `percentile_cont` do not exist.
+- Persons have `$virt_initial_channel_type` and `$virt_initial_referring_domain_type`, also written
+  `person.properties.$virt_...`, by PostHog's rules and those of the project. `$virt_revenue` and `$virt_mrr`
+  do not exist.
+- `logs` and `trace_spans` have the lines and spans that are still kept. A name can start with `posthog.`,
+  as in `posthog.trace_spans`. `pattern` of logs and the numbers of dropped events and links do not exist.
 - `convertCurrency` has other rates than PostHog from 2025 on: see `docs/insights.md`.
 - `behavioral` filters find people who did an event or action, once or so many times,
   in a time. Other behaviour needs a cohort.

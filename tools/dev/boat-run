@@ -22,14 +22,14 @@ TYPE=large RATE=2 MAX_VMS=24 MAX_HOURS=295 start=1
 closed=
 MIN_PLAN_HOURS=300   # never start a VM below this
 TTL=3600
-MIN_LEFT=1200        # a job starts with at least this many seconds left
+MIN_LEFT=3500        # a job starts with at least this many seconds left, else its VM is extended to TTL
 FULL=1024            # under this many free MB a disk is full
 MIN_ROOM=12288       # and this many free MB; a lane's folder takes 2 to 9 GB
 JOB_LIMIT=$((TTL + 60))   # no VM lives longer than this after a job starts
 # One place for every caller, whatever REWRITE_STATE says: the lock and the hours
 # only work if all share them. A test replaces the directory and `boat` together.
 DIR=/home/dev/state/boat
-if [[ -n ${BOAT_RUN_TEST:-} ]]; then DIR=$BOAT_RUN_TEST BOAT=$BOAT_RUN_TEST/boat JOB_LIMIT=${BOAT_RUN_TEST_LIMIT:-$JOB_LIMIT} TYPE=default RATE=1 MAX_VMS=3 MAX_HOURS=40 start= closed=; fi
+if [[ -n ${BOAT_RUN_TEST:-} ]]; then DIR=$BOAT_RUN_TEST BOAT=$BOAT_RUN_TEST/boat JOB_LIMIT=${BOAT_RUN_TEST_LIMIT:-$JOB_LIMIT} TYPE=default MIN_LEFT=1200 RATE=1 MAX_VMS=3 MAX_HOURS=40 start= closed=; fi
 # "<id> <seconds>", or "<id> -" while its use still grows, or while a VM is being
 # created "pending-<time>-<random> 3600". The VM's name has the same time and number.
 LEDGER=$DIR/vms-v2

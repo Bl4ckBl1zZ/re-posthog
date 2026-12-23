@@ -502,6 +502,9 @@ fn public_insight(insight: &Value, filters: Option<&Value>) -> Value {
         .iter()
         .filter_map(|key| Some(((*key).to_owned(), insight.get(*key)?.clone())));
     let mut shown = fields.collect::<Map<_, _>>();
+    // Only that something is lost: what it is can name properties.
+    let is_partial = !insight["import_loss"].is_null();
+    shown.insert("import_loss".into(), is_partial.then(|| json!([])).into());
     public_answer(&insight["query"], &mut shown);
     let mut query = insight["query"].clone();
     // Filters that change how the result is drawn, which the page does not know.

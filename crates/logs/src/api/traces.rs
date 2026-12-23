@@ -277,7 +277,7 @@ pub(crate) async fn trace(
     Ok(Json(TracePage {
         results,
         has_more,
-        next_offset: has_more.then_some(which.offset + SPANS_PER_PAGE),
+        next_offset: has_more.then(|| which.offset + SPANS_PER_PAGE),
     }))
 }
 
@@ -286,7 +286,9 @@ fn self_times(spans: &mut [Value]) {
     let range = |span: &Value| {
         let start = DateTime::parse_from_rfc3339(span["timestamp"].as_str()?).ok()?;
         let start = start.timestamp_nanos_opt()?;
-        Some((start, start + span["duration_nano"].as_i64()?))
+        // Programs send any number as the length.
+        let length = span["duration_nano"].as_i64()?.max(0);
+        Some((start, start.saturating_add(length)))
     };
     let mut children: HashMap<String, Vec<(i64, i64)>> = HashMap::new();
     for span in spans.iter() {
@@ -496,4 +498,24 @@ pub(crate) async fn has_spans(
     let team = open(&context, &headers, &team, TRACING).await?;
     let has_spans = has_any(&context, &team, Table::Spans).await?;
     Ok(Json(HasSpans { has_spans }))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_span_without_end() {
+        let span = |id: &str, parent: &str, length: i64| {
+            json!({"span_id": id, "parent_span_id": parent, "duration_nano": length,
+                "timestamp": "2026-01-01T00:00:00Z"})
+        };
+        let mut spans = [span("a", "", i64::MAX), span("b", "a", 1000)];
+        self_times(&mut spans);
+        let start = 1_767_225_600_000_000_000;
+        assert_eq!(spans[0]["self_time_nano"], i64::MAX - start - 1000);
+        assert_eq!(spans[1]["self_time_nano"], 1000);
+    }
 }

@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
-# Starts an S3 store (SeaweedFS 4.59) that checks access keys, for the tests, empty, on port
-# 22010 of this machine. `s3.sh stop` removes it.
+# Starts an S3 store (SeaweedFS 4.59) that checks access keys, for the tests, on port 22010 of
+# this machine, or leaves the one that runs. nextest calls this by itself, see
+# .config/nextest.toml. `s3.sh stop` removes it.
 set -euo pipefail
 name=rewrite-destinations-s3
+exports() {
+    curl --silent --fail --aws-sigv4 aws:amz:us-east-1:s3 --user admin-key:admin-secret \
+        "$@" http://127.0.0.1:22010/exports >/dev/null
+}
+exec 9>>"/tmp/$name.lock"
+flock 9
+if [ "${1:-}" != stop ] && exports; then exit 0; fi
 docker rm --force "$name" >/dev/null 2>&1 || true
 [ "${1:-}" = stop ] && exit 0
 docker create --name "$name" --label job=rewrite --label lane=destinations \
@@ -22,8 +30,7 @@ chmod 644 "$config"
 docker cp --quiet "$config" "$name:/s3.json"
 docker start "$name" >/dev/null
 for _ in $(seq 60); do
-    if curl --silent --fail --aws-sigv4 aws:amz:us-east-1:s3 --user admin-key:admin-secret \
-        --request PUT http://127.0.0.1:22010/exports >/dev/null; then
+    if exports --request PUT; then
         exit 0
     fi
     sleep 1

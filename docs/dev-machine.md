@@ -116,8 +116,8 @@ slot is faster. The VM pays off when the wait for a slot is longer than a minute
 or two and your lane was built on a VM before. Do not use it for release builds,
 load tests or timings.
 
-- A VM is made for 60 minutes. A job that finds under 20 minutes left sets them
-  back to 60. A job that outlasts its VM fails with exit 3. When its time is over,
+- A VM is made for 60 minutes. Every job sets them
+  back to 60 when it starts. A job that outlasts its VM fails with exit 3. When its time is over,
   everything on it is gone.
 - Every lane leaves its build folder on a VM, 2 to 9 GB of the 80 GB, and nothing
   deletes them. A VM with under 12 GB free gets no job and no more time, but counts

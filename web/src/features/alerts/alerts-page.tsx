@@ -6,6 +6,7 @@ import { useState } from 'react'
 import { usePages } from '@/api/pages'
 import { useTeamId } from '@/app/session'
 import { Badge } from '@/components/badge'
+import { Banner } from '@/components/banner'
 import { Button } from '@/components/button'
 import { PageHeader, Panel } from '@/components/page'
 import { SidePanel } from '@/components/side-panel'
@@ -90,6 +91,18 @@ export function AlertsPage() {
           </Button>
         }
       />
+      {(insight !== undefined || dashboard !== undefined) && (
+        <Banner>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="flex-1 basis-60">
+              Only those of one {insight !== undefined ? 'insight' : 'dashboard'} are shown.
+            </span>
+            <Button size="sm" onClick={() => void navigate({ search: { tab } })}>
+              Show all
+            </Button>
+          </div>
+        </Banner>
+      )}
       <Tabs
         label="Kind of message"
         value={tab}
@@ -110,7 +123,7 @@ export function AlertsPage() {
                   more={alerts.more}
                   selectedKey={alert ?? null}
                   rowLink={({ id }) =>
-                    linkOptions({ to: '/project/$teamId/alerts', params: { teamId }, search: { tab, insight, alert: id } })
+                    linkOptions({ to: '/project/$teamId/alerts', params: { teamId }, search: { tab, insight, dashboard, alert: id } })
                   }
                   empty={
                     <EmptyState icon={<Bell size={20} aria-hidden />} title="No alerts yet">

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use app_core::context::Context;
 use app_core::error::ApiError;
-use app_core::ids::TeamId;
+use app_core::ids::{TeamId, UserId};
 use app_core::query::{Freshness, QueryEngine as _, QueryRequest};
 use app_core::testing;
 use chrono::Utc;
@@ -22,6 +22,7 @@ const TEAM: TeamId = TeamId(900_001);
 const PERSONS: u64 = 500_000;
 const DAYS: i64 = 180;
 const BATCH: u64 = 1_000_000;
+const INSERT: &str = include_str!("insight_speed.sql");
 
 fn number(name: &str, default: u64) -> u64 {
     let value = std::env::var(name).ok();
@@ -29,28 +30,56 @@ fn number(name: &str, default: u64) -> u64 {
 }
 
 async fn write(context: &Context, sql: &str, params: &[(&str, u64)]) {
+    try_write(context, sql, params).await.unwrap();
+}
+
+async fn try_write(
+    context: &Context,
+    sql: &str,
+    params: &[(&str, u64)],
+) -> Result<(), app_core::clickhouse::Error> {
     let mut statement = context.clickhouse.statement(sql).param("team", TEAM);
     for (name, value) in params {
         statement = statement.param(name, value);
     }
     statement
         .setting("max_execution_time", 1800)
-        // These two filled 90 million events with 8 cores and 14 GB.
-        .setting("min_insert_block_size_rows", number("BLOCK", 500_000))
+        // An insert holds 0.55 GB with blocks of 25,000 rows, and 1.3 GB or more with 100,000.
+        .setting("max_block_size", 25_000)
+        .setting("min_insert_block_size_rows", 25_000)
         .setting("max_memory_usage", 2_500_000_000_u64)
         .execute()
-        .await
-        .unwrap();
+        .await?;
+    Ok(())
 }
 
+#[derive(Deserialize)]
+struct Filled {
+    start: u64,
+    batch: u64,
+}
+
+/// Goes on where the last one stopped. A batch that was stored in part is written again:
+/// its events have the same ids, so they count once.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "slow"]
 async fn fill() {
     let context = common::context().await;
     let total = number("EVENTS", 90_000_000);
     let seconds = (DAYS * 86_400) as u64;
-    let start = Utc::now().timestamp() as u64 - seconds;
-    let batches = stream::iter((0..total).step_by(BATCH as usize)).map(|from| {
+    let table = "CREATE TABLE IF NOT EXISTS insight_speed_filled (start UInt64, batch UInt64) \
+        ENGINE = MergeTree ORDER BY batch";
+    write(&context, table, &[]).await;
+    let filled = "SELECT start, batch FROM insight_speed_filled \
+        SETTINGS output_format_json_quote_64bit_integers = 0";
+    let filled = context.clickhouse.statement(filled);
+    let filled: Vec<Filled> = filled.rows().await.unwrap();
+    let now = Utc::now().timestamp() as u64 - seconds;
+    let start = filled.first().map_or(now, |one| one.start);
+    let begin = Instant::now();
+    let left = (0..total).step_by(BATCH as usize);
+    let left = left.filter(|from| !filled.iter().any(|one| one.batch == *from));
+    let batches = stream::iter(left).map(|from| {
         let context = &context;
         async move {
             let count = BATCH.min(total - from);
@@ -61,10 +90,26 @@ async fn fill() {
                 ("start", start),
                 ("seconds", seconds),
             ];
-            write(context, include_str!("insight_speed.sql"), &params).await;
+            // Merges need memory too, and more at some times than at others.
+            let mut tries = 0;
+            while let Err(error) = try_write(context, INSERT, &params).await {
+                tries += 1;
+                println!("batch {from}, try {tries}: {error}");
+                assert!(tries < 5, "it does not fit into the memory");
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+            let done = "INSERT INTO insight_speed_filled VALUES ({start:UInt64}, {from:UInt64})";
+            write(context, done, &[("start", start), ("from", from)]).await;
+            if from / BATCH % 10 == 9 {
+                println!(
+                    "{} million, {} s",
+                    from / BATCH + 1,
+                    begin.elapsed().as_secs()
+                );
+            }
         }
     });
-    let at_once = number("INSERTS", 8) as usize;
+    let at_once = number("INSERTS", 3) as usize;
     batches.buffered(at_once).collect::<Vec<_>>().await;
     let persons = "INSERT INTO persons SELECT {team:Int64}, toUUID(concat('00000000-0000-4000-8000-', \
         leftPad(hex(number), 12, '0'))), concat('{\"email\":\"user-', toString(number), '@example.com\",\"plan\":\"', \
@@ -263,6 +308,16 @@ fn insights() -> Vec<(&'static str, Value)> {
                 by("$browser", "event"),
             ),
         ),
+        (
+            "funnel strict",
+            json!({"kind": "FunnelsQuery", "series": [view(), node("item viewed")],
+                "funnelsFilter": {"funnelOrderType": "strict"}}),
+        ),
+        (
+            "funnel trend",
+            json!({"kind": "FunnelsQuery", "series": [view(), node("item viewed")],
+                "funnelsFilter": {"funnelVizType": "trends"}}),
+        ),
         ("lifecycle", kind("LifecycleQuery", view())),
         ("lifecycle any event", kind("LifecycleQuery", any())),
         ("stickiness", kind("StickinessQuery", view())),
@@ -328,6 +383,29 @@ struct Cost {
     rows: u64,
 }
 
+/// ClickHouse writes the log only after it has given back the memory.
+async fn cost_since(context: &Context, since: &str) -> Cost {
+    let sql = "SELECT toUInt64(max(memory_usage)) AS memory, toUInt64(sum(read_bytes)) AS bytes, toUInt64(sum(read_rows)) AS rows \
+        FROM system.query_log WHERE event_date >= today() - 1 AND type != 'QueryStart' \
+        AND query LIKE '%FORMAT JSONCompact%' AND query NOT LIKE '%system.query_log%' \
+        AND event_time_microseconds >= {since:DateTime64(6, 'UTC')} \
+        SETTINGS output_format_json_quote_64bit_integers = 0";
+    for _ in 0..20 {
+        write(context, "SYSTEM FLUSH LOGS query_log", &[]).await;
+        let cost = context.clickhouse.statement(sql).param("since", since);
+        let cost = cost.rows::<Cost>().await.unwrap().remove(0);
+        if cost.rows > 0 {
+            return cost;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Cost {
+        memory: 0,
+        bytes: 0,
+        rows: 0,
+    }
+}
+
 #[tokio::test]
 #[ignore = "slow"]
 async fn measure() {
@@ -336,7 +414,21 @@ async fn measure() {
     team.id = TEAM;
     team.person_properties_current = std::env::var("CURRENT_PERSONS").is_ok();
     let engine = common::engine_of(&context, &team);
-    let only = std::env::var("ONLY").unwrap_or_default();
+    // `KIND` and `SKIP` are the part, and `ONLY` is what somebody wants to see again.
+    let words = |name: &str| -> Vec<String> {
+        let words = std::env::var(name).unwrap_or_default();
+        let words = words.split(',').filter(|word| !word.is_empty());
+        words.map(str::to_owned).collect()
+    };
+    let (kind, skip, only) = (words("KIND"), words("SKIP"), words("ONLY"));
+    let is_wanted = |name: &str| {
+        let has = |words: &[String]| words.iter().any(|word| name.contains(word.as_str()));
+        (kind.is_empty() || has(&kind)) && !has(&skip) && (only.is_empty() || has(&only))
+    };
+    let (begin, budget) = (
+        Instant::now(),
+        Duration::from_secs(60 * number("MINUTES", 1000)),
+    );
     let ranges = std::env::var("RANGES").unwrap_or_else(|_| "7,30,180".to_owned());
     println!(
         "{:<28}{:>5}{:>8}{:>9}{:>9}{:>9}",
@@ -344,7 +436,11 @@ async fn measure() {
     );
     for days in ranges.split(',').map(|days| days.parse().unwrap()) {
         for (name, query) in insights() {
-            if !name.contains(&only) {
+            if !is_wanted(name) {
+                continue;
+            }
+            if begin.elapsed() > budget {
+                println!("{name:<28}{days:>5}  not measured, the time is up");
                 continue;
             }
             let since = Utc::now().format("%Y-%m-%d %H:%M:%S%.6f").to_string();
@@ -357,15 +453,7 @@ async fn measure() {
             };
             let result = engine.run(TEAM, request).await;
             let ms = start.elapsed().as_millis();
-            write(&context, "SYSTEM FLUSH LOGS query_log", &[]).await;
-            let cost = context.clickhouse.statement(
-                "SELECT toUInt64(max(memory_usage)) AS memory, toUInt64(sum(read_bytes)) AS bytes, toUInt64(sum(read_rows)) AS rows \
-                 FROM system.query_log WHERE event_date >= today() - 1 AND type != 'QueryStart' \
-                 AND query LIKE '%FORMAT JSONCompact' AND event_time_microseconds >= {since:DateTime64(6, 'UTC')} \
-                 SETTINGS output_format_json_quote_64bit_integers = 0",
-            );
-            let cost = cost.param("since", since).rows::<Cost>().await.unwrap();
-            let cost = &cost[0];
+            let cost = cost_since(&context, &since).await;
             let note = match result {
                 Ok(_) if ms > 5000 => "SLOW".to_owned(),
                 Ok(_) => String::new(),
@@ -474,8 +562,9 @@ async fn load() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     let start = Instant::now();
     let small = json!({"kind": "HogQLQuery", "query": "SELECT count() FROM events WHERE timestamp > now() - toIntervalHour(1)"});
+    let other = Some(UserId(99));
     let answer = engine
-        .run(TEAM, request(small, Freshness::Recalculate))
+        .run_for(TEAM, other, request(small, Freshness::Recalculate))
         .await;
     println!(
         "small question of another: {} ms, {}",
@@ -497,6 +586,69 @@ async fn load() {
     );
     assert_eq!(failures, 0, "queries failed");
     assert!(at(0.99) < 5000, "events had to wait");
+}
+
+/// The 20 tiles of a dashboard, alone and next to queries that read the whole JSON of six
+/// months. Without, with, with and without, so that the order does not decide.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "slow"]
+async fn long() {
+    let context = common::context().await;
+    let mut team = testing::new_team(&context).await;
+    team.id = TEAM;
+    let engine = Arc::new(common::engine_of(&context, &team));
+    println!(
+        "{:<10}{:>8}{:>9}{:>9}{:>9}{:>9}",
+        "long one", "failed", "p50 ms", "p95 ms", "most ms", "all ms"
+    );
+    let mut failures = 0;
+    for (round, is_next_to_one) in [false, true, true, false].into_iter().enumerate() {
+        let long = is_next_to_one.then(|| {
+            let engine = engine.clone();
+            // One after the other, until the tiles are there.
+            tokio::spawn(async move {
+                let mut number = 0;
+                loop {
+                    number += 1;
+                    let query = format!(
+                        "SELECT count() FROM events WHERE properties.$insert_id = '{round} {number}' \
+                         AND timestamp > now() - toIntervalDay(180)"
+                    );
+                    let query = json!({"kind": "HogQLQuery", "query": query});
+                    let start = Instant::now();
+                    let answer = engine.run(TEAM, request(query, Freshness::Recalculate)).await;
+                    let answer = answer.map(|_| "done").map_err(|error| format!("{error:?}"));
+                    println!("  long one after {} ms: {answer:?}", start.elapsed().as_millis());
+                }
+            })
+        });
+        // It must have its place first.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let start = Instant::now();
+        let done = tiles(&engine, 7, 0, Freshness::Recalculate).await;
+        let all = start.elapsed().as_millis();
+        if let Some(long) = long {
+            assert!(!long.is_finished());
+            long.abort();
+        }
+        let mut times: Vec<u128> = done.iter().map(|(_, ms, _)| *ms).collect();
+        times.sort_unstable();
+        let failed: Vec<_> = done.iter().filter(|(.., answer)| answer.is_err()).collect();
+        println!(
+            "{:<10}{:>8}{:>9}{:>9}{:>9}{all:>9}",
+            if is_next_to_one { "yes" } else { "no" },
+            failed.len(),
+            times[times.len() / 2],
+            times[times.len() * 95 / 100 - 1],
+            times[times.len() - 1],
+        );
+        for (name, ms, answer) in &failed {
+            println!("  {name} after {ms} ms: {answer:?}");
+        }
+        failures += failed.len();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    assert_eq!(failures, 0, "queries failed");
 }
 
 fn request(query: Value, freshness: Freshness) -> QueryRequest {
@@ -523,7 +675,9 @@ async fn tiles(
             // Browsers do not send all at the same moment.
             tokio::time::sleep(Duration::from_millis(person as u64 * 20)).await;
             let start = Instant::now();
-            let answer = engine.run(TEAM, request(query, freshness)).await;
+            // Everyone gets turns of their own.
+            let user = Some(UserId(person as i64 + 1));
+            let answer = engine.run_for(TEAM, user, request(query, freshness)).await;
             let answer = answer.map(|answer| answer.is_cached);
             let answer = answer.map_err(|error| format!("{error:?}"));
             (name, start.elapsed().as_millis(), answer)

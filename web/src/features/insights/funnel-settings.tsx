@@ -1,13 +1,16 @@
 import { Plus, X } from 'lucide-react'
+import { useState } from 'react'
 
 import { Button, IconButton } from '@/components/button'
+import { Checkbox } from '@/components/switch'
+import { Input } from '@/components/field'
 import { Select } from '@/components/select'
 import { EventPicker } from '@/components/series/event-picker'
 import { isEditableSeries, seriesName } from '@/components/series/series'
 import { SeriesEditor } from '@/components/series/series-editor'
 
 import { AggregationSetting, type EditorProps, Goals, NumberBox, Section, Setting } from './parts'
-import { type Exclusion, type FunnelsFilter, without } from './query'
+import { canBeOptional, type Exclusion, type FunnelsFilter, isOptional, without, withOptional } from './query'
 
 const VIEWS = [
   { value: 'steps', label: 'Steps' },
@@ -51,7 +54,8 @@ export function FunnelSettings(props: EditorProps) {
     const fits = (step: number | undefined) => (step !== undefined && step > last ? undefined : step)
     onChange({
       ...query,
-      series: next,
+      // Someone has to begin somewhere.
+      series: next.map((node, index) => (index === 0 && isOptional(node) ? withOptional(node, false) : node)),
       funnelsFilter: without({
         ...filter,
         exclusions: kept?.length ? kept : undefined,
@@ -63,7 +67,21 @@ export function FunnelSettings(props: EditorProps) {
   return (
     <>
       <Section title="Steps">
-        <SeriesEditor teamId={teamId} series={series} onChange={setSeries} math="funnel" numbered addLabel="Add step" />
+        <SeriesEditor
+          teamId={teamId}
+          series={series}
+          onChange={setSeries}
+          math="funnel"
+          numbered
+          canCombine
+          addLabel="Add step"
+          extra={(node, index, change) =>
+            // One that is set can always be taken away, as the server refuses it elsewhere.
+            index > 0 && (canBeOptional(filter) || isOptional(node)) ? (
+              <Checkbox label="Optional" hint="Counts too who goes on without this step." checked={isOptional(node)} onChange={(on) => change(withOptional(node, on))} />
+            ) : null
+          }
+        />
         {steps.length > 1 && (
           <Exclusions teamId={teamId} steps={steps} exclusions={filter.exclusions ?? []} onChange={(exclusions) => change({ exclusions: exclusions.length > 0 ? exclusions : undefined })} />
         )}
@@ -79,7 +97,7 @@ export function FunnelSettings(props: EditorProps) {
           <NumberBox label="Time to finish" min={1} max={1000} value={filter.funnelWindowInterval ?? 14} onChange={(funnelWindowInterval) => change({ funnelWindowInterval })} />
           <Select inline aria-label="Unit of the time to finish" options={UNITS} value={filter.funnelWindowIntervalUnit ?? 'day'} onChange={(funnelWindowIntervalUnit) => change({ funnelWindowIntervalUnit })} />
         </Setting>
-        <AggregationSetting {...props} />
+        <Counted {...props} />
         {view === 'steps' && (
           <>
             <Setting label="Percentages">
@@ -117,6 +135,56 @@ export function FunnelSettings(props: EditorProps) {
         )}
         {view === 'trends' && <Goals goals={filter.goalLines ?? []} onChange={(goals) => change({ goalLines: goals.length > 0 ? goals : undefined })} />}
       </Section>
+    </>
+  )
+}
+
+/** What PostHog writes for persons and for sessions. */
+const PERSON = 'person_id'
+const SESSION = 'properties.$session_id'
+const OTHERS = [
+  { value: 'session', label: 'Sessions' },
+  { value: 'sql', label: 'An SQL expression' },
+]
+
+/** Who goes through the funnel. */
+function Counted(props: EditorProps) {
+  const { query, onChange } = props
+  const [writing, setWriting] = useState(false)
+  const by = query.funnelsFilter?.funnelAggregateByHogQL?.trim() ? query.funnelsFilter.funnelAggregateByHogQL : PERSON
+  // A kind of group wins over the expression, as on the server.
+  const other =
+    typeof query.aggregation_group_type_index === 'number' ? undefined : writing ? 'sql' : by === PERSON ? undefined : by === SESSION ? 'session' : 'sql'
+  const count = (expression: string | undefined) => {
+    const { aggregation_group_type_index: _group, ...rest } = query
+    onChange({ ...rest, funnelsFilter: without({ ...query.funnelsFilter, funnelAggregateByHogQL: expression }) })
+  }
+  return (
+    <>
+      <AggregationSetting
+        {...props}
+        others={OTHERS}
+        other={other}
+        onOther={(value) => {
+          setWriting(value === 'sql')
+          count(value === 'session' ? SESSION : value === 'sql' ? 'distinct_id' : undefined)
+        }}
+      />
+      {other === 'sql' && (
+        <>
+          <Input
+            mono
+            aria-label="Expression that is counted"
+            placeholder="properties.order_id"
+            value={by === PERSON ? '' : by}
+            onValueChange={(text) => {
+              setWriting(true)
+              count(text.trim() === '' ? undefined : text)
+            }}
+          />
+          <p className="text-xs text-muted">Each value goes through the funnel once. Without an expression, persons are counted.</p>
+        </>
+      )}
     </>
   )
 }

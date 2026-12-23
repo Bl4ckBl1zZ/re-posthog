@@ -319,8 +319,18 @@ fn compare(there: &Value, here: &Value) -> Option<Difference> {
         .or_else(|| Some((at, json!("a row"), json!("no such row"))))
 }
 
-/// Saved insights: environment, number, kind and query of the new instance.
-pub type Saved = (i64, i64, String, Value);
+/// A saved insight of the new instance.
+#[derive(sqlx::FromRow)]
+pub struct Saved {
+    pub team_id: i64,
+    pub id: i64,
+    pub kind: String,
+    pub query: Value,
+    pub name: String,
+    /// The conversion lost a part of it, so equal numbers would be an accident.
+    pub is_incomplete: bool,
+    pub lost: Option<Value>,
+}
 
 pub async fn insights(
     ctx: &Ctx<'_>,
@@ -363,7 +373,7 @@ pub async fn insights(
     let there: Vec<(i64, Option<String>)> = if ctx.schema.has("posthog_dashboarditem", "query") {
         let sql = "SELECT id::bigint, query::text FROM posthog_dashboarditem \
                    WHERE query IS NOT NULL AND id = ANY($1)";
-        let ids: Vec<i64> = saved.iter().map(|(_, id, ..)| *id).collect();
+        let ids: Vec<i64> = saved.iter().map(|row| row.id).collect();
         ctx.pg("posthog_dashboarditem", sql).bind(ids).all().await?
     } else {
         Vec::new()
@@ -378,7 +388,15 @@ pub async fn insights(
     let mut kinds: BTreeMap<String, [i64; 4]> = BTreeMap::new();
     let mut found: BTreeMap<&str, Vec<i64>> = BTreeMap::new();
     let mut first = Vec::new();
-    for (n, (team, id, kind, query)) in saved.into_iter().enumerate() {
+    for (n, saved) in saved.into_iter().enumerate() {
+        let Saved {
+            team_id: team,
+            id,
+            kind,
+            query,
+            is_incomplete,
+            ..
+        } = saved;
         if n > 0 && n % 20 == 0 {
             say(&format!("{n} of {count} insights"));
         }
@@ -399,6 +417,13 @@ pub async fn insights(
         let after = new.post(&path, Some(new_key), &ours);
         let after = cancellable(ctx, after).await?;
         let what = match (before, after) {
+            (Answer::Yes(before), Answer::Yes(after)) if is_incomplete => {
+                match compare(&before["results"], &after["results"]) {
+                    None => "incomplete, same",
+                    Some(_) => "incomplete, other",
+                }
+            }
+            (Answer::Yes(_), _) if is_incomplete => "incomplete, other",
             (Answer::Yes(before), Answer::Yes(after)) => {
                 row[1] += 1;
                 let is_filled = has_numbers(&before["results"]) || has_numbers(&after["results"]);
@@ -451,6 +476,11 @@ pub async fn insights(
     let reason = "are equal, but empty on both sides, which proves nothing. Compare a time that \
                   has events for them, with --from and --to";
     section.warn(ENTITY, "", reason, take("empty"));
+    let reason = "lost a part in the move, and give other numbers than at the source or none";
+    section.warn(ENTITY, "", reason, take("incomplete, other"));
+    let reason = "lost a part in the move. Their numbers are those of the source for this time, \
+                  which does not count as equal";
+    section.warn(ENTITY, "", reason, take("incomplete, same"));
     let reason = "with SQL that has no `{filters}` give other rows than at the source. They can \
                   ask for the time until now, so this can be right";
     section.warn(ENTITY, "", reason, take("open"));

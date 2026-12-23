@@ -20,6 +20,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+use tokio::sync::Semaphore;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
@@ -538,6 +539,10 @@ async fn modify(
 ) -> Result<Cohort, ApiError> {
     check_name(change.name.as_deref())?;
     let project = access.team.project_id;
+    // Whoever waits for the lock below holds a connection, and whoever has it needs more of
+    // them. Without a limit, many changes at once wait for each other.
+    static CHANGES: Semaphore = Semaphore::const_new(4);
+    let _turn = CHANGES.acquire().await.map_err(ApiError::internal)?;
     let mut transaction = context.postgres.begin().await?;
     // Two changes at the same time could make a circle.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('cohorts:' || $1::text, 0))")

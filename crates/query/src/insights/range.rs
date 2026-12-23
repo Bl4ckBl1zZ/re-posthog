@@ -53,7 +53,8 @@ impl DateInput {
     }
 }
 
-const MAX_BUCKETS: usize = 50_000;
+/// Every hour of ten years.
+const MAX_BUCKETS: usize = 100_000;
 const MICRO: Duration = Duration::microseconds(1);
 
 impl Interval {

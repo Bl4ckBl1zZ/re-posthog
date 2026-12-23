@@ -16,6 +16,7 @@ import { ErrorState, LoadingState } from '@/components/states'
 import { Switch } from '@/components/switch'
 import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
+import { LossBanner } from '@/features/insights/loss'
 import { formatDateTime, formatNumber } from '@/lib/format'
 
 import { AlertDialog } from './alert-form'
@@ -113,6 +114,7 @@ function Details({ alert, onDeleted }: { alert: Alert; onDeleted: () => void }) 
         </Button>
         <IconButton size="sm" label="Delete alert" icon={<Trash2 size={14} aria-hidden />} onClick={() => setDeleting(true)} />
       </div>
+      <LossBanner loss={alert.insight.import_loss} />
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
         <dt className="text-muted">Insight</dt>
         <dd className="wrap-anywhere">{alert.insight_display_name}</dd>

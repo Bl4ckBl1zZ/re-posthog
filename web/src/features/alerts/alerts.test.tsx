@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
 
 import { dashboards } from '@/features/dashboards/mock'
+import { LOSS_TEXT } from '@/features/insights/loss'
 import { fail, page } from '@/testing/mock'
 import { renderApp } from '@/testing/render'
 import { sent, type World } from '@/testing/world'
@@ -58,10 +59,13 @@ test('says at the field what is missing', async () => {
 })
 
 test('shows the history, snoozes and wakes up', async () => {
-  const { user, world } = renderApp(`/project/1/alerts?alert=${FIRST}`)
+  const { user, world } = renderApp(`/project/1/alerts?alert=${FIRST}`, (prepared) => {
+    for (const { insight } of alerts(prepared).items) insight.import_loss = []
+  })
   const panel = within(await screen.findByRole('dialog', { name: 'Too few views' }))
   expect(await panel.findByText(/is less than lower threshold/)).toBeTruthy()
   expect(panel.getByText('Email: robin@example.com')).toBeTruthy()
+  expect(panel.getByText(LOSS_TEXT)).toBeTruthy()
   await user.click(panel.getByRole('button', { name: 'Snooze' }))
   await user.click(await screen.findByRole('menuitem', { name: 'For 4 hours' }))
   await user.click(await panel.findByRole('button', { name: 'Wake up' }))
@@ -199,4 +203,40 @@ test('a channel of an alert that was moved gets its address', async () => {
   await waitFor(() => expect(screen.queryByLabelText('Webhook address for #general')).toBeNull())
   expect(sent(world, 'POST', `${ALERTS}${FIRST}/destinations/`)[0]).toMatchObject({ type: 'slack', replaces: 'old' })
   expect(await screen.findByText('https://hooks.example.com')).toBeTruthy()
+})
+
+test('an insight makes an alert for itself', async () => {
+  const { user, world, router } = renderApp('/project/1/insights')
+  await user.click(await screen.findByRole('link', { name: /Visits per day/ }))
+  await user.click(await screen.findByRole('button', { name: 'Alerts and subscriptions' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'New alert' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'New alert' }))
+  expect(dialog.getByLabelText('Insight').textContent).toBe('Visits per day')
+  await user.type(dialog.getByLabelText('Name'), 'Few visits')
+  await user.type(dialog.getByLabelText('Below'), '10')
+  await user.click(dialog.getByRole('button', { name: 'Create alert' }))
+  await waitFor(() => expect(sent(world, 'POST', ALERTS)).toHaveLength(1))
+  const body = sent(world, 'POST', ALERTS)[0]
+  expect(body).toMatchObject({ name: 'Few visits', config: { type: 'TrendsAlertConfig', series_index: 0 } })
+  expect(router.state.location.pathname).toContain('/insights/')
+  await user.click(await screen.findByRole('button', { name: 'Alerts and subscriptions' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Its alerts' }))
+  expect(await screen.findByText('Only those of one insight are shown.')).toBeTruthy()
+  expect(router.state.location.search).toEqual({ tab: 'alerts', insight: body?.insight })
+  await user.click(screen.getByRole('button', { name: 'Show all' }))
+  await waitFor(() => expect(router.state.location.search).toEqual({ tab: 'alerts' }))
+})
+
+test('a dashboard makes a subscription for itself, and no alert', async () => {
+  const { user, world } = renderApp('/project/1/dashboard/1')
+  await user.click(await screen.findByRole('button', { name: 'Alerts and subscriptions' }))
+  await screen.findByRole('menuitem', { name: 'New subscription' })
+  expect(screen.queryByRole('menuitem', { name: 'New alert' })).toBeNull()
+  await user.click(screen.getByRole('menuitem', { name: 'New subscription' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'New subscription' }))
+  expect(await dialog.findByLabelText('Its insights')).toBeTruthy()
+  await user.click(dialog.getByRole('button', { name: 'Create subscription' }))
+  await waitFor(() => expect(sent(world, 'POST', SUBSCRIPTIONS)).toHaveLength(1))
+  expect(sent(world, 'POST', SUBSCRIPTIONS)[0]).toMatchObject({ dashboard: 1 })
+  expect(sent(world, 'POST', SUBSCRIPTIONS)[0]).not.toHaveProperty('insight')
 })

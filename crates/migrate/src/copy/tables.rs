@@ -1355,6 +1355,24 @@ fn is_live(row: &Old) -> bool {
     !row.is("deleted")
 }
 
+/// For the note at the numbers: they are calculated without these parts.
+fn lost_parts(conversion: &Conversion) -> Value {
+    let lost = conversion.lost.iter();
+    lost.map(|note| json!({"path": note.path, "message": note.message}))
+        .collect()
+}
+
+/// Filters of a dashboard or tile. What is lost of them is in `import_loss`, until somebody
+/// saves other ones.
+fn filters_with_loss(cx: &mut Cx<'_>, id: &str, conversion: Conversion) -> Value {
+    let lost = (conversion.outcome != Outcome::Ready).then(|| lost_parts(&conversion));
+    let mut filters = or_empty(cx.converted(id, conversion));
+    if let (Some(lost), Some(filters)) = (lost, filters.as_object_mut()) {
+        filters.insert("import_loss".into(), lost);
+    }
+    filters
+}
+
 fn insight(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     if !is_live(old) {
         return Vec::new();
@@ -1370,11 +1388,15 @@ fn insight(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     }
     let (query, filters) = (old.get("query"), old.get("filters"));
     let conversion = convert_insight(given(query), given(filters));
+    let lost = lost_parts(&conversion);
     // What could not be read is only in the source, so that is kept too.
     let imported = if conversion.outcome == Outcome::Ready {
         given(filters).filter(|filters| !is_blank(filters)).cloned()
     } else {
-        Some(json!({"outcome": conversion.outcome, "query": query, "filters": filters}))
+        Some(
+            json!({"outcome": conversion.outcome, "lost": lost, "query": query,
+            "filters": filters}),
+        )
     };
     let query = cx.converted(&old.id("id"), conversion);
     one(json!({
@@ -1423,14 +1445,14 @@ fn dashboard(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         return Vec::new();
     }
     let conversion = convert_dashboard_filters(old.get("filters"));
-    let filters = cx.converted(&old.id("id"), conversion);
+    let filters = filters_with_loss(cx, &old.id("id"), conversion);
     one(json!({
         "id": old.get("id"),
         "team_id": old.get("team_id"),
         "name": old.any_text(&["name"]),
         "description": old.any_text(&["description"]),
         "pinned": old.is("pinned"),
-        "filters": or_empty(filters),
+        "filters": filters,
         "variables": old.or("variables", json!({})),
         "customization": customization(old.get("customization")),
         "tags": cx.tags(old, "dashboard_id", "object_id", "dashboard"),
@@ -1483,7 +1505,7 @@ fn tile(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     }
     let insight = insight.map(|insight| insight.get("id").clone());
     let overrides = convert_tile_overrides(old.get("filters_overrides"));
-    let overrides = cx.converted(&old.id("id"), overrides);
+    let overrides = filters_with_loss(cx, &old.id("id"), overrides);
     one(json!({
         "id": old.get("id"),
         "team_id": team,
@@ -1496,7 +1518,7 @@ fn tile(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "show_description": old.is("show_description"),
         "layouts": old.or("layouts", json!({})),
         "color": old.get("color"),
-        "filters_overrides": or_empty(overrides),
+        "filters_overrides": overrides,
     }))
 }
 

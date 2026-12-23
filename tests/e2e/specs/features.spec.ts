@@ -213,3 +213,52 @@ test("a call to a model is shown with its messages", async ({ page, data, shot }
   await page.goto(`/project/${data.team.id}/ai?view=traces`);
   await expect(page.getByRole("link", { name: /order-help-1/ }).first()).toBeVisible();
 });
+
+test("planned changes of a flag happen, repeat and can be removed @slow", async ({ page, data, shot }) => {
+  // What is due is looked for twice a minute.
+  test.setTimeout(150_000);
+  const { id } = await make(data, "feature_flags", { key: "winter-sale", active: false, filters: { groups: [{ properties: [], rollout_percentage: 100 }] } });
+  await page.goto(`/project/${data.team.id}/feature_flags/${id}?tab=schedule`);
+  const plan = async (state: "On" | "Off", repeat?: string) => {
+    await page.getByRole("button", { name: "Schedule a change" }).click();
+    const dialog = page.getByRole("dialog", { name: "Schedule a change" });
+    await dialog.getByLabel("New state").click();
+    await page.getByRole("option", { name: state, exact: true }).click();
+    if (repeat) {
+      await dialog.getByLabel("Repeat").click();
+      await page.getByRole("option", { name: repeat }).click();
+    }
+    await dialog.getByRole("button", { name: "Schedule", exact: true }).click();
+    await expect(dialog).toBeHidden();
+  };
+  const table = page.getByRole("table", { name: "Scheduled changes" });
+  const due = (repeats: boolean) =>
+    data.sql(`UPDATE scheduled_flag_changes SET run_at = now() - interval '1 minute' WHERE flag_id = ${id} AND executed_at IS NULL AND is_recurring = ${repeats};`);
+  const isOn = async () => (await flagFor(page.request, data, "winter-sale", "ann")) ?? false;
+
+  await plan("On");
+  await expect(table.getByText("Waiting")).toBeVisible();
+  expect(await isOn()).toBe(false);
+  await due(false);
+  await expect.poll(isOn, { timeout: 50_000 }).toBe(true);
+  await page.reload();
+  await expect(table.getByText("Done")).toBeVisible();
+  await expect(page.getByRole("switch", { name: /^On/ })).toBeVisible();
+
+  await plan("Off", "Every day");
+  await expect(table.getByText("Every day")).toBeVisible();
+  await due(true);
+  await expect.poll(isOn, { timeout: 50_000 }).toBe(false);
+  await page.reload();
+  const repeating = table.getByRole("row").filter({ hasText: "Every day" });
+  await expect(repeating.getByText("Waiting")).toBeVisible();
+  await expect(repeating.getByText(/Last done/)).toBeVisible();
+  const next = await data.sql(`SELECT run_at > now() FROM scheduled_flag_changes WHERE flag_id = ${id} AND is_recurring;`);
+  expect(next.trim()).toBe("t");
+  await shot("planned-changes");
+
+  await repeating.getByRole("button", { name: "Remove: Turn off" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Remove" }).click();
+  await expect(repeating).toBeHidden();
+  await expect(table.getByText("Done")).toBeVisible();
+});

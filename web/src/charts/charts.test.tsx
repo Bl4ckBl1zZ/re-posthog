@@ -157,6 +157,15 @@ describe('funnel', () => {
       [10, 0.2, 0.8],
     ])
   })
+  test('an optional step is no barrier', () => {
+    const { names, groups } = readFunnel(funnel([200, 50, 100]), [1])
+    expect(names.map((name) => name.endsWith('(optional)'))).toEqual([false, true, false])
+    expect(groups[0]!.steps.map(({ dropped, fromPrevious }) => [dropped, fromPrevious])).toEqual([
+      [0, 1],
+      [0, 0.25],
+      [100, 0.5],
+    ])
+  })
   test('nobody entered', () => {
     expect(readFunnel(funnel([0, 0])).groups[0]!.steps[1]).toMatchObject({ dropped: 0, fromFirst: 0, fromPrevious: 0 })
     expect(readFunnel([]).groups).toEqual([])

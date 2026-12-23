@@ -951,6 +951,10 @@ async fn what_the_conversion_makes_of_everything() {
     let live = live.iter().find(|fact| fact[0] == "insights").unwrap();
     assert_eq!(live[1], sum, "each insight is in one column: {insights}");
     let list = report["findings"].as_array().unwrap().iter();
+    let parts = "Insights that lose a part, so that their numbers can be wrong";
+    let parts = table(&report, "insights", parts);
+    let part = parts.iter().find(|row| row[0] == 601).unwrap();
+    assert_eq!(part[1], "(without a name)", "{part:?}");
     let hidden = list.filter(|f| f["reason"].as_str().unwrap().contains("will not show"));
     let hidden: Vec<String> = hidden.map(|f| f["item"].to_string()).collect();
     assert!(hidden.iter().any(|item| item.contains("601")), "{hidden:?}");

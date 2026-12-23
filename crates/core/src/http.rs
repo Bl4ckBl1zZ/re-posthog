@@ -174,6 +174,23 @@ pub fn contains_pattern(term: &str) -> String {
     pattern
 }
 
+/// What the copy from PostHog lost of an insight, as a part of `SELECT`: null, or a list of
+/// `{path, message}`. With a part missing the numbers can be wrong, so whoever shows them
+/// says so. The argument is the name of the table `insights` in the statement. The list is
+/// empty for insights that were copied before it was kept.
+#[macro_export]
+macro_rules! import_loss {
+    ($insight:literal) => {
+        concat!(
+            "(CASE WHEN ",
+            $insight,
+            ".imported_filters->>'outcome' IN ('kept_only', 'failed') THEN coalesce(",
+            $insight,
+            ".imported_filters->'lost', '[]') END)"
+        )
+    };
+}
+
 /// Whoever made or changed something, as a part of `SELECT`. The argument is the column
 /// with the id of the user.
 #[macro_export]

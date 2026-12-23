@@ -4,7 +4,9 @@ import { hasBreakdown, seriesKey, slots } from './series/trends'
 
 export interface FunnelBar {
   count: number
-  /** Reached the previous step but not this one. */
+  /** Those of the last step before that is not optional, who could come to this one. */
+  base: number
+  /** Of these, who did not come. Nobody drops out at an optional step. */
   dropped: number
   /** Share of the first step, 0 to 1. */
   fromFirst: number
@@ -30,8 +32,8 @@ export interface Funnel {
   groups: FunnelGroup[]
 }
 
-/** Turns the flat and the nested result into the same groups, with rates. */
-export function readFunnel(results: FunnelStepsResult): Funnel {
+/** Turns the flat and the nested result into the same groups, with rates. `optional`: places of steps that can be left out. */
+export function readFunnel(results: FunnelStepsResult, optional: readonly number[] = []): Funnel {
   const isPrevious = ({ compare_label }: FunnelStep) => compare_label === 'previous'
   let lists: FunnelStep[][]
   if (Array.isArray(results[0])) lists = (results as FunnelStep[][]).filter(({ length }) => length > 0)
@@ -50,7 +52,7 @@ export function readFunnel(results: FunnelStepsResult): Funnel {
     .map((group, index) => ({ ...group, slot: slot[index]! }))
     .sort((a, b) => a.slot - b.slot || Number(a.previous) - Number(b.previous))
   return {
-    names: (groups[0]?.steps ?? []).map(({ custom_name, name }) => custom_name || name),
+    names: (groups[0]?.steps ?? []).map(({ custom_name, name }, index) => `${custom_name || name}${optional.includes(index) ? ' (optional)' : ''}`),
     groups: groups.map(({ steps, slot, previous, breakdown_value, ...rest }) => {
       return {
         key: seriesKey({ ...rest, breakdown_value }),
@@ -60,13 +62,15 @@ export function readFunnel(results: FunnelStepsResult): Funnel {
         slot,
         steps: steps.map((step, index) => {
           const first = steps[0]!.count
-          const before = index ? steps[index - 1]!.count : step.count
+          const required = steps.findLastIndex((_, place) => place < index && !optional.includes(place))
+          const base = index ? steps[Math.max(0, required)]!.count : step.count
           return {
             count: step.count,
+            base,
             // Steps in any order can grow, and nobody dropped out then.
-            dropped: Math.max(0, before - step.count),
+            dropped: optional.includes(index) ? 0 : Math.max(0, base - step.count),
             fromFirst: first ? step.count / first : 0,
-            fromPrevious: before ? step.count / before : 0,
+            fromPrevious: base ? step.count / base : 0,
             average: step.average_conversion_time,
             median: step.median_conversion_time,
           }

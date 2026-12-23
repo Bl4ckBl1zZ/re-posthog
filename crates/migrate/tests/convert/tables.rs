@@ -437,7 +437,13 @@ fn old_breakdowns() {
     );
     assert_eq!(paths(&result, Lossy), ["breakdowns"]);
     let mixed = json!({"insight": "FUNNELS", "breakdowns": [{"property": "a"}, {"property": "b"}]});
-    assert_eq!(filters(mixed).outcome, KeptOnly);
+    let mixed = filters(mixed);
+    // Our funnels can do it, and PostHog's show nothing.
+    assert_eq!(mixed.outcome, Ready);
+    assert_eq!(
+        mixed.value["source"]["breakdownFilter"]["breakdowns"][1]["property"],
+        "b"
+    );
     let retention = json!({"insight": "RETENTION", "breakdown": "a"});
     assert_eq!(paths(&filters(retention), Lossy), ["breakdown"]);
 }
@@ -944,4 +950,49 @@ fn actions() {
     );
     assert_eq!(convert_action(Some(&json!({"a": 1})), &[]).outcome, Failed);
     assert_eq!(convert_action(Some(&json!([1])), &[]).outcome, KeptOnly);
+}
+
+/// PostHog refuses these, and programs write them. Each means only one thing.
+#[test]
+fn other_spellings_lose_nothing() {
+    let entity = json!({"id": "$pageview", "type": "events"});
+    for (stored, expected) in [
+        (
+            json!({"kind": "RetentionQuery"}),
+            json!({"kind": "RetentionQuery", "retentionFilter": {}, "version": 2}),
+        ),
+        (
+            json!({"kind": "PathsQuery", "pathsFilter": null, "pathGroupings": []}),
+            json!({"kind": "PathsQuery", "pathsFilter": {}, "pathGroupings": []}),
+        ),
+        (
+            json!({"kind": "RetentionQuery", "version": 2, "retentionFilter": {
+                "targetEntity": {"kind": "EventsNode", "event": "$pageview", "math": "dau"},
+                "returning_entity": entity, "total_intervals": 7, "totalIntervals": 8}}),
+            json!({"kind": "RetentionQuery", "version": 2, "retentionFilter": {
+                "targetEntity": entity, "returningEntity": entity, "totalIntervals": 8}}),
+        ),
+    ] {
+        let made = convert_insight(Some(&stored), None);
+        assert_eq!(made.outcome, Ready, "{:?}", made.notes);
+        assert_eq!(made.value["source"], expected);
+    }
+    let ready = |stored: Value| {
+        let made = convert_insight(Some(&stored), None);
+        assert_eq!(made.outcome, Ready, "{stored}: {:?}", made.notes);
+    };
+    let pages = json!([{"kind": "EventsNode", "event": "$pageview"}]);
+    ready(json!({"kind": "TrendsQuery", "series": pages, "output_format": "json"}));
+    ready(
+        json!({"kind": "HogQLQuery", "query": "select {variables.v}",
+        "variables": {"v": {"code_name": "v"}}}),
+    );
+    let did = json!({"type": "behavioral", "key": "a", "value": "performed_event",
+        "event_type": "events", "time_value": 7, "time_interval": "day"});
+    ready(json!({"kind": "TrendsQuery", "series": pages, "properties": [did]}));
+    // This one asks for something, and gets it neither here nor there.
+    let range = json!({"date_from": "-7d"});
+    let stored = json!({"kind": "TrendsQuery", "series": pages, "date_range": range});
+    let made = convert_insight(Some(&stored), None);
+    assert_eq!((made.outcome, made.lost.len()), (KeptOnly, 1));
 }
