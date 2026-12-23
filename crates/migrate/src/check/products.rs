@@ -551,12 +551,9 @@ pub async fn volumes(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
     };
     section.fact("free disk space at the new instance", bytes(free.size));
     if free.size < need + need / 5 {
-        section.block(
-            "volumes",
-            "",
-            "the new instance has too little free disk space",
-            1,
-        );
+        let reason = "the new instance has too little free disk space, so the copy would stop in \
+                      the middle. Make room or use a larger disk";
+        section.block("volumes", "", reason, 1);
     }
     Ok(())
 }

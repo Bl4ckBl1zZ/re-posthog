@@ -2425,6 +2425,13 @@
     "pk": false,
     "unique": false,
     "since": "0180"
+   },
+   "is_deleted": {
+    "type": "boolean",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "rust/persons_migrations/20260727000002"
    }
   },
   "removed": {
@@ -2474,6 +2481,13 @@
     "pk": false,
     "unique": false,
     "since": "0188"
+   },
+   "is_deleted": {
+    "type": "boolean",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "rust/persons_migrations/20260727000002"
    }
   },
   "removed": {},

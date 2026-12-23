@@ -160,9 +160,12 @@ pub async fn months(ctx: &Ctx<'_>) -> Result<Vec<Month>, CheckError> {
     Ok(all.into_values().collect())
 }
 
+pub const NO_EVENTS: &str = "there is no events table that we can read. Is it the right database, and \
+                             may the login read it?";
+
 pub async fn events(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     let Some(table) = ctx.schema.clickhouse.data("events") else {
-        section.block("events", "", "there is no events table that we can read", 1);
+        section.block("events", "", NO_EVENTS, 1);
         return Ok(());
     };
     which_table(ctx, section, table).await?;
@@ -264,7 +267,8 @@ async fn which_table(
     // Both get the same events within a moment.
     const HOUR: i64 = 3_600_000_000;
     let reason = "new events are only written to events_json, which loses information. History \
-                  and new events are in two tables";
+                  and new events are in two tables, and those of events_json would be missing. Let \
+                  the source write to its old table again first";
     section.block(
         "events",
         &json.name,
