@@ -495,6 +495,32 @@ async fn accepted_findings_stop_no_more() {
     assert_eq!((run.code, ids(&run.report()).len()), (4, 2));
 }
 
+/// What every PostHog has must not make a warning in every migration.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_posthog_fills_by_itself_is_no_warning() {
+    let fixture = Fixture::new("by_itself").await;
+    fixture
+        .sql(
+            "CREATE TABLE posthog_hogfunctiontemplate (id int); \
+             INSERT INTO posthog_hogfunctiontemplate VALUES (1); \
+             CREATE TABLE posthog_filesystem (id int, type text); \
+             INSERT INTO posthog_filesystem VALUES (1, 'insight'), (2, 'folder'), (3, 'dashboard'); \
+             UPDATE posthog_person SET last_seen_at = now()",
+        )
+        .await;
+    let report = fixture.run(&["check", "--format", "json"]).await.report();
+    let list = report["findings"].as_array().unwrap().iter();
+    let list = list.map(|one| format!("{} {} {}", one["severity"], one["item"], one["count"]));
+    let list: Vec<String> = list.collect();
+    for wanted in [
+        "\"info\" \"posthog_hogfunctiontemplate\" 1",
+        "\"warning\" \"posthog_filesystem\" 1",
+        "\"info\" \"posthog_person.last_seen_at\" 1",
+    ] {
+        assert!(list.iter().any(|one| one == wanted), "{wanted}: {list:#?}");
+    }
+}
+
 /// They must not hide in the long list of tables that we do not know.
 #[tokio::test(flavor = "multi_thread")]
 async fn rules_that_stay_behind_have_a_name() {

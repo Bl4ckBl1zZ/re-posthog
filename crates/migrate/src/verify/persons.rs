@@ -210,8 +210,8 @@ fn report(section: &mut Section, team: i64, found: &Differences) {
     section.warn("persons", &item, reason, Found::of(&found.not_identified));
     let reason = "were copied and then deleted at the new instance";
     section.info("persons", &item, reason, Found::of(&found.deleted_here));
-    let reason = "have another value here than was copied, which the source still has. Did \
-                  somebody change it here?";
+    let reason = "have another value here than was copied, and the source still has the old one. \
+                  Did a newer event or somebody change it here? Then it is right";
     section.warn("persons", &item, reason, Found::of(&found.altered));
     let reason = "have more ids or properties than at the source, \
                   or stand for several persons with one uuid there";

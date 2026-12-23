@@ -529,7 +529,14 @@ pub async fn shape(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErro
         let unknown = table.columns.iter().filter(|(column, _)| {
             !known.columns.contains_key(*column) && !known.removed.contains_key(*column)
         });
-        let unknown: BTreeMap<&String, &Column> = unknown.collect();
+        let mut unknown: BTreeMap<&String, &Column> = unknown.collect();
+        // Newer than our map. PostHog sets it with each event of a person.
+        let seen = "last_seen_at".to_owned();
+        if name == ctx.schema.person_table && unknown.remove(&seen).is_some() {
+            let reason = "is not copied: when a person was seen last. The events are copied, and \
+                          say the same";
+            section.info("schema", &format!("{name}.{seen}"), reason, 1);
+        }
         if !unknown.is_empty() {
             let result = unknown_columns(ctx, section, &name, &unknown).await;
             answer(section, &format!("unknown columns of {name}"), result)?;
