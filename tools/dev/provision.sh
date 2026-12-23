@@ -106,7 +106,7 @@ apt-get update -qq
 apt-get install -y -qq --no-upgrade \
   docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
   build-essential pkg-config libssl-dev clang lld mold cmake protobuf-compiler \
-  jq rsync git python3 python3-venv xz-utils unzip shellcheck >/dev/null
+  jq rsync git python3 python3-venv xz-utils unzip shellcheck faketime >/dev/null
 usermod -aG docker dev
 systemctl enable -q docker
 apply docker /etc/docker/daemon.json
