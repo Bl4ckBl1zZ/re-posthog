@@ -662,14 +662,21 @@ impl World {
             flags[2],
             flags[3]
         );
+        let mut differ = Vec::new();
         for (id, title) in [
             ("flags", "Flags with another result"),
             ("insights", "Insights that differ"),
         ] {
             for row in table(id, title) {
                 println!("{title}: {row}");
+                differ.push(format!("{title}: {row}"));
             }
         }
+        // Also those which verify only warns of. The stand-in answers with no rows.
+        assert!(
+            !self.is_real || differ.is_empty(),
+            "other answers than at the source: {differ:#?}"
+        );
         assert!(
             insights[1] > 0 && flags[0] > 0 && flags[1] > 0,
             "nothing was compared"
