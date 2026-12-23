@@ -1,0 +1,22 @@
+@import 'react-grid-layout/css/styles.css';
+
+.dashboard-grid .react-grid-item.react-grid-placeholder {
+  border-radius: var(--radius-lg);
+  background: var(--color-accent);
+}
+.dashboard-grid .react-grid-item > .react-resizable-handle {
+  z-index: 1;
+  opacity: 1;
+}
+.dashboard-grid .react-grid-item > .react-resizable-handle::after {
+  border-color: var(--color-muted);
+}
+.dashboard-grid[data-editing] .dashboard-tile-handle {
+  cursor: grab;
+}
+@media (prefers-reduced-motion: reduce) {
+  .react-grid-layout,
+  .dashboard-grid .react-grid-item {
+    transition: none;
+  }
+}

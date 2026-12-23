@@ -19,6 +19,8 @@ export interface SearchItem {
 export interface SearchGroup {
   value: string
   items: SearchItem[]
+  /** The server has searched already, so all items fit. */
+  found?: boolean
 }
 
 /** Every word that was typed must be in the name or the keywords. */
@@ -27,11 +29,19 @@ function matches({ label, keywords = '' }: SearchItem, search: string) {
   return search.toLowerCase().split(/\s+/).every((word) => text.includes(word))
 }
 
+interface SearchListProps {
+  label: string
+  groups: SearchGroup[]
+  onRun: () => void
+  /** Gets what is typed, for groups that come from the server. */
+  onSearch?: (search: string) => void
+}
+
 /** A box to type in with a list of things to do below it. For a dialog or popover. */
-export function SearchList({ label, groups, onRun }: { label: string; groups: SearchGroup[]; onRun: () => void }) {
+export function SearchList({ label, groups, onRun, onSearch }: SearchListProps) {
   const [search, setSearch] = useState('')
   const shown = groups
-    .map((group) => ({ ...group, items: group.items.filter((item) => matches(item, search.trim())) }))
+    .map((group) => ({ ...group, items: group.found ? group.items : group.items.filter((item) => matches(item, search.trim())) }))
     .filter((group) => group.items.length > 0)
   return (
     <Autocomplete.Root
@@ -40,7 +50,10 @@ export function SearchList({ label, groups, onRun }: { label: string; groups: Se
       items={shown}
       filter={null}
       value={search}
-      onValueChange={setSearch}
+      onValueChange={(next) => {
+        setSearch(next)
+        onSearch?.(next)
+      }}
       itemToStringValue={(item: SearchItem) => item.label}
       autoHighlight="always"
       keepHighlight

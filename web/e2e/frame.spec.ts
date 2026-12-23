@@ -4,7 +4,7 @@ import { TEST_PASSWORD } from '@/testing/world'
 
 import { expect, test } from './fixtures'
 
-const STUBS = ['dashboard', 'insights', 'sql', 'annotations', 'persons', 'cohorts', 'replay', 'feature_flags']
+const STUBS = ['home', 'dashboard', 'insights', 'sql', 'annotations', 'persons', 'cohorts', 'replay', 'feature_flags']
 
 const heading = (page: Page, name: string) => page.getByRole('heading', { level: 1, name })
 const isNarrow = (page: Page) => (page.viewportSize()?.width ?? 0) < 768
@@ -24,7 +24,7 @@ for (const path of STUBS) {
 
 test('go to another page and see where you are', async ({ page, checkPage }) => {
   await page.goto('/')
-  await expect(heading(page, 'Dashboards')).toBeVisible()
+  await expect(heading(page, 'Home')).toBeVisible()
   await openNavigation(page)
   const link = page.getByRole('link', { name: 'Persons' })
   await expect(link).toBeVisible()

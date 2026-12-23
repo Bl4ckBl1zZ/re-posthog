@@ -66,7 +66,7 @@ test('never leaves the site after signing in', async ({ page, world, baseURL }) 
   world.signedIn = false
   await page.goto('/login?next=//evil.example/x')
   await signIn(page)
-  await expect(heading(page, 'Dashboards')).toBeVisible()
+  await expect(heading(page, 'Home')).toBeVisible()
   expect(new URL(page.url()).origin).toBe(baseURL)
 })
 
@@ -83,7 +83,7 @@ for (const [name, code] of [['app', '123 456'], ['backup', BACKUP_CODE]] as cons
     await expect(page.getByText('This code is not valid.')).toBeVisible()
     await page.getByLabel('Code').fill(code)
     await page.getByRole('button', { name: 'Sign in' }).click()
-    await expect(heading(page, 'Dashboards')).toBeVisible()
+    await expect(heading(page, 'Home')).toBeVisible()
   })
 }
 
@@ -101,7 +101,7 @@ test('second factor that the organisation asks for', async ({ page, world, check
   await expect(page.getByText('test-code-10')).toBeVisible()
   await checkPage('backup-codes')
   await page.getByRole('button', { name: 'I have stored them' }).click()
-  await expect(heading(page, 'Dashboards')).toBeVisible()
+  await expect(heading(page, 'Home')).toBeVisible()
 })
 
 test('ask for a reset link and use it', async ({ page, world, checkPage }) => {
@@ -122,7 +122,7 @@ test('ask for a reset link and use it', async ({ page, world, checkPage }) => {
   await expect(heading(page, 'Password changed')).toBeVisible()
   await page.getByRole('link', { name: 'Go to sign in' }).click()
   await signIn(page, 'another good one')
-  await expect(heading(page, 'Dashboards')).toBeVisible()
+  await expect(heading(page, 'Home')).toBeVisible()
 })
 
 test('old links say what to do', async ({ page, world, checkPage }) => {
@@ -148,7 +148,7 @@ test('accept an invite with a new account', async ({ page, world, checkPage }) =
   await page.getByLabel('Your name').fill('Sam')
   await page.getByLabel('Password', { exact: true }).fill(TEST_PASSWORD)
   await page.getByRole('button', { name: 'Create account and join' }).click()
-  await expect(heading(page, 'Dashboards')).toBeVisible()
+  await expect(heading(page, 'Home')).toBeVisible()
 })
 
 test('an invited person with an account signs in first', async ({ page, world, checkPage }) => {
@@ -192,7 +192,7 @@ test('accept an invite with an account that is signed in', async ({ page, world,
   await expect(page.getByText('You are signed in as Robin Example (sam@example.com).')).toBeVisible()
   await checkPage('invite-signed-in')
   await page.getByRole('button', { name: 'Join' }).click()
-  await expect(heading(page, 'Dashboards')).toBeVisible()
+  await expect(heading(page, 'Home')).toBeVisible()
 })
 
 test('someone without a project', async ({ page, world, checkPage }) => {

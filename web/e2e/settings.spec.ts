@@ -41,7 +41,7 @@ test('delete a project', async ({ page, checkPage }) => {
   await dialog.getByRole('textbox').fill('Mobile app')
   await checkPage('delete-project')
   await dialog.getByRole('button', { name: 'Delete project' }).click()
-  await expect(heading(page, 'Dashboards')).toBeVisible()
+  await expect(heading(page, 'Home')).toBeVisible()
   await page.goto('/project/2/dashboard')
   await expect(page.getByText('Page not found', { exact: true })).toBeVisible()
 })

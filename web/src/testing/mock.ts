@@ -9,6 +9,7 @@ export interface MockRequest {
   params: Record<string, string>
   query: URLSearchParams
   url: URL
+  headers: Headers
   /** The parsed JSON body, or an empty object. */
   body: Record<string, unknown>
 }
@@ -93,12 +94,12 @@ export function createMockServer(world: World, features: MockFeature[]): MockSer
       const match = method === request.method ? pattern.exec(url.pathname) : null
       if (!match) continue
       const params = Object.fromEntries(names.map((name, index) => [name, decodeURIComponent(match[index + 1] ?? '')]))
-      const isPublic = /^\/(api\/(login|logout|signup|reset)|_preflight|_health)\b/.test(url.pathname)
+      const isPublic = /^\/(api\/(login|logout|signup|reset|shared)|_preflight|_health)\b/.test(url.pathname)
       if (!isPublic && !world.signedIn) {
         return fail(401, 'not_authenticated', 'Authentication credentials were not provided.')
       }
       try {
-        const result = await handle({ params, query: url.searchParams, url, body })
+        const result = await handle({ params, query: url.searchParams, url, headers: request.headers, body })
         if (result instanceof Response) return result
         return result === undefined ? new Response(null, { status: 204 }) : Response.json(result)
       } catch (error) {
