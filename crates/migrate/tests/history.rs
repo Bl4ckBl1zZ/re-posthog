@@ -1241,3 +1241,51 @@ async fn planted_faults_in_recordings_are_found_and_repaired() {
     .await;
     history.end().await;
 }
+
+/// The jobs of the server that change stored events, and the deletes of the copy.
+#[tokio::test]
+async fn the_copy_and_the_jobs_of_the_server_do_not_disturb_each_other() {
+    let history = History::new("history_jobs").await;
+    let target = &history.fixture.target;
+    // As `persons.fold_overrides` does, when it began before the migration was opened.
+    let mut job = target.acquire().await.unwrap().detach();
+    let lock = "SELECT pg_advisory_lock($1)";
+    let lock = sqlx::query(lock).bind(0x6576_656e_7473_0001_i64);
+    lock.execute(&mut job).await.unwrap();
+    let waits = history
+        .fixture
+        .run_until(&["copy", "--events"], |line| {
+            line.contains("waiting for a job")
+        })
+        .await;
+    assert_eq!(waits.code, 5, "{}", waits.said);
+    assert!(history.copied(1).await.is_empty());
+    assert!(app_core::migration::is_open(target).await.unwrap());
+    sqlx::Connection::close(job).await.unwrap();
+    let (code, report) = history.report(&["copy", "--events"]).await;
+    assert_eq!(code, 3, "{:#?}", findings(&report));
+
+    // A delete that ClickHouse cannot do yet, since it is busy with a change of the
+    // server, when the copy ends too early.
+    let before = history.copied(1).await;
+    assert!(before.contains("e09"), "{before:?}");
+    history
+        .fixture
+        .sql(
+            "INSERT INTO posthog_asyncdeletion VALUES \
+             (60, 5, 1, '00000000-0000-7000-8000-000000000e09', now(), NULL)",
+        )
+        .await;
+    history.sql("SYSTEM STOP MERGES events").await;
+    let copy = history.fixture.run(&["copy", "--events"]);
+    let copy = tokio::time::timeout(std::time::Duration::from_secs(20), copy).await;
+    assert!(copy.is_err(), "the delete did not wait");
+    history.sql("SYSTEM START MERGES events").await;
+    let (code, report) = history.report(&["copy", "--events"]).await;
+    assert_eq!(code, 3, "{:#?}", findings(&report));
+    let mut after = history.copied(1).await;
+    assert!(!after.contains("e09"));
+    after.insert("e09".into());
+    assert_eq!(after, before);
+    history.end().await;
+}

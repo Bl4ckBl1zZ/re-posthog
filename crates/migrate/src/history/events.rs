@@ -375,6 +375,26 @@ pub fn pages(table: &ChTable, columns: String, size: usize) -> EventPages {
     }
 }
 
+/// The server does not write merges into the events while a migration is open. But a job
+/// that began before that may still do it. It would change the persons of copied events,
+/// and [`Deletes::apply`] would not find these events any more.
+async fn wait_for_jobs(history: &History<'_>) -> Result<()> {
+    /// As long as such a job may take for one statement.
+    const SECONDS: u32 = 3 * 3600;
+    for second in 0..SECONDS {
+        if !app_persons::are_changing(&history.postgres).await? {
+            return Ok(());
+        }
+        if second == 0 {
+            history.say("waiting for a job of the server that is changing events");
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    Err(HistoryError::Other(
+        "a job of the server is still changing events. Run the same command again later".into(),
+    ))
+}
+
 pub async fn copy(history: &History<'_>) -> Result<Section> {
     let table = history.events()?;
     let pages = pages(
@@ -383,6 +403,7 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
         PAGE,
     );
     app_core::migration::open(&history.postgres).await?;
+    wait_for_jobs(history).await?;
     let (mut pass, is_new) = match Pass::read(history).await? {
         Some((pass, false)) => {
             history.say("going on with the copy that was interrupted");
