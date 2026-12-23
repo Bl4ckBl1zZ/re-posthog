@@ -308,3 +308,26 @@ async fn as_the_sql_for_posthog() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// Few values, but with more text than there should be in memory.
+#[tokio::test]
+async fn long_values_are_too_many() {
+    let context = common::context().await;
+    let (engine, target) = setup(&context).await;
+    let long = |who: u128| {
+        let texts = json!({"plan": "same", "long": format!("{who}").repeat(1_500_000)});
+        json!({"team_id": target.team.id, "id": person(who), "is_identified": true,
+            "properties": texts.to_string(), "created_at": "2026-01-01 00:00:00",
+            "version": 2, "is_deleted": 0})
+    };
+    let rows: Vec<Value> = (1..=5).map(long).collect();
+    insert(&context.clickhouse, "persons", &rows).await;
+    let query = correlation(funnel(json!({})), properties(&["plan", "long"]));
+    let results = ask(&engine, &target, query).await.unwrap();
+    assert_eq!(results["too_many_values"], json!(["long"]));
+    let shown = shown(&results);
+    assert!(
+        shown.iter().any(|row| row.starts_with("plan=same 3 2 ")),
+        "{shown:?}"
+    );
+}

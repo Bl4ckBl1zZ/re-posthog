@@ -30,6 +30,8 @@ const MAX_PROPERTIES: usize = 20;
 const MAX_EVENTS: usize = 50_000;
 /// A property with more values than this, such as a mail address, says nothing about others.
 const MAX_VALUES: usize = 20_000;
+/// Bytes of the different values of a property: each can be as long as a person allows.
+const MAX_TEXT: usize = 4 << 20;
 /// The strongest ones on each side.
 const SHOWN: usize = 50;
 /// Fewer people than this, or than this share, are an accident.
@@ -111,7 +113,13 @@ struct ByEvent(HashMap<String, Counts>);
 
 /// For each property its values. `None` if there are too many.
 #[derive(Debug, Default, Serialize, Deserialize)]
-struct ByValue(Vec<Option<HashMap<String, Counts>>>);
+struct ByValue(Vec<Option<Values>>);
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Values {
+    bytes: usize,
+    all: HashMap<String, Counts>,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 struct Found {
@@ -240,13 +248,13 @@ impl Insight<'_> {
                         too_many.push(name.clone());
                         continue;
                     };
-                    let known = values.values();
+                    let known = values.all.values();
                     let known = known.fold((0, 0), |sum, one| (sum.0 + one.0, sum.1 + one.1));
                     let missing = (all.0 - known.0, all.1 - known.1);
                     if missing != (0, 0) {
                         found.push((name.clone(), Some(String::new()), missing));
                     }
-                    let values = values.into_iter();
+                    let values = values.all.into_iter();
                     found.extend(values.map(|(value, own)| (name.clone(), Some(value), own)));
                 }
                 (ranked(found, all), made)
@@ -449,7 +457,7 @@ impl Insight<'_> {
         let each = move |all: &mut ByValue, row: &[u8]| {
             let (actor, texts): (String, Vec<String>) = line(row)?;
             if all.0.is_empty() {
-                all.0 = vec![Some(HashMap::new()); texts.len()];
+                all.0 = vec![Some(Values::default()); texts.len()];
             }
             let Some(one) = entrants.get(&key(&actor)) else {
                 return Ok(());
@@ -459,8 +467,11 @@ impl Insight<'_> {
                     continue;
                 }
                 if let Some(values) = place {
-                    add(values.entry(text).or_default(), one.is_done);
-                    if values.len() > MAX_VALUES {
+                    if !values.all.contains_key(&text) {
+                        values.bytes += text.len();
+                    }
+                    add(values.all.entry(text).or_default(), one.is_done);
+                    if values.all.len() > MAX_VALUES || values.bytes > MAX_TEXT {
                         *place = None;
                     }
                 }
@@ -471,7 +482,7 @@ impl Insight<'_> {
             .fold::<ByValue>(&query, self.age(range), rules, each)
             .await?;
         // Without any person in the table.
-        all.0.resize_with(names.len(), || Some(HashMap::new()));
+        all.0.resize_with(names.len(), || Some(Values::default()));
         Ok((all, made))
     }
 

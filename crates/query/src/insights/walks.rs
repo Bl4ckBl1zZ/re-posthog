@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use app_core::error::ApiError;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::actors::DataPoint;
@@ -21,6 +21,33 @@ use crate::hogql::build::*;
 
 /// More different edges than this need too much memory.
 const MAX_EDGES: usize = 500_000;
+/// And so do more bytes of their names.
+const MAX_TEXT: usize = 64 << 20;
+
+/// Each edge with how often it was taken, and for how many microseconds in all.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Edges {
+    bytes: usize,
+    all: HashMap<String, (i64, i64)>,
+}
+
+impl Edges {
+    fn add(&mut self, path: &[(i64, &str)]) {
+        for (place, pair) in (1..).zip(path.windows(2)) {
+            let key = format!("{place}_{}\0{}_{}", pair[0].1, place + 1, pair[1].1);
+            if !self.all.contains_key(&key) {
+                self.bytes += key.len();
+            }
+            let edge = self.all.entry(key).or_default();
+            edge.0 += 1;
+            edge.1 += pair[1].0 - pair[0].0;
+        }
+    }
+
+    fn are_too_many(&self) -> bool {
+        self.all.len() > MAX_EDGES || self.bytes > MAX_TEXT
+    }
+}
 
 /// `funnelPathsFilter` of a paths query.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -167,7 +194,7 @@ impl Paths {
         range: &Range,
         rules: &str,
         mut each: impl FnMut(&mut S, &str, &[(i64, &str)]) + Send,
-        size: impl Fn(&S) -> usize + Send,
+        are_too_many: impl Fn(&S) -> bool + Send,
     ) -> Result<(S, Made), ApiError>
     where
         S: Default + serde::Serialize + serde::de::DeserializeOwned + Send,
@@ -230,7 +257,7 @@ impl Paths {
                 return Ok(());
             }
             cut.paths(events, |path| each(all, &person, path));
-            if size(all) > MAX_EDGES {
+            if are_too_many(all) {
                 return Err(RunError::Limit(
                     "There are too many different steps. Group them, or choose fewer events.",
                 ));
@@ -248,18 +275,10 @@ impl Paths {
         of: &FunnelPaths,
         range: &Range,
     ) -> Result<(Vec<Edge>, Made), ApiError> {
-        type Edges = HashMap<String, (i64, i64)>;
-        let add = |all: &mut Edges, _: &str, path: &[(i64, &str)]| {
-            for (place, pair) in (1..).zip(path.windows(2)) {
-                let key = format!("{place}_{}\0{}_{}", pair[0].1, place + 1, pair[1].1);
-                let edge = all.entry(key).or_default();
-                edge.0 += 1;
-                edge.1 += pair[1].0 - pair[0].0;
-            }
-        };
-        let walk = self.walk(insight, of, range, "edges", add, Edges::len);
+        let add = |all: &mut Edges, _: &str, path: &[(i64, &str)]| all.add(path);
+        let walk = self.walk(insight, of, range, "edges", add, Edges::are_too_many);
         let (edges, made) = walk.await?;
-        let edges = edges.into_iter().filter_map(|(key, (value, time))| {
+        let edges = edges.all.into_iter().filter_map(|(key, (value, time))| {
             // Should a name have a NUL, the first one is taken for the end of the source.
             let (source, target) = key.split_once('\0')?;
             Some(Edge {
@@ -299,7 +318,7 @@ impl Paths {
                 *all.entry(person.to_owned()).or_default() += count;
             }
         };
-        let walk = self.walk(insight, of, range, &rules, add, |_: &Persons| 0);
+        let walk = self.walk(insight, of, range, &rules, add, |_: &Persons| false);
         Ok(walk.await?.0.into_keys().collect())
     }
 }
@@ -307,6 +326,21 @@ impl Paths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_names_are_too_many_sooner() {
+        let mut edges = Edges::default();
+        let names: Vec<String> = (0..5).map(|n| n.to_string().repeat(10 << 20)).collect();
+        let path: Vec<_> = (0..).zip(names.iter().map(String::as_str)).collect();
+        for _ in 0..5 {
+            // The same edge again takes no more room.
+            edges.add(&path[..3]);
+        }
+        assert!(!edges.are_too_many());
+        assert!(edges.all.len() == 2 && edges.all.values().all(|edge| edge.0 == 5));
+        edges.add(&path);
+        assert!(edges.are_too_many());
+    }
 
     fn paths(cut: &Cut, events: &[(i64, &str)]) -> Vec<String> {
         let events = events.iter().map(|(at, step)| (*at, (*step).to_owned()));
