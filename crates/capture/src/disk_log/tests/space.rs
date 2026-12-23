@@ -5,9 +5,9 @@ use std::time::Duration;
 use app_core::log::{Consumer, DurableLog, Entry, LogError, Start, Stream};
 use bytes::Bytes;
 
+use super::super::record::{HEADER, Header};
 use super::super::{Config, DiskLog, Level};
 use super::model::{open, small};
-use super::super::record::{HEADER, Header};
 use super::sim::{Fault, Held, Op, SimFs};
 use Consumer::{Ingest, Mirror};
 use Stream::{Events, Replay};
@@ -150,10 +150,19 @@ async fn segments_are_deleted_in_order() {
     fs.wait_for_held();
     let waiting = tokio::spawn({
         let log = std::sync::Arc::clone(&log);
-        async move { append(&log, Events, 4 * KB).await }
+        // Needs the space of both.
+        async move { append(&log, Events, 200 * KB).await }
     });
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(segments(), before);
+    // The first one is gone, but not durably. The second one has to wait for that.
+    fs.hold(Held::Sync, "events");
+    while segments().contains(&before[0]) {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    fs.wait_for_held();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(segments(), before[1..]);
     fs.release();
     waiting.await.unwrap().unwrap();
 }

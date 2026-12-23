@@ -16,9 +16,7 @@ use super::metrics::Counters;
 use super::patience::Patience;
 use super::positions::{End, EndFile, PositionsFile, Stored};
 use super::record::{Found, HEADER, Header, Scanner, UNKNOWN};
-use super::stream::{
-    Failure, Running, Segment, Shared, State, parse_segment_name, segment_name,
-};
+use super::stream::{Failure, Running, Segment, Shared, State, parse_segment_name, segment_name};
 use super::{Config, Limits};
 
 pub(super) const POSITIONS: &str = "positions";
@@ -297,11 +295,7 @@ struct Tail {
 }
 
 /// Brings the last segment in order. All others were durable before it was made.
-fn recover_tail(
-    file: &dyn File,
-    segment: &mut SegmentFile,
-    known: &Known,
-) -> io::Result<Tail> {
+fn recover_tail(file: &dyn File, segment: &mut SegmentFile, known: &Known) -> io::Result<Tail> {
     let scan = || {
         let start = (segment.base, 0);
         Scanner::new(file, segment.marker, start, UNKNOWN, segment.len)
@@ -345,7 +339,10 @@ fn recover_tail(
         durable = durable.max(end + (segment.len - end_pos).div_ceil(HEADER as u64));
     }
     if unreadable {
-        tracing::error!(segment = segment.name(), "cannot read all of the last segment");
+        tracing::error!(
+            segment = segment.name(),
+            "cannot read all of the last segment"
+        );
     }
 
     // Second pass: cut at the first damage that was never acknowledged.

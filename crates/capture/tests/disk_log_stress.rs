@@ -10,13 +10,13 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use Consumer::{Ingest, Mirror};
+use Stream::{Events, Replay};
 use app_capture::disk_log::{Config, DiskLog, Limits, reset_to_copy};
 use app_core::log::{Consumer, DurableLog, Entry, LogError, Offset, Start, Stream};
 use bytes::Bytes;
 use rand::RngExt;
 use tokio::time::timeout;
-use Consumer::{Ingest, Mirror};
-use Stream::{Events, Replay};
 
 const CHILD_DIR: &str = "DISK_LOG_STRESS_DIR";
 
@@ -268,7 +268,12 @@ impl Seen {
                 }
             }
         }
-        let lost = log.metrics().streams.iter().map(|m| m.lost_records).sum::<u64>();
+        let lost = log
+            .metrics()
+            .streams
+            .iter()
+            .map(|m| m.lost_records)
+            .sum::<u64>();
         assert_eq!(lost, 0);
     }
 }

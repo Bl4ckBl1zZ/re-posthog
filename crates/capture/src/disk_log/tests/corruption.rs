@@ -234,13 +234,21 @@ async fn records_beyond_the_end_of_a_segment_are_ignored() {
         len: 0,
         crc: 0,
     };
-    let last = places(3)[2];
+    let places = places(3);
     fs.edit(&first, |file| {
-        file[last] ^= 1;
+        file[places[2]] ^= 1;
         file.extend(extra.encode(marker));
     });
     let log = open(&fs, &config()).unwrap();
     assert_eq!(lost(&log).await, [2]);
+    drop(log);
+    // Before an intact record, it must not hide that one.
+    fs.edit(&first, |file| {
+        file[places[2]] ^= 1;
+        file[places[1]..places[1] + HEADER].copy_from_slice(&extra.encode(marker));
+    });
+    let log = open(&fs, &config()).unwrap();
+    assert_eq!(lost(&log).await, [1]);
 }
 
 /// The rest of a torn group must not come back under offsets that were given to

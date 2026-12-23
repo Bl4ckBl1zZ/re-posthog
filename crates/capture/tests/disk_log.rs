@@ -419,7 +419,9 @@ async fn a_copy_of_another_log_is_refused() {
     log.append(Events, vec![Bytes::new(); 5]).await.unwrap();
     log.prepare(Events, Ingest, 9).await.unwrap();
     drop(log);
-    let missing = reset_to_copy(path("backup"), path("log")).await.unwrap_err();
+    let missing = reset_to_copy(path("backup"), path("log"))
+        .await
+        .unwrap_err();
     assert!(matches!(missing, LogError::OutOfRange { .. }), "{missing}");
     let log = DiskLog::open(small(&path("log"))).await.unwrap();
     log.reset(Events, Ingest, Start::At(3)).await.unwrap();

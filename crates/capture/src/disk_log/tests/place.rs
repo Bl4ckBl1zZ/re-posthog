@@ -253,7 +253,9 @@ async fn opening_a_hard_linked_copy_does_not_touch_the_log() {
     assert!(error.to_string().contains("hard link"), "{error}");
     fs.set_capacity(None);
     let copy = open(&fs, &copied).unwrap();
-    copy.append(Events, vec![Bytes::from("other")]).await.unwrap();
+    copy.append(Events, vec![Bytes::from("other")])
+        .await
+        .unwrap();
     copy.commit(Events, Ingest, 3).await.unwrap();
     drop(copy);
     assert_eq!(files(&fs), before);

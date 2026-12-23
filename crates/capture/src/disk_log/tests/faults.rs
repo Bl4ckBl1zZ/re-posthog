@@ -8,8 +8,8 @@ use bytes::Bytes;
 use tokio::time::timeout;
 
 use super::super::DiskLog;
-use super::model::{Model, open, small};
 use super::super::record::HEADER;
+use super::model::{Model, open, small};
 use super::sim::{Fault, Held, Op, SimFs};
 use Consumer::Ingest;
 use Stream::{Events, Replay};

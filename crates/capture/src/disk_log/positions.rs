@@ -269,8 +269,8 @@ impl EndFile {
         for (slot, end) in ends.iter_mut().enumerate() {
             let mut bytes = [0; END_SLOT];
             read_or_zero(&*file, &mut bytes, (slot * END_STRIDE) as u64)?;
-            let valid = bytes.starts_with(END_MAGIC)
-                && u32_at(&bytes, 24) == crc32c::crc32c(&bytes[..24]);
+            let valid =
+                bytes.starts_with(END_MAGIC) && u32_at(&bytes, 24) == crc32c::crc32c(&bytes[..24]);
             *end = valid.then(|| End {
                 offset: u64_at(&bytes, 8),
                 running: u64_at(&bytes, 16),

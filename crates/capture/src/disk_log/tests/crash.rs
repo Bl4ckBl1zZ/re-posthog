@@ -162,7 +162,10 @@ async fn restart_then_crash(first: (u64, Option<Op>, Fault), again: u64, seed: u
     fs.crash(Some(Rng::new(seed ^ 0x55aa)));
     let log = open(&fs, &config).unwrap();
     model.check(&log).await.unwrap();
-    model.append(&log, Events, &[vec![9], vec![2000]]).await.unwrap();
+    model
+        .append(&log, Events, &[vec![9], vec![2000]])
+        .await
+        .unwrap();
     model.check(&log).await.unwrap();
     failed
 }

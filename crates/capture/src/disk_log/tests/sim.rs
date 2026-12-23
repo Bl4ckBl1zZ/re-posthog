@@ -288,9 +288,11 @@ impl SimFs {
         let (mutex, changed) = &*self.0;
         let mut sim = mutex.lock().unwrap();
         let path = path.to_str().unwrap();
-        while sim.hold.as_ref().is_some_and(|(held, part)| {
-            *held == call && path.contains(part)
-        }) {
+        while sim
+            .hold
+            .as_ref()
+            .is_some_and(|(held, part)| *held == call && path.contains(part))
+        {
             sim.waiting += 1;
             changed.notify_all();
             sim = changed.wait(sim).unwrap();
