@@ -31,8 +31,15 @@ SQL
 new=b-analytics
 ours() { docker exec "$new-clickhouse-1" clickhouse-client -d analytics -q "$1"; }
 web() { python3 -I "$repo/tests/differential/web_analytics.py" "$@"; }
-# As the page asks. The server uses the table only when no session waits to be made again.
-is_ready() { docker exec "$new-clickhouse-1" clickhouse-client -q "SELECT if(count() > 0, 'ready', 'not yet') FROM analytics.sessions_ready"; }
+# The command of the page itself, so it is tried too.
+is_ready() {
+  python3 -I - "$repo/docs/move-runbook.md" >"$FOLDER/ready.sh" <<'PYTHON'
+import re, sys
+blocks = re.findall(r"^```bash\n(.*?)^```$", open(sys.argv[1], encoding="utf-8").read(), re.M | re.S)
+print(*[block for block in blocks if "sessions_ready" in block])
+PYTHON
+  NEW=$new bash "$FOLDER/ready.sh"
+}
 # Asks web analytics, and in the log of ClickHouse whether that read the table `sessions`.
 look() { # name
   local from code=0
@@ -55,18 +62,16 @@ logs_not_copied() {
   if [[ -n $counts && $out != *"Not copied yet:"* ]]; then echo "NOT OK: cutover does not name the logs"; return 1; fi
 }
 after_finish() {
-  local from=$SECONDS said='' left=''
-  until [[ -n $said && $left == 0 ]]; do
-    left=$(ours 'SELECT count() FROM sessions_changed')
-    if [[ -z $said && $(is_ready) == ready ]]; then
-      said=1
-      echo "SESSIONS ready $((SECONDS - from)) s after cutover --finish, $left still wait to be made again"
-      if [[ $left == 0 ]]; then break; fi
+  local from=$SECONDS made=''
+  until [[ $(is_ready) == ready ]]; do
+    if [[ -z $made && $(ours 'SELECT count() FROM sessions_ready') != 0 ]]; then
+      made=1
+      echo "SESSIONS the table is made $((SECONDS - from)) s after cutover --finish"
     fi
-    if ((SECONDS - from > ${READY_SECONDS:-1500})); then echo "NOT OK: ready: ${said:-no}, $left wait, after $((SECONDS - from)) s"; return 1; fi
+    if ((SECONDS - from > ${READY_SECONDS:-1500})); then echo "NOT OK: not ready after $((SECONDS - from)) s"; return 1; fi
     sleep "${READY_PAUSE:-5}"
   done
-  echo "SESSIONS in use $((SECONDS - from)) s after cutover --finish"
+  echo "SESSIONS ready $((SECONDS - from)) s after cutover --finish"
   look after && web same "$FOLDER/web-before.json" "$FOLDER/web-after.json"
 }
 # A check that fails is noted, and the move goes on.
