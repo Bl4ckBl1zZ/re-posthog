@@ -616,6 +616,7 @@ name = "app-tests"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "app-api",
  "app-core",
  "argon2",
  "axum",
@@ -638,6 +639,8 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "tracing",
+ "tracing-subscriber",
  "uuid",
  "wiremock",
 ]

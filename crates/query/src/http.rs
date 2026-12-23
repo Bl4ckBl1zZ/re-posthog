@@ -110,6 +110,24 @@ fn lock(rest: &Mutex<Rest>) -> MutexGuard<'_, Rest> {
     rest.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Without `LowCardinality`, which is only about storage. PostHog does not show it.
+fn plain_type(kind: &str) -> String {
+    const STORED: &str = "LowCardinality(";
+    let mut kind = kind.to_owned();
+    while let Some(start) = kind.find(STORED) {
+        let inner = start + STORED.len();
+        let mut depth = 1;
+        let end = kind[inner..].find(|c| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            depth == 0
+        });
+        let Some(end) = end else { break };
+        kind.remove(inner + end);
+        kind.replace_range(start..inner, "");
+    }
+    kind
+}
+
 /// Runs a query.
 #[utoipa::path(post, path = "/api/environments/{team_id}/query/", operation_id = "runQuery",
     params(("team_id" = i64, Path)), request_body = QueryBody,
@@ -141,7 +159,8 @@ async fn run(
     let columns = response.columns.clone().unwrap_or_default();
     let types = response
         .types
-        .map(|types| columns.into_iter().zip(types).collect());
+        .map(|types| types.iter().map(|kind| plain_type(kind)));
+    let types = types.map(|types| columns.into_iter().zip(types).collect());
     send(&QueryBodyResponse {
         results: response.results,
         columns: response.columns,
@@ -225,4 +244,21 @@ pub(crate) fn routes() -> OpenApiRouter<Context> {
         // PostHog's other name for it, which most clients use.
         .route("/api/projects/{team_id}/query/", post(run))
         .route("/api/projects/{team_id}/query", post(run))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain_type;
+
+    #[test]
+    fn types_do_not_show_how_they_are_stored() {
+        for (stored, plain) in [
+            ("LowCardinality(String)", "String"),
+            ("Array(LowCardinality(Nullable(String)))", "Array(Nullable(String))"),
+            ("Tuple(LowCardinality(String), Int8)", "Tuple(String, Int8)"),
+            ("DateTime64(6, 'UTC')", "DateTime64(6, 'UTC')"),
+        ] {
+            assert_eq!(plain_type(stored), plain);
+        }
+    }
 }

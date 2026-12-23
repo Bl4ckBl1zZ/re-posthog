@@ -131,7 +131,7 @@ async fn endpoint_runs_hogql() {
     assert_eq!(answer["columns"], json!(["event", "timestamp"]));
     assert_eq!(
         answer["types"][0],
-        json!(["event", "LowCardinality(String)"])
+        json!(["event", "String"])
     );
     assert_eq!(
         (&answer["hasMore"], &answer["is_cached"]),
