@@ -171,7 +171,7 @@ function Editor({ teamId, timezone }: { teamId: number; timezone: string }) {
             ref={editor}
             label="SQL"
             height="min(40dvh, 20rem)"
-            placeholder="SELECT event, count() FROM events WHERE timestamp > now() - INTERVAL 7 DAY GROUP BY event"
+            placeholder="Such as: SELECT event, count() FROM events WHERE timestamp > now() - INTERVAL 7 DAY GROUP BY event"
             value={draft.sql}
             onChange={(sql) => changeDraft(active.id, { sql })}
             onSubmit={start}

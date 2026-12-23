@@ -1,13 +1,44 @@
-// Every page of the menu with the data of a small shop, and once more in a project without any:
-// pictures in both themes and on a phone, no errors, and nothing wider than the screen.
+// Every page of the menu with the data of a small shop, and once more in a project without any,
+// and one of everything that people can make: pictures in both themes and on a phone, no errors,
+// and nothing wider than the screen.
+import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import { expect, test } from "../fixtures.ts";
+import { type Data, expect, test as base } from "../fixtures.ts";
 
 const VIEWS = [
   { name: "light", width: 1440, height: 900, colorScheme: "light" },
   { name: "dark", width: 1440, height: 900, colorScheme: "dark" },
   { name: "phone", width: 390, height: 844, colorScheme: "light" },
 ] as const;
+
+/** Opens the page in all views and takes pictures. What is wrong is told at the end of the test, all at once. */
+const test = base.extend<{ look: (name: string, path: string) => Promise<void> }>({
+  look: async ({ page, shot }, use) => {
+    const problems: string[] = [];
+    let where = "";
+    page.on("pageerror", (error) => problems.push(`${where}: ${error}`));
+    page.on("console", (message) => message.type() === "error" && problems.push(`${where}: ${message.text()}`));
+    page.on("response", (answer) => {
+      if (answer.status() >= 400) problems.push(`${where}: ${answer.status()} ${answer.request().method()} ${new URL(answer.url()).pathname}`);
+    });
+    await use(async (name, path) => {
+      where = name;
+      for (const { name: view, colorScheme, ...size } of VIEWS) {
+        await page.setViewportSize(size);
+        await page.emulateMedia({ colorScheme });
+        await page.goto(path);
+        await expect(page.getByRole("heading", { level: 1 }).first(), name).toBeVisible();
+        // Live pages never fall silent.
+        await page.waitForLoadState("networkidle", { timeout: 3000 }).catch(() => undefined);
+        const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        if (wide > 0) problems.push(`${name}: ${wide} px too wide (${view})`);
+        if ((await page.getByText(/went wrong|not found/i).count()) > 0) problems.push(`${name}: shows an error (${view})`);
+        await shot(`page-${name}-${view}`, { sizes: false });
+      }
+    });
+    expect(problems).toEqual([]);
+  },
+});
 
 async function menu(page: Page) {
   const links = page.getByRole("navigation", { name: "Main" }).getByRole("link");
@@ -16,33 +47,68 @@ async function menu(page: Page) {
 }
 
 for (const filled of [true, false]) {
-  test(`all pages ${filled ? "with data" : "of an empty project"}`, async ({ page, data, shot }) => {
+  test(`all pages ${filled ? "with data" : "of an empty project"}`, async ({ page, data, look }) => {
     test.setTimeout(240_000);
     if (filled) await data.shop();
-    const problems: string[] = [];
-    let where = "";
-    page.on("pageerror", (error) => problems.push(`${where}: ${error}`));
-    page.on("console", (message) => message.type() === "error" && problems.push(`${where}: ${message.text()}`));
-    page.on("response", (answer) => {
-      if (answer.status() >= 400) problems.push(`${where}: ${answer.status()} ${answer.request().method()} ${new URL(answer.url()).pathname}`);
-    });
     await page.goto(`/project/${data.team.id}/settings`);
     const paths = await menu(page);
     expect(paths.length).toBeGreaterThan(8);
     for (const path of paths) {
-      where = path.replace(/^\/project\/\d+\//, "");
-      for (const { name, colorScheme, ...size } of VIEWS) {
-        await page.setViewportSize(size);
-        await page.emulateMedia({ colorScheme });
-        await page.goto(path);
-        await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
-        // Live pages never fall silent.
-        await page.waitForLoadState("networkidle", { timeout: 3000 }).catch(() => undefined);
-        const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-        if (wide > 0) problems.push(`${where}: ${wide} px too wide (${name})`);
-        await shot(`page-${filled ? "" : "empty-"}${where.replaceAll("/", "_")}-${name}`, { sizes: false });
-      }
+      const name = path.replace(/^\/project\/\d+\//, "").replaceAll("/", "_");
+      await look(filled ? name : `empty-${name}`, path);
     }
-    expect(problems).toEqual([]);
   });
 }
+
+type Made = { id: number; short_id: string };
+
+/** Makes something with the API key of the test user. */
+async function make(data: Data, what: string, body: unknown): Promise<Made> {
+  const answer = await fetch(`${data.api.url}/api/projects/${data.team.id}/${what}/`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${data.accounts.apiKey}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!answer.ok) throw new Error(`${what} answered ${answer.status}: ${await answer.text()}`);
+  return (await answer.json()) as Made;
+}
+
+test("one of everything", async ({ data, look }) => {
+  test.setTimeout(240_000);
+  await data.shop();
+  const project = `/project/${data.team.id}`;
+  const file = new URL("../../../fixtures/insights/editor-queries.json", import.meta.url);
+  // The shop has other names for its orders.
+  const queries = JSON.parse(readFileSync(file, "utf8").replaceAll("order placed", "order completed")) as Record<string, unknown>;
+  const made: [string, Made][] = [];
+  for (const [name, source] of Object.entries(queries)) {
+    made.push([name, await make(data, "insights", { name: `Shop ${name}`, saved: true, query: { kind: "InsightVizNode", source } })]);
+  }
+  const dashboard = await make(data, "dashboards", { name: "Shop overview", description: "What we look at every morning." });
+  await make(data, `dashboards/${dashboard.id}/create_text_tile`, { body: "**Shop** numbers of the last week" });
+  for (const [, { id }] of made) await make(data, `dashboards/${dashboard.id}/add_insight`, { insight_id: id });
+  const pro = { type: "person", key: "plan", value: ["pro"], operator: "exact" };
+  const cohort = await make(data, "cohorts", {
+    name: "Paying customers",
+    filters: { properties: { type: "OR", values: [{ type: "AND", values: [pro] }] } },
+  });
+  const flag = await make(data, "feature_flags", {
+    key: "new-checkout",
+    name: "Checkout on one page",
+    active: true,
+    filters: { groups: [{ properties: [pro], rollout_percentage: 50 }] },
+  });
+  const action = await make(data, "actions", { name: "Bought something", steps: [{ event: "order completed" }] });
+  await make(data, "annotations", { content: "New prices", date_marker: new Date(Date.now() - 3 * 86_400_000).toISOString(), scope: "project" });
+
+  await look("dashboard-filled", `${project}/dashboard/${dashboard.id}`);
+  for (const [name, { short_id }] of made) await look(`insight-${name}`, `${project}/insights/${short_id}`);
+  await look("insight-new", `${project}/insights/new`);
+  await look("flag", `${project}/feature_flags/${flag.id}`);
+  await look("flag-edit", `${project}/feature_flags/${flag.id}/edit`);
+  await look("cohort", `${project}/cohorts/${cohort.id}`);
+  await look("action", `${project}/actions/${action.id}`);
+  for (const list of ["insights", "dashboard", "cohorts", "actions", "feature_flags", "annotations", "home"]) {
+    await look(`list-${list}`, `${project}/${list}`);
+  }
+});
