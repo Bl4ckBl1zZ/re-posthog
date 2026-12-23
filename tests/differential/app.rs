@@ -84,7 +84,9 @@ async fn answers_like_posthog() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let stop = CancellationToken::new();
-    let config = config(folder.path(), &url);
+    let mut config = config(folder.path(), &url);
+    // The folder is new each time, and the database would miss the log of the last run.
+    config.log_name = format!("differential-{}", uuid::Uuid::new_v4());
     let server = tokio::spawn(app_api::server::run(config, listener, stop.clone()));
     for turn in 0.. {
         let answer = reqwest::get(format!("{url}/_ready")).await;
