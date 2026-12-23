@@ -1,0 +1,494 @@
+//! HogQL on real ClickHouse: every query has the rows it must give.
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use app_core::context::Context;
+use app_core::ids::TeamId;
+use app_core::testing;
+use app_query::hogql::{Cohort, Environment, PropertyOwner, PropertyType};
+use common::{event, insert, person, rows, with};
+use serde_json::json;
+
+/// One team with a little of everything, and its environment.
+async fn team(context: &Context) -> Environment {
+    let team = testing::new_team(context).await.id;
+    let table = |name, rows: Vec<serde_json::Value>| async move {
+        insert(&context.clickhouse, name, &rows).await
+    };
+    let on = |number: u128, session: &str, group: &str| {
+        json!({"person_id": person(number), "session_id": session, "group_0": group,
+            "person_properties": json!({"plan": "old"}).to_string()})
+    };
+    let page = |path: &str, browser: &str| {
+        json!({"$current_url": format!("https://example.com{path}"), "$pathname": path,
+            "$browser": browser, "price": 10.5, "count": "7", "ok": true, "nothing": null,
+            "list": [1, "two"], "deep": {"a": {"b": "c"}}, "when": "2024-03-01T12:00:00Z",
+            "utm_source": "news", "$window_id": "w1", "quote": "a\"b'c\\d\u{1}é"})
+    };
+    let double = with(
+        event(
+            team,
+            "purchase",
+            "u2",
+            "2024-03-02 10:00:00",
+            json!({"price": 20, "count": 9}),
+        ),
+        on(2, "s2", "acme"),
+    );
+    table("events", vec![
+        with(event(team, "$pageview", "u1", "2024-03-01 09:00:00", page("/", "Chrome")), on(1, "s1", "acme")),
+        with(event(team, "$pageview", "u1", "2024-03-01 09:00:20", page("/docs", "Chrome")), on(1, "s1", "acme")),
+        with(event(team, "purchase", "u1", "2024-03-01 23:30:00", json!({"price": 5, "count": "10", "ok": false})), on(1, "s1b", "acme")),
+        with(event(team, "$pageview", "u2", "2024-03-02 09:00:00", page("/", "Safari")), on(2, "s2", "")),
+        double.clone(),
+        // Merged into person 1 later.
+        with(event(team, "$autocapture", "anon", "2024-02-29 12:00:00", json!({"$browser": ""})),
+            with(on(3, "", "other"), json!({"elements_chain": "a.btn:href=\"/buy\"text=\"Buy\"nth-child=\"1\";div:nth-child=\"2\""}))),
+    ]).await;
+    // The same event again, with a higher version.
+    table(
+        "events",
+        vec![with(double, json!({"version": 2, "elements_chain": "new"}))],
+    )
+    .await;
+    let row = |id: u128, properties: serde_json::Value, version: u64, deleted: u8| {
+        json!({"team_id": team.0, "id": person(id), "properties": properties.to_string(),
+            "is_identified": true, "created_at": "2024-01-01 00:00:00", "version": version, "is_deleted": deleted})
+    };
+    table(
+        "persons",
+        vec![
+            row(1, json!({"plan": "stale"}), 1, 0),
+            row(
+                1,
+                json!({"plan": "pro", "email": "one@example.com", "age": 30}),
+                2,
+                0,
+            ),
+            row(2, json!({"plan": "free", "age": 8}), 1, 0),
+            row(3, json!({"plan": "gone"}), 1, 0),
+            row(3, json!({"plan": "gone"}), 2, 1),
+        ],
+    )
+    .await;
+    table("person_overrides", vec![
+        json!({"team_id": team.0, "distinct_id": "anon", "person_id": person(1), "version": 1, "is_deleted": 0}),
+        json!({"team_id": team.0, "distinct_id": "u2", "person_id": person(9), "version": 1, "is_deleted": 0}),
+        json!({"team_id": team.0, "distinct_id": "u2", "person_id": person(9), "version": 2, "is_deleted": 1}),
+    ]).await;
+    table("groups", vec![
+        json!({"team_id": team.0, "type_index": 0, "group_key": "acme", "properties": "{\"size\":50}",
+            "created_at": "2024-01-01 00:00:00", "version": 1, "is_deleted": 0}),
+        json!({"team_id": team.0, "type_index": 1, "group_key": "acme", "properties": "{\"size\":1}",
+            "created_at": "2024-01-01 00:00:00", "version": 1, "is_deleted": 0}),
+    ]).await;
+    let member = |version, id| json!({"team_id": team.0, "cohort_id": 5, "version": version, "person_id": person(id)});
+    table("cohort_members", vec![member(1, 2), member(2, 1)]).await;
+    let block = |id: u128, first: &str, last: &str, clicks| {
+        json!({"team_id": team.0, "session_id": "s1", "block_id": person(id), "window_id": "w", "distinct_id": "u1",
+            "first_timestamp": first, "last_timestamp": last, "location": "x", "offset": 0, "length": 100,
+            "event_count": 5, "click_count": clicks, "keypress_count": 1, "mouse_activity_count": 2,
+            "console_log_count": 0, "console_warn_count": 0, "console_error_count": 1, "active_milliseconds": 900,
+            "first_url": "https://example.com/", "snapshot_source": "web", "expires_at": "2100-01-01 00:00:00",
+            "version": 1, "is_deleted": 0})
+    };
+    table(
+        "replay_blocks",
+        vec![
+            block(1, "2024-03-01 09:00:00", "2024-03-01 09:00:10", 2),
+            block(2, "2024-03-01 09:00:10", "2024-03-01 09:00:30", 3),
+            with(
+                block(3, "2024-03-01 08:00:00", "2024-03-01 09:00:30", 30),
+                json!({"is_deleted": 1}),
+            ),
+            with(
+                block(4, "2024-03-01 08:00:00", "2024-03-01 09:00:30", 30),
+                json!({"expires_at": "2020-01-01 00:00:00"}),
+            ),
+        ],
+    )
+    .await;
+    let mut env = Environment::new(team);
+    env.group_types = vec![("company".into(), 0)];
+    env.cohorts = vec![Cohort {
+        id: 5,
+        name: "fans".into(),
+        version: 2,
+    }];
+    env.property_types = [
+        (
+            (PropertyOwner::Event, "price".into()),
+            PropertyType::Numeric,
+        ),
+        ((PropertyOwner::Event, "ok".into()), PropertyType::Boolean),
+        (
+            (PropertyOwner::Event, "when".into()),
+            PropertyType::DateTime,
+        ),
+        ((PropertyOwner::Person, "age".into()), PropertyType::Numeric),
+        (
+            (PropertyOwner::Group(0), "size".into()),
+            PropertyType::Numeric,
+        ),
+    ]
+    .into();
+    env
+}
+
+/// Runs all, and reports every one that is wrong.
+async fn check(context: &Context, env: &Environment, cases: &[(&str, &str)]) {
+    let mut wrong = String::new();
+    for (hogql, expected) in cases {
+        let found = rows(context, env, hogql).await;
+        if found != *expected {
+            wrong.push_str(&format!(
+                "{hogql}\n  expected {expected}\n  found    {found}\n"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{wrong}");
+}
+
+#[tokio::test]
+async fn events_and_properties() {
+    let context = common::context().await;
+    let env = team(&context).await;
+    check(&context, &env, &[
+        ("SELECT count() FROM events", "[[6]]"),
+        ("SELECT count(*), uniq(distinct_id), count(DISTINCT person_id) FROM events", "[[6,3,2]]"),
+        ("SELECT elements_chain FROM events WHERE event = 'purchase' AND distinct_id = 'u2'", r#"[["new"]]"#),
+        ("SELECT event, count() AS c FROM events GROUP BY event ORDER BY c DESC, event", r#"[["$pageview",3],["purchase",2],["$autocapture",1]]"#),
+        ("SELECT properties.$browser AS b, count() FROM events GROUP BY 1 ORDER BY 2 DESC, 1", r#"[["Chrome",2],[null,2],["",1],["Safari",1]]"#),
+        ("SELECT properties.price, properties.count, properties.ok, properties.nothing, properties.list, properties.deep.a.b, properties.missing FROM events WHERE properties.$pathname = '/docs'",
+            r#"[[10.5,"7",true,null,"[1,\"two\"]","c",null]]"#),
+        ("SELECT properties['quote'], properties.list[2], properties.deep.a FROM events WHERE properties.$pathname = '/docs'", r#"[["a\"b'c\\d\u0001é","two","{\"b\":\"c\"}"]]"#),
+        ("SELECT sum(properties.price), avg(properties.count), max(toFloat(properties.count)) FROM events", "[[56.5,8,10]]"),
+        // Numbers and texts, by PostHog's rules.
+        ("SELECT count() FROM events WHERE properties.count = 7", "[[3]]"),
+        ("SELECT count() FROM events WHERE properties.count > 8", "[[2]]"),
+        ("SELECT count() FROM events WHERE properties.count > '8'", "[[1]]"),
+        ("SELECT count() FROM events WHERE properties.price > '9'", "[[4]]"),
+        ("SELECT count() FROM events WHERE properties.price = '10.5' AND properties.ok = 'true' AND properties.ok", "[[3]]"),
+        ("SELECT count() FROM events WHERE properties.count IN (7, 9)", "[[4]]"),
+        ("SELECT count() FROM events WHERE properties.price IN ('5', 20)", "[[2]]"),
+        // A missing value is unlike any other.
+        ("SELECT count() FROM events WHERE properties.$browser != 'Chrome'", "[[4]]"),
+        ("SELECT count() FROM events WHERE properties.$browser NOT IN ('Chrome', 'Safari')", "[[3]]"),
+        ("SELECT count() FROM events WHERE properties.$browser NOT LIKE '%rom%'", "[[4]]"),
+        ("SELECT count() FROM events WHERE NOT (properties.$browser = 'Chrome')", "[[4]]"),
+        ("SELECT count() FROM events WHERE properties.$browser = NULL", "[[2]]"),
+        ("SELECT count() FROM events WHERE properties.$browser IS NOT NULL", "[[4]]"),
+        ("SELECT count() FROM events WHERE properties.$browser = properties.missing", "[[2]]"),
+        ("SELECT count() FROM events WHERE properties.$browser ILIKE '%CHR%' AND properties.$browser =~ '^C' AND properties.$browser =~* '^c'", "[[2]]"),
+        ("SELECT count() FROM events WHERE properties.when > '2024-01-01' AND properties.when < now()", "[[3]]"),
+        ("SELECT DISTINCT properties.when FROM events WHERE properties.when IS NOT NULL", r#"[["2024-03-01T12:00:00Z"]]"#),
+        ("SELECT JSONExtractString(properties, '$browser') AS b, JSONExtract(properties, 'price', 'Float64') FROM events WHERE b = 'Safari'", r#"[["Safari",10.5]]"#),
+        ("SELECT elements_chain_href, elements_chain_texts, elements_chain_elements FROM events WHERE event = '$autocapture'", r#"[["/buy",["Buy"],["a"]]]"#),
+        ("SELECT count() FROM events WHERE $session_id = 's1' AND $window_id = 'w1' AND $group_0 = 'acme'", "[[2]]"),
+    ]).await;
+}
+
+/// Some properties have a column. The answers must be those from the JSON.
+#[tokio::test]
+async fn property_columns_say_the_same_as_the_json() {
+    let context = common::context().await;
+    let team = testing::new_team(&context).await.id;
+    let names = [
+        "$current_url",
+        "$pathname",
+        "$host",
+        "$referring_domain",
+        "$browser",
+        "$os",
+        "$device_type",
+        "$lib",
+        "$screen_name",
+        "$geoip_country_code",
+        "$geoip_subdivision_1_code",
+        "$geoip_city_name",
+        "$browser_language",
+        "$timezone",
+        "utm_source",
+        "utm_medium",
+        "utm_campaign",
+        "utm_content",
+        "utm_term",
+        "$window_id",
+        "$event_type",
+        "$feature_flag",
+        "$feature_flag_response",
+        "gclid",
+    ];
+    let values = [
+        r#"null"#,
+        r#""""#,
+        r#""a""#,
+        r#"" A b ""#,
+        r#""null""#,
+        "5",
+        "5.0",
+        "1e3",
+        "-0.10",
+        "12345678901234567890",
+        "true",
+        "false",
+        "[]",
+        r#"[1, "a", null]"#,
+        "{}",
+        r#"{"b": {"c": [1.50]}}"#,
+        r#""q\"uo\\te\n""#,
+        r#""\u00e9\u0000\ud83d\ude00""#,
+        r#""é😀""#,
+    ];
+    let mut rows = Vec::new();
+    for (index, value) in values.iter().enumerate() {
+        let all: Vec<String> = names
+            .iter()
+            .map(|name| format!("\"{name}\": {value}"))
+            .collect();
+        let mut row = event(
+            team,
+            "x",
+            &index.to_string(),
+            "2024-03-01 09:00:00",
+            json!({}),
+        );
+        row["properties"] = format!("{{{}}}", all.join(", ")).into();
+        rows.push(row);
+    }
+    let strange = [
+        "{}",
+        "",
+        "[]",
+        r#"{"utm_source": "a", "utm_source": "b"}"#,
+        r#"{"UTM_SOURCE": 1}"#,
+    ];
+    for (index, text) in strange.iter().enumerate() {
+        let mut row = event(
+            team,
+            "x",
+            &format!("s{index}"),
+            "2024-03-01 09:00:00",
+            json!({}),
+        );
+        row["properties"] = (*text).into();
+        rows.push(row);
+    }
+    insert(&context.clickhouse, "events", &rows).await;
+    let env = Environment::new(team);
+    for name in names {
+        let query = format!(
+            "SELECT properties.{name}, JSONExtract(properties, '{name}', 'Nullable(String)') FROM events ORDER BY distinct_id"
+        );
+        let parsed = app_query::hogql::parse_query(&query).unwrap();
+        let sql = app_query::hogql::compile(&parsed, &env, &Default::default())
+            .unwrap()
+            .sql;
+        assert!(sql.contains("(SELECT *, p_"), "{name} has no column: {sql}");
+        let found = common::run(&context, &env, &query).await.unwrap().rows;
+        assert_eq!(found.len(), values.len() + strange.len());
+        for row in &found {
+            assert_eq!(row[0], row[1], "{name}");
+        }
+        assert!(found.iter().filter(|row| !row[0].is_null()).count() >= values.len() - 1);
+    }
+}
+
+#[tokio::test]
+async fn persons_groups_cohorts() {
+    let context = common::context().await;
+    let mut env = team(&context).await;
+    check(&context, &env, &[
+        ("SELECT person.properties.plan AS plan, count() FROM events GROUP BY plan ORDER BY plan", r#"[["free",2],["pro",4]]"#),
+        ("SELECT person.properties.email, uniq(person_id), any(person.id = person_id) FROM events WHERE person.properties.age > 10 GROUP BY 1", r#"[["one@example.com",1,1]]"#),
+        ("SELECT id, properties.plan, created_at FROM persons ORDER BY properties.age", &format!(
+            r#"[["{}","free","2024-01-01T00:00:00Z"],["{}","pro","2024-01-01T00:00:00Z"]]"#, person(2), person(1))),
+        ("SELECT count() FROM events WHERE event_person_id != person_id", "[[1]]"),
+        ("SELECT company.properties.size AS s, count() FROM events GROUP BY s ORDER BY s", "[[50,4],[null,2]]"),
+        ("SELECT group_0.properties.size + 1 FROM events WHERE $group_0 = 'acme' LIMIT 1", "[[51]]"),
+        // Group type 0 has a size that is a number. Here all types are together.
+        ("SELECT toTypeName(properties.size) FROM groups LIMIT 1", r#"[["Nullable(String)"]]"#),
+        ("SELECT index, key, properties.size FROM groups ORDER BY index", r#"[[0,"acme","50"],[1,"acme","1"]]"#),
+        ("SELECT count() FROM events WHERE person_id IN COHORT 5", "[[4]]"),
+        ("SELECT count() FROM events WHERE person_id NOT IN COHORT 'fans'", "[[2]]"),
+        ("SELECT count(), any(cohort_id) FROM cohort_people", "[[1,5]]"),
+        ("SELECT p.properties.plan, count() FROM events e JOIN persons p ON e.person_id = p.id GROUP BY 1 ORDER BY 1", r#"[["free",2],["pro",4]]"#),
+    ]).await;
+    env.person_properties_current = false;
+    check(&context, &env, &[
+        ("SELECT person.properties.plan AS plan, count() FROM events GROUP BY plan ORDER BY plan", r#"[["old",6]]"#),
+        ("SELECT count() FROM events WHERE person.id IN COHORT 5", "[[4]]"),
+    ]).await;
+}
+
+#[tokio::test]
+async fn sessions_and_replays() {
+    let context = common::context().await;
+    let env = team(&context).await;
+    check(&context, &env, &[
+        ("SELECT session_id, $session_duration, $pageview_count, $is_bounce, $entry_pathname, $end_pathname, $num_uniq_urls FROM sessions ORDER BY $start_timestamp",
+            r#"[["s1",20,2,false,"/","/docs",2],["s1b",0,0,null,null,null,0],["s2",3600,1,false,"/","/",1]]"#),
+        ("SELECT session_id, distinct_id, $entry_utm_source, $entry_hostname FROM sessions WHERE $start_timestamp >= '2024-03-02'", r#"[["s2","u2","news","example.com"]]"#),
+        // Only limits that every row must meet can limit what is read.
+        ("SELECT count() FROM sessions WHERE $start_timestamp > '2030-01-01' OR $pageview_count > 0", "[[2]]"),
+        ("SELECT count() FROM sessions WHERE NOT ($start_timestamp > '2030-01-01')", "[[3]]"),
+        ("SELECT session.$session_duration, count() FROM events WHERE timestamp >= '2024-03-01' AND timestamp < '2024-03-02' GROUP BY 1 ORDER BY 1", "[[0,1],[20,2]]"),
+        ("SELECT session_id, start_time, end_time, click_count, console_error_count, message_count, first_url FROM session_replay_events",
+            r#"[["s1","2024-03-01T09:00:00Z","2024-03-01T09:00:30Z",5,2,2,"https://example.com/"]]"#),
+        ("SELECT count() FROM session_replay_events WHERE start_time > '2024-03-01 09:00:05'", "[[0]]"),
+        ("SELECT count() FROM events e JOIN session_replay_events r ON r.session_id = e.$session_id", "[[2]]"),
+    ]).await;
+}
+
+#[tokio::test]
+async fn time_zones() {
+    let context = common::context().await;
+    let mut env = team(&context).await;
+    env.timezone = chrono_tz::Tz::Europe__Berlin;
+    check(&context, &env, &[
+        ("SELECT toStartOfDay(timestamp) AS day, count() FROM events GROUP BY day ORDER BY day",
+            r#"[["2024-02-29T00:00:00+01:00",1],["2024-03-01T00:00:00+01:00",2],["2024-03-02T00:00:00+01:00",3]]"#),
+        ("SELECT toStartOfDay(timestamp, 'UTC') AS day, count() FROM events GROUP BY day ORDER BY day",
+            r#"[["2024-02-29T01:00:00+01:00",1],["2024-03-01T01:00:00+01:00",3],["2024-03-02T01:00:00+01:00",2]]"#),
+        ("SELECT toHour(timestamp, 'Asia/Tokyo'), toStartOfHour(timestamp, 'UTC') = toStartOfHour(timestamp), toStartOfWeek(timestamp, 1, 'UTC') FROM events ORDER BY timestamp LIMIT 1", r#"[[21,1,"2024-02-26"]]"#),
+        ("SELECT toDate(timestamp) AS day, count() FROM events GROUP BY day ORDER BY day", r#"[["2024-02-29",1],["2024-03-01",2],["2024-03-02",3]]"#),
+        ("SELECT timestamp, toHour(timestamp), toString(timestamp) FROM events WHERE event = 'purchase' ORDER BY timestamp LIMIT 1",
+            r#"[["2024-03-02T00:30:00+01:00",0,"2024-03-02 00:30:00.000000"]]"#),
+        ("SELECT count() FROM events WHERE timestamp >= '2024-03-02'", "[[3]]"),
+        ("SELECT count() FROM events WHERE timestamp >= toDateTime('2024-03-02 00:00:00', 'UTC')", "[[2]]"),
+        ("SELECT count() FROM events WHERE toDate(timestamp) = '2024-03-02'", "[[3]]"),
+        ("SELECT t FROM (SELECT min(timestamp) AS t FROM events)", r#"[["2024-02-29T13:00:00+01:00"]]"#),
+        ("SELECT groupArray(t) FROM (SELECT timestamp AS t FROM events ORDER BY t LIMIT 1)", r#"[[["2024-02-29T13:00:00+01:00"]]]"#),
+        ("SELECT toStartOfWeek(timestamp) AS w, dateTrunc('month', timestamp) AS m, count() FROM events GROUP BY w, m ORDER BY m", r#"[["2024-02-25","2024-02-01",1],["2024-02-25","2024-03-01",5]]"#),
+        ("SELECT timestamp + INTERVAL 1 DAY, timestamp - 60 FROM events ORDER BY timestamp LIMIT 1", r#"[["2024-03-01T13:00:00+01:00","2024-02-29T12:59:00+01:00"]]"#),
+        ("SELECT toDateTime('2024-07-01 12:00:00'), toDate('2024-07-01')", r#"[["2024-07-01T12:00:00+02:00","2024-07-01"]]"#),
+    ]).await;
+    env.week_starts_monday = true;
+    check(
+        &context,
+        &env,
+        &[(
+            "SELECT DISTINCT toStartOfWeek(timestamp) FROM events",
+            r#"[["2024-02-26"]]"#,
+        )],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn shapes_of_queries() {
+    let context = common::context().await;
+    let env = team(&context).await;
+    check(&context, &env, &[
+        ("SELECT 1, 'a', 1.5, true, NULL, [1, 2], (1, 'b'), -3", r#"[[1,"a",1.5,true,null,[1,2],[1,"b"],-3]]"#),
+        ("WITH a AS (SELECT event, count() AS c FROM events GROUP BY event) SELECT event FROM a WHERE c = 2", r#"[["purchase"]]"#),
+        ("WITH a AS (SELECT distinct_id AS id FROM events WHERE event = 'purchase') SELECT count() FROM events WHERE distinct_id IN a", "[[5]]"),
+        ("WITH 2 AS two, two * 3 AS six SELECT six, two", "[[6,2]]"),
+        ("WITH a AS (SELECT 1 AS x), b AS (SELECT x + 1 AS y FROM a) SELECT x, y FROM a CROSS JOIN b", "[[1,2]]"),
+        ("SELECT count() FROM events WHERE distinct_id IN (SELECT distinct_id FROM events WHERE event = 'purchase')", "[[5]]"),
+        ("SELECT (SELECT count() FROM events) AS n", "[[6]]"),
+        ("(SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 2) ORDER BY x", "[[1],[2],[2]]"),
+        ("SELECT dateAdd('day', 1, toDate('2024-01-31')), dateSub(toDate('2024-01-31'), INTERVAL 1 MONTH)", r#"[["2024-02-01","2023-12-31"]]"#),
+("SELECT y FROM (WITH a AS (SELECT 1 AS x) SELECT x AS y FROM a UNION ALL SELECT x + 1 FROM a) ORDER BY y", "[[1],[2]]"),
+("(SELECT 1 AS x UNION ALL WITH a AS (SELECT 2 AS y) SELECT y FROM a) ORDER BY x", "[[1],[2]]"),
+("SELECT * FROM (SELECT 1 AS x UNION DISTINCT SELECT 1) AS u", "[[1]]"),
+        ("(SELECT 1 AS x UNION ALL SELECT 2) ORDER BY x DESC LIMIT 1", "[[2]]"),
+        ("SELECT a.event, b.n FROM (SELECT DISTINCT event FROM events) a LEFT JOIN (SELECT 'purchase' AS event, 7 AS n) b ON a.event = b.event ORDER BY 1", r#"[["$autocapture",0],["$pageview",0],["purchase",7]]"#),
+        ("SELECT event, n FROM (SELECT DISTINCT event FROM events) a JOIN (SELECT 'purchase' AS event, 7 AS n) b USING (event)", r#"[["purchase",7]]"#),
+        ("SELECT distinct_id, row_number() OVER (PARTITION BY distinct_id ORDER BY timestamp) AS n FROM events ORDER BY 1, 2", r#"[["anon",1],["u1",1],["u1",2],["u1",3],["u2",1],["u2",2]]"#),
+        ("SELECT distinct_id, sum(1) OVER w FROM events WINDOW w AS (PARTITION BY distinct_id) ORDER BY 1 LIMIT 1", r#"[["anon",1]]"#),
+        ("SELECT distinct_id, lagInFrame(event) OVER (PARTITION BY distinct_id ORDER BY timestamp ROWS BETWEEN 1 PRECEDING AND 1 PRECEDING) FROM events WHERE distinct_id = 'u2' ORDER BY timestamp", r#"[["u2",""],["u2","$pageview"]]"#),
+        ("SELECT arrayMap(x -> x * 2, [1, 2]), arrayFilter((x, i) -> i > 1, ['a', 'b'], [1, 2]), arrayJoin([1, 2])", r#"[[[2,4],["b"],1],[[2,4],["b"],2]]"#),
+        ("SELECT x, y FROM (SELECT [1, 2] AS a) ARRAY JOIN a AS x, arrayEnumerate(a) AS y", "[[1,1],[2,2]]"),
+        ("SELECT CASE WHEN event = 'purchase' THEN 'buy' ELSE 'other' END AS k, count() FROM events GROUP BY k ORDER BY k", r#"[["buy",2],["other",4]]"#),
+        ("SELECT CASE event WHEN 'purchase' THEN 1 END AS k, count() FROM events GROUP BY k ORDER BY k", "[[1,2],[null,4]]"),
+        ("SELECT event, count() FROM events GROUP BY event HAVING count() > 2", r#"[["$pageview",3]]"#),
+        ("SELECT countIf(event = 'purchase'), sumIf(properties.price, event = 'purchase'), count() FILTER (WHERE event = 'purchase') FROM events", "[[2,25,2]]"),
+        ("SELECT quantile(0.5)(properties.price), topK(1)(event) FROM events", r#"[[10.5,["$pageview"]]]"#),
+        ("SELECT uniqMerge(s) FROM (SELECT uniqState(distinct_id) AS s FROM events GROUP BY event)", "[[3]]"),
+        ("SELECT event, timestamp FROM events ORDER BY timestamp LIMIT 1 BY event", r#"[["$autocapture","2024-02-29T12:00:00Z"],["$pageview","2024-03-01T09:00:00Z"],["purchase","2024-03-01T23:30:00Z"]]"#),
+        ("SELECT event FROM events ORDER BY timestamp LIMIT 1 OFFSET 1", r#"[["$pageview"]]"#),
+        ("SELECT concat('a', NULL, 1, properties.missing) FROM events LIMIT 1", r#"[["a1"]]"#),
+        ("SELECT 'a' || 'b', ifNull(NULL, 3), 5 % 3, 7 / 2, coalesce(NULL, 'x'), if(1 > 2, 'a', 'b')", r#"[["ab",3,2,3.5,"x","b"]]"#),
+        ("SELECT t.1, t.2 FROM (SELECT (1, 'a') AS t)", r#"[[1,"a"]]"#),
+        ("SELECT event AS properties FROM events WHERE properties = 'purchase' LIMIT 1", r#"[["purchase"]]"#),
+        ("SELECT toInt('5'), toInt('x'), toFloat('1.5'), toString(5), 'a'::String, '7'::int, toUUID('x')", r#"[[5,null,1.5,"5","a",7,null]]"#),
+        ("SELECT arraySum([1, 2]), arrayReduce('sum', [1, 2]), arrayReduce('quantile(0.5)', [1, 3])", "[[3,3,2]]"),
+        ("SELECT sortableSemver('1.10.0') > sortableSemver('1.9.0'), sortableSemver('v2.0.0-rc1')", "[[1,[2,0,0]]]"),
+        ("SELECT windowFunnel(86400)(toDateTime(timestamp), event = '$pageview', event = 'purchase') AS l, distinct_id FROM events GROUP BY distinct_id ORDER BY distinct_id", r#"[[0,"anon"],[2,"u1"],[2,"u2"]]"#),
+        ("SELECT split_part('a/b/c', '/', 2), split_part('a', '/', 2), split_part(NULL, '/', 1), port('http://example.com:81/'), positionCaseInsensitive('xAB', 'ab'), positionCaseInsensitiveUTF8('éÄb', 'äB'), countSubstringsCaseInsensitive('aAa', 'A'), mapExists((k, v) -> v > 1, map('a', 2))", r#"[["b","","",81,2,2,3,1]]"#),
+        ("SELECT 'ÄbC' ILIKE 'äB%', ilike('x', 'X'), notILike('a', '%B'), multiSearchAnyCaseInsensitive('xAb', ['AB', 'z']), multiSearchFirstIndexCaseInsensitive('xAb', arrayMap(x -> x, ['z', 'AB'])), hasTokenCaseInsensitive('a Bc', 'bC')", "[[1,1,1,1,2,1]]"),
+        ("SELECT date_part('month', toDate('2024-02-03')), concat_ws('-', 'a', 'b'), every(x > 0), regexpExtract('a1b2', '([a-z])([0-9])', 2) FROM (SELECT arrayJoin([1, 2]) AS x)", r#"[[2,"a-b",1,"1"]]"#),
+        ("SELECT accurateCast((1, 'a'), 'Tuple(n Int64, s String)'), JSONExtract('{\"a\": [1]}', 'a', ' Array( Int64 )')", r#"[[{"n":1,"s":"a"},[1]]]"#),
+        ("SELECT x BETWEEN 2 AND 3, x NOT BETWEEN 2 AND 3, CASE x WHEN 1 THEN 'one' WHEN NULL THEN 'none' ELSE 'more' END FROM (SELECT arrayJoin([1, 3, NULL]) AS x)", r#"[[0,1,"one"],[1,0,"more"],[0,0,"none"]]"#),
+        ("SELECT a = b, a != b FROM (SELECT arrayJoin([(1, 1), (1, 2), (NULL, 1), (NULL, NULL)]) AS t, t.1 AS a, t.2 AS b)", "[[1,0],[0,1],[0,1],[1,0]]"),
+        ("SELECT length(range(3)), 1 IN (1, 2), 3 NOT IN (1, 2), 1 IN [1], 5 BETWEEN 1 AND 9, (1, 2) IN ((1, 2), (3, 4))", "[[3,1,1,1,1,1]]"),
+        ("SELECT dateDiff('day', toDate('2024-01-01'), toDate('2024-02-01')), formatDateTime(toDateTime('2024-01-02'), '%Y/%m')", r#"[[31,"2024/01"]]"#),
+        ("SELECT number, number AS n FROM (SELECT arrayJoin(range(3)) AS number) ORDER BY n DESC", "[[2,2],[1,1],[0,0]]"),
+    ]).await;
+}
+
+#[tokio::test]
+async fn every_function_exists() {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        name: String,
+    }
+    let context = common::context().await;
+    let known = context.clickhouse.statement(
+        "SELECT name FROM system.functions UNION ALL SELECT alias_to AS name FROM system.functions",
+    );
+    let known: Vec<Row> = known.rows().await.unwrap();
+    let known: std::collections::HashSet<String> = known.into_iter().map(|row| row.name).collect();
+    let missing: Vec<_> = app_query::hogql::native_functions()
+        .filter(|name| !known.contains(*name))
+        .collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[tokio::test]
+async fn star_and_limits() {
+    let context = common::context().await;
+    let env = team(&context).await;
+    let all = common::run(&context, &env, "SELECT * FROM events ORDER BY timestamp")
+        .await
+        .unwrap();
+    assert_eq!(
+        all.columns[..4],
+        ["uuid", "event", "properties", "timestamp"]
+    );
+    assert_eq!((all.rows.len(), all.has_more), (6, false));
+    for table in [
+        "persons",
+        "groups",
+        "sessions",
+        "cohort_people",
+        "session_replay_events",
+    ] {
+        let all = common::run(&context, &env, &format!("SELECT * FROM {table}"))
+            .await
+            .unwrap();
+        assert!(!all.rows.is_empty(), "{table}");
+    }
+    let many = "SELECT arrayJoin(range(200)) AS n";
+    let first = common::run(&context, &env, many).await.unwrap();
+    assert_eq!((first.rows.len(), first.has_more), (100, true));
+    let own = common::run(
+        &context,
+        &env,
+        "SELECT arrayJoin(range(200)) AS n LIMIT 150",
+    )
+    .await
+    .unwrap();
+    assert_eq!((own.rows.len(), own.has_more), (150, false));
+    let largest = common::run(
+        &context,
+        &env,
+        "SELECT arrayJoin(range(60000)) AS n LIMIT 55000",
+    )
+    .await
+    .unwrap();
+    assert_eq!((largest.rows.len(), largest.has_more), (50_000, true));
+    let _: TeamId = env.team;
+}

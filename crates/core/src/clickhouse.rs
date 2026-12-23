@@ -3,7 +3,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use serde::de::DeserializeOwned;
 
 use crate::config::Hidden;
@@ -79,6 +79,7 @@ pub struct Statement<'a> {
     sql: String,
     query: Vec<(String, String)>,
     timeout: Duration,
+    max_answer: u64,
 }
 
 impl ClickHouse {
@@ -97,6 +98,7 @@ impl ClickHouse {
             sql: sql.into(),
             query,
             timeout: Duration::from_secs(60),
+            max_answer: u64::MAX,
         }
     }
 }
@@ -143,6 +145,12 @@ impl Statement<'_> {
         self
     }
 
+    /// A longer answer becomes an error with ClickHouse's code for that, 396.
+    pub fn max_answer(mut self, bytes: u64) -> Self {
+        self.max_answer = bytes;
+        self
+    }
+
     /// Runs it and returns the raw answer.
     pub async fn execute(self) -> Result<Bytes, Error> {
         let Self {
@@ -150,8 +158,9 @@ impl Statement<'_> {
             sql,
             query,
             timeout,
+            max_answer,
         } = self;
-        client.send(query, sql.into(), timeout).await
+        client.send(query, sql.into(), timeout, max_answer).await
     }
 
     /// Reads all rows. The SQL must not have a `FORMAT`.
@@ -183,7 +192,7 @@ impl Statement<'_> {
             timeout,
             ..
         } = self;
-        client.send(query, data.into(), timeout).await?;
+        client.send(query, data.into(), timeout, u64::MAX).await?;
         Ok(())
     }
 }
@@ -194,6 +203,7 @@ impl ClickHouse {
         mut query: Vec<(String, String)>,
         body: reqwest::Body,
         timeout: Duration,
+        max_answer: u64,
     ) -> Result<Bytes, Error> {
         // The URL has the parameters, which must not reach the logs.
         let unreachable =
@@ -224,11 +234,19 @@ impl ClickHouse {
         if request.url().as_str().len() > MAX_URL {
             return Err(Error::TooLarge);
         }
-        let response = self.http.execute(request).await.map_err(unreachable)?;
+        let mut response = self.http.execute(request).await.map_err(unreachable)?;
         let code = response.headers().get("X-ClickHouse-Exception-Code");
         let code = code.and_then(|code| code.to_str().ok()?.parse().ok());
         let ok = response.status().is_success();
-        let body = response.bytes().await.map_err(unreachable)?;
+        let mut body = BytesMut::new();
+        while let Some(part) = response.chunk().await.map_err(unreachable)? {
+            if (body.len() + part.len()) as u64 > max_answer {
+                let message = "the answer is too long".to_owned();
+                return Err(Error::Rejected { code: 396, message });
+            }
+            body.extend_from_slice(&part);
+        }
+        let body = body.freeze();
         match code {
             None if ok => Ok(body),
             Some(code) => {

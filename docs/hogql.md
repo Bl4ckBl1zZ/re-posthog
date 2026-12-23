@@ -1,0 +1,194 @@
+# HogQL
+
+HogQL is the SQL of the query editor and of the API. It looks like PostHog's, and
+runs on ClickHouse. The code is in `crates/query/src/hogql`.
+
+A query sees only the data of its own environment. That cannot be changed from
+inside the query, so there is no `team_id`.
+
+## Example
+
+```sql
+WITH buyers AS (SELECT person_id FROM events WHERE event = 'purchase')
+SELECT
+    toStartOfWeek(timestamp) AS week,
+    properties.$browser AS browser,
+    uniq(person_id) AS users
+FROM events
+WHERE timestamp > now() - INTERVAL 30 DAY AND person_id IN buyers
+GROUP BY week, browser
+ORDER BY week
+```
+
+## Tables
+
+| Table | One row is | Notes |
+|---|---|---|
+| `events` | an event | The same event stored twice counts once |
+| `persons` | a person that is not deleted | Current properties |
+| `groups` | a group | `index` is the number of its type |
+| `sessions` | a session | Made from the events when the query runs |
+| `cohort_people` | a member of a cohort | From the last calculation |
+| `session_replay_events` | a recording | Not the expired and deleted ones |
+
+From `events` you also reach:
+
+- `person_id`, `person.id`, `person.properties.email`, `person.created_at`. The id
+  is the one after merges. Properties are the current ones, or those at the time of
+  the event, by the setting of the environment.
+- `group_0.properties.name` to `group_4`, or by the name of the type:
+  `company.properties.name`. `$group_0` is the key.
+- `session.$session_duration` and all other columns of `sessions`.
+
+Always filter `sessions`, `session` and `session_replay_events` by time.
+Sessions are found up to 3 days before and after the range of the query, so
+a session that lasts longer is cut off.
+
+The columns are in `schema.rs`, and the editor suggests them.
+
+## Properties
+
+`properties.plan`, `properties['with space']`, ``properties.`with space` `` and
+`properties.items[1].name` all work. Lists count from 1.
+
+A property is text, unless its definition says that it is a number, true or false,
+or a time. Then it has that type, and a value that does not fit is NULL. Objects and
+lists are JSON text. A missing property and JSON `null` are both NULL.
+
+### Comparing
+
+| Comparison | Rule |
+|---|---|
+| Text and number, `=` `!=` `IN` | As text: `properties.n = 7` finds `"7"` and `7` |
+| Text and number, `<` `>` `<=` `>=` | As numbers. Text that is no number never matches |
+| Number and `'7'` | As numbers |
+| Time and `'2024-01-31'` | Text is a time in the time zone of the environment |
+| `x = NULL`, `x != NULL` | Same as `x IS NULL`, `x IS NOT NULL` |
+| `!=`, `NOT IN`, `NOT LIKE` | Also true if the value is missing |
+| `a = b`, both missing | True |
+
+A comparison is never NULL, except in the `ON` of a join, where NULL matches nothing.
+
+## Times
+
+All times are in the time zone of the environment, in results, in functions such as
+`toStartOfDay`, and in texts without an offset. Results are ISO 8601 with the offset.
+`toStartOfWeek` begins on the day that the environment has set.
+
+## Supported syntax
+
+- `SELECT`, `DISTINCT`, aliases, `*`, `t.*`
+- `FROM` a table, a subquery or a name from `WITH`
+- `INNER`, `LEFT`, `RIGHT`, `FULL`, `CROSS`, `ANY`, `SEMI`, `ANTI` and `ASOF` joins with
+  `ON` or `USING`
+- `ARRAY JOIN`, `LEFT ARRAY JOIN`
+- `WHERE`, `PREWHERE` (the same), `GROUP BY`, `HAVING`, `QUALIFY`, `ORDER BY` with
+  `NULLS FIRST` and `LAST`, `LIMIT`, `OFFSET`, `LIMIT n BY`. Columns can be named by
+  their number.
+- `WITH name AS (SELECT ...)` and `WITH 1 + 1 AS name`
+- `UNION ALL`, `UNION DISTINCT`, `INTERSECT`, `EXCEPT`
+- Window functions with `PARTITION BY`, `ORDER BY`, `ROWS`, `RANGE`, and `WINDOW`
+- Lists `[1, 2]`, tuples `(1, 'a')`, `x[1]`, `t.1`, lambdas `x -> x + 1`
+- `CASE`, `a ? b : c`, `a ?? b`, `a || b`, `BETWEEN`, `IN`, `LIKE`, `ILIKE`, `=~`, `!~`,
+  `=~*`, `CAST(x AS Int)`, `x::Int`, `INTERVAL 7 DAY`
+- `person_id IN COHORT 5`, `person_id NOT IN COHORT 'name'`
+- `quantile(0.9)(x)`, `count(DISTINCT x)`, `sum(x) FILTER (WHERE ...)`
+- `-- comment`, `/* comment */`
+
+Limits: 200,000 bytes of text, and 100 levels of nesting.
+
+### Placeholders
+
+| Placeholder | Stands for |
+|---|---|
+| `{filters}` | Date range, property filters and test accounts, for the table of that `SELECT` |
+| `{filters.dateRange.from}`, `{filters.dateRange.to}` | The limits. Without one, a comparison with it is true |
+| `{variables.name}` | A variable of the insight or dashboard. A list works with `IN` |
+| `{name}` | An entry of `values` in the query node |
+
+They are put into the syntax tree and not the text, so a value is always a value.
+
+### Functions
+
+Almost 600 functions, and the endings `If`, `Array`, `ForEach`, `OrNull`, `OrDefault`,
+`Distinct`, `State`, `Merge` and `Map` for aggregates. Their list is in
+`functions.rs`. Names have ClickHouse's meaning, with these exceptions:
+
+- `toInt`, `toFloat`, `toBool`, `toDate`, `toDateTime` and `toUUID` give NULL for text
+  that does not fit.
+- `sum`, `avg`, `round` and similar functions read text as numbers.
+- `concat` and `||` leave out what is NULL.
+- `now()` has microseconds.
+- `sortableSemver('1.10.0')` makes versions that sort correctly.
+
+Common groups: text (`lower`, `replaceRegexpAll`, `splitByChar`, `extract`), URLs
+(`domain`, `path`, `extractURLParameter`), dates (`toStartOfInterval`, `dateDiff`,
+`dateTrunc`, `formatDateTime`), JSON (`JSONExtractString`, `JSONExtract`), lists
+(`arrayMap`, `arrayFilter`, `arrayJoin`, `has`), aggregates (`uniq`, `uniqExact`,
+`quantile`, `argMax`, `groupArray`, `topK`, `windowFunnel`, `retention`), windows
+(`row_number`, `lagInFrame`, `first_value`).
+
+## Not supported
+
+All of these give an error that says so, with its position:
+
+- Anything except `SELECT`, and `SETTINGS`, `FORMAT`, `FINAL`, `SAMPLE`
+- System tables, table functions, dictionaries, and functions about the server
+- Subqueries that use columns of the query around them. Use a join.
+- `WITH RECURSIVE`, `GROUPING SETS`, `ROLLUP`, `CUBE`, `PIVOT`
+- `LIMIT` with something that is not a number
+
+## Differences from PostHog
+
+- Text from JSON has its escapes resolved: a quote is `"` and not `\"`.
+- `pdi`, `person_distinct_ids`, `raw_*` tables, `log_entries`, `heatmaps`,
+  `query_log`, the data warehouse, logs and traces do not exist.
+- `$channel_type` and the revenue columns do not exist.
+- The property filter `element` has `text`, `href` and `tag_name`, and no `selector`.
+- `actionId`, `actionSteps` and `source` do not work in an `EventsQuery`.
+- A variable has no saved definition here: its value must be in the query.
+- A wrong date in a filter is an error. PostHog takes the current time.
+- HogQLX tags (`<Sparkline />`) and `{% %}` templates do not exist.
+- `modifiers` are ignored.
+
+## Limits when running
+
+| | |
+|---|---|
+| Rows | 100 without `LIMIT`, and at most 50,000. `hasMore` says if there are more |
+| Time | 60 seconds |
+| Memory | 1 GB |
+| Rows read | 2 billion |
+| Size of the result | 100 MB |
+| At the same time | 4 for each environment, 6 in all. Others wait up to 30 seconds |
+| Kept results | 60 seconds. `"refresh": "force_blocking"` runs the query again |
+
+If the client closes the connection, ClickHouse stops the query, unless another
+client waits for the same one.
+
+## API
+
+All need the scope `query:read`.
+
+| `POST /api/environments/{team}/` | Body |
+|---|---|
+| `query/` | `{"query": {"kind": "HogQLQuery", "query": "SELECT 1"}}` or an `EventsQuery` |
+| `query/validate/` | `{"query": "SELECT 1"}`. Finds the first error without running it |
+| `query/autocomplete/` | `{"query": "SELECT ev", "position": 9}` |
+
+Positions count UTF-16 units, like JavaScript.
+
+## For developers
+
+Text becomes a syntax tree (`parser.rs`, `ast.rs`), and that becomes a tree of
+ClickHouse SQL (`compile.rs`, `sql.rs`). Insights make the first tree in code, with
+`build.rs`. Two rules hold because the second tree cannot say anything else:
+
+- A table is only in `Scan`, which is always written with `WHERE team_id = ...`.
+- Names are generated (`c1`, `t2`) or constants of the program, and values are
+  parameters. No text of a user is ever part of the SQL.
+
+To add a column, edit `schema.rs`. To add a function, edit `functions.rs`: think
+first about whether it can read anything outside of the query. Then add a case to
+`tests/corpus.rs`, which runs on ClickHouse. `tests/golden.txt` has the exact SQL
+of some queries.
