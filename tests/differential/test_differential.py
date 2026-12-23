@@ -639,6 +639,26 @@ class WideTest(unittest.TestCase):
         self.assertTrue(failures(ordered["a wrong order"], "all"))
         self.assertTrue(failures(ours, "days"), "a question without a rule")
 
+    def test_only_our_counted_answer(self):
+        rule = '[[accept]]\npath = "people/x/people"\nours = "{}"\nreason = "only for this test, long enough"\n'
+        meta = {"seed": 1, "events": 1, "namespace": "r~", "sections": ["people"]}
+
+        def failures(b, name="x"):
+            sides = [{"meta": meta, "people": {name: {"people": people}}} for people in (["a", "b", "c"], b)]
+            return compare.compare(*sides, compare.Accepted(rule.format(compare.fingerprint(["a", "b"]))))[0]
+        self.assertEqual(failures(["a", "b"]), [])
+        for other in (["a"], ["b", "a"], ["a", "c"], [], ["a", "b", "b"]):
+            self.assertTrue(failures(other), other)
+        self.assertTrue(failures(["a", "b"], "y"), "a question without a rule")
+        self.assertEqual(compare.fingerprint([{"n": 0.1 + 0.2, "m": 1}]), compare.fingerprint([{"m": 1.0, "n": 0.3}]))
+        self.assertNotEqual(compare.fingerprint([1]), compare.fingerprint([1.0001]))
+        with self.assertRaisesRegex(ValueError, "rows or people"):
+            compare.Accepted(rule.replace("x/people", "x/count").format("0"))
+
+    def test_an_order_without_numbers_is_seen(self):
+        rows = [{"breakdown_value": "a", "values": 1}, {"breakdown_value": "b", "values": 2}]
+        self.assertTrue(self.differences(rows, rows[::-1], ""))
+
     def test_within_and_more(self):
         rule = '[[accept]]\npath = "random/*/rows/*/{}"\nreason = "only for this test, long enough"\n{}'
         near = rule.format("count", "within = 1e-6")

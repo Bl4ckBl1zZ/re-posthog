@@ -5,6 +5,7 @@ accepted.toml names its path and says why it is fine.
 
 import collections
 import fnmatch
+import hashlib
 import json
 import math
 import re
@@ -92,6 +93,9 @@ class Accepted:
     only_zeros    optional, for the rows of retention: see `has_only_more_zeros`
     ranked_by_all optional, for the rows of retention: see `is_ranked_by_all`. The name of
                   the same question without a limit, in the same section
+    ours    optional, for all `rows` or `people` of an answer: the `fingerprint` of what b
+            must have. For answers of ours that somebody has counted again. The failure
+            of the comparison names the new one, count again before you take it over
     """
 
     def __init__(self, text="", expected=None):
@@ -103,15 +107,17 @@ class Accepted:
                 raise ValueError(f"an accepted difference needs a real reason: {rule}")
             if len(parts) < 2 or not parts[0] or not parts[-1] or any(re.search(r"[*?\[]", part) for part in (parts[0], parts[-1])):
                 raise ValueError(f"too wide, name the section and the field: {rule.get('path')}")
-            if unknown := rule.keys() - {"path", "reason", "a", "b", "sent", "near", "cut", "within", "more", "lost_hour", "only_zeros", "ranked_by_all"}:
+            if unknown := rule.keys() - {"path", "reason", "a", "b", "sent", "near", "cut", "within", "more", "lost_hour", "only_zeros", "ranked_by_all", "ours"}:
                 raise ValueError(f"unknown fields {unknown}")
+            if "ours" in rule and parts[-1] not in ("rows", "people"):
+                raise ValueError(f"`ours` is for rows or people: {rule['path']}")
         self.used = collections.Counter()
 
     def find(self, path, a, b, person_ids=()):
         if has_error(a) or has_error(b) or is_refused(b):
             return None
         for index, rule in enumerate(self.rules):
-            if rule.get("ranked_by_all") or not same_path(path, rule["path"]) or any(side in rule and rule[side] != value for side, value in (("a", a), ("b", b))):
+            if "ranked_by_all" in rule or "ours" in rule or not same_path(path, rule["path"]) or any(side in rule and rule[side] != value for side, value in (("a", a), ("b", b))):
                 continue
             if "near" in rule and not (is_number(a) and is_number(b) and math.isclose(a, b, rel_tol=rule["near"])):
                 continue
@@ -136,7 +142,16 @@ class Accepted:
     def take_rows(self, path, a, b, answers):
         """For rules about all rows together: b gets those of a if a rule accepts them.
         `answers` are all of a in this section."""
-        if not (isinstance(a, dict) and isinstance(b, dict)) or a.get("rows") == b.get("rows"):
+        if not (isinstance(a, dict) and isinstance(b, dict)) or has_error(a) or has_error(b):
+            return 0
+        for index, rule in enumerate(self.rules):
+            field = rule["path"].rsplit("/", 1)[1]
+            if "ours" in rule and field in a and field in b and a[field] != b[field] and same_path(f"{path}/{field}", rule["path"]) \
+                    and fingerprint(b[field]) == rule["ours"]:
+                self.used[index] += 1
+                b[field] = a[field]
+                return 1
+        if a.get("rows") == b.get("rows"):
             return 0
         for index, rule in enumerate(self.rules):
             if "ranked_by_all" not in rule or not same_path(f"{path}/rows", rule["path"]):
@@ -146,6 +161,18 @@ class Accepted:
                 b["rows"] = a["rows"]
                 return 1
         return 0
+
+
+def fingerprint(value):
+    """Of an answer, without the last digits of its numbers."""
+    def plain(one):
+        if isinstance(one, dict):
+            return {key: plain(inner) for key, inner in one.items()}
+        if isinstance(one, list):
+            return [plain(inner) for inner in one]
+        return f"{one:.9g}" if is_number(one) else one
+
+    return hashlib.sha256(json.dumps(plain(value), sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 
 
 def by_breakdown(rows):
@@ -283,6 +310,9 @@ def compare(a, b, accepted=None, sections=None):
             sides = [tidy_rows(side) for side in sides]
             for name in sides[0].keys() & sides[1].keys():
                 in_order_of(sides[0][name], sides[1][name])
+        if section in ("wide", "random", "web", "people"):
+            sides = [sides[0], {name: dict(answer) if isinstance(answer, dict) else answer for name, answer in sides[1].items()}]
+            for name in sides[0].keys() & sides[1].keys():
                 fine += accepted.take_rows(f"{section}/{name}", sides[0][name], sides[1][name], sides[0])
         for path, left, right in differences(*sides, section):
             parts = path.split("/")
@@ -325,7 +355,8 @@ def in_order_of(a, b):
     names = [[json.dumps([row[0].get(key) for key in ("breakdown_value", "compare_label", "order", "status", "date", "label")]) if len(row) == 1
               else json.dumps(row[0]["breakdown_value"]) for row in side] for side in steps]
     sizes = [[(row[-1].get("count"), row[-1].get("aggregated_value")) for row in side] for side in steps]
-    if len(set(names[0])) == len(names[0]) and sorted(names[0]) == sorted(names[1]) and sizes[0] == sizes[1]:
+    if len(set(names[0])) == len(names[0]) and sorted(names[0]) == sorted(names[1]) and sizes[0] == sizes[1] \
+            and all(size != (None, None) for size in sizes[0]):   # else nothing says what the order is by
         found = dict(zip(names[1], rows[1]))
         b["rows"] = [found[name] for name in names[0]]
 
