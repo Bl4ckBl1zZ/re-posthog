@@ -27,6 +27,11 @@ function store(test, request, url, body) {
     files.set(path, Buffer.concat([...parts].sort(([a], [b]) => a - b).map(([, part]) => part)));
     return [200, "<CompleteMultipartUploadResult><ETag>e</ETag></CompleteMultipartUploadResult>"];
   }
+  if (request.method === "POST" && url.searchParams.has("delete")) {
+    const keys = [...body.toString().matchAll(/<Key>([^<]*)<\/Key>/g)].map(([, key]) => key);
+    for (const key of keys) files.delete(`${path.replace(/\/$/, "")}/${key}`);
+    return [200, `<DeleteResult>${keys.map((key) => `<Deleted><Key>${key}</Key></Deleted>`).join("")}</DeleteResult>`];
+  }
   if (request.method === "PUT") {
     if (parts) parts.set(Number(url.searchParams.get("partNumber")), body);
     else files.set(path, body);
@@ -36,6 +41,7 @@ function store(test, request, url, body) {
     if (!parts) files.delete(path);
     return [204, ""];
   }
+  console.log(`the store does not know ${request.method} ${request.url}`);
   return [400, "<Error><Code>InvalidRequest</Code></Error>"];
 }
 
