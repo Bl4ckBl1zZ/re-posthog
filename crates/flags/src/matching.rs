@@ -246,7 +246,8 @@ impl Estimate {
             Expr::Group(child) => self.add(child),
             Expr::Repeat { child, lo, hi, .. } => {
                 let most = match *hi {
-                    usize::MAX => lo.saturating_add(1),
+                    // The last copy repeats itself.
+                    usize::MAX => *lo,
                     hi => hi.max(*lo),
                 };
                 self.add(child).saturating_mul(most.max(1))
@@ -280,13 +281,17 @@ impl Estimate {
                     Expr::Literal { val, casei } => val.len() * if *casei { 512 } else { 64 },
                     // Letters and digits of all languages are long lists of ranges.
                     Expr::Delegate { inner, .. } => {
-                        let large = ["\\w", "\\W", "\\p", "\\P", "[:"];
-                        let has = |classes: &[&str]| classes.iter().any(|it| inner.contains(it));
-                        match inner.matches(['\\', '[']).count().clamp(1, 4) {
-                            count if has(&large) => 64 * 1024 * count,
+                        let count = |classes: &[&str]| -> usize {
+                            let found = classes.iter().map(|it| inner.matches(it).count());
+                            found.sum()
+                        };
+                        match count(&["\\w", "\\W", "\\p", "\\P", "[:"]) {
                             // All characters but some.
-                            count if has(&["\\D", "\\S", "[^"]) => 16 * 1024 * count,
-                            _ => 8 * 1024 + 256 * inner.len(),
+                            0 => {
+                                8 * 1024 * (1 + 2 * count(&["\\D", "\\S", "[^"]))
+                                    + 256 * inner.len()
+                            }
+                            large => 64 * 1024 * large,
                         }
                     }
                     Expr::Any { .. } => 4 * 1024,
@@ -312,6 +317,15 @@ impl Estimate {
         children.saturating_add(NODE)
     }
 
+    /// The limits with which to compile it, until it passes one. The library ignores the
+    /// limit if the pattern backtracks: each part then has the default, which is the last.
+    fn limits(&self) -> &'static [usize] {
+        match self.backtracks {
+            true => &PATTERN_SIZES[PATTERN_SIZES.len() - 1..],
+            false => &PATTERN_SIZES,
+        }
+    }
+
     /// About the memory of the pattern when each part passes this limit.
     fn within(&self, limit: usize) -> usize {
         let most = match self.unlimited {
@@ -327,7 +341,7 @@ impl Pattern {
     /// The pattern and about how much memory it takes, at most `allowed`.
     fn new(pattern: &str, allowed: usize) -> Result<(Self, usize), PatternError> {
         let estimate = Estimate::new(pattern)?;
-        for limit in PATTERN_SIZES {
+        for &limit in estimate.limits() {
             let size = estimate.within(limit);
             // Before it is compiled, so that this cannot fill the memory either.
             if size > allowed {
@@ -683,6 +697,9 @@ mod tests {
             "[[:alpha:]]{50}",
             "(?i)k{100}",
             "(?i)[a-zäöü]{100}",
+            "\\w+",
+            "\\w{3,}",
+            "[\\w.-]+@[\\w-]+",
             "\\d{50}",
             "\\D{50}",
             "\\S{100}",
@@ -706,6 +723,16 @@ mod tests {
             }
             println!("{pattern}: needs {high}, estimated {}", estimate.memory);
             assert!(estimate.memory.max(1024) >= high, "{pattern}: {high}");
+        }
+        // Parts of a pattern that backtracks have no limit of their own, so what they need
+        // must be counted without a try. There are three copies.
+        for (pattern, part) in [("(?!y)\\w{20}", "\\w{20}"), ("(\\w)\\1", "\\w")] {
+            let (_, size) = Pattern::new(pattern, usize::MAX).unwrap();
+            let needed = (0..200).map(|index| index * 16 * 1024);
+            let needed = needed
+                .into_iter()
+                .find(|&limit| compile(part, 1, limit).is_ok());
+            assert!(size >= 3 * needed.unwrap(), "{pattern}: {size}");
         }
         for pattern in [
             "a(?=b)",

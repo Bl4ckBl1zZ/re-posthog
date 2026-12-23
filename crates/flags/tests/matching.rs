@@ -171,29 +171,33 @@ fn the_patterns_of_posthogs_version() {
 #[test]
 fn long_texts_compile_nothing() {
     use app_flags::matching::{Patterns, pattern_size};
-    let filters: Vec<_> = (0..6)
-        .map(|index| {
-            let pattern = format!("^(?=x)[\\w.-]{{1,64}}@{index}");
-            let filter = serde_json::json!({
-                "key": "a", "type": "person", "operator": "regex", "value": pattern});
-            let filter = PropertyFilter::deserialize(&filter).unwrap();
-            let mut patterns = Patterns::new(64 << 20);
-            filter.prepare(&mut patterns, 64 << 20).unwrap();
-            filter
-        })
-        .collect();
     let settings = Settings {
         timezone: chrono_tz::UTC,
         now: chrono::Utc::now(),
         explicit_exact: false,
         null_counts_as_not_set: false,
     };
+    let filters: Vec<_> = (0..6)
+        .map(|index| {
+            let pattern = format!("^(?!y)\\w{{20}}-{index}");
+            let filter = serde_json::json!({
+                "key": "a", "type": "person", "operator": "regex", "value": pattern});
+            let filter = PropertyFilter::deserialize(&filter).unwrap();
+            let mut patterns = Patterns::new(64 << 20);
+            filter.prepare(&mut patterns, 64 << 20).unwrap();
+            println!("{pattern}: {:?}", pattern_size(&pattern, usize::MAX));
+            let fits = Map::from_iter([("a".into(), format!("{}-{index}", "x".repeat(20)).into())]);
+            assert_eq!(filter.matches(&fits, &settings), Ok(true), "{pattern}");
+            filter
+        })
+        .collect();
     for length in [20_000, 300_000] {
         let properties = Map::from_iter([("a".into(), "a".repeat(length).into())]);
         let start = std::time::Instant::now();
         for filter in &filters {
             assert_eq!(filter.matches(&properties, &settings), Ok(false));
         }
+        println!("{length}: {:?}", start.elapsed());
         assert!(start.elapsed().as_millis() < 100, "{:?}", start.elapsed());
     }
     // One for each number of steps.
