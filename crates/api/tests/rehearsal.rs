@@ -305,8 +305,15 @@ async fn a_real_posthog_is_mirrored_copied_and_compared() {
     assert!(matches!(code, 0 | 3), "events: {code}");
     let (code, _) = migrate(&environment, &["verify", "--events", "--format", "json"]).await;
     assert!(matches!(code, 0 | 3), "verify: {code}");
-    let (code, _) = migrate(&environment, &["copy", "--recordings", "--format", "json"]).await;
+    let copy_recordings = ["copy", "--recordings", "--format", "json"];
+    let (code, report) = migrate(&environment, &copy_recordings).await;
     assert!(matches!(code, 0 | 3), "recordings: {code}");
+    // Those that PostHog has stored only now, and we do not have at all.
+    let left_out = report["findings"].as_array().unwrap().iter();
+    let left_out = left_out
+        .filter(|finding| finding["reason"].as_str().unwrap().contains("too recent"))
+        .map(|finding| finding["count"].as_u64().unwrap())
+        .sum::<u64>();
 
     // Every event once, whichever way it came.
     #[derive(Deserialize)]
@@ -368,14 +375,19 @@ async fn a_real_posthog_is_mirrored_copied_and_compared() {
          FROM session_replay_events GROUP BY session_id",
     )
     .await;
-    let copied = recordings(
-        &ours,
-        "SELECT session_id, toUInt64(sum(event_count)) AS events FROM replay_blocks FINAL \
-         WHERE is_deleted = 0 GROUP BY session_id",
-    )
-    .await;
+    let of_ours = "SELECT session_id, toUInt64(sum(event_count)) AS events \
+                   FROM replay_blocks FINAL WHERE is_deleted = 0 GROUP BY session_id";
+    let copied = recordings(&ours, of_ours).await;
     assert_eq!(copied[&session], 30);
-    assert_eq!(copied, there);
+    assert_eq!(copied.len() as u64 + left_out, there.len() as u64);
+    // Our own part is stored, so there is nothing to wait for.
+    environment.push(("MIGRATE_RECENT_MINUTES".into(), "0".into()));
+    let (code, _) = migrate(&environment, &copy_recordings).await;
+    assert!(matches!(code, 0 | 3), "recordings again: {code}");
+    assert_eq!(recordings(&ours, of_ours).await, there);
+    let verify = ["verify", "--recordings", "--format", "json"];
+    let (code, _) = migrate(&environment, &verify).await;
+    assert!(matches!(code, 0 | 3), "verify recordings: {code}");
 
     stop.cancel();
     server.await.unwrap().unwrap();

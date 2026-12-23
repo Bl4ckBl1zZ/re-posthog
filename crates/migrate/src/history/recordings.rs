@@ -84,8 +84,6 @@ pub const RECENT: (Severity, &str) = (
     WARNING,
     "are too recent: their part that came here may not be stored yet. A later run copies them",
 );
-/// Our own part is stored about a minute after it has arrived.
-const RECENT_TIME: TimeDelta = TimeDelta::minutes(15);
 /// Only while a migration is being finished, when all clients send here.
 const NEW: (Severity, &str) = (
     INFO,
@@ -722,7 +720,7 @@ impl Copier<'_> {
             *is_open |= content.is_open;
             let live = starts.get(&session.id);
             if self.history.target.mirror.is_some() {
-                let late = late(&content.parts, live);
+                let late = late(&content.parts, live, self.history.config.limits.recent);
                 let since = self.history.finishing.map(|time| time.timestamp_millis());
                 let is_new = |window: &str| {
                     let first = late.get(window).copied();
@@ -1294,9 +1292,13 @@ fn stored(key: &str) -> Option<i64> {
 
 /// Windows that are not here, but may still come: those that the source has stored only
 /// now. With the time of their first event.
-fn late(parts: &[Part], live: Option<&HashMap<String, i64>>) -> HashMap<String, i64> {
+fn late(
+    parts: &[Part],
+    live: Option<&HashMap<String, i64>>,
+    recent: std::time::Duration,
+) -> HashMap<String, i64> {
     let now = Utc::now();
-    let recent = (now - RECENT_TIME).timestamp_millis();
+    let recent = (now - recent).timestamp_millis();
     let mut windows: HashMap<String, (i64, i64)> = HashMap::new();
     for part in parts {
         if live.is_some_and(|live| live.contains_key(&part.window)) {

@@ -49,6 +49,10 @@ Settings, from the environment or a file given with --config (the environment wi
   MIGRATE_MAX_PAUSE_MINUTES [15]      give up after pausing this long
   MIGRATE_WAIT_SECONDS [120]          at the end, between two looks for data that has not
                                       arrived here yet
+  MIGRATE_RECENT_MINUTES [15]         a recording that the source has stored later than this
+                                      is left for the next copy. With less time than our
+                                      server needs to store its own part, that part would be
+                                      here twice
   MIGRATE_COPY_MB_PER_SECOND [15]     speed limit for reading
 
 Logins that can read everything and write nothing:
@@ -125,6 +129,8 @@ pub struct Limits {
     pub max_pause: Duration,
     /// Between two looks for data that has not arrived at the new instance yet.
     pub wait: Duration,
+    /// How long our own part of a recording may take until it is stored.
+    pub recent: Duration,
     pub bytes_per_second: u64,
 }
 
@@ -142,6 +148,7 @@ impl Default for Limits {
             max_merges: 20,
             max_pause: Duration::from_secs(15 * 60),
             wait: Duration::from_secs(120),
+            recent: Duration::from_secs(15 * 60),
             bytes_per_second: 15 << 20,
         }
     }
@@ -450,6 +457,9 @@ impl Config {
                     .number("MIGRATE_WAIT_SECONDS", default.wait.as_secs())?
                     .max(1),
             ),
+            recent: Duration::from_secs(
+                60 * settings.number("MIGRATE_RECENT_MINUTES", default.recent.as_secs() / 60)?,
+            ),
             bytes_per_second: megabytes("MIGRATE_COPY_MB_PER_SECOND", default.bytes_per_second)?,
         };
         let api = |prefix: &str, default: Option<String>| -> Result<Option<Api>, ConfigError> {
@@ -522,6 +532,7 @@ impl Config {
             "MIGRATE_COUNT_SECONDS",
             "MIGRATE_LISTING_SECONDS",
             "MIGRATE_WAIT_SECONDS",
+            "MIGRATE_RECENT_MINUTES",
             "MIGRATE_COPY_",
             // Only for `verify`, which saves no answers.
             "MIGRATE_SOURCE_API_",
