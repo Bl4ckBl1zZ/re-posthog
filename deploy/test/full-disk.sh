@@ -186,7 +186,7 @@ stays_up_broken() {
   sleep 40
   [[ $(restarts) == "$before" ]] || fail 'the app is started again and again'
   [[ $(docker inspect -f '{{.State.Health.Status}}' "$(service app)") == healthy ]] || fail 'the container is not healthy, so a proxy hides the pages'
-  [[ $(status "$URL/_ready") == 503 && $(status "$URL/login") == 200 ]] || fail 'the wrong answers'
+  [[ $(status "$URL/_ready") == 503 && $(status -H "Accept: text/html" "$URL/login") == 200 ]] || fail 'the wrong answers'
   [[ $(status -X POST -H 'content-type: application/json' -d '{"api_key":"phc_x","batch":[{"event":"a","distinct_id":"b"}]}' "$URL/batch/") == 503 ]] ||
     fail 'it accepts events'
 }
