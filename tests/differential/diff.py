@@ -6,8 +6,11 @@
     diff.py faults --to c.json                         prove that the runner finds faults
 
 --to, --a and --b take a credentials file: base_url, project_id, token, api_key.
-`collect` needs a project without earlier traffic of the same namespace.
-Exit code 1: differences found.
+The addresses must be on this machine, or be named with --allow-remote. `collect`
+needs a project without events; --shared-project allows other namespaces.
+Exit code 1: differences found, or answers missing. Both files of `compare` must
+have all sections, or those named with --sections, and are also checked against
+what traffic.py sends.
 """
 
 import argparse
@@ -19,8 +22,9 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))   # python3 -I leaves it out
 
+import check
 import compare as comparing
-from collect import SECTIONS, Run, Side, load, save
+from collect import ALL, SECTIONS, Run, Side, load, save
 from compare import errors
 from faulty_proxy import FAULTS, Proxy
 
@@ -31,34 +35,52 @@ def read(path):
     return json.loads(pathlib.Path(path).read_text())
 
 
-def make_run(credentials, args, ns=None, base_url=None, label="", sections=None):
-    return Run(Side(credentials, base_url), args.seed, args.events, ns or args.ns, sections or args.sections, args.users,
-               log=lambda text: print(f"{label}{text}", flush=True))
+def make_run(credentials, args, ns=None, base_url=None, label="", sections=None, shared=None):
+    return Run(Side(credentials, base_url, args.allow_remote), args.seed, args.events, ns or args.ns,
+               sections or args.sections or SECTIONS, args.users,
+               log=lambda text: print(f"{label}{text}", flush=True), shared=args.shared_project if shared is None else shared)
 
 
 def collect(credentials, args, label=""):
     return make_run(credentials, args, label=label).run()
 
 
+def judge(a, b, accepted_text, sections=None):
+    """(failures, accepted count, notes): each side against what was sent, then
+    both against each other."""
+    sections = sections or SECTIONS
+    seed, events = a["meta"]["seed"], a["meta"]["events"]
+    spaces = [side["meta"]["namespace"] for side in (a, b)]
+    accepted = comparing.Accepted(accepted_text, check.Expected(seed, events, spaces[0], strip=spaces[0] != spaces[1]))
+    failures, fine, notes = comparing.compare(a, b, accepted, sections)
+    sent = {ns: check.Expected(seed, events, ns) for ns in set(spaces)}
+    failures += [found for side, label in ((a, "a"), (b, "b")) for found in check.problems(side, sent[side["meta"]["namespace"]], sections, label)]
+    notes += [f"accepted difference not seen: {rule['path']}" for index, rule in enumerate(accepted.rules)
+              if not accepted.used[index] and rule["path"].split("/")[0] in sections]
+    return failures, fine, notes
+
+
 def show(a, b, args):
-    accepted = comparing.Accepted(pathlib.Path(args.accepted).read_text(encoding="utf-8"))
-    failures, fine, notes = comparing.compare(a, b, accepted)
+    if a["meta"].get("run") == b["meta"].get("run"):
+        print("both are the same recording, that proves nothing")
+        return True
+    failures, fine, notes = judge(a, b, pathlib.Path(args.accepted).read_text(encoding="utf-8"), args.sections)
+    if args.only:
+        failures = [found for found in failures if any(word in found[0] for word in args.only)]
+        notes.append(f"only {', '.join(args.only)}")
     for note in notes:
         print(f"note: {note}")
-    for index, rule in enumerate(accepted.rules):
-        if not accepted.used[index]:
-            print(f"note: accepted difference not seen: {rule['path']}")
     if failures:
         print(comparing.report(failures))
-    print(f"{len(failures)} differences, {fine} accepted")
+    print(f"{len(failures)} differences, {fine} accepted, in {', '.join(args.sections or SECTIONS)}")
     return failures
 
 
 def recognised(fault, broken, failures):
     """Whether the differences are those of this fault, and not just any."""
-    if any(comparing.is_error(side) for _, *sides in failures for side in sides):
+    if any(comparing.has_error(side) for _, *sides in failures for side in sides):
         return False
-    events = [(path.split("/", 2)[1:], a, b) for path, a, b in failures if path.startswith("events/")]
+    events = [(path.split("/", 2)[1:], a, b) for path, a, b in failures if path.startswith("events/") and path[7].isdigit()]
     numbers = {int(where[0].split()[0]) for where, _, _ in events}
     fields = {where[1] if len(where) > 1 else "" for where, _, _ in events}
     sections = {path.split("/")[0] for path, _, _ in failures}
@@ -67,7 +89,7 @@ def recognised(fault, broken, failures):
     if not broken:
         return False
     if fault == "swap":
-        return any(path.startswith("persons/") and path.endswith("/distinct_ids") for path, _, _ in failures)
+        return any(path.startswith("persons/") and "/distinct_ids" in path for path, _, _ in failures)
     if fault == "flag":
         return sections == {"flags"} and all(path.split("/")[2] == "pro" for path, _, _ in failures)
     whole = {"drop": "", "duplicate": "", "timestamp": "timestamp"}
@@ -77,22 +99,27 @@ def recognised(fault, broken, failures):
 def faults(args):
     """Each fault gets its own namespace in one project, next to a clean run."""
     credentials = read(args.to)
-    sections = [name for name in args.sections if name in ("events", "persons", "groups", "flags", "queries")]
+    sections = [name for name in args.sections or SECTIONS if name in ("events", "persons", "groups", "flags", "queries")]
     wanted = [fault for fault in FAULTS if not args.only or fault == "none" or fault in args.only]
     proxies = [Proxy(credentials["base_url"], fault).__enter__() for fault in wanted]
-    runs = [make_run(credentials, args, f"{index}~", proxy.url, f"  {proxy.fault}: ", sections) for index, proxy in enumerate(proxies, 1)]
-    first = make_run(credentials, args, "0~", label="  ", sections=sections)
+    runs = [make_run(credentials, args, f"{index}~", proxy.url, f"  {proxy.fault}: ", sections, True) for index, proxy in enumerate(proxies, 1)]
+    first = make_run(credentials, args, "0~", label="  ", sections=sections, shared=True)
     for run in (first, *runs):
         run.flag_cohort   # before anything asks for a flag
     print("clean run")
     clean = first.run()
+    if found := list(check.problems(clean, check.Expected(args.seed, args.events, "0~"), sections, "clean run")):
+        print(comparing.report(found))
+        return ["clean run"]
+    expected = check.Expected(args.seed, args.events, "0~", strip=True)
     missed = []
 
     def attempt(proxy, run):
         began = time.monotonic()
         answers = run.run()
         proxy.__exit__()
-        return proxy.fault, proxy.broken, comparing.compare(clean, answers, comparing.Accepted(pathlib.Path(args.accepted).read_text(encoding="utf-8")))[0], time.monotonic() - began
+        accepted = comparing.Accepted(pathlib.Path(args.accepted).read_text(encoding="utf-8"), expected)
+        return proxy.fault, proxy.broken, comparing.compare(clean, answers, accepted, sections)[0], time.monotonic() - began
 
     # They mostly wait, so a few at a time. The clean run came first, because it
     # creates the group types in a fixed order.
@@ -121,15 +148,18 @@ def main():
     parser.add_argument("--events", type=int, default=2000)
     parser.add_argument("--ns", default="r~", help="namespace, 2 characters; the first a letter or digit")
     parser.add_argument("--users", type=int, default=200, help="for how many users flags are asked")
-    parser.add_argument("--sections", type=lambda text: text.split(","), default=list(SECTIONS), help=",".join(SECTIONS))
+    parser.add_argument("--sections", type=lambda text: text.split(","), help=f"{','.join(SECTIONS)}, and only when named: more,zone")
+    parser.add_argument("--allow-remote", metavar="HOST", help="send to this host although it is not this machine")
+    parser.add_argument("--shared-project", action="store_true", help="the project has events of other namespaces")
     parser.add_argument("--accepted", default=str(HERE / "accepted.toml"))
-    parser.add_argument("--only", type=lambda text: text.split(","), help="faults to try")
+    parser.add_argument("--only", type=lambda text: text.split(","), help="faults: which to try; compare: only paths with one of these words, like funnel")
     args = parser.parse_args()
-    if unknown := set(args.sections) - set(SECTIONS):
+    if unknown := set(args.sections or ()) - set(ALL):
         parser.error(f"unknown sections {unknown}")
     if args.command == "collect":
         if not (args.to and args.output):
             parser.error("collect needs --to and -o")
+        pathlib.Path(args.output).unlink(missing_ok=True)   # an old answer must not pass for a new one
         answers = collect(read(args.to), args)
         save(answers, args.output)
         for path, text in errors(answers):

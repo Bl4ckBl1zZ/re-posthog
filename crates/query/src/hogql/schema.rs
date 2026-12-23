@@ -25,6 +25,8 @@ pub struct Environment {
     pub cohorts: Vec<Cohort>,
     /// What path cleaning replaces: patterns and what comes instead.
     pub path_cleaning: Vec<(String, String)>,
+    /// Actions of the project.
+    pub actions: Vec<Action>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -39,6 +41,13 @@ pub enum PropertyType {
     Numeric,
     Boolean,
     DateTime,
+}
+
+#[derive(Debug, Clone)]
+pub struct Action {
+    pub id: i64,
+    pub name: String,
+    pub steps: serde_json::Value,
 }
 
 #[derive(Debug, Clone)]
@@ -60,6 +69,7 @@ impl Environment {
             group_types: vec![],
             cohorts: vec![],
             path_cleaning: vec![],
+            actions: vec![],
         }
     }
 }

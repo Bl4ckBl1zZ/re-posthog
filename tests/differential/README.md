@@ -14,12 +14,35 @@ Most work needs only the stored answers in `snapshots/`:
     python3 -I tests/differential/diff.py compare tests/differential/snapshots/seed1-2000.json.gz /tmp/app.json.gz
 
 `app.json` describes our app: `{"base_url", "project_id", "token", "api_key"}`.
-The project must be new: the traffic is the same each time, so a second run would
-only be deduplicated. Seed, number of events and namespace must be those of the
-snapshot (`--seed 1 --events 2000 --ns r~`, the defaults).
+The address must be on this machine, or be named with `--allow-remote <host>`;
+redirects are refused. The project must have no events: the traffic is the same
+each time, so the answers could be those of an earlier run. `--shared-project`
+allows events of other namespaces. Seed, number of events and namespace must be
+those of the snapshot (`--seed 1 --events 2000 --ns r~`, the defaults).
 
-Compare only what the app can already do with `--sections events,persons`. The
-sections are events, persons, groups, flags, queries, insights, dashboards.
+Compare only what the app can already do with `--sections events,persons`, given to
+`collect` and to `compare`. The sections are events, persons, groups, flags,
+queries, insights, dashboards. A section that is missing and not left out by name is
+a failure. So are, also when both sides agree:
+
+- an event, person, group, flag or query without an answer, or an empty answer,
+  checked against what `traffic.py` sends,
+- an error, wherever it is, also under an accepted path,
+- an event that is stored twice, one minute after sending,
+- a recording made with another `traffic.py` or `definitions.py`. Then record again.
+
+Two more sections are only there when named, in a snapshot of their own:
+
+    ... collect ... --seed 3 --events 5000 --ns t~ --sections more,zone
+    ... compare tests/differential/snapshots/seed3-5000-more.json.gz app.json.gz --sections more --only funnel
+
+`more` has 58 insights: windows, breakdowns with "Other", formulas, percentiles,
+sessions, lifecycle, stickiness and others. `zone` asks some of them, and HogQL,
+while the project is in New York, where the clocks changed in that time.
+`--only` shows the paths with one of these words, so that one area can be tested.
+
+After a change to `traffic.py` or `definitions.py` the snapshots must be recorded
+again with the real PostHog.
 
 ## With PostHog
 
@@ -47,6 +70,7 @@ are at exactly the events that the proxy broke.
 | `traffic.py` | the generator; also prints the requests as JSON lines |
 | `definitions.py` | cohorts, flags, insights and HogQL |
 | `collect.py` | sends, waits, reads back |
+| `check.py` | is one recording complete, compared with what was sent |
 | `compare.py` | finds and groups differences |
 | `accepted.toml` | known differences, each with a reason; changes need a review |
 | `test_differential.py` | tests of all this, no server needed |
@@ -62,8 +86,23 @@ are at exactly the events that the proxy broke.
   compared when the namespace is the same.
 - Up to 20,000 events are compared one by one. Of more, about 50,000 are, and the
   rest by sums per 10,000 events and event name.
-- Two copies of a row with the same key are not a difference: PostHog shows a
-  retried event twice until ClickHouse merges it. The number is printed.
+- PostHog shows a retried event twice until ClickHouse merges its parts. For the
+  reference the runner asks ClickHouse to merge at once. Our app gets no such help
+  and must reach 0 by itself.
+
+## What it does not show, on purpose
+
+- Whole numbers and floats with the same value: JSON does not tell them apart.
+- Times below a millisecond, and how a time zone is written.
+- Properties as JSON text or as an object, in answers to HogQL.
+- Floats that differ by less than 1 in 10^11: sums depend on the order of rows.
+- Up to 5 s between two clocks, only for the three times that the server makes.
+- `$ip` when the sender gave none: any address counts as "address of the sender".
+- The order of paths: PostHog orders equal values at random.
+- Links, ids and the wording of a flag's reason (its code and condition are compared).
+- Flags with a percentage, when the namespaces differ. A note says so.
+- Of runs above 20,000 events, single events that are not in the sample. Their
+  sums are compared.
 
 ## What PostHog itself does not do the same twice
 

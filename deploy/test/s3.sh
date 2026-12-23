@@ -38,17 +38,41 @@ on_s3 "rm -r 29990101T000000Z"
 (cd "$there" && find . | sort) | cmp - "$WORK/files" || fail 'files on S3 were changed'
 check 'S3 refuses another installation and a wrong clock'
 
+# An error in the list must not look like "nobody uses this yet".
+# shellcheck disable=SC2016
+wrap_docker 'case "$*" in *" lsf "*"/owner"*) echo "planted failure" >&2; exit 1;; esac'
+if with_wrapped backup > "$WORK/out" 2>&1; then fail 'went on after a failed list'; fi
+grep -q 'cannot list' "$WORK/out" || { cat "$WORK/out"; fail 'wrong error'; }
+sleep 2
+(cd "$there" && find . | sort) | cmp - "$WORK/files" || fail 'files on S3 were changed'
+check 'a failed list stops the upload'
+
 # The new server has the old .env and nothing else.
 destroy
 sed -i '/^BACKUP_DIR=/d' "$DIR/.env"
 echo "BACKUP_DIR=$DIR/new-backups" >> "$DIR/.env"
 analytics install > "$WORK/out" 2>&1 || { cat "$WORK/out"; fail 'install after the loss'; }
+# Still empty, it must not push out the good backups.
+refuses 'another installation' "$DIR/analytics" backup
+sleep 2
+(cd "$there" && find . | sort) | cmp - "$WORK/files" || fail 'a new server changed the backups'
+analytics backups | grep -q "^$id  only on S3" || fail 'the backup on S3 is not in the list'
+check 'a new server with the old .env deletes nothing'
 # shellcheck disable=SC2016
 wrap_docker 'case "$*" in *"/recordings /backups/recordings"*) echo "planted failure" >&2; exit 1;; esac'
 if with_wrapped restore "$id" --yes > "$WORK/out" 2>&1; then fail 'restores half a download'; fi
 grep -q 'planted failure' "$WORK/out" || { cat "$WORK/out"; fail 'did not fail at the recordings'; }
-[[ -z $(analytics backups) ]] || fail 'half a download counts as a backup'
+analytics backups | grep -q "^$id  only on S3" || fail 'half a download counts as a backup'
 quietly analytics restore "$id" --yes
 exactly_once
 stored "$WORK/acked"
+[[ -z $(docker run --rm --label job=rewrite --label lane=pack --memory 100m -v "$DIR/new-backups:/b" --entrypoint find "$POSTGRES_IMAGE" /b -type f -perm /077) ]] ||
+  { docker run --rm --label job=rewrite --label lane=pack --memory 100m -v "$DIR/new-backups:/b" --entrypoint find "$POSTGRES_IMAGE" /b -perm /077 -ls | head; fail 'others can read the downloaded backup'; }
+# Damaged here, but good on S3.
+docker run --rm --label job=rewrite --label lane=pack --memory 100m -v "$DIR/new-backups:/b" --entrypoint sh "$POSTGRES_IMAGE" -c "echo x >> /b/$id/postgres.dump"
+quietly analytics restore "$id" --yes
+exactly_once
+# From now on, this server is the installation that those backups belong to.
+sleep 1
+quietly analytics backup
 check "restore from S3: all $(wc -l < "$WORK/acked") events"

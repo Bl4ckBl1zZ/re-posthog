@@ -71,8 +71,9 @@ The panel starts the stack, so do not run `install`.
 1. Create a Compose service from this repository with the path
    `deploy/compose.yml`, at a version tag.
 2. Fill in the environment from `deploy/.env.example`. Set `BACKUP_DIR` to an
-   absolute path such as `/var/backups/analytics`: panels replace their checkout on
-   every deployment, and a relative folder would go with it.
+   absolute path such as `/var/backups/myproject`: panels replace their checkout on
+   every deployment, and a relative folder would go with it. Every installation needs
+   its own folder.
 3. Point the domain at service `app`, port 8000. The panel's proxy then reaches it
    over a Docker network, and other containers in that network can too, with any
    `X-Forwarded-For` they like. Share it only with containers you trust.

@@ -6,6 +6,7 @@
 !rust-toolchain.toml
 !assets
 !crates
+!docs/compat/migration
 !migrations
 !tests/Cargo.toml
 !web

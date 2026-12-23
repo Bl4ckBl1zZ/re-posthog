@@ -639,107 +639,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/projects/{team_id}/annotations": {
+    "/api/projects/{team_id}/early_access_feature": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /**
-         * Notes of the project and of the whole organisation, newest first. With
-         *     `dashboard_item` or `dashboard_id` only what is shown there.
-         */
-        get: operations["listAnnotations"];
+        /** Lists early access features, the newest first. */
+        get: operations["listEarlyAccessFeatures"];
         put?: never;
-        post: operations["createAnnotation"];
+        /** Creates an early access feature, and a flag if none is given. */
+        post: operations["createEarlyAccessFeature"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/projects/{team_id}/annotations/{id}": {
+    "/api/projects/{team_id}/early_access_feature/{id}": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get: operations["getAnnotation"];
+        /** Returns an early access feature. */
+        get: operations["getEarlyAccessFeature"];
         put?: never;
         post?: never;
-        delete: operations["deleteAnnotation"];
+        /** Deletes an early access feature. Its flag stays, without those who joined. */
+        delete: operations["deleteEarlyAccessFeature"];
         options?: never;
         head?: never;
-        patch: operations["updateAnnotation"];
-        trace?: never;
-    };
-    "/api/projects/{team_id}/event_definitions": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** The events that were ever seen. */
-        get: operations["listEventDefinitions"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/event_definitions/by_name": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["getEventDefinitionByName"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/event_definitions/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["getEventDefinition"];
-        put?: never;
-        post?: never;
-        /** Forgets the event until it is seen again. Its data stays. */
-        delete: operations["deleteEventDefinition"];
-        options?: never;
-        head?: never;
-        patch: operations["updateEventDefinition"];
-        trace?: never;
-    };
-    "/api/projects/{team_id}/events/values": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Values of the last seven days. */
-        get: operations["listEventPropertyValues"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
+        /** Changes an early access feature. The stage decides whether those who joined have it. */
+        patch: operations["updateEarlyAccessFeature"];
         trace?: never;
     };
     "/api/projects/{team_id}/feature_flags": {
@@ -898,23 +832,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/projects/{team_id}/groups/delete_property": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Removes properties of a group. */
-        post: operations["deleteGroupProperty"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/projects/{team_id}/groups/find": {
         parameters: {
             query?: never;
@@ -926,40 +843,6 @@ export interface paths {
         get: operations["getGroup"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/groups/property_values": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Current values of the groups of one type. */
-        get: operations["listGroupPropertyValues"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/groups/update_property": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Sets a property of a group that exists. */
-        post: operations["updateGroupProperty"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1034,23 +917,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/projects/{team_id}/persons/values": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Current values of persons. */
-        get: operations["listPersonPropertyValues"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/projects/{team_id}/persons/{id}": {
         parameters: {
             query?: never;
@@ -1070,23 +936,6 @@ export interface paths {
         patch: operations["updatePerson"];
         trace?: never;
     };
-    "/api/projects/{team_id}/persons/{id}/cohorts": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** The cohorts that a person is in, as of their last calculation. */
-        get: operations["listPersonCohorts"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/projects/{team_id}/persons/{id}/delete_property": {
         parameters: {
             query?: never;
@@ -1098,27 +947,6 @@ export interface paths {
         put?: never;
         /** Removes properties. Keys that the person does not have are ignored. */
         post: operations["deletePersonProperty"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/persons/{id}/merge": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Merges other persons into this one. It gets their distinct ids and events, and those
-         *     of their properties that it does not have. `split` undoes it, but without the
-         *     properties.
-         */
-        post: operations["mergePersons"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1160,40 +988,6 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/property_definitions": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** The properties that were ever seen. */
-        get: operations["listPropertyDefinitions"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/property_definitions/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["getPropertyDefinition"];
-        put?: never;
-        post?: never;
-        /** Forgets the property until it is seen again. Its data stays. */
-        delete: operations["deletePropertyDefinition"];
-        options?: never;
-        head?: never;
-        patch: operations["updatePropertyDefinition"];
         trace?: never;
     };
     "/api/projects/{team_id}/scheduled_changes": {
@@ -1744,58 +1538,6 @@ export interface components {
             /** Format: int64 */
             total_count: number;
         };
-        Annotation: {
-            content: string;
-            /** Format: date-time */
-            created_at: string;
-            created_by?: Record<string, never> | null;
-            /** Format: int64 */
-            dashboard_id?: number | null;
-            /**
-             * Format: int64
-             * @description Id of the insight.
-             */
-            dashboard_item?: number | null;
-            dashboard_name?: string | null;
-            /**
-             * Format: date-time
-             * @description The time on the chart.
-             */
-            date_marker: string;
-            emoji?: string | null;
-            /** @description Not shown in the app. */
-            hidden_in_user_interface: boolean;
-            /** Format: int64 */
-            id: number;
-            insight_name?: string | null;
-            insight_short_id?: string | null;
-            scope: components["schemas"]["AnnotationScope"];
-            /** Format: date-time */
-            updated_at: string;
-        };
-        /** @description What can be set. Whatever is left out stays. */
-        AnnotationChange: {
-            content?: string | null;
-            /** Format: int64 */
-            dashboard_id?: number | null;
-            /** Format: int64 */
-            dashboard_item?: number | null;
-            /**
-             * Format: date-time
-             * @description Now, if a new one does not say.
-             */
-            date_marker?: string | null;
-            /** @description True deletes the note for good. */
-            deleted?: boolean | null;
-            emoji?: string | null;
-            hidden_in_user_interface?: boolean | null;
-            scope?: components["schemas"]["AnnotationScope"] | null;
-        };
-        /**
-         * @description Where a note is shown.
-         * @enum {string}
-         */
-        AnnotationScope: "dashboard_item" | "dashboard" | "project" | "organization";
         AutocompleteRequest: {
             /** @description Place of the cursor, in UTF-16 units. */
             position: number;
@@ -1956,6 +1698,49 @@ export interface components {
             /** @description Default: `feature_flag:read`, for flag evaluation in server SDKs. */
             scopes?: string[] | null;
         };
+        /** @description In the format of PostHog's API. */
+        EarlyAccessFeature: {
+            /** Format: date-time */
+            created_at: string;
+            created_by?: Record<string, never> | null;
+            /** @description Shown to those who can join, like the addresses. */
+            description: string;
+            documentation_url: string;
+            /** @description `id`, `key`, `name` and `active`. */
+            feature_flag?: Record<string, never> | null;
+            /** Format: uuid */
+            id: string;
+            image_url: string;
+            name: string;
+            payload: Record<string, never>;
+            /** @description `draft`, `concept`, `alpha`, `beta`, `general-availability` or `archived`. */
+            stage: string;
+        };
+        /** @description What is absent stays as it is. */
+        EarlyAccessFeatureInput: {
+            /** @default null */
+            description: string | null;
+            /** @default null */
+            documentation_url: string | null;
+            /**
+             * Format: int64
+             * @description Only for a new feature. Without it, a flag is made with a key from the name.
+             * @default null
+             */
+            feature_flag_id: number | null;
+            /** @default null */
+            image_url: string | null;
+            /** @default null */
+            name: string | null;
+            payload?: Record<string, never> | null;
+            /**
+             * @description With a change to `general-availability`: everybody gets the feature.
+             * @default false
+             */
+            rollout_to_all: boolean;
+            /** @default null */
+            stage: string | null;
+        };
         /**
          * @description An environment, called team in PostHog. It has the token, and all events
          *     belong to it.
@@ -2035,39 +1820,16 @@ export interface components {
             /** @description Kind of error, such as `validation_error`. */
             type: string;
         };
-        EventDefinition: {
-            /**
-             * Format: date-time
-             * @description When it was first seen.
-             */
-            created_at?: string | null;
-            description: string;
-            /** @description Left out of the pickers. */
-            hidden: boolean;
-            /** Format: uuid */
-            id: string;
-            /**
-             * Format: date-time
-             * @description Rounded down to the hour.
-             */
-            last_seen_at?: string | null;
-            name: string;
-            tags: string[];
-            /** @description Someone checked that this event is right. */
-            verified: boolean;
-        };
-        /** @description What can be changed. Whatever is left out stays. */
-        EventDefinitionChange: {
-            description?: string | null;
-            hidden?: boolean | null;
-            tags?: string[] | null;
-            verified?: boolean | null;
-        };
         /** @description A feature flag, in the format of PostHog's API. */
         FeatureFlag: {
             active: boolean;
             analytics_dashboards: Record<string, never>[];
             archived: boolean;
+            /**
+             * @description The stored filters cannot be read, so the flag gives no answer. It can be disabled
+             *     or get new ones.
+             */
+            broken: boolean;
             /** @description `distinct_id` or `device_id`. */
             bucketing_identifier: string;
             can_edit: boolean;
@@ -2081,6 +1843,7 @@ export interface components {
             evaluation_runtime: string;
             experiment_set: Record<string, never>[];
             experiment_set_metadata: Record<string, never>[];
+            /** @description Early access features: `id`, `name` and `stage`. */
             features: Record<string, never>[];
             /** @description Conditions, variants and payloads. Encrypted payloads are never shown. */
             filters: Record<string, never>;
@@ -2162,14 +1925,6 @@ export interface components {
             /** @description The variant, or whether the flag is on. */
             value: Record<string, never>;
         };
-        Found: {
-            /**
-             * Format: int64
-             * @description How many events, persons or groups had it.
-             */
-            count: number;
-            name: Record<string, never>;
-        };
         Group: {
             /** Format: date-time */
             created_at: string;
@@ -2186,11 +1941,6 @@ export interface components {
             /** @description Always null: pages only go forward. */
             previous?: string | null;
             results: components["schemas"]["Group"][];
-        };
-        GroupPropertyUpdate: {
-            key: string;
-            /** @description Any JSON value. */
-            value?: unknown;
         };
         GroupType: {
             /** @description As the SDK sends it. */
@@ -2361,40 +2111,28 @@ export interface components {
             slug: string;
         };
         /** @description One page of a list. */
-        Page_Annotation: {
+        Page_EarlyAccessFeature: {
             /** Format: int64 */
             count: number;
             /** @description Address of the next page. */
             next?: string | null;
             previous?: string | null;
             results: {
-                content: string;
                 /** Format: date-time */
                 created_at: string;
                 created_by?: Record<string, never> | null;
-                /** Format: int64 */
-                dashboard_id?: number | null;
-                /**
-                 * Format: int64
-                 * @description Id of the insight.
-                 */
-                dashboard_item?: number | null;
-                dashboard_name?: string | null;
-                /**
-                 * Format: date-time
-                 * @description The time on the chart.
-                 */
-                date_marker: string;
-                emoji?: string | null;
-                /** @description Not shown in the app. */
-                hidden_in_user_interface: boolean;
-                /** Format: int64 */
-                id: number;
-                insight_name?: string | null;
-                insight_short_id?: string | null;
-                scope: components["schemas"]["AnnotationScope"];
-                /** Format: date-time */
-                updated_at: string;
+                /** @description Shown to those who can join, like the addresses. */
+                description: string;
+                documentation_url: string;
+                /** @description `id`, `key`, `name` and `active`. */
+                feature_flag?: Record<string, never> | null;
+                /** Format: uuid */
+                id: string;
+                image_url: string;
+                name: string;
+                payload: Record<string, never>;
+                /** @description `draft`, `concept`, `alpha`, `beta`, `general-availability` or `archived`. */
+                stage: string;
             }[];
         };
         /** @description A list in PostHog's format. */
@@ -2422,35 +2160,6 @@ export interface components {
             }[];
         };
         /** @description One page of a list. */
-        Page_EventDefinition: {
-            /** Format: int64 */
-            count: number;
-            /** @description Address of the next page. */
-            next?: string | null;
-            previous?: string | null;
-            results: {
-                /**
-                 * Format: date-time
-                 * @description When it was first seen.
-                 */
-                created_at?: string | null;
-                description: string;
-                /** @description Left out of the pickers. */
-                hidden: boolean;
-                /** Format: uuid */
-                id: string;
-                /**
-                 * Format: date-time
-                 * @description Rounded down to the hour.
-                 */
-                last_seen_at?: string | null;
-                name: string;
-                tags: string[];
-                /** @description Someone checked that this event is right. */
-                verified: boolean;
-            }[];
-        };
-        /** @description One page of a list. */
         Page_FeatureFlag: {
             /** Format: int64 */
             count: number;
@@ -2461,6 +2170,11 @@ export interface components {
                 active: boolean;
                 analytics_dashboards: Record<string, never>[];
                 archived: boolean;
+                /**
+                 * @description The stored filters cannot be read, so the flag gives no answer. It can be disabled
+                 *     or get new ones.
+                 */
+                broken: boolean;
                 /** @description `distinct_id` or `device_id`. */
                 bucketing_identifier: string;
                 can_edit: boolean;
@@ -2474,6 +2188,7 @@ export interface components {
                 evaluation_runtime: string;
                 experiment_set: Record<string, never>[];
                 experiment_set_metadata: Record<string, never>[];
+                /** @description Early access features: `id`, `name` and `stage`. */
                 features: Record<string, never>[];
                 /** @description Conditions, variants and payloads. Encrypted payloads are never shown. */
                 filters: Record<string, never>;
@@ -2589,29 +2304,6 @@ export interface components {
             }[];
         };
         /** @description One page of a list. */
-        Page_PropertyDefinition: {
-            /** Format: int64 */
-            count: number;
-            /** @description Address of the next page. */
-            next?: string | null;
-            previous?: string | null;
-            results: {
-                description: string;
-                /** @description Left out of the pickers. */
-                hidden: boolean;
-                /** @description A uuid. Properties of sessions have their name here. */
-                id: string;
-                is_numerical: boolean;
-                /** @description Whether one of the events in `event_names` was seen with it. Null without them. */
-                is_seen_on_filtered_events?: boolean | null;
-                name: string;
-                /** @description `String`, `Numeric`, `Boolean`, `DateTime` or `Duration`. Null if it is not known. */
-                property_type?: string | null;
-                tags: string[];
-                verified: boolean;
-            }[];
-        };
-        /** @description One page of a list. */
         Page_ScheduledChange: {
             /** Format: int64 */
             count: number;
@@ -2654,19 +2346,6 @@ export interface components {
             };
             /** Format: uuid */
             uuid: string;
-        };
-        PersonCohort: {
-            /** Format: int64 */
-            id: number;
-            is_static: boolean;
-            name: string;
-        };
-        PersonCohorts: {
-            results: components["schemas"]["PersonCohort"][];
-        };
-        PersonMerge: {
-            /** @description Uuids of the persons that go into this one. At most 100. */
-            ids: string[];
         };
         PersonPage: {
             /** @description Address of the next page. Null on the last one. */
@@ -2786,30 +2465,6 @@ export interface components {
              */
             results: components["schemas"]["ProjectMember"][];
         };
-        PropertyDefinition: {
-            description: string;
-            /** @description Left out of the pickers. */
-            hidden: boolean;
-            /** @description A uuid. Properties of sessions have their name here. */
-            id: string;
-            is_numerical: boolean;
-            /** @description Whether one of the events in `event_names` was seen with it. Null without them. */
-            is_seen_on_filtered_events?: boolean | null;
-            name: string;
-            /** @description `String`, `Numeric`, `Boolean`, `DateTime` or `Duration`. Null if it is not known. */
-            property_type?: string | null;
-            tags: string[];
-            verified: boolean;
-        };
-        /** @description What can be changed. Whatever is left out stays. */
-        PropertyDefinitionChange: {
-            description?: string | null;
-            hidden?: boolean | null;
-            /** @description How filters and queries read the values. Null: as text. */
-            property_type?: string | null;
-            tags?: string[] | null;
-            verified?: boolean | null;
-        };
         PropertyDeletion: {
             /** @description The key, or several. */
             $unset: components["schemas"]["Keys"];
@@ -2822,10 +2477,6 @@ export interface components {
             } | null;
             /** @description Any JSON value. */
             value?: unknown;
-        };
-        /** @description At most 50, the most frequent first. */
-        PropertyValues: {
-            results: components["schemas"]["Found"][];
         };
         PutProjectMember: {
             /** @description May change the project and its members. */
@@ -2857,6 +2508,8 @@ export interface components {
                 string,
                 string
             ][] | null;
+        } & {
+            [key: string]: unknown;
         };
         Reason: {
             condition_index?: number | null;
@@ -4937,21 +4590,11 @@ export interface operations {
             };
         };
     };
-    listAnnotations: {
+    listEarlyAccessFeatures: {
         parameters: {
             query?: {
-                /** @description In the text. */
+                /** @description In the name. */
                 search?: string;
-                scope?: components["schemas"]["AnnotationScope"];
-                /** @description Only notes at or after this time. */
-                date_from?: string;
-                /** @description Only notes before this time. */
-                date_to?: string;
-                /** @description Also leaves out notes of other insights. */
-                dashboard_item?: number;
-                /** @description Also leaves out notes of other dashboards. */
-                dashboard_id?: number;
-                /** @description At most 1,000; 100 if not given. */
                 limit?: number;
                 offset?: number;
             };
@@ -4968,20 +4611,12 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page_Annotation"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
+                    "application/json": components["schemas"]["Page_EarlyAccessFeature"];
                 };
             };
         };
     };
-    createAnnotation: {
+    createEarlyAccessFeature: {
         parameters: {
             query?: never;
             header?: never;
@@ -4992,7 +4627,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AnnotationChange"];
+                "application/json": components["schemas"]["EarlyAccessFeatureInput"];
             };
         };
         responses: {
@@ -5001,199 +4636,12 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Annotation"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
+                    "application/json": components["schemas"]["EarlyAccessFeature"];
                 };
             };
         };
     };
-    getAnnotation: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Annotation"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    deleteAnnotation: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    updateAnnotation: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AnnotationChange"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Annotation"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    listEventDefinitions: {
-        parameters: {
-            query?: {
-                /** @description In the name. */
-                search?: string;
-                /** @description At most 1,000; 100 if not given. */
-                limit?: number;
-                offset?: number;
-                /** @description `event_custom` or `event_posthog`, whose names start with `$`. */
-                event_type?: string;
-                /**
-                 * @description `name`, `last_seen_at` or `created_at`, with `-` for the reverse order. If not
-                 *     given, those of the last day come first.
-                 */
-                ordering?: string;
-                exclude_hidden?: boolean;
-                verified?: boolean;
-                /** @description Only events that were seen with this property. */
-                property?: string;
-                /** @description With one of these. A list as JSON, or with commas. */
-                tags?: string;
-            };
-            header?: never;
-            path: {
-                team_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Page_EventDefinition"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    getEventDefinitionByName: {
-        parameters: {
-            query: {
-                name: string;
-            };
-            header?: never;
-            path: {
-                team_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["EventDefinition"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    getEventDefinition: {
+    getEarlyAccessFeature: {
         parameters: {
             query?: never;
             header?: never;
@@ -5210,20 +4658,12 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["EventDefinition"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
+                    "application/json": components["schemas"]["EarlyAccessFeature"];
                 };
             };
         };
     };
-    deleteEventDefinition: {
+    deleteEarlyAccessFeature: {
         parameters: {
             query?: never;
             header?: never;
@@ -5241,17 +4681,9 @@ export interface operations {
                 };
                 content?: never;
             };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
         };
     };
-    updateEventDefinition: {
+    updateEarlyAccessFeature: {
         parameters: {
             query?: never;
             header?: never;
@@ -5263,7 +4695,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["EventDefinitionChange"];
+                "application/json": components["schemas"]["EarlyAccessFeatureInput"];
             };
         };
         responses: {
@@ -5272,61 +4704,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["EventDefinition"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    listEventPropertyValues: {
-        parameters: {
-            query: {
-                /** @description The property. */
-                key: string;
-                /** @description In the value. */
-                value?: string;
-                /** @description Only for events: values of these. As JSON, or with commas. */
-                event_names?: string;
-                /** @description Needed for groups. */
-                group_type_index?: number;
-            };
-            header?: never;
-            path: {
-                team_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PropertyValues"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
+                    "application/json": components["schemas"]["EarlyAccessFeature"];
                 };
             };
         };
@@ -5703,75 +5081,6 @@ export interface operations {
             };
         };
     };
-    deleteGroupProperty: {
-        parameters: {
-            query: {
-                group_type_index: number;
-                group_key: string;
-            };
-            header?: never;
-            path: {
-                team_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PropertyDeletion"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Group"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Try again */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
     getGroup: {
         parameters: {
             query: {
@@ -5819,113 +5128,6 @@ export interface operations {
                 };
             };
             404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    listGroupPropertyValues: {
-        parameters: {
-            query: {
-                /** @description The property. */
-                key: string;
-                /** @description In the value. */
-                value?: string;
-                /** @description Only for events: values of these. As JSON, or with commas. */
-                event_names?: string;
-                /** @description Needed for groups. */
-                group_type_index?: number;
-            };
-            header?: never;
-            path: {
-                team_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PropertyValues"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    updateGroupProperty: {
-        parameters: {
-            query: {
-                group_type_index: number;
-                group_key: string;
-            };
-            header?: never;
-            path: {
-                team_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["GroupPropertyUpdate"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Group"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Try again */
-            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6046,11 +5248,6 @@ export interface operations {
                 distinct_id?: string;
                 /** @description Exactly this address, in the property `email`. */
                 email?: string;
-                /**
-                 * @description Property filters as JSON, in the format of insights. New persons are found by them
-                 *     a few seconds later.
-                 */
-                properties?: string;
                 /** @description 1 to 1,000; 100 if not given. Large persons can make a page shorter. */
                 limit?: number;
                 /** @description From the address in `next`. */
@@ -6172,44 +5369,6 @@ export interface operations {
             };
             /** @description Try again */
             503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    listPersonPropertyValues: {
-        parameters: {
-            query: {
-                /** @description The property. */
-                key: string;
-                /** @description In the value. */
-                value?: string;
-                /** @description Only for events: values of these. As JSON, or with commas. */
-                event_names?: string;
-                /** @description Needed for groups. */
-                group_type_index?: number;
-            };
-            header?: never;
-            path: {
-                team_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PropertyValues"];
-                };
-            };
-            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6400,53 +5559,6 @@ export interface operations {
             };
         };
     };
-    listPersonCohorts: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                /** @description Uuid or id */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PersonCohorts"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
     deletePersonProperty: {
         parameters: {
             query?: never;
@@ -6461,73 +5573,6 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["PropertyDeletion"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Person"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Try again */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    mergePersons: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PersonMerge"];
             };
         };
         responses: {
@@ -6709,157 +5754,6 @@ export interface operations {
             };
             /** @description Try again */
             503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    listPropertyDefinitions: {
-        parameters: {
-            query?: {
-                /** @description `event`, `person`, `group` or `session`; `event` if not given. */
-                type?: string;
-                /** @description Needed for `group`. */
-                group_type_index?: number;
-                /** @description In the name. Several words can be in any order. */
-                search?: string;
-                /** @description At most 1,000; 100 if not given. */
-                limit?: number;
-                offset?: number;
-                /** @description Properties of these events come first. A list as JSON, or with commas. */
-                event_names?: string;
-                /** @description Leaves out properties that those events never had. */
-                filter_by_event_names?: boolean;
-                /** @description Only these. A list as JSON, or with commas. */
-                properties?: string;
-                /** @description All but these. A list as JSON, or with commas. */
-                excluded_properties?: string;
-                is_numerical?: boolean;
-                /** @description Only, or none, of those that start with `$feature/`. */
-                is_feature_flag?: boolean;
-                exclude_hidden?: boolean;
-            };
-            header?: never;
-            path: {
-                team_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Page_PropertyDefinition"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    getPropertyDefinition: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PropertyDefinition"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    deletePropertyDefinition: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    updatePropertyDefinition: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PropertyDefinitionChange"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PropertyDefinition"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -1,0 +1,96 @@
+import type { eventWithTime } from '@rrweb/types'
+
+import { toDom } from './mobile'
+
+/** The numbers of rrweb, without loading it. */
+export const TYPE = { Full: 2, Incremental: 3, Meta: 4, Custom: 5, Plugin: 6 } as const
+export const SOURCE = {
+  Mutation: 0,
+  MouseMove: 1,
+  MouseInteraction: 2,
+  Scroll: 3,
+  Resize: 4,
+  Input: 5,
+  TouchMove: 6,
+  Media: 7,
+  StyleSheetRule: 8,
+  Drag: 12,
+} as const
+
+/** An event as it was recorded. What is in `data` depends on the type, and comes from other people's pages. */
+export interface RawEvent {
+  type: number
+  timestamp: number
+  data: unknown
+}
+
+export interface Item {
+  windowId: string
+  event: RawEvent
+}
+
+export type Fields = Record<string, unknown>
+export const fieldsOf = (value: unknown): Fields => (typeof value === 'object' && value !== null ? (value as Fields) : {})
+
+/** A small upload must not fill the memory of the browser. */
+const MAX_EXPANDED = 256 * 1024 * 1024
+
+/** posthog-js puts gzip or zstd into a text, one byte per character. */
+async function expand(text: string): Promise<unknown> {
+  const bytes = Uint8Array.from(text, (character) => character.charCodeAt(0))
+  const format = bytes[0] === 0x1f && bytes[1] === 0x8b ? 'gzip' : 'zstd'
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format as CompressionFormat)).getReader()
+  const decoder = new TextDecoder()
+  let json = ''
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > MAX_EXPANDED) throw new Error('This event is too large.')
+    json += decoder.decode(value, { stream: true })
+  }
+  return JSON.parse(json + decoder.decode())
+}
+
+async function decode(event: RawEvent & { cv?: unknown }): Promise<RawEvent> {
+  if (event.cv === undefined) return event
+  if (event.type === TYPE.Full && typeof event.data === 'string') return { ...event, data: await expand(event.data) }
+  const data = { ...fieldsOf(event.data) }
+  if (event.type !== TYPE.Incremental) return event
+  for (const key of ['adds', 'removes', 'texts', 'attributes']) {
+    if (typeof data[key] === 'string') data[key] = data[key] === '' ? [] : await expand(data[key])
+  }
+  return { ...event, data }
+}
+
+const pause = () => new Promise((resolve) => setTimeout(resolve))
+
+/** Reads the lines of the server. The page stays usable while it does. */
+export async function readSnapshots(lines: string): Promise<{ items: Item[]; damaged: number }> {
+  const items: Item[] = []
+  let damaged = 0
+  let since = performance.now()
+  for (let start = 0; start < lines.length; ) {
+    const found = lines.indexOf('\n', start)
+    const end = found < 0 ? lines.length : found
+    const line = lines.slice(start, end)
+    start = end + 1
+    if (line === '') continue
+    try {
+      const [windowId, event] = JSON.parse(line) as [string, RawEvent]
+      if (typeof event.timestamp !== 'number') throw new Error('No time.')
+      items.push({ windowId, event: toDom(await decode(event)) })
+    } catch {
+      damaged += 1
+    }
+    if (performance.now() - since > 30) {
+      await pause()
+      since = performance.now()
+    }
+  }
+  return { items, damaged }
+}
+
+/** For rrweb, which checks nothing itself. */
+export const forReplayer = (events: RawEvent[]) => events as unknown as eventWithTime[]

@@ -65,8 +65,8 @@ pub fn routes() -> Router<Context> {
     for path in ["/surveys", "/api/surveys"] {
         start = both(start, path, any(surveys));
     }
-    start = both(start, "/api/early_access_features", any(nothing_yet));
-    start = both(start, "/api/web_experiments", any(nothing_yet));
+    start = both(start, "/api/early_access_features", any(sdk_list));
+    start = both(start, "/api/web_experiments", any(sdk_list));
     flags.merge(start.layer(middleware::from_fn(plain_cors)))
 }
 
@@ -566,8 +566,8 @@ async fn surveys(Query(query): Parameters, method: Method, body: Bytes) -> Respo
     problem.unwrap_or_else(|| Json(json!({"surveys": []})).into_response())
 }
 
-/// Early access features and web experiments: an empty list for a known token.
-async fn nothing_yet(
+/// Early access features, and web experiments, of which there are none.
+async fn sdk_list(
     State(context): State<Context>,
     Query(query): Parameters,
     uri: Uri,
@@ -592,15 +592,24 @@ async fn nothing_yet(
     let Some(token) = token_of(&query) else {
         return problem("missing_api_key", "not provided");
     };
-    match team_of(&context, token, Deadline::default()).await {
+    let team = match team_of(&context, token, Deadline::default()).await {
         Err(SdkError::UnknownToken) => return problem("invalid_api_key", "invalid"),
-        team => drop(team?),
-    }
-    let list = match uri.path().contains("early_access") {
-        true => "earlyAccessFeatures",
-        false => "experiments",
+        team => team?,
     };
-    Ok(Json(json!({list: []})).into_response())
+    if !uri.path().contains("early_access") {
+        return Ok(Json(json!({"experiments": []})).into_response());
+    }
+    let address = format!("http://localhost/?{}", uri.query().unwrap_or_default());
+    let address = address.parse::<reqwest::Url>().ok();
+    let pairs = address.iter().flat_map(|address| address.query_pairs());
+    let stages = pairs.filter(|(name, _)| name == "stage");
+    let mut stages: Vec<String> = stages.map(|(_, stage)| stage.into_owned()).collect();
+    if stages.is_empty() {
+        stages.push("beta".into());
+    }
+    let features = crate::early::for_sdk(&context.postgres, team.id, &stages).await;
+    let features = features.map_err(|error| SdkError::unavailable(error.into()))?;
+    Ok(Json(json!({"earlyAccessFeatures": features})).into_response())
 }
 
 #[cfg(test)]

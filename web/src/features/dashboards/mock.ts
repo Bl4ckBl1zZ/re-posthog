@@ -1,3 +1,275 @@
-import type { MockFeature } from '@/testing/mock'
+import type { QueryNode } from '@/api/query'
+import { fail, type MockFeature, page } from '@/testing/mock'
+import { answerQueries } from '@/testing/query'
+import { mockState } from '@/testing/state'
 
-export const mock: MockFeature = () => ({})
+import type { Dashboard, DashboardTemplate, Person, QueryVariable, Sharing, Tile, TileChange, TileInsight } from './api'
+
+const robin: Person = { id: 1, uuid: '0195aaaa-0000-7000-8000-000000000001', first_name: 'Robin Example', email: 'robin@example.com' }
+
+const trends = (event: string, display = 'ActionsLineGraph'): QueryNode => ({
+  kind: 'InsightVizNode',
+  source: {
+    kind: 'TrendsQuery',
+    interval: 'day',
+    series: [{ kind: 'EventsNode', event, name: event, math: 'dau' }],
+    trendsFilter: { display },
+    // So that the mock knows its own queries.
+    tags: { productKey: 'dashboards-mock' },
+  },
+})
+const insight = (id: number, name: string, query: QueryNode): TileInsight => ({
+  id,
+  short_id: `ins${id}`,
+  name,
+  description: `About ${name.toLowerCase()}.`,
+  query,
+})
+const sql: QueryNode = {
+  kind: 'DataVisualizationNode',
+  source: {
+    kind: 'HogQLQuery',
+    query: 'SELECT plan, count() FROM events WHERE country = {variables.country} GROUP BY plan -- dashboards-mock',
+    variables: { v1: { variableId: 'v1', code_name: 'country', value: 'DE' } },
+  },
+}
+const INSIGHTS = [
+  insight(11, 'Daily visitors', trends('$pageview')),
+  insight(12, 'Orders this week', trends('order placed', 'BoldNumber')),
+  insight(13, 'Plans', sql),
+  insight(14, 'Sign-ups', trends('signed up')),
+]
+const at = (id: number, x: number, y: number, w: number, h: number, content: TileInsight | string): Tile => ({
+  id,
+  layouts: { sm: { x, y, w, h } },
+  color: null,
+  filters_overrides: {},
+  show_description: false,
+  text: typeof content === 'string' ? { body: content } : null,
+  insight: typeof content === 'string' ? null : content,
+})
+
+const dashboard = (id: number, name: string, more: Partial<Dashboard> = {}): Dashboard => ({
+  id,
+  name,
+  description: '',
+  pinned: false,
+  is_shared: false,
+  tags: [],
+  created_at: '2026-11-02T10:00:00Z',
+  created_by: robin,
+  last_accessed_at: '2026-12-20T08:30:00Z',
+  filters: {},
+  variables: {},
+  tiles: [],
+  ...more,
+})
+
+const off = (): Sharing => ({ enabled: false, access_token: null, password_required: false, share_passwords: [], settings: {} })
+
+interface State {
+  items: Dashboard[]
+  templates: DashboardTemplate[]
+  variables: QueryVariable[]
+  home: number | null
+  /** By kind and id, such as `dashboards/1`. */
+  sharing: Map<string, Sharing>
+  /** Passwords by token. */
+  passwords: Map<string, string>
+  nextId: number
+}
+
+export const dashboards = mockState((): State => {
+  const [visitors, orders, plans] = INSIGHTS
+  if (!visitors || !orders || !plans) throw new Error('The mock has no insights.')
+  return {
+    items: [
+      dashboard(1, 'Shop overview', {
+        description: 'What we look at every morning.',
+        pinned: true,
+        tags: ['sales'],
+        tiles: [
+          at(101, 0, 0, 12, 1, '**Shop** numbers, see the [handbook](https://example.com/handbook)'),
+          at(102, 0, 1, 8, 5, visitors),
+          at(103, 8, 1, 4, 3, orders),
+          at(104, 0, 6, 6, 4, plans),
+        ],
+      }),
+      dashboard(2, 'Marketing'),
+    ],
+    templates: [
+      {
+        id: 't1',
+        template_name: 'Activation',
+        dashboard_description: 'How many people sign up.',
+        variables: [{ id: 'SIGN_UP', name: 'Sign-up', description: 'The event of a new account.', default: { event: '$pageview' } }],
+        tiles: [],
+        scope: 'global',
+      },
+    ],
+    variables: [
+      { id: 'v1', name: 'Country', code_name: 'country', type: 'List', default_value: 'DE', values: ['DE', 'FR'] },
+    ],
+    home: 1,
+    sharing: new Map(),
+    passwords: new Map(),
+    nextId: 1000,
+  }
+})
+
+const DAYS = ['2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20', '2026-12-21', '2026-12-22', '2026-12-23']
+const DATA = [120, 138, 131, 96, 88, 142, 61]
+const TREND = [{ label: '$pageview', data: DATA, days: DAYS, count: 776, aggregated_value: 776, order: 0 }]
+const PLANS = { results: [['free', 812], ['pro', 97]], columns: ['plan', 'count()'], types: [['plan', 'String'], ['count()', 'UInt64']] as [string, string][] }
+
+export const mock: MockFeature = (world) => {
+  const state = dashboards(world)
+  answerQueries(world, 'dashboards', {
+    InsightVizNode: ({ source }) => {
+      const { tags } = source as { tags?: { productKey?: string } }
+      return tags?.productKey === 'dashboards-mock' ? { results: TREND } : undefined
+    },
+    DataVisualizationNode: ({ source }) => (String((source as QueryNode).query).includes('dashboards-mock') ? PLANS : undefined),
+  })
+  const find = (id: string | undefined) => {
+    const found = state.items.find((item) => String(item.id) === id)
+    if (!found) throw fail(404, 'not_found', 'Not found.')
+    return found
+  }
+  const summary = ({ tiles: _, filters: _f, variables: _v, ...rest }: Dashboard) => rest
+  const changeTile = (to: Dashboard, { deleted, insight: added, ...change }: TileChange) => {
+    if (change.id === undefined) {
+      const known = INSIGHTS.find(({ id }) => id === added) ?? null
+      if (!known && !change.text) throw fail(400, 'invalid_input', 'The insight does not exist.', 'tiles')
+      to.tiles.push({ id: state.nextId++, layouts: {}, color: null, text: null, ...change, insight: known })
+    } else if (deleted) to.tiles = to.tiles.filter(({ id }) => id !== change.id)
+    else to.tiles = to.tiles.map((tile) => (tile.id === change.id ? { ...tile, ...change, id: tile.id } : tile))
+  }
+  const sharingOf = ({ kind = '', id = '' }: Record<string, string>) => {
+    const key = `${kind}/${id}`
+    const sharing = state.sharing.get(key) ?? off()
+    state.sharing.set(key, sharing)
+    return sharing
+  }
+  const byToken = (token: string | undefined) => {
+    for (const [key, sharing] of state.sharing) if (sharing.enabled && sharing.access_token === token) return key.split('/')
+    throw fail(404, 'not_found', 'Not found.')
+  }
+  const isOpen = (token = '', headers: Headers) => !state.passwords.has(token) || headers.get('Authorization') === 'Bearer pass'
+  const transfer = (from: Dashboard, to: Dashboard, id: unknown, keep: boolean) => {
+    const tile = from.tiles.find((item) => item.id === id)
+    if (!tile) throw fail(404, 'not_found', 'Not found.')
+    to.tiles.push({ ...tile, id: state.nextId++, layouts: {} })
+    if (!keep) from.tiles = from.tiles.filter((item) => item !== tile)
+    return keep ? to : from
+  }
+  return {
+    'GET /api/projects/:team/dashboards/': ({ query }) => {
+      const search = (query.get('search') ?? '').toLowerCase()
+      const fits = ({ name, tags }: Dashboard) => [name, ...tags].some((text) => text.toLowerCase().includes(search))
+      return page(state.items.filter(fits).map(summary))
+    },
+    'POST /api/projects/:team/dashboards/': ({ body }) => {
+      const source = typeof body.use_dashboard === 'number' ? find(String(body.use_dashboard)) : undefined
+      const made = dashboard(state.nextId++, (body.name as string | undefined) ?? 'New dashboard', source ? { tiles: [...source.tiles] } : {})
+      state.items.push(made)
+      return made
+    },
+    'GET /api/projects/:team/dashboards/:id/': ({ params }) => find(params.id),
+    'PATCH /api/projects/:team/dashboards/:id/': ({ params, body }) => {
+      const item = find(params.id)
+      const { tiles = [], deleted, delete_insights: _, ...rest } = body as { tiles?: TileChange[]; deleted?: boolean; delete_insights?: boolean }
+      if (deleted) {
+        state.items = state.items.filter((other) => other !== item)
+        return { id: item.id, deleted: true }
+      }
+      Object.assign(item, rest)
+      tiles.forEach((tile) => changeTile(item, tile))
+      return item
+    },
+    'PATCH /api/projects/:team/dashboards/:id/move_tile/': ({ params, body }) =>
+      transfer(find(params.id), find(String(body.to_dashboard)), (body.tile as { id: number }).id, false),
+    'POST /api/projects/:team/dashboards/:id/copy_tile/': ({ params, body }) =>
+      transfer(find(String(body.from_dashboard_id)), find(params.id), body.tile_id, true),
+    'GET /api/projects/:team/dashboard_templates/': () => page(state.templates),
+    'POST /api/projects/:team/dashboard_templates/': ({ body }) => {
+      const made = { ...body, id: `t${state.nextId++}`, scope: 'team' } as DashboardTemplate
+      state.templates.unshift(made)
+      return made
+    },
+    'GET /api/projects/:team/insight_variables/': () => page(state.variables),
+    'GET /api/projects/:team/insights/': ({ query }) =>
+      page(INSIGHTS.filter(({ name }) => name.toLowerCase().includes((query.get('search') ?? '').toLowerCase()))),
+    'GET /api/projects/:team/home/': () => ({
+      primary_dashboard: state.home,
+      dashboards: state.items.map(summary),
+      recent_insights: INSIGHTS.slice(0, 2),
+      favorite_insights: INSIGHTS.slice(3),
+    }),
+    'PATCH /api/projects/:team/home/': ({ body }) => {
+      state.home = body.primary_dashboard as number | null
+      return { primary_dashboard: state.home, dashboards: state.items.map(summary), recent_insights: [], favorite_insights: [] }
+    },
+    'GET /api/projects/:team/search/': ({ query }) => {
+      const text = (query.get('q') ?? '').toLowerCase()
+      const hits = [
+        ...state.items.map(({ id, name }) => ({ type: 'dashboard', result_id: String(id), extra_fields: { name } })),
+        ...INSIGHTS.map(({ short_id, name }) => ({ type: 'insight', result_id: short_id, extra_fields: { name } })),
+      ]
+      return { results: hits.filter(({ extra_fields: { name } }) => name.toLowerCase().includes(text)), counts: {} }
+    },
+    'GET /api/projects/:team/:kind/:id/sharing/': ({ params }) => sharingOf(params),
+    'PATCH /api/projects/:team/:kind/:id/sharing/': ({ params, body }) => {
+      const sharing = Object.assign(sharingOf(params), body)
+      sharing.access_token ??= `token${state.nextId++}`
+      if (params.kind === 'dashboards') find(params.id).is_shared = sharing.enabled
+      return sharing
+    },
+    'POST /api/projects/:team/:kind/:id/sharing/refresh/': ({ params }) => {
+      const sharing = sharingOf(params)
+      sharing.access_token = `token${state.nextId++}`
+      return sharing
+    },
+    'POST /api/projects/:team/:kind/:id/sharing/passwords/': ({ params, body }) => {
+      const sharing = sharingOf(params)
+      const password = (body.raw_password as string) || 'random-password'
+      const id = state.nextId++
+      sharing.share_passwords.push({ id, note: (body.note as string | undefined) ?? '', created_at: new Date().toISOString(), created_by: robin })
+      sharing.password_required = true
+      state.passwords.set(sharing.access_token ?? '', password)
+      return { id, password }
+    },
+    'DELETE /api/projects/:team/:kind/:id/sharing/passwords/:password/': ({ params }) => {
+      const sharing = sharingOf(params)
+      sharing.share_passwords = sharing.share_passwords.filter(({ id }) => String(id) !== params.password)
+      sharing.password_required = sharing.share_passwords.length > 0
+      if (!sharing.password_required) state.passwords.delete(sharing.access_token ?? '')
+      return undefined
+    },
+    'GET /api/shared/:token/': ({ params, headers }) => {
+      const [kind, id] = byToken(params.token)
+      if (!isOpen(params.token, headers)) return { password_required: true }
+      const common = { password_required: false, settings: {}, timezone: 'Europe/Berlin', week_starts_monday: true }
+      if (kind === 'insights') return { ...common, insight: INSIGHTS.find((item) => item.short_id === id) }
+      const { name, description, tiles } = find(id)
+      return { ...common, dashboard: { id: Number(id), name, description, tiles } }
+    },
+    'POST /api/shared/:token/unlock/': ({ params, body }) => {
+      byToken(params.token)
+      if (state.passwords.get(params.token ?? '') !== body.password) {
+        throw fail(400, 'invalid_input', 'This password is not right.', 'password')
+      }
+      return { pass: 'pass' }
+    },
+    'GET /api/shared/:token/tiles/:tile/': ({ params, headers }) => {
+      const [kind, id] = byToken(params.token)
+      if (!isOpen(params.token, headers)) throw fail(403, 'permission_denied', 'You do not have permission to do this.')
+      const shown = kind === 'insights' ? INSIGHTS.find((item) => item.short_id === id) : find(id).tiles.find((tile) => String(tile.id) === params.tile)?.insight
+      if (!shown) throw fail(404, 'not_found', 'Not found.')
+      const last_refresh = new Date().toISOString()
+      if (shown.query !== sql) return { result: TREND, columns: null, types: [], hasMore: false, last_refresh }
+      const { results, ...rest } = PLANS
+      return { ...rest, result: results, hasMore: false, last_refresh }
+    },
+  }
+}

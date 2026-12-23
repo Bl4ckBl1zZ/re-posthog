@@ -541,9 +541,10 @@ if [[ $mode == stop ]]; then
     done
   fi
   ((${#VMS[@]})) || say "there is no VM"
+  read_room "${VMS[@]}"   # full ones are of no use to the waiting jobs
   for id in "${VMS[@]}"; do
     if ! lock_vm "$id"; then say "keeping $id, a job runs: $(holder "$id")"; continue; fi
-    if [[ -n $waiting ]] && usable "$id"; then say "keeping $id, a job waits: $waiting"; continue; fi
+    if [[ -n $waiting ]] && usable "$id" && ! too_full "$id"; then say "keeping $id, a job waits: $waiting"; continue; fi
     seconds=$(boat usage "$id" | jq -e '.seconds | floor') || fail "cannot read the hours of $id"
     boat delete --yes "$id" >/dev/null || fail "could not delete $id"
     list_vms || fail "cannot check that $id is gone. Check with --status"

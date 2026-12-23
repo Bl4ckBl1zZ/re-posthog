@@ -238,7 +238,7 @@ impl Clock {
 }
 
 /// `2024-01-31`, also without the zeros.
-fn day(text: &str) -> Option<NaiveDate> {
+pub(crate) fn day(text: &str) -> Option<NaiveDate> {
     let short = text.len() <= 10 && text.bytes().all(|c| c.is_ascii_digit() || c == b'-');
     let long = text.get(4..5) == Some("-");
     (short && long).then(|| NaiveDate::parse_from_str(text, "%Y-%m-%d").ok())?

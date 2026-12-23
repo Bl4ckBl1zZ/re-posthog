@@ -92,11 +92,18 @@ impl<T> Entry<T> {
     }
 }
 
+enum Progress<T> {
+    Reading,
+    /// The database has answered, and the patterns are compiled.
+    Building,
+    Done(Arc<T>),
+}
+
 /// A read that is running. Its sender is gone without a value if it failed.
 struct Flight<T> {
     generation: u64,
     started: tokio::time::Instant,
-    result: watch::Receiver<Option<Arc<T>>>,
+    result: watch::Receiver<Progress<T>>,
 }
 
 impl<T> Clone for Flight<T> {
@@ -264,12 +271,27 @@ impl<T: Send + Sync + 'static> Cached<T> {
             Some(_) => deadline.0.min(flight.started + PATIENCE),
             None => deadline.0,
         };
-        let loaded = flight.result.wait_for(Option::is_some);
-        if let Ok(Ok(value)) = tokio::time::timeout_at(until, loaded).await
-            && let Some(value) = &*value
+        let read = flight
+            .result
+            .wait_for(|it| !matches!(it, Progress::Reading));
+        let mut old = None;
+        if let Ok(Ok(progress)) = tokio::time::timeout_at(until, read).await {
+            // Heavy patterns can take seconds. The change is not lost, only later.
+            old = known
+                .as_ref()
+                .filter(|_| matches!(*progress, Progress::Building));
+        }
+        let until = match old {
+            Some(_) => deadline.0.min(flight.started + PATIENCE),
+            None => until,
+        };
+        let loaded = flight.result.wait_for(|it| matches!(it, Progress::Done(_)));
+        if let Ok(Ok(progress)) = tokio::time::timeout_at(until, loaded).await
+            && let Progress::Done(value) = &*progress
         {
             return Ok(Arc::clone(value));
         }
+        let current = current.or(old);
         let Some(entry) = current else {
             return Err(ApiError::Unavailable("The flags cannot be read.".into()));
         };
@@ -316,7 +338,7 @@ impl<T: Send + Sync + 'static> Cached<T> {
         {
             return flight.clone();
         }
-        let (sender, result) = watch::channel(None);
+        let (sender, result) = watch::channel(Progress::Reading);
         let flight = Flight {
             generation,
             started: tokio::time::Instant::now(),
@@ -333,10 +355,11 @@ impl<T: Send + Sync + 'static> Cached<T> {
             // Dropped before the sender, so that nobody joins a read that is over.
             let result = {
                 let _landing = landing;
-                self.reload(&context, &team, generation, build).await
+                self.reload(&context, &team, generation, build, &sender)
+                    .await
             };
             match result {
-                Ok(value) => drop(sender.send(Some(value))),
+                Ok(value) => drop(sender.send(Progress::Done(value))),
                 Err(error) => tracing::warn!(team = %team.id, %error, "flags cannot be read"),
             }
         });
@@ -349,6 +372,7 @@ impl<T: Send + Sync + 'static> Cached<T> {
         team: &Team,
         generation: u64,
         build: Build<T>,
+        progress: &watch::Sender<Progress<T>>,
     ) -> Result<Arc<T>, ApiError> {
         let id = team.id.0;
         let started = Instant::now();
@@ -364,6 +388,7 @@ impl<T: Send + Sync + 'static> Cached<T> {
                 ..known.again()
             },
             (Ok((fingerprint, rows)), _) => {
+                progress.send_replace(Progress::Building);
                 let team = team.clone();
                 let build = move || build(&team, rows.unwrap_or_default());
                 let built = tokio::task::spawn_blocking(build).await;

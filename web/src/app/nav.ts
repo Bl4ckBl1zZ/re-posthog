@@ -13,8 +13,14 @@ export interface NavItem {
   keywords?: string
 }
 
-/** The parts of the sidebar. `footer` is at the bottom, without a title. */
-type Section = 'Analyse' | 'Data' | 'Release' | 'footer'
+/** The parts of the sidebar with a title, in order. Those without entries are not shown. */
+const GROUPS = ['Analyse', 'Observe', 'Release', 'Data'] as const
+/**
+ * `Analyse` has the pages with charts, `Observe` what happened to single people and servers (replay,
+ * errors, logs, AI), `Release` what changes for users, and `Data` what everything else is made of and
+ * where it goes. `top` and `footer` have no title.
+ */
+type Section = (typeof GROUPS)[number] | 'top' | 'footer'
 
 export interface FeatureNav {
   section: Section
@@ -26,17 +32,17 @@ export interface FeatureNav {
   commands?: NavItem[]
 }
 
-/** The `nav.ts` of every feature folder. */
-const found = import.meta.glob<{ nav: FeatureNav }>('../features/*/nav.ts', { eager: true })
+/** The `nav.ts` of every feature folder. A list is for a feature in two parts of the sidebar. */
+const found = import.meta.glob<{ nav: FeatureNav | FeatureNav[] }>('../features/*/nav.ts', { eager: true })
 const ALL = Object.values(found)
-  .map(({ nav }) => nav)
+  .flatMap(({ nav }) => nav)
   .sort((a, b) => a.order - b.order)
 const inSection = (section: Section) => ALL.filter((nav) => nav.section === section)
 
-export const NAV_GROUPS = (['Analyse', 'Data', 'Release'] as const).map((label) => ({
-  label,
-  features: inSection(label),
-}))
+export const NAV_TOP = inSection('top')
+export const NAV_GROUPS = GROUPS.map((label) => ({ label, features: inSection(label) })).filter(
+  ({ features }) => features.some(({ items }) => items.length > 0),
+)
 
 /** At the bottom of the sidebar. */
 export const NAV_FOOTER = inSection('footer')

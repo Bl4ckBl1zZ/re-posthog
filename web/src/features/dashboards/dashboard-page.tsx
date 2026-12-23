@@ -1,0 +1,508 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
+import {
+  ChartLine,
+  Copy,
+  Ellipsis,
+  House,
+  LayoutTemplate,
+  Maximize,
+  Minimize,
+  Move,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  RefreshCw,
+  Share2,
+  Trash2,
+  Type,
+} from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+
+import { useMutation } from '@/api/mutation'
+import type { QuerySpec } from '@/api/query'
+import { ApiError } from '@/api/request'
+import { NotFound } from '@/app/root'
+import { useTeamId } from '@/app/session'
+import { Badge } from '@/components/badge'
+import { Banner } from '@/components/banner'
+import { Button, IconButton } from '@/components/button'
+import { ConfirmDialog } from '@/components/dialog'
+import { Menu, MenuItem, MenuSeparator } from '@/components/menu'
+import { PageHeader } from '@/components/page'
+import { Select } from '@/components/select'
+import { EmptyState, ErrorState, LoadingState } from '@/components/states'
+import { toast } from '@/components/toast'
+import { UnsavedGuard } from '@/components/unsaved-guard'
+import { cx } from '@/lib/cx'
+
+import {
+  copyTile,
+  type Dashboard,
+  type DashboardChange,
+  type DashboardFilters,
+  dashboardQuery,
+  dashboardsKey,
+  homeQuery,
+  moveTile,
+  saveTemplate,
+  setHomeDashboard,
+  type Tile,
+  type TileChange,
+  tileSpec,
+  updateDashboard,
+  type VariableValues,
+} from './api'
+import { AddInsightDialog, DetailsDialog, DuplicateDialog, PickDashboardDialog, TextDialog } from './dialogs'
+import { completeFilters, DatesPicker, FiltersPicker, VariablesBar } from './filter-bar'
+import { TileGrid } from './grid'
+import { InsightTile, useRefreshAll } from './insight-tile'
+import { placeTiles, type Placed } from './layout'
+import { SharingDialog } from './sharing-dialog'
+import { TextTile } from './tile'
+import { TileMenu, type TileMenuAction } from './tile-menu'
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+export function DashboardPage() {
+  const teamId = useTeamId()
+  const { dashboardId } = useParams({ from: '/signed-in/project/$teamId/dashboard/$dashboardId' })
+  const dashboard = useQuery(dashboardQuery(teamId, dashboardId))
+  if (dashboard.data) return <DashboardView key={dashboardId} dashboard={dashboard.data} />
+  if (dashboard.error instanceof ApiError && dashboard.error.status === 404) return <NotFound />
+  if (dashboard.error) return <ErrorState isPage error={dashboard.error} onRetry={() => void dashboard.refetch()} />
+  return <LoadingState label="Loading the dashboard…" />
+}
+
+const REFRESH = [
+  { value: '0', label: 'No auto refresh' },
+  { value: '1', label: 'Every minute' },
+  { value: '5', label: 'Every 5 minutes' },
+  { value: '15', label: 'Every 15 minutes' },
+  { value: '60', label: 'Every hour' },
+]
+
+type Open =
+  | { what: 'insight' | 'share' | 'details' | 'duplicate' | 'delete' }
+  | { what: 'text'; tile: Tile | null }
+  | { what: 'move' | 'copy' | 'remove'; tile: Tile }
+
+/** Filters and variables: what the address says, or what is saved. */
+function useOverrides(dashboard: Dashboard) {
+  const search = useSearch({ from: '/signed-in/project/$teamId/dashboard/$dashboardId' })
+  const navigate = useNavigate({ from: '/project/$teamId/dashboard/$dashboardId' })
+  const set = (next: Partial<typeof search>) =>
+    void navigate({ search: (before) => ({ ...before, ...next }), replace: true })
+  const filters = search.filters ?? dashboard.filters
+  const variables = search.variables ?? dashboard.variables
+  return {
+    ...search,
+    filters,
+    variables,
+    isChanged: !same(completeFilters(filters), completeFilters(dashboard.filters)) || !same(variables, dashboard.variables),
+    setFilters: (next: DashboardFilters) => set({ filters: next }),
+    setVariables: (next: VariableValues) => set({ variables: next }),
+    reset: () => set({ filters: undefined, variables: undefined }),
+    set,
+  }
+}
+
+export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
+  const teamId = useTeamId()
+  const client = useQueryClient()
+  const navigate = useNavigate()
+  const overrides = useOverrides(dashboard)
+  const [open, setOpen] = useState<Open | null>(null)
+  /** Places that are not saved yet. `null` while nobody arranges the tiles. */
+  const [places, setPlaces] = useState<Placed[] | null>(null)
+  const { tiles } = dashboard
+  const query = dashboardQuery(teamId, dashboard.id)
+
+  const show = (next: Dashboard) => {
+    // The answer to a change has no results, and what is shown stays as it is.
+    const before = new Map(tiles.map((tile) => [tile.id, tile.insight]))
+    const merged = next.tiles.map((tile) => ({
+      ...tile,
+      insight: tile.insight && { ...before.get(tile.id), ...tile.insight },
+    }))
+    client.setQueryData(query.queryKey, { ...next, tiles: merged })
+    void client.invalidateQueries({ queryKey: [...dashboardsKey(teamId), 'list'] })
+    void client.invalidateQueries({ queryKey: [...dashboardsKey(teamId), 'home'] })
+  }
+  const change = useMutation({
+    mutationFn: (body: DashboardChange) => updateDashboard(teamId, dashboard.id, body),
+    onSuccess: show,
+  })
+  const close = () => {
+    setOpen(null)
+    change.reset()
+  }
+  /** A dialog that is open shows the error itself. */
+  const save = (body: DashboardChange, onSuccess?: () => void) =>
+    change.mutate(body, {
+      onSuccess: () => onSuccess?.(),
+      onError: (error) => {
+        if (open === null || open.what === 'insight') toast.error('This could not be saved', error.message)
+      },
+    })
+  const saveTile = (tile: TileChange, onSuccess?: () => void) => save({ tiles: [tile] }, onSuccess)
+  const remove = useMutation({
+    mutationFn: (withInsights: boolean) =>
+      updateDashboard(teamId, dashboard.id, { deleted: true, ...(withInsights && { delete_insights: true }) }),
+    onSuccess: async () => {
+      await navigate({ to: '/project/$teamId/dashboard', params: { teamId }, search: { search: undefined } })
+      await client.invalidateQueries({ queryKey: dashboardsKey(teamId) })
+      toast.success('Dashboard deleted')
+    },
+  })
+  const send = useMutation({
+    mutationFn: ({ tile, to, keep }: { tile: number; to: number; keep: boolean }) =>
+      (keep ? copyTile : moveTile)(teamId, dashboard.id, tile, to),
+    onSuccess: async (_, { keep }) => {
+      close()
+      await client.invalidateQueries({ queryKey: dashboardsKey(teamId) })
+      toast.success(keep ? 'Tile copied' : 'Tile moved')
+    },
+  })
+  const makeHome = useMutation({
+    mutationFn: () => setHomeDashboard(teamId, dashboard.id),
+    onSuccess: (home) => {
+      client.setQueryData(homeQuery(teamId).queryKey, home)
+      toast.success('This dashboard is now on the home page')
+    },
+    onError: (error) => toast.error('This could not be saved', error.message),
+  })
+  const template = useMutation({
+    mutationFn: () => saveTemplate(teamId, dashboard, dashboard.name),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: ['dashboard-templates', teamId] })
+      toast.success('Saved as a template', 'You find it under New dashboard.')
+    },
+    onError: (error) => toast.error('This could not be saved', error.message),
+  })
+
+  const filters = completeFilters(overrides.filters)
+  const filtersKey = JSON.stringify([filters, overrides.variables])
+  const specs = useMemo(() => {
+    const [now, variables] = JSON.parse(filtersKey) as [DashboardFilters, VariableValues]
+    return new Map(tiles.map((tile) => [tile.id, tileSpec(tile, now, variables)]))
+  }, [tiles, filtersKey])
+  const { refreshAll, isRefreshing } = useRefreshAll(
+    teamId,
+    [...specs.values()].filter((spec): spec is QuerySpec => spec !== null),
+    overrides.refresh,
+  )
+
+  const placed = useMemo(() => placeTiles(tiles), [tiles])
+  const shown = places ? [...places, ...placed.filter(({ id }) => !places.some((place) => place.id === id))] : placed
+  const present = shown.filter(({ id }) => tiles.some((tile) => tile.id === id))
+  const moved = places
+    ? present.filter((place) => !same(place, placed.find(({ id }) => id === place.id))).map(({ id, x, y, w, h }) => ({ id, x, y, w, h }))
+    : []
+  const arranging = places !== null
+  const finish = () => {
+    if (moved.length === 0) return setPlaces(null)
+    const byId = new Map(tiles.map((tile) => [tile.id, tile.layouts]))
+    save({ tiles: moved.map(({ id, ...sm }) => ({ id, layouts: { ...byId.get(id), sm } })) }, () => setPlaces(null))
+  }
+
+  const full = overrides.full === true
+  useFullScreen(full, () => overrides.set({ full: undefined }))
+
+  const act = (tile: Tile, action: TileMenuAction) => {
+    if (action.do === 'edit') return setOpen({ what: 'text', tile })
+    if (action.do === 'change') return saveTile({ id: tile.id, ...action.change })
+    if (action.do === 'place') return setPlaces(action.places(present))
+    setOpen({ what: action.do, tile })
+  }
+
+  const actions = (
+    <>
+      <Select
+        inline
+        aria-label="Auto refresh"
+        options={REFRESH}
+        value={REFRESH.some(({ value }) => value === String(overrides.refresh)) ? String(overrides.refresh) : '0'}
+        onChange={(value) => overrides.set({ refresh: value === '0' ? undefined : Number(value) })}
+      />
+      <Button icon={<RefreshCw size={14} aria-hidden />} loading={isRefreshing} onClick={refreshAll}>
+        Refresh all
+      </Button>
+      <IconButton
+        label={full ? 'Leave full screen' : 'Full screen'}
+        icon={full ? <Minimize size={16} aria-hidden /> : <Maximize size={16} aria-hidden />}
+        onClick={() => overrides.set({ full: full ? undefined : true })}
+      />
+      {!full && (
+        <>
+          <Menu
+            align="end"
+            trigger={<IconButton label="More" icon={<Ellipsis size={16} aria-hidden />} />}
+          >
+            <MenuItem icon={<Pencil size={14} aria-hidden />} onSelect={() => setOpen({ what: 'details' })}>
+              Name, description and tags
+            </MenuItem>
+            <MenuItem
+              icon={dashboard.pinned ? <PinOff size={14} aria-hidden /> : <Pin size={14} aria-hidden />}
+              onSelect={() => save({ pinned: !dashboard.pinned })}
+            >
+              {dashboard.pinned ? 'Unpin' : 'Pin'}
+            </MenuItem>
+            <MenuItem icon={<House size={14} aria-hidden />} onSelect={() => makeHome.mutate()}>
+              Show on the home page
+            </MenuItem>
+            <MenuItem icon={<Copy size={14} aria-hidden />} onSelect={() => setOpen({ what: 'duplicate' })}>
+              Duplicate
+            </MenuItem>
+            <MenuItem icon={<LayoutTemplate size={14} aria-hidden />} onSelect={() => template.mutate()}>
+              Save as a template
+            </MenuItem>
+            <MenuSeparator />
+            <MenuItem danger icon={<Trash2 size={14} aria-hidden />} onSelect={() => setOpen({ what: 'delete' })}>
+              Delete
+            </MenuItem>
+          </Menu>
+          <Button icon={<Share2 size={14} aria-hidden />} onClick={() => setOpen({ what: 'share' })}>
+            Share
+          </Button>
+          {arranging ? (
+            <>
+              <Button onClick={() => setPlaces(null)}>Cancel</Button>
+              <Button variant="primary" loading={change.isPending} onClick={finish}>
+                Save layout
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button icon={<Move size={14} aria-hidden />} disabled={tiles.length === 0} onClick={() => setPlaces(placed)}>
+                Arrange
+              </Button>
+              <Menu
+                align="end"
+                trigger={
+                  <Button variant="primary" icon={<Plus size={14} aria-hidden />}>
+                    Add
+                  </Button>
+                }
+              >
+                <MenuItem icon={<ChartLine size={14} aria-hidden />} onSelect={() => setOpen({ what: 'insight' })}>
+                  Insight
+                </MenuItem>
+                <MenuItem icon={<Type size={14} aria-hidden />} onSelect={() => setOpen({ what: 'text', tile: null })}>
+                  Text
+                </MenuItem>
+              </Menu>
+            </>
+          )}
+        </>
+      )}
+    </>
+  )
+
+  return (
+    <div className={cx(full && 'fixed inset-0 z-20 overflow-y-auto bg-page p-4')}>
+      <UnsavedGuard when={moved.length > 0} />
+      <PageHeader
+        title={dashboard.name || 'Untitled'}
+        description={dashboard.description}
+        actions={actions}
+        back={
+          !full && (
+            <Link to="/project/$teamId/dashboard" params={{ teamId }} search={{ search: undefined }} className="hover:underline">
+              Dashboards
+            </Link>
+          )
+        }
+      />
+      <div className="mb-4 flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <DatesPicker filters={overrides.filters} onChange={overrides.setFilters} />
+          <FiltersPicker filters={overrides.filters} onChange={overrides.setFilters} />
+          {dashboard.is_shared && <Badge tone="info">Shared with a link</Badge>}
+          {dashboard.tags.map((tag) => (
+            <Badge key={tag}>{tag}</Badge>
+          ))}
+        </div>
+        <VariablesBar tiles={tiles} values={overrides.variables} onChange={overrides.setVariables} />
+        {overrides.isChanged && !full && (
+          <Banner>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="flex-1 basis-60">Only you see these filters. The address has them, so you can send it to others.</span>
+              <Button size="sm" onClick={overrides.reset}>
+                Reset
+              </Button>
+              <Button
+                size="sm"
+                loading={change.isPending}
+                onClick={() => save({ filters, variables: overrides.variables }, overrides.reset)}
+              >
+                Save for everybody
+              </Button>
+            </div>
+          </Banner>
+        )}
+      </div>
+
+      {tiles.length === 0 ? (
+        <EmptyState
+          title="This dashboard is empty"
+          action={<Button onClick={() => setOpen({ what: 'insight' })}>Add an insight</Button>}
+        >
+          Put insights and texts next to each other here.
+        </EmptyState>
+      ) : (
+        <TileGrid places={present} editing={arranging} onChange={setPlaces}>
+          {(id) => {
+            const tile = tiles.find((item) => item.id === id)
+            if (!tile) return null
+            const menu = full ? undefined : <TileMenu tile={tile} arranging={arranging} onAction={(action) => act(tile, action)} />
+            const spec = specs.get(id)
+            const { insight } = tile
+            return insight && spec ? (
+              <InsightTile
+                tile={{ ...tile, insight }}
+                spec={spec}
+                isStoredFor={!overrides.isChanged}
+                actions={menu}
+                movable={arranging}
+              />
+            ) : (
+              <TextTile body={tile.text?.body ?? ''} color={tile.color} actions={menu} movable={arranging} />
+            )
+          }}
+        </TileGrid>
+      )}
+
+      <AddInsightDialog
+        open={open?.what === 'insight'}
+        onClose={close}
+        pending={change.isPending}
+        present={new Set(tiles.flatMap(({ insight }) => (insight ? [insight.id] : [])))}
+        onAdd={(insight) => saveTile({ insight: insight.id }, () => toast.success('Insight added'))}
+      />
+      <TextDialog
+        key={open?.what === 'text' ? `text ${open.tile?.id ?? 'new'}` : 'text'}
+        open={open?.what === 'text'}
+        onClose={close}
+        isNew={open?.what === 'text' && open.tile === null}
+        body={open?.what === 'text' ? (open.tile?.text?.body ?? '') : ''}
+        pending={change.isPending}
+        error={change.error}
+        onSave={(body) => {
+          const id = open?.what === 'text' ? open.tile?.id : undefined
+          saveTile({ ...(id !== undefined && { id }), text: { body } }, close)
+        }}
+      />
+      <DetailsDialog
+        open={open?.what === 'details'}
+        onClose={close}
+        dashboard={dashboard}
+        pending={change.isPending}
+        error={change.error}
+        onSave={(body) => (Object.keys(body).length === 0 ? close() : save(body, close))}
+      />
+      <DuplicateDialog open={open?.what === 'duplicate'} onClose={close} dashboard={dashboard} />
+      <SharingDialog
+        open={open?.what === 'share'}
+        onClose={() => {
+          close()
+          void client.invalidateQueries({ queryKey: query.queryKey })
+        }}
+        of={{ kind: 'dashboards', id: dashboard.id }}
+        name={dashboard.name || 'dashboard'}
+      />
+      <PickDashboardDialog
+        key={open?.what === 'move' || open?.what === 'copy' ? `${open.what} ${open.tile.id}` : 'pick'}
+        open={open?.what === 'move' || open?.what === 'copy'}
+        onClose={close}
+        without={dashboard.id}
+        title={open?.what === 'move' ? 'Move to another dashboard' : 'Copy to another dashboard'}
+        action={open?.what === 'move' ? 'Move' : 'Copy'}
+        pending={send.isPending}
+        error={send.error}
+        onPick={(to) => {
+          if (open?.what === 'move' || open?.what === 'copy') send.mutate({ tile: open.tile.id, to, keep: open.what === 'copy' })
+        }}
+      />
+      <ConfirmDialog
+        open={open?.what === 'remove'}
+        onOpenChange={(next) => !next && close()}
+        title="Remove this tile?"
+        confirmLabel="Remove"
+        pending={change.isPending}
+        error={change.error}
+        onConfirm={() => open?.what === 'remove' && saveTile({ id: open.tile.id, deleted: true }, close)}
+      >
+        {open?.what === 'remove' && open.tile.insight
+          ? 'The insight itself stays, and you can add it again.'
+          : 'The text is lost.'}
+      </ConfirmDialog>
+      <DeleteDialog
+        open={open?.what === 'delete'}
+        onClose={close}
+        name={dashboard.name}
+        pending={remove.isPending}
+        error={remove.error}
+        onConfirm={remove.mutate}
+      />
+    </div>
+  )
+}
+
+interface DeleteDialogProps {
+  open: boolean
+  onClose: () => void
+  name: string
+  pending: boolean
+  error: Error | null
+  onConfirm: (withInsights: boolean) => void
+}
+
+function DeleteDialog({ open, onClose, name, pending, error, onConfirm }: DeleteDialogProps) {
+  const [withInsights, setWithInsights] = useState('no')
+  return (
+    <ConfirmDialog
+      open={open}
+      onOpenChange={(next) => !next && onClose()}
+      title={`Delete ${name || 'this dashboard'}?`}
+      confirmLabel="Delete dashboard"
+      pending={pending}
+      error={error}
+      onConfirm={() => onConfirm(withInsights === 'yes')}
+    >
+      <div className="flex flex-col gap-3">
+        <p>Links to it stop working, and its texts are gone.</p>
+        <Select
+          aria-label="Insights on it"
+          value={withInsights}
+          onChange={setWithInsights}
+          options={[
+            { value: 'no', label: 'Keep its insights' },
+            { value: 'yes', label: 'Delete insights that are only here' },
+          ]}
+        />
+      </div>
+    </ConfirmDialog>
+  )
+}
+
+/** Fills the screen, where the browser allows it, and leaves again with Escape. */
+function useFullScreen(full: boolean, onLeave: () => void) {
+  useEffect(() => {
+    if (!full) return
+    // Not allowed without a click, such as after a reload. The page still fills the window.
+    void document.documentElement.requestFullscreen?.().catch(() => undefined)
+    return () => {
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined)
+    }
+  }, [full])
+  useEffect(() => {
+    if (!full) return
+    const onChange = () => {
+      if (!document.fullscreenElement) onLeave()
+    }
+    document.addEventListener('fullscreenchange', onChange)
+    return () => document.removeEventListener('fullscreenchange', onChange)
+  })
+}

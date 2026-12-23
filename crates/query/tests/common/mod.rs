@@ -1,10 +1,14 @@
 //! Teams with known events in the lane's ClickHouse.
 #![allow(clippy::unwrap_used, dead_code)]
 
+use std::sync::Arc;
+
 use app_core::clickhouse::ClickHouse;
 use app_core::context::Context;
 use app_core::ids::TeamId;
-use app_core::testing;
+use app_core::teams::Team;
+use app_core::testing::{self, FakeTeams};
+use app_query::engine::{Engine, Target};
 use app_query::execute::{Database, Limits, Rows, RunError, execute};
 use app_query::hogql::{Environment, Options, compile, parse_query};
 use serde_json::{Value, json};
@@ -76,4 +80,19 @@ pub async fn rows(context: &Context, env: &Environment, hogql: &str) -> String {
         Ok(rows) => serde_json::to_string(&rows.rows).unwrap(),
         Err(error) => format!("error: {error}"),
     }
+}
+
+/// An engine that knows one new team.
+pub async fn insight_engine(context: &Context, change: impl FnOnce(&mut Team)) -> (Engine, Target) {
+    let mut team = testing::new_team(context).await;
+    change(&mut team);
+    let engine = engine_of(context, &team);
+    let target = engine.target(team.id).await.unwrap();
+    (engine, target)
+}
+
+pub fn engine_of(context: &Context, team: &Team) -> Engine {
+    let teams = Arc::new(FakeTeams(vec![Arc::new(team.clone())]));
+    let (postgres, persons) = (context.postgres.clone(), context.persons.clone());
+    Engine::new(postgres, Database::of(context), teams, persons, 1_000_000)
 }

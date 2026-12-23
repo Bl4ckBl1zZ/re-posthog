@@ -15,6 +15,7 @@ import {
   unknownPageRoute,
 } from './app/routes'
 import { publicRoutes, signedInRoutes } from './features/auth/routes'
+import { publicRoutes as sharedRoutes } from './features/dashboards/routes'
 import { parseSearch, stringifySearch } from './lib/search'
 
 /** The `routes` of every feature folder. Those of `auth` are outside of projects. */
@@ -24,6 +25,7 @@ const featureRoutes = Object.values(found).flatMap(({ routes = [] }) => routes) 
 /** The one place where routes of all features come together. Links are checked against it. */
 const routeTree = rootRoute.addChildren([
   ...publicRoutes,
+  ...sharedRoutes,
   signedInRoute.addChildren([
     startRoute,
     plainLinkRoute,

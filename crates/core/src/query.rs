@@ -40,6 +40,9 @@ pub struct QueryResponse {
     pub has_more: bool,
     pub is_cached: bool,
     pub calculated_at: chrono::DateTime<chrono::Utc>,
+    /// What only some kinds have, such as `resolved_date_range`.
+    #[serde(default, flatten)]
+    pub more: serde_json::Map<String, Value>,
 }
 
 #[async_trait]

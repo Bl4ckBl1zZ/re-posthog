@@ -2,9 +2,10 @@ import { Dialog } from '@base-ui/react/dialog'
 import { useNavigate } from '@tanstack/react-router'
 import { FolderOpen, type LucideIcon, Moon, Sun, SunMoon } from 'lucide-react'
 
+import { useFoundObjects } from '@/features/dashboards/search'
 import { SearchList, type SearchGroup, type SearchItem } from '@/components/search-list'
 
-import { NAV_FOOTER, NAV_GROUPS } from './nav'
+import { NAV_FOOTER, NAV_GROUPS, NAV_TOP } from './nav'
 import { useCurrentProject } from './session'
 import { setTheme } from './theme'
 
@@ -12,8 +13,9 @@ import { setTheme } from './theme'
 export default function CommandPalette({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate()
   const { organization, team } = useCurrentProject()
+  const { found, onSearch } = useFoundObjects()
 
-  const features = [...NAV_GROUPS.flatMap((group) => group.features), ...NAV_FOOTER]
+  const features = [...NAV_TOP, ...NAV_GROUPS.flatMap((group) => group.features), ...NAV_FOOTER]
   const toCommand = ({ label, to, icon, keywords = '' }: (typeof features)[number]['items'][number]): SearchItem => ({
     value: `${to} ${label}`,
     label,
@@ -43,6 +45,7 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
     run: () => setTheme(value),
   })
   const groups: SearchGroup[] = [
+    ...found,
     { value: 'Go to', items: features.flatMap((feature) => feature.items.map(toCommand)) },
     { value: 'Do', items: features.flatMap((feature) => (feature.commands ?? []).map(toCommand)) },
     { value: 'Switch project', items: projects },
@@ -61,7 +64,7 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
         <Dialog.Backdrop className="fixed inset-0 z-40 bg-black/40" />
         <Dialog.Popup className="fixed top-[12vh] left-1/2 z-40 w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 overflow-hidden rounded-lg border border-line bg-raised shadow-popup outline-none">
           <Dialog.Title className="sr-only">Search and commands</Dialog.Title>
-          <SearchList label="Search pages, projects and commands" groups={groups} onRun={onClose} />
+          <SearchList label="Search insights, dashboards, pages and more" groups={groups} onRun={onClose} onSearch={onSearch} />
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

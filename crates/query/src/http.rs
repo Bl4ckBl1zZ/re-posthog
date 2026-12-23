@@ -56,6 +56,9 @@ struct QueryBodyResponse {
     is_cached: bool,
     last_refresh: DateTime<Utc>,
     timezone: String,
+    /// What only some kinds have, such as `resolved_date_range`.
+    #[serde(flatten)]
+    more: serde_json::Map<String, Value>,
 }
 
 /// Room for answers that clients have not taken yet, in KB.
@@ -144,6 +147,7 @@ async fn run(
         is_cached: response.is_cached,
         last_refresh: response.calculated_at,
         timezone: access.team.timezone.clone(),
+        more: response.more,
     })
 }
 

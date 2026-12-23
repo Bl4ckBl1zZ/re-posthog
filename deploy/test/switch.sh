@@ -64,6 +64,58 @@ stopped_halfway() {
   done
 }
 
+# A database that is down at the switch must not count as "nothing to rename".
+a_database_that_is_down_stops_it() {
+  local name
+  for name in postgres clickhouse; do
+    # shellcheck disable=SC2016
+    wrap_docker 'case "$*" in "stop "*) "$(PATH=${PATH#*:} command -v docker)" stop '"$(service "$name")"' > /dev/null;; esac'
+    if with_wrapped restore "$FIRST" --yes > "$WORK/out" 2>&1; then fail "went on without $name"; fi
+    grep -q 'analytics restore --continue' "$WORK/out" || { cat "$WORK/out"; fail "does not say how to go on without $name"; }
+    refuses 'restore --continue' "$DIR/analytics" install
+    # The containers may be gone too.
+    if [[ $name == clickhouse ]]; then compose down > /dev/null 2>&1; fi
+    quietly analytics restore --continue
+    intact
+    quietly analytics restore --finish
+  done
+}
+
+# The app has gone on from the restored log, so nothing may be moved back again.
+killed_after_the_switch() {
+  quietly analytics backup
+  local id
+  id=$(last_backup)
+  load_for 1 "$WORK/after"
+  # shellcheck disable=SC2016
+  wrap_docker 'case "$*" in *"up -d"*) echo "planted failure" >&2; exit 1;; esac'
+  if with_wrapped restore "$id" --keep-log --yes > "$WORK/out" 2>&1; then fail 'went on after a failure'; fi
+  docker start "$(service app)" > /dev/null
+  drained
+  quietly analytics restore --continue
+  intact
+  stored "$WORK/after"
+  quietly analytics restore --finish
+}
+
+leftovers_and_damaged_recordings() {
+  local file
+  in_data 'mkdir -p /data/.new/blobs /data/.backup-1/log'
+  # The same size, so only the checksum tells.
+  file=$(inside "head -1 /b/$FIRST/recordings.sha256 | cut -c 67-")
+  in_data "test -e '/data/blobs/$file' && printf damaged | dd of='/data/blobs/$file' conv=notrunc status=none"
+  quietly analytics restore "$FIRST" --yes
+  intact
+  quietly analytics restore --finish
+  [[ -z $(in_data 'ls -d /data/.new* /data/.backup* 2>/dev/null || true') ]] || fail 'files are left'
+  inside "printf damaged | dd of='/b/recordings/$file' conv=notrunc status=none"
+  refuses "$file" "$DIR/analytics" verify "$FIRST"
+  quietly analytics backup
+  grep -q 'is damaged' "$WORK/out" || fail 'no warning'
+  quietly analytics verify "$FIRST"
+  quietly analytics verify "$(last_backup)"
+}
+
 killed_halfway() {
   # shellcheck disable=SC2016
   wrap_docker 'case "$*" in *"RENAME DATABASE"*) kill -9 -- -$(ps -o pgid= -p $$ | tr -d " ");; esac'
@@ -121,4 +173,5 @@ another_log_is_refused() {
 }
 
 run_cases the_original_data_survives_a_second_restore not_ready_keeps_the_old_data stopped_halfway killed_halfway \
+  a_database_that_is_down_stops_it killed_after_the_switch leftovers_and_damaged_recordings \
   open_sessions_do_not_stop_it problems_are_found_before_the_app_stops another_log_is_refused

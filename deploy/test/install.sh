@@ -43,6 +43,8 @@ cmp "$DIR/.env" "$WORK/env" || fail 'a second install changed .env'
 mv "$DIR/.env" "$WORK/env"
 refuses 'passwords is gone' "$DIR/analytics" install --image standin:1
 mv "$WORK/env" "$DIR/.env"
+cp -r "$DIR" "$WORK/other"
+refuses 'belongs to' "$WORK/other/analytics" install
 check 'repeated install'
 
 [[ $(compose config --services | wc -l) == 3 ]] || fail 'not three services'

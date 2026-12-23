@@ -17,7 +17,9 @@ setting() {
 
 set_setting() {
   local new
-  new=$(mktemp "$HERE/.env.XXXXXX")
+  # In .gitignore, for when it is left behind. The caller has the lock.
+  new=$HERE/.env.new
+  rm -f "$new"
   { if [[ -f $HERE/.env ]]; then sed "/^$1=/d" "$HERE/.env"; fi; echo "$1=$2"; } > "$new"
   mv "$new" "$HERE/.env"
 }

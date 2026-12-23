@@ -214,6 +214,7 @@ impl QueryEngine for FakeQueries {
             has_more: false,
             is_cached: false,
             calculated_at: chrono::Utc::now(),
+            more: serde_json::Map::new(),
         })
     }
 }
