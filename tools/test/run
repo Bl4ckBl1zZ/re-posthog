@@ -157,9 +157,15 @@ case $suite in
     node tests/e2e/run.ts "$@"
     ;;
   survey-move)
-    packages tests/e2e
-    chromium tests/e2e playwright
-    cargo test -q --locked -p app-api --test whole_move -- --ignored --exact --nocapture surveys::nobody_is_asked_twice "$@"
+    timed "packages and browser" browser_in tests/e2e playwright
+    options=(--ignored --exact --nocapture surveys::nobody_is_asked_twice "$@")
+    if [[ -x ${BUILT:-}/whole_move ]]; then
+      program=$(realpath "$BUILT/whole_move")
+      # Where cargo runs it.
+      (cd crates/api && "$program" "${options[@]}")
+    else
+      cargo test -q --locked -p app-api --test whole_move -- "${options[@]}"
+    fi
     ;;
   faults)
     standin=1 build
