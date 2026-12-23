@@ -4,7 +4,7 @@
 use chrono::Duration;
 use serde_json::{Value, json};
 
-use super::legacy_metrics::{Metrics, is_legacy, without_tests};
+use super::legacy_metrics::{Metrics, converted, is_legacy, without_tests};
 use super::row::Old;
 use super::tables::{AUTHOR, Cx, Spec, TEAM, given, one, side};
 use super::write::{Need, PLAIN, Ref, Row, Target};
@@ -152,9 +152,12 @@ fn experiment(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         .list("metrics")
         .iter()
         .chain(old.list("metrics_secondary"));
-    let legacy: Vec<&Value> = both.filter(|metric| is_legacy(metric)).collect();
-    if !legacy.is_empty()
-        && legacy.iter().all(|metric| without_tests(metric))
+    // One that stays in the old form shows no numbers, so it has no say.
+    let counts: Vec<&Value> = both
+        .filter(|metric| !is_legacy(metric) || converted(metric).is_some())
+        .collect();
+    if !counts.is_empty()
+        && counts.iter().all(|metric| without_tests(metric))
         && let Some(criteria) = criteria.as_object_mut()
     {
         let entry = criteria.entry("filterTestAccounts");
