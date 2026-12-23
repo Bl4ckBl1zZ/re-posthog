@@ -129,8 +129,8 @@ that is noted only every 10 seconds, so after a crash the last ones may be missi
 
 ## Skipped tests
 
-`cargo nextest run` skips 38 tests, marked `#[ignore]`. This table names all of them, and
-`tools/test/run skipped list` fails if one is missing. State of 23 December 2026, on `7da046d1` if nothing else is said.
+`cargo nextest run` skips tests that are marked `#[ignore]`. This table names all of them: the normal run fails if one
+is missing or gone (`tests/skipped.rs`, which calls `tools/test/skipped list`). State of 23 December 2026, on `7da046d1` if nothing else is said.
 
 `tools/test/run skipped <part>` runs those that no other tool runs, without the limit of a few minutes per test in
 `.config/nextest.toml`. Best on a VM; `log` and `ingest` take about 12 and 7 minutes, the other parts 1 to 3.
