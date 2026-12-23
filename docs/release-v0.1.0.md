@@ -232,7 +232,7 @@ What ran on it:
 |---|---|
 | Kills, power cuts, full disks and databases away | **OPEN** |
 | Bursts | **OPEN** |
-| Browser tests | **106 of 107 passed, 1 failed,** not repeated: a CSV file of persons broke off while it was downloaded. **OPEN:** the cause; it is being repeated 40 times. The code that sends this file changed after `1107cf16` (`09362f73`), where the test had passed |
+| Browser tests | **106 of 107 passed, 1 failed: the export of persons as a CSV file breaks off.** This is a fault of the server, new since `1107cf16` (`09362f73`): the end of the file does not work together with the compression of answers. From reading the code it happens in every normal browser. No data is lost. **OPEN:** a fix is being tested |
 | Real SDKs | **OPEN** |
 | Server tests | **OPEN.** On `409ad064`, which lacks only the last fix, 1,061 of 1,061 passed in the parts that ran |
 | Attacks | **OPEN** |
@@ -384,6 +384,6 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 - [ ] **OPEN** The end of the 6-hour run
 - [ ] **OPEN, a condition:** a first run on a real ARM server. The [early check](move-early-check.md) can give it, if that server is
       ARM. It shows that the program runs there, not yet the whole stack with its databases and proxy
-- [ ] **OPEN** Why the export of persons broke off in a browser test of the candidate. The test is being repeated 40 times
+- [ ] **OPEN** The fix of the export of persons, which breaks off in the candidate
 - [ ] **OPEN** Clean-up: the rented machines and the saved one, containers, volumes and folders of the tests on the development
       machine, worktrees and branches. Volumes without a label of this project have an unknown owner and must stay
