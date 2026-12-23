@@ -342,6 +342,7 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
 async fn run(steps: Vec<Step>, seed: u64) {
     let fs = SimFs::new();
     fs.set_rng(Rng::new(seed));
+    fs.set_delays(Rng::new(!seed));
     let mut config = small();
     config.read_patience = Duration::from_secs(3600);
     let mut model = Model::default();
@@ -393,8 +394,10 @@ async fn run(steps: Vec<Step>, seed: u64) {
                 Ok(())
             }
             Step::Unreadable(s, segment, block) => {
-                let names = fs.names(STREAMS[s].name()).into_iter();
-                let names: Vec<_> = names.filter(|n| n.ends_with(".seg")).collect();
+                // The power can go off at any time, while a segment is deleted.
+                let names = fs.try_names(STREAMS[s].name()).unwrap_or_default();
+                let names = names.into_iter().filter(|n| n.ends_with(".seg"));
+                let names: Vec<_> = names.collect();
                 if let Some(name) = names.get(segment % names.len().max(1)) {
                     let path = format!("{}/{name}", STREAMS[s].name());
                     fs.break_block(&path, block * 4096);
@@ -409,7 +412,7 @@ async fn run(steps: Vec<Step>, seed: u64) {
         if let Err(error) = &result {
             assert!(faults, "{step:?} failed without a fault: {error}");
         }
-        let crash = match step {
+        let mut crash = match step {
             Step::Crash(seed) => Some(seed),
             _ if fs.is_off() => Some(Some(seed)),
             _ => None,
@@ -418,7 +421,12 @@ async fn run(steps: Vec<Step>, seed: u64) {
             // The log still works, apart from appends, and knows its positions.
             fs.clear_faults();
             faults = false;
-            model.check(log).await.unwrap();
+            // It can have gone off just before that.
+            if fs.is_off() {
+                crash = Some(Some(seed));
+            } else {
+                model.check(log).await.unwrap();
+            }
         }
         let restart = matches!(result, Err(LogError::Unavailable(_)))
             || log.metrics().refuses_writes.is_some()
@@ -463,4 +471,49 @@ proptest! {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(run(steps, seed));
     }
+}
+
+/// Each as often as it takes to see the threads in every order.
+fn repeat(steps: &[Step], seeds: impl Iterator<Item = u64>) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for seed in seeds {
+        runtime.block_on(run(steps.to_vec(), seed));
+    }
+}
+
+/// The keeper deletes a segment while the writer makes a new one. The disk reports only
+/// to the keeper that it could not store the names, but the writer must not acknowledge
+/// anything either.
+#[test]
+fn a_failed_deletion_stops_the_writer() {
+    let records = || Step::Append(0, vec![vec![3000]]);
+    let steps = [
+        records(),
+        records(),
+        Step::Register(0, 0, false),
+        Step::Fault(0, Some(Op::SyncDir), Fault::Eio),
+        Step::Advance(0, 0, 50, true),
+        records(),
+        Step::Crash(None),
+    ];
+    repeat(&steps, 0..3000);
+}
+
+/// The answer to `Register` comes before a segment is deleted, and the power goes off
+/// during that: between two steps, or in the next one.
+#[test]
+fn the_power_goes_off_between_two_steps() {
+    let steps = [
+        Step::Append(0, vec![vec![7884], vec![64, 31, 1285], vec![76, 14]]),
+        Step::Reopen,
+        Step::Fault(5, None, Fault::PowerOff),
+        Step::Register(0, 0, true),
+        Step::Unreadable(1, 0, 2),
+        Step::Advance(0, 1, 43, false),
+        Step::Append(1, vec![vec![974, 0, 5], vec![74, 7663]]),
+    ];
+    repeat(&steps, 0..1000);
 }

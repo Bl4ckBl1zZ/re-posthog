@@ -236,6 +236,7 @@ pub(super) fn open_stream(
         failure,
         counters: Counters::default(),
         deleting: Mutex::default(),
+        syncing_dir: Mutex::default(),
     });
     if tail.torn > 0 {
         shared.counters.torn_bytes.fetch_add(tail.torn, Relaxed);
