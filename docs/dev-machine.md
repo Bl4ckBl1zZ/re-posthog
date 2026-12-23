@@ -116,7 +116,6 @@ does not run, finds what is left over by jobs that were killed.
 | `boat-run [--size S] <lane> <worktree> -- <cmd>` | run on a VM |
 | `boat-run --status` | each VM with its size, minutes left, free disk space and job, who waits, VM hours used by all |
 | `boat-run --usage [2026-12-23]` | for each lane and size: jobs, hours, dollars, the most cores, memory and disk, and if a smaller size would do |
-| `boat-run --base <worktree>` | build master there, on a VM of its own, and save it: new VMs of all sizes start from it |
 | `boat-run --stop` | delete the idle VMs; none while a job waits for its size, except broken ones |
 | `boat-run --stop --all` | delete all; refused with exit 3 while a job runs or waits |
 
@@ -143,12 +142,8 @@ Those were VMs with 4 CPUs. A new VM is ready after about 30 s, and the source i
   `/home/dev/state/boat/first` get a new VM or more time on one. The script refuses to start or extend a VM beyond these. The time that
   running VMs have left counts as used. If it cannot create one, the job waits for
   a VM that is there.
-- New VMs start from a saved one, `rewrite-base-1` or `-2`, with the libraries of master and of all
-  crates built, for tests and clippy. All lanes use the folder `/home/dev/lanes/vm` on a VM, since cargo
-  builds anew what comes from another path; `/home/dev/lanes/<lane>` points there. `/home/dev/state/boat/base`
-  names it, with its commit. Run `--base` again when master has moved far, from a clean worktree
-  at `origin/master`; it refuses anything else, so that the saved VM has only the tools and master. When
-  boat-setup, provision.sh or compose.yaml changed, VMs are set up from nothing until then.
+- All lanes use the folder `/home/dev/lanes/vm` on a VM, since cargo builds anew what comes from another
+  path; `/home/dev/lanes/<lane>` points there.
 - It sends only what git tracks or does not ignore, without `.git` and without
   nested repositories. It refuses untracked files named like credentials: `.env*`,
   `*.pem`, `*.key`, `credentials*.json`, `id_*`. `git add` a harmless one.
@@ -174,8 +169,7 @@ Those were VMs with 4 CPUs. A new VM is ready after about 30 s, and the source i
 - Never use `boat` by hand on a VM without the label `job=rewrite` (large) or `job=rewrite-sized` (the others).
   They have two labels because versions of the script from before the sizes take every VM with the first one for large.
 - At the end of the whole job nothing may be left with either label: `dev boat-run --stop --all`, then
-  `boat list --all --label job=rewrite` and the same with `job=rewrite-sized` must both be empty. Then remove the saved VMs:
-  `boat snapshot rm rewrite-base-1`, and `-2`.
+  `boat list --all --label job=rewrite` and the same with `job=rewrite-sized` must both be empty.
 
 ## Shared databases
 | | Address | Login | Image |

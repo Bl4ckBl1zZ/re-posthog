@@ -7,8 +7,6 @@
 #   boat-run --status    the VMs, their jobs and end times, who waits, the hours used
 #   boat-run --usage [2026-12-23]   what the jobs of each lane took, in all or on that
 #                        day, and if a smaller VM would do
-#   boat-run --base <worktree>   build master there on a VM of its own, and save the VM.
-#                        New VMs of all sizes start from the last one saved.
 #   boat-run --stop      delete the idle VMs
 #   boat-run --stop --all   delete all; refused while a job runs or waits
 #   boat-run --watch     deletes VMs that nobody needs; every call starts one if none runs
@@ -336,24 +334,9 @@ not_sent() {
   fail "cannot send $1, is the VM gone? See: boat-run --status"
 }
 
-# The saved VM that new ones start from has the tools, the source of master and its
-# build, and nothing else. $DIR/base names it: "<name> <commit> <time> <sum>", the sum
-# being that of the tools, since another version of them needs a new one.
-# All of /home/dev is one archive there, unpacked on each new VM. A saved VM gives its
-# files back one by one, for minutes, and swaps the folder under running programs at the
-# end. And it cuts the times of empty files to seconds, for which cargo builds anew.
-tools_sum() { cat "$here"/{boat-setup,provision.sh,compose.yaml} | sha256sum | cut -c1-16; }
-base_name() {
-  local name sum
-  read -r name _ _ sum 2>/dev/null <"$DIR/base" && [[ $sum == "$(tools_sum)" ]] && echo "$name"
-}
-
 # Create a VM, set VM and take its lock. Needs the admin lock and list_vms.
 create_vm() {
-  local id nonce cancelled='' from options=(--no-snapshots)
-  # Fixed on purpose. --no-snapshots: when its time is over nothing is kept.
-  if [[ $mode == base ]]; then options=(); fi
-  if from=$(base_name); then options+=(--from "$from"); fi
+  local id nonce cancelled=
   (($(places))) || { say "there are $((${#VMS[@]} + PENDING)) VMs already, or being created. $MAX_VMS is the limit, with $OWN of them only for small ones"; return 1; }
   limits_allow || return 1
   jq -e '.canStart and .nextStartDollars == 0' <<<"$limits" >/dev/null ||
@@ -363,18 +346,19 @@ create_vm() {
   nonce=$(date +%s)-$RANDOM$RANDOM
   echo "pending-$nonce $((HOUR[$SIZE] * TTL / 3600))" >>"$LEDGER" || { say "cannot write to $LEDGER, not starting"; return 1; }
   trap 'cancelled=1' INT TERM HUP
+  # Fixed on purpose. --no-snapshots: when its time is over nothing is kept.
   taken=$SECONDS
   (trap '' INT TERM HUP
     boat new --type "$SIZE" --no-env --ttl "$TTL" --name "rewrite-$nonce" --label "job=$(label_of "$SIZE")" \
       --label tracked=1 --label task=re-posthog \
-      --inbound boat-only "${options[@]}") >/dev/null || say "boat new failed, looking for its VM"
+      --inbound boat-only --no-snapshots) >/dev/null || say "boat new failed, looking for its VM"
   # Also when it failed: the VM may be there. This replaces the pending line.
   list_vms || true
   trap - INT TERM HUP
   [[ -z $cancelled ]] || exit 130
   id=${BY_NAME[rewrite-$nonce]:-}
   [[ -n $id ]] || { say "no new VM is listed. It counts as one until it shows up, or for an hour"; return 1; }
-  say "created the $SIZE VM $id for up to $((TTL / 60)) minutes${from:+, from $from}"
+  say "created the $SIZE VM $id for up to $((TTL / 60)) minutes"
   usable "$id" || { say "VM $id is '${STATE[$id]}'. Remove it with: boat-run --stop"; return 1; }
   lock_vm "$id" || return 1
   VM=$id
@@ -383,11 +367,7 @@ create_vm() {
 # prepare_vm [--start]: check that VM answers and is set up, or set it up.
 prepare_vm() {
   local code=0
-  # From a saved VM: it unpacks while the source is sent. The job waits for `ready`.
-  vm_exec 'cd /opt/rewrite 2>/dev/null || exit 1
-    if [[ -e ready ]]; then exit 0; fi
-    [[ -e home.tar.zst ]] || exit 1
-    systemctl is-active -q boat-unpack || systemd-run --quiet --unit=boat-unpack --collect bash /opt/rewrite/unpack' 30 || code=$?
+  vm_exec 'test -e /opt/rewrite/ready' 30 || code=$?
   ((code)) || return 0
   if ((code != 1)); then say "VM $VM does not answer"; return 1; fi
   if [[ ${1:-} != --start ]]; then say "VM $VM is not set up, run boat-run --start"; return 1; fi
@@ -451,7 +431,6 @@ acquire() {
   list_vms || { not_now; return 1; }
   next_list=$((SECONDS + 30)) free=0
   for id in "${MINE[@]}"; do
-    [[ $mode != base ]] || break
     usable "$id" || continue
     if grep -qsx "$LANE" "$DIR/$id/lanes"; then built+=("$id"); else other+=("$id"); fi
   done
@@ -640,7 +619,6 @@ if [[ ${1:-} != in-scope ]]; then
   exit "$code"
 fi
 [[ $(cat /run/boat-job.now) == "$num" ]] || exit 130
-while [[ ! -e /opt/rewrite/ready ]] && systemctl is-active -q boat-unpack; do sleep 0.5; done
 [[ -e /opt/rewrite/ready ]] || { echo "boat-run: the VM is not set up, run boat-run --start" >&2; exit 3; }
 as_dev() { sudo -H -u dev env -i HOME=/home/dev USER=dev LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin "$@"; }
 exports=$(as_dev dev lane-env "$spec")
@@ -765,48 +743,7 @@ start_watch() {
   setsid "$here/boat-run" --watch </dev/null >>"$DIR/watch.log" 2>&1 5>&- 6>&- 8>&- 9>&- &
 }
 
-# save_base: replace the saved VM by this one, which has just built master.
-save_base() {
-  local commit name
-  # Without the databases: their folders would come back while they run. Programs of over
-  # 20 MB are the linked tests, 13 of the 21 GB, and quick to link again. The libraries stay.
-  # --format=posix keeps the fractions of a second.
-  # shellcheck disable=SC2016
-  vm_exec 'set -eo pipefail
-    cat >/opt/rewrite/unpack <<"END"
-set -eo pipefail
-cd /opt/rewrite
-rm -rf /home/dev
-install -d -o dev -g dev /home/dev /home/dev/.cache /home/dev/.cache/sccache /home/dev/state
-( zstd -dc home.tar.zst | tar -x -C /home ) & files=$!
-as_dev() { sudo -H -u dev env -i HOME=/home/dev USER=dev PATH=/usr/local/bin:/usr/bin:/bin "$@"; }
-as_dev dev shared up || for _ in {1..30}; do if as_dev dev shared status; then break; fi; sleep 2; done
-as_dev dev shared status
-wait "$files"
-systemctl start rewrite-sccache
-rm -f home.tar.zst
-touch ready
-END
-    sudo -H -u dev env -i HOME=/home/dev USER=dev PATH=/usr/local/bin:/usr/bin:/bin dev shared down
-    docker volume ls -q | grep "^rewrite-" | xargs -r docker volume rm >/dev/null
-    systemctl stop rewrite-sccache
-    cd /home/dev/lanes/vm/target
-    rm -rf debug/incremental; find debug -type f -perm -u+x -size +20M ! -name "*.so" -delete
-    cd /home; find dev/lanes -mindepth 1 -maxdepth 1 ! -name vm -delete
-    tar -c --format=posix --exclude=dev/state --exclude=dev/.cache dev | zstd -T0 -3 -q -f -o /opt/rewrite/home.tar.zst
-    zstd -tq /opt/rewrite/home.tar.zst
-    rm -rf /home/dev /opt/rewrite/ready; sync; ls -l /opt/rewrite/home.tar.zst | cut -d" " -f5' 600 || { say "could not pack the build on $VM"; return 3; }
-  commit=$("$GIT" -C "$(wslpath -w "$FROM")" rev-parse --short=8 HEAD | tr -d '\r')
-  # Another name each time: a VM may be starting from the last one now.
-  name=rewrite-base-$(($(date +%s) / 60 % 2 + 1))
-  if [[ $name == "$(cut -d' ' -f1 "$DIR/base" 2>/dev/null)" ]]; then name=rewrite-base-$((3 - ${name##*-})); fi
-  # --exact: a plain save left out some files that were just written.
-  timeout -k 5 900 "$BOAT" --no-update --json snapshot "$VM" "$name" --exact </dev/null | grep -q '"event":"saved"' || { say "could not save $VM"; return 3; }
-  echo "$name $commit $(date +%FT%T) $(tools_sum)" >"$DIR/base.new" && mv -f "$DIR/base.new" "$DIR/base"
-  say "saved $VM as $name, with $commit"
-}
-
-usage="usage: boat-run [--size small|default|large] [--start] <lane> <worktree> -- <cmd...> | [--size S] --start [--vms N] | --status | --usage [day] | --base <worktree> | --stop [--all]"
+usage="usage: boat-run [--size small|default|large] [--start] <lane> <worktree> -- <cmd...> | [--size S] --start [--vms N] | --status | --usage [day] | --stop [--all]"
 mode=run all='' vms=1
 if [[ ${1:-} == --size ]]; then
   SIZE=${2:-}
@@ -820,7 +757,6 @@ case ${1:-} in
   --usage)
     mode=usage day=${2:-}; shift
     if [[ -n $day ]]; then shift; [[ $day =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "--usage wants a day such as 2026-12-23"; fi ;;
-  --base) mode=base; shift ;;
   --stop)
     mode=stop; shift
     if [[ ${1:-} == --all ]]; then all=1; shift; fi ;;
@@ -833,7 +769,7 @@ case ${1:-} in
       shift 2
     elif (($# == 0)); then mode=start; fi ;;
 esac
-[[ $mode == run || $mode == base || $# == 0 ]] || die "$usage"
+[[ $mode == run || $# == 0 ]] || die "$usage"
 if [[ $mode == watch ]]; then watch; exit; fi
 if [[ $mode == usage ]]; then usage "$day"; exit; fi
 
@@ -896,15 +832,6 @@ if [[ $mode == start ]]; then
   exit "$code"
 fi
 
-if [[ $mode == base ]]; then
-  [[ $# == 1 ]] || die "$usage"
-  # shellcheck disable=SC2016
-  set -- base:21000 "$1" -- bash -c 'set -e
-    if (($(du -sm "$CARGO_TARGET_DIR" 2>/dev/null | cut -f1 || echo 0) > 30000)); then rm -rf "${CARGO_TARGET_DIR:?}"; fi
-    cargo nextest run --workspace --no-run --cargo-quiet
-    cargo clippy --workspace --all-targets --quiet
-    cd web && pnpm install --frozen-lockfile --silent; sync'
-fi
 [[ $# -ge 3 ]] || die "$usage"
 [[ -z $closed ]] || die "the VM hours are used up. Use a local slot: dev run"
 spec=$1
@@ -915,11 +842,6 @@ shift 2
 if [[ $1 == -- ]]; then shift; fi
 [[ $# -ge 1 ]] || die "no command"
 check_names
-if [[ $mode == base ]]; then
-  # What is saved there goes to every later VM.
-  dirty=$("$GIT" -C "$(wslpath -w "$FROM")" status --porcelain && "$GIT" -C "$(wslpath -w "$FROM")" rev-list -1 origin/master..HEAD) || fail "cannot ask git about $FROM"
-  [[ -z $dirty ]] || fail "only the source of master is saved, without changes and new files: $FROM"
-fi
 who=$spec what=$*
 
 began=$SECONDS
@@ -973,13 +895,12 @@ trap cancel INT TERM HUP
 code=0
 wait "$child" || code=$?
 ran=$((SECONDS - began - waited - sent))
-if [[ $mode == base ]] && ((code == 0)); then save_base || code=$?; fi
 write_down "$code" ended
 say "exit $code; $SIZE VM; waited ${waited}s for a VM, sent the source in ${sent}s, ran ${ran}s, on $VM"
 # The VM is billed until it is gone, also when nobody uses it.
-if [[ $IDLE != keep || $mode == base ]]; then
+if [[ $IDLE != keep ]]; then
   admin
-  if list_vms && [[ -n ${STATE[$VM]:-} ]] && { [[ $mode == base ]] || ! still_needed; }; then ( delete_vm "$VM" ) || true; fi
+  if list_vms && [[ -n ${STATE[$VM]:-} ]] && ! still_needed; then ( delete_vm "$VM" ) || true; fi
   exec 6>&-
 fi
 track

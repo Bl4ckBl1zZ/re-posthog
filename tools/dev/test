@@ -463,9 +463,6 @@ case $1 in
     was=$(cat "$B/up/$2")
     "$B/up.sh" "$2" 3600 idle "$(jq -r .type <<<"$was")" "$(jq -r .labels.job <<<"$was")" ;;
   delete) rm -- "${B:?}/up/${3:?}" ;;
-  snapshot)
-    [[ ! -e $B/bad-save ]] || exit 1
-    echo '{"event":"saved"}' ;;
   exec)
     if [[ -e $B/dead-$2 ]]; then exit 1; fi
     V=$B/vm-$2
@@ -492,8 +489,6 @@ case $1 in
       if [[ -e $B/bad-setup ]]; then script='exit 1'; else script="touch $V/ready"; fi
     fi
     if [[ $script == num=* && -e $B/slow-start ]]; then touch "$B/starting"; sleep 2; fi
-    # Saving a build would touch the databases of this machine.
-    if [[ $script == *home.tar.zst*shared\ down* ]]; then echo packed >>"$B/built"; script=true; fi
     file=$(mktemp "$B/script.XXXXXX")
     unit=$(basename "$B")$(cat "$B/unit")-${2#bx_}
     sed "s#df -m --output=avail /#cat $B/room-$2#g; s#/tmp/#$V/#g; s#/run/boat-job#$V/job#g; s#/opt/rewrite#$V#g; s#/home/dev/lanes#$V/lanes#g
@@ -528,7 +523,6 @@ case \\\$1 in
   lane-db) if [[ -e $B/slow-db ]]; then exec sleep 67.$run_id; fi ;;
 esac
 DEV
-  cp "$B/tool" "$B/vm-\$1/bin/cargo"; cp "$B/tool" "$B/vm-\$1/bin/pnpm"
   chmod 755 "$B/vm-\$1/bin/"*
   echo 50000 >"$B/room-\$1"
 fi
@@ -536,8 +530,6 @@ echo "{\"id\":\"\$1\",\"name\":\"\${6:-other}\",\"state\":\"\${3:-idle}\",\"type
 mv "$B/new-\$1" "$B/up/\$1"
 END
   echo "-zz-test-$run_id" >"$B/unit"
-  # shellcheck disable=SC2016
-  printf '#!/bin/sh\necho "$(basename "$0") $1" >>%s\n' "$B/built" >"$B/tool"
   chmod 755 "$tmp" "$B/boat" "$B/up.sh"
 }
 # A VM of ours that is set up.
@@ -917,34 +909,6 @@ END
   equal "boat-track: and its end when it comes" "$(tail -n +6 "$log" | jq -r '"\(.event) \(.id) \(.dollars)"')" "delete bx_run 0.001"
 }
 
-# The saved VM that new ones start from.
-t_boat_base() {
-  local B tree
-  boat_repo boatbs
-  fake_boat boatbase
-  mkdir "$tree/web"; echo x >"$tree/web/keep"
-  (cd "$tree" && win_git add -A && win_git -c user.name=t -c user.email=t@example.com commit -qm one && win_git update-ref refs/remotes/origin/master HEAD)
-  boat_vm bx_a
-  echo new >"$tree/new"
-  equal "boat-run: --base saves only the source of master" "$(boat_code --base "$tree") $(grep -c 'only the source of master' "$B/out") $(grep -Ec '^(new|exec)' "$B/log")" "3 1 0"
-  rm -- "${tree:?}/new"
-  touch "$B/bad-save"
-  equal "boat-run: --base that cannot save keeps the old one" "$(BOAT_RUN_TEST_CREATE=1 boat_code --base "$tree") $(cat "$B/base" 2>/dev/null) $(ls "$B/up")" "3  bx_a"
-  rm -- "${B:?}/bad-save" "${B:?}/built"; : >"$B/log"
-  equal "boat-run: --base builds master on a new VM, saves it and deletes it" \
-    "$(BOAT_RUN_TEST_CREATE=1 boat_code --base "$tree") $(xargs <"$B/built") $(cut -d' ' -f1 "$B/base" | grep -Ec '^rewrite-base-[12]$') $(ls "$B/up")" \
-    "0 cargo nextest cargo clippy pnpm install packed 1 bx_a"
-  equal "boat-run: that VM can be saved" "$(grep '^new' "$B/log" | grep -c no-snapshots) $(grep -c '^snapshot .* --exact' "$B/log")" "0 1"
-  boat_run --stop --all 2>/dev/null; : >"$B/log"
-  equal "boat-run: new VMs start from it, and cannot be saved" \
-    "$(boat_code --size small --start) $(grep '^new' "$B/log" | grep -c -- "--no-snapshots --from $(cut -d' ' -f1 "$B/base")")" "0 1"
-  boat_run --stop --all 2>/dev/null; : >"$B/log"
-  sed -i 's/ [^ ]*$/ othertools/' "$B/base"
-  equal "boat-run: but not with other tools than ours" "$(boat_code --size small --start) $(grep '^new' "$B/log" | grep -c -- '--from')" "0 0"
-  boat_run --stop --all 2>/dev/null
-  boat_clean
-}
-
 # Limits with several callers at once.
 t_boat_parallel() {
   local B tree i pid pids=()
@@ -1258,7 +1222,7 @@ t_boat_hidden() {
 }
 
 # Each can be run alone too: dev test boat_choice
-t_boat() { t_boat_limits & t_boat_jobs & t_boat_cancel & t_boat_choice & t_boat_sizes & t_boat_track & t_boat_base & t_boat_parallel & t_boat_dead & t_boat_pending & t_boat_flaky & t_boat_disk & t_boat_first & t_boat_room & t_boat_hidden & wait; }
+t_boat() { t_boat_limits & t_boat_jobs & t_boat_cancel & t_boat_choice & t_boat_sizes & t_boat_track & t_boat_parallel & t_boat_dead & t_boat_pending & t_boat_flaky & t_boat_disk & t_boat_first & t_boat_room & t_boat_hidden & wait; }
 
 t_static() {
   local out
