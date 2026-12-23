@@ -59,11 +59,6 @@ impl Limits {
         if self.timeout >= Self::default().timeout && query.reads_whole_json() {
             self.timeout = JSON_TIMEOUT.max(self.timeout);
         }
-        if query.sessions {
-            // The sessions of half a year fill much of the memory in a join, so groups go to the
-            // disk sooner.
-            self.spill_bytes /= 2;
-        }
         self
     }
 

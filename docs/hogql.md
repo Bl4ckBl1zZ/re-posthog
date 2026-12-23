@@ -257,6 +257,37 @@ endpoint, with the fields and results of PostHog. The code is in `crates/query/s
 If the client closes the connection, ClickHouse stops the query, unless another
 client waits for the same one.
 
+### Insights over 90 million events
+
+Half a year with 500,000 persons and 7.5 million sessions, ClickHouse with 2 CPUs and 2 GB
+(`tools/test/insight-speed`), measured on 23 December. One question at a time. The machines
+differ in speed, so only compare times within one line.
+
+| Insights | 30 days | 180 days | Memory at most | Commit |
+|---|---|---|---|---|
+| Trends | 0.1 to 4.9 s | 0.2 to 24 s | 581 MB | 5f0d368c |
+| Funnels | 5 to 15 s | 14 to 39 s | 534 MB | 5f0d368c |
+| Retention | 1.4 to 11 s | 4 to 22 s | 400 MB | 5f0d368c |
+| Lifecycle and stickiness | 1.4 to 7 s | 5 to 14 s | 320 MB | 5f0d368c |
+| Paths | 7 to 13 s | 24 to 63 s | 527 MB | 5f0d368c |
+| Trends by a property of the session | 4.3 s | 55 s | 435 MB | 575ad6ec |
+| Retention by a property of the session | 10.6 s | 139 s | 696 MB | 575ad6ec |
+
+The last two with other settings, on the machine of their two lines (one run each):
+
+| | Trends, 30 days | Retention, 30 days | Trends, 180 days | Retention, 180 days |
+|---|---|---|---|---|
+| Groups go to the disk at 150 MB | 4.3 s | 10.6 s | 55 s, 435 MB | 139 s, 696 MB |
+| At 300 MB, as other queries | 2.6 s | 5.0 s | 21 s, 427 MB | 58 s, 491 MB |
+| 150 MB, `LowCardinality` | | | 21 s, 384 MB | 50 s, 599 MB |
+| 150 MB, `grace_hash` | | | 21 s, 217 MB | 48 s, 497 MB |
+| 150 MB, both | 3.1 s | 7.1 s | 22 s, 198 MB | 63 s, 313 MB |
+| 150 MB, `full_sorting_merge` | | | 41 s, 433 MB | fails for memory |
+
+150 MB brought nothing, so sessions have the limit of all queries again. In both ranges it was
+measured first, when less was in the memory of Linux, so a part of the difference can come from
+that. `grace_hash` with `LowCardinality` needs the least memory, if it is ever too little.
+
 ## The newest events
 
 `SELECT ... FROM events [WHERE ...] ORDER BY timestamp DESC LIMIT n` is what people type first. It does

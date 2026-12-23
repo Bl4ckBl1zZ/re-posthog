@@ -63,8 +63,6 @@ pub struct Compiled {
     /// Generated names and what they stand for, to translate messages.
     pub(crate) labels: Vec<(Name, String)>,
     whole_json: bool,
-    /// Whether events are joined to their sessions, which takes much memory.
-    pub(crate) sessions: bool,
     /// A missing value is found in a subquery that has one, as in PostHog.
     pub(crate) finds_null: bool,
 }
@@ -86,7 +84,6 @@ impl Compiled {
             limit: None,
             labels: vec![],
             whole_json: false,
-            sessions: false,
             finds_null: false,
         }
     }
@@ -112,7 +109,6 @@ fn compile_here(query: &ast::Query, env: &Environment, options: &Options) -> Res
             made: 0,
             labels: vec![],
             whole_json: false,
-            sessions: false,
             finds_null: false,
             own_columns: options.own_columns,
         },
@@ -130,7 +126,6 @@ fn compile_here(query: &ast::Query, env: &Environment, options: &Options) -> Res
         params,
         labels,
         whole_json,
-        sessions,
         finds_null,
         ..
     } = compiler.shared;
@@ -142,7 +137,6 @@ fn compile_here(query: &ast::Query, env: &Environment, options: &Options) -> Res
         limit,
         labels,
         whole_json,
-        sessions,
         finds_null,
     })
 }
@@ -955,7 +949,6 @@ impl Compiler<'_> {
                 made: 0,
                 labels: vec![],
                 whole_json: false,
-                sessions: false,
                 finds_null: false,
                 own_columns: false,
             };
