@@ -440,11 +440,8 @@ async fn small_values_of_an_ai_event_do_not_fill_the_memory() {
 /// The same with more than a million different names, which are looked up in a map.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn many_names_of_an_ai_event_do_not_fill_the_memory() {
-    // The list is gone before anything is measured.
-    let names = {
-        let names: Vec<_> = (0..1_250_000).map(|n| format!("\"{n:x}\":0")).collect();
-        names.join(",")
-    };
+    let names: Vec<_> = (0..1_250_000).map(|n| format!("\"{n:x}\":0")).collect();
+    let names = names.join(",");
     for place in ["$set", "$set_once", "$unset", "$groups", ""] {
         println!("{place}");
         let world = world(|_| {}).await;
@@ -457,32 +454,6 @@ async fn many_names_of_an_ai_event_do_not_fill_the_memory() {
         assert!(peak < 450, "{place}: {peak} MB");
         assert_eq!(stored(&world.context, &world.team).await.len(), 1);
     }
-}
-
-/// The process ends four times at the same point. Returns how often the batch was then found
-/// unfinished.
-async fn repeats_at(point: usize) -> u64 {
-    let (world, persons) = mixed_world().await;
-    for _ in 0..4 {
-        drain_until_crash(&world.context, fast(), point).await;
-    }
-    let file = world.context.config.data_dir.join("ingest/repeats");
-    let count = std::fs::read(file).ok().map_or(0, |json| {
-        let json: Value = serde_json::from_slice(&json).unwrap();
-        json["count"].as_u64().unwrap()
-    });
-    drain(&world.context, fast()).await;
-    check_mixed(&world, &persons).await;
-    count
-}
-
-/// From the third start on it goes on with less in memory, and all of it comes out the same.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_batch_with_which_the_process_ends_again_and_again() {
-    let points = futures::stream::iter((2..60).step_by(4));
-    let counts: Vec<u64> = points.map(repeats_at).buffer_unordered(6).collect().await;
-    println!("{counts:?}");
-    assert!(counts.iter().any(|count| *count >= 2), "{counts:?}");
 }
 
 /// Changes that stay a text until their person is worked on, between others of the same person.

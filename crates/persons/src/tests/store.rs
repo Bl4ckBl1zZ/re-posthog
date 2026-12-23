@@ -785,39 +785,6 @@ async fn persons_with_large_changes_are_saved_in_parts() {
     setup.finish().await;
 }
 
-/// After the process ended again and again with a batch.
-#[tokio::test]
-async fn careful_calls_change_the_same_with_less_in_memory() {
-    let setup = Setup::new().await;
-    add_large_persons(&setup, 40).await;
-    let changes = |n: i32| -> Vec<_> {
-        let ids = (1..=40).map(|id| format!("p{id}"));
-        ids.map(|id| change(&id, n.into(), json!({"n": n})))
-            .collect()
-    };
-    let mut steps = vec![];
-    for (n, mut room) in [(1, Room::default()), (2, Room::careful())] {
-        let (store, taken) = setup.store.counting();
-        let (token, changes) = (n.to_string(), changes(n));
-        let results = store.apply_within(setup.team(), &token, changes.clone(), &mut room);
-        let results = results.await.unwrap();
-        steps.push(taken.load(std::sync::atomic::Ordering::SeqCst));
-        let shown = |result: &&PersonResult| result.properties.contains_key("text");
-        let shown = results.iter().filter(shown).count();
-        let expected = if room.is_careful { 10..20 } else { 40..41 };
-        assert!(expected.contains(&shown), "{shown}");
-        for id in ["p1", "p40"] {
-            assert_eq!(setup.now(id).await.unwrap().1["n"], n);
-        }
-        // A repeat shows what it showed the first time, whatever the room is now.
-        let mut room = Room::careful();
-        let again = store.apply_within(setup.team(), &token, changes, &mut room);
-        assert_eq!(again.await.unwrap(), results);
-    }
-    assert!(steps[1] > 2 * steps[0], "{steps:?}");
-    setup.finish().await;
-}
-
 /// Nobody reads it, but its merge counts, and so do the changes around it.
 #[tokio::test]
 async fn a_change_that_is_too_large_to_be_read_still_merges() {

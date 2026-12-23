@@ -82,11 +82,6 @@ impl PersonStore for PgPersons {
         room: &mut Room,
     ) -> Result<Vec<PersonResult>, ApiError> {
         let changes: Vec<_> = changes.into_iter().map(clean_change).collect();
-        let part_bytes = match room.is_careful {
-            // Not less: it must not take so long that the process ends before it is done.
-            true => (self.part_bytes / 8).max(1),
-            false => self.part_bytes,
-        };
         let mut work = self.begin(team).await?;
         work.room = room.clone();
         work.steps.next(&mut work.transaction).await;
@@ -98,12 +93,12 @@ impl PersonStore for PgPersons {
         .fetch_optional(&mut *work.transaction)
         .await?;
         if let Some(stored) = stored {
-            return again(work, &stored, &changes, part_bytes, room).await;
+            return again(work, &stored, &changes, self.part_bytes, room).await;
         }
 
         let needs: Vec<_> = changes.iter().map(needs).collect();
         let mut results = Vec::with_capacity(changes.len());
-        let mut parts = Parts::new(part_bytes);
+        let mut parts = Parts::new(self.part_bytes);
         while let Some(part) = parts.load(&mut work, &needs).await? {
             results.extend(changes[part].iter().map(|change| match change.unread {
                 None => work.apply(change),
