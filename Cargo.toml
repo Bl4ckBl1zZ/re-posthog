@@ -155,6 +155,8 @@ opt-level = 3
 opt-level = 3
 
 [profile.release]
-lto = "thin"
-codegen-units = 1
+# Sixteen parts side by side and no optimising across crates: the image is built in minutes, not in
+# up to 45, of which 32 went into the last step with "thin" and 1.
+lto = false
+codegen-units = 16
 strip = "symbols"

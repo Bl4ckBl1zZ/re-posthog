@@ -16,7 +16,7 @@ jobs=(amd64 arm64 programs speed web tests1 tests2 tests3 tests4 tests5)
 # A lane for each, because each has its own VM.
 port() { case $1 in amd64) echo 27100 ;; arm64) echo 27200 ;; programs) echo 27300 ;; speed) echo 27400 ;; web) echo 27500 ;; tests1) echo 27600 ;; tests2) echo 27700 ;; tests3) echo 27800 ;; tests4) echo 28100 ;; tests5) echo 28200 ;; *) echo "no such job: $1" >&2; return 2 ;; esac; }
 lane() { if [[ $1 == tests5 ]]; then echo roundtests; else echo "round$1"; fi; }
-size() { if [[ $1 == web ]]; then echo small; else echo default; fi; }
+size() { case $1 in web) echo small ;; amd64 | arm64) echo large ;; *) echo default ;; esac; }
 
 # A new crate gets into tests3 by itself.
 server_tests() { # part
@@ -56,7 +56,7 @@ on_vm() { # job commit
     amd64 | arm64)
       [[ $job == amd64 || -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]] ||
         docker run --privileged --rm "$(sed -n 's/^BINFMT=//p' tools/dev/provision.sh)" --install arm64 > /dev/null
-      PLACES=yes COMMIT=$commit BUILD_MEMORY=7g BUILD_JOBS=4 SMOKE_PORT=22489 tools/release "$job" > "$out/log" 2>&1 || { tail -60 "$out/log"; return 1; }
+      PLACES=yes COMMIT=$commit BUILD_MEMORY=14g BUILD_JOBS=8 SMOKE_PORT=22489 tools/release "$job" > "$out/log" 2>&1 || { tail -60 "$out/log"; return 1; }
       grep -aE '^==>|^image' "$out/log"
       # Only with a test. tools/release does not test what cannot run.
       [[ $(docker image inspect -f '{{index .Config.Labels "tested"}}' "analytics:$job-tested") == yes ]]
