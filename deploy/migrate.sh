@@ -105,10 +105,11 @@ migrate() {
   if [[ $(inspect "$id" '{{.State.OOMKilled}}') == true ]]; then
     warn "the command needed more than $memory MB. Set MIGRATE_MEMORY_MB in $settings higher and start it again: it goes on where it was"
   fi
-  # Nothing reads the old instance after this, so its passwords must not stay either.
-  if [[ $1 == close && $code == 0 ]]; then
+  # Nothing reads the old instance after this, so its passwords must not stay either. Help ends with 0 too.
+  if [[ $1 == close && $code == 0 && " $* " != *' --help '* && " $* " != *' -h '* ]]; then
     forget_migration "$id"
-    say "the container with the passwords of the old instance is removed. They are still in $settings: delete it"
+    say "the container with the passwords of the old instance is removed"
+    if [[ -f $settings ]]; then say "they are still in $settings: delete it"; fi
   fi
   exit "$code"
 }

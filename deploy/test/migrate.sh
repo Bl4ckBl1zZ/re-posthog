@@ -74,8 +74,19 @@ check 'the folder for files is closed to others'
 
 # Its container has the passwords of the old instance. Until `close`, `log` needs it.
 [[ -n $(docker ps -aq --filter "label=analytics.migrate=$COMPOSE_PROJECT_NAME") ]] || fail 'the container of the last command is gone'
+# Help is no `close`, with the file or without it. Else it tells people to delete what they still need.
+quietly analytics migrate close --help
+if grep -q 'delete it' "$WORK/out"; then cat "$WORK/out"; fail 'help says to delete the settings'; fi
+quietly analytics migrate close -h
+if grep -q 'delete it' "$WORK/out"; then cat "$WORK/out"; fail 'help says to delete the settings'; fi
+mv "$settings" "$settings.away"
+quietly analytics migrate close --help
+if grep -qE 'delete it|/dev/null' "$WORK/out"; then cat "$WORK/out"; fail 'help names a file to delete'; fi
+mv "$settings.away" "$settings"
+[[ -n $(docker ps -aq --filter "label=analytics.migrate=$COMPOSE_PROJECT_NAME") ]] || fail 'help removed the container of the last command'
 quietly analytics migrate close
+grep -qF "still in $settings: delete it" "$WORK/out" || { cat "$WORK/out"; fail 'close does not say where the passwords still are'; }
 [[ -z $(docker ps -aq --filter "label=analytics.migrate=$COMPOSE_PROJECT_NAME") ]] || fail 'the container is still there after close'
-grep -q 'command close' "$DIR"/migrate-*-close.log || fail 'the log of close is gone'
-[[ $(stat -c %a "$DIR"/migrate-*-close.log) == 600 ]] || fail 'the log of close is readable by others'
+grep -qx 'command close' "$DIR"/migrate-*-close.log || fail 'the log of close is gone'
+[[ -z $(find "$DIR" -maxdepth 1 -name 'migrate-*-close.log' ! -perm 600) ]] || fail 'the log of close is readable by others'
 check 'close leaves no passwords of the old instance in a container'
