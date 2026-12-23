@@ -622,6 +622,34 @@ impl Plan<'_> {
                         .join(", ")
                 )
             }
+            Order::Unordered if may_overlap(series) => {
+                // As in PostHog, an event counts for one step only: of those that it fits, for
+                // the one that has waited the longest. So the same step twice needs two events.
+                // `state` has the times of the events of each step, and the most steps so far.
+                let all = "arraySort(groupArray(tuple(events_of.tick, events_of.steps)))";
+                let nothing = "arraySlice(groupArray(events_of.tick), 1, 0)";
+                let last = "arrayElement(kept, s + 1)";
+                let oldest = format!(
+                    "arraySort(s -> if(empty({last}), 0, arrayElement({last}, -1)), event.2)[1]"
+                );
+                let next = format!(
+                    "arrayMap((times, step) -> if(step = {oldest} + 1, \
+                     arrayPushBack(times, event.1), times), kept, arrayEnumerate(kept))"
+                );
+                let kept = format!(
+                    "arrayMap(times -> arrayFilter(t -> t + {span} >= event.1, times), state.1)"
+                );
+                let step = format!(
+                    "arrayMap(next -> tuple(next, greatest(state.2, \
+                     arrayCount(times -> notEmpty(times), next))), \
+                     arrayMap(kept -> {next}, [{kept}]))[1]"
+                );
+                format!(
+                    "arrayFold((state, event) -> {step}, {all}, \
+                     tuple(arrayMap(i -> {nothing}, range({count})), \
+                     arrayCount(i -> i > 1, [1]))).2 - 1"
+                )
+            }
             Order::Unordered if window == 0 => {
                 let steps = (0..count).map(|index| format!("max(events_of.step_{index})"));
                 format!("{} - 1", steps.collect::<Vec<_>>().join(" + "))
@@ -788,6 +816,22 @@ fn column_of(breakdown: &Option<String>) -> &'static str {
         Some(_) => ", breakdown",
         None => "",
     }
+}
+
+/// Whether an event can fit two steps of a funnel, or a step and the exposure.
+fn may_overlap(series: &[Node]) -> bool {
+    let mut seen = vec![FLAG_CALLED, EXPOSURE];
+    series.iter().any(|node| {
+        let Node::Event(Entity {
+            event: Some(name), ..
+        }) = node
+        else {
+            return true;
+        };
+        let is_known = name.is_empty() || seen.contains(&name.as_str());
+        seen.push(name);
+        is_known
+    })
 }
 
 /// Whether what people did before can make the result more exact.

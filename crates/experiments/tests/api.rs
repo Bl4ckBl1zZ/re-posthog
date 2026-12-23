@@ -1555,3 +1555,38 @@ async fn two_changes_at_once() {
     assert_eq!(status, 409);
     assert!(clash.get("conflicting_fields").is_none());
 }
+
+/// The numbers come from PostHog's own function for funnels, for the same events.
+#[tokio::test]
+async fn an_event_counts_for_one_step() {
+    let cases: Value = serde_json::from_str(include_str!("unordered.json")).unwrap();
+    let api = Api::start().await;
+    let start = Utc::now() - Duration::days(5);
+    let made = api.create(json!({"start_date": start.to_rfc3339()})).await;
+    let at = |minutes: i64| start + Duration::hours(1) + Duration::minutes(minutes);
+    let mut rows = Vec::new();
+    for (person, events) in cases["people"].as_array().unwrap().iter().enumerate() {
+        let person = person as u32;
+        let shown = json!({"$feature_flag": "button", "$feature_flag_response": "control"});
+        rows.push(api.event(person, "$feature_flag_called", at(0), shown));
+        for event in events.as_array().unwrap() {
+            let time = at(event[1].as_i64().unwrap());
+            rows.push(api.event(person, event[0].as_str().unwrap(), time, json!({})));
+        }
+    }
+    api.insert(&rows).await;
+    for case in cases["funnels"].as_array().unwrap() {
+        let steps = case["steps"].as_array().unwrap().iter();
+        let steps: Vec<Value> = steps
+            .map(|name| json!({"kind": "EventsNode", "event": name}))
+            .collect();
+        let mut metric = json!({"metric_type": "funnel", "funnel_order_type": "unordered",
+            "series": steps});
+        if case["window"].is_number() {
+            metric["conversion_window"] = case["window"].clone();
+            metric["conversion_window_unit"] = "hour".into();
+        }
+        let answer = api.result(&made["id"], metric).await;
+        assert_eq!(answer["baseline"]["step_counts"], case["step_counts"], "{case}");
+    }
+}
