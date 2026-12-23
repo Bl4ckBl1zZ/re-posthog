@@ -110,17 +110,29 @@ What remains:
 - The first update after an upgrade of Docker Compose can replace all containers, because the new
   version may compare them in another way. It took 14 s in a test.
 
-**The gate** is an optional fourth service, a Caddy with a limit of 192 MB, usually about 20 MB. It
+**The gate** is an optional fourth service, a Caddy with a limit of 384 MB, usually about 20 MB. It
 holds requests in front of the app, and an update does not replace it.
 
     ./analytics install --gate 127.0.0.1:8001     # then let the proxy use this address
     ./analytics install --gate off                # after the proxy uses the app again
 
 Neither restarts the app, and both addresses work at the same time, so nothing is lost if the
-proxy is changed in between. `TRUSTED_PROXIES` stays as it is. It has about 1,000 connections, so
-that what it holds fits in its memory; somebody who opens more while the app is away makes others
-wait. In Dokploy, choose `deploy/compose.gate.yml` as the compose path and the service `gate` for
+proxy is changed in between. `TRUSTED_PROXIES` stays as it is. In Dokploy, choose `deploy/compose.gate.yml` as the compose path and the service `gate` for
 the domain, and leave `TRAEFIK_HOST` empty.
+
+What strangers can do to the gate, measured for 20 s with a small server in place of the app, which was also away for 10 s:
+
+| Slow connections | Memory | Others |
+|---|---|---|
+| 2,000 with 300 KB of headers | 122 MB | served within 1.3 s |
+| 600 with bodies of 1 MB | 77 MB | served within 1 s |
+| 2,000 with bodies of 60 KB | 183 MB | served within 1.1 s |
+| 4,000 without a request | 49 MB | served within 1 s |
+| Half of all these at once, and 1,000 that leave large answers | 238 MB | wait up to 20 s, as all 2,000 places are taken |
+| 2,000 that ask for 700 KB and do not take it | over 384 MB | **the gate ends**, and Docker starts it again |
+
+While the app is away, a few requests get a 502 after 10 s. A higher limit in `deploy/compose.gate.yml` helps against the
+last line.
 
 ## When the databases do not work
 
