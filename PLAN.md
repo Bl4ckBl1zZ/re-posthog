@@ -22,7 +22,7 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | F2 Charts | merged (PR 7) | charts:22100 | web/src/charts |
 | G1 Migration base and check | PR 11, fixing re-check findings (6 before copy); migration 0009 | g | crates/migrate except convert |
 | G2 Format converters | merged (PR 14) | convert:22200 | crates/migrate/src/convert |
-| H1 Reference PostHog, differential tests | PR 28 (f6d2e94), review running; later extend the traffic for each product; the filled migration source is in `/home/dev/reference` (stopped) | h | tests/reference, tests/differential, tools/test/reference |
+| H1 Reference PostHog, differential tests | PR 28, fixing 6 high review findings (could say "0 differences" without comparing); then part B: traffic for every insight type, small PRs per area; the filled migration source is in `/home/dev/reference` (stopped) | h | tests/reference, tests/differential, tools/test/reference |
 | H2 SDK, load, crash and browser tests | PR 25, review running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
 | P1 Images, install, backup | PR 12, fixed (1892bcb), re-check running | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
 | A2 Capture endpoints | PR 18, fixing re-check findings (2 high: small requests starved, windows charged in full), then short re-check of those | cap:22500 | crates/capture except disk_log |
