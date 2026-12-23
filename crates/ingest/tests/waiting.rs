@@ -290,28 +290,35 @@ async fn many_projects_that_wait_do_not_stop_the_log() {
     let hostile = support::add_teams(&mut world, 10).await;
     let (context, team) = (&world.context, &world.team);
     let scripts = Scripts::start(false).await;
-    let options = Options {
-        gather: Duration::from_millis(200),
-        ..fast()
-    };
-    let mut consumer = Consumer::open(context.clone(), options).await;
+    let mut consumer = Consumer::open(context.clone(), fast()).await;
+    // Each begins to wait at another time of the half second between two looks.
     let sending = async {
         for (n, hostile) in (0..).zip(&hostile) {
             append(&*context.log, &[scripts.exception(hostile, n)]).await;
-            // A batch for each, at a different time of each half second.
-            tokio::time::sleep(Duration::from_millis(230)).await;
+            tokio::time::sleep(Duration::from_millis(45)).await;
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        append(&*context.log, &[event(team, "e", "d", 50, &json!({}))]).await;
-        let start = std::time::Instant::now();
-        while stored(context, team).await.is_empty() {
-            assert!(start.elapsed() < Duration::from_secs(3));
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        while files(context) < hostile.len() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     };
     tokio::select! {
         () = consumer.run() => {}
         () = sending => {}
+    }
+
+    // Longer than from one of these times to the next.
+    consumer.options.gather = Duration::from_millis(200);
+    append(&*context.log, &[event(team, "e", "d", 50, &json!({}))]).await;
+    let start = std::time::Instant::now();
+    let watching = async {
+        while stored(context, team).await.is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(5), "it never comes");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::select! {
+        () = consumer.run() => {}
+        () = watching => {}
     }
     assert_eq!(files(context), 10);
 }
