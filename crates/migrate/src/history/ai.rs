@@ -3,7 +3,7 @@
 //! to the event. 8.2 of `docs/compat/migration`.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -42,10 +42,12 @@ const ANSWER_BYTES: u64 = 64 << 20;
 const EVENT_BYTES: u64 = 256 << 20;
 /// Events in one query to our own ClickHouse.
 const OURS_AT_ONCE: usize = 50;
+/// The same, fewer if they are large: here they have their files.
+const OUR_BYTES: u64 = 64 << 20;
 /// Files in memory: a conversation has the same picture in each of its events.
 const FILE_BYTES: usize = 64 << 20;
 const FILES_AT_ONCE: usize = 8;
-/// Of one event with its files, and of one file. The source takes far less in one event.
+/// Of one event with its files. The source takes far less in one event.
 const LONGEST: usize = 128 << 20;
 /// Room for the ids of traces in one query, see [`super::cost`].
 const TRACES: usize = 20_000;
@@ -449,8 +451,8 @@ impl<'a> Source<'a> {
     /// Texts of events that were copied before.
     async fn kept(&self, here: TeamId, day: &str, ids: &[Uuid]) -> Result<HashMap<Uuid, Texts>> {
         let mut found = HashMap::new();
-        for part in ids.chunks(OURS_AT_ONCE) {
-            for (id, properties) in ours(self.history, here, day, part).await? {
+        for part in our_parts(self.history, here, day, ids).await? {
+            for (id, properties) in ours(self.history, here, day, &part).await? {
                 if let Some(texts) = texts(&properties).filter(|texts| !has_pointer(texts)) {
                     found.insert(id, texts);
                 }
@@ -490,38 +492,7 @@ impl<'a> Source<'a> {
             for hash in &hashes {
                 files.entry(hash).or_insert(Err(TOO_LONG));
             }
-            let mut bare_ones = BTreeSet::new();
-            if let Ok(value) = serde_json::from_str(text) {
-                bare(&value, "", &mut bare_ones);
-            }
-            let mut whole = String::with_capacity(text.len());
-            for part in &parts {
-                match part {
-                    Ok(text) => whole.push_str(text),
-                    Err((address, pointer)) => match files.get(pointer.hash.as_str()) {
-                        Some(Ok(file)) if size + file.len() > LONGEST => {
-                            problem = problem.max(Some(TOO_LONG));
-                            whole.push_str(address);
-                        }
-                        Some(Ok(file)) => {
-                            size += file.len();
-                            // The source has no type for text that is only base64.
-                            let is_bare = pointer.mime == "application/octet-stream"
-                                || bare_ones.contains(&pointer.hash);
-                            if !is_bare {
-                                whole.push_str(&format!("data:{};base64,", pointer.mime));
-                            }
-                            whole.push_str(file);
-                        }
-                        other => {
-                            if let Some(Err(reason)) = other {
-                                problem = problem.max(Some(*reason));
-                            }
-                            whole.push_str(address);
-                        }
-                    },
-                }
-            }
+            let whole = with_files(text, &parts, &files, (&mut size, LONGEST), &mut problem);
             *text = whole;
         }
         Ok(problem)
@@ -543,7 +514,7 @@ impl<'a> Source<'a> {
         for store in &self.history.source.stores {
             let read = async {
                 match store.size(&self.bucket, &key).await? {
-                    Some(size) if size > LONGEST as u64 => Err(SourceError::TooLarge {
+                    Some(size) if size > (LONGEST / 4 * 3) as u64 => Err(SourceError::TooLarge {
                         server: store.name().to_owned(),
                     }),
                     Some(size) => store.read(&self.bucket, &key, 0..size).await.map(Some),
@@ -577,6 +548,49 @@ impl<'a> Source<'a> {
     fn files(&self) -> std::sync::MutexGuard<'_, Files> {
         self.files.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// The text with its files, as long as the event does not get longer than `most`.
+fn with_files(
+    text: &str,
+    parts: &[Result<&str, (&str, Pointer)>],
+    files: &HashMap<&str, Result<std::sync::Arc<str>, Reason>>,
+    (size, most): (&mut usize, usize),
+    problem: &mut Option<Reason>,
+) -> String {
+    let mut bare_ones = BTreeSet::new();
+    if let Ok(value) = serde_json::from_str(text) {
+        bare(&value, "", &mut bare_ones);
+    }
+    let mut whole = String::with_capacity(text.len());
+    for part in parts {
+        match part {
+            Ok(text) => whole.push_str(text),
+            Err((address, pointer)) => match files.get(pointer.hash.as_str()) {
+                Some(Ok(file)) if *size + file.len() > most => {
+                    *problem = (*problem).max(Some(TOO_LONG));
+                    whole.push_str(address);
+                }
+                Some(Ok(file)) => {
+                    *size += file.len();
+                    // The source has no type for text that is only base64.
+                    let is_bare = pointer.mime == "application/octet-stream"
+                        || bare_ones.contains(&pointer.hash);
+                    if !is_bare {
+                        whole.push_str(&format!("data:{};base64,", pointer.mime));
+                    }
+                    whole.push_str(file);
+                }
+                other => {
+                    if let Some(Err(reason)) = other {
+                        *problem = (*problem).max(Some(*reason));
+                    }
+                    whole.push_str(address);
+                }
+            },
+        }
+    }
+    whole
 }
 
 struct HexOf<'a>(&'a [u8]);
@@ -620,17 +634,66 @@ pub async fn changed(
             .into_iter()
             .map(|row| (row.id, row.properties))
             .collect();
-        let here: HashMap<Uuid, String> =
-            ours(history, here, day, part).await?.into_iter().collect();
-        for (id, there) in there {
-            let start = there.trim_end();
-            let start = start.strip_suffix('}').unwrap_or(start);
-            if here.get(&id).is_some_and(|here| !here.starts_with(start)) {
-                changed.push(id);
+        for part in our_parts(history, here, day, part).await? {
+            for (id, here) in ours(history, here, day, &part).await? {
+                let Some(there) = there.get(&id) else {
+                    continue;
+                };
+                let start = there.trim_end();
+                let start = start.strip_suffix('}').unwrap_or(start);
+                if !here.starts_with(start) {
+                    changed.push(id);
+                }
             }
         }
     }
     Ok(changed)
+}
+
+/// These events in parts that fit into memory, without those that are not here.
+async fn our_parts(
+    history: &History<'_>,
+    team: TeamId,
+    day: &str,
+    ids: &[Uuid],
+) -> Result<Vec<Vec<Uuid>>> {
+    #[derive(Deserialize)]
+    struct Row {
+        id: Uuid,
+        size: u64,
+    }
+    let mut sizes = Vec::new();
+    for part in ids.chunks(AT_ONCE) {
+        let rows = history.clickhouse.statement(
+            "SELECT uuid AS id, toUInt64(length(properties)) AS size FROM events FINAL \
+             WHERE team_id = {team:Int64} AND toDate(timestamp) = {day:Date} \
+             AND startsWith(event, '$ai_') AND uuid IN {uuids:Array(UUID)} AND version = 0",
+        );
+        let rows = rows
+            .param("team", team)
+            .param("day", day)
+            .param_array("uuids", part.iter().map(Uuid::to_string))
+            .timeout(TIMEOUT);
+        let rows: Vec<Row> = rows.rows().await?;
+        sizes.extend(rows.into_iter().map(|row| (row.id, row.size)));
+    }
+    Ok(by_size(&sizes, OUR_BYTES))
+}
+
+fn by_size(sizes: &[(Uuid, u64)], most: u64) -> Vec<Vec<Uuid>> {
+    let mut parts: Vec<Vec<Uuid>> = Vec::new();
+    let mut bytes = 0;
+    for (id, size) in sizes {
+        bytes += size;
+        match parts.last_mut() {
+            Some(part) if bytes <= most && part.len() < OURS_AT_ONCE => part.push(*id),
+            _ => {
+                parts.push(vec![*id]);
+                bytes = *size;
+            }
+        }
+    }
+    parts
 }
 
 /// Properties of events that were copied.
@@ -829,20 +892,18 @@ impl Source<'_> {
             };
             at += part.len();
             let uuids: Vec<Uuid> = part.iter().map(|(uuid, _)| *uuid).collect();
-            let here: BTreeMap<Uuid, String> = ours(self.history, here, day, &uuids)
-                .await?
-                .into_iter()
-                .collect();
-            for uuid in uuids {
-                // Expired since.
-                let Some(there) = there.get(&uuid) else {
-                    continue;
-                };
-                let here = here.get(&uuid).and_then(|properties| texts(properties));
-                if !is_same(there, &here.unwrap_or_default()) {
-                    differ.push(uuid);
+            let mut same = BTreeSet::new();
+            for part in our_parts(self.history, here, day, &uuids).await? {
+                for (uuid, properties) in ours(self.history, here, day, &part).await? {
+                    let here = texts(&properties).unwrap_or_default();
+                    if there.get(&uuid).is_some_and(|there| is_same(there, &here)) {
+                        same.insert(uuid);
+                    }
                 }
             }
+            // One that is not in `there` has expired since.
+            let differs = |uuid: &Uuid| there.contains_key(uuid) && !same.contains(uuid);
+            differ.extend(uuids.into_iter().filter(differs));
         }
         Ok(differ)
     }
@@ -877,6 +938,38 @@ mod tests {
         assert_eq!(super::texts(r#"{"other":"$ai_input"}"#), None);
         assert!(is_same(&texts, &texts));
         assert!(!is_same(&texts, &none()));
+    }
+
+    #[test]
+    fn one_file_many_times_does_not_fill_the_memory() {
+        let address = format!("phaiblob://v1/sha256/{HASH}?mime=image%2Fpng&size=3");
+        let raw = format!("[{}]", vec![format!("\"{address}\""); 1000].join(","));
+        let parts = split(&raw);
+        let file: std::sync::Arc<str> = "x".repeat(10_000).into();
+        let files = HashMap::from([(HASH, Ok(file))]);
+        let (mut size, mut problem) = (raw.len(), None);
+        let most = raw.len() + 55_000;
+        let whole = with_files(&raw, &parts, &files, (&mut size, most), &mut problem);
+        assert_eq!(problem, Some(TOO_LONG));
+        assert_eq!(whole.matches("base64,xxx").count(), 5);
+        assert_eq!(whole.matches(&address).count(), 995);
+        assert!(serde_json::from_str::<IgnoredAny>(&whole).is_ok());
+        // With room for all of them nothing is left out.
+        let (mut size, mut problem) = (raw.len(), None);
+        let whole = with_files(&raw, &parts, &files, (&mut size, usize::MAX), &mut problem);
+        assert_eq!((whole.matches("base64,xxx").count(), problem), (1000, None));
+    }
+
+    #[test]
+    fn large_events_are_read_in_small_parts() {
+        let ids: Vec<Uuid> = (0..120).map(Uuid::from_u128).collect();
+        let sizes = |size: u64| ids.iter().map(|id| (*id, size)).collect::<Vec<_>>();
+        for (size, count) in [(1, 3), (10, 12), (99, 120), (5000, 120)] {
+            let parts = by_size(&sizes(size), 100);
+            assert_eq!(parts.len(), count, "{size}");
+            assert_eq!(parts.concat(), ids);
+        }
+        assert!(by_size(&[], 100).is_empty());
     }
 
     #[test]
