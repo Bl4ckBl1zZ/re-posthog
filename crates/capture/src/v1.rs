@@ -29,7 +29,7 @@ use serde_json::error::Category;
 use serde_json::value::RawValue;
 use uuid::Uuid;
 
-use crate::body::{self, BodyError, Buffer, Encoding, Format, receive};
+use crate::body::{self, BodyError, Buffer, Encoding, Unpacked, receive};
 use crate::http::{self, OVERLOADED};
 use crate::intake::{Hold, Intake, MAX_EVENTS, Refused};
 use crate::json::{self, Object};
@@ -632,16 +632,29 @@ pub async fn handle(context: Context, intake: Arc<Intake>, request: Request) -> 
         }
     };
     let result = async {
-        let format = Format::Is(head.encoding);
-        let received = receive(&intake, body, format, SENT_BYTES, DECODED_BYTES).await?;
-        let (text, place) = (received.buffer, received.place);
-        if text.as_slice().is_empty() && head.encoding == Encoding::Identity {
+        let received = receive(&intake, body, SENT_BYTES).await?;
+        let encoding = head.encoding;
+        if received.buffer.as_slice().is_empty() && encoding == Encoding::Identity {
             return Err(Error::bad("empty_body", "request body is empty"));
         }
         let stored = store::finish(async move {
-            let _place = place;
-            let size = text.as_slice().len();
-            let done = store::compute(&intake, size, false, move || prepare(text, &head)).await;
+            let _place = received.place;
+            let unpacked = body::unpack(encoding, received.buffer)?;
+            let need = match &unpacked {
+                Unpacked::Now(_) => None,
+                Unpacked::Later { size, .. } => Some(store::events_need(*size)),
+            };
+            let work = move || {
+                let text = match unpacked {
+                    Unpacked::Now(text) => text,
+                    Unpacked::Later { body, .. } if encoding == Encoding::Identity => body,
+                    Unpacked::Later { body, .. } => {
+                        body::decompress(encoding, &body, DECODED_BYTES)?
+                    }
+                };
+                prepare(text, &head)
+            };
+            let done = store::compute(&intake, need, work).await;
             let prepared = done.unwrap_or_else(|| Err(Error::unavailable()))?;
             Ok(store_all(&context, prepared).await)
         });

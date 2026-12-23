@@ -15,12 +15,12 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use uuid::Uuid;
 
-use crate::body::{self, Buffer, Encoding, Format, receive};
+use crate::body::{self, Buffer, receive};
 use crate::fields::{self, Fields, Node, ParseError};
 use crate::http::{self, Reject};
 use crate::intake::{Hold, Intake, MAX_EVENTS};
 use crate::json;
-use crate::payload::{self, Query};
+use crate::payload::{self, Payload, Query};
 use crate::properties::{clean_id, id_text, new_uuid};
 use crate::store;
 use crate::timestamp::{Times, parse_sent_at};
@@ -29,6 +29,9 @@ use crate::v0::DECODED_BYTES;
 const SENT_BYTES: usize = 25 * 1024 * 1024;
 /// posthog-js can nest 100 levels of a page, and each needs two of JSON.
 const MAX_DEPTH: usize = 256;
+/// The text and the items; later the items and the record, which can have twice the
+/// capacity it needs.
+const COPIES: usize = 3;
 /// PostHog's limit, in bytes. Consumers write it in front of every item.
 const MAX_WINDOW_ID: usize = 1024;
 /// PostHog's limit for the items of one record.
@@ -76,12 +79,7 @@ pub async fn handle(context: Context, intake: Arc<Intake>, request: Request) -> 
     }
 
     let result = async {
-        let format = if payload::may_stream(&head.headers, &query) {
-            Format::Detect
-        } else {
-            Format::Is(Encoding::Identity)
-        };
-        let mut received = receive(&intake, body, format, SENT_BYTES, DECODED_BYTES).await?;
+        let received = receive(&intake, body, SENT_BYTES).await?;
         let agent = http::user_agent(&head.headers).unwrap_or_default();
         let name = agent
             .split('/')
@@ -92,16 +90,15 @@ pub async fn handle(context: Context, intake: Arc<Intake>, request: Request) -> 
             sent_at: query.sent_at,
             library: name.unwrap_or("web").to_owned(),
         };
-        let place = received.place.take();
         let stored = store::finish(async move {
-            let _place = place;
-            let size = received.buffer.as_slice().len();
-            let wrapped = !payload::is_json(received.buffer.as_slice());
+            let _place = received.place;
+            let payload = Payload::new(received.buffer, &head.headers, &query, false)?;
+            let need = payload.size.map(|size| size.saturating_mul(COPIES));
             let work = move || {
-                let text = payload::decode(received, &head.headers, &query, DECODED_BYTES, false)?;
+                let text = payload::decode(payload, &head.headers, &query, DECODED_BYTES, false)?;
                 record(text, &source)
             };
-            let done = store::compute(&intake, size, wrapped, work).await;
+            let done = store::compute(&intake, need, work).await;
             let (record, _hold) = done.unwrap_or_else(|| Err(Reject::unavailable()))?;
             store::append(&context, Stream::Replay, vec![record]).await?;
             Ok(http::ok(beacon))
@@ -113,8 +110,7 @@ pub async fn handle(context: Context, intake: Arc<Intake>, request: Request) -> 
 
 fn record(text: Buffer, source: &Source) -> Result<(Bytes, Hold), Reject> {
     let mut hold = text.hold().another();
-    // For the items, and for the record, which can have twice the capacity it needs.
-    hold.grow(text.as_slice().len() * 3)?;
+    hold.grow(text.as_slice().len() * (COPIES - 1))?;
     let mut nodes = text.hold().another();
     let json = std::str::from_utf8(text.as_slice())
         .map_err(|_| Reject::decode("invalid UTF8 in request payload"))?;
@@ -126,9 +122,12 @@ fn record(text: Buffer, source: &Source) -> Result<(Bytes, Hold), Reject> {
     })?;
     let replay = captured(&root, source)?;
     drop(root);
-    drop(text);
+    // The record takes the place of the text.
+    let _text = text.into_hold();
     let record = replay.encode();
     let record = record.map_err(|_| Reject::bad("invalid event could not be processed"))?;
+    drop(replay);
+    hold.shrink_to(store::memory(&record));
     Ok((record, hold))
 }
 

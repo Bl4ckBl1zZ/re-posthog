@@ -1,12 +1,14 @@
 //! What happens to a request after its body has arrived.
 
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
 
 use app_core::context::Context;
 use app_core::log::{LogError, Stream};
 use bytes::Bytes;
+use tokio::time::timeout;
 
-use crate::intake::{DECODERS, INLINE_BYTES, Intake};
+use crate::intake::{Intake, TURNS};
 
 /// Runs `work` to its end, even if the client leaves: page unloads do that right after
 /// sending, and the request is complete. `None` if it panicked.
@@ -48,24 +50,31 @@ fn report(error: &LogError) {
     }
 }
 
-/// Runs work that needs the processor, but not on an async thread if it can take
-/// long: `body` is large, or something is `wrapped` around the JSON.
+/// Longest time until a request gets its turn. Clients wait 10 s or more, and those that
+/// have left cannot send it again.
+const TURN_TIME: Duration = Duration::from_secs(20);
+
+/// Memory for events whose text has this size: for the text, for the records with their
+/// spare capacity, and what small events need besides, which can have 32 bytes.
+pub fn events_need(text: usize) -> usize {
+    text.saturating_mul(3 + 1400 / 32)
+}
+
+/// Runs work that needs the processor. If it is known to `need` much memory, it waits
+/// for its turn, so that large requests do not take the memory from each other and all
+/// fail, and leaves the async threads. `None` if that took too long.
 pub async fn compute<T: Send + 'static>(
     intake: &Intake,
-    body: usize,
-    wrapped: bool,
+    need: Option<usize>,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
-    if body <= INLINE_BYTES && !wrapped {
+    let Some(need) = need else {
         return Some(work());
-    }
-    // The work needs up to 4 times the memory of the body. Large ones run alone, since
-    // together they would take it from each other, and all fail.
-    let turns = match body.div_ceil(1024 * 1024) {
-        0..=2 => 1,
-        3..=8 => 2,
-        _ => DECODERS,
     };
-    let _permits = intake.settings.decoding.acquire_many(turns).await.ok()?;
+    let unit = (intake.budget.working() / TURNS as usize).max(1);
+    let turns = u32::try_from(need.div_ceil(unit)).unwrap_or(TURNS);
+    let turns = turns.clamp(TURNS / 4, TURNS);
+    let turn = intake.settings.decoding.acquire_many(turns);
+    let _turn = timeout(TURN_TIME, turn).await.ok()?.ok()?;
     tokio::task::spawn_blocking(work).await.ok()
 }

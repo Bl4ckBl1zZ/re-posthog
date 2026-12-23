@@ -1,5 +1,5 @@
-//! Reads a request body and decompresses it on the way, so that a compressed body
-//! is never in memory as a whole. All buffers count against the budget.
+//! Reads and decompresses request bodies. They stay compressed until the request gets
+//! its turn. All buffers count against the budget.
 
 use std::io::{self, Write};
 use std::time::Duration;
@@ -16,6 +16,10 @@ use crate::intake::{Hold, INLINE_BYTES, Intake, Place, Refused};
 /// Enough to recognise a format and the memory that it needs.
 const HEAD_BYTES: usize = 18;
 
+/// Largest window of zstd and brotli, which is what a decoder must keep. SDKs use 2 MiB
+/// (Rust), 4 MiB (brotli) and 8 MiB (Go). Only zstd's levels above 19 use more.
+const MAX_WINDOW: u64 = 8 * 1024 * 1024;
+
 /// Time for reading the rest of a body that was refused. Without that, the client
 /// often gets a connection reset instead of the answer.
 const DRAIN: Duration = Duration::from_secs(5);
@@ -23,6 +27,17 @@ const DRAIN: Duration = Duration::from_secs(5);
 /// How long a body that is still arriving keeps its [`Place`]. A slow client then
 /// goes on without one: it must not keep others out by what it only announced.
 const PLACE_TIME: Duration = Duration::from_secs(2);
+
+/// While memory is short, a body must bring this many bytes in this time: 2 KiB/s, less
+/// than the slowest phones do. Otherwise clients that send nothing, or a byte now and
+/// then, could keep the memory for minutes.
+const PACE_TIME: Duration = Duration::from_secs(5);
+const PACE_BYTES: usize = 10 * 1024;
+
+/// How much larger a body gets if it does not tell.
+const USUAL_FACTOR: usize = 10;
+/// Deflate cannot do better.
+const MAX_FACTOR: usize = 1032;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodyError {
@@ -49,6 +64,10 @@ pub struct Buffer {
     data: Vec<u8>,
     hold: Hold,
     limit: usize,
+    /// What it will hold in the end, if that is known.
+    announced: Option<usize>,
+    /// A decoder's copy of the last output, which has up to this size.
+    window: usize,
     refused: Option<BodyError>,
 }
 
@@ -58,6 +77,8 @@ impl Buffer {
             data: Vec::new(),
             hold,
             limit,
+            announced: None,
+            window: 0,
             refused: None,
         }
     }
@@ -69,9 +90,15 @@ impl Buffer {
         }
         let capacity = self.data.capacity();
         if needed > capacity {
-            let doubled = (capacity * 2).clamp(needed.min(4096), self.limit);
-            let wanted = doubled.max(needed);
-            self.hold.grow(wanted - capacity)?;
+            let more = if capacity < 1024 * 1024 {
+                capacity
+            } else {
+                capacity / 4
+            };
+            let limit = self.announced.unwrap_or(self.limit).min(self.limit);
+            let wanted = (capacity + more).max(4096).min(limit).max(needed);
+            let window = wanted.min(self.window) - capacity.min(self.window);
+            self.hold.grow(wanted - capacity + window)?;
             self.data.reserve_exact(wanted - self.data.len());
         }
         Ok(())
@@ -99,6 +126,11 @@ impl Buffer {
 
     pub fn hold(&self) -> &Hold {
         &self.hold
+    }
+
+    /// Frees the bytes, but keeps their share of the budget for something else.
+    pub fn into_hold(self) -> Hold {
+        self.hold
     }
 }
 
@@ -152,17 +184,20 @@ impl Decoder {
                 Self::Deflate(Box::new(Decompress::new(zlib)), output)
             }
             Encoding::Brotli => {
-                output.hold.grow(1 << brotli_window_log(head))?;
+                output.hold.grow(96 * 1024)?;
+                output.window = 1 << brotli_window_log(head);
                 let writer = brotli::DecompressorWriter::new(output, 32 * 1024);
                 Self::Brotli(Box::new(writer))
             }
             Encoding::Zstd => {
                 let window = zstd_window(head).ok_or(BodyError::Corrupt)?;
-                let log = window.next_power_of_two().ilog2().max(10);
-                if log > 27 {
+                if window > MAX_WINDOW {
                     return Err(BodyError::Corrupt);
                 }
-                output.hold.grow((1 << log) + 256 * 1024)?;
+                let log = window.next_power_of_two().ilog2().max(10);
+                output.hold.grow(96 * 1024)?;
+                // And a block of input.
+                output.window = (1 << log) + 128 * 1024;
                 let corrupt = |_| BodyError::Corrupt;
                 let mut decoder = zstd::stream::raw::Decoder::new().map_err(corrupt)?;
                 let limit = DParameter::WindowLogMax(log);
@@ -279,6 +314,7 @@ impl Decoder {
             Self::Gzip(decoder) => decoder.finish().map_err(|_| BodyError::Corrupt)?,
             Self::Brotli(decoder) => decoder.into_inner().map_err(|_| BodyError::Corrupt)?,
         };
+        output.window = 0;
         output.hold.shrink_to(output.data.capacity());
         *self = Self::Done(output);
         Ok(())
@@ -299,8 +335,7 @@ fn zstd_step(
     Ok((input.pos(), output.pos(), hint))
 }
 
-/// Size of the window, which the decoder allocates before it reads any data
-/// (RFC 8878, 3.1.1.1).
+/// Size of the window, which the decoder needs (RFC 8878, 3.1.1.1).
 fn zstd_window(head: &[u8]) -> Option<u64> {
     let (magic, rest) = head.split_first_chunk::<4>()?;
     let (&descriptor, rest) = rest.split_first()?;
@@ -312,14 +347,72 @@ fn zstd_window(head: &[u8]) -> Option<u64> {
         let base = 1_u64 << (10 + (window >> 3));
         return Some(base + base / 8 * u64::from(window & 7));
     }
-    let dictionary = [0, 1, 2, 4][usize::from(descriptor & 3)];
-    let size = [1, 2, 4, 8][usize::from(descriptor >> 6)];
+    zstd_content(head)
+}
+
+/// Size of the content, if the frame tells it (3.1.1.1.4).
+fn zstd_content(head: &[u8]) -> Option<u64> {
+    let (&descriptor, rest) = head.get(4..)?.split_first()?;
+    let has_window = descriptor & 0x20 == 0;
+    let size = match descriptor >> 6 {
+        0 if has_window => return None,
+        n => 1_usize << n,
+    };
+    let start = usize::from(has_window) + [0, 1, 2, 4][usize::from(descriptor & 3)];
     let mut number = [0; 8];
-    number[..size].copy_from_slice(rest.get(dictionary..dictionary + size)?);
+    number[..size].copy_from_slice(rest.get(start..start + size)?);
     let offset = if size == 2 { 256 } else { 0 };
-    // A decoder needs no larger window than the largest that we allow.
-    let content = u64::from_le_bytes(number).saturating_add(offset);
-    Some(content.min(1 << 27))
+    Some(u64::from_le_bytes(number).saturating_add(offset))
+}
+
+/// How large the body gets, as far as it tells.
+fn unpacked_size(encoding: Encoding, body: &[u8]) -> Option<usize> {
+    let size = match encoding {
+        Encoding::Identity => return Some(body.len()),
+        // The last field of the format (RFC 1952, 2.3.1).
+        Encoding::Gzip => u64::from(u32::from_le_bytes(*body.last_chunk::<4>()?)),
+        Encoding::Zstd => zstd_content(body)?,
+        Encoding::Deflate | Encoding::Brotli => return None,
+    };
+    let size = usize::try_from(size).ok()?;
+    let is_possible = encoding != Encoding::Gzip || size <= body.len() * MAX_FACTOR;
+    is_possible.then_some(size)
+}
+
+pub fn decompress(encoding: Encoding, body: &Buffer, limit: usize) -> Result<Buffer, BodyError> {
+    let bytes = body.as_slice();
+    let head = &bytes[..bytes.len().min(HEAD_BYTES)];
+    let mut decoder = Decoder::new(encoding, head, body.another(limit))?;
+    decoder.push(bytes)?;
+    decoder.finish()
+}
+
+pub enum Unpacked {
+    /// It was so small that this was done at once.
+    Now(Buffer),
+    /// Still compressed. `size` is what it will probably have.
+    Later { body: Buffer, size: usize },
+}
+
+/// Decompresses a small body.
+pub fn unpack(encoding: Encoding, body: Buffer) -> Result<Unpacked, BodyError> {
+    let sent = body.as_slice().len();
+    let size = unpacked_size(encoding, body.as_slice()).unwrap_or(sent * USUAL_FACTOR);
+    if sent > INLINE_BYTES || size > INLINE_BYTES {
+        return Ok(Unpacked::Later { body, size });
+    }
+    if encoding == Encoding::Identity {
+        return Ok(Unpacked::Now(body));
+    }
+    match decompress(encoding, &body, INLINE_BYTES) {
+        Ok(text) => Ok(Unpacked::Now(text)),
+        // It told a wrong size, or none.
+        Err(BodyError::TooLarge(_)) => {
+            let size = INLINE_BYTES * 4;
+            Ok(Unpacked::Later { body, size })
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// RFC 7932, 9.1.
@@ -335,149 +428,84 @@ fn brotli_window_log(head: &[u8]) -> u32 {
 
 pub struct Received {
     pub buffer: Buffer,
-    /// The body was gzip, and is decompressed.
-    pub gunzipped: bool,
     /// Only for large bodies that arrived fast. Keep it until the request is done.
     pub place: Option<Place>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Format {
-    Is(Encoding),
-    /// Gzip if it starts like gzip.
-    Detect,
-}
-
-/// Reads the whole body. `sent` limits the bytes on the wire, `decoded` those after
-/// decompression.
-pub async fn receive(
-    intake: &Intake,
-    body: Body,
-    format: Format,
-    sent: usize,
-    decoded: usize,
-) -> Result<Received, BodyError> {
-    let announced = body.size_hint().lower();
+/// Reads the whole body, of at most `limit` bytes.
+pub async fn receive(intake: &Intake, body: Body, limit: usize) -> Result<Received, BodyError> {
+    let size = body.size_hint();
     let mut stream = body.into_data_stream();
-    let result = match usize::try_from(announced) {
-        Ok(announced) if announced <= sent => match intake.admit() {
+    let result = if size.lower() > limit as u64 {
+        Err(BodyError::TooLarge(limit))
+    } else {
+        match intake.admit() {
             Ok(hold) => {
-                let limits = Limits {
-                    announced,
-                    sent,
-                    decoded,
-                };
-                read(intake, hold, &mut stream, format, limits).await
+                let mut buffer = Buffer::new(hold, limit);
+                buffer.announced = size.exact().and_then(|size| usize::try_from(size).ok());
+                read(intake, buffer, &mut stream).await
             }
             Err(refused) => Err(refused.into()),
-        },
-        _ => Err(BodyError::TooLarge(sent)),
+        }
     };
-    if let Err(BodyError::TooLarge(_) | BodyError::Busy | BodyError::Corrupt) = result {
-        drain(&mut stream, sent).await;
+    if let Err(BodyError::TooLarge(_) | BodyError::Busy) = result {
+        drain(&mut stream, limit).await;
     }
     result
 }
 
 /// Reads the body of a request that is refused for another reason, for the same
 /// purpose as [`DRAIN`].
-pub async fn discard(body: Body, sent: usize) {
-    drain(&mut body.into_data_stream(), sent).await;
-}
-
-struct Limits {
-    announced: usize,
-    sent: usize,
-    decoded: usize,
+pub async fn discard(body: Body, limit: usize) {
+    drain(&mut body.into_data_stream(), limit).await;
 }
 
 async fn read(
     intake: &Intake,
-    hold: Hold,
+    mut buffer: Buffer,
     stream: &mut BodyDataStream,
-    format: Format,
-    limits: Limits,
 ) -> Result<Received, BodyError> {
-    let Limits {
-        announced,
-        sent,
-        decoded,
-    } = limits;
-    let start = |head: &[u8], hold: Hold| {
-        let encoding = match format {
-            Format::Is(encoding) => encoding,
-            Format::Detect if head.starts_with(&[0x1f, 0x8b]) => Encoding::Gzip,
-            Format::Detect => Encoding::Identity,
-        };
-        let gunzipped = encoding == Encoding::Gzip;
-        // Without compression this limits the wire size, which is checked anyway.
-        Ok::<_, BodyError>((
-            Decoder::new(encoding, head, Buffer::new(hold, decoded))?,
-            gunzipped,
-        ))
-    };
-
     let started = Instant::now();
     let deadline = started + intake.settings.body_timeout;
     let mut last = started;
+    let mut pace = (started, 0);
     let mut place = None;
-    let mut total = 0;
-    let mut head = Vec::new();
-    let mut waiting = Some(hold);
-    let mut decoder = None;
     loop {
-        let mut until = deadline.min(last + intake.settings.idle_timeout);
+        let idle = last + intake.settings.idle_timeout;
+        let mut until = deadline.min(idle).min(pace.0 + PACE_TIME);
         if place.is_some() {
             until = until.min(started + PLACE_TIME);
         }
-        let chunk = match timeout_at(until, stream.next()).await {
-            Ok(Some(chunk)) => chunk.map_err(|_| BodyError::Closed)?,
-            Ok(None) => break,
-            // Only the place has timed out.
-            Err(_) if place.take().is_some() => continue,
-            Err(_) => return Err(BodyError::Stalled(total)),
-        };
-        last = Instant::now();
-        let before = total;
-        total += chunk.len();
-        if total > sent {
-            return Err(BodyError::TooLarge(sent));
-        }
-        if before <= INLINE_BYTES && total > INLINE_BYTES && started.elapsed() < PLACE_TIME {
-            place = Some(intake.budget.place(announced.max(total))?);
-        }
-        match (&mut decoder, waiting.take()) {
-            (Some((decoder, _)), _) => Decoder::push(decoder, &chunk)?,
-            (None, Some(hold)) if head.len() + chunk.len() < HEAD_BYTES => {
-                head.extend_from_slice(&chunk);
-                waiting = Some(hold);
+        let next = timeout_at(until, stream.next()).await;
+        let now = Instant::now();
+        let before = buffer.data.len();
+        match next {
+            Ok(Some(chunk)) => {
+                let chunk = chunk.map_err(|_| BodyError::Closed)?;
+                let total = before + chunk.len();
+                let is_large = before <= INLINE_BYTES && total > INLINE_BYTES;
+                if is_large && now < started + PLACE_TIME {
+                    let size = buffer.announced.unwrap_or(total).max(total);
+                    place = Some(intake.budget.place(size)?);
+                }
+                buffer.push(&chunk)?;
+                last = now;
             }
-            (None, Some(hold)) => {
-                let seen = [&head[..], &chunk[..chunk.len().min(HEAD_BYTES)]].concat();
-                let (mut new, gunzipped) = start(&seen, hold)?;
-                new.push(&head)?;
-                new.push(&chunk)?;
-                decoder = Some((new, gunzipped));
+            Ok(None) => return Ok(Received { buffer, place }),
+            Err(_) if now >= deadline || now >= idle => return Err(BodyError::Stalled(before)),
+            Err(_) => {}
+        }
+        if now >= started + PLACE_TIME {
+            place = None;
+        }
+        if now >= pace.0 + PACE_TIME {
+            let total = buffer.data.len();
+            if total - pace.1 < PACE_BYTES && intake.budget.is_tight() {
+                return Err(BodyError::Stalled(total));
             }
-            (None, None) => return Err(BodyError::Closed),
+            pace = (now, total);
         }
     }
-    let (decoder, gunzipped) = match (decoder, waiting) {
-        (Some(started), _) => started,
-        (None, Some(hold)) if head.is_empty() => (Decoder::Done(Buffer::new(hold, decoded)), false),
-        (None, Some(hold)) => {
-            let (mut new, gunzipped) = start(&head, hold)?;
-            new.push(&head)?;
-            (new, gunzipped)
-        }
-        (None, None) => return Err(BodyError::Closed),
-    };
-    let buffer = decoder.finish()?;
-    Ok(Received {
-        buffer,
-        gunzipped,
-        place,
-    })
 }
 
 async fn drain(stream: &mut BodyDataStream, mut bytes: usize) {
@@ -575,15 +603,43 @@ mod tests {
 
     #[test]
     fn a_large_window_is_counted() {
-        // A frame header that asks for a window of 128 MiB, and nothing else.
-        let head = [0x28, 0xb5, 0x2f, 0xfd, 0x00, 17 << 3];
-        let result = decode(Encoding::Zstd, &head, 6, 99);
-        assert_eq!(result, Err(BodyError::TooLarge(48 << 20)));
-        let head = [0x28, 0xb5, 0x2f, 0xfd, 0x00, 0xff];
-        assert_eq!(
-            decode(Encoding::Zstd, &head, 6, 99),
-            Err(BodyError::Corrupt)
-        );
+        let decode = |encoding, data: &[u8]| decode(encoding, data, 6, 99);
+        // Frame headers that ask for windows of 8, 9 and 128 MiB, and nothing else.
+        let start = |window| [0x28, 0xb5, 0x2f, 0xfd, 0x00, window];
+        let mut frame = start(13 << 3).to_vec();
+        // The last block, with one byte.
+        frame.extend_from_slice(&[0x09, 0x00, 0x00, b'1']);
+        assert_eq!(decode(Encoding::Zstd, &frame).unwrap(), b"1");
+        for window in [13 << 3 | 1, 17 << 3, 0xff] {
+            frame[5] = window;
+            let result = decode(Encoding::Zstd, &frame);
+            assert_eq!(result, Err(BodyError::Corrupt), "{window}");
+        }
+    }
+
+    #[test]
+    fn windows_are_counted_as_they_fill() {
+        let budget = Arc::new(Budget::new(64 << 20));
+        let mut output = Buffer::new(budget.hold(0).unwrap(), 32 << 20);
+        output.window = 8 << 20;
+        output.reserve(100_000).unwrap();
+        assert_eq!(budget.used(), 200_000);
+        output.reserve(20 << 20).unwrap();
+        assert_eq!(budget.used(), 28 << 20);
+    }
+
+    #[test]
+    fn sizes_are_known_from_the_format() {
+        for size in [0, 255, 256, 300, 70_000] {
+            let data = vec![b'a'; size];
+            let zstd = zstd::bulk::compress(&data, 3).unwrap();
+            assert_eq!(unpacked_size(Encoding::Zstd, &zstd), Some(size));
+            let gzip = encode(Encoding::Gzip, &data);
+            assert_eq!(unpacked_size(Encoding::Gzip, &gzip), Some(size));
+        }
+        let streamed = encode(Encoding::Zstd, &[b'a'; 300_000]);
+        assert_eq!(unpacked_size(Encoding::Zstd, &streamed), None);
+        assert_eq!(unpacked_size(Encoding::Gzip, &[0xff; 20]), None);
     }
 
     proptest! {

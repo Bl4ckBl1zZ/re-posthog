@@ -1,13 +1,14 @@
 //! Finds the JSON in a request to one of the older endpoints. SDKs have wrapped it in
 //! base64, forms, gzip and lz-string, often without saying so.
 
-use axum::http::{HeaderMap, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
 
-use crate::body::{BodyError, Buffer, Decoder, Encoding, Received};
+use crate::body::{self, BodyError, Buffer, Encoding, Unpacked};
 use crate::http::Reject;
+use crate::intake::INLINE_BYTES;
 use crate::lz64;
 use crate::timestamp;
 
@@ -68,14 +69,83 @@ pub fn is_form(headers: &HeaderMap) -> bool {
         .is_some_and(|value| value == "application/x-www-form-urlencoded")
 }
 
-/// Whether gzip can be decompressed while it arrives: nothing else is wrapped around it.
-pub fn may_stream(headers: &HeaderMap, query: &Query) -> bool {
-    query.data.is_none() && !is_form(headers)
+/// A body that may still have something around the JSON.
+pub struct Payload {
+    buffer: Buffer,
+    state: State,
+    /// Its size without gzip or anything else, probably. `None` if it is small and
+    /// ready, so that it needs no turn.
+    pub size: Option<usize>,
 }
 
-/// Nothing is wrapped around the JSON.
-pub fn is_json(bytes: &[u8]) -> bool {
-    matches!(bytes.first(), Some(b'{' | b'['))
+enum State {
+    AsSent,
+    /// It was gzip, and is decompressed.
+    Gunzipped,
+    Json,
+}
+
+impl Payload {
+    /// Decodes small bodies. `twice` is explained at [`decode`].
+    pub fn new(
+        body: Buffer,
+        headers: &HeaderMap,
+        query: &Query,
+        twice: bool,
+    ) -> Result<Self, Reject> {
+        let bytes = body.as_slice();
+        let is_plain = query.data.is_none() && !is_form(headers);
+        let encoding = if is_plain && bytes.starts_with(&[0x1f, 0x8b]) {
+            Encoding::Gzip
+        } else if is_plain && matches!(bytes.first(), Some(b'{' | b'[')) {
+            Encoding::Identity
+        } else {
+            let data = query.data.as_ref().map_or(0, String::len);
+            let sent = bytes.len().max(data);
+            let mut payload = Self {
+                size: Some(sent * 10),
+                state: State::AsSent,
+                buffer: body,
+            };
+            if sent <= INLINE_BYTES {
+                let mut copy = payload.buffer.another(INLINE_BYTES);
+                copy.push(payload.buffer.as_slice())?;
+                let copy = Self {
+                    buffer: copy,
+                    state: State::AsSent,
+                    size: None,
+                };
+                match decode(copy, headers, query, INLINE_BYTES, twice) {
+                    Ok(json) => {
+                        payload.buffer = json;
+                        payload.state = State::Json;
+                        payload.size = None;
+                    }
+                    Err(reject) if reject.status == StatusCode::PAYLOAD_TOO_LARGE => {
+                        payload.size = Some(INLINE_BYTES * 4);
+                    }
+                    Err(reject) => return Err(reject),
+                }
+            }
+            return Ok(payload);
+        };
+        Ok(match body::unpack(encoding, body)? {
+            Unpacked::Now(buffer) => Self {
+                buffer,
+                state: if encoding == Encoding::Gzip {
+                    State::Gunzipped
+                } else {
+                    State::AsSent
+                },
+                size: None,
+            },
+            Unpacked::Later { body, size } => Self {
+                buffer: body,
+                state: State::AsSent,
+                size: Some(size),
+            },
+        })
+    }
 }
 
 fn looks_like_base64(bytes: &[u8]) -> bool {
@@ -100,19 +170,21 @@ fn decode_base64(bytes: &[u8], mut output: Buffer) -> Result<Option<Buffer>, Bod
 /// Decodes everything around the JSON. `unwrap_twice` is for the oldest paths, which
 /// accept base64 inside of the rest.
 pub fn decode(
-    received: Received,
+    payload: Payload,
     headers: &HeaderMap,
     query: &Query,
     limit: usize,
     unwrap_twice: bool,
 ) -> Result<Buffer, Reject> {
-    let text = if received.gunzipped {
-        if std::str::from_utf8(received.buffer.as_slice()).is_err() {
-            return Err(Reject::decode("invalid gzip data"));
+    let text = match payload.state {
+        State::Json => return Ok(payload.buffer),
+        State::Gunzipped => {
+            if std::str::from_utf8(payload.buffer.as_slice()).is_err() {
+                return Err(Reject::decode("invalid gzip data"));
+            }
+            payload.buffer
         }
-        received.buffer
-    } else {
-        unwrap(received.buffer, headers, query, limit)?
+        State::AsSent => unwrap(payload.buffer, headers, query, limit)?,
     };
     if unwrap_twice && looks_like_base64(text.as_slice()) {
         let inner = decode_base64(text.as_slice(), text.another(limit))?;
@@ -193,9 +265,7 @@ fn unwrap(
 
     let bytes = payload.as_slice();
     if compression == Some(Compression::Gzip) || bytes.starts_with(&[0x1f, 0x8b]) {
-        let mut decoder = Decoder::new(Encoding::Gzip, bytes, payload.another(limit))?;
-        decoder.push(bytes)?;
-        let text = decoder.finish()?;
+        let text = body::decompress(Encoding::Gzip, &payload, limit)?;
         if std::str::from_utf8(text.as_slice()).is_err() {
             return Err(Reject::decode("invalid gzip data"));
         }
@@ -239,12 +309,9 @@ mod tests {
             let form = "application/x-www-form-urlencoded".parse().unwrap();
             headers.insert(header::CONTENT_TYPE, form);
         }
-        let received = Received {
-            buffer,
-            gunzipped: false,
-            place: None,
-        };
-        let result = decode(received, &headers, &Query::parse(Some(query)), LIMIT, twice);
+        let query = Query::parse(Some(query));
+        let result = Payload::new(buffer, &headers, &query, twice)
+            .and_then(|payload| decode(payload, &headers, &query, LIMIT, twice));
         let result = result.map(|text| {
             assert!(text.as_slice().len() <= LIMIT);
             text.as_slice().to_vec()
