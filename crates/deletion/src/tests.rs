@@ -20,7 +20,7 @@ use crate::erase::{check, clickhouse_tables, erase, postgres_tables};
 use crate::request::{Deletion, State, What, request};
 
 /// Tables of the whole installation, or that the job empties in another way.
-const WITHOUT_TEAM: [&str; 19] = [
+const WITHOUT_TEAM: [&str; 20] = [
     "_sqlx_migrations",
     "cookieless_salts",
     "data_deletions",
@@ -28,6 +28,8 @@ const WITHOUT_TEAM: [&str; 19] = [
     // By what is inside their rows.
     "jobs",
     "person_outbox",
+    // Hashes of uploads, for some hours.
+    "logs_uploads",
     "migration_acceptances",
     "migration_copied",
     "migration_finding_parts",
@@ -409,7 +411,11 @@ async fn fill_postgres(context: &Context, tenant: &Tenant) {
                     WHEN data_type = 'boolean' THEN 'false'
                     WHEN data_type = 'bytea' THEN 'sha256(''{team}'')'
                     WHEN data_type = 'ARRAY' THEN '''{{}}'''
-                    ELSE '''text of {team}''' END, ', ')
+                    -- The first of a list of allowed texts, if it has one.
+                    ELSE coalesce((SELECT quote_literal(min(substring(pg_get_constraintdef(oid)
+                            FROM column_name || ' = ANY \(ARRAY\[''([^'']+)''')))
+                        FROM pg_constraint WHERE conrelid = quote_ident(t)::regclass
+                            AND contype = 'c'), '''text of {team}''') END, ', ')
                 INTO names, vals FROM information_schema.columns
                 WHERE table_schema = current_schema() AND table_name = t
                     AND is_generated = 'NEVER' AND is_identity = 'NO'
