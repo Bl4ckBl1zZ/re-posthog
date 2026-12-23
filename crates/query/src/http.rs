@@ -155,7 +155,10 @@ async fn run(
             false => Freshness::CacheAllowed,
         },
     };
-    let response = context.query.run(access.team.id, request).await?;
+    let response = context
+        .query
+        .run_for(access.team.id, access.user_id, request)
+        .await?;
     let columns = response.columns.clone().unwrap_or_default();
     let types = response
         .types

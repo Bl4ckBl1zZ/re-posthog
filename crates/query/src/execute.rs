@@ -102,6 +102,9 @@ pub enum RunError {
     Limit(&'static str),
     #[error("The database is busy. Try again in a moment.")]
     Busy,
+    /// There was no memory left, because of others. Alone it may work.
+    #[error("The database is busy. Try again in a moment.")]
+    Crowded,
     #[error(transparent)]
     Other(clickhouse::Error),
 }
@@ -393,6 +396,11 @@ fn explain(error: clickhouse::Error, query: &Compiled) -> RunError {
         159 | 160 | 209 => {
             RunError::Limit("The query took too long. Use a shorter time range or fewer columns.")
         }
+        // The message says whose limit it was: that of the server, of all queries of
+        // people, or of this query.
+        241 if message.contains("(total)") || message.contains("User memory limit") => {
+            RunError::Crowded
+        }
         241 => RunError::Limit(
             "The query needs too much memory. Use a shorter time range, or group by fewer values.",
         ),
@@ -530,6 +538,25 @@ mod tests {
         let query = parse_query(hogql).ok()?;
         let compiled = compile(&query, &Environment::new(TeamId(1)), &Options::default()).ok()?;
         translate(answer, &compiled)
+    }
+
+    #[test]
+    fn whose_memory_was_too_small() {
+        let query = parse_query("SELECT 1").unwrap();
+        let environment = Environment::new(TeamId(1));
+        let query = compile(&query, &environment, &Options::default()).unwrap();
+        let explained = |message: &str| {
+            let message = message.to_owned();
+            explain(clickhouse::Error::Rejected { code: 241, message }, &query)
+        };
+        for others in [
+            "(total) memory limit exceeded: would use 1.60 GiB",
+            "User memory limit exceeded: would use 1.10 GiB",
+        ] {
+            assert!(matches!(explained(others), RunError::Crowded), "{others}");
+        }
+        let own = "Query memory limit exceeded: would use 700.00 MiB";
+        assert!(matches!(explained(own), RunError::Limit(_)));
     }
 
     #[test]
