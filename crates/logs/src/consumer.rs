@@ -197,7 +197,7 @@ async fn add(
 }
 
 async fn target(context: &Context, token: &str) -> anyhow::Result<Option<Target>> {
-    let Some(team) = context.teams.by_token(token).await? else {
+    let Some(team) = context.teams.by_token_to_store(token).await? else {
         return Ok(None);
     };
     let settings = settings::read(context, &team).await?;

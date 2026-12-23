@@ -1,8 +1,8 @@
 //! Deletes an organisation, a project or an environment with all its data.
 //!
-//! 1. [`request`] marks it. Everything else takes it for gone at once: its tokens are
-//!    refused, and no job works for it.
-//! 2. For a day nothing happens, and an instance admin can cancel it.
+//! 1. [`request`] marks it. Everything else takes it for gone at once: nobody can open or
+//!    ask for anything of it, and no job works for it.
+//! 2. For a day an instance admin can cancel it. So what is accepted is still stored.
 //! 3. The job deletes the rows of accounts, waits until nothing is on its way any more,
 //!    and then deletes everything that has the id of one of its teams, in both databases
 //!    and in the store for files.

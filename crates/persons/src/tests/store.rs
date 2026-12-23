@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use app_core::persons::{
     GroupChange, ImportedPerson, MAX_PROPERTIES_BYTES, MergeKind, MergeRefusal, PersonMode,
-    PersonResult, PersonStore, person_uuid,
+    PersonResult, PersonStore, Room, person_uuid,
 };
 use app_core::testing::check_person_store_contract;
 use serde_json::{Value, json};
@@ -75,6 +75,52 @@ async fn a_batch_of_many_large_persons_does_not_fill_the_memory() {
     let changed = "SELECT count(*) FROM persons WHERE team_id = $1 AND properties ? 'n'";
     assert_eq!(setup.number(changed).await, 301);
     assert_eq!(setup.now("p300").await.unwrap().1["n"], 2);
+    setup.finish().await;
+}
+
+/// Three projects in one batch, each with two large persons and a small one.
+#[tokio::test]
+async fn the_projects_of_a_batch_share_the_room() {
+    let setup = Setup::new().await;
+    let mut teams: Vec<_> = setup.teams.iter().map(|team| team.id).collect();
+    teams.push(app_core::testing::new_team(&setup.context).await.id);
+    let large = json!({"text": "x".repeat(400_000)});
+    let changes = vec![
+        change("p", 0, large.clone()),
+        change("q", 0, large),
+        change("small", 0, json!({"n": 1})),
+    ];
+    let mut room = Room {
+        bytes: 1_000_000,
+        ..Room::default()
+    };
+    let mut results = vec![];
+    for team in &teams {
+        let apply = setup
+            .store
+            .apply_within(*team, "b", changes.clone(), &mut room);
+        results.push(apply.await.unwrap());
+    }
+    let shown = |result: &PersonResult| result.properties.contains_key("text");
+    let shown: Vec<_> = results
+        .iter()
+        .map(|all| [shown(&all[0]), shown(&all[1])])
+        .collect();
+    assert_eq!(shown, [[true, true], [true, false], [false, false]]);
+    assert!(results.iter().all(|all| all[2].properties["n"] == 1));
+    assert!(room.is_full() && room.hidden == 3);
+    // The same again, as after a crash: what was shown takes its room again.
+    let mut room = Room {
+        bytes: 1_000_000,
+        ..Room::default()
+    };
+    for (team, results) in teams.iter().zip(&results) {
+        let again = setup
+            .store
+            .apply_within(*team, "b", changes.clone(), &mut room);
+        assert_eq!(&again.await.unwrap(), results);
+    }
+    assert!(room.is_full());
     setup.finish().await;
 }
 

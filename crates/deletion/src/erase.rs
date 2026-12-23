@@ -22,6 +22,9 @@ const ROWS: i64 = 5_000;
 /// One statement on many events of a small machine takes long.
 const TIMEOUT: Duration = Duration::from_secs(6 * 3600);
 const FILES: usize = 1_000;
+/// Other processes can take a team for known for so long after its row is gone, and store
+/// what they get for it.
+const UNSEEN: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 6 });
 
 fn retry(error: impl std::fmt::Display) -> JobError {
     JobError::Retry(error.to_string())
@@ -87,7 +90,13 @@ pub(crate) async fn erase(
     let Some(deletion) = start(context, id).await.map_err(retry)? else {
         return Ok(());
     };
-    // Nothing new is accepted, and this is the last of what was.
+    let teams: Vec<TeamId> = deletion.team_ids.iter().copied().map(TeamId).collect();
+    context.teams.forget(&teams).await;
+    tokio::select! {
+        () = stop.cancelled() => return Err(retry("the server stops")),
+        () = tokio::time::sleep(UNSEEN) => {}
+    }
+    // From here on, what arrives is dropped, and this is the last of what was stored.
     for stream in [Stream::Events, Stream::Replay, Stream::Logs] {
         settled(context, stream, stop).await?;
     }

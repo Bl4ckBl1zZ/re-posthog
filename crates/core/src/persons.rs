@@ -100,6 +100,71 @@ pub struct PersonResult {
     pub too_large: bool,
 }
 
+/// How many properties the results of one batch may still have, for all of its projects.
+/// Anyone with a public token can make persons with 640 KB each.
+#[derive(Debug, Clone)]
+pub struct Room {
+    /// As JSON text.
+    pub bytes: usize,
+    /// In memory, where many short values need much more than their text.
+    pub weight: usize,
+    /// Persons that are shown without their properties.
+    pub hidden: usize,
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Self {
+            bytes: 64 << 20,
+            weight: 128 << 20,
+            hidden: 0,
+        }
+    }
+}
+
+impl Room {
+    /// Persons that need less memory are shown even without room: a batch has only so many
+    /// events.
+    const SMALL: usize = 8 << 10;
+
+    #[must_use]
+    pub fn is_full(&self) -> bool {
+        self.bytes == 0 || self.weight == 0
+    }
+
+    /// Takes the room for these properties, which need `size` bytes as text. Gives empty
+    /// ones back if there is none.
+    pub fn show(&mut self, properties: &Arc<Properties>, size: usize) -> Arc<Properties> {
+        let weight = weight_of(properties);
+        if self.is_full() && weight > Self::SMALL {
+            self.hidden += 1;
+            return Arc::default();
+        }
+        self.bytes = self.bytes.saturating_sub(size);
+        self.weight = self.weight.saturating_sub(weight);
+        properties.clone()
+    }
+}
+
+/// About how many bytes of memory the properties take.
+fn weight_of(properties: &Properties) -> usize {
+    fn weight(value: &Value) -> usize {
+        size_of::<Value>()
+            + match value {
+                Value::String(text) => text.len(),
+                Value::Array(items) => items.iter().map(weight).sum(),
+                Value::Object(properties) => weight_of(properties),
+                _ => 0,
+            }
+    }
+    // The key with its own allocation, and a tree that is not full.
+    let own = |key: &String| 48 + key.len();
+    let weights = properties
+        .iter()
+        .map(|(key, value)| own(key) + weight(value));
+    weights.sum()
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Person {
     /// Key in Postgres.
@@ -181,6 +246,18 @@ pub trait PersonStore: Send + Sync {
         batch: &str,
         changes: Vec<PersonChange>,
     ) -> Result<Vec<PersonResult>, ApiError>;
+
+    /// The same, but the properties come out of the room that the whole batch has. After
+    /// an error, `room` means nothing.
+    async fn apply_within(
+        &self,
+        team: TeamId,
+        batch: &str,
+        changes: Vec<PersonChange>,
+        _room: &mut Room,
+    ) -> Result<Vec<PersonResult>, ApiError> {
+        self.apply(team, batch, changes).await
+    }
 
     /// Adds copied persons, also while events arrive. Can be repeated.
     ///

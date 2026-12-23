@@ -234,25 +234,6 @@ pub(crate) fn size_all(properties: &Properties) -> usize {
     1 + sizes.sum::<usize>()
 }
 
-/// About how many bytes of memory the properties take.
-pub(crate) fn weight_of(properties: &Properties) -> usize {
-    fn weight(value: &Value) -> usize {
-        std::mem::size_of::<Value>()
-            + match value {
-                Value::String(text) => text.len(),
-                Value::Array(items) => items.iter().map(weight).sum(),
-                Value::Object(properties) => weight_of(properties),
-                _ => 0,
-            }
-    }
-    // The key with its own allocation, and a tree that is not full.
-    let own = |key: &String| 48 + key.len();
-    let weights = properties
-        .iter()
-        .map(|(key, value)| own(key) + weight(value));
-    weights.sum()
-}
-
 /// Removes properties for which `may_go` holds until the rest is small enough:
 /// first in alphabetical order without the protected ones, as in PostHog, and then
 /// the largest ones.

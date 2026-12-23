@@ -15,7 +15,7 @@ use app_core::error::ApiError;
 use app_core::ids::TeamId;
 use app_core::persons::{
     ImportReport, ImportedPerson, MAX_PROPERTIES_BYTES, MergeKind, MergeRefusal, PersonChange,
-    PersonMode, PersonResult, Properties, person_uuid,
+    PersonMode, PersonResult, Properties, Room, person_uuid,
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
@@ -24,15 +24,8 @@ use uuid::Uuid;
 
 use crate::text::{
     clean, clean_all, clean_time, is_illegal, is_long, is_volatile, size_all, size_of, trim,
-    weight_of,
 };
 
-/// Properties that the results of one call may hold, as JSON text.
-const MAX_SHOWN: usize = 64 * 1024 * 1024;
-/// The same in memory, where many short values need much more than their text.
-const MAX_SHOWN_WEIGHT: usize = 128 * 1024 * 1024;
-/// Persons that need less memory are shown even then: there can be only so many events.
-const SMALL_WEIGHT: usize = 8 * 1024;
 /// Properties of stored persons that are in memory at a time, as JSON text. More are
 /// changed one part after the other.
 pub(crate) const PART_BYTES: usize = 8 * 1024 * 1024;
@@ -148,11 +141,8 @@ pub(crate) struct Work {
     by_uuid: HashMap<Uuid, usize>,
     by_id: HashMap<i64, usize>,
     ids: HashMap<String, DistinctId>,
-    /// Of the properties in the results so far, as text and in memory.
-    shown_bytes: usize,
-    shown_weight: usize,
-    /// Persons whose results have no properties, because there were too many.
-    pub(crate) hidden: usize,
+    /// For the properties in the results.
+    pub(crate) room: Room,
     /// Given back after the transaction.
     _turn: tokio::sync::OwnedMutexGuard<()>,
 }
@@ -282,9 +272,7 @@ impl Work {
             by_uuid: HashMap::new(),
             by_id: HashMap::new(),
             ids: HashMap::new(),
-            shown_bytes: 0,
-            shown_weight: 0,
-            hidden: 0,
+            room: Room::default(),
             _turn: turn,
         })
     }
@@ -642,21 +630,11 @@ impl Work {
     }
 
     fn show(&mut self, person: usize) -> PersonResult {
-        let is_full = self.shown_bytes > MAX_SHOWN || self.shown_weight > MAX_SHOWN_WEIGHT;
+        let is_full = self.room.is_full();
         let person = &mut self.persons[person];
         let properties = match &person.shown {
             Some(shown) if is_full || Arc::ptr_eq(shown, &person.properties) => shown.clone(),
-            _ => {
-                let weight = weight_of(&person.properties);
-                if is_full && weight > SMALL_WEIGHT {
-                    self.hidden += 1;
-                    Arc::default()
-                } else {
-                    self.shown_bytes += person.size;
-                    self.shown_weight += weight;
-                    person.properties.clone()
-                }
-            }
+            _ => self.room.show(&person.properties, person.size),
         };
         person.shown = Some(properties.clone());
         PersonResult {

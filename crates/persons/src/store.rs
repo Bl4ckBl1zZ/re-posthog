@@ -9,7 +9,7 @@ use app_core::error::ApiError;
 use app_core::ids::{ProjectId, TeamId};
 use app_core::persons::{
     GroupChange, ImportReport, ImportedPerson, MAX_PROPERTIES_BYTES, Person, PersonChange,
-    PersonResult, PersonStore, Properties,
+    PersonResult, PersonStore, Properties, Room,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -68,8 +68,20 @@ impl PersonStore for PgPersons {
         batch: &str,
         changes: Vec<PersonChange>,
     ) -> Result<Vec<PersonResult>, ApiError> {
+        let mut room = Room::default();
+        self.apply_within(team, batch, changes, &mut room).await
+    }
+
+    async fn apply_within(
+        &self,
+        team: TeamId,
+        batch: &str,
+        changes: Vec<PersonChange>,
+        room: &mut Room,
+    ) -> Result<Vec<PersonResult>, ApiError> {
         let changes: Vec<_> = changes.into_iter().map(clean_change).collect();
         let mut work = self.begin(team).await?;
+        work.room = room.clone();
         work.steps.next(&mut work.transaction).await;
         let stored: Option<Vec<u8>> = sqlx::query_scalar(
             "SELECT results FROM person_batches WHERE team_id = $1 AND token = $2",
@@ -79,7 +91,7 @@ impl PersonStore for PgPersons {
         .fetch_optional(&mut *work.transaction)
         .await?;
         if let Some(stored) = stored {
-            return again(work, &stored, &changes, self.part_bytes).await;
+            return again(work, &stored, &changes, self.part_bytes, room).await;
         }
 
         let needs: Vec<_> = changes.iter().map(needs).collect();
@@ -89,8 +101,9 @@ impl PersonStore for PgPersons {
             results.extend(changes[part].iter().map(|change| work.apply(change)));
             work.save().await?;
         }
-        if work.hidden > 0 {
-            let persons = work.hidden;
+        let persons = work.room.hidden - room.hidden;
+        *room = work.room.clone();
+        if persons > 0 {
             tracing::warn!(%team, persons, "too many large persons, so some events do not show theirs");
         }
         let events = changes.iter().map(|change| change.event_uuid);
@@ -348,8 +361,10 @@ async fn again(
     stored: &[u8],
     changes: &[PersonChange],
     part_bytes: usize,
+    room: &mut Room,
 ) -> Result<Vec<PersonResult>, ApiError> {
-    let mut stored = results::decode(stored).map_err(ApiError::Internal)?;
+    // It had room the first time, and what comes after it must not get that too.
+    let mut stored = results::decode(stored, &mut work.room).map_err(ApiError::Internal)?;
     let known: Vec<_> = changes
         .iter()
         .map(|change| stored.get_mut(&change.event_uuid)?.pop_front())
@@ -365,6 +380,7 @@ async fn again(
     while let Some(part) = parts.load(&mut work, &needs).await? {
         found.extend(missing[part].iter().map(|change| work.as_it_is(change)));
     }
+    *room = work.room.clone();
     work.transaction.rollback().await?;
     let results = known
         .into_iter()

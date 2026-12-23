@@ -331,7 +331,7 @@ impl Consumer {
         // A plan has the project already.
         let mut found = Found::new();
         if !is_repeat {
-            match self.context.teams.by_token(&token).await {
+            match self.context.teams.by_token_to_store(&token).await {
                 Ok(team) => {
                     found.insert(token.clone(), team.as_deref().map(planned));
                 }
@@ -475,7 +475,7 @@ impl Consumer {
         loop {
             let mut open = vec![];
             for token in tokens {
-                match self.context.teams.by_token(token).await {
+                match self.context.teams.by_token_to_store(token).await {
                     Ok(team) => {
                         found.insert(token.to_owned(), team.as_deref().map(planned));
                     }

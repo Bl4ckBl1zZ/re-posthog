@@ -226,7 +226,7 @@ impl Pending {
         for upload in &uploads {
             // Postgres fails on NUL, and then nothing would go on.
             if !teams.contains_key(&upload.token) && !upload.token.contains('\0') {
-                let team = context.teams.by_token(&upload.token).await?;
+                let team = context.teams.by_token_to_store(&upload.token).await?;
                 teams.insert(upload.token.clone(), team);
             }
         }

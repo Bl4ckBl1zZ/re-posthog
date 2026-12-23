@@ -11,7 +11,8 @@ use app_core::ids::{ProjectId, TeamId};
 use app_core::live::LiveEvent;
 use app_core::log::{Entry, Offset, Record};
 use app_core::persons::{
-    GroupChange, MergeRefusal, PersonChange, PersonMode, PersonResult, Properties, person_uuid,
+    GroupChange, MergeRefusal, PersonChange, PersonMode, PersonResult, Properties, Room,
+    person_uuid,
 };
 use chrono::{DateTime, Utc};
 use futures::{StreamExt, TryStreamExt};
@@ -31,8 +32,6 @@ use crate::window::{COOKIELESS, Key, key, other_day};
 
 /// Work without a pause before other tasks get a turn.
 const EVENTS_PER_TURN: usize = 100;
-/// Most text of persons that are only read, as for those that are changed.
-const MOST_READ: usize = 64 << 20;
 /// Teams that are remembered as marked.
 const MOST_MARKED: usize = 100_000;
 /// Lookups of persons at the same time.
@@ -362,6 +361,7 @@ impl Consumer {
 
         self.group_errors(&mut ready.pending, &wanted, &mut failing, patience)
             .await;
+        let mut room = Room::default();
         for (team, wanted) in wanted {
             if failing.contains(&team) {
                 continue;
@@ -375,18 +375,29 @@ impl Consumer {
             let steps = async {
                 if !changes.is_empty() {
                     let apply = async || {
-                        let results = persons.apply(team, log_token, changes.clone()).await?;
-                        if results.len() == changes.len() {
-                            return Ok(results);
+                        let (mut room, changes) = (room.clone(), changes.clone());
+                        let count = changes.len();
+                        let results = persons.apply_within(team, log_token, changes, &mut room);
+                        let results = results.await?;
+                        if results.len() == count {
+                            return Ok((results, room));
                         }
                         Err(ApiError::internal("wrong number of results"))
                     };
-                    let results = self.try_for("persons", project, patience, apply).await?;
+                    let done = self.try_for("persons", project, patience, apply).await?;
+                    let (results, left) = done;
+                    room = left;
                     ready.persons.insert(team, results.into_iter());
                 }
                 if !read.is_empty() {
-                    let look = async || self.read_persons(team, &read).await;
-                    let found = self.try_for("persons", project, patience, look).await?;
+                    let look = async || {
+                        let mut room = room.clone();
+                        let found = self.read_persons(team, &read, &mut room).await?;
+                        Ok::<_, ApiError>((found, room))
+                    };
+                    let done = self.try_for("persons", project, patience, look).await?;
+                    let (found, left) = done;
+                    room = left;
                     ready.read.insert(team, found);
                 }
                 if !groups.is_empty() {
@@ -460,6 +471,7 @@ impl Consumer {
         &self,
         team: TeamId,
         distinct_ids: &BTreeSet<String>,
+        room: &mut Room,
     ) -> Result<HashMap<String, PersonResult>, ApiError> {
         let persons = &self.context.persons;
         let look = |id: String| async move {
@@ -469,18 +481,13 @@ impl Consumer {
         let looks = futures::stream::iter(distinct_ids.iter().cloned().map(look));
         let mut looks = std::pin::pin!(looks.buffered(LOOKUPS));
         let mut found = HashMap::new();
-        let mut size = 0;
+        let before = room.hidden;
         while let Some((id, person)) = looks.try_next().await? {
             let Some(person) = person else {
                 continue;
             };
-            size += rules::person_json(&person.properties, &Properties::new()).len();
-            let properties = if size <= MOST_READ {
-                Arc::new(person.properties)
-            } else {
-                tracing::warn!("too many large persons, so some events do not show theirs");
-                Arc::default()
-            };
+            let size = rules::person_json(&person.properties, &Properties::new()).len();
+            let properties = room.show(&Arc::new(person.properties), size);
             let result = PersonResult {
                 person_id: person.uuid,
                 created_at: person.created_at,
@@ -490,6 +497,9 @@ impl Consumer {
                 too_large: false,
             };
             found.insert(id, result);
+        }
+        if room.hidden > before {
+            tracing::warn!("too many large persons, so some events do not show theirs");
         }
         Ok(found)
     }

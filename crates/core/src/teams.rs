@@ -40,6 +40,12 @@ pub trait TeamDirectory: Send + Sync {
     /// known now: the caller tries again and drops nothing.
     async fn by_token(&self, token: &str) -> Result<Option<Arc<Team>>, ApiError>;
 
+    /// For what was accepted already: also finds a team that someone deleted, as long as
+    /// that can be cancelled. Its data goes with the rest if it is not.
+    async fn by_token_to_store(&self, token: &str) -> Result<Option<Arc<Team>>, ApiError> {
+        self.by_token(token).await
+    }
+
     async fn by_id(&self, id: TeamId) -> Result<Option<Arc<Team>>, ApiError>;
 
     /// After a change to these teams in this process, which then shows at once. Others

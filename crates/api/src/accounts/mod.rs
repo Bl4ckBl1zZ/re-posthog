@@ -185,6 +185,10 @@ impl TeamDirectory for Accounts {
         self.directory.by_token(token).await
     }
 
+    async fn by_token_to_store(&self, token: &str) -> Result<Option<Arc<Team>>, ApiError> {
+        self.directory.by_token_to_store(token).await
+    }
+
     async fn by_id(&self, id: TeamId) -> Result<Option<Arc<Team>>, ApiError> {
         self.directory.by_id(id).await
     }

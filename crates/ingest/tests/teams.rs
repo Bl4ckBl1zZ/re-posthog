@@ -659,3 +659,19 @@ async fn parked_events_survive_a_restore() {
     assert_eq!(numbers(&world.context, &world.other).await, all);
     assert_eq!(persons.changes(), 20, "each event once");
 }
+
+/// Whoever knows the public tokens of many projects could fill the memory otherwise.
+#[tokio::test]
+async fn all_projects_of_a_batch_share_the_room_for_persons() {
+    let mut world = world(|_| {}).await;
+    let flaky = FlakyPersons::new(world.context.persons.clone());
+    world.context.persons = flaky.clone();
+    let events: Vec<_> = [&world.team, &world.other]
+        .into_iter()
+        .map(|team| event(team, "e", "d", 0, &json!({"$set": {"a": 1}})))
+        .collect();
+    append(&*world.context.log, &events).await;
+    drain(&world.context, fast()).await;
+    let all = app_core::persons::Room::default().bytes;
+    assert_eq!(*flaky.rooms.lock().unwrap(), [all, all - 1_000]);
+}
