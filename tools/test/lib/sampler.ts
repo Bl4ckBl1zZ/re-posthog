@@ -146,7 +146,8 @@ export function growth(points: [number, number][]): Growth {
   };
   const [second, third, fourth] = [quarter(1), quarter(2), quarter(3)];
   const mb = fourth.low - second.low;
-  const step = Math.max(0.5, mb * 0.25);
+  // Under a rising load the first step is much smaller than the second one.
+  const step = Math.max(0.5, mb * 0.1);
   return {
     mb,
     mbPerHour: (mb / Math.max(1, fourth.at - second.at)) * 3600,

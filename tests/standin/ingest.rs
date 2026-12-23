@@ -188,12 +188,14 @@ async fn process(
             }
         }
     }
-    transaction.commit().await?;
     let persons: Vec<_> = changes.persons.into_values().collect();
     let owners: Vec<_> = changes.owners.into_values().collect();
     insert(app, "persons", &persons, token).await?;
     insert(app, "person_overrides", &owners, token).await?;
     insert(app, "groups", &changes.groups, token).await?;
+    // Not before ClickHouse has them: after a kill in between, the records would come again,
+    // but change nothing any more. Rows that are there already come again with their version.
+    transaction.commit().await?;
     insert(app, "standin_replay", &replays, token).await?;
     insert(app, "events", &events, token).await
 }

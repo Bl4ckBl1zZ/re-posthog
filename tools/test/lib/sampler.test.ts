@@ -13,6 +13,10 @@ const noise = (at: number) => ((at * 7919) % 13) - 6;
 test("a leak is found", () => {
   assert(leaks(growth(curve(60, (at) => 30 + at * 0.5 + noise(at) / 3))));
   assert(leaks(growth(curve(3600, (at) => 100 + at * 0.02 + noise(at)))));
+  // 8 KB per event in the quick load, 200 events a second and then 500, while the memory of the
+  // start is given back.
+  const quick = (at: number) => 14 + 1.6 * Math.min(at, 27) + 4 * Math.max(at - 27, 0) + (at < 20 ? 8 : 0);
+  assert(leaks(growth(curve(50, quick))));
 });
 
 test("what a healthy server does is not a leak", () => {
