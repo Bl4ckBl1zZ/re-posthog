@@ -122,6 +122,18 @@ pub fn says_early(text: &str) -> bool {
     early.iter().any(|reason| text.contains(reason))
 }
 
+/// Now, by the clock of the source. What it stamps is compared with this, and the clock of the
+/// computer that runs the tool can be minutes apart.
+pub async fn source_time(source: &Source) -> Result<DateTime<Utc>> {
+    #[derive(serde::Deserialize)]
+    struct Clock {
+        now: i64,
+    }
+    let sql = "SELECT toUnixTimestamp64Micro(now64(6)) AS now";
+    let clock: Clock = source.clickhouse.query(sql).one().await?;
+    Ok(from_micros(clock.now))
+}
+
 impl Step {
     pub fn name(self) -> &'static str {
         match self {
@@ -184,6 +196,19 @@ async fn open<'a>(
         finishing,
         say,
     })
+}
+
+/// How many events clients have sent directly to the source since then.
+pub async fn direct(
+    config: &Config,
+    target: &app_core::config::Config,
+    source: &Source,
+    progress: &TargetProgress,
+    since: DateTime<Utc>,
+    say: &Say,
+) -> Result<u64> {
+    let history = open(config, target, source, progress, None, say).await?;
+    events::direct(&history, since).await
 }
 
 pub async fn run(
