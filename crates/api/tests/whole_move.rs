@@ -666,6 +666,7 @@ impl World {
         for (id, title) in [
             ("flags", "Flags with another result"),
             ("insights", "Insights that differ"),
+            ("insights", "First difference of an insight"),
         ] {
             for row in table(id, title) {
                 println!("{title}: {row}");
