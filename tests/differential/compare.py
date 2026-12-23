@@ -314,6 +314,11 @@ def compare(a, b, accepted=None, sections=None):
             sides = [sides[0], {name: dict(answer) if isinstance(answer, dict) else answer for name, answer in sides[1].items()}]
             for name in sides[0].keys() & sides[1].keys():
                 fine += accepted.take_rows(f"{section}/{name}", sides[0][name], sides[1][name], sides[0])
+        if section == "people":   # behind an answer that a does not have
+            without = {name for name in sides[1].keys() - sides[0].keys() if any(is_refused(a.get(other, {}).get(name)) for other in ("wide", "random"))}
+            sides = [sides[0], {name: answer for name, answer in sides[1].items() if name not in without}]
+            if without:
+                notes.append(f"people: a refused the question itself for {', '.join(sorted(without))}, not compared")
         for path, left, right in differences(*sides, section):
             parts = path.split("/")
             if not same_namespace and section == "flags" and parts[2:] and parts[2].startswith("rollout"):

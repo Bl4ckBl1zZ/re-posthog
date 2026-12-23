@@ -655,6 +655,16 @@ class WideTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "rows or people"):
             compare.Accepted(rule.replace("x/people", "x/count").format("0"))
 
+    def test_people_of_a_refused_question(self):
+        meta = {"seed": 1, "events": 1, "namespace": "r~", "sections": ["random", "people"]}
+        ours = {"meta": meta, "random": {"x": {"rows": [1]}}, "people": {"x": {"people": ["a"]}}}
+        refused = {"meta": meta, "random": {"x": {"refused": "400"}}, "people": {}}
+        failures, _, notes = compare.compare(refused, ours)
+        self.assertEqual(failures, [])
+        self.assertIn("for x", " ".join(notes))
+        self.assertTrue(compare.compare({**refused, "random": {"x": {"rows": [1]}}}, ours)[0], "only the list is missing")
+        self.assertTrue(compare.compare(ours, {**ours, "people": {}})[0], "ours is missing")
+
     def test_an_order_without_numbers_is_seen(self):
         rows = [{"breakdown_value": "a", "values": 1}, {"breakdown_value": "b", "values": 2}]
         self.assertTrue(self.differences(rows, rows[::-1], ""))
