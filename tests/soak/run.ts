@@ -77,7 +77,7 @@ async function watch(): Promise<Watched> {
   const late = await stack.sql(LATE).catch(() => "");
   const [lateJobs, lateDeliveries] = late.trim() ? late.trim().split("|").map(Number) : [];
   const [appFiles, clickhouseFiles] = [await stack.openFiles("app"), await stack.openFiles("clickhouse")];
-  const gateMb = (await stack.gate()).memoryMb;
+  const gateMb = (await stack.gate())?.memoryMb;
   const diskMb = {} as Watched["diskMb"];
   for (const service of SERVICES) diskMb[service] = await stack.diskMb(service);
   return { at: now(), appFiles, clickhouseFiles, lateJobs, lateDeliveries, gateMb, diskMb };
@@ -242,7 +242,8 @@ try {
     if (disk[service].end > budget) problems.push(`${service} has ${disk[service].end} MB on disk, the budget is ${budget.toFixed(0)}`);
   }
   const gate = await stack.gate();
-  if (!gate.isRunning || gate.restarts) problems.push(`the gate ended by itself ${gate.restarts} times`);
+  if (gate && (!gate.isRunning || gate.restarts)) problems.push(`the gate ended by itself ${gate.restarts} times`);
+  facts.push(["gate in front of the app", gate ? "yes" : "no"]);
   const log = await stack.diskMb("app", "log");
   if (log > 200) problems.push(`the log on disk still has ${log} MB, although all is stored`);
   facts.push(["log on disk at the end", `${log} MB`]);
