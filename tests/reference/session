@@ -3,7 +3,7 @@
 # (crates/api/tests/whole_move.rs) and the mirror (crates/api/tests/rehearsal.rs).
 #   MOVE=<binary> MIRROR=<binary> bash tests/reference/session FOLDER [--fresh]
 # FOLDER, in the distro, keeps what is done. After a stop the same command goes on,
-# without --fresh. ONLY=recording ends after it, the others can follow another day. The binaries must be built before; without one, its steps are left out.
+# without --fresh. QUESTIONS=<names of wide.py, with | between> asks these again. ONLY=recording ends after it, the others can follow another day. The binaries must be built before; without one, its steps are left out.
 # shellcheck disable=SC2317  # called through step
 set -euo pipefail
 here=$(dirname "$(readlink -f "$0")")
@@ -55,6 +55,13 @@ again() {
     python3 -I "$repo/tests/differential/diff.py" collect --to "$REFERENCE_CREDENTIALS" -o "$folder/again/answers.json.gz" \
       --parts "$folder/again" --stage ask "${options[@]}"
 }
+# Only the questions in QUESTIONS once more. `answers.json.gz` has nothing else of their sections.
+some() {
+  rm -rf "$folder/some" && mkdir "$folder/some" && cp "$folder"/*.json.gz "$folder/some/" &&
+    rm -f "$folder"/some/{answers,section-wide,section-random,section-people,section-web}.json.gz "$folder"/some/only-* &&
+    python3 -I "$repo/tests/differential/diff.py" collect --to "$REFERENCE_CREDENTIALS" -o "$folder/some/answers.json.gz" \
+      --parts "$folder/some" --stage ask "${options[@]}"
+}
 mirror() { lane ingest:22600 && cd "$repo" && "$MIRROR" --ignored --nocapture; }
 
 if [[ ${1:-} != inside ]]; then
@@ -75,7 +82,7 @@ if [[ ${1:-} != inside ]]; then
   if [[ -e $folder/recorded.done ]]; then
     # The stage of the first step that is left.
     first=databases
-    for next in definitions:prepare refused:ask recordings:rehearsal schema:databases move-copy:databases move-mirror:ingest mirror:ingest \
+    for next in definitions:prepare refused:ask ${QUESTIONS:+questions:ask} recordings:rehearsal schema:databases move-copy:databases move-mirror:ingest mirror:ingest \
       move-history:databases move-ask:verify flags:verify move-finish:ingest; do
       if [[ ! -e $folder/${next%:*}.done ]]; then first=${next#*:}; break; fi
     done
@@ -97,6 +104,7 @@ fi
 if [[ ${ONLY:-} == recording ]]; then exit "$failed"; fi
 step definitions prepare "${definitions[@]}" || true
 step refused ask again || true
+[[ -z ${QUESTIONS:-} ]] || step questions ask some || true
 step recordings rehearsal python3 -I "$repo/tools/test/reference/source.py" --only-recordings 12 || true
 step schema databases bash "$here/schema" "$folder/schema" || true
 moving=1
