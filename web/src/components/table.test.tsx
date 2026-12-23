@@ -70,3 +70,17 @@ test('on a phone each value stays a cell of its own, under the name of its colum
   expect(within(row).getByRole('cell', { name: '5' }).textContent).toBe('Size5')
   media.mockRestore()
 })
+
+test('on a phone a column that moved can be sorted all the same', async () => {
+  const phone = { matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }
+  const media = vi.spyOn(window, 'matchMedia').mockReturnValue(phone as unknown as MediaQueryList)
+  const moved = columns.map((column) => (column.id === 'size' ? { ...column, belowOnPhone: true } : column))
+  render(<DataTable label="Things" columns={moved} rows={rows} rowKey={(row) => row.id} />)
+  const sizes = () => screen.getAllByText('Size', { selector: 'td span' }).map((label) => label.parentElement?.textContent)
+  await userEvent.click(screen.getByRole('combobox', { name: 'Sort by' }))
+  await userEvent.click(await screen.findByRole('option', { name: 'Size' }))
+  const ascending = sizes()
+  await userEvent.click(screen.getByRole('button', { name: 'Ascending. Sort descending' }))
+  expect(sizes()).not.toEqual(ascending)
+  media.mockRestore()
+})

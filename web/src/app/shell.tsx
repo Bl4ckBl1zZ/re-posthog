@@ -4,6 +4,7 @@ import { Menu as MenuIcon, Search, X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useState } from 'react'
 
 import { Button, IconButton } from '@/components/button'
+import { isDialogOpen } from '@/components/dialog'
 import { Kbd } from '@/components/page'
 import { Tooltip } from '@/components/tooltip'
 import { ConfirmEmailNotice, useMustConfirmEmail } from '@/features/auth/confirm-email'
@@ -36,6 +37,8 @@ export function Shell() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key.toLowerCase() !== 'k' || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return
       event.preventDefault()
+      // It would leave the page, and what the dialog shows may never be shown again.
+      if (isDialogOpen()) return
       setPalette((open) => !open)
     }
     window.addEventListener('keydown', onKeyDown)
