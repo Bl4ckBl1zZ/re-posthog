@@ -613,6 +613,59 @@ async fn clickhouse_stops_when_the_connection_closes() {
     wait_for(&context, mark, 0).await;
 }
 
+/// Like [`slow`], for a property that only the JSON of all properties has.
+fn long(mark: u32) -> String {
+    format!(
+        "SELECT count() FROM (SELECT arrayJoin(range(1000000)) AS a, properties.$insert_id AS id \
+         FROM events) x CROSS JOIN (SELECT arrayJoin(range({mark})) AS b) y \
+         WHERE cityHash64(a, b) = 1 AND id IS NULL"
+    )
+}
+
+/// Such queries may take three minutes. Only one of them runs at a time, and nobody else
+/// waits for them, not even the person who asked.
+#[tokio::test]
+async fn long_queries_leave_a_place_for_others() {
+    let (context, engine, team) = setup(|_| {}).await;
+    let start = |query: String| {
+        let engine = engine.clone();
+        tokio::spawn(async move { engine.run(team.id, hogql(&query)).await })
+    };
+    let twenty = async |round: u32| {
+        let all = (0..20).map(|number| {
+            let engine = engine.clone();
+            async move {
+                let query = format!("SELECT count() + {} FROM events", round * 100 + number);
+                let start = Instant::now();
+                engine.run(team.id, hogql(&query)).await.unwrap();
+                start.elapsed()
+            }
+        });
+        let times = futures::future::join_all(all).await;
+        times.into_iter().max().unwrap()
+    };
+    let before = twenty(1).await;
+    let (first, second) = (1_000_037, 1_000_039);
+    let one = start(long(first));
+    wait_for(&context, first, 1).await;
+    let other = start(long(second));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let meanwhile = twenty(2).await;
+    println!("the slowest of 20: {before:?}, and next to a long one {meanwhile:?}");
+    assert_eq!(running(&context, first).await, 1);
+    assert_eq!(running(&context, second).await, 0);
+    assert!(
+        meanwhile < before * 5 + Duration::from_secs(3),
+        "{meanwhile:?}"
+    );
+    // Whoever leaves gives the turn to the next one.
+    one.abort();
+    wait_for(&context, first, 0).await;
+    wait_for(&context, second, 1).await;
+    other.abort();
+    wait_for(&context, second, 0).await;
+}
+
 #[tokio::test]
 async fn limits_stop_queries() {
     let (_, engine, team) = setup(|_| {}).await;
