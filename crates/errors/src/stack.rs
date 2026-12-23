@@ -392,7 +392,9 @@ impl<'a> RawFrame<'a> {
                 frame.source = frame.source.or_else(|| self.text("package").map(clean));
                 frame.junk_drawer = self.junk();
             }
-            "java" if self.text("map_id").is_some() => {
+            // PostHog's fingerprints are made without it.
+            "java" if self.text("map_id").is_none() => frame.resolved_name = None,
+            "java" => {
                 frame.resolved = false;
                 frame.resolved_name = None;
                 frame.resolve_failure = Some("ProGuard mappings are not supported".into());
@@ -661,7 +663,8 @@ mod tests {
                 (frame.lang.as_str(), frame.module.as_deref()),
                 (lang, module)
             );
-            assert_eq!(frame.resolved_name.as_deref(), Some("Cart.pay"));
+            assert_eq!(frame.mangled_name, "Cart.pay");
+            assert_eq!(frame.resolved_name.is_some(), platform != "java");
             assert_eq!(frame.source.as_deref(), Some("shop/cart"));
             assert_eq!((frame.line, frame.column), (Some(7), None));
             assert!(frame.in_app && frame.resolved, "{platform}");
