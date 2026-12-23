@@ -38,7 +38,7 @@ def deploy(stack):
         if len(now["deployments"]) > before and now["composeStatus"] in ("done", "error"):
             last = max(now["deployments"], key=lambda deployment: deployment["createdAt"])
             if now["composeStatus"] == "error":
-                print(open(last["logPath"]).read()[-3000:])
+                print(open(last["logPath"]).read()[-3000:], file=sys.stderr)
                 sys.exit("the deployment failed")
             return last["logPath"]
     sys.exit("the deployment did not end")
