@@ -21,7 +21,7 @@ is in `web/openapi.json`, or at `/api/openapi.json` of a running server.
 |---|---|
 | `GET events/` | Yes: `event`, `person_id` (uuid or number), `distinct_id`, `action_id`, `properties`, `before`, `after`, `orderBy`, `limit` (at most 1,000), `offset` (at most 50,000), `include_person`. The last 24 hours if there is no `after`, with PostHog's header `X-PostHog-Events-Default-After` |
 | `GET events/:uuid/` | Yes, with `include_person` |
-| `GET events/values/` | Yes: `key`, `value`, `event_name` as `event_names`. Of the last 7 days |
+| `GET events/values/` | Yes: `key`, `value`, `event_name` (once; several in `event_names`, with commas). Of the last 7 days |
 | `?format=csv` | No. Use a query, or the export of the events page |
 | `select`, `where` | Ignored, as in PostHog. Use `POST query/` with an `EventsQuery` |
 
@@ -61,4 +61,5 @@ the same moment are not lost between pages. PostHog's skips the second one. `per
 ## Deleted data
 
 `event_retention_days` in `PATCH /api/environments/:id/` deletes events that are older, every
-day. It is null at first: everything stays. PostHog has no such field for events.
+day. It is null at first: everything stays. PostHog's field is `event_retention_months`, which is
+not taken over: its default of 84 months would delete events that nobody chose to delete.

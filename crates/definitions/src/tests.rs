@@ -263,7 +263,7 @@ async fn values() {
             json!([["Firefox", 1]]),
         ),
         (
-            "events/values?key=$browser&event_names=b",
+            "events/values?key=$browser&event_name=b",
             json!([["Firefox", 1]]),
         ),
         ("events/values?key=list", json!([["y", 2], ["x", 1]])),
