@@ -34,7 +34,7 @@ opentelemetry-proto==1.46.2
 opentelemetry-sdk==1.46.2
 opentelemetry-semantic-conventions==0.67b2
 opentelemetry-semantic-conventions-ai==0.5.1
-opentelemetry-util-genai==1.4b0
+opentelemetry-util-genai==0.4b0
 packaging==26.4
 posthog==8.20.1
 protobuf==7.37.1

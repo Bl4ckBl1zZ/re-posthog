@@ -22,6 +22,14 @@ const FILTERS = [
   { value: 'verified', label: 'Verified events' },
 ] as const
 
+const HOUR = 3_600_000
+
+/** The server only keeps the hour, so minutes would be made up. */
+function Seen({ value }: { value: string | null }) {
+  if (value !== null && Date.now() - Date.parse(value) < HOUR) return 'this hour'
+  return <TimeAgo value={value} />
+}
+
 export function EventDefinitionsPage() {
   const teamId = useTeamId()
   const { q: first, only } = route.useSearch()
@@ -40,13 +48,13 @@ export function EventDefinitionsPage() {
       id: 'seen',
       header: 'Last seen',
       belowOnPhone: true,
-      cell: (item) => (item.last_seen_at === null ? 'Never' : <TimeAgo value={item.last_seen_at} />),
+      cell: (item) => <Seen value={item.last_seen_at} />,
     },
     {
       id: 'created',
       header: 'First seen',
       belowOnPhone: true,
-      cell: (item) => item.created_at !== null && <TimeAgo value={item.created_at} />,
+      cell: (item) => item.created_at !== null && <Seen value={item.created_at} />,
     },
   ]
   return (

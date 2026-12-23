@@ -160,7 +160,8 @@ async fn a_block_that_arrives_during_expiry() {
         expired.unwrap();
         expire().await.unwrap();
         s.erase(25).await;
-        assert!(s.files().await.is_empty(), "{count}");
+        let (rows, files) = (s.rows().await, s.files().await);
+        assert!(files.is_empty(), "{count}: {rows:?} {files:?}");
         middle
     })
     .await;
@@ -296,7 +297,9 @@ async fn a_deletion_while_erasing() {
         assert_eq!(s.played("c").await, lines(&uploads[2]));
         s.erase(25).await;
         let files = s.blobs.0.lock().unwrap().clone();
-        let row = &s.rows().await[0];
+        let rows = s.rows().await;
+        assert_eq!(rows.len(), 1, "{count}: {rows:?}");
+        let row = &rows[0];
         let (from, to) = (row.offset as usize, (row.offset + row.length) as usize);
         let file = &files[&row.location];
         assert!(file[..from].iter().all(|byte| *byte == 0), "{count}");
@@ -305,6 +308,48 @@ async fn a_deletion_while_erasing() {
         middle
     })
     .await;
+}
+
+/// ClickHouse can lose one of several deletes that it does at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn deletions_among_others_remove_all() {
+    let s = setup().await;
+    let count = 24;
+    let names = |kind: &str| (0..count).map(|n| format!("{kind}{n}")).collect::<Vec<_>>();
+    let uploads: Vec<_> = [names("ours"), names("raw")]
+        .concat()
+        .iter()
+        .map(|id| {
+            upload(
+                &s.team,
+                id,
+                &json!([click(now()), console(now(), "log", "x")]),
+            )
+        })
+        .collect();
+    s.store(&uploads).await;
+    let ours = async {
+        for id in names("ours") {
+            delete(&s, &id).await;
+        }
+    };
+    let raw = names("raw").into_iter().map(|id| {
+        let raw = s.context.clickhouse.statement(
+            "DELETE FROM replay_blocks WHERE team_id = {team:Int64} AND session_id = {id:String}",
+        );
+        raw.param("team", s.team.id).param("id", id).execute()
+    });
+    let raw = futures::stream::iter(raw).buffer_unordered(4);
+    let ((), raw) = tokio::join!(ours, raw.collect::<Vec<_>>());
+    assert!(raw.iter().all(Result::is_ok));
+    let left = s.rows().await;
+    // How often it happened, for whoever wants to know if it still does.
+    println!("{} of {count} plain deletes were lost", left.len());
+    assert!(
+        left.iter().all(|row| row.session_id.starts_with("raw")),
+        "{left:?}"
+    );
+    assert_eq!(s.log_count().await, count);
 }
 
 /// A deletion that ends anywhere, then the job, then the deletion again.

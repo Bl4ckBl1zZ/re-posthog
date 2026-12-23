@@ -100,7 +100,8 @@ events and count them by distinct id.
 - `$groups: {type: key}` on any event fills `$group_<index>`. Types get indexes 0 to 4 in order of first use; a sixth
   type is ignored. Types and keys may be up to 400 characters.
 - `$groupidentify` needs `$group_type` and `$group_key`. `$group_set` must be an object, else the event is dropped.
-  Properties merge into the existing group. It does not touch the person's `$set` properties.
+  Properties merge into the existing group. `$group_set` does not change the person, but `$set`,
+  `$set_once` and `$unset` on the same event do.
 - Group columns are not filled when `$process_person_profile` is false.
 
 ## Cookieless mode

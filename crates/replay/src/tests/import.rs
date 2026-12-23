@@ -96,10 +96,23 @@ async fn logs_come_back_after_a_loss() {
         import(&s.context, vec![block.clone()]).await.unwrap();
         assert_eq!((s.rows().await.len(), s.log_count().await), (1, 1));
         for table in ["replay_blocks", "replay_console_logs"] {
-            let lose = format!("DELETE FROM {table} WHERE team_id = {{team:Int64}}");
-            let lose = s.context.clickhouse.statement(lose);
-            lose.param("team", s.team.id).execute().await.unwrap();
+            s.lose(table, "true").await;
         }
+    }
+}
+
+#[tokio::test]
+async fn a_missing_file_is_written_again() {
+    let s = setup().await;
+    let block = old_block(&s.team, "old", LINE.into());
+    import(&s.context, vec![block.clone()]).await.unwrap();
+    s.blobs.delete(&s.files().await[0]).await.unwrap();
+    assert!(s.played("old").await.is_empty());
+    for expected in [report(1, 0, 0), report(0, 1, 0)] {
+        let done = import(&s.context, vec![block.clone()]).await.unwrap();
+        assert_eq!(done, expected);
+        assert_eq!(s.played("old").await, [LINE.trim_end()]);
+        assert_eq!((s.rows().await.len(), s.files().await.len()), (1, 1));
     }
 }
 

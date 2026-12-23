@@ -1,6 +1,6 @@
 // Starts the built binary with new databases and runs the Playwright tests on it.
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, globSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { app, finish, only, quick, standin } from "../../tools/test/lib/options.ts";
 import { results, SERVICES, Stack } from "../../tools/test/lib/stack.ts";
@@ -25,6 +25,10 @@ try {
   for (const service of SERVICES) writeFileSync(join(directory, `${service}.log`), await stack.logs(service, 2000));
 } finally {
   await Stack.clean();
+}
+// All that comes back from a VM is the output.
+for (const file of code === 0 ? [] : globSync(join(directory, "traces/*/error-context.md"))) {
+  console.log(`\n${file}\n${readFileSync(file, "utf8").slice(0, 5000)}`);
 }
 const pictures = join(directory, "screenshots");
 if (existsSync(pictures)) {

@@ -128,11 +128,11 @@ async fn invites() {
         .post(&As::Nobody, &show(&second), json!({}))
         .await
         .expect(400);
-    let short = json!({ "password": "short" });
-    server
-        .post(&As::Nobody, &show(&second), short)
-        .await
-        .expect(400);
+    for weak in ["short", "password"] {
+        let weak = json!({ "name": "New", "password": weak });
+        let reply = server.post(&As::Nobody, &show(&second), weak).await;
+        assert_eq!(reply.expect(400).body["attr"], "password");
+    }
     let accept = json!({ "name": "New", "password": PASSWORD });
     let tries = (0..4).map(|_| server.post(&As::Nobody, &show(&second), accept.clone()));
     let replies = futures::future::join_all(tries).await;
