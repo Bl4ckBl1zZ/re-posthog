@@ -17,6 +17,8 @@ GIT="/mnt/c/Program Files/Git/cmd/git.exe"
 # The user allowed any size and number on 2026-12-23, if none runs idle. The limit
 # of 100 hours for the whole job stays; a large VM uses two in an hour.
 TYPE=large RATE=2 MAX_VMS=20 MAX_HOURS=100 start=1
+# Set while the hours are used up: a job would extend the time of its VM past the limit.
+closed=1
 MIN_PLAN_HOURS=300   # never start a VM below this
 TTL=3600
 MIN_LEFT=1200        # a job starts with at least this many seconds left
@@ -26,7 +28,7 @@ JOB_LIMIT=$((TTL + 60))   # no VM lives longer than this after a job starts
 # One place for every caller, whatever REWRITE_STATE says: the lock and the hours
 # only work if all share them. A test replaces the directory and `boat` together.
 DIR=/home/dev/state/boat
-if [[ -n ${BOAT_RUN_TEST:-} ]]; then DIR=$BOAT_RUN_TEST BOAT=$BOAT_RUN_TEST/boat JOB_LIMIT=${BOAT_RUN_TEST_LIMIT:-$JOB_LIMIT} TYPE=default RATE=1 MAX_VMS=3 MAX_HOURS=40 start=; fi
+if [[ -n ${BOAT_RUN_TEST:-} ]]; then DIR=$BOAT_RUN_TEST BOAT=$BOAT_RUN_TEST/boat JOB_LIMIT=${BOAT_RUN_TEST_LIMIT:-$JOB_LIMIT} TYPE=default RATE=1 MAX_VMS=3 MAX_HOURS=40 start= closed=; fi
 # "<id> <seconds>", or "<id> -" while its use still grows, or while a VM is being
 # created "pending-<time>-<random> 3600". The VM's name has the same time and number.
 LEDGER=$DIR/vms-v2
@@ -564,6 +566,7 @@ if [[ $mode == start ]]; then
 fi
 
 [[ $# -ge 3 ]] || die "$usage"
+[[ -z $closed ]] || die "the VM hours are used up. Use a local slot: dev run"
 spec=$1
 "$here/lane-env" "$spec" >/dev/null
 parse_lane "$spec"
