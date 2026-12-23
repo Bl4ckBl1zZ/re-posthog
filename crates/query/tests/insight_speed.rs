@@ -471,7 +471,9 @@ async fn load() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     let start = Instant::now();
     let small = json!({"kind": "HogQLQuery", "query": "SELECT count() FROM events WHERE timestamp > now() - toIntervalHour(1)"});
-    let answer = engine.run(TEAM, request(small, Freshness::Recalculate)).await;
+    let answer = engine
+        .run(TEAM, request(small, Freshness::Recalculate))
+        .await;
     println!(
         "small question of another: {} ms, {}",
         start.elapsed().as_millis(),
@@ -560,7 +562,9 @@ async fn run_phase(
         "{:<24}{:>6}{:>7}{:>8}{:>9}{:>9}{:>9}{:>9}{:>9}",
         phase.name,
         done.len(),
-        done.iter().filter(|(.., answer)| *answer == Ok(true)).count(),
+        done.iter()
+            .filter(|(.., answer)| *answer == Ok(true))
+            .count(),
         failed.len(),
         cost[0].rows,
         cost[0].memory / 1_000_000,
