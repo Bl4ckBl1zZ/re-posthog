@@ -186,7 +186,7 @@ async fn rows<T: serde::de::DeserializeOwned>(
         .setting("max_memory_usage", MEMORY)
         .setting("max_bytes_before_external_sort", MEMORY / 4)
         .setting("max_bytes_before_external_group_by", MEMORY / 4)
-        .setting("max_threads", 2)
+        .setting("max_threads", 4)
         .timeout(TIME)
         .max_answer(ANSWER);
     params.apply(statement).rows().await.map_err(explain)
