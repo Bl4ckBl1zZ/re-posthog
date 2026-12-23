@@ -457,30 +457,6 @@ pub const PRODUCT: &[Spec] = &[
         },
     },
     Spec {
-        source: "posthog_earlyaccessfeature",
-        sides: &[side(
-            "posthog_earlyaccessfeature",
-            "feature_flag_id",
-            "feature_flag_id",
-        )],
-        make: early_access_feature,
-        target: Target {
-            entity: "early_access_features",
-            table: "early_access_features",
-            refs: &[
-                TEAM,
-                Ref {
-                    column: "flag_id",
-                    table: "feature_flags",
-                    to: ("id", "bigint"),
-                    need: Need::Never,
-                },
-                AUTHOR,
-            ],
-            ..PLAIN
-        },
-    },
-    Spec {
         source: "posthog_dashboarditem",
         sides: &[
             side("posthog_dashboardtile", "insight_id", "id"),
@@ -1321,45 +1297,6 @@ fn scheduled_change(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "timezone": old.get("timezone"),
         "end_date": old.get("end_date"),
         "last_executed_at": old.get("last_executed_at"),
-    }))
-}
-
-fn early_access_feature(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
-    const STAGES: [&str; 6] = [
-        "draft",
-        "concept",
-        "alpha",
-        "beta",
-        "general-availability",
-        "archived",
-    ];
-    let id = old.id("id");
-    let stage = old.text("stage").unwrap_or_default();
-    if !STAGES.contains(&stage) {
-        let reason = "have a stage that the new instance does not know. They are drafts now";
-        cx.notes.add(Warning, "", reason, &id);
-    }
-    let twins = cx.side("posthog_earlyaccessfeature", "feature_flag_id", old);
-    let is_first = twins.iter().all(|twin| twin.id("id") >= id);
-    if !is_first {
-        let reason = "share a flag with another early access feature, which keeps it. They have \
-                      none now";
-        cx.notes.add(Warning, "", reason, &id);
-    }
-    let name = old.text("name").filter(|name| !name.is_empty());
-    let flag = old.get("feature_flag_id");
-    one(json!({
-        "id": old.get("id"),
-        "team_id": old.get("team_id"),
-        "flag_id": if is_first { flag.clone() } else { Value::Null },
-        "name": name.unwrap_or("Without a name"),
-        "description": old.any_text(&["description"]),
-        "stage": if STAGES.contains(&stage) { stage } else { "draft" },
-        "documentation_url": old.any_text(&["documentation_url"]),
-        "image_url": old.any_text(&["image_url"]),
-        "payload": or_empty(old.get("payload").clone()),
-        "created_by": old.get("created_by_id"),
-        "created_at": old.time(&["created_at"]),
     }))
 }
 
