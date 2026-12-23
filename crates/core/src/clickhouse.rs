@@ -97,6 +97,7 @@ pub struct ClickHouse {
     http: reqwest::Client,
     config: Config,
     deletes: Locks,
+    is_limited: bool,
 }
 
 /// One statement. Values go in as parameters, `{name:Type}` in the SQL, and never
@@ -121,7 +122,15 @@ impl ClickHouse {
             http,
             config,
             deletes,
+            is_limited: false,
         })
+    }
+
+    /// For the user for reading of our own ClickHouse, whose limits are known: lowers
+    /// settings that ask for more. Not for the ClickHouse of somebody else.
+    pub fn limited(mut self) -> Self {
+        self.is_limited = true;
+        self
     }
 
     pub(crate) fn deletes(&self) -> &Locks {
@@ -381,12 +390,11 @@ impl ClickHouse {
             let seconds = timeout.as_secs().max(1).to_string();
             query.push(("max_execution_time".into(), seconds));
         }
+        if self.is_limited {
+            lower(&mut query);
+        }
         if self.config.read_only {
             query.retain(|(name, _)| name != "readonly");
-            // In tests ClickHouse refuses such a query, so that somebody corrects it.
-            if !cfg!(feature = "testing") {
-                lower(&mut query);
-            }
             query.push(("readonly".into(), "2".into()));
         }
         let request = self
@@ -445,6 +453,25 @@ mod tests {
         assert_eq!(lowered("max_memory_usage", "1500000000"), "1073741824");
         assert_eq!(lowered("max_rows_to_read", "7200"), "7200");
         assert_eq!(lowered("param_max_threads", "4"), "4");
+    }
+
+    #[test]
+    fn only_the_client_of_our_own_server_lowers() {
+        let config = Config {
+            url: "http://127.0.0.1:1".into(),
+            database: "d".into(),
+            user: "u".into(),
+            password: Hidden(String::new()),
+            read_only: true,
+        };
+        let client = ClickHouse::new(config).unwrap();
+        for (client, threads) in [(client.clone(), "4"), (client.limited(), "2")] {
+            let query = client.statement("SELECT 1").setting("max_threads", 4).query;
+            let request = client.request(query, "".into(), Duration::from_secs(1), true);
+            let url = request.unwrap().url().to_string();
+            assert!(url.contains(&format!("max_threads={threads}&")), "{url}");
+            assert!(url.contains("readonly=2"), "{url}");
+        }
     }
 
     #[test]
