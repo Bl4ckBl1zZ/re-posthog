@@ -1286,3 +1286,272 @@ async fn many_at_once_and_planning() {
         403
     );
 }
+
+async fn job(api: &Api, kind: &str, payload: Value) -> Result<(), app_core::jobs::JobError> {
+    let handlers = app_experiments::jobs();
+    let handler = handlers.iter().find(|handler| handler.kind() == kind).unwrap();
+    handler
+        .run(&api.context, payload, tokio_util::sync::CancellationToken::new())
+        .await
+}
+
+#[tokio::test]
+async fn results_day_by_day() {
+    let api = Api::start().await;
+    let (made, first) = with_events(&api).await;
+    let id = &made["id"];
+    let path = format!("experiments/{id}");
+    let shared = json!({"name": "Shared", "query": mean(event("visit"))});
+    let shared = api.ok("POST", "experiment_saved_metrics", shared).await;
+    let broken = json!({"kind": "EventsNode", "event": "x", "math": "hogql",
+        "math_hogql": "sum(properties.a) / count()"});
+    let change = json!({"metrics": [mean(sum("buy", "price")), mean(broken)],
+        "allow_unknown_events": true, "saved_metrics_ids": [{"id": shared["id"]}]});
+    let made = api.ok("PATCH", &path, change).await;
+    let metric = &made["metrics"][0]["uuid"];
+    let series = |metric: &Value| {
+        let metric = metric.as_str().unwrap();
+        format!("{path}/timeseries_results/?metric_uuid={metric}")
+    };
+    let none = api.ok("GET", &series(metric), Value::Null).await;
+    assert_eq!(none["status"], "pending");
+    assert_eq!(none["timeseries"].as_object().unwrap().len(), 21);
+
+    // The job stores the last whole day of all metrics, once.
+    for _ in 0..2 {
+        job(&api, "experiment_results_daily", json!({})).await.ok();
+    }
+    let one = api.ok("GET", &series(metric), Value::Null).await;
+    assert_eq!(one["status"], "partial");
+    let days = one["configuration_by_day"].as_object().unwrap();
+    assert_eq!(days.len(), 1);
+    let day = days.keys().next().unwrap();
+    assert_eq!(counts(&one["timeseries"][day]), numbers([60, 600, 18_000, 60, 900, 27_000]));
+    let wrong = api
+        .ok("GET", &series(&made["metrics"][1]["uuid"]), Value::Null)
+        .await;
+    assert_eq!(wrong["status"], "failed");
+    let error = wrong["errors"].as_object().unwrap().values().next().unwrap();
+    assert!(error.as_str().unwrap().contains("single aggregation"));
+    let health = api.ok("GET", &format!("{path}/health/"), Value::Null).await;
+    let codes: Vec<&str> = health["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| finding["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["metric_event_not_ingested", "metric_calculation_failed"]);
+
+    // All days, when somebody asks for them. The first purchases are for 10 each.
+    let ask = json!({"metric": {"uuid": metric}});
+    let recalculate = format!("{path}/recalculate_timeseries/");
+    let (status, run) = api.call("POST", &recalculate, ask.clone()).await;
+    assert_eq!((status, &run["status"]), (201, &json!("pending")));
+    let (status, same) = api.call("POST", &recalculate, ask.clone()).await;
+    assert_eq!((status, &same["id"]), (200, &run["id"]));
+    let waiting = api.ok("GET", &series(metric), Value::Null).await;
+    assert_eq!(waiting["recalculation_status"], "pending");
+    let payload = json!({"run": run["id"]});
+    job(&api, "experiment_results_fill", payload.clone()).await.unwrap();
+    let all = api.ok("GET", &series(metric), Value::Null).await;
+    assert_eq!(all["status"], "completed", "{all}");
+    assert!(all["recalculation_status"].is_null());
+    let on = |days: i64| {
+        let day = (first + Duration::days(days)).date_naive().to_string();
+        all["timeseries"][&day]["baseline"]["sum"].clone()
+    };
+    assert_eq!(on(-1), 0);
+    assert_eq!(on(4), 600);
+
+    // With other settings the days are others too.
+    let config = json!({"stats_config": {"method": "frequentist"}});
+    api.ok("PATCH", &path, config).await;
+    let changed = api.ok("GET", &series(metric), Value::Null).await;
+    assert_eq!(changed["status"], "pending");
+    let (_, run) = api.call("POST", &recalculate, ask).await;
+    api.ok("PATCH", &path, json!({"only_count_matured_users": true})).await;
+    job(&api, "experiment_results_fill", json!({"run": run["id"]})).await.unwrap();
+    let canceled = api.ok("GET", &series(metric), Value::Null).await;
+    assert_eq!(
+        (&canceled["status"], &canceled["recalculation_status"]),
+        (&json!("pending"), &Value::Null)
+    );
+
+    api.refused("GET", &format!("{path}/timeseries_results"), Value::Null, "required")
+        .await;
+    let unknown = json!({"metric": {"uuid": "nothing"}});
+    api.refused("POST", &recalculate, unknown, "not on the experiment").await;
+    for rest in ["health", "timeseries_results?metric_uuid=x"] {
+        let other = format!("/api/projects/{}/{path}/{rest}", api.second.id);
+        let found = api.send(Some(&api.auth()), "GET", &other, Value::Null).await;
+        assert_eq!(found.0, 404, "{rest}");
+    }
+}
+
+#[tokio::test]
+async fn frozen() {
+    let api = Api::start().await;
+    let (made, _) = with_events(&api).await;
+    let path = format!("experiments/{}", made["id"]);
+    let freeze = format!("{path}/freeze_exposure/");
+    assert_eq!(made["can_freeze_exposure"], true);
+    api.refused("POST", &freeze, Value::Null, "no person profile").await;
+    // 120 in both variants, one in several, and one of the team.
+    let people = (0..120_u32).chain([500, 503]);
+    let people: Vec<Uuid> = people
+        .map(|person| Uuid::from_u128(0xaaaa << 64 | u128::from(person)))
+        .collect();
+    sqlx::query("INSERT INTO persons (team_id, uuid) SELECT $1, * FROM unnest($2::uuid[])")
+        .bind(api.team.id)
+        .bind(&people)
+        .execute(&api.context.postgres)
+        .await
+        .unwrap();
+    let frozen = api.ok("POST", &freeze, Value::Null).await;
+    assert_eq!(frozen["status"], "exposure_frozen");
+    let group = &frozen["feature_flag"]["filters"]["groups"][0];
+    let cohort = &group["exposure_frozen_cohort"];
+    assert_eq!(group["exposure_frozen"], true);
+    assert_eq!(
+        group["properties"][0],
+        json!({"key": "id", "type": "cohort", "value": cohort, "operator": "in"})
+    );
+    let members = "SELECT count(*) FROM static_cohort_members WHERE cohort_id = $1";
+    let members: i64 = sqlx::query_scalar(members)
+        .bind(cohort.as_i64())
+        .fetch_one(&api.context.postgres)
+        .await
+        .unwrap();
+    assert_eq!(members, 122);
+    api.refused("POST", &freeze, Value::Null, "already frozen").await;
+    for (status, count) in [("exposure_frozen", 1), ("running", 0)] {
+        let list = format!("experiments?status={status}");
+        assert_eq!(api.ok("GET", &list, Value::Null).await["count"], count);
+    }
+
+    let open = api
+        .ok("POST", &format!("{path}/unfreeze_exposure"), Value::Null)
+        .await;
+    assert_eq!(open["status"], "running");
+    let group = &open["feature_flag"]["filters"]["groups"][0];
+    assert_eq!(group["properties"], json!([]));
+    assert!(group.get("exposure_frozen").is_none() && group.get("description").is_none());
+    let is_gone: bool = sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM cohorts WHERE id = $1")
+        .bind(cohort.as_i64())
+        .fetch_one(&api.context.postgres)
+        .await
+        .unwrap();
+    assert!(is_gone);
+    api.refused("POST", &format!("{path}/unfreeze_exposure"), Value::Null, "not frozen")
+        .await;
+
+    // A new start is for everybody.
+    api.ok("POST", &freeze, Value::Null).await;
+    let draft = api.ok("POST", &format!("{path}/reset"), Value::Null).await;
+    assert_eq!(draft["feature_flag"]["filters"]["groups"][0]["properties"], json!([]));
+    api.refused("POST", &freeze, Value::Null, "not been launched").await;
+}
+
+#[tokio::test]
+async fn sdks_know_experiments() {
+    let api = Api::start().await;
+    let made = api.create(json!({"type": "web"})).await;
+    let changes = json!({"control": {"rollout_percentage": 1},
+        "test": {"rollout_percentage": 99, "transforms": [{"selector": "h1", "css": "color: red"}]},
+        "gone": {}});
+    sqlx::query("UPDATE experiments SET variants = $2 WHERE id = $1")
+        .bind(made["id"].as_i64())
+        .bind(&changes)
+        .execute(&api.context.postgres)
+        .await
+        .unwrap();
+    api.ok("POST", &format!("experiments/{}/launch", made["id"]), Value::Null)
+        .await;
+    let list = format!("/api/web_experiments/?token={}", api.team.api_token);
+    let (_, found) = api.send(None, "GET", &list, Value::Null).await;
+    let found = &found["experiments"][0];
+    assert_eq!(found["feature_flag_key"], "button");
+    assert_eq!(
+        found["variants"],
+        json!({"control": {"rollout_percentage": 50}, "test": {"rollout_percentage": 50,
+            "transforms": [{"selector": "h1", "css": "color: red"}]}})
+    );
+    let other = format!("/api/web_experiments/?token={}", api.second.api_token);
+    let (_, none) = api.send(None, "GET", &other, Value::Null).await;
+    assert_eq!(none["experiments"], json!([]));
+
+    let ask = json!({"api_key": api.team.api_token, "distinct_id": "ann"});
+    let knows = async || {
+        let (_, answer) = api.send(None, "POST", "/flags/?v=2", ask.clone()).await;
+        answer["flags"]["button"]["metadata"]["has_experiment"].clone()
+    };
+    assert_eq!(knows().await, true);
+    let copy = json!({"feature_flag_key": "other"});
+    let copy = api
+        .ok("POST", &format!("experiments/{}/duplicate", made["id"]), copy)
+        .await;
+    let (_, both) = api.send(None, "GET", &list, Value::Null).await;
+    assert_eq!(both["experiments"][0]["id"], copy["id"]);
+    assert!(both["experiments"][0]["variants"]["test"]["transforms"].is_array());
+    let delete = json!({"deleted": true});
+    api.ok("PATCH", &format!("experiments/{}", made["id"]), delete).await;
+    assert_eq!(knows().await, false);
+}
+
+#[tokio::test]
+async fn two_changes_at_once() {
+    let api = Api::start().await;
+    let shared = json!({"name": "S", "query": mean(event("visit"))});
+    let shared = api.ok("POST", "experiment_saved_metrics", shared).await;
+    let made = api
+        .create(json!({"metrics": [mean(event("buy")), mean(event("load"))]}))
+        .await;
+    let path = format!("experiments/{}", made["id"]);
+    let mut original = made.clone();
+    original["saved_metrics_ids"] = json!([]);
+    let change = |fields: Value| {
+        let mut change = json!({"version": made["version"], "original_experiment": original,
+            "allow_unknown_events": true});
+        for (key, value) in fields.as_object().unwrap() {
+            change[key] = value.clone();
+        }
+        change
+    };
+    // Somebody changes the description and the first metric.
+    let mut first = made["metrics"].clone();
+    first[0]["goal"] = "decrease".into();
+    let theirs = json!({"description": "Theirs", "metrics": first, "allow_unknown_events": true});
+    api.ok("PATCH", &path, theirs).await;
+
+    // I change the name and the second one, and send the old description too.
+    let mut second = made["metrics"].clone();
+    second[1]["goal"] = "decrease".into();
+    let mine = json!({"name": "Mine", "description": made["description"], "metrics": second,
+        "saved_metrics_ids": [{"id": shared["id"], "metadata": {"type": "secondary"}}]});
+    let both = api.ok("PATCH", &path, change(mine)).await;
+    assert_eq!(
+        (&both["name"], &both["description"]),
+        (&json!("Mine"), &json!("Theirs"))
+    );
+    assert_eq!(both["metrics"][0]["goal"], "decrease");
+    assert_eq!(both["metrics"][1]["goal"], "decrease");
+    assert_eq!(both["saved_metrics"][0]["metadata"]["type"], "secondary");
+
+    // What both changed is refused, and says what it is.
+    let (status, clash) = api
+        .call("PATCH", &path, change(json!({"description": "Mine"})))
+        .await;
+    assert_eq!((status, &clash["conflicting_fields"]), (409, &json!(["description"])));
+    assert_eq!(clash["current_version"], both["version"]);
+    second[0]["name"] = "Other".into();
+    let (status, clash) = api.call("PATCH", &path, change(json!({"metrics": second}))).await;
+    assert_eq!(status, 409);
+    assert_eq!(
+        clash["conflicting_metric_uuids"],
+        json!([made["metrics"][0]["uuid"]])
+    );
+    let blind = json!({"name": "X", "version": made["version"]});
+    let (status, clash) = api.call("PATCH", &path, blind).await;
+    assert_eq!(status, 409);
+    assert!(clash.get("conflicting_fields").is_none());
+}

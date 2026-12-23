@@ -298,9 +298,9 @@ impl Plan<'_> {
     }
 
     /// The people that take part, as ids of persons.
-    pub fn exposed_people(&self, limit: usize) -> Result<String> {
+    pub fn exposed_people(&self) -> Result<String> {
         Ok(format!(
-            "WITH {} SELECT toString(entity_id) FROM exposures LIMIT {limit}",
+            "WITH {} SELECT entity_id AS person_id FROM exposures",
             self.exposures(0, false, None)?
         ))
     }

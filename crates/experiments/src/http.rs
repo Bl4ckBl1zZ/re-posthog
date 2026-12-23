@@ -11,6 +11,7 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse as _, Response};
 use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -21,7 +22,9 @@ use utoipa_axum::routes;
 
 use crate::change::{Copying, Ending, ExperimentChange, Shipping, Work};
 use crate::record::{COLUMNS, Experiment, ExperimentView, show};
-use crate::{holdouts, planning, shared_metrics};
+use crate::health::Health;
+use crate::results::Subject;
+use crate::{history, holdouts, planning, shared_metrics};
 
 const TAG: &str = "experiments";
 
@@ -39,6 +42,11 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(pause),
         routes!(resume),
         routes!(end),
+        routes!(freeze_exposure),
+        routes!(unfreeze_exposure),
+        routes!(timeseries_results),
+        routes!(recalculate_timeseries),
+        routes!(health),
         routes!(ship_variant),
         routes!(archive),
         routes!(unarchive),
@@ -111,7 +119,7 @@ pub struct ListQuery {
     offset: Option<i64>,
     /// In the name or the key of the flag.
     search: Option<String>,
-    /// `draft`, `running`, `paused`, `stopped` or `all`.
+    /// `draft`, `running`, `paused`, `exposure_frozen`, `stopped` or `all`.
     status: Option<String>,
     /// Without it, archived experiments are left out.
     archived: Option<bool>,
@@ -146,13 +154,17 @@ macro_rules! bind {
 
 impl Chosen {
     fn new(query: &ListQuery) -> Result<Self, ApiError> {
+        const FROZEN: &str = "(SELECT f.filters @? '$.groups[*]' AND NOT f.filters @? \
+            '$.groups[*] ? (!(@.exposure_frozen == true))' FROM feature_flags f \
+            WHERE f.id = experiments.feature_flag_id)";
         const FLAG: &str = "(SELECT f.active FROM feature_flags f \
             WHERE f.id = experiments.feature_flag_id)";
         let running = "start_date IS NOT NULL AND end_date IS NULL";
         let status = match query.status.as_deref().map(str::to_lowercase).as_deref() {
             None | Some("" | "all") => "true".to_owned(),
             Some("draft") => "start_date IS NULL".into(),
-            Some("running") => format!("{running} AND {FLAG}"),
+            Some("running") => format!("{running} AND {FLAG} AND NOT {FROZEN}"),
+            Some("exposure_frozen") => format!("{running} AND {FLAG} AND {FROZEN}"),
             Some("paused") => format!("{running} AND NOT {FLAG}"),
             Some("stopped" | "complete") => "end_date IS NOT NULL".into(),
             Some(_) => return Err(ApiError::invalid("status", "This is not a status.")),
@@ -479,11 +491,17 @@ async fn update(
     Params((team, id)): Params<(i64, i64)>,
     headers: HeaderMap,
     Input(change): Input<ExperimentChange>,
-) -> Result<Json<ExperimentView>, ApiError> {
+) -> Result<Response, ApiError> {
     let access = access(&context, &headers, team, true).await?;
     let mut work = Work::start(&context, &access.team, access.user_id).await?;
-    work.update(id, change).await?;
-    Ok(Json(work.finish(id).await?))
+    if let Err(error) = work.update(id, change).await {
+        return match work.conflict {
+            // It says more than other errors, so that clients can merge by themselves.
+            Some(body) => Ok((StatusCode::CONFLICT, Json(body)).into_response()),
+            None => Err(error),
+        };
+    }
+    Ok(Json(work.finish(id).await?).into_response())
 }
 
 /// Not allowed, as in PostHog: an experiment is deleted by changing `deleted`.
@@ -590,6 +608,107 @@ action!(
     Archiving,
     |work, id, archiving| work.archive(id, archiving.disable_feature_flag)
 );
+
+action!(
+    /// Lets new people into a frozen experiment again.
+    unfreeze_exposure,
+    "/api/projects/{team_id}/experiments/{id}/unfreeze_exposure",
+    "unfreezeExperimentExposure",
+    Nothing,
+    |work, id, _body| work.unfreeze(id)
+);
+
+/// Keeps new people out of a running experiment. Those who take part keep their variants,
+/// and what they do still counts.
+#[utoipa::path(post, path = "/api/projects/{team_id}/experiments/{id}/freeze_exposure",
+    operation_id = "freezeExperimentExposure", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = i64, Path)),
+    responses((status = 200, body = ExperimentView)))]
+async fn freeze_exposure(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, i64)>,
+    headers: HeaderMap,
+) -> Result<Json<ExperimentView>, ApiError> {
+    let access = access(&context, &headers, team, true).await?;
+    Work::freeze(&context, &access.team, access.user_id, id).await?;
+    let work = Work::start(&context, &access.team, access.user_id).await?;
+    Ok(Json(work.finish(id).await?))
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct MetricQuery {
+    /// `uuid` of a metric of the experiment, or of a shared one.
+    metric_uuid: Option<String>,
+}
+
+/// The results of a metric for each day since the start.
+#[utoipa::path(get, path = "/api/projects/{team_id}/experiments/{id}/timeseries_results",
+    operation_id = "getExperimentTimeseries", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = i64, Path), MetricQuery),
+    responses((status = 200, body = history::Timeseries)))]
+async fn timeseries_results(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, i64)>,
+    QueryOf(query): QueryOf<MetricQuery>,
+    headers: HeaderMap,
+) -> Result<Json<history::Timeseries>, ApiError> {
+    let access = access(&context, &headers, team, false).await?;
+    let subject = Subject::load(&context, &access.team, id).await?;
+    let metric = query.metric_uuid.filter(|metric| !metric.is_empty());
+    let metric = metric.ok_or_else(|| {
+        ApiError::invalid("metric_uuid", "metric_uuid query parameter is required")
+    })?;
+    history::timeseries(&context, &subject, &metric)
+        .await
+        .map(Json)
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+struct Recalculating {
+    /// Only its `uuid` is read.
+    #[schema(value_type = Object)]
+    metric: Value,
+}
+
+/// Calculates the results of a metric for all days. This runs in the background, and once.
+#[utoipa::path(post, path = "/api/projects/{team_id}/experiments/{id}/recalculate_timeseries",
+    operation_id = "recalculateExperimentTimeseries", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = i64, Path)), request_body = Recalculating,
+    responses((status = 201, body = history::Recalculation),
+        (status = 200, body = history::Recalculation, description = "It runs already.")))]
+async fn recalculate_timeseries(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, i64)>,
+    headers: HeaderMap,
+    Input(body): Input<Recalculating>,
+) -> Result<(StatusCode, Json<history::Recalculation>), ApiError> {
+    let access = access(&context, &headers, team, true).await?;
+    let subject = Subject::load(&context, &access.team, id).await?;
+    let metric = body.metric["uuid"].as_str().unwrap_or_default();
+    let (run, is_known) = history::recalculate(&context, &subject, metric).await?;
+    let status = match is_known {
+        true => StatusCode::OK,
+        false => StatusCode::CREATED,
+    };
+    Ok((status, Json(run)))
+}
+
+/// What is wrong with the settings of an experiment. The query for exposures has the
+/// checks of who takes part.
+#[utoipa::path(get, path = "/api/projects/{team_id}/experiments/{id}/health",
+    operation_id = "getExperimentHealth", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = i64, Path)),
+    responses((status = 200, body = Health)))]
+async fn health(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, i64)>,
+    headers: HeaderMap,
+) -> Result<Json<Health>, ApiError> {
+    let access = access(&context, &headers, team, false).await?;
+    let subject = Subject::load(&context, &access.team, id).await?;
+    crate::health::settings(&context, &subject).await.map(Json)
+}
 
 /// Gives everybody one variant, and ends the experiment.
 #[utoipa::path(post, path = "/api/projects/{team_id}/experiments/{id}/ship_variant",

@@ -18,6 +18,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::{Value, json};
 
 use crate::distributions::chi_squared_above;
+use crate::health;
 use crate::metric::{Criteria, Kind, Metric};
 use crate::query::{MULTIPLE, Plan};
 use crate::record::{Experiment, baseline, variant_keys};
@@ -38,9 +39,9 @@ struct Results {
 /// An experiment with what its queries need.
 pub struct Subject {
     pub experiment: Experiment,
-    filters: Value,
-    flag_key: String,
-    variants: Vec<String>,
+    pub filters: Value,
+    pub flag_key: String,
+    pub variants: Vec<String>,
     target: Target,
     actions: HashMap<i64, Value>,
 }
@@ -69,6 +70,10 @@ impl extra::Node for Results {
 }
 
 impl Subject {
+    pub fn team(&self) -> &Team {
+        &self.target.team
+    }
+
     pub async fn load(context: &Context, team: &Arc<Team>, id: i64) -> Result<Self, ApiError> {
         let mut db = context.postgres.acquire().await?;
         let experiment = Experiment::find(&mut db, team.id, id, false).await?;
@@ -163,6 +168,42 @@ impl Subject {
         };
         context.query.run(self.target.team.id, request).await
     }
+}
+
+/// More are too many for a list that somebody waits for.
+const MAX_FROZEN: usize = 200_000;
+
+/// Everybody who takes part, as the ids of persons. Test accounts too: the question is who
+/// keeps a variant, and not who counts.
+pub async fn participants(
+    context: &Context,
+    subject: &mut Subject,
+) -> Result<Vec<uuid::Uuid>, ApiError> {
+    let criteria = Criteria {
+        without_test_accounts: false,
+        // Those who were called and did nothing more have a variant too.
+        activation: None,
+        ..criteria_of(&subject.experiment)?
+    };
+    let Some(start) = subject.experiment.start_date else {
+        return Ok(vec![]);
+    };
+    subject.actions =
+        actions(context, subject.team().project_id, &criteria.action_ids()).await?;
+    let hogql = subject.plan(&criteria, start, None).exposed_people()?;
+    let query = json!({"kind": "HogQLQuery", "query": hogql});
+    let people = context.query.people(subject.team().id, &query).await?;
+    if people.ids.len() > MAX_FROZEN {
+        return Err(ApiError::Invalid {
+            code: "invalid_input",
+            detail: format!(
+                "This experiment has too many exposed users (over {MAX_FROZEN}) to freeze instantly."
+            ),
+            attr: None,
+        });
+    }
+    let ids = people.ids.iter();
+    Ok(ids.filter_map(|id| id.parse().ok()).collect())
 }
 
 fn criteria_of(experiment: &Experiment) -> Result<Criteria, ApiError> {
@@ -614,10 +655,42 @@ async fn exposures(context: &Context, subject: &mut Subject) -> Result<Value, Ap
         totals.insert(key.clone(), total.into());
     }
     let mismatch = mismatch(&subject.filters, &subject.variants, &totals);
+    let people: f64 = totals.values().map(number).sum();
+    let filters = subject.team().test_account_filters.as_array();
+    let keeps_only = filters.into_iter().flatten().any(|filter| {
+        let operator = filter["operator"].as_str().unwrap_or("exact");
+        !operator.starts_with("not_") && !operator.starts_with("is_not")
+    });
+    let unfiltered = match criteria.without_test_accounts && keeps_only && people < health::FEW {
+        true => {
+            let all = Criteria {
+                without_test_accounts: false,
+                ..criteria.clone()
+            };
+            let rows = subject
+                .run(context, &subject.plan(&all, start, None).exposures_by_day()?)
+                .await?;
+            let rows = rows.results.as_array().into_iter().flatten();
+            Some(rows.map(|row| number(&row[2])).sum())
+        }
+        false => None,
+    };
+    let seen = health::Seen {
+        totals: &totals,
+        p_value: mismatch.as_ref().and_then(|m| m["p_value"].as_f64()),
+        expected: mismatch.as_ref().map(|m| &m["expected"]),
+        first_seen: criteria.first_seen,
+        hours: (Utc::now() - start).num_minutes() as f64 / 60.0,
+        unfiltered,
+    };
+    let bias = health::bias_risk(subject, &seen);
+    let bias = bias.map(|share| json!({"multiple_variant_percentage": share}));
+    let health = health::exposures(subject, &seen);
     Ok(json!({
         "kind": "ExperimentExposureQuery",
         "results": {
             "timeseries": series, "total_exposures": totals, "sample_ratio_mismatch": mismatch,
+            "health_findings": health.findings,
         },
         "timeseries": series,
         "total_exposures": totals,
@@ -626,6 +699,9 @@ async fn exposures(context: &Context, subject: &mut Subject) -> Result<Value, Ap
             "date_to": to.with_timezone(&timezone).to_rfc3339(),
         },
         "sample_ratio_mismatch": mismatch,
+        "bias_risk": bias,
+        "health_findings": health.findings,
+        "health_checks": health.checks,
         "is_cached": answer.is_cached,
         "last_refresh": answer.calculated_at,
         "timezone": subject.target.team.timezone,
