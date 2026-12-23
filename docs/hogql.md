@@ -183,9 +183,14 @@ All of these give an error that says so, with its position:
 ### How much of PostHog's SQL runs
 
 There are 367 queries on events, persons, groups, sessions and recordings in PostHog's source: in its
-documentation, templates, examples and tests, without `ee/`. `tests/differential/sql_questions.json` has them,
-adapted to the events of a test, so that the numbers can be compared with PostHog's (`tests/differential/README.md`).
-295 run as they were written, and in the adapted form all do that were questions at all. The other 72:
+documentation, templates, examples and tests, without `ee/`. On 2026-12-23 the real PostHog and we were asked them on
+the same 10,000 events, adapted to these events (`tests/differential/sql_questions.json`). All 324 that both
+answer have the same rows, except for one cause in [differences.md](differences.md): `person.id` of people without
+a profile. Two more list the same with other parts of a second or another order of JSON keys. Recordings, bots and
+AI events were hardly tested by this: the events have none.
+
+295 of the 367 run as they were written. Of the other 72, 68 were also asked as written: PostHog answers 10 of
+them, and so do we.
 
 | Why | How many | |
 |---|---|---|

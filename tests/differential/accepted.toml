@@ -542,3 +542,78 @@ reason = "PostHog lists everybody behind \"Other\", also those of the values wit
 path = "random/berlin monday trends 10/rows"
 ours = "3deba4ea5b831d7a"
 reason = "PostHog names the first and the last interval of the previous period by the dates of the current one. We name the days that are counted, 13 to 29 October: counted again by H1 for one line from the events. All numbers are the same."
+
+[[accept]]
+path = "sql/210a models-error-tracking-md-j2/rows"
+ours = "9f41f8e23bfdf20e"
+reason = "PostHog gives everybody without a profile the same empty `person.id`, and counts them as one person. We keep them apart, see docs/differences.md. Of the 74 events, 67 people are right: 62 with a profile and 5 without. Counted again by N7 from the traffic and by H1 from the stored events."
+
+[[accept]]
+path = "sql/194 guidelines-md/rows"
+ours = "18a482bb5eeb47c1"
+reason = "PostHog gives everybody without a profile the same empty `person.id`, and counts them as one person. We keep them apart, see docs/differences.md. Nobody has 3 pageviews of that address in that week, three people without a profile have one each. Counted again by N7 from the traffic and by H1 from the stored events."
+
+[[accept]]
+path = "sql/146*/rows/*/0"
+cut = true
+reason = "PostHog cuts the time at which a person was made to whole seconds. We keep the milliseconds of the event."
+
+[[accept]]
+path = "sql/194 guidelines-md/columns/1"
+a = "countIf(greaterOrEquals(weekly_event_count, 3))"
+b = "countIf(weekly_event_count >= 3)"
+reason = "Only the name of a column that the query does not name. PostHog writes the function behind an operator or a tag, we write what the user wrote."
+
+[[accept]]
+path = "sql/195a hogql-extensions-md/columns/1"
+a = "tuple('__hx_tag', 'Sparkline', 'data', arrayMap(h -> countEqual(arraySort(groupArray(hour)), h), range(0, 23)))"
+b = "sparkline(arrayMap((h) -> countEqual(arraySort(groupArray(hour)), h), range(0, 23)))"
+reason = "Only the name of a column that the query does not name. PostHog writes the function behind an operator or a tag, we write what the user wrote."
+
+[[accept]]
+path = "sql/200 hogql-extensions-md/columns/0"
+a = "tuple('__hx_tag', 'span', 'children', tuple('is this ', tuple('__hx_tag', 'blink', 'children', tuple('\\'control\\'')), ' real?'))"
+b = "('__hx_tag', 'span', 'children', ('is this ', ('__hx_tag', 'blink', 'children', ('\\'control\\'',)), ' real?'))"
+reason = "Only the name of a column that the query does not name. PostHog writes the function behind an operator or a tag, we write what the user wrote."
+
+[[accept]]
+path = "sql/201 hogql-extensions-md/columns/0"
+a = "tuple('__hx_tag', 'marquee', 'children', tuple('scrolling text!'))"
+b = "('__hx_tag', 'marquee', 'children', ('scrolling text!',))"
+reason = "Only the name of a column that the query does not name. PostHog writes the function behind an operator or a tag, we write what the user wrote."
+
+[[accept]]
+path = "sql/202 hogql-extensions-md/columns/0"
+a = "tuple('__hx_tag', 'redacted', 'children', tuple('hidden until hover'))"
+b = "('__hx_tag', 'redacted', 'children', ('hidden until hover',))"
+reason = "Only the name of a column that the query does not name. PostHog writes the function behind an operator or a tag, we write what the user wrote."
+
+[[accept]]
+path = "sql/203 hogql-extensions-md/columns/0"
+a = "tuple('__hx_tag', 'span', 'children', tuple('is this ', tuple('__hx_tag', 'blink', 'children', tuple('\\'control\\'')), ' real?'))"
+b = "('__hx_tag', 'span', 'children', ('is this ', ('__hx_tag', 'blink', 'children', ('\\'control\\'',)), ' real?'))"
+reason = "Only the name of a column that the query does not name. PostHog writes the function behind an operator or a tag, we write what the user wrote."
+
+[[accept]]
+path = "sql/203 hogql-extensions-md/columns/1"
+a = "tuple('__hx_tag', 'marquee', 'children', tuple('so real,\\n    yes!'))"
+b = "('__hx_tag', 'marquee', 'children', ('so real,\\n    yes!',))"
+reason = "Only the name of a column that the query does not name. PostHog writes the function behind an operator or a tag, we write what the user wrote."
+
+[[accept]]
+path = "sql/203 hogql-extensions-md/columns/2"
+a = "tuple('__hx_tag', 'redacted', 'children', tuple('but this one is hidden'))"
+b = "('__hx_tag', 'redacted', 'children', ('but this one is hidden',))"
+reason = "Only the name of a column that the query does not name. PostHog writes the function behind an operator or a tag, we write what the user wrote."
+
+[[accept]]
+path = "sql/232 example-queries-md/types/0"
+a = "Enum8('a' = 1, 'button' = 2, 'form' = 3, 'input' = 4, 'select' = 5, 'textarea' = 6, 'label' = 7)"
+b = "String"
+reason = "Only the name of a type, the values are the same: checked by H1 in the recording."
+
+[[accept]]
+path = "sql/324b SKILL-md/types/4"
+a = "Nullable(Bool)"
+b = "Bool"
+reason = "Only the name of a type, the values are the same: checked by H1 in the recording."
