@@ -111,7 +111,7 @@ export const personRecordingsQuery = (teamId: number, id: string) =>
   queryOptions({
     queryKey: [...peopleKey(teamId), 'recordings', id],
     queryFn: ({ signal }) =>
-      request<{ results: Recording[]; next: string | null }>('GET', projectPath(teamId, 'session_recordings/'), {
+      request<{ results: Recording[]; next: string | null }>('GET', projectPath(teamId, 'session_recordings'), {
         query: { person_id: id, date_from: 'all', limit: 100 },
         signal,
       }),

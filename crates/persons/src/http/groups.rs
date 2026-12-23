@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use super::persons::{Keys, PropertyDeletion};
-use super::{MAX_PAGE_BYTES, body, next, pattern, query, search, team, too_slow};
+use super::{MAX_PAGE_BYTES, begin_search, body, next, pattern, query, team, too_slow};
 use crate::edit;
 use crate::text::{clean, is_long};
 
@@ -88,7 +88,8 @@ pub(crate) async fn list(
     }
     let given = |text: Option<String>| text.filter(|text| !text.is_empty()).map(|t| clean(&t));
     let (term, key) = (given(filters.search), given(filters.group_key));
-    let mut transaction = search(&context).await?;
+    let begin = begin_search!("20s");
+    let mut transaction = context.postgres.begin_with(begin).await?;
     type Found = (
         i16,
         String,

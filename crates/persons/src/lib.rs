@@ -10,6 +10,7 @@ use utoipa_axum::router::OpenApiRouter;
 mod edit;
 mod erase;
 mod events;
+mod expire;
 mod fold;
 mod http;
 mod outbox;
@@ -35,6 +36,7 @@ pub fn jobs() -> Vec<Arc<dyn JobHandler>> {
         Arc::new(erase::DeletePersonEvents),
         Arc::new(erase::DeleteEvents),
         Arc::new(erase::Purge),
+        Arc::new(expire::Expire),
         Arc::new(fold::Fold),
     ]
 }

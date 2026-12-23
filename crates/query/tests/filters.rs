@@ -244,6 +244,18 @@ async fn persons_and_groups() {
             "is_identified": true, "created_at": "2024-01-01 00:00:00", "version": 1, "is_deleted": 0})
     });
     insert(&context.clickhouse, "persons", &persons).await;
+    // Only what this person has or had is read, with the same result.
+    for (id, expected) in [(1, vec!["a", "b"]), (2, vec!["c", "old"]), (3, vec![])] {
+        let is_person = eq(field(["person_id"]), person(id));
+        let query = select([field(["distinct_id"])])
+            .from("events")
+            .filter(is_person)
+            .order_by(field(["distinct_id"]), Order::Asc);
+        let run = Run::rows(100);
+        let answer = engine.query(&target, &query.build(), &run).await.unwrap();
+        let expected: Vec<Vec<Value>> = expected.iter().map(|id| vec![json!(id)]).collect();
+        assert_eq!(answer.rows.rows, expected, "events of person {id}");
+    }
     let by = |operator: &str, value: Value| json!({"type": "person", "key": "distinct_id", "operator": operator, "value": value});
     for (filter, expected) in [
         (by("exact", json!("a")), vec!["1"]),

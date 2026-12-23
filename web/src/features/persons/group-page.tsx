@@ -116,15 +116,20 @@ function GroupPeople({ index, group, name }: { index: number; group: string; nam
   const run = useQueryRun<PersonRow[]>(teamId, {
     query: {
       kind: 'HogQLQuery',
-      query: `SELECT toString(person_id), any(person.properties.email), any(person.properties.name),
-                argMax(distinct_id, timestamp), max(timestamp) AS last, count()
-              FROM events WHERE $group_${index} = {key} AND timestamp > now() - INTERVAL 90 DAY
-              GROUP BY person_id ORDER BY last DESC LIMIT 500`,
+      // `person.properties` would read the properties of every person of the project.
+      query: `SELECT toString(seen.person), p.email, p.name, seen.id, seen.last, seen.events FROM (
+                SELECT person_id AS person, argMax(distinct_id, timestamp) AS id, max(timestamp) AS last, count() AS events
+                FROM events WHERE $group_${index} = {key} AND timestamp > now() - INTERVAL 90 DAY
+                GROUP BY person ORDER BY last DESC LIMIT 500
+              ) AS seen LEFT JOIN (
+                SELECT id, properties.email AS email, properties.name AS name FROM persons WHERE id IN (
+                  SELECT person_id FROM events WHERE $group_${index} = {key} AND timestamp > now() - INTERVAL 90 DAY)
+              ) AS p ON p.id = seen.person ORDER BY seen.last DESC`,
       values: { key: group },
     },
   })
   const columns: Column<PersonRow>[] = [
-    { id: 'name', header: 'Person', cell: ([, email, own, id]) => <span className="font-medium wrap-anywhere">{email ?? own ?? id}</span> },
+    { id: 'name', header: 'Person', cell: ([, email, own, id]) => <span className="font-medium wrap-anywhere">{email || own || id}</span> },
     { id: 'seen', header: 'Last seen', belowOnPhone: true, cell: (row) => <TimeAgo value={row[4]} />, sortValue: (row) => row[4] },
     { id: 'events', header: 'Events', align: 'right', cell: (row) => row[5].toLocaleString('en'), sortValue: (row) => row[5] },
   ]

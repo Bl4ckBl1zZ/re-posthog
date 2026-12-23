@@ -74,6 +74,12 @@ pub trait Authorizer: Send + Sync {
         scope: Scope,
     ) -> Result<ProjectAccess, ApiError>;
 
+    /// The team that the caller opened last, or that of a secret key of a team. For
+    /// addresses that name no team. It says nothing about access to it.
+    async fn own_team(&self, _headers: &HeaderMap) -> Result<TeamId, ApiError> {
+        Err(ApiError::NotFound)
+    }
+
     /// Someone who manages the whole installation. `Forbidden` for everyone else, and
     /// for keys without the scope `*` or limited to some organisations or teams, also
     /// for reading. `write`: the request changes something. It must be true then, or
