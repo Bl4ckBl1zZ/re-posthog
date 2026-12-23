@@ -413,6 +413,10 @@ pub(crate) const PROPERTY_COLUMNS: [(&str, &str); 36] = [
     ("$ai_is_error", "p_ai_is_error"),
 ];
 
+/// The JSON of all properties whose names do not start with `$`: see
+/// `migrations/clickhouse/0007_custom_properties.sql`.
+const CUSTOM: &str = "p_custom";
+
 /// One place in a query where a table is used. Collects the columns that the query
 /// needs, and then becomes a subquery with only those.
 pub(crate) struct TableUse {
@@ -421,7 +425,7 @@ pub(crate) struct TableUse {
     columns: Vec<(Sql, Name)>,
     /// The same, by what is read.
     known: HashMap<String, Name>,
-    /// Those of [`PROPERTY_COLUMNS`] that are read.
+    /// Those of [`PROPERTY_COLUMNS`] and [`CUSTOM`] that are read.
     more: BTreeSet<&'static str>,
     overrides: bool,
     person: Option<Box<TableUse>>,
@@ -586,6 +590,12 @@ impl TableUse {
         {
             self.more.insert(column);
             return row(column);
+        }
+        if let Some(Key::Name(name)) = path.first()
+            && !name.starts_with('$')
+        {
+            self.more.insert(CUSTOM);
+            return json_value(shared, row(CUSTOM), path);
         }
         json_value(shared, row("properties"), path)
     }

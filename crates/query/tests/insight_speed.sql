@@ -1,5 +1,5 @@
 INSERT INTO events (team_id, uuid, event, distinct_id, timestamp, created_at, properties, elements_chain, person_id, person_created_at, person_properties, person_mode, group_0, session_id, historical_migration, version,
- p_current_url, p_pathname, p_host, p_referring_domain, p_browser, p_os, p_device_type, p_lib, p_geoip_country_code, p_geoip_city_name, p_utm_source, p_window_id, p_event_type)
+ p_current_url, p_pathname, p_host, p_referring_domain, p_browser, p_os, p_device_type, p_lib, p_geoip_country_code, p_geoip_city_name, p_utm_source, p_window_id, p_event_type, p_custom)
 -- Sessions of 12 events, in the order of their time, so that a batch has few months.
 -- Some persons come often and most of them rarely.
 WITH intDiv(number, 12) AS session, number % 12 AS place,
@@ -23,6 +23,8 @@ SELECT {team:Int64}, reinterpretAsUUID(concat(reinterpretAsFixedString(h2), rein
  if(name = '$autocapture', 'button.primary:attr__class="primary"nth-child="1"nth-of-type="1"text="Buy";div:nth-child="2"nth-of-type="1"', ''),
  toUUID(concat('00000000-0000-4000-8000-', leftPad(hex(person), 12, '0'))), toDateTime64({start:UInt32} + cityHash64(person) % {seconds:UInt64}, 3, 'UTC'),
  concat('{"email":"user-', toString(person), '@example.com","plan":"', plan, '"}'), 'full', concat('org-', toString(person % 5000)), toString(session), 0, 1,
- url, path, 'example.com', referrer, browser, os, device, 'web', country, concat('City ', toString(person % 300)), utm, window_id, if(name = '$autocapture', 'click', NULL)
+ url, path, 'example.com', referrer, browser, os, device, 'web', country, concat('City ', toString(person % 300)), utm, window_id, if(name = '$autocapture', 'click', NULL),
+ concat('{"distinct_id":"user-', toString(person), '"', if(utm IS NULL, '', concat(',"utm_source":"', ifNull(utm, ''), '"')),
+  if(name = 'purchase', concat(',"price":', toString(h2 % 10000 / 100)), ''), ',"plan":"', plan, '","is_member":', if(person % 2 = 0, 'true', 'false'), '}')
 FROM numbers({from:UInt64}, {count:UInt64})
 SETTINGS insert_allow_materialized_columns = 1, max_partitions_per_insert_block = 0
