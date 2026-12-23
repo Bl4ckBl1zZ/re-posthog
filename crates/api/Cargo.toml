@@ -18,6 +18,7 @@ path = "src/main.rs"
 app-core.workspace = true
 app-alerts.workspace = true
 app-capture.workspace = true
+app-definitions.workspace = true
 app-destinations.workspace = true
 app-flags.workspace = true
 app-ingest.workspace = true

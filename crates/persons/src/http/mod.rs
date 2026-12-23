@@ -26,10 +26,14 @@ pub(crate) fn routes() -> OpenApiRouter<Context> {
         .routes(routes!(persons::update_property))
         .routes(routes!(persons::delete_property))
         .routes(routes!(persons::split))
+        .routes(routes!(persons::merge))
+        .routes(routes!(persons::cohorts))
         .routes(routes!(groups::list))
         .routes(routes!(groups::find))
         .routes(routes!(groups::types))
         .routes(routes!(groups::rename_types))
+        .routes(routes!(groups::update_property))
+        .routes(routes!(groups::delete_property))
         .route(&format!("{persons}/"), get(persons::list))
         .route(
             &format!("{persons}/{{id}}/"),
@@ -50,6 +54,16 @@ pub(crate) fn routes() -> OpenApiRouter<Context> {
             post(persons::delete_property),
         )
         .route(&format!("{persons}/{{id}}/split/"), post(persons::split))
+        .route(&format!("{persons}/{{id}}/merge/"), post(persons::merge))
+        .route(&format!("{persons}/{{id}}/cohorts/"), get(persons::cohorts))
+        .route(
+            &format!("{groups}/update_property/"),
+            post(groups::update_property),
+        )
+        .route(
+            &format!("{groups}/delete_property/"),
+            post(groups::delete_property),
+        )
         .route(&format!("{groups}/"), get(groups::list))
         .route(&format!("{groups}/find/"), get(groups::find))
         .route(&format!("{groups}_types/"), get(groups::types))

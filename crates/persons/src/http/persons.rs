@@ -5,13 +5,14 @@ use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::ids::TeamId;
 use app_core::persons::Properties;
+use app_core::query::{Freshness, QueryRequest};
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
@@ -153,10 +154,69 @@ pub(crate) struct Filters {
     distinct_id: Option<String>,
     /// Exactly this address, in the property `email`.
     email: Option<String>,
+    /// Property filters as JSON, in the format of insights. New persons are found by them
+    /// a few seconds later.
+    properties: Option<String>,
     /// 1 to 1,000; 100 if not given. Large persons can make a page shorter.
     limit: Option<i64>,
     /// From the address in `next`.
     cursor: Option<i64>,
+}
+
+/// Persons that ClickHouse finds with property filters, newest first, and whether there
+/// are more.
+async fn filtered(
+    context: &Context,
+    team: TeamId,
+    properties: &str,
+    term: &Option<String>,
+    limit: i64,
+    from: i64,
+) -> Result<(Vec<Row>, bool), ApiError> {
+    let properties: Value = serde_json::from_str(properties)
+        .map_err(|_| ApiError::invalid("properties", "Must be JSON."))?;
+    // ClickHouse persons have no distinct ids.
+    let named: Option<Uuid> = sqlx::query_scalar(
+        "SELECT p.uuid FROM person_distinct_ids d
+         JOIN persons p ON p.team_id = d.team_id AND p.id = d.person_id
+         WHERE d.team_id = $1 AND d.distinct_id = $2",
+    )
+    .bind(team)
+    .bind(term)
+    .fetch_optional(&context.postgres)
+    .await?;
+    let named = named.map(|uuid| uuid.to_string()).or_else(|| term.clone());
+    let query = format!(
+        "SELECT toString(id) FROM persons WHERE {{filters}} AND ({{all}}
+             OR toString(id) = {{named}} OR properties.email ILIKE {{pattern}}
+             OR properties.name ILIKE {{pattern}})
+         ORDER BY created_at DESC, id DESC LIMIT {} OFFSET {from}",
+        limit + 1
+    );
+    let query = json!({
+        "kind": "HogQLQuery", "query": query, "filters": {"properties": properties},
+        "values": {"all": term.is_none(), "named": named.unwrap_or_default(),
+            "pattern": pattern(term.as_deref().unwrap_or_default())},
+    });
+    let request = QueryRequest {
+        query,
+        filters_override: None,
+        variables_override: None,
+        freshness: Freshness::Recalculate,
+    };
+    let answer = context.query.run(team, request).await?;
+    let ids = answer.results.as_array().into_iter().flatten();
+    let ids = ids.filter_map(|row| row[0].as_str()?.parse().ok());
+    let mut ids: Vec<Uuid> = ids.collect();
+    let has_more = ids.len() as i64 > limit;
+    ids.truncate(limit as usize);
+    let rows = sqlx::query_as(
+        "SELECT id, uuid, created_at, is_identified, properties
+         FROM unnest($2::uuid[]) WITH ORDINALITY AS wanted (uuid, position)
+         JOIN persons USING (uuid) WHERE team_id = $1 ORDER BY position",
+    );
+    let rows = rows.bind(team).bind(ids).fetch_all(&context.postgres);
+    Ok((rows.await?, has_more))
 }
 
 /// Newest first.
@@ -193,6 +253,23 @@ pub(crate) async fn list(
         .filter(|id| !id.is_empty())
         .map(clean);
 
+    if let Some(properties) = given(&filters.properties) {
+        let term = term.or(email).or(distinct_id);
+        let from = filters.cursor.unwrap_or(0).max(0);
+        let (rows, has_more) = filtered(&context, team, &properties, &term, limit, from).await?;
+        let params = [
+            ("search", term),
+            ("properties", Some(properties)),
+            ("limit", Some(limit.to_string())),
+            ("cursor", Some((from + limit).to_string())),
+        ];
+        let path = format!("/api/projects/{team}/persons");
+        return Ok(Json(PersonPage {
+            next: has_more.then(|| next(&context, &path, &params)),
+            previous: None,
+            results: with_ids(&context, team, rows, FEW_IDS).await?,
+        }));
+    }
     let mut transaction = search(&context).await?;
     let mut rows: Vec<Row> = sqlx::query_as(
         "SELECT * FROM (
@@ -375,7 +452,7 @@ pub(crate) enum Keys {
 pub(crate) struct PropertyDeletion {
     /// The key, or several.
     #[serde(rename = "$unset")]
-    unset: Keys,
+    pub unset: Keys,
 }
 
 /// Removes properties. Keys that the person does not have are ignored.
@@ -568,4 +645,109 @@ pub(crate) async fn split(
     };
     edit::split(&context, &access, Key::parse(&id)?, split).await?;
     Ok((StatusCode::CREATED, Json(Success { success: true })))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub(crate) struct PersonMerge {
+    /// Uuids of the persons that go into this one. At most 100.
+    ids: Vec<Uuid>,
+}
+
+/// Merges other persons into this one. It gets their distinct ids and events, and those
+/// of their properties that it does not have. `split` undoes it, but without the
+/// properties.
+#[utoipa::path(post, path = "/api/projects/{team_id}/persons/{id}/merge",
+    operation_id = "mergePersons",
+    params(("team_id" = i64, Path), ("id" = Uuid, Path)),
+    request_body = PersonMerge,
+    responses((status = 200, body = PersonBody), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody),
+        (status = 503, description = "Try again", body = ErrorBody)))]
+pub(crate) async fn merge(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path((team_id, id)): Path<(String, String)>,
+    merge: Result<Json<PersonMerge>, JsonRejection>,
+) -> Result<Json<PersonBody>, ApiError> {
+    let team = team(&team_id)?;
+    let access = context.auth.team(&headers, team, WRITE).await?;
+    let id: Uuid = id.parse().map_err(|_| ApiError::NotFound)?;
+    let mut ids = body(merge)?.ids;
+    ids.sort();
+    ids.dedup();
+    if !(1..=edit::MAX_MERGE).contains(&ids.len()) || ids.contains(&id) {
+        return Err(ApiError::invalid("ids", "Give 1 to 100 other persons."));
+    }
+    let id = edit::merge(&context, &access, id, &ids).await?;
+    Ok(Json(one(&context, team, Key::Id(id)).await?))
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub(crate) struct PersonCohort {
+    pub id: i64,
+    pub name: String,
+    pub is_static: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub(crate) struct PersonCohorts {
+    pub results: Vec<PersonCohort>,
+}
+
+/// The cohorts that a person is in, as of their last calculation.
+#[utoipa::path(get, path = "/api/projects/{team_id}/persons/{id}/cohorts",
+    operation_id = "listPersonCohorts",
+    params(("team_id" = i64, Path), ("id" = String, Path, description = "Uuid or id")),
+    responses((status = 200, body = PersonCohorts), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
+pub(crate) async fn cohorts(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path((team_id, id)): Path<(String, String)>,
+) -> Result<Json<PersonCohorts>, ApiError> {
+    let team = team(&team_id)?;
+    let access = context.auth.team(&headers, team, READ).await?;
+    let scope = Scope::read("cohort");
+    context.auth.team(&headers, team, scope).await?;
+    let person = one(&context, team, Key::parse(&id)?).await?;
+    #[derive(Deserialize)]
+    struct Member {
+        cohort_id: i64,
+        version: i64,
+    }
+    let members: Vec<Member> = context
+        .clickhouse
+        .statement(
+            "SELECT cohort_id, toInt64(version) AS version FROM cohort_members
+             WHERE team_id = {team:Int64} AND person_id = {person:UUID}
+             ORDER BY version DESC LIMIT 10000",
+        )
+        .param("team", team)
+        .param("person", person.uuid)
+        .setting("output_format_json_quote_64bit_integers", 0)
+        .rows()
+        .await
+        .map_err(ApiError::internal)?;
+    let (ids, versions): (Vec<_>, Vec<_>) =
+        members.iter().map(|m| (m.cohort_id, m.version)).unzip();
+    let results = sqlx::query_as(
+        "SELECT c.id, c.name, c.is_static FROM cohorts c
+         WHERE c.project_id = $1 AND c.deleted_at IS NULL AND (
+             c.is_static AND EXISTS (SELECT FROM static_cohort_members m
+                 WHERE m.cohort_id = c.id AND m.team_id = $2 AND m.person_uuid = $3)
+             OR NOT c.is_static AND EXISTS (SELECT FROM cohort_calculations k
+                 JOIN unnest($4::bigint[], $5::bigint[]) AS m (id, version)
+                     ON m.id = k.cohort_id AND m.version = k.version
+                 WHERE k.cohort_id = c.id AND k.team_id = $2))
+         ORDER BY lower(c.name), c.id",
+    )
+    .bind(access.team.project_id)
+    .bind(team)
+    .bind(person.uuid)
+    .bind(ids)
+    .bind(versions)
+    .fetch_all(&context.postgres)
+    .await?;
+    Ok(Json(PersonCohorts { results }))
 }

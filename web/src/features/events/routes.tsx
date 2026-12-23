@@ -1,7 +1,8 @@
 import { createRoute, lazyRouteComponent } from '@tanstack/react-router'
 
 import { projectRoute } from '@/app/routes'
-import { searchText } from '@/lib/search'
+import type { PropertyFilter } from '@/components/property-filter'
+import { searchFlag, searchJson, searchText } from '@/lib/search'
 
 interface LiveSearch {
   event?: string | undefined
@@ -18,7 +19,43 @@ const live = createRoute({
   component: lazyRouteComponent(() => import('./live-page'), 'LivePage'),
 })
 
-export const routes = [live] as const
+interface ExploreSearch {
+  event?: string | undefined
+  filters?: PropertyFilter[] | undefined
+  date_from?: string | undefined
+  date_to?: string | undefined
+  without_tests?: boolean | undefined
+  oldest_first?: boolean | undefined
+  /** HogQL with a title: see `explore.ts`. */
+  columns?: string[] | undefined
+  /** Time and id of the event whose details are open. */
+  open?: string | undefined
+}
+
+const isFilters = (value: unknown): value is PropertyFilter[] =>
+  Array.isArray(value) &&
+  value.length > 0 &&
+  value.every((item: unknown) => typeof item === 'object' && item !== null && 'key' in item && typeof item.key === 'string' && 'type' in item && typeof item.type === 'string')
+const isColumns = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === 'string')
+
+const explore = createRoute({
+  getParentRoute: () => projectRoute,
+  path: 'activity/explore',
+  validateSearch: (search: Record<string, unknown>): ExploreSearch => ({
+    event: searchText(search.event),
+    filters: searchJson(search.filters, isFilters),
+    date_from: searchText(search.date_from),
+    date_to: searchText(search.date_to),
+    without_tests: searchFlag(search.without_tests),
+    oldest_first: searchFlag(search.oldest_first),
+    columns: searchJson(search.columns, isColumns),
+    open: searchText(search.open),
+  }),
+  component: lazyRouteComponent(() => import('./explore-page'), 'ExplorePage'),
+})
+
+export const routes = [live, explore] as const
 
 declare module '@/app/routes' {
   interface FeatureRoutes {

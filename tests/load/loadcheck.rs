@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use app_tests::events::{Sender, event_json, snapshot_text, time_of};
 use app_tests::ledger::{self, Kind, State};
 use clap::Parser;
 use serde_json::{Value, json};
@@ -20,6 +21,11 @@ use uuid::Uuid;
 const GROUP: u64 = 1000;
 /// Groups read event by event in one query: at most 50,000 rows with duplicates.
 const GROUPS_AT_ONCE: usize = 20;
+/// Events whose whole content is compared, spread evenly over the run.
+const COMPARED: u64 = 20_000;
+const COMPARED_AT_ONCE: u64 = 2_000;
+/// The server corrects the clock of the SDK, and takes the way there for a wrong clock.
+const REQUEST_MS: i64 = 21_000;
 /// Differences listed in the report, by kind.
 const LISTED: usize = 50;
 
@@ -27,7 +33,7 @@ const LISTED: usize = 50;
 struct Options {
     #[arg(long)]
     url: String,
-    /// Id of the environment, for `/api/projects/<id>/query/`.
+    /// Id of the environment.
     #[arg(long)]
     team: u64,
     /// Personal API key.
@@ -35,6 +41,9 @@ struct Options {
     api_key: String,
     #[arg(long)]
     run: String,
+    /// Public token, which browsers also send as a property.
+    #[arg(long)]
+    token: String,
     #[arg(long, default_value_t = 1)]
     seed: u64,
     #[arg(long)]
@@ -77,6 +86,9 @@ struct Checker {
     events: HashMap<u64, Sent>,
     /// By recording.
     replays: BTreeMap<u64, Vec<Sent>>,
+    /// Whether each pair of merged persons was acknowledged.
+    pairs: BTreeMap<u64, bool>,
+    sender: Sender,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -103,6 +115,7 @@ async fn run() -> Result<bool> {
     );
     let mut events = HashMap::new();
     let mut replays: BTreeMap<u64, Vec<Sent>> = BTreeMap::new();
+    let mut pairs = BTreeMap::new();
     for entry in ledger::read(&options.ledger).context("ledger")? {
         let sent = Sent {
             acknowledged: entry.state == State::Acknowledged,
@@ -115,8 +128,16 @@ async fn run() -> Result<bool> {
                 entry.number
             ),
             Kind::Replay => replays.entry(entry.number).or_default().push(sent),
+            Kind::Pair => {
+                pairs.insert(entry.number, sent.acknowledged);
+            }
         }
     }
+    let sender = Sender {
+        run: options.run.clone(),
+        token: options.token.clone(),
+        seed: options.seed,
+    };
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(120))
         .build()?;
@@ -125,6 +146,8 @@ async fn run() -> Result<bool> {
         http,
         events,
         replays,
+        pairs,
+        sender,
     };
     let begin = Instant::now();
     let deadline = begin + Duration::from_secs(checker.options.settle);
@@ -152,7 +175,15 @@ async fn run() -> Result<bool> {
         tokio::time::sleep(Duration::from_secs(checker.options.again)).await;
         (found, recordings) = checker.look().await.context("second look")?;
     }
-    let ok = found.clean() && recordings.clean();
+    // Persons and the texts of recordings may take as long as events to settle.
+    let (wrong, compared) = loop {
+        let wrong = checker.look_at_content().await.context("content")?;
+        if wrong.0.is_empty() || Instant::now() >= deadline {
+            break wrong;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    let ok = found.clean() && recordings.clean() && wrong.is_empty();
     let acknowledged = checker
         .events
         .values()
@@ -165,11 +196,14 @@ async fn run() -> Result<bool> {
         "seconds_until_visible": settled,
         "events": checker.describe(&found),
         "replays": checker.describe(&recordings),
+        "compared": compared,
+        "wrong_count": wrong.len(),
+        "wrong": wrong.iter().take(LISTED).collect::<Vec<_>>(),
     });
     std::fs::write(&checker.options.report, serde_json::to_vec_pretty(&report)?)?;
     writeln!(
         std::io::stdout(),
-        "loadcheck: {} of {acknowledged} acknowledged events, missing {}, doubled {}, foreign {}; recordings: missing {}, doubled {}, foreign {}; visible after {settled:.1} s",
+        "loadcheck: {} of {acknowledged} acknowledged events, missing {}, doubled {}, foreign {}; recordings: missing {}, doubled {}, foreign {}; visible after {settled:.1} s; {} compared in full, {} pairs of persons, {} differences",
         found.visible,
         found.missing.len(),
         found.doubled.len(),
@@ -177,6 +211,9 @@ async fn run() -> Result<bool> {
         recordings.missing.len(),
         recordings.doubled.len(),
         recordings.foreign.len(),
+        compared,
+        checker.pairs.len(),
+        wrong.len(),
     )?;
     Ok(ok)
 }
@@ -191,13 +228,13 @@ impl Checker {
         let response = self
             .http
             .post(format!(
-                "{}/api/projects/{}/query/",
+                "{}/api/environments/{}/query/",
                 options.url, options.team
             ))
             .bearer_auth(&options.api_key)
             .json(&json!({
                 "query": {"kind": "HogQLQuery", "query": sql},
-                "freshness": "recalculate",
+                "refresh": "force_blocking",
             }))
             .send()
             .await?;
@@ -314,25 +351,12 @@ impl Checker {
     /// Every upload holds its own uuid in a custom event.
     async fn look_at_replays(&self) -> Result<Findings> {
         let mut findings = Findings::default();
-        let options = &self.options;
         for (recording, uploads) in &self.replays {
-            let session = app_tests::session_id(options.seed, *recording);
-            let url = format!(
-                "{}/api/projects/{}/session_recordings/{session}/snapshots/",
-                options.url, options.team
-            );
-            let response = self
-                .http
-                .get(url)
-                .bearer_auth(&options.api_key)
-                .send()
-                .await?;
-            let status = response.status().as_u16();
-            let body = response.text().await?;
-            ensure!(matches!(status, 200 | 404), "recordings answered {status}");
+            let body = self.recording(*recording).await?.unwrap_or_default();
             let mut seen: HashMap<String, u64> = HashMap::new();
-            if status == 200 {
-                marks(&serde_json::from_str(&body)?, &mut seen);
+            for line in body.lines() {
+                let (_, event): (String, Value) = serde_json::from_str(line)?;
+                mark(&event, &mut seen);
             }
             for sent in uploads {
                 let count = seen.remove(&sent.uuid.to_string()).unwrap_or(0);
@@ -378,19 +402,255 @@ impl Findings {
     }
 }
 
-/// Finds `{"tag": "lt_upload", "payload": {"uuid": ...}}` at any depth, so the
-/// shape around the rrweb events does not matter. Newline-separated text inside a
-/// string is not searched.
-fn marks(value: &Value, seen: &mut HashMap<String, u64>) {
-    match value {
-        Value::Array(all) => all.iter().for_each(|one| marks(one, seen)),
-        Value::Object(all) if all.get("tag").is_some_and(|tag| tag == "lt_upload") => {
-            if let Some(uuid) = value["payload"]["uuid"].as_str() {
-                *seen.entry(uuid.into()).or_default() += 1;
+/// Every upload holds `{"tag": "lt_upload", "payload": {"uuid": ...}}`.
+fn mark(event: &Value, seen: &mut HashMap<String, u64>) {
+    let data = &event["data"];
+    if let Some(uuid) = data["payload"]["uuid"]
+        .as_str()
+        .filter(|_| data["tag"] == "lt_upload")
+    {
+        *seen.entry(uuid.into()).or_default() += 1;
+    }
+}
+
+/// What the server may store without having been sent.
+fn may_be_added(name: &str) -> bool {
+    name.starts_with("$geoip_") || matches!(name, "$ip" | "$sent_at" | "$set" | "$set_once")
+}
+
+/// One stored event against the one that was sent, in words. Empty: equal.
+fn differences(sent: &Value, stored: &Stored, uuid: Uuid) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let own = sent["properties"].as_object().cloned().unwrap_or_default();
+    let browser = own["$lib"] == "web";
+    let distinct_id = if browser {
+        &own["distinct_id"]
+    } else {
+        &sent["distinct_id"]
+    };
+    let chain = own.get("$elements_chain").and_then(Value::as_str);
+    for (what, sent, stored) in [
+        ("name", sent["event"].as_str(), &stored.event),
+        ("distinct id", distinct_id.as_str(), &stored.distinct_id),
+        (
+            "elements chain",
+            Some(chain.unwrap_or_default()),
+            &stored.chain,
+        ),
+    ] {
+        if sent != Some(stored.as_str()) {
+            wrong.push(format!("{what} {sent:?} became {stored:?}"));
+        }
+    }
+    for (name, value) in &own {
+        if matches!(name.as_str(), "$elements_chain" | "$process_person_profile") {
+            continue;
+        }
+        let got = stored.properties.get(name);
+        // The server may add person properties that it takes from the event.
+        let same = match (name.as_str(), value, got) {
+            ("$set", Value::Object(all), Some(got)) => {
+                all.iter().all(|(key, value)| got.get(key) == Some(value))
+            }
+            _ => got == Some(value),
+        };
+        if !same {
+            wrong.push(format!("property {name}: {value} became {got:?}"));
+        }
+    }
+    for name in stored.properties.keys() {
+        if !own.contains_key(name) && !may_be_added(name) {
+            wrong.push(format!("property {name} was added"));
+        }
+    }
+    let apart = (stored.at_ms - time_of(uuid).timestamp_millis()).abs();
+    if apart > REQUEST_MS {
+        wrong.push(format!("the time moved by {apart} ms"));
+    }
+    wrong
+}
+
+struct Stored {
+    event: String,
+    distinct_id: String,
+    at_ms: i64,
+    chain: String,
+    properties: serde_json::Map<String, Value>,
+}
+
+impl Checker {
+    /// What differs, and how many events were compared.
+    async fn look_at_content(&self) -> Result<(Vec<String>, u64)> {
+        let (mut wrong, compared) = self.compare_events().await?;
+        wrong.extend(self.compare_persons().await?);
+        wrong.extend(self.compare_pairs().await?);
+        wrong.extend(self.compare_recordings().await?);
+        Ok((wrong, compared))
+    }
+
+    async fn compare_events(&self) -> Result<(Vec<String>, u64)> {
+        let run = &self.options.run;
+        let end = 1 + self.events.keys().max().copied().unwrap_or(0);
+        let every = end.div_ceil(COMPARED);
+        let (mut wrong, mut compared) = (Vec::new(), 0);
+        for start in (0..end).step_by((COMPARED_AT_ONCE * every) as usize) {
+            let until = start + COMPARED_AT_ONCE * every;
+            let rows = self
+                .query(&format!(
+                    "SELECT toInt(properties.lt_seq) AS number, event, distinct_id, \
+                     toUnixTimestamp64Milli(timestamp) AS at, elements_chain, properties \
+                     FROM events WHERE properties.lt_run = '{run}' AND number >= {start} \
+                     AND number < {until} AND modulo(number, {every}) = 0 LIMIT 50000"
+                ))
+                .await?;
+            for row in rows {
+                let [number, event, distinct_id, at, chain, properties] = row.as_slice() else {
+                    bail!("unexpected row")
+                };
+                let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+                let number = number.as_u64().context("number")?;
+                let stored = Stored {
+                    event: text(event),
+                    distinct_id: text(distinct_id),
+                    at_ms: at.as_i64().context("time")?,
+                    chain: text(chain),
+                    properties: match properties {
+                        Value::String(text) => serde_json::from_str(text)?,
+                        other => serde_json::from_value(other.clone())?,
+                    },
+                };
+                // Unknown ones are counted elsewhere.
+                let Some(sent) = self.events.get(&number) else {
+                    continue;
+                };
+                let browser = stored
+                    .properties
+                    .get("$lib")
+                    .is_some_and(|lib| lib == "web");
+                let json = event_json(&self.sender, browser, number, sent.uuid);
+                let found = differences(&serde_json::from_str(&json)?, &stored, sent.uuid);
+                wrong.extend(
+                    found
+                        .into_iter()
+                        .map(|what| format!("event {number}: {what}")),
+                );
+                compared += 1;
             }
         }
-        Value::Object(all) => all.values().for_each(|one| marks(one, seen)),
-        _ => {}
+        Ok((wrong, compared))
+    }
+
+    /// Each distinct id is a person of its own, and has the last plan of one of its events.
+    async fn compare_persons(&self) -> Result<Vec<String>> {
+        let run = &self.options.run;
+        let mut wrong = Vec::new();
+        let rows = self
+            .query(&format!(
+                "SELECT uniqExact(distinct_id), uniqExact(person_id), \
+                 uniqExact(concat(distinct_id, ' ', toString(person_id))) \
+                 FROM events WHERE properties.lt_run = '{run}'"
+            ))
+            .await?;
+        let row = rows.first().context("no row")?;
+        if row.iter().any(|count| *count != row[0]) {
+            wrong.push(format!(
+                "ids, persons and both together are {row:?}, not all equal"
+            ));
+        }
+        let rows = self
+            .query(&format!(
+                "SELECT distinct_id, countIf(properties.new_plan = person.properties.plan) AS same \
+                 FROM events WHERE properties.lt_run = '{run}' \
+                 AND event = 'subscription changed' GROUP BY distinct_id HAVING same = 0 LIMIT 1000"
+            ))
+            .await?;
+        wrong.extend(
+            rows.iter()
+                .map(|row| format!("person {}: a plan nobody set", row[0])),
+        );
+        Ok(wrong)
+    }
+
+    async fn compare_pairs(&self) -> Result<Vec<String>> {
+        let rows = self
+            .query(&format!(
+                "SELECT toInt(properties.lt_pair) AS pair, count(), uniqExact(uuid), \
+                 uniqExact(person_id), countIf(person.properties.from_old = '1'), \
+                 countIf(person.properties.from_new = '1') \
+                 FROM events WHERE properties.lt_pairs = '{}' GROUP BY pair LIMIT 50000",
+                self.options.run
+            ))
+            .await?;
+        let found: HashMap<u64, &[Value]> = rows
+            .iter()
+            .filter_map(|row| Some((row.first()?.as_u64()?, &row[1..])))
+            .collect();
+        let wanted = [5, 5, 1, 5, 5];
+        let mut wrong = Vec::new();
+        for (pair, acknowledged) in &self.pairs {
+            let got = found.get(pair).copied().unwrap_or_default();
+            // One that was not finished can be in any state.
+            if *acknowledged && !got.iter().eq(wanted.iter()) {
+                wrong.push(format!(
+                    "pair {pair}: rows, events, persons, with old, with new are {got:?}, not {wanted:?}"
+                ));
+            }
+        }
+        Ok(wrong)
+    }
+
+    /// The page in every upload.
+    async fn compare_recordings(&self) -> Result<Vec<String>> {
+        let nodes: Value =
+            serde_json::from_str(&format!("[{}]", snapshot_text(self.options.seed)))?;
+        let mut wrong = Vec::new();
+        for (recording, uploads) in &self.replays {
+            let Some(body) = self.recording(*recording).await? else {
+                continue;
+            };
+            let (mut marks, mut pages, mut metas) = (0, 0, 0);
+            for line in body.lines() {
+                let (_, event): (String, Value) = serde_json::from_str(line)?;
+                match event["type"].as_u64() {
+                    Some(2) if event["data"]["node"]["childNodes"] == nodes => pages += 1,
+                    Some(4) if event["data"]["width"] == 2560 => metas += 1,
+                    Some(5) => marks += 1,
+                    _ => wrong.push(format!("recording {recording}: an event was changed")),
+                }
+                let known = |sent: &Sent| {
+                    event["timestamp"].as_i64() == Some(time_of(sent.uuid).timestamp_millis())
+                };
+                if !uploads.iter().any(known) {
+                    wrong.push(format!("recording {recording}: a time was changed"));
+                }
+            }
+            if marks != pages || marks != metas {
+                wrong.push(format!(
+                    "recording {recording}: {marks} marks, {pages} pages, {metas} sizes"
+                ));
+            }
+        }
+        Ok(wrong)
+    }
+
+    /// None: there is no such recording.
+    async fn recording(&self, number: u64) -> Result<Option<String>> {
+        let options = &self.options;
+        let session = app_tests::session_id(options.seed, number);
+        let url = format!(
+            "{}/api/projects/{}/session_recordings/{session}/snapshots",
+            options.url, options.team
+        );
+        let response = self
+            .http
+            .get(url)
+            .bearer_auth(&options.api_key)
+            .send()
+            .await?;
+        let status = response.status().as_u16();
+        let body = response.text().await?;
+        ensure!(matches!(status, 200 | 404), "recordings answered {status}");
+        Ok((status == 200).then_some(body))
     }
 }
 
@@ -417,10 +677,51 @@ mod tests {
     }
 
     #[test]
-    fn finds_marks_at_any_depth() {
+    fn every_change_of_an_event_is_found() {
+        let sender = Sender {
+            run: "r".into(),
+            token: "phc_t".into(),
+            seed: 1,
+        };
+        let uuid = app_tests::event_uuid(1, 7, 1_700_000_000_000);
+        let sent: Value = serde_json::from_str(&event_json(&sender, true, 7, uuid)).unwrap();
+        let mut properties = sent["properties"].as_object().unwrap().clone();
+        let chain = properties.remove("$elements_chain");
+        properties.remove("$process_person_profile");
+        properties.insert("$ip".into(), "127.0.0.1".into());
+        let stored = || Stored {
+            event: sent["event"].as_str().unwrap().into(),
+            distinct_id: sent["properties"]["distinct_id"].as_str().unwrap().into(),
+            at_ms: 1_700_000_000_000,
+            chain: chain
+                .as_ref()
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .into(),
+            properties: properties.clone(),
+        };
+        assert_eq!(differences(&sent, &stored(), uuid), Vec::<String>::new());
+        let changes: [fn(&mut Stored); 6] = [
+            |stored| stored.event.push('x'),
+            |stored| stored.distinct_id.clear(),
+            |stored| stored.chain.push('x'),
+            |stored| stored.at_ms += 60_000,
+            |stored| drop(stored.properties.remove("utm_source")),
+            |stored| drop(stored.properties.insert("more".into(), 1.into())),
+        ];
+        for change in changes {
+            let mut stored = stored();
+            change(&mut stored);
+            assert_eq!(differences(&sent, &stored, uuid).len(), 1);
+        }
+    }
+
+    #[test]
+    fn finds_marks() {
         let mut seen = HashMap::new();
-        let mark = json!({"type": 5, "data": {"tag": "lt_upload", "payload": {"uuid": "a"}}});
-        marks(&json!({"snapshots": [{"w": [mark, mark]}]}), &mut seen);
-        assert_eq!(seen, [("a".to_owned(), 2)].into());
+        let event = json!({"type": 5, "data": {"tag": "lt_upload", "payload": {"uuid": "a"}}});
+        mark(&event, &mut seen);
+        mark(&json!({"type": 5, "data": {"tag": "other"}}), &mut seen);
+        assert_eq!(seen, [("a".to_owned(), 1)].into());
     }
 }

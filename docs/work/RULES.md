@@ -17,9 +17,9 @@ Speed first. No pull requests, no waiting for CI, no review rounds, no planted b
 - Report in a few lines: what works, what does not.
 
 ## Start
-`git fetch origin && git checkout -b <name> origin/integrate`. Once `origin/master` contains it (it
-has `crates/api/src/server.rs`), use master. Until then push your finished work to integrate:
-`git pull --rebase origin integrate && git push origin HEAD:integrate`. Do not hold it back. `crates/api/tests/server.rs` runs the whole server.
+`git fetch origin && git checkout -b <name> origin/master`. Push finished work to master:
+`git pull --rebase origin master && git push origin HEAD:master`. Do not hold it back.
+The branch `integrate` is gone. `crates/api/tests/server.rs` runs the whole server.
 
 ## Numbers for migrations
 Postgres: 0010 copy of app data; 0011 definitions; 0012 insights;
@@ -44,3 +44,5 @@ a minute) and somebody else deletes idle ones, so never wait for a slot and neve
 gets the files that Git knows or does not ignore, nothing from C:, and gives back only its output.
 The PC has 4 slots (`dev run`): only for what needs files here, the reference PostHog, or images.
 At most two jobs at once per agent. Synthetic data only.
+Scripts of yours belong in your worktree or your own scratchpad, never in the shared `$TEMP`,
+where agents overwrite each other's files.

@@ -179,8 +179,15 @@ impl Paths {
 
     /// One row for each step of a path: `source` and `target` with their places, such as
     /// `2_/pricing`, the microseconds between them, and the last step of the path. The
-    /// first step has no source.
-    fn steps(&self, insight: &Insight<'_>, range: &Range) -> Result<Query, Error> {
+    /// first step has no source. With `with_events`, `event_seen` is the event of the step.
+    fn steps(
+        &self,
+        insight: &Insight<'_>,
+        range: &Range,
+        with_events: bool,
+    ) -> Result<Query, Error> {
+        // The third part of a step, for finding it in a recording.
+        let third = |text: &'static str| if with_events { text } else { "" };
         let template = expr_template;
         let person = || field(["person_id"]).named("person_id");
         let event = || field(["event"]);
@@ -190,11 +197,15 @@ impl Paths {
             call("toUnixTimestamp64Micro", [field(["timestamp"])]).named("at"),
             self.item(insight)?.named("raw_item"),
             self.grouped(&raw).named("item"),
-        ])
-        .from("events")
-        .filter(and(range.conditions(&field(["timestamp"]))))
-        // Calls of feature flags are no steps.
-        .filter(compare(CompareOp::NotEq, event(), "$feature_flag_called"));
+        ]);
+        if with_events {
+            events = events.column(seen_event().named("event_seen"));
+        }
+        let mut events = events
+            .from("events")
+            .filter(and(range.conditions(&field(["timestamp"]))))
+            // Calls of feature flags are no steps.
+            .filter(compare(CompareOp::NotEq, event(), "$feature_flag_called"));
         for condition in
             insight.shared_filters(&self.common.properties, self.common.filter_test_accounts)?
         {
@@ -221,7 +232,11 @@ impl Paths {
 
         let of_person = select([
             person(),
-            template("arraySort(groupArray((at, item)))", &[])?.named("steps"),
+            template(
+                &format!("arraySort(groupArray((at, item{})))", third(", event_seen")),
+                &[],
+            )?
+            .named("steps"),
         ])
         .from_query(events.build(), "events_of_paths")
         .group_by([field(["person_id"])])
@@ -305,9 +320,12 @@ impl Paths {
                 .filter(compare(CompareOp::Gt, field(["last_place"]), 0))
                 .build();
                 let shorter = template(
-                    "if(length(whole) > {limit}, arrayConcat(arraySlice(whole, 1, {half}), \
-                     [(whole[1 + {half}].1, '...')], \
-                     arraySlice(whole, length(whole) - {half} + 1)), whole)",
+                    &format!(
+                        "if(length(whole) > {{limit}}, arrayConcat(arraySlice(whole, 1, {{half}}), \
+                         [(whole[1 + {{half}}].1, '...'{})], \
+                         arraySlice(whole, length(whole) - {{half}} + 1)), whole)",
+                        third(", whole[1 + {half}].3")
+                    ),
                     &[("limit", limit), ("half", half)],
                 )?;
                 select([person(), shorter.named("limited")])
@@ -318,27 +336,32 @@ impl Paths {
         let step = select([
             person(),
             template(
-                "arrayJoin(arrayMap(i -> (
+                &format!(
+                    "arrayJoin(arrayMap(i -> (
                     if(i = 1, '', concat(toString(i - 1), '_', limited[i - 1].2)),
                     concat(toString(i), '_', limited[i].2),
                     if(i = 1, 0, limited[i].1 - limited[i - 1].1),
-                    concat(toString(length(limited)), '_', limited[-1].2)
+                    concat(toString(length(limited)), '_', limited[-1].2){}
                 ), arrayEnumerate(limited)))",
+                    third(", limited[i].3")
+                ),
                 &[],
             )?
             .named("step"),
         ])
         .from_query(limited, "limited_paths")
         .build();
-        Ok(select([
+        let mut parts = select([
             person(),
             template("step.1", &[])?.named("source"),
             template("step.2", &[])?.named("target"),
             template("step.3", &[])?.named("duration"),
             template("step.4", &[])?.named("last_step"),
-        ])
-        .from_query(step, "steps_of_paths")
-        .build())
+        ]);
+        if with_events {
+            parts = parts.column(template("step.5", &[])?.named("event_seen"));
+        }
+        Ok(parts.from_query(step, "steps_of_paths").build())
     }
 }
 
@@ -356,7 +379,7 @@ pub(super) async fn run(insight: &Insight<'_>, node: &Value) -> Result<QueryResp
         call("count", []).named("value"),
         call("avg", [field(["duration"])]).named("duration_average"),
     ])
-    .from_query(paths.steps(insight, &range).map_err(hogql)?, "steps")
+    .from_query(paths.steps(insight, &range, false).map_err(hogql)?, "steps")
     .filter(compare(CompareOp::NotEq, field(["source"]), ""))
     .group_by([field(["source"]), field(["target"])])
     .order_by(count(), Order::Desc)
@@ -395,6 +418,16 @@ pub(super) async fn run(insight: &Insight<'_>, node: &Value) -> Result<QueryResp
     Ok(response)
 }
 
+/// What is needed to find an event in a recording.
+fn seen_event() -> Expr {
+    tuple([
+        field(["timestamp"]),
+        field(["uuid"]),
+        field(["$session_id"]),
+        call("ifNull", [property("$window_id"), "".into()]),
+    ])
+}
+
 struct Edge {
     source: String,
     target: String,
@@ -425,8 +458,14 @@ fn connected(edges: Vec<Edge>) -> Vec<Edge> {
         .collect()
 }
 
-/// Who went from `pathStartKey` to `pathEndKey`, or stopped at `pathDropoffKey`.
-pub(super) async fn actors(insight: &Insight<'_>, node: &Value) -> Result<Query, ApiError> {
+/// Who went from `pathStartKey` to `pathEndKey`, or stopped at `pathDropoffKey`. With
+/// `with_events`, `matching_events` has up to a hundred steps of each person, as
+/// (time, uuid, session, window).
+pub(super) async fn actors(
+    insight: &Insight<'_>,
+    node: &Value,
+    with_events: bool,
+) -> Result<Query, ApiError> {
     let paths = Paths::read(node)?;
     let range = insight
         .range(&paths.common.dates(), Interval::Day, &[])
@@ -435,8 +474,17 @@ pub(super) async fn actors(insight: &Insight<'_>, node: &Value) -> Result<Query,
         field(["person_id"]).named("actor_id"),
         call("count", []).named("event_count"),
     ])
-    .from_query(paths.steps(insight, &range).map_err(hogql)?, "steps")
+    .from_query(
+        paths.steps(insight, &range, with_events).map_err(hogql)?,
+        "steps",
+    )
     .group_by([field(["person_id"])]);
+    if with_events {
+        query = query.column(
+            call_with("groupUniqArray", [100.into()], [field(["event_seen"])])
+                .named("matching_events"),
+        );
+    }
     let filter = &paths.filter;
     if let Some(key) = &filter.path_dropoff_key {
         query = query

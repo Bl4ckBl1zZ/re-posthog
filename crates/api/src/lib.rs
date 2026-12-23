@@ -43,6 +43,7 @@ fn modules() -> OpenApiRouter<Context> {
         .merge(instance::routes())
         .merge(app_alerts::routes())
         .merge(app_capture::routes())
+        .merge(app_definitions::routes())
         .merge(app_flags::routes())
         .merge(app_ingest::routes())
         .merge(app_jobs::routes())

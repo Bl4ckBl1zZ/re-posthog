@@ -12,8 +12,8 @@ importers:
         specifier: 1.66.1
         version: 1.66.1
       posthog-js:
-        specifier: 1.467.5
-        version: 1.467.5
+        specifier: 1.467.3
+        version: 1.467.3
       posthog-js-1150:
         specifier: npm:posthog-js@1.150.0
         version: posthog-js@1.150.0
@@ -165,8 +165,8 @@ packages:
   posthog-js@1.150.0:
     resolution: {integrity: sha512-oTbMtVX8dsBlZrJ3/6P6l3Ivs14Q3i454Ly1Y0DfZDoxT67OMRc791uQ0rm2VCVxVGwpy7LYz+0VB14/rfrbOw==}
 
-  posthog-js@1.467.5:
-    resolution: {integrity: sha512-QwlRPjohPFqVdGpU7SH35ws/Wr3MWrcjwU6nq3XwiN49ngQmTIDffgvQIgERMSKT1sIV0FY/GtlCmyQCJ4RdsQ==}
+  posthog-js@1.467.3:
+    resolution: {integrity: sha512-zE64XV3YNgP1fYL5caY4f/bW//GaGTSaCJn6rSj5RSE5OIzszriFHoAd+QNTg8AWfYgWQ0O7SGgKef66YLnFag==}
     peerDependencies:
       '@types/react': '>=16.8.0'
       react: '>=16.8.0'
@@ -365,7 +365,7 @@ snapshots:
     transitivePeerDependencies:
       - preact-render-to-string
 
-  posthog-js@1.467.5:
+  posthog-js@1.467.3:
     dependencies:
       '@posthog/browser-common': 0.16.15
       '@posthog/core': 1.74.1

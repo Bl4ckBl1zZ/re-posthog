@@ -34,6 +34,11 @@ Days and weeks are those of the project: its time zone and its first day of the 
 
 - Data warehouse series, `samplingFactor` and paths of funnels do not work. Sampling is
   ignored, the others are errors.
-- `matched_recordings` is always empty, and `last_seen_at` of persons is null.
+- `matched_recordings` is always empty.
 - Persons of stickiness are those of one series, not of all.
 - Of events of one person at the same microsecond, paths take them by name.
+
+## Speed
+
+`tools/test/insight-speed` fills a ClickHouse that has the limits of the real one with 90
+million events, and measures all insights over 7, 30 and 180 days.

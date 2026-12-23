@@ -21,7 +21,8 @@ export function TileGrid({ places, editing = false, onChange, children }: TileGr
   const isNarrow = width < NARROW
   const canMove = editing && !isNarrow
   return (
-    <div ref={containerRef} className="dashboard-grid" data-editing={canMove || undefined}>
+    // The page must not get shorter while the last tile is made smaller: it would scroll under the pointer.
+    <div ref={containerRef} className={canMove ? 'dashboard-grid pb-[60vh]' : 'dashboard-grid'} data-editing={canMove || undefined}>
       {!mounted ? null : isNarrow ? (
         <div className="flex flex-col gap-4">
           {inOrder(places).map(({ id, h }) => (

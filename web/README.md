@@ -208,7 +208,7 @@ sends the Content-Security-Policy of the real one, so what it forbids fails the 
 |---|---|
 | Actions | `Button`, `IconButton`, `LinkButton`, `Menu` with `MenuItem`, `MenuLink`, `MenuChoice` |
 | Input | `Form`, `Field`, `TextField`, `Input`, `TextArea`, `PasswordInput`, `Select`, `Combobox`, `MultiCombobox`, `Switch`, `Checkbox`, `RadioGroup` |
-| Analytics | `DateRangePicker`, `PropertyFilterEditor`, `FilterGroupsEditor`, `EventPicker`, `SeriesEditor`, `BreakdownPicker`, `QueryView`, `CodeEditor` (SQL, loads on first use) |
+| Analytics | `DateRangePicker`, `PropertyFilterEditor`, `FilterGroupsEditor`, `EventPicker`, `SeriesEditor`, `BreakdownPicker`, `QueryView`, `CodeEditor` (SQL, loads on first use; `complete`, `problem` and `ref` for the SQL page) |
 | Overlays | `SidePanel`, `Dialog`, `ConfirmDialog`, `Popover`, `Tooltip`, `toast` |
 | Content | `PageHeader`, `Panel`, `Tabs`, `DataTable`, `Badge`, `Banner`, `CodeBlock`, `CopyField`, `CopyButton`, `TimeAgo`, `Kbd` |
 | States | `EmptyState`, `ErrorState`, `LoadingState`, `Skeleton` |
@@ -241,7 +241,6 @@ environment. Lists are `{ count, next, previous, results }`.
 
 | Endpoint | Answer |
 |---|---|
-| `GET /api/projects/:id/live_events/?event=&distinct_id=` | server-sent events, each `{ uuid, event, distinct_id, timestamp, properties }`; session cookie; at least a comment every 20 s, as the app reconnects after 60 s of silence |
 | `GET /api/projects/:id/property_definitions/?type=&search=&group_type_index=&limit=` | list of `{ id, name, property_type }` |
 | `GET /api/projects/:id/events/values/`, `.../persons/values/`, `.../groups/property_values/` with `?key=&value=` | `{ results: [{ name }] }` |
 | `GET /api/projects/:id/event_definitions/?search=&limit=` and `.../actions/?search=&limit=` | lists with at least `{ id, name }`, the most used events first |

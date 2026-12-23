@@ -10,14 +10,14 @@ console.log(`e2e: results in ${directory}`);
 const stack = await Stack.start(app);
 let code: number;
 try {
-  const filter = [...(only ? ["--grep", only] : []), ...(quick ? ["--grep-invert", "@slow"] : [])];
-  // The stand-in has two pages of its own and none of the product.
-  const project = standin ? ["specs/standin.spec.ts"] : ["--grep-invert", quick ? "@slow|@standin" : "@standin"];
+  // The set-up runs in any case: the others depend on it.
+  const filter = [...(only ? ["--grep", `${only}|sets the server up`] : []), ...(quick ? ["--grep-invert", "@slow"] : [])];
   code = await new Promise((resolve, reject) => {
-    const child = spawn("node_modules/.bin/playwright", ["test", ...filter, ...project], {
+    const child = spawn("node_modules/.bin/playwright", ["test", ...filter], {
       cwd: import.meta.dirname,
       stdio: "inherit",
-      env: { ...process.env, E2E_URL: stack.url, E2E_RESULTS: directory },
+      // The stand-in has two pages of its own and none of the product.
+      env: { ...process.env, ...(standin && { E2E_STANDIN: "1" }), E2E_URL: stack.url, E2E_RESULTS: directory },
     });
     child.on("error", reject);
     child.on("close", (code) => resolve(code ?? 1));

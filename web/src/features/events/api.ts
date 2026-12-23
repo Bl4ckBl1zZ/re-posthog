@@ -8,10 +8,7 @@ export interface LiveEvent {
   properties: Record<string, unknown>
 }
 
-/**
- * Assumed: server-sent events with one JSON object per message, checked with the session
- * cookie. PostHog has a separate service with its own login for this.
- */
+/** Server-sent events with one JSON object per message. PostHog has a separate service with its own login for this. */
 export const liveEventsPath = (teamId: number) => projectPath(teamId, 'live_events/')
 
 /** Apps send ids of any type. */

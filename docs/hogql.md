@@ -187,6 +187,10 @@ All need the scope `query:read`.
 | `query/validate/` | `{"query": "SELECT 1"}`. Finds the first error without running it |
 | `query/autocomplete/` | `{"query": "SELECT ev", "position": 9}` |
 
+`GET .../query/schema/` has all tables with their columns.
+`GET /api/projects/{team}/live_events/?event=&distinct_id=` sends events as they are stored, as
+server-sent events. It ends after 15 minutes, and the client connects again. At most 100 can be open.
+
 Positions count UTF-16 units, like JavaScript.
 
 ## For developers

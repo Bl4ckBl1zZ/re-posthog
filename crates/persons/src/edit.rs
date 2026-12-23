@@ -7,16 +7,21 @@ use app_core::auth::TeamAccess;
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
-use app_core::persons::{MAX_PROPERTIES_BYTES, PersonChange, Properties, person_uuid};
+use app_core::persons::{
+    GroupChange, MAX_PROPERTIES_BYTES, Merge, MergeKind, PersonChange, Properties, person_uuid,
+};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::erase::{self, Request};
 use crate::results;
-use crate::text::{clean, clean_all};
+use crate::store::{load_groups, save_groups};
+use crate::text::{clean, clean_all, is_illegal, size_all};
 use crate::work::{BRIEF, Outbox, Steps, Work, deleted_person_row, override_row};
 
+/// Persons that are merged into one in one call.
+pub(crate) const MAX_MERGE: usize = 100;
 /// Ids that get persons of their own in one call.
 const MAX_SPLIT: usize = 10_000;
 
@@ -246,6 +251,104 @@ async fn forget_results(work: &mut Work, persons: &HashSet<Uuid>) -> Result<(), 
             .await?;
     }
     Ok(())
+}
+
+/// Merges `sources` into the person `target`, whose properties win. Returns its id.
+pub(crate) async fn merge(
+    context: &Context,
+    access: &TeamAccess,
+    target: Uuid,
+    sources: &[Uuid],
+) -> Result<i64, ApiError> {
+    let team = access.team.id;
+    let mut work = begin(context, team).await?;
+    // Merges go by distinct id. One that stands for many people cannot be used.
+    let mut ids: Vec<String> = vec![];
+    for uuid in std::iter::once(&target).chain(sources) {
+        let owned: Vec<String> = sqlx::query_scalar(
+            "SELECT d.distinct_id FROM persons p
+             JOIN person_distinct_ids d ON d.team_id = p.team_id AND d.person_id = p.id
+             WHERE p.team_id = $1 AND p.uuid = $2 LIMIT 100",
+        )
+        .bind(team)
+        .bind(uuid)
+        .fetch_all(&mut *work.transaction)
+        .await?;
+        if owned.is_empty() && *uuid == target {
+            return Err(ApiError::NotFound);
+        }
+        let usable = owned.into_iter().find(|id| !is_illegal(id));
+        let missing = || ApiError::invalid("ids", format!("Person {uuid} cannot be merged."));
+        ids.push(usable.ok_or_else(missing)?);
+    }
+    work.load(ids.iter().cloned().collect(), vec![], vec![])
+        .await?;
+    for source in &ids[1..] {
+        work.apply(&PersonChange {
+            distinct_id: ids[0].clone(),
+            event_uuid: Uuid::nil(),
+            timestamp: work.now,
+            process: true,
+            merge: Some(Merge {
+                source: source.clone(),
+                kind: MergeKind::Force,
+            }),
+            identify: false,
+            force: true,
+            set: Properties::new(),
+            set_once: Properties::new(),
+            unset: vec![],
+        });
+    }
+    work.save().await?;
+    let person = work.by_uuid(target).ok_or(ApiError::NotFound)?;
+    let id = work.row_id(person).ok_or(ApiError::NotFound)?;
+    let detail = json!({"persons": sources});
+    record(&mut work, access, target, "people_merged_into", detail).await?;
+    work.commit().await?;
+    Ok(id)
+}
+
+/// Changes the properties of a group that exists.
+pub(crate) async fn set_group(
+    context: &Context,
+    access: &TeamAccess,
+    type_index: u8,
+    key: &str,
+    set: Properties,
+    unset: Vec<String>,
+) -> Result<(), ApiError> {
+    let mut work = begin(context, access.team.id).await?;
+    let change = GroupChange {
+        type_index,
+        key: clean(key),
+        set: clean_all(set),
+        timestamp: work.now,
+    };
+    let mut groups = load_groups(&mut work, std::slice::from_ref(&change)).await?;
+    let group = groups.values_mut().next().ok_or(ApiError::NotFound)?;
+    let names: Vec<_> = change.set.keys().cloned().collect();
+    group.properties.extend(change.set);
+    for key in &unset {
+        group.properties.remove(&clean(key));
+    }
+    if size_all(&group.properties) > MAX_PROPERTIES_BYTES {
+        let detail = format!("The group would have more than {MAX_PROPERTIES_BYTES} bytes.");
+        return Err(ApiError::invalid("properties", detail));
+    }
+    group.changed = true;
+    save_groups(&mut work, groups).await?;
+    let entry = Entry {
+        organization: access.team.organization_id,
+        team: Some(access.team.id),
+        user: access.user_id,
+        scope: "Group",
+        item: &format!("{type_index}:{}", change.key),
+        action: "updated",
+        detail: json!({"set": names, "unset": unset}),
+    };
+    activity::record(&mut work.transaction, entry).await?;
+    work.commit().await
 }
 
 pub(crate) enum Split {

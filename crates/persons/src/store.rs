@@ -306,15 +306,18 @@ async fn again(
     Ok(results)
 }
 
-struct Group {
+pub(crate) struct Group {
     created_at: DateTime<Utc>,
-    properties: Properties,
-    changed: bool,
+    pub(crate) properties: Properties,
+    pub(crate) changed: bool,
 }
 
-type Groups = BTreeMap<(u8, String), Group>;
+pub(crate) type Groups = BTreeMap<(u8, String), Group>;
 
-async fn load_groups(work: &mut Work, changes: &[GroupChange]) -> Result<Groups, ApiError> {
+pub(crate) async fn load_groups(
+    work: &mut Work,
+    changes: &[GroupChange],
+) -> Result<Groups, ApiError> {
     let types = changes.iter().map(|change| i16::from(change.type_index));
     let keys = changes.iter().map(|change| change.key.as_str());
     work.steps.next(&mut work.transaction).await;
@@ -341,7 +344,7 @@ async fn load_groups(work: &mut Work, changes: &[GroupChange]) -> Result<Groups,
     Ok(rows.collect())
 }
 
-async fn save_groups(work: &mut Work, groups: Groups) -> Result<(), ApiError> {
+pub(crate) async fn save_groups(work: &mut Work, groups: Groups) -> Result<(), ApiError> {
     let mut outbox = Outbox::default();
     let (mut types, mut keys, mut properties) = (vec![], vec![], vec![]);
     let mut created = vec![];

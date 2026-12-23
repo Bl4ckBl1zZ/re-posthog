@@ -12,6 +12,7 @@ pub mod context;
 pub mod error;
 pub mod event;
 pub mod geoip;
+pub mod http;
 pub mod ids;
 pub mod jobs;
 pub mod live;

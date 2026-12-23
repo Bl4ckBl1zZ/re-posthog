@@ -9,7 +9,7 @@ The command builds what it needs and exits with 0 if all is well. It works in Gi
 
 | Suite | Checks | When | Time | Needs |
 |---|---|---|---|---|
-| `sdk` | posthog-js 1.467.5 and 1.150.0 (npm and script tag), posthog-node 6 and 4, posthog-python 8 and 3 | Before merging capture, ingestion, persons, flags or replay | 0.5 min | 1 slot |
+| `sdk` | posthog-js 1.467.3 and 1.150.0 (npm and script tag), posthog-node 6 and 4, posthog-python 8 and 3 | Before merging capture, ingestion, persons, flags or replay | 0.5 min | 1 slot |
 | `load quick` | 45 s at 200 to 500 events a second | Before each merge | 1 min | 1 slot |
 | `crash --quick` | Each kind of disturbance once | Before each merge | 1.5 min | 1 slot |
 | `e2e --quick` | Browser tests without those marked `@slow` | Before each merge | 0.5 min and more | 1 slot |
@@ -42,6 +42,14 @@ Do that before `dev lane-clean`.
 what was acknowledged. The checker compares this with the query API. An event without an acknowledgement may be there
 or not, but never twice. Some requests are sent again on purpose, as if the answer had been lost.
 
+**Its content is what was sent.** The generator makes each event from its number and uuid, so the checker makes it again
+and compares name, id, time, elements chain and every property, for up to 20,000 events of a run. It also compares every
+recording, and that each distinct id has a person of its own with a plan that one of its events set.
+
+**Persons and midnight.** For 1 % of the events, two ids get a person each and are then merged with `$identify`. All events
+must end up with one person who has the properties of both. The last event of each pair is sent again a second later, and
+its corrected time crosses midnight UTC in between: it must still be one event.
+
 **Answers follow the rules that SDKs depend on**: 200, or 503 with `Retry-After`, and nothing else, also when the disk is
 full. Every flag value is compared with the documented hash.
 
@@ -63,19 +71,20 @@ organisation and project, is signed in, and has:
 - `data.flags([...])`, `data.sql(...)`, `data.api.query(...)`
 - `shot("name")`: pictures at desktop and phone width for review, collected on one page
 
+`setup.spec.ts` runs first, on the server without users. Tests on a fake server, with all states of a page, are in `web/e2e`.
+
 ## The stand-in
 `tests/standin` is a small server that keeps the promises above, with the real schemas. `faults` switches mistakes on and
 checks that the right suite finds each one: it loses one event in 10,000, stores one twice, acknowledges before storing or
 before fsync, answers 429, gives one user a wrong flag, leaks memory, or answers queries with nothing.
 
-## What the product must offer
-Until these exist, the suites fail on the product and pass with `--standin`.
+## What the suites use of the product
 
 | What | Used by |
 |---|---|
-| Settings of [configuration.md](configuration.md); applies its schemas at start; `/_health` answers 200 only when they are applied. Starts and accepts events while a database is away | all |
-| `POST /api/projects/<id>/query/` with a personal API key and `{"query": {"kind": "HogQLQuery", "query": "..."}}`, answering `results` as rows. HogQL with `intDiv`, `toInt`, `uniqExact`, `countIf`, `toString`, `LIMIT 50000`, the tables `events` and `groups`, `properties.x`, `person.properties.x`, `person_id` | all |
-| `GET /api/projects/<id>/session_recordings/<session>/snapshots/`: the rrweb events, at any depth of the JSON; 404 if there are none | load, crash, sdk |
+| Settings of [configuration.md](configuration.md); applies its schemas at start; `/_ready` answers 200 only when they are applied and both databases answer. Starts and accepts events while a database is away | all |
+| `POST /api/environments/<id>/query/` with a personal API key and `{"query": {"kind": "HogQLQuery", "query": "..."}, "refresh": "force_blocking"}`, answering `results` as rows. HogQL with `intDiv`, `toInt`, `uniqExact`, `countIf`, `toString`, `LIMIT 50000`, the tables `events` and `groups`, `properties.x`, `person.properties.x`, `person_id` | all |
+| `GET /api/projects/<id>/session_recordings/<session>/snapshots`: a line `["<window>", <rrweb event>]` for each; 404 if there are none | load, crash, sdk |
 | `/e/`, `/i/v0/e/`, `/batch/`, `/s/`, `/i/v1/analytics/events` | load, crash, sdk |
 | `/flags/`, `/decide/`, `/flags/definitions`, `/api/feature_flag/local_evaluation`, `/array/<token>/config`, `/static/*.js` | sdk |
 | Rows written with SQL into `teams`, `feature_flags`, `personal_api_keys` and `sessions` take effect within 3 s (`CACHE_SECONDS`). The session cookie is called `session` (`SESSION_COOKIE`) and `sessions.token_hash` is the sha256 of its value | all, e2e |

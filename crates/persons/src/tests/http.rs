@@ -101,7 +101,12 @@ fn names(page: &Value) -> Vec<&str> {
 async fn access() {
     let api = Api::new().await;
     let (setup, team) = (&api.setup, api.setup.team().0);
-    setup.apply(vec![change("p", 0, json!({"a": 1}))]).await;
+    setup
+        .apply(vec![
+            change("p", 0, json!({"a": 1})),
+            change("q", 0, json!({})),
+        ])
+        .await;
     let project = setup.teams[0].project_id;
     setup.store.group_index(project, "company").await.unwrap();
     let group = GroupChange {
@@ -138,6 +143,28 @@ async fn access() {
         (
             true,
             post(format!("{person}/delete_property"), json!({"$unset": "a"})),
+            200,
+        ),
+        (false, get(&format!("{person}/cohorts")), 200),
+        (
+            true,
+            post(
+                "groups/update_property?group_type_index=0&group_key=acme",
+                json!({"key": "a", "value": 1}),
+            ),
+            200,
+        ),
+        (
+            true,
+            post(
+                "groups/delete_property?group_type_index=0&group_key=acme",
+                json!({"$unset": "a"}),
+            ),
+            200,
+        ),
+        (
+            true,
+            post(format!("{person}/merge"), json!({"ids": [api.uuid("q")]})),
             200,
         ),
         (true, post(format!("{person}/split"), json!({})), 201),
@@ -178,7 +205,7 @@ async fn access() {
             "{name}"
         );
         // The person of one team is not found through another one.
-        if call.1.contains(&person) || call.1.contains("find") {
+        if call.1.contains(&person) || call.1.contains("group_key") {
             assert_eq!(
                 status(Some(format!("Test {other}")), other.0).await,
                 404,
@@ -198,7 +225,7 @@ async fn access() {
         );
     }
     assert_eq!(api.call(get(&person)).await.0, 404);
-    let log: Vec<(String, String, Option<i64>, Value)> = sqlx::query_as(
+    let mut log: Vec<(String, String, Option<i64>, Value)> = sqlx::query_as(
         "SELECT item_id, action, user_id, detail FROM activity_log
          WHERE team_id = $1 AND scope = 'Person' ORDER BY id",
     )
@@ -206,6 +233,15 @@ async fn access() {
     .fetch_all(&setup.context.postgres)
     .await
     .unwrap();
+    // The split undoes the merge, with an id that is made up for the new person.
+    let split = log.remove(4);
+    assert_eq!(
+        (
+            split.1.as_str(),
+            split.3["new_persons"].as_array().unwrap().len()
+        ),
+        ("split_person", 1)
+    );
     let entry = |action: &str, detail: Value| {
         (
             api.uuid("p").to_string(),
@@ -218,6 +254,7 @@ async fn access() {
         entry("updated", json!({"set": ["b"], "unset": []})),
         entry("updated", json!({"set": ["a"], "unset": []})),
         entry("updated", json!({"set": [], "unset": ["a"]})),
+        entry("people_merged_into", json!({"persons": [api.uuid("q")]})),
         entry("deleted", json!({"delete_events": false})),
     ];
     assert_eq!(log, expected);
@@ -233,7 +270,7 @@ async fn access() {
                 .count()
         })
         .sum();
-    assert_eq!(documented, 12);
+    assert_eq!(documented, 16);
     api.setup.finish().await;
 }
 
@@ -624,5 +661,232 @@ async fn groups() {
         assert_eq!(api.call(rename(names.clone())).await.0, status, "{names}");
     }
     assert_eq!(api.get("groups_types").await, expected);
+    api.setup.finish().await;
+}
+
+#[tokio::test]
+async fn merging_by_hand() {
+    let api = Api::new().await;
+    let setup = &api.setup;
+    setup
+        .apply(vec![
+            merge("a", 0, "a2", MergeKind::Safe),
+            change("a", 0, json!({"plan": "free", "x": 1})),
+            merge("b", 1, "b2", MergeKind::Safe),
+            change("b", 1, json!({"plan": "pro"})),
+            change("c", 2, json!({})),
+        ])
+        .await;
+    let person = async |id: &str| setup.now(id).await.unwrap().0;
+    let (a, b, c) = (person("a").await, person("b").await, person("c").await);
+    let path = format!("persons/{b}/merge");
+    for (path, ids, status) in [
+        (&path, json!([]), 400),
+        (&path, json!([b]), 400),
+        (&path, json!(["x"]), 400),
+        (&path, json!([Uuid::new_v4()]), 400),
+        (
+            &format!("persons/{}/merge", Uuid::new_v4()),
+            json!([a]),
+            404,
+        ),
+    ] {
+        let call = post(path, json!({"ids": ids}));
+        assert_eq!(api.call(call).await.0, status, "{ids}");
+    }
+    let call = post(&path, json!({"ids": [a, c]}));
+    let other = format!("Test {}", setup.teams[1].id);
+    assert_eq!(api.send(&call, Some(&other), setup.team().0).await.0, 404);
+    assert_eq!(api.send(&call, None, setup.team().0).await.0, 401);
+    let (status, merged) = api.call(call).await;
+    assert_eq!((status, &merged["uuid"]), (200, &json!(b)));
+    let mut ids: Vec<String> = serde_json::from_value(merged["distinct_ids"].clone()).unwrap();
+    ids.sort();
+    assert_eq!(ids, ["a", "a2", "b", "b2", "c"]);
+    let properties = setup.now("a2").await.unwrap();
+    assert_eq!(properties, (b, json!({"plan": "pro", "x": 1})));
+    api.setup.finish().await;
+}
+
+#[tokio::test]
+async fn group_properties_by_hand() {
+    let api = Api::new().await;
+    let setup = &api.setup;
+    let group = GroupChange {
+        type_index: 1,
+        key: "acme".into(),
+        set: object(json!({"name": "Acme", "size": 5})),
+        timestamp: at(0),
+    };
+    let changes = vec![group];
+    setup
+        .store
+        .apply_groups(setup.team(), changes)
+        .await
+        .unwrap();
+    let which = "group_type_index=1&group_key=acme";
+    let set = |which: &str, body: Value| post(format!("groups/update_property?{which}"), body);
+    let unset = |body: Value| post(format!("groups/delete_property?{which}"), body);
+    let (status, group) = api
+        .call(set(which, json!({"key": "size", "value": [7]})))
+        .await;
+    assert_eq!(
+        (status, &group["group_properties"]["size"]),
+        (200, &json!([7]))
+    );
+    let (_, group) = api.call(unset(json!({"$unset": ["name", "none"]}))).await;
+    assert_eq!(group["group_properties"], json!({"size": [7]}));
+    let large = json!({"key": "a", "value": "x".repeat(700_000)});
+    for (call, status) in [
+        (
+            set(
+                "group_type_index=1&group_key=no",
+                json!({"key": "a", "value": 1}),
+            ),
+            404,
+        ),
+        (
+            set(
+                "group_type_index=9&group_key=acme",
+                json!({"key": "a", "value": 1}),
+            ),
+            404,
+        ),
+        (set("group_key=acme", json!({"key": "a", "value": 1})), 400),
+        (set(which, json!({"key": "", "value": 1})), 400),
+        (set(which, large), 400),
+        (unset(json!({})), 400),
+    ] {
+        assert_eq!(api.call(call).await.0, status);
+    }
+    let call = set(which, json!({"key": "a", "value": 1}));
+    let other = format!("Test {}", setup.teams[1].id);
+    let readonly = format!("Test {} readonly", setup.team());
+    for (auth, status) in [(None, 401), (Some(&other), 404), (Some(&readonly), 403)] {
+        let (found, _) = api
+            .send(&call, auth.map(|a| a.as_str()), setup.team().0)
+            .await;
+        assert_eq!(found, status);
+    }
+    assert_eq!(
+        setup.latest("group", "group_key").await["acme"]["properties"],
+        r#"{"size":[7]}"#
+    );
+    api.setup.finish().await;
+}
+
+#[tokio::test]
+async fn persons_by_filters_and_their_cohorts() {
+    use app_query::{engine::Engine, execute::Database};
+    let mut api = Api::new().await;
+    let context = &mut api.setup.context;
+    let engine = Engine::new(
+        context.postgres.clone(),
+        Database::of(context),
+        context.teams.clone(),
+        context.persons.clone(),
+        1_000_000,
+    );
+    context.query = std::sync::Arc::new(engine);
+    api.app = crate::routes()
+        .split_for_parts()
+        .0
+        .with_state(context.clone());
+    let setup = &api.setup;
+    let person = |id: &str, second, plan: &str| {
+        change(
+            id,
+            second,
+            json!({"plan": plan, "name": format!("Person {id}")}),
+        )
+    };
+    let persons = vec![
+        person("a", 0, "pro"),
+        person("b", 1, "free"),
+        person("c", 2, "pro"),
+    ];
+    setup.apply(persons).await;
+    let rows = setup
+        .outbox()
+        .await
+        .into_iter()
+        .filter(|(kind, _)| kind == "person");
+    let rows: Vec<_> = rows.map(|(_, row)| row.to_string()).collect();
+    let clickhouse = &setup.context.clickhouse;
+    let insert = clickhouse.statement("INSERT INTO persons FORMAT JSONEachRow");
+    insert.insert(rows.join("\n").into(), None).await.unwrap();
+
+    let pro =
+        "properties=%5B%7B%22key%22:%22plan%22,%22value%22:%22pro%22,%22type%22:%22person%22%7D%5D";
+    for (query, expected) in [
+        (pro.to_owned(), vec!["Person c", "Person a"]),
+        (format!("{pro}&search=son%20A"), vec!["Person a"]),
+        (format!("{pro}&search=c"), vec!["Person c"]),
+        (format!("{pro}&search=b"), vec![]),
+        (
+            "properties=[]".into(),
+            vec!["Person c", "Person b", "Person a"],
+        ),
+    ] {
+        assert_eq!(
+            names(&api.get(&format!("persons?{query}")).await),
+            expected,
+            "{query}"
+        );
+    }
+    let first = api.get(&format!("persons?{pro}&limit=1")).await;
+    let second = api.get(first["next"].as_str().unwrap()).await;
+    assert_eq!(
+        (names(&second), &second["next"]),
+        (vec!["Person a"], &Value::Null)
+    );
+    assert_eq!(api.call(get("persons?properties=x")).await.0, 400);
+
+    let (a, team) = (api.uuid("a"), setup.team());
+    let project = setup.teams[0].project_id;
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "INSERT INTO cohorts (project_id, name, is_static)
+         SELECT $1, name, name LIKE 'static%' FROM unnest(ARRAY['static', 'dynamic', 'old', 'static 2'])
+             WITH ORDINALITY AS new (name, n) ORDER BY n RETURNING id",
+    )
+    .bind(project)
+    .fetch_all(&setup.context.postgres)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO static_cohort_members VALUES ($1, $2, $3)")
+        .bind(ids[0])
+        .bind(team)
+        .bind(a)
+        .execute(&setup.context.postgres)
+        .await
+        .unwrap();
+    for (cohort, member) in [(ids[1], 5), (ids[2], 4)] {
+        sqlx::query(
+            "INSERT INTO cohort_calculations (cohort_id, team_id, version) VALUES ($1, $2, 5)",
+        )
+        .bind(cohort)
+        .bind(team)
+        .execute(&setup.context.postgres)
+        .await
+        .unwrap();
+        let row = json!({"team_id": team, "cohort_id": cohort, "version": member, "person_id": a});
+        let insert = clickhouse.statement("INSERT INTO cohort_members FORMAT JSONEachRow");
+        insert.insert(row.to_string().into(), None).await.unwrap();
+    }
+    let page = api.get(&format!("persons/{a}/cohorts")).await;
+    assert_eq!(names(&page), ["dynamic", "static"]);
+    assert_eq!(
+        names(
+            &api.get(&format!("persons/{}/cohorts/", api.uuid("b")))
+                .await
+        ),
+        [""; 0]
+    );
+    assert_eq!(
+        api.call(get(&format!("persons/{}/cohorts", Uuid::new_v4())))
+            .await
+            .0,
+        404
+    );
     api.setup.finish().await;
 }

@@ -1,5 +1,6 @@
+import type { QueryNode } from '@/api/query'
 import { cursorPage, fail, type MockFeature, page } from '@/testing/mock'
-import { queryAnswers } from '@/testing/query'
+import { answerQueries } from '@/testing/query'
 import { mockState } from '@/testing/state'
 
 import type { Activity, EarlyAccessFeature, FeatureFlag, FlagChange, FlagFilters, ScheduledChange } from './api'
@@ -137,9 +138,10 @@ export const mock: MockFeature = (world) => {
     if (filters) Object.assign(target, { filters: { ...target.filters, ...filters }, broken: false })
   }
 
-  queryAnswers(world).kinds.HogQLQuery ??= (query) => {
+  const answer = (query: QueryNode) => {
     const { key, days } = (query.values ?? {}) as { key?: string; days?: number }
-    if (key !== 'new-checkout' || days === undefined) return { results: [] }
+    if (days === undefined) return undefined
+    if (key !== 'new-checkout') return { results: [] }
     const start = Date.now() - days * 86_400_000
     const responses = ['control', 'short', 'false']
     return {
@@ -157,8 +159,20 @@ export const mock: MockFeature = (world) => {
       ],
     }
   }
+  answerQueries(world, 'flags', { HogQLQuery: answer })
 
   return {
+    // Before those with `:id`, which would take it.
+    'GET /api/projects/:team/feature_flags/evaluation_reasons/': () => ({
+      'new-checkout': {
+        value: 'test',
+        evaluation: { reason: 'condition_match', condition_index: 0, description: 'Matched condition set 1' },
+      },
+      'old-menu': {
+        value: false,
+        evaluation: { reason: 'no_condition_match', condition_index: null, description: null },
+      },
+    }),
     'GET /api/projects/:team/feature_flags/': (request) => {
       const { query } = request
       const search = (query.get('search') ?? '').toLowerCase()

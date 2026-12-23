@@ -19,6 +19,7 @@ export interface LoadReport {
   acknowledged_events: number;
   open_events: number;
   acknowledged_replays: number;
+  acknowledged_pairs: number;
   flags_checked: number;
   statuses: Record<string, Record<string, number>>;
   latency_of_200: Record<string, { count: number; p50_ms: number; p95_ms: number; p99_ms: number; max_ms: number }>;
@@ -43,6 +44,11 @@ export interface CheckReport {
   seconds_until_visible: number;
   events: Differences;
   replays: Differences;
+  /** Events compared in full. */
+  compared: number;
+  /** Differences in content and persons, in words. */
+  wrong_count: number;
+  wrong: string[];
 }
 
 function tool(name: string, args: Record<string, string | number>, env = {}): Promise<number> {
@@ -73,7 +79,7 @@ export async function check(
   const report = join(directory, "check.json");
   const code = await tool(
     "loadcheck",
-    { url: stack.directUrl, team: team.id, run: `run-${seed}`, seed, ledger: join(directory, "ledger.bin"), report, settle },
+    { url: stack.directUrl, team: team.id, token: team.token, run: `run-${seed}`, seed, ledger: join(directory, "ledger.bin"), report, settle },
     { API_KEY: accounts.apiKey },
   );
   if (code > 1 || !existsSync(report)) return undefined;
@@ -94,5 +100,7 @@ export function judge(load: LoadReport, checked: CheckReport | undefined, overlo
     if (found.doubled_count) problems.push(`${found.doubled_count} ${what} are visible more than once`);
     if (found.foreign_count) problems.push(`${found.foreign_count} ${what} have an unknown uuid`);
   }
+  problems.push(...checked.wrong.slice(0, 8));
+  if (checked.wrong_count > 8) problems.push(`and ${checked.wrong_count - 8} more differences, see check.json`);
   return problems;
 }

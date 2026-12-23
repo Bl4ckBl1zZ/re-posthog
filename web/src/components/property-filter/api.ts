@@ -48,7 +48,7 @@ export function usePropertyDefinitions(
     queryKey: ['property-definitions', teamId, type, groupTypeIndex, search],
     queryFn: ({ signal }) =>
       request<Page<PropertyDefinition>>('GET', projectPath(teamId, 'property_definitions/'), {
-        query: { type, search, group_type_index: groupTypeIndex, limit: CHOICES },
+        query: { type, search, group_type_index: groupTypeIndex, limit: CHOICES, exclude_hidden: true },
         signal,
       }),
     select: (page) => page.results,

@@ -11,7 +11,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
+use super::persons::{Keys, PropertyDeletion};
 use super::{MAX_PAGE_BYTES, body, next, pattern, query, search, team, too_slow};
+use crate::edit;
 use crate::text::{clean, is_long};
 
 const READ: Scope = Scope::read("group");
@@ -280,4 +282,80 @@ pub(crate) async fn rename_types(
     }
     transaction.commit().await?;
     Ok(Json(all_types(&context, project).await?))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub(crate) struct GroupPropertyUpdate {
+    key: String,
+    /// Any JSON value.
+    #[serde(default)]
+    value: serde_json::Value,
+}
+
+async fn change(
+    context: &Context,
+    headers: &HeaderMap,
+    team_id: &str,
+    which: Result<Query<Which>, QueryRejection>,
+    set: Properties,
+    unset: Vec<String>,
+) -> Result<Json<GroupBody>, ApiError> {
+    let access = context.auth.team(headers, team(team_id)?, WRITE).await?;
+    let which = query(which)?;
+    let index = u8::try_from(which.group_type_index).map_err(|_| ApiError::NotFound)?;
+    if set.keys().chain(&unset).any(String::is_empty) || set.len() + unset.len() == 0 {
+        return Err(ApiError::invalid("key", "Must not be empty."));
+    }
+    edit::set_group(context, &access, index, &which.group_key, set, unset).await?;
+    find(
+        State(context.clone()),
+        headers.clone(),
+        Path(team_id.to_owned()),
+        Ok(Query(which)),
+    )
+    .await
+}
+
+/// Sets a property of a group that exists.
+#[utoipa::path(post, path = "/api/projects/{team_id}/groups/update_property",
+    operation_id = "updateGroupProperty", params(("team_id" = i64, Path), Which),
+    request_body = GroupPropertyUpdate,
+    responses((status = 200, body = GroupBody), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody),
+        (status = 503, description = "Try again", body = ErrorBody)))]
+pub(crate) async fn update_property(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path(team_id): Path<String>,
+    which: Result<Query<Which>, QueryRejection>,
+    update: Result<Json<GroupPropertyUpdate>, JsonRejection>,
+) -> Result<Json<GroupBody>, ApiError> {
+    context.auth.team(&headers, team(&team_id)?, WRITE).await?;
+    let update = body(update)?;
+    let set = Properties::from_iter([(update.key, update.value)]);
+    change(&context, &headers, &team_id, which, set, vec![]).await
+}
+
+/// Removes properties of a group.
+#[utoipa::path(post, path = "/api/projects/{team_id}/groups/delete_property",
+    operation_id = "deleteGroupProperty", params(("team_id" = i64, Path), Which),
+    request_body = PropertyDeletion,
+    responses((status = 200, body = GroupBody), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody),
+        (status = 503, description = "Try again", body = ErrorBody)))]
+pub(crate) async fn delete_property(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path(team_id): Path<String>,
+    which: Result<Query<Which>, QueryRejection>,
+    deletion: Result<Json<PropertyDeletion>, JsonRejection>,
+) -> Result<Json<GroupBody>, ApiError> {
+    context.auth.team(&headers, team(&team_id)?, WRITE).await?;
+    let keys = match body(deletion)?.unset {
+        Keys::One(key) => vec![key],
+        Keys::Many(keys) => keys,
+    };
+    change(&context, &headers, &team_id, which, Properties::new(), keys).await
 }
