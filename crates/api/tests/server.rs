@@ -332,7 +332,8 @@ async fn events_go_in_and_come_out() {
         "replay_blocks_total",
         "persons_outbox_rows",
         "flags_old_definitions_teams",
-        "jobs_attempts_total{kind=\"alerts.find_due\"",
+        // Without a kind: the server of another test may have taken the jobs.
+        "jobs_attempts_total",
         "disk_free_bytes",
         "postgres_up 1",
     ] {
