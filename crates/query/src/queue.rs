@@ -72,6 +72,26 @@ impl State {
         self.has_long && (one.need.is_long || one.need.alone)
     }
 
+    /// The turn, the place and the slots of the one that is next. Those that wait for the
+    /// end of a long query keep their place.
+    fn next(&self) -> Option<(usize, usize, usize)> {
+        let of = |(turn, (_, waiting)): (usize, &(Who, VecDeque<Waiting>))| {
+            let place = waiting.iter().position(|one| !self.is_held(one))?;
+            Some((turn, place, waiting[place].slots))
+        };
+        let is_alone =
+            |(turn, place, _): (usize, usize, usize)| self.turns[turn].1[place].need.alone;
+        let first = self.turns.iter().enumerate().find_map(of)?;
+        if is_alone(first) {
+            return Some(first);
+        }
+        // Who has nothing running goes before those who have.
+        let idle = self.turns.iter().enumerate();
+        let mut idle = idle.filter(|(_, (who, _))| !self.running.contains_key(who));
+        let idle = idle.find_map(|one| of(one).filter(|one| !is_alone(*one)));
+        idle.or(Some(first))
+    }
+
     /// The turn and the place of the one that gets the extra place.
     fn extra(&self) -> Option<(usize, usize)> {
         if self.has_extra || self.has_alone {
@@ -113,15 +133,7 @@ fn go_on(shared: &Arc<Mutex<State>>) {
     }
     state.turns.retain(|(_, waiting)| !waiting.is_empty());
     loop {
-        // Those that wait for the end of a long query keep their place.
-        let next = state
-            .turns
-            .iter()
-            .enumerate()
-            .find_map(|(turn, (_, waiting))| {
-                let place = waiting.iter().position(|one| !state.is_held(one))?;
-                Some((turn, place, waiting[place].slots))
-            });
+        let next = state.next();
         let Some((mut turn, mut place, mut slots)) = next else {
             return;
         };
@@ -357,6 +369,23 @@ mod tests {
             .slot(who(1, 1), 1, Need::default(), Duration::ZERO)
             .await;
         assert!(free.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_free_place_is_for_someone_who_has_none() {
+        let queue = Queue::new(2);
+        let normal = |user| Box::pin(queue.slot(who(1, user), 1, Need::default(), LONG));
+        let (first, _second) = (normal(1).await, normal(1).await);
+        let (mut own, mut other) = (normal(1), normal(2));
+        assert!(futures::poll!(&mut own).is_pending());
+        assert!(futures::poll!(&mut other).is_pending());
+        drop(first);
+        assert!(futures::poll!(&mut own).is_pending());
+        let Poll::Ready(Some(slot)) = futures::poll!(&mut other) else {
+            panic!("the first one took another place");
+        };
+        drop(slot);
+        assert!(own.await.is_some());
     }
 
     #[tokio::test]
