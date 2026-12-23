@@ -323,7 +323,7 @@ fn statement(context: &Context, sql: String) -> Statement<'_> {
         .clickhouse_read
         .statement(sql)
         .setting("output_format_json_quote_64bit_integers", 0)
-        .setting("max_memory_usage", 1_500_000_000_u64)
+        .setting("max_memory_usage", 1_u64 << 30)
         .timeout(std::time::Duration::from_secs(30))
         .max_answer(MAX_ANSWER)
 }

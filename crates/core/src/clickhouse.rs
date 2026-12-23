@@ -375,6 +375,7 @@ impl ClickHouse {
                 if let Some((_, limit)) = limit
                     && value.parse().is_ok_and(|value: u64| value > *limit)
                 {
+                    tracing::warn!(name, asked = %value, limit, "lowered a setting of a query");
                     *value = limit.to_string();
                 }
             }
