@@ -749,6 +749,39 @@ async fn many_small_frames() {
     );
 }
 
+/// An event of 1 MB can need 100 MB as values, and several copies of it.
+#[tokio::test]
+async fn an_exception_with_too_many_values_is_stored_as_it_came() {
+    let s = setup().await;
+    let item = |values: usize| {
+        let values = vec![r#"{"":1}"#; values].join(",");
+        let frame =
+            format!(r#"{{"platform":"python","function":"f","code_variables":[{values}]}}"#);
+        Item {
+            uuid: Uuid::new_v4(),
+            timestamp: Utc::now(),
+            is_historical: false,
+            patience: Patience::Here,
+            properties: format!(
+                r#"{{"$exception_list":[{{"type":"E","stacktrace":{{"type":"raw","frames":[{frame}]}}}}]}}"#
+            ),
+        }
+    };
+    let items = [item(1), item(140_000), item(2)];
+    assert!(items[1].properties.len() < 1_000_000);
+    let outcomes = s.processor.process(s.team.id, &items).await.unwrap();
+    let texts = outcomes.iter().map(|outcome| match outcome {
+        Outcome::Stored(text) => text,
+        _ => panic!("every event is stored"),
+    });
+    let texts: Vec<_> = texts.collect();
+    assert!(texts[1].contains("too many values"));
+    assert!(texts[1].len() >= items[1].properties.len());
+    for text in [texts[0], texts[2]] {
+        assert!(text.contains("$exception_issue_id") && !text.contains("too many values"));
+    }
+}
+
 /// Also what nobody has thought of holds the others for a moment only, and once.
 #[tokio::test]
 async fn an_exception_that_does_not_end() {

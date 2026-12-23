@@ -9,6 +9,7 @@ use std::time::Duration;
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
+use app_core::json::weight;
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use serde_json::value::RawValue;
@@ -39,6 +40,10 @@ const MAX_NAMES: usize = 1000;
 /// Events are worked on in parts of this many bytes, as they take many times as much memory
 /// meanwhile.
 const PART: usize = 2 << 20;
+/// The same for what they take as values, once. Usual ones have ten times their bytes.
+const PART_WEIGHT: usize = 32 << 20;
+/// Events with more are stored as they came. The largest list of frames has a tenth of it.
+const MAX_WEIGHT: usize = 96 << 20;
 /// Frames and exceptions of one call. Events with more are stored as they came.
 const MAX_FRAMES: usize = 60_000;
 /// For what maps say about the frames of one call, in bytes: a long name or some lines of code
@@ -287,11 +292,12 @@ impl Processor {
         }
         let mut rest = items;
         while !rest.is_empty() {
-            let mut bytes = 0;
+            let (mut bytes, mut sum) = (0, 0);
             let more = rest.iter().take_while(|item| {
                 let is_first = bytes == 0;
                 bytes += item.properties.len().max(1);
-                is_first || bytes <= PART
+                sum += weight(&item.properties);
+                is_first || bytes <= PART && sum <= PART_WEIGHT
             });
             let (part, after) = rest.split_at(more.count());
             rest = after;
@@ -314,6 +320,10 @@ impl Processor {
             if given_up.contains(&item.uuid) {
                 outcomes[at] =
                     item.as_it_came("the server ended while it worked on this exception");
+                continue;
+            }
+            if weight(&item.properties) > MAX_WEIGHT {
+                outcomes[at] = item.as_it_came("the exception has too many values");
                 continue;
             }
             match Work::read(item, left) {
