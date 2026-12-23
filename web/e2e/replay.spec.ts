@@ -23,7 +23,7 @@ test('a saved filter of PostHog names what it leaves out', async ({ page, checkP
 
 test('triggers for recordings', async ({ page, checkPage }) => {
   await page.goto(`${url}/settings`)
-  await page.getByLabel('On these pages').fill('/checkout\n(')
+  await page.getByLabel('On these pages', { exact: true }).fill('/checkout\n(')
   await expect(page.getByText('This is not a regular expression: (')).toBeVisible()
   await checkPage('replay-triggers')
 })

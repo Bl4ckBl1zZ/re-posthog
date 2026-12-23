@@ -131,7 +131,7 @@ test("triggers for recordings reach the SDK", async ({ page, data, shot }) => {
   await page.getByRole("switch", { name: "Record sessions" }).click();
   await page.getByLabel("Share of sessions (percent)").fill("12.5");
   await page.getByLabel("Shortest session (seconds)").fill("2");
-  await page.getByLabel("On these pages").fill("/checkout");
+  await page.getByLabel("On these pages", { exact: true }).fill("/checkout");
   await page.getByLabel("Never on these pages").fill("/admin");
   await page.getByRole("combobox", { name: "Add an event" }).click();
   await page.getByRole("option", { name: "order completed" }).click();
@@ -164,7 +164,7 @@ test("triggers for recordings reach the SDK", async ({ page, data, shot }) => {
   expect((await page.request.patch(`/api/environments/${data.team.id}/`, { headers, data: { settings } })).status()).toBe(200);
   await page.reload();
   await expect(page.getByText("Paying: 50 % of pages /pay")).toBeVisible();
-  await expect(page.getByLabel("On these pages")).toHaveValue("/checkout");
+  await expect(page.getByLabel("On these pages", { exact: true })).toHaveValue("/checkout");
   await page.getByRole("button", { name: "Remove the groups" }).click();
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("Paying: 50 % of pages /pay")).toHaveCount(0);
