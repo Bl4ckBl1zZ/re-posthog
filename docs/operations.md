@@ -549,6 +549,40 @@ small question of somebody else took 3 to 4 s. Three people with a slow query ea
 places, so a fourth one waits until a query ends: 22 s there. If ClickHouse does refuse an insert,
 the app keeps the events in its log and sends them again until they are stored.
 
+## If merges fail for memory
+ClickHouse puts small parts of a table together in the background. For that it holds a piece of each
+part in memory, and very large events (AI prompts of many MB) make these pieces large. A merge that
+runs out of memory is tried again and again, and meanwhile inserts and questions find none.
+
+This has not happened with 2 GB: 400 parts with 150 events of 8 to 25 MB became 4 within 20 seconds,
+beside 500 new events a second. No merge failed, and the largest needed 709 MB. To look, open a
+client:
+
+```sh
+docker compose exec clickhouse sh -c \
+  'clickhouse-client -u "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" -d analytics'
+```
+
+```sql
+SELECT table, count() AS merges, countIf(error = 241) AS without_memory,
+    formatReadableSize(max(peak_memory_usage)) AS most
+FROM system.part_log
+WHERE event_type = 'MergeParts' AND event_time > now() - INTERVAL 1 HOUR
+GROUP BY table;
+```
+
+If `without_memory` keeps growing for `events`, let it merge fewer parts at once. This works at
+once, without a restart, and stays:
+
+```sql
+ALTER TABLE events MODIFY SETTING max_parts_to_merge_at_once = 10;
+```
+
+The largest merge then needed 475 MB in the same test, with more merges and somewhat slower inserts
+(median 159 instead of 127 ms). `ALTER TABLE events RESET SETTING max_parts_to_merge_at_once` takes it
+back. If that is not enough, give ClickHouse more memory with `CLICKHOUSE_MEMORY` in `.env`
+and run `install`.
+
 ## Deletes that ClickHouse loses
 Found with ClickHouse 26.8.72.6: if several `DELETE FROM` or `ALTER TABLE ... UPDATE` for one
 table are sent at the same time, one can be lost. It returns without an error and
