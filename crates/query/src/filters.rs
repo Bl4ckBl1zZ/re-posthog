@@ -84,7 +84,7 @@ pub fn date_conditions(range: &DateRange, time: &Expr) -> Vec<Expr> {
     from.into_iter().chain(to).collect()
 }
 
-fn is_empty(filter: &Value) -> bool {
+pub(crate) fn is_empty(filter: &Value) -> bool {
     match filter {
         Value::Null => true,
         Value::Array(list) => list.is_empty(),
@@ -545,7 +545,7 @@ fn contains_any(target: &Expr, list: &[Value], negative: bool) -> Expr {
 }
 
 /// The path with the team's replacements, such as `/user/<id>`.
-fn cleaned(path: Expr, rules: &Rules) -> Expr {
+pub(crate) fn cleaned(path: Expr, rules: &Rules) -> Expr {
     let text = call("toString", [path]);
     rules.path_cleaning.iter().fold(text, |path, (from, to)| {
         call(

@@ -27,9 +27,10 @@ use crate::filters::{Filters, Rules, Scope, constant, properties};
 use crate::hogql::ast;
 use crate::hogql::schema::View;
 use crate::hogql::{
-    self, Cohort, Compiled, Environment, Input, Inputs, Options, PropertyOwner, PropertyType,
+    self, Action, Cohort, Compiled, Environment, Input, Inputs, Options, PropertyOwner, PropertyType,
     compile, parse_query,
 };
+use crate::insights::{Insight, laid_over};
 use crate::queue::Queue;
 use crate::work::aside;
 
@@ -346,9 +347,15 @@ pub(crate) async fn load_target(
     .bind(team.project_id)
     .bind(team.id)
     .fetch_all(postgres);
+    let actions = sqlx::query_as::<_, (i64, String, Value)>(
+        "SELECT id, name, steps FROM actions WHERE project_id = $1 AND deleted_at IS NULL ORDER BY id",
+    )
+    .bind(team.project_id)
+    .fetch_all(postgres);
     let groups = async { persons.group_types(team.project_id).await };
-    let database = async { futures::try_join!(properties, cohorts).map_err(ApiError::from) };
-    let ((properties, cohorts), group_types) = futures::try_join!(database, groups)?;
+    let database =
+        async { futures::try_join!(properties, cohorts, actions).map_err(ApiError::from) };
+    let ((properties, cohorts, actions), group_types) = futures::try_join!(database, groups)?;
 
     let mut environment = Environment::new(team.id);
     // A wrong name cannot be saved, but it must not stop all queries either.
@@ -377,6 +384,10 @@ pub(crate) async fn load_target(
     let cohorts = cohorts.into_iter();
     environment.cohorts = cohorts
         .map(|(id, name, version)| Cohort { id, name, version })
+        .collect();
+    environment.actions = actions
+        .into_iter()
+        .map(|(id, name, steps)| Action { id, name, steps })
         .collect();
     let clock = Clock {
         now: Utc::now(),
@@ -588,6 +599,7 @@ impl Engine {
             has_more: rows.has_more,
             is_cached: answer.is_cached,
             calculated_at: answer.calculated_at,
+            more: Default::default(),
         })
     }
 
@@ -621,6 +633,7 @@ impl Engine {
             has_more,
             is_cached: false,
             calculated_at: answer.calculated_at,
+            more: Default::default(),
         })
     }
 }
@@ -633,7 +646,13 @@ impl QueryEngine for Engine {
             return Err(ApiError::invalid("query", "The query has no `kind`."));
         };
         let target = self.target(team).await?;
+        let max_age = match request.freshness {
+            Freshness::CacheAllowed => None,
+            Freshness::Recalculate => Some(Duration::ZERO),
+        };
+        let insight = Insight::new(self, &target, max_age);
         match kind {
+            "TrendsQuery" => insight.trends(&laid_over(node, &request)?).await,
             "HogQLQuery" => self.hogql(&target, node, &request).await,
             "EventsQuery" => self.events(&target, node).await,
             _ => Err(ApiError::invalid(

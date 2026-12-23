@@ -156,7 +156,7 @@ All of these give an error that says so, with its position:
 - A filter on `distinct_id` of persons does not find persons without events.
 - `{filters.breakdown}`, `{filters(...)}`, `{filters.interval('week')}` and
   `compareFilter.compare_to` do not exist.
-- `matchesAction`, `matchesInsight`, `convertCurrency`, `sparkline` and `behavioral`
+- `matchesInsight`, `convertCurrency`, `sparkline` and `behavioral`
   filters give an error. They come later.
 - Functions that ignore the time limit do not exist: edit distances, `h3*`, `geo*`,
   `bitmap*`, `groupArrayIntersect`, `rankCorr`, `neighbor`, `runningDifference`.

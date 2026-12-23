@@ -15,6 +15,7 @@ pub mod execute;
 pub mod filters;
 pub mod hogql;
 mod http;
+mod insights;
 mod queue;
 mod work;
 

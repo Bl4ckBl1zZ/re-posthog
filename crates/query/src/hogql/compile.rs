@@ -1147,6 +1147,38 @@ impl Compiler<'_> {
 
     /// `{filters}`: the date range and property filters for the table of this query.
     fn filters(&mut self, filters: &Filters, dates: &DateRange, span: Span) -> Result<Typed> {
+        let (alias, view, scope, time) = self.filtered_table(span)?;
+        let env = self.shared.env;
+        let rules = Rules::new(env, self.options.now);
+        let condition = filters.condition(dates, scope, time, &rules);
+        self.made_condition(condition, view, &alias, span)
+    }
+
+    /// `matchesAction('Signed up')`, also with the id of the action.
+    fn matches_action(&mut self, args: &[Expr], span: Span) -> Result<Typed> {
+        let env = self.shared.env;
+        let found = match args.iter().map(text).collect::<Vec<_>>().as_slice() {
+            [Some(Constant::Int(id))] => env.actions.iter().find(|action| action.id == *id),
+            [Some(Constant::String(name))] => {
+                env.actions.iter().find(|action| action.name == *name)
+            }
+            _ => {
+                let message = "`matchesAction` needs the name or the id of an action.";
+                return Err(Error::new(message, span));
+            }
+        };
+        let action = found.ok_or_else(|| Error::new("There is no such action.", span))?;
+        let (alias, view, ..) = self.filtered_table(span)?;
+        if view != View::Events {
+            return Err(Error::new("`matchesAction` needs `FROM events`.", span));
+        }
+        let rules = Rules::new(env, self.options.now);
+        let condition = crate::actions::steps(&action.steps, &rules);
+        self.made_condition(condition, view, &alias, span)
+    }
+
+    /// The table that made conditions are about, with its kind of rows and their time.
+    fn filtered_table(&mut self, span: Span) -> Result<(String, View, FilterScope, &'static str)> {
         let bindings = &self.scope().bindings;
         let tables = bindings.iter().filter_map(|binding| match binding {
             Binding::Table(Some(alias), table) => {
@@ -1164,18 +1196,25 @@ impl Compiler<'_> {
         });
         // Events first, since most filters are about them.
         let table = tables.min_by_key(|(_, view, ..)| *view != View::Events);
-        let Some((alias, view, scope, time)) = table else {
-            return Err(Error::new("`{filters}` needs a table to filter.", span)
-                .suggest("Use it in the query that has `FROM events`."));
-        };
-        let env = self.shared.env;
-        let rules = Rules::new(env, self.options.now);
-        let condition = filters.condition(dates, scope, time, &rules);
+        table.ok_or_else(|| {
+            Error::new("There is no table to filter.", span)
+                .suggest("Use it in the query that has `FROM events`.")
+        })
+    }
+
+    /// Compiles a condition that was made for one table.
+    fn made_condition(
+        &mut self,
+        condition: Result<Expr>,
+        view: View,
+        alias: &str,
+        span: Span,
+    ) -> Result<Typed> {
         let mut condition = condition.map_err(|mut error| {
             error.span = span;
             error
         })?;
-        qualify(&mut condition, view, &alias, env);
+        qualify(&mut condition, view, alias, self.shared.env);
         condition.visit_mut(&mut |expr| {
             expr.span = span;
             Ok(())
@@ -1728,6 +1767,9 @@ impl Compiler<'_> {
 
     fn call(&mut self, call: &ast::Call, span: Span) -> Result<Typed> {
         let Some((function, combinators)) = functions::find(&call.name) else {
+            if call.name.eq_ignore_ascii_case("matchesAction") {
+                return self.matches_action(&call.args, span);
+            }
             if functions::comes_later(&call.name) {
                 let message = format!("`{}` is not supported yet.", call.name);
                 return Err(Error::new(message, span));
