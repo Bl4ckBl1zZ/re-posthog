@@ -84,19 +84,34 @@ Found by reading code and tests at `7fc77b15`; [completeness.md](completeness.md
 
 ### Security review
 
-From the plan and the history of changes. The review was done by the agents that built the program, not by somebody from outside.
+Done on 23 December by agents that also built parts of the program, not by somebody from outside. **It was never done as a
+whole on `1107cf16`:** they read the code of that morning, some parts only for SQL and foreign ids, and later single changes.
+On `1107cf16` only the attack suite ran.
 
-| Found and fixed | Where |
-|---|---|
-| Logins, resets of passwords, rights of keys and invitations: two reviews and a later check | `e7446655`, `b9cbe1de`, `7e4df05e` |
-| Small requests, packed or nested, that took so much memory that they could end the app. The last ones, for logs, traces, AI events and flags, are fixed in `1107cf16` | `30a6defe`, `f4fd9db0`, `cb5c1362`, `5119dee2`, `a85cd8fe`, `ba32185e` |
-| Uploaded source maps and symbols that could end the server or hold up those of others | `d18b65bd`, `7da046d1`, `3f95032a` |
-| Many slow connections that used up the memory of the app or the gate | `96e1db1b`, `3477098b` |
-| Recordings that could fill the browser of whoever plays them | `7ce65d8d` |
-| After a move, whoever has only a passkey as second factor needs a new password, and does not get in with the old one alone | `825add6a` |
+Three findings were rated high in the main review, and all three are fixed. The severities are the reviewer's.
 
-Open: the slow connections and the large join under [Limits](#known-limits), and the 14 routes above. Bodies that grow when
-unpacked were not measured for source maps and for one old way of packing (lz-string).
+| Found and fixed | Severity | Where |
+|---|---|---|
+| Small requests with AI calls that took gigabytes of memory | High | `1e73f65c`, `cb5c1362` |
+| Slow connections of strangers that used up the memory | High | `96e1db1b` |
+| Small packed uploads of logs and traces that could end the app. The same count now holds for AI calls and flags. New in `1107cf16` | High | `a85cd8fe`, `ba32185e` |
+| Large requests without a login, and a document that was built anew for each request | Medium, or not known | `f4fd9db0`, `30a6defe`, `5119dee2` |
+| Recorded pages could learn the address of the player | Medium | `f3541e31` |
+| Issues assigned to people without access, invitations past the rules of the organisation | Medium | `47983839`, `b7c2c49b` |
+| Templates of destinations, and formulas in exported survey answers | Low | `cc547ec0`, `e3cbe7c0` |
+| Logins, resets of passwords, rights of keys, passwords of shared links | Not known | `e7446655`, `b9cbe1de`, `7e4df05e`, `50c2ab43` |
+| Uploaded source maps and symbols that could end the server or hold up those of others | Not known | `d18b65bd`, `7da046d1`, `3f95032a` |
+
+Open:
+
+- No high finding is known to the main reviewer. **OPEN:** the lists of the two other reviewers, for accounts and error tracking, and
+  for outgoing requests.
+- Medium or lower: the slow connections under [Limits](#known-limits). Not rated: the large join there.
+- Low: recordings load pictures from other servers if the viewer turns that on. A stranger can use up the [mails for a new
+  password](operations.md#accounts) of an address. An invitation can tell a member who belongs to the organisation.
+- Two libraries for dates and time zones are no longer maintained. No hole in them was known when they were looked at.
+- Not proven or not measured: the 14 routes above, and bodies that grow when unpacked for source maps and for one old way
+  of packing (lz-string).
 
 ### Install, backup and update
 
@@ -190,6 +205,9 @@ disk of the test machine is likely, but not proven.
 **Updates and restarts** stop the app for about a second. Whether SDKs lose events then depends on the proxy: with the
 settings of the [install page](install.md#2-reverse-proxy) they lost none, with others up to 50 events in a test. An event that a browser sends in the moment its page is closed
 is sent only once, and can be lost if the app is killed just then. [Numbers](operations.md#events-during-an-update-or-a-restart).
+
+**An event stored twice, once.** In a flood in an earlier version, an event that was sent again across midnight UTC was stored
+on both days. The cause is not confirmed.
 
 **ARM** was only tried under emulation. Nothing ever ran on a real ARM server, so try it on one before you move there.
 
