@@ -959,8 +959,8 @@ async fn bad_input_is_explained() {
             "Paths between the steps of a funnel are not supported yet.",
         ),
         (
-            json!({"kind": "ActorsQuery"}),
-            "An `ActorsQuery` needs a source.",
+            json!({"kind": "ActorsQuery", "source": {"kind": "InsightActorsQuery", "source": {"kind": "Nothing"}}}),
+            "The persons of a `Nothing` are not supported.",
         ),
         (
             put(

@@ -200,7 +200,7 @@ fn general(error: &RunError) -> ApiError {
 
 /// The [`QueryEngine`] of the server.
 pub struct Engine {
-    postgres: sqlx::PgPool,
+    pub(crate) postgres: sqlx::PgPool,
     database: Database,
     teams: Arc<dyn TeamDirectory>,
     persons: Arc<dyn PersonStore>,
@@ -748,13 +748,16 @@ impl QueryEngine for Engine {
         let insight = Insight::new(self, &target, max_age);
         match kind {
             "TrendsQuery" => insight.trends(&laid_over(node, &request)?).await,
+            "CalendarHeatmapQuery" => insight.calendar(&laid_over(node, &request)?, true).await,
             "RetentionQuery" => insight.retention(&laid_over(node, &request)?).await,
             "PathsQuery" => insight.paths(&laid_over(node, &request)?).await,
             "LifecycleQuery" => insight.lifecycle(&laid_over(node, &request)?).await,
             "StickinessQuery" => insight.stickiness(&laid_over(node, &request)?).await,
-            "ActorsQuery" | "InsightActorsQuery" | "StickinessActorsQuery" => {
-                insight.actors(node).await
-            }
+            "ActorsQuery"
+            | "InsightActorsQuery"
+            | "StickinessActorsQuery"
+            | "FunnelsActorsQuery" => insight.actors(node).await,
+            "InsightActorsQueryOptions" => insight.actors_options(node).await,
             "FunnelsQuery" => insight.funnels(&laid_over(node, &request)?).await,
             "HogQLQuery" => self.hogql(&target, node, &request).await,
             "EventsQuery" => self.events(&target, node).await,

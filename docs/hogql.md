@@ -157,8 +157,10 @@ All of these give an error that says so, with its position:
 - A filter on `distinct_id` of persons does not find persons without events.
 - `{filters.breakdown}`, `{filters(...)}`, `{filters.interval('week')}` and
   `compareFilter.compare_to` do not exist.
-- `matchesInsight`, `convertCurrency`, `sparkline` and `behavioral`
-  filters give an error. They come later.
+- `matchesInsight` and `sparkline` give an error. They come later.
+- `convertCurrency` has rates until 2024: see `docs/insights.md`.
+- `behavioral` filters find people who did an event or action, once or so many times,
+  in a time. Other behaviour needs a cohort.
 - Functions that ignore the time limit do not exist: edit distances, `h3*`, `geo*`,
   `bitmap*`, `groupArrayIntersect`, `rankCorr`, `neighbor`, `runningDifference`.
 

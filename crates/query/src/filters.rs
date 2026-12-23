@@ -8,7 +8,7 @@ use crate::dates::{Clock, DateRange};
 use crate::hogql::ast::{CompareOp, ExprKind};
 use crate::hogql::build::*;
 use crate::hogql::error::{Error, Result, Span};
-use crate::hogql::{Environment, ast::Expr, parse_expr};
+use crate::hogql::{Action, Environment, ast::Expr, parse_expr};
 use crate::selector;
 
 /// What a row is where the filter is used.
@@ -26,6 +26,7 @@ pub(crate) struct Rules<'a> {
     pub clock: Clock,
     /// See [`Environment::path_cleaning`].
     pub path_cleaning: &'a [(String, String)],
+    pub actions: &'a [Action],
 }
 
 impl<'a> Rules<'a> {
@@ -37,6 +38,7 @@ impl<'a> Rules<'a> {
                 week_starts_monday: env.week_starts_monday,
             },
             path_cleaning: &env.path_cleaning,
+            actions: &env.actions,
         }
     }
 }
@@ -113,6 +115,21 @@ struct Property {
     /// Only for cohorts. Old filters have it as text or a number.
     #[serde(default)]
     negation: Value,
+    #[serde(default, flatten)]
+    behavior: Behavior,
+}
+
+/// More of a filter on what people did. Numbers can be text.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Behavior {
+    event_type: Option<String>,
+    operator_value: Value,
+    time_value: Value,
+    time_interval: Option<String>,
+    explicit_datetime: Option<String>,
+    explicit_datetime_to: Option<String>,
+    event_filters: Value,
 }
 
 /// One filter, a list of which all must hold, or a group:
@@ -245,6 +262,89 @@ pub fn constant(value: &Value) -> Result<Expr> {
     })
 }
 
+/// People who did something in a time, or did it so many times.
+fn performed(property: &Property, key: &str, scope: Scope, rules: &Rules) -> Result<Expr> {
+    let person = match scope {
+        Scope::Event => "person_id",
+        Scope::Person => "id",
+        _ => return Err(wrong("Filters on what people did need events or persons.")),
+    };
+    let counts = match text(&property.value).as_str() {
+        "performed_event" => false,
+        "performed_event_multiple" => true,
+        other => {
+            let message = format!("A filter cannot find people by `{other}`.");
+            return Err(wrong(message).suggest("Use a cohort."));
+        }
+    };
+    let more = &property.behavior;
+    let positive = |value: &Value| text(value).parse::<u32>().ok().filter(|n| *n > 0);
+    let mut all = vec![match more.event_type.as_deref() {
+        Some("actions") => {
+            let action = rules
+                .actions
+                .iter()
+                .find(|action| action.id.to_string() == key);
+            let action = action
+                .ok_or_else(|| wrong(format!("The action `{key}` of a filter does not exist.")))?;
+            crate::actions::steps(&action.steps, rules)?
+        }
+        _ => eq(field(["event"]), key),
+    }];
+    let time = || field(["timestamp"]);
+    let date = |text: &str| {
+        let time = rules.clock.parse(text).map(|(time, _)| time);
+        time.ok_or_else(|| wrong(format!("`{text}` is not a date.")))
+    };
+    let given = |text: &Option<String>| text.clone().filter(|text| !text.is_empty());
+    let from = match (given(&more.explicit_datetime), &more.time_interval) {
+        (Some(text), _) => date(&text)?,
+        (None, Some(unit)) => {
+            let letter = match unit.as_str() {
+                "day" => "d",
+                "week" => "w",
+                "month" => "m",
+                "year" => "y",
+                other => return Err(wrong(format!("There is no time interval `{other}`."))),
+            };
+            let count = positive(&more.time_value)
+                .ok_or_else(|| wrong("The number of days or weeks of a filter is not valid."))?;
+            date(&format!("-{count}{letter}"))?
+        }
+        // Everything ever would read all events.
+        _ => return Err(wrong("Filters on what people did need a time.")),
+    };
+    all.push(compare(CompareOp::Gt, time(), from));
+    if let Some(to) = given(&more.explicit_datetime_to) {
+        all.push(compare(CompareOp::Lt, time(), date(&to)?));
+    }
+    if !is_empty(&more.event_filters) {
+        all.push(properties(&more.event_filters, Scope::Event, rules)?);
+    }
+    let mut people = select([field(["person_id"])])
+        .from("events")
+        .filter(and(all))
+        .group_by([field(["person_id"])]);
+    if counts {
+        let count = positive(&more.operator_value)
+            .ok_or_else(|| wrong("The number of times of a filter is not valid."))?;
+        let op = match property.operator.as_deref().unwrap_or("exact") {
+            "gte" => CompareOp::GtEq,
+            "lte" => CompareOp::LtEq,
+            "gt" => CompareOp::Gt,
+            "lt" => CompareOp::Lt,
+            "eq" | "exact" => CompareOp::Eq,
+            other => return Err(wrong(format!("Times cannot be compared with `{other}`."))),
+        };
+        people = people.having(compare(op, call("count", []), count));
+    }
+    let op = match is_yes(&property.negation) {
+        true => CompareOp::NotIn,
+        false => CompareOp::In,
+    };
+    Ok(compare(op, field([person]), people.build()))
+}
+
 fn single(property: &Property, scope: Scope, rules: &Rules) -> Result<Expr> {
     let kind = property.kind.as_deref().unwrap_or("event");
     let operator = property.operator.as_deref().unwrap_or("exact");
@@ -254,8 +354,7 @@ fn single(property: &Property, scope: Scope, rules: &Rules) -> Result<Expr> {
     };
     let value = &property.value;
     if kind == "behavioral" {
-        let message = "Filters on what people did are not supported yet.";
-        return Err(wrong(message).suggest("Use a cohort."));
+        return performed(property, &key, scope, rules);
     }
     if !is_complete(property, kind, operator) {
         return Ok(true.into());
@@ -730,6 +829,7 @@ mod tests {
                 week_starts_monday: false,
             },
             path_cleaning: &[],
+            actions: &[],
         }
     }
 
@@ -780,7 +880,27 @@ mod tests {
             ),
             (
                 json!({"type": "behavioral", "key": "$pageview", "value": "performed_event"}),
-                "Filters on what people did are not supported yet. Use a cohort.",
+                "Filters on what people did need a time.",
+            ),
+            (
+                json!({"type": "behavioral", "key": "a", "value": "stopped_performing_event"}),
+                "A filter cannot find people by `stopped_performing_event`. Use a cohort.",
+            ),
+            (
+                json!({"type": "behavioral", "key": "7", "event_type": "actions", "value": "performed_event",
+                    "time_value": 1, "time_interval": "day"}),
+                "The action `7` of a filter does not exist.",
+            ),
+            (
+                json!({"type": "behavioral", "key": "a", "value": "performed_event_multiple", "operator": "gte",
+                    "operator_value": 0, "time_value": "1", "time_interval": "day"}),
+                "The number of times of a filter is not valid.",
+            ),
+            (
+                json!({"type": "behavioral", "key": "a", "value": "performed_event_multiple", "operator": "gte",
+                    "operator_value": 2, "time_value": "1", "time_interval": "day", "negation": true,
+                    "event_filters": [{"key": "b", "value": "c", "type": "event"}]}),
+                "person_id NOT IN (SELECT person_id FROM events WHERE (event = 'a') AND (timestamp > toDateTime('2024-05-14T11:30:00.000000Z')) AND (properties.b = 'c') GROUP BY person_id HAVING count() >= 2)",
             ),
             (
                 json!({"type": "hogql", "key": "event = 'a' and {filters}"}),

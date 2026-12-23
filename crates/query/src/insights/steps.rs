@@ -35,6 +35,8 @@ pub(super) struct Event {
     /// A bit for each step that cannot follow it.
     pub excludes: u32,
     pub has_value: bool,
+    /// Its place among all events of the actor.
+    pub place: usize,
 }
 
 /// How far someone came.
@@ -46,6 +48,8 @@ pub(super) struct Reached {
     pub count: usize,
     /// When each of them was, in microseconds.
     pub times: Vec<i64>,
+    /// The places of these events.
+    pub places: Vec<usize>,
 }
 
 fn bits(mask: u32) -> impl DoubleEndedIterator<Item = usize> {
@@ -59,8 +63,7 @@ struct Entry {
     start: i64,
     excluded: bool,
     times: Vec<i64>,
-    /// The events, by their place in the list.
-    events: Vec<usize>,
+    places: Vec<usize>,
     steps: u32,
 }
 
@@ -92,7 +95,7 @@ impl Walk<'_> {
     }
 
     /// `own`: the event is one of several at the same time, and counts once.
-    fn step(&mut self, step: usize, event: &Event, index: usize, own: bool) {
+    fn step(&mut self, step: usize, event: &Event, own: bool) {
         let Some(at) = self.before(step, event.time) else {
             return;
         };
@@ -106,13 +109,13 @@ impl Walk<'_> {
         if self.rules.value_step == Some(at) && !event.has_value {
             return;
         }
-        if own && before.events.contains(&index) {
+        if own && before.places.contains(&event.place) {
             return;
         }
         let mut entry = before.clone();
         if !self.is_optional(step) {
             entry.times.push(event.time);
-            entry.events.push(index);
+            entry.places.push(event.place);
         }
         entry.steps |= 1 << step;
         let is_further = self.furthest.as_ref().is_none_or(|(furthest, last)| {
@@ -146,12 +149,12 @@ impl Walk<'_> {
         }
     }
 
-    fn event(&mut self, event: &Event, index: usize) {
+    fn event(&mut self, event: &Event) {
         for step in bits(event.excludes).rev() {
             self.exclude(step, event);
         }
         for step in bits(event.steps).rev() {
-            self.step(step, event, index, false);
+            self.step(step, event, false);
         }
         if self.rules.order == StepOrder::Strict {
             for step in 0..self.rules.count {
@@ -173,7 +176,6 @@ pub(super) fn reached(rules: &Rules, events: &[Event]) -> Option<Reached> {
         entries: vec![None; rules.count + 1],
         furthest: None,
     };
-    let mut index = 0;
     for same in events.chunk_by(|a, b| a.time == b.time) {
         walk.entries[0] = Some(Entry {
             start: same[0].time,
@@ -181,23 +183,18 @@ pub(super) fn reached(rules: &Rules, events: &[Event]) -> Option<Reached> {
         });
         let kinds = |event: &Event| (event.steps, event.excludes);
         if same.iter().all(|event| kinds(event) == kinds(&same[0])) {
-            for (at, event) in same.iter().enumerate() {
-                walk.event(event, index + at);
-            }
+            same.iter().for_each(|event| walk.event(event));
         } else {
             // Which one was first is not known, so the order that goes furthest counts.
             for step in 0..rules.count {
-                for (at, event) in same.iter().enumerate() {
-                    if event.steps & (1 << step) != 0 {
-                        walk.step(step, event, index + at, true);
-                    }
+                for event in same.iter().filter(|event| event.steps & (1 << step) != 0) {
+                    walk.step(step, event, true);
                 }
             }
         }
         if walk.entries[rules.count].is_some() {
             break;
         }
-        index += same.len();
     }
     let (furthest, entry) = walk.furthest?;
     if entry.excluded {
@@ -209,13 +206,15 @@ pub(super) fn reached(rules: &Rules, events: &[Event]) -> Option<Reached> {
         steps: entry.steps,
         count: furthest - optional,
         times: entry.times,
+        places: entry.places,
     })
 }
 
 /// The events of each step that are in the window of the newest one.
 struct Open<'a> {
     rules: &'a Rules,
-    steps: Vec<VecDeque<i64>>,
+    /// Times and places.
+    steps: Vec<VecDeque<(i64, usize)>>,
     done: usize,
 }
 
@@ -230,7 +229,7 @@ impl<'a> Open<'a> {
 
     fn oldest(&self) -> Option<(usize, i64)> {
         let fronts = self.steps.iter().enumerate();
-        let fronts = fronts.filter_map(|(step, times)| Some((step, *times.front()?)));
+        let fronts = fronts.filter_map(|(step, events)| Some((step, events.front()?.0)));
         fronts.min_by_key(|(_, time)| *time)
     }
 
@@ -255,7 +254,7 @@ impl<'a> Open<'a> {
             self.done = 0;
             return;
         }
-        let last = |step: &usize| self.steps[*step].back().copied().unwrap_or(i64::MIN);
+        let last = |step: &usize| self.steps[*step].back().map_or(i64::MIN, |last| last.0);
         let Some(step) = bits(event.steps).min_by_key(last) else {
             return;
         };
@@ -265,24 +264,24 @@ impl<'a> Open<'a> {
         if self.steps[step].is_empty() {
             self.done += 1;
         }
-        self.steps[step].push_back(event.time);
+        self.steps[step].push_back((event.time, event.place));
     }
 
-    fn times(&self) -> Vec<i64> {
+    fn firsts(&self) -> Vec<(i64, usize)> {
         let fronts = self.steps.iter().filter_map(VecDeque::front);
-        let mut times: Vec<i64> = fronts.copied().collect();
-        times.sort_unstable();
-        times
+        let mut firsts: Vec<_> = fronts.copied().collect();
+        firsts.sort_unstable();
+        firsts
     }
 }
 
 fn any_order(rules: &Rules, events: &[Event]) -> Option<Reached> {
     let mut open = Open::new(rules);
-    let mut best: Vec<i64> = vec![];
+    let mut best: Vec<(i64, usize)> = vec![];
     for event in events {
         while let Some((step, _)) = open.expired(event.time) {
             if open.done > best.len() {
-                best = open.times();
+                best = open.firsts();
             }
             open.drop_first(step);
         }
@@ -292,12 +291,13 @@ fn any_order(rules: &Rules, events: &[Event]) -> Option<Reached> {
         open.add(event);
     }
     if open.done > best.len() {
-        best = open.times();
+        best = open.firsts();
     }
     (!best.is_empty()).then(|| Reached {
         steps: ((1u64 << best.len()) - 1) as u32,
         count: best.len(),
-        times: best,
+        times: best.iter().map(|(time, _)| *time).collect(),
+        places: best.iter().map(|(_, place)| *place).collect(),
     })
 }
 
@@ -493,6 +493,7 @@ mod tests {
                 steps: 0,
                 excludes: 0,
                 has_value: true,
+                place: 0,
             };
             for c in event[start..].bytes() {
                 match c {
@@ -504,7 +505,10 @@ mod tests {
             }
             made
         });
-        events.collect()
+        let events = events.enumerate();
+        events
+            .map(|(place, event)| Event { place, ..event })
+            .collect()
     }
 
     /// The steps, and the minutes of each.
