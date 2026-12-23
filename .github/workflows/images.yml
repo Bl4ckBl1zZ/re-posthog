@@ -15,7 +15,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: images-${{ github.ref }}
+  group: images-${{ github.ref }}-${{ inputs.test }}
   cancel-in-progress: false
 env:
   IMAGE: ghcr.io/bl4ckbl1zz/re-posthog
