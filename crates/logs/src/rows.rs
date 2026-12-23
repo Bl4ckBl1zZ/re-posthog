@@ -9,8 +9,8 @@ use app_core::ids::TeamId;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Serialize;
 use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
+use serde_json::json;
 use serde_json::value::RawValue;
-use serde_json::{Value, json};
 use siphasher::sip::SipHasher13;
 use uuid::Uuid;
 
@@ -900,6 +900,8 @@ pub(crate) fn fields<'a, const N: usize>(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use serde_json::Value;
+
     use super::*;
 
     #[test]
