@@ -848,7 +848,7 @@ CREATE TABLE IF NOT EXISTS logs34 (time_bucket DateTime MATERIALIZED toStartOfDa
   event_name String, attributes_map_str Map(LowCardinality(String), String),
   original_expiry_timestamp DateTime64(6))
   ENGINE = MergeTree ORDER BY (team_id, time_bucket, service_name, timestamp);
-INSERT INTO logs34 (uuid, team_id, trace_id, span_id, timestamp, observed_timestamp, body,
+INSERT INTO logs34 (uuid, team_id, trace_id, span_id, trace_flags, timestamp, observed_timestamp, body,
   severity_text, severity_number, service_name, resource_attributes, instrumentation_scope,
   attributes_map_str)
 WITH {FROM} + number AS n, sipHash64(n) AS h,
