@@ -7,6 +7,7 @@
 #   skipped query     # 5 million events, and the memory of large results
 #   skipped persons   # measurements
 #   skipped replay    # measurements
+#   skipped s3        # deletions in a store like S3. It empties the one of the other tests
 #   skipped list      # whether the table names every skipped test
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -33,6 +34,10 @@ ingest)
 query) only -p app-query -E 'binary(memory) + binary(performance)' ;;
 persons) only --release -p app-persons -E 'test(measure::)' ;;
 replay) only --release -p app-replay -E 'test(sizes::)' ;;
+s3)
+  [[ -n $(docker ps -q --filter name=rewrite-replay-s3) ]] || crates/replay/tools/s3.sh
+  only -p app-deletion -E 'test(=tests::neighbours_with_similar_ids_keep_everything_in_s3)'
+  ;;
 list)
   names=$(cargo nextest list --locked --workspace --run-ignored only --message-format oneline)
   [[ -n $names ]] || { echo "no skipped tests at all?" >&2; exit 1; }
@@ -42,5 +47,5 @@ list)
   done <<<"$names"
   exit $missing
   ;;
-*) sed -n 2,11p "$0"; exit 2 ;;
+*) sed -n 2,12p "$0"; exit 2 ;;
 esac
