@@ -2,6 +2,7 @@
 
 mod access;
 mod crashes;
+mod doubled;
 mod file_log;
 mod files;
 mod import;

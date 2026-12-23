@@ -1341,6 +1341,19 @@ async fn spikes() {
         s.capture(python("sudden"), n, ago(1)).await.unwrap();
     }
     let sudden = s.capture(python("sudden"), 9, ago(8)).await.unwrap();
+    // Three, each of them stored twice, as after a power cut.
+    for n in 0..3 {
+        s.capture(python("doubled"), n, ago(1)).await.unwrap();
+    }
+    let again = "INSERT INTO events SELECT * FROM events \
+        WHERE team_id = {team:Int64} AND properties LIKE '%doubled%'";
+    let again = s
+        .context
+        .clickhouse
+        .statement(again)
+        .param("team", s.team.id);
+    let again = again.setting("insert_deduplicate", 0).execute();
+    again.await.unwrap();
     // As many, but copied from PostHog or brought in later.
     for n in 0..5 {
         let (copied, late) = (python("copied"), python("late"));

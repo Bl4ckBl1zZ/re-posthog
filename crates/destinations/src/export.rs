@@ -590,7 +590,13 @@ async fn fill(
         created_at AS received_at, properties, elements_chain, toString(person_id) AS person_id, \
         person_properties, session_id, team_id";
     let format = if is_parquet { "Parquet" } else { "JSONEachRow" };
-    let sql = format!("{} FORMAT {format}", select(columns));
+    // A batch that ClickHouse got twice, see "No visible duplicates" in docs/architecture.md.
+    // Unlike `FINAL`, this keeps only the keys in memory.
+    let sql = format!(
+        "{} LIMIT 1 BY toDate(events.timestamp), events.event, cityHash64(events.distinct_id), \
+         events.uuid FORMAT {format}",
+        select(columns)
+    );
     let broken = |_| "The file cannot be compressed.".to_owned();
     let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
     let mut bytes = 0;

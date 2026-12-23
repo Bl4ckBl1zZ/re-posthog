@@ -446,7 +446,7 @@ async fn copy(context: &Context, team: TeamId, cohort: i64) -> Result<Vec<Uuid>,
 }
 
 /// How many members are there. Fewer than expected after a cohort was deleted and brought
-/// back, or with a backup from another time.
+/// back, or with a backup from another time. One that is stored twice counts once.
 async fn stored(
     context: &Context,
     team: TeamId,
@@ -458,7 +458,7 @@ async fn stored(
         count: String,
     }
     let count = context.clickhouse.statement(
-        "SELECT toString(count()) AS count FROM cohort_members WHERE team_id = {team:Int64} \
+        "SELECT toString(uniqExact(person_id)) AS count FROM cohort_members WHERE team_id = {team:Int64} \
          AND cohort_id = {cohort:Int64} AND version = {version:UInt64}",
     );
     let count = count

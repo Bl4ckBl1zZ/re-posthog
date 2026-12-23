@@ -878,12 +878,18 @@ async fn many_events_are_exported_in_parts() {
             "version": 1});
         format!("{row}\n")
     });
-    let insert = world.context.clickhouse.statement(
-        "INSERT INTO events (team_id, uuid, event, distinct_id, timestamp, created_at, \
-        properties, person_id, person_properties, version) FORMAT JSONEachRow",
-    );
-    let rows = rows.collect::<String>().into();
-    insert.insert(rows, None).await.unwrap();
+    let rows = rows.collect::<String>();
+    // Twice, as after a power cut that took the tokens of inserts from ClickHouse.
+    for _ in 0..2 {
+        let insert = world.context.clickhouse.statement(
+            "INSERT INTO events (team_id, uuid, event, distinct_id, timestamp, created_at, \
+            properties, person_id, person_properties, version) FORMAT JSONEachRow",
+        );
+        let insert = insert.setting("insert_deduplicate", 0);
+        insert.insert(rows.clone().into(), None).await.unwrap();
+    }
+    let latest = crate::events::latest(&world.context.clickhouse, world.team.id, None);
+    assert!(latest.await.unwrap().len() <= 5);
     for (format, files) in [("jsonl", 1), ("parquet", 3)] {
         let new = json!({"name": format, "interval": "hour", "format": format, "bucket": "files",
             "endpoint": server.uri(), "access_key_id": "k", "secret_access_key": "s"});
@@ -892,7 +898,8 @@ async fn many_events_are_exported_in_parts() {
         let before = server.received_requests().await.unwrap().len();
         let stop = CancellationToken::new();
         let written = export::write(&world.context, &row, hour(9), hour(10), 2, &stop).await;
-        assert_eq!(written.unwrap().rows, 5);
+        // Of events that are stored, and there are more of these until ClickHouse merges them.
+        assert!((5..=10).contains(&written.unwrap().rows));
         let requests = server.received_requests().await.unwrap().split_off(before);
         let sent: Vec<_> = requests
             .iter()

@@ -83,7 +83,8 @@ and so on. An event is in the file of the time when it was received. JSON column
 
 - A file is written once ingestion has stored everything that was received in its time. Events that
   were set aside because their project kept failing can be missing: export that day again.
-- Writing it again replaces it. An event that was sent to us twice can be in there twice, with one uuid.
+- Writing it again replaces it. An event that was sent to us twice, minutes apart, can be in there
+  twice, with one uuid. The number of events in the list of runs can then be a little too high.
 - A run is tried 8 times. After 5 runs in a row that failed, the export is switched off. Switched on
   again, it writes the files that are missing.
 - Events copied from another instance are left out.

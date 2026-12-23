@@ -183,9 +183,11 @@ async fn find_in(
             .param("buckets", BUCKETS)
             .setting("output_format_json_quote_64bit_integers", 0)
     };
+    // The same event can be stored twice, and must not make a spike. For the others here it
+    // does not matter: they only choose the issues, and say what is usual.
     let counted = statement(format!(
         "SELECT toUUIDOrZero(assumeNotNull(p_exception_issue_id)) AS issue, {AGE}, \
-             count() AS found {RECENT} AND p_exception_issue_id IN {{issues:Array(String)}} \
+             uniqExact(uuid) AS found {RECENT} AND p_exception_issue_id IN {{issues:Array(String)}} \
          GROUP BY issue, bucket"
     ));
     let counted = counted.param_array("issues", issues.iter().map(Uuid::to_string));

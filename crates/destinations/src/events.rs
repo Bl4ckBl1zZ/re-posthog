@@ -201,7 +201,10 @@ pub async fn latest(
         .param("most", LARGE / 32)
         .param_array("names", names);
     let rows = statement.rows::<Row>().await?;
-    Ok(rows.into_iter().map(Event::from).collect())
+    // The same event can be stored twice.
+    let mut known = HashSet::new();
+    let rows = rows.into_iter().map(Event::from);
+    Ok(rows.filter(|event| known.insert(event.uuid)).collect())
 }
 
 /// For a test when there is no event yet.
