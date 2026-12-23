@@ -267,9 +267,20 @@ is sent only once, and can be lost if the app is killed just then. [Numbers](ope
 **An event stored twice, once.** In a flood in an earlier version, an event that was sent again across midnight UTC was stored
 on both days. The cause is not confirmed.
 
-**Deleting many persons with their events can take longer than 10 minutes** while 500 events a second arrive. The persons are gone at once, their
-events were not after 10 minutes. The cause is not found, and it was not repeated. In an earlier version of the same day, with as many persons
-and events, it took 81 s. No complete run of this suite without a failure is known, in any version.
+**Erasing the events of deleted persons can take long in a large project.** With 1 million persons and 15 million events on 2 CPUs, while 500 events a
+second arrived, the events of about 2,000 persons (ten requests) were not all erased after 10 minutes. How long it takes in all is not known. An
+earlier version of the same day took 81 s. **OPEN:** the test is running again. No complete run of it without a failure is known, in any version.
+
+From reading the code, not measured:
+
+- Requests are worked off one after the other. The events go first, and then the stored sessions of those days are made again, which
+  probably takes most of the time. So the events of a later request stay until the earlier ones are done.
+- A request is never given up. It goes on after a restart, and is tried again after an error.
+- Until all is done, web analytics and other questions about sessions read the events. The numbers stay right, but pages load more slowly.
+- If a session of an erased person keeps getting new events, this can fail and is tried again later, and other erasing on the server
+  waits. It ends when the session goes quiet, or at the end of the day (UTC).
+
+A faster version is planned for the first update.
 
 **An exception without its issue.** In one server test, 2 of 2 times on one machine, an exception was stored but belonged to no issue.
 It passed 13 of 13 times on another machine. The cause is not found.
@@ -300,7 +311,7 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 
 - [ ] **OPEN** The fix of the second high finding of the security review
 - [ ] **OPEN** The end of the security review that still runs
-- [ ] **OPEN** Why the events of deleted persons were not deleted within 10 minutes, and a run of that test to its end
+- [ ] **OPEN** How long it takes to erase the events of 2,000 deleted persons, and a run of that test to its end
 - [ ] **OPEN** The run over 90 million events
 - [ ] **OPEN** The end of the 6-hour run
 - [ ] **OPEN, a condition:** a first run on a real ARM server. The [early check](move-early-check.md) can give it, if that server is
