@@ -11,7 +11,7 @@ async function newPrompt(page: Page, data: Data, name: string, text: string) {
   await dialog.getByLabel("Prompt", { exact: true }).fill(text);
   await dialog.getByRole("button", { name: "Create prompt" }).click();
   await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Version 1" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Version 1", exact: true })).toBeVisible();
 }
 
 const editor = (page: Page) => page.getByRole("textbox", { name: "Prompt", exact: true });
@@ -43,7 +43,7 @@ test("a program gets the version of a prompt that has the label", async ({ page,
   const get = await fetcher(page, data);
   await setLabel(page, "production", 1);
   await publish(page, "Say hello, politely.", 2);
-  await expect(page.getByRole("heading", { name: "Version 2" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Version 2", exact: true })).toBeVisible();
   await expect.poll(() => get()).toEqual({ status: 200, prompt: "Say hello, politely." });
   expect(await get("&label=production")).toEqual({ status: 200, prompt: "Say hello." });
   await setLabel(page, "production", 2);
@@ -57,7 +57,7 @@ test("two people who edit one prompt do not overwrite each other", async ({ page
   await other.goto(page.url());
   await expect(editor(other)).toHaveValue("Say hello.");
   await publish(page, "The first one.", 2);
-  await expect(page.getByRole("heading", { name: "Version 2" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Version 2", exact: true })).toBeVisible();
   const refused = other.waitForResponse((answer) => answer.request().method() !== "GET" && answer.url().includes("/llm_prompts/"));
   await publish(other, "The second one.", 2);
   expect((await refused).status()).toBe(409);
