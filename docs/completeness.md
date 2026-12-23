@@ -33,7 +33,7 @@ reading code and tests at 7fc77b15 on 2026-12-23. No test was run for this page;
 | Error tracking | `errors` (source maps of real bundlers, wrong key, rules, resolved and back, spikes), `features`; `crates/errors/src/tests.rs` | No tickets elsewhere, no AI summaries. Large symbols of iOS need more memory than the default. [new] No browser test of symbols of iOS or Android | Minor |
 | Experiments | `experiments` (draft, real SDK, results, shipped); `crates/experiments/tests/{api,statistics}.rs` | [new] Copying to another project only by API | Minor |
 | Surveys | `surveys` (types, targeting, repeating, widget, API, hosted page), `features`; `crates/surveys/tests/api.rs` | No AI summaries. | Minor |
-| Destinations | `webhooks` (each new event); `crates/destinations/src/tests.rs`, `tests/s3.rs` | Fewer targets, no Hog code, exports to S3 only. [new] No browser test makes an export; the files are checked on the server. | Annoying |
+| Destinations | `webhooks` (each new event); `crates/destinations/src/tests.rs`, `tests/s3.rs` | Fewer targets, no Hog code, exports to S3 only. [new] No browser test makes an export; the files are checked on the server | Annoying |
 | Alerts, subscriptions | `webhooks` (an alert fires); `crates/alerts/tests/alerts.rs`; `web/e2e/alerts.spec.ts` | [new] No browser test of a subscription on the real stack. No message when an alert ends, no pictures | Minor |
 | **v3** | | | |
 | Logs, traces | `features` (sent with OpenTelemetry, found), `pages`; `crates/logs/src/tests.rs` | No columns of your own. [new] Saved views for logs, none for traces | Minor |
