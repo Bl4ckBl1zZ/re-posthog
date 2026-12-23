@@ -12,6 +12,7 @@ export LOG=$T/log REFERENCE_CREDENTIALS=x T PATH=$T/bin:$PATH
 stub() { printf '#!/bin/bash\n%s\n' "$2" >"$1"; chmod +x "$1"; }
 stub "$T/repo/tools/test/reference/reference" 'echo "reference $*" | sed "s/ -- .*//" >>"$LOG"; if [[ $1 == run ]]; then while [[ $1 != -- ]]; do shift; done; shift; "$@"; fi'
 stub "$T/repo/tests/differential/record" 'echo record >>"$LOG"; [[ ! -e $T/no-events ]] || exit 3; bash -c "$WITH_PREPARE"; touch "$1"/{load,prepare}.done; echo x >"$2"; echo x >"$1/load.json.gz"; exit 1'
+stub "$T/bin/docker" '[[ $1 == ps ]] && echo web-1 || echo "last words"'
 stub "$T/bin/dev" 'echo "export LANE=$2"'
 stub "$T/bin/python3" 'if [[ $* == *diff.py* ]]; then echo refused; elif [[ $* == *definitions ]]; then echo "${*: -1}"; [[ ! -e $T/no-flags ]]; else echo "${*: -2}"; fi >>"$LOG"'
 stub "$T/move" 'echo "move $WHOLE_MOVE ${WHOLE_MOVE_FRESH:-} $LANE" >>"$LOG"; [[ $(cat "$T/break" 2>/dev/null) != "$WHOLE_MOVE" ]]'
@@ -32,6 +33,7 @@ go --fresh; check "not fresh over an old session" 2 $? ""
 rm -r "$T/folder"; echo history >"$T/break"
 go --fresh; check "a failed move" 1 $? "${start}reference stage databases;move history  g;"
 rm "$T/break"
+if grep -qs "last words" "$T/folder/logs/move-history/web-1.log"; then echo "ok     and keeps what the containers said"; else echo "FAIL no logs"; failed=1; fi
 go; check "  goes on where it was" 0 $? "reference run --set rehearsal --stage databases;$rest"
 
 rm -r "$T/folder"; echo ask >"$T/break"
