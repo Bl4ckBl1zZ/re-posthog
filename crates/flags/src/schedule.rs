@@ -727,7 +727,7 @@ async fn apply_next(context: &Context, failed: &mut Vec<i64>) -> Result<bool, Ap
     sqlx::query(
         "UPDATE scheduled_flag_changes SET last_error = $2, run_at = coalesce($3, run_at), \
          executed_at = CASE WHEN $3 IS NULL THEN now() END, \
-         last_executed_at = CASE WHEN $4 THEN now() END WHERE id = $1",
+         last_executed_at = CASE WHEN $4 THEN now() ELSE last_executed_at END WHERE id = $1",
     )
     .bind(id)
     .bind(&failure)

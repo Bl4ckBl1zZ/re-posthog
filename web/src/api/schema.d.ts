@@ -6451,7 +6451,14 @@ export interface components {
             version: string;
         };
         NewScheduledChange: {
-            /** @description Repeated changes are not supported. */
+            /** @description Instead of an interval: five fields, in the time zone of the project. */
+            cron_expression?: string | null;
+            /**
+             * Format: date-time
+             * @description Not repeated after this.
+             */
+            end_date?: string | null;
+            /** @description Not for `add_release_condition`, which would add the same again and again. */
             is_recurring?: boolean;
             /** @description `FeatureFlag`. */
             model_name: string;
@@ -6463,7 +6470,12 @@ export interface components {
             payload: Record<string, never>;
             /** @description The id of the flag, as text or as a number. */
             record_id: string;
-            /** Format: date-time */
+            /** @description `daily`, `weekly`, `monthly` or `yearly`. */
+            recurrence_interval?: string | null;
+            /**
+             * Format: date-time
+             * @description The first time, if it is repeated.
+             */
             scheduled_at: string;
         };
         /** @description Needs `prompt`, `edits` or `config`. */
@@ -7091,23 +7103,35 @@ export interface components {
             previous?: string | null;
             results: {
                 created_by?: Record<string, never> | null;
+                cron_expression?: string | null;
+                /** Format: date-time */
+                end_date?: string | null;
                 /** Format: date-time */
                 executed_at?: string | null;
                 /** @description Why it could not be applied. */
                 failure_reason?: string | null;
                 /** Format: int64 */
                 id: number;
+                /** @description False with an interval or a cron expression: paused. */
                 is_recurring: boolean;
+                /**
+                 * Format: date-time
+                 * @description Of a repeated change.
+                 */
+                last_executed_at?: string | null;
                 /** @description Always `FeatureFlag`. */
                 model_name: string;
                 /** @description `operation` and `value`. */
                 payload: Record<string, never>;
                 /** @description The id of the flag. */
                 record_id: string;
+                recurrence_interval?: string | null;
                 /** Format: date-time */
                 scheduled_at: string;
                 /** Format: int64 */
                 team_id: number;
+                /** @description In which the cron expression is meant. */
+                timezone?: string | null;
             }[];
         };
         /** @description One page of a list. */
@@ -7774,26 +7798,52 @@ export interface components {
         /** @description A change that waits for its time, in the format of PostHog's API. */
         ScheduledChange: {
             created_by?: Record<string, never> | null;
+            cron_expression?: string | null;
+            /** Format: date-time */
+            end_date?: string | null;
             /** Format: date-time */
             executed_at?: string | null;
             /** @description Why it could not be applied. */
             failure_reason?: string | null;
             /** Format: int64 */
             id: number;
+            /** @description False with an interval or a cron expression: paused. */
             is_recurring: boolean;
+            /**
+             * Format: date-time
+             * @description Of a repeated change.
+             */
+            last_executed_at?: string | null;
             /** @description Always `FeatureFlag`. */
             model_name: string;
             /** @description `operation` and `value`. */
             payload: Record<string, never>;
             /** @description The id of the flag. */
             record_id: string;
+            recurrence_interval?: string | null;
             /** Format: date-time */
             scheduled_at: string;
             /** Format: int64 */
             team_id: number;
+            /** @description In which the cron expression is meant. */
+            timezone?: string | null;
         };
         ScheduledChangeEdit: {
+            /** @default null */
+            cron_expression: string | null;
+            /**
+             * Format: date-time
+             * @default null
+             */
+            end_date: string | null;
+            /**
+             * @description False pauses it.
+             * @default null
+             */
+            is_recurring: boolean | null;
             payload?: Record<string, never> | null;
+            /** @default null */
+            recurrence_interval: string | null;
             /**
              * Format: date-time
              * @default null

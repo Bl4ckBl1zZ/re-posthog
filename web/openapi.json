@@ -28326,9 +28326,24 @@
           "scheduled_at"
         ],
         "properties": {
+          "cron_expression": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Instead of an interval: five fields, in the time zone of the project."
+          },
+          "end_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Not repeated after this."
+          },
           "is_recurring": {
             "type": "boolean",
-            "description": "Repeated changes are not supported."
+            "description": "Not for `add_release_condition`, which would add the same again and again."
           },
           "model_name": {
             "type": "string",
@@ -28342,9 +28357,17 @@
             "type": "string",
             "description": "The id of the flag, as text or as a number."
           },
+          "recurrence_interval": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`daily`, `weekly`, `monthly` or `yearly`."
+          },
           "scheduled_at": {
             "type": "string",
-            "format": "date-time"
+            "format": "date-time",
+            "description": "The first time, if it is repeated."
           }
         }
       },
@@ -30420,6 +30443,19 @@
                     "null"
                   ]
                 },
+                "cron_expression": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "end_date": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
                 "executed_at": {
                   "type": [
                     "string",
@@ -30439,7 +30475,16 @@
                   "format": "int64"
                 },
                 "is_recurring": {
-                  "type": "boolean"
+                  "type": "boolean",
+                  "description": "False with an interval or a cron expression: paused."
+                },
+                "last_executed_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time",
+                  "description": "Of a repeated change."
                 },
                 "model_name": {
                   "type": "string",
@@ -30453,6 +30498,12 @@
                   "type": "string",
                   "description": "The id of the flag."
                 },
+                "recurrence_interval": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "scheduled_at": {
                   "type": "string",
                   "format": "date-time"
@@ -30460,6 +30511,13 @@
                 "team_id": {
                   "type": "integer",
                   "format": "int64"
+                },
+                "timezone": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "In which the cron expression is meant."
                 }
               }
             }
@@ -32603,6 +32661,19 @@
               "null"
             ]
           },
+          "cron_expression": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "end_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
           "executed_at": {
             "type": [
               "string",
@@ -32622,7 +32693,16 @@
             "format": "int64"
           },
           "is_recurring": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "False with an interval or a cron expression: paused."
+          },
+          "last_executed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Of a repeated change."
           },
           "model_name": {
             "type": "string",
@@ -32636,6 +32716,12 @@
             "type": "string",
             "description": "The id of the flag."
           },
+          "recurrence_interval": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "scheduled_at": {
             "type": "string",
             "format": "date-time"
@@ -32643,17 +32729,54 @@
           "team_id": {
             "type": "integer",
             "format": "int64"
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "In which the cron expression is meant."
           }
         }
       },
       "ScheduledChangeEdit": {
         "type": "object",
         "properties": {
+          "cron_expression": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "end_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "default": null
+          },
+          "is_recurring": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "False pauses it.",
+            "default": null
+          },
           "payload": {
             "type": [
               "object",
               "null"
             ]
+          },
+          "recurrence_interval": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
           },
           "scheduled_at": {
             "type": [

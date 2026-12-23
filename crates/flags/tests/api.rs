@@ -1671,7 +1671,9 @@ async fn early_access_features() {
 #[tokio::test]
 async fn repeated_changes() {
     let api = Api::start().await;
-    let flag = api.create(json!({"key": "nightly", "active": false})).await;
+    let flag = api
+        .create(json!({"key": "nightly", "active": false, "filters": everybody()}))
+        .await;
     let plan = |more: Value| {
         let mut plan = json!({"record_id": flag["id"].to_string(), "model_name": "FeatureFlag",
             "scheduled_at": "2020-01-01T08:00:00Z", "is_recurring": true,
