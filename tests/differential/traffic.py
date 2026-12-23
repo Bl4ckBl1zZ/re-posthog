@@ -365,6 +365,10 @@ def traffic_of(kind, *args):
         from mixed import Mixed   # it builds on this file
 
         return Mixed(*args)
+    if kind == "full":
+        from full import Full
+
+        return Full(*args)
     return Traffic(*args)
 
 
@@ -381,7 +385,7 @@ def main():
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--events", type=int, default=1000)
     parser.add_argument("--ns", default="r~")
-    parser.add_argument("--kind", choices=("plain", "mixed"), default="plain")
+    parser.add_argument("--kind", choices=("plain", "mixed", "full"), default="plain")
     args = parser.parse_args()
     traffic = traffic_of(args.kind, args.seed, args.events, args.ns)
     for item in traffic.requests():

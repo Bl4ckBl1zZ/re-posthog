@@ -67,8 +67,8 @@ direct access are in `/home/dev/reference/source.json`, and what the source
 answered in `source.expected.json`.
 
 ## Limits
-- Not started: CDP, Temporal, error tracking, AI, logs, traces, heatmaps,
-  livestream, image export. `services.txt` lists what is.
+- Not started: CDP, Temporal, heatmaps, livestream, image export.
+  Errors, AI, logs and traces only run in stages of `stages.txt`, not with `services.txt`.
 - One project per installation: PostHog sells more, and we do not work around it.
   Licensed features are off, and no `ee/` source is read.
 - `capture`, `flags` and the other Rust and Node images carry no version tag. They

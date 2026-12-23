@@ -659,8 +659,30 @@ impl World {
             let report: Value = serde_json::from_str(&out).unwrap();
             all.push(self.compared(&report, time.contains(&"--old-flags")));
         }
+        self.look(&server.url).await;
         server.stop().await;
         json!(all)
+    }
+
+    /// Lets a program look at both servers, as a team does after the move:
+    /// `AFTER_MOVE=<tests/reference/after-move>`. It gets a file for each server.
+    async fn look(&self, url: &str) {
+        let Ok(program) = std::env::var("AFTER_MOVE") else {
+            return;
+        };
+        let old = std::env::var("REFERENCE_CREDENTIALS").unwrap();
+        let read = std::fs::read(&old).unwrap();
+        let mut credentials: Value = serde_json::from_slice(&read).unwrap();
+        credentials["base_url"] = url.into();
+        credentials["product"] = "analytics".into();
+        let new = self.dir.join("new.json");
+        std::fs::write(&new, credentials.to_string()).unwrap();
+        let run = tokio::task::spawn_blocking(move || {
+            let mut command = std::process::Command::new("bash");
+            command.arg(program).arg(old).arg(new).status().unwrap()
+        });
+        // Its findings do not stop the move: the later steps have to be seen too.
+        println!("LOOKED {}", run.await.unwrap());
     }
 
     /// Prints what verify has compared, and wants that it was something.

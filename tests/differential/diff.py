@@ -38,7 +38,7 @@ def read(path):
 def make_run(credentials, args, ns=None, base_url=None, label="", sections=None, shared=None):
     return Run(Side(credentials, base_url, args.allow_remote), args.seed, args.events, ns or args.ns,
                sections or args.sections or SECTIONS, args.users,
-               log=lambda text: print(f"{label}{text}", flush=True), shared=args.shared_project if shared is None else shared, kind=args.kind, parts=args.parts)
+               log=lambda text: print(f"{label}{text}", flush=True), shared=args.shared_project if shared is None else shared, kind=args.kind, parts=args.parts, loaded=args.loaded)
 
 
 def collect(credentials, args, label=""):
@@ -65,7 +65,7 @@ def show(a, b, args):
     if a["meta"].get("run") == b["meta"].get("run"):
         print("both are the same recording, that proves nothing")
         return True
-    if a["meta"].get("kind") == "mixed":   # its sections are never the usual ones
+    if a["meta"].get("kind", "plain") != "plain":   # its sections are never the usual ones
         args.sections = args.sections or a["meta"]["sections"]
     failures, fine, notes, counted = judge(a, b, pathlib.Path(args.accepted).read_text(encoding="utf-8"), args.sections)
     if args.only:
@@ -152,12 +152,13 @@ def main():
     parser.add_argument("--events", type=int, default=2000)
     parser.add_argument("--ns", default="r~", help="namespace, 2 characters; the first a letter or digit")
     parser.add_argument("--users", type=int, default=200, help="for how many users flags are asked")
-    parser.add_argument("--kind", choices=("plain", "mixed"), default="plain", help="traffic.py or mixed.py")
-    parser.add_argument("--sections", type=lambda text: text.split(","), help=f"{','.join(SECTIONS)}, and only when named: more,zone,wide,random,people,web,experiments,sql")
+    parser.add_argument("--kind", choices=("plain", "mixed", "full"), default="plain", help="traffic.py, mixed.py or full.py")
+    parser.add_argument("--sections", type=lambda text: text.split(","), help=f"{','.join(SECTIONS)}, and only when named: more,zone,wide,random,people,web,experiments,sql,ai,errors,bots,replays,asked,logs")
     parser.add_argument("--allow-remote", metavar="HOST", help="send to this host although it is not this machine")
     parser.add_argument("--shared-project", action="store_true", help="the project has events of other namespaces")
     parser.add_argument("--parts", metavar="FOLDER", help="collect: keep each part here, and go on with those that are there")
     parser.add_argument("--stage", choices=("load", "prepare", "ask"), help="collect --parts: only so far; the last one writes the output")
+    parser.add_argument("--loaded", action="store_true", help="collect: the events are in the project already, only ask")
     parser.add_argument("--like", help="collect: seed, events, namespace and sections of this recording")
     parser.add_argument("--accepted", default=str(HERE / "accepted.toml"))
     parser.add_argument("--only", type=lambda text: text.split(","), help="faults: which to try; compare: only paths with one of these words, like funnel")
