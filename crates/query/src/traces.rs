@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use app_core::error::ApiError;
+use app_core::json::{Room, too_large};
 use app_core::query::{QueryRequest, QueryResponse};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Deserialize;
@@ -141,9 +142,10 @@ fn pattern(text: &str) -> String {
     format!("%{}%", text.replace('%', "\\%").replace('_', "\\_"))
 }
 
-/// Text that holds JSON becomes the JSON.
-fn parsed(value: Value) -> Value {
+/// Text that holds JSON becomes the JSON, if there is room.
+fn parsed(value: Value, room: &mut Room) -> Value {
     match value {
+        Value::String(text) if !room.takes(&text) => too_large(),
         Value::String(text) if text.is_empty() => Value::Null,
         Value::String(text) => serde_json::from_str(&text).unwrap_or(Value::String(text)),
         other => other,
@@ -168,10 +170,10 @@ fn small_columns() -> String {
     )
 }
 
-fn small_properties(row: &mut BTreeMap<String, Value>) -> Value {
+fn small_properties(row: &mut BTreeMap<String, Value>, room: &mut Room) -> Value {
     let mut all = Map::new();
     for name in ["custom", "dollar"] {
-        if let Value::Object(more) = parsed(row.remove(name).unwrap_or_default()) {
+        if let Value::Object(more) = parsed(row.remove(name).unwrap_or_default(), room) {
             all.extend(more);
         }
     }
@@ -192,8 +194,8 @@ fn small_properties(row: &mut BTreeMap<String, Value>) -> Value {
 }
 
 /// Some SDKs send numbers as text.
-fn properties(value: Value) -> Value {
-    let Value::Object(mut map) = parsed(value) else {
+fn properties(value: Value, room: &mut Room) -> Value {
+    let Value::Object(mut map) = parsed(value, room) else {
         return json!({});
     };
     for (key, value) in &mut map {
@@ -269,7 +271,7 @@ fn latency(row: &BTreeMap<String, Value>) -> Value {
 }
 
 /// One `LLMTrace`. Fields without a value are left out.
-fn trace(mut row: BTreeMap<String, Value>, events: Vec<Value>) -> Value {
+fn trace(mut row: BTreeMap<String, Value>, events: Vec<Value>, room: &mut Room) -> Value {
     let latency = latency(&row);
     let is_support = row.get("is_support");
     let is_support = json!(is_support == Some(&json!(true)) || is_support == Some(&json!(1)));
@@ -308,13 +310,13 @@ fn trace(mut row: BTreeMap<String, Value>, events: Vec<Value>) -> Value {
         ("requestCost", take("request_cost")),
         ("webSearchCost", take("search_cost")),
         ("totalCost", take("total_cost")),
-        ("inputState", parsed(take("input_state"))),
-        ("outputState", parsed(take("output_state"))),
+        ("inputState", parsed(take("input_state"), room)),
+        ("outputState", parsed(take("output_state"), room)),
         ("traceName", first([take("trace_name"), take("first_name")])),
         ("errorCount", take("errors")),
         ("isSupportTrace", is_support),
         ("tools", json!(tools)),
-        ("events", json!(events)),
+        ("events", events.into()),
     ] {
         if !value.is_null() {
             all.insert(name.into(), value);
@@ -323,14 +325,14 @@ fn trace(mut row: BTreeMap<String, Value>, events: Vec<Value>) -> Value {
     all.into()
 }
 
-fn one_event(mut row: BTreeMap<String, Value>) -> Value {
+fn one_event(mut row: BTreeMap<String, Value>, room: &mut Room) -> Value {
     let all = match row.remove("properties") {
         Some(all) => all,
-        None => small_properties(&mut row),
+        None => small_properties(&mut row, room),
     };
     let mut take = |name: &str| row.remove(name).unwrap_or_default();
     json!({"id": take("uuid"), "event": take("event"), "createdAt": take("timestamp"),
-        "properties": properties(all)})
+        "properties": properties(all, room)})
 }
 
 pub(crate) async fn run(
@@ -491,13 +493,14 @@ pub(crate) async fn run(
         }
         found => found?,
     };
+    let mut room = Room::default();
     let mut events: HashMap<String, Vec<Value>> = HashMap::new();
     for row in found.rows {
         let trace = row.get("trace").and_then(Value::as_str).unwrap_or_default();
         events
             .entry(trace.to_owned())
             .or_default()
-            .push(one_event(row));
+            .push(one_event(row, &mut room));
     }
     if let (Some(limit), "TraceQuery") = (node.events_limit, kind) {
         for list in events.values_mut() {
@@ -517,7 +520,7 @@ pub(crate) async fn run(
         let id = row.get("id").and_then(Value::as_str).unwrap_or_default();
         let events = events.remove(id).unwrap_or_default();
         row.extend(states.remove(id).unwrap_or_default());
-        trace(row, events)
+        trace(row, events, &mut room)
     });
     answer.results = traces.collect();
     (answer.is_cached, answer.calculated_at) = (table.is_cached, table.at);

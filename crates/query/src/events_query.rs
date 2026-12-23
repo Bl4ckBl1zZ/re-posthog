@@ -1,5 +1,6 @@
 //! `EventsQuery`: the list of events in the web app.
 
+use app_core::json::{Room, too_large};
 use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -330,8 +331,9 @@ impl EventsQuery {
     }
 }
 
-fn read_json(value: Value) -> Value {
+fn read_json(value: Value, room: &mut Room) -> Value {
     match value {
+        Value::String(text) if !room.takes(&text) => too_large(),
         Value::String(text) => serde_json::from_str(&text).unwrap_or(Value::Object(Map::new())),
         other => other,
     }
@@ -340,6 +342,7 @@ fn read_json(value: Value) -> Value {
 impl Plan {
     /// Gives `*` and persons their names back.
     pub(crate) fn shape(&self, rows: &mut [Vec<Value>], team: i64) {
+        let mut room = Room::default();
         for row in rows {
             for (value, shape) in row.iter_mut().zip(&self.shapes) {
                 let Value::Array(parts) = value else { continue };
@@ -353,7 +356,7 @@ impl Plan {
                         let mut event = Map::new();
                         for name in STAR {
                             let part = match name {
-                                "properties" => read_json(next()),
+                                "properties" => read_json(next(), &mut room),
                                 _ => next(),
                             };
                             event.insert(name.to_owned(), part);
@@ -362,7 +365,7 @@ impl Plan {
                         Value::Object(event)
                     }
                     Shape::Person => json!({
-                        "uuid": next(), "properties": read_json(next()),
+                        "uuid": next(), "properties": read_json(next(), &mut room),
                         "created_at": next(), "distinct_id": next(),
                     }),
                     _ => json!({"display_name": next(), "id": next(), "distinct_id": next()}),

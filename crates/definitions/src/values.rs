@@ -1,10 +1,14 @@
 //! Values that were seen for a property, to pick from while typing.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+
 use app_core::auth::Scope;
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::http::{Params, QueryOf};
 use app_core::ids::TeamId;
+use app_core::json::Room;
 use app_core::query::{Freshness, QueryRequest};
 use app_query::hogql::ast::{CompareOp, Expr};
 use app_query::hogql::build::*;
@@ -86,15 +90,22 @@ async fn find(
         freshness: Freshness::CacheAllowed,
     };
     let answer = context.query.run(team, request).await?;
+    let mut room = Room::default();
     let mut results: Vec<Found> = vec![];
-    let mut add = |name: Value, count| match results.iter_mut().find(|f| f.name == name) {
-        Some(found) => found.count += count,
-        None => results.push(Found { name, count }),
+    // By their JSON: a list can have very many different elements.
+    let mut places: HashMap<String, usize> = HashMap::new();
+    let mut add = |name: Value, count| match places.entry(name.to_string()) {
+        Entry::Occupied(place) => results[*place.get()].count += count,
+        Entry::Vacant(place) => {
+            place.insert(results.len());
+            results.push(Found { name, count });
+        }
     };
     for row in answer.results.as_array().into_iter().flatten() {
         let count = row[1].as_i64().unwrap_or(0);
         // A list is filtered by its elements.
         let list = row[0].as_str().filter(|text| text.starts_with('['));
+        let list = list.filter(|text| room.takes(text));
         match list.map(serde_json::from_str::<Vec<Value>>) {
             Some(Ok(items)) => items.into_iter().for_each(|item| add(item, count)),
             _ => add(row[0].clone(), count),

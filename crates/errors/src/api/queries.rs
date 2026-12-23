@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::ids::TeamId;
+use app_core::json::{Room, too_large};
 use app_core::query::{Freshness, QueryRequest};
 use app_core::teams::Team;
 use app_query::dates::Clock;
@@ -560,6 +561,7 @@ pub async fn events(
     let mut rows = exceptions.run(&sql, json!({ "id": issue })).await?;
     let has_more = rows.len() > limit as usize;
     rows.truncate(limit as usize);
+    let mut room = Room::default();
     let mut results: Vec<IssueEvent> = rows
         .into_iter()
         .filter_map(|row| {
@@ -573,6 +575,7 @@ pub async fn events(
                 session_id: read_text(&session),
                 has_recording: false,
                 properties: match properties {
+                    Value::String(text) if !room.takes(&text) => too_large(),
                     Value::String(text) => serde_json::from_str(&text).unwrap_or_default(),
                     other => other,
                 },

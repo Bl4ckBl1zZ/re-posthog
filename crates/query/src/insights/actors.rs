@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use app_core::error::ApiError;
+use app_core::json::{Room, too_large};
 use app_core::query::{People, QueryResponse};
 use app_core::teams::PERSON_NAMES;
 use chrono::Duration;
@@ -1269,10 +1270,12 @@ fn matched(events: Option<&Value>, recordings: &HashMap<String, ()>) -> Value {
         .collect()
 }
 
-fn parsed(value: &Value) -> Value {
-    let parsed = value
-        .as_str()
-        .and_then(|text| serde_json::from_str(text).ok());
+fn parsed(value: &Value, room: &mut Room) -> Value {
+    let text = value.as_str();
+    if text.is_some_and(|text| !room.takes(text)) {
+        return too_large();
+    }
+    let parsed = text.and_then(|text| serde_json::from_str(text).ok());
     parsed.unwrap_or_else(|| Value::Object(Map::new()))
 }
 
@@ -1299,12 +1302,13 @@ async fn persons(
         .distinct_ids(insight.target, &ids, MAX_IDS)
         .await?;
     let mut seen = last_seen(insight, &ids).await?;
+    let mut room = Room::default();
     let persons = rows.into_iter().filter_map(|row| {
         let id = row[0].as_str()?.to_owned();
         let known = distinct.remove(&id).unwrap_or_default();
         let identified = row[2] == true || row[2] == 1;
         let person = json!({
-            "id": id, "properties": parsed(&row[1]), "is_identified": identified,
+            "id": id, "properties": parsed(&row[1], &mut room), "is_identified": identified,
             "created_at": row[3], "last_seen_at": seen.remove(row[0].as_str()?), "distinct_ids": known,
         });
         Some((id, person))
@@ -1333,9 +1337,14 @@ async fn groups(
         .await?
         .rows
         .rows;
+    let mut room = Room::default();
     let groups = rows.into_iter().filter_map(|row| {
         let key = row[0].as_str()?.to_owned();
-        let properties = parsed(&row[1]);
+        // It is there twice.
+        let properties = match row[1].as_str().is_none_or(|text| room.takes(text)) {
+            true => parsed(&row[1], &mut room),
+            false => too_large(),
+        };
         let actor = json!({
             "id": key, "type": "group", "properties": properties, "group_key": key,
             "group_type_index": group, "created_at": row[2], "group_properties": properties,

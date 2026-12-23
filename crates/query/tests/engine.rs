@@ -658,6 +658,30 @@ async fn the_shortcut_for_a_group_or_person_changes_no_result() {
     assert!(found > 1000, "{found} rows compare too little");
 }
 
+/// Small values take many times the memory of their text.
+#[tokio::test]
+async fn a_page_shows_properties_as_long_as_there_is_room() {
+    let (context, engine, team) = setup(|_| {}).await;
+    let objects = json!({"a": vec![json!({"": 1}); 100_000]});
+    let small = json!({"a": 1});
+    let events: Vec<Value> = [&small, &objects, &objects, &small]
+        .into_iter()
+        .enumerate()
+        .map(|(hour, properties)| {
+            let time = format!("2024-04-01 0{hour}:00:00");
+            event(team.id, "heavy", "u3", &time, properties.clone())
+        })
+        .collect();
+    insert(&context.clickhouse, "events", &events).await;
+    let node = json!({"kind": "EventsQuery", "after": "all", "event": "heavy", "select": ["*"],
+        "orderBy": ["timestamp ASC"]});
+    let answer = engine.run(team.id, request(node)).await.unwrap();
+    let rows = answer.results.as_array().unwrap();
+    let shown: Vec<_> = rows.iter().map(|row| &row[0]["properties"]).collect();
+    let too_large = json!({"$too_large_to_show": true});
+    assert!(shown == [&small, &objects, &too_large, &small]);
+}
+
 /// The newest days are read first, which must not change what a page has.
 #[tokio::test]
 async fn pages_of_events_are_the_same_wherever_the_events_are() {

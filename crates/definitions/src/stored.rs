@@ -7,6 +7,7 @@ use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::http::{Params, QueryOf};
 use app_core::ids::TeamId;
+use app_core::json::{Room, too_large};
 use app_core::persons::Properties;
 use app_core::query::{Freshness, QueryRequest};
 use app_query::hogql::build::{eq, field};
@@ -172,12 +173,17 @@ async fn find(
     };
     let answer = context.query.run(team, request).await?;
     let rows = answer.results.as_array().into_iter().flatten();
-    Ok((rows.map(read).collect(), answer.has_more))
+    let mut room = Room::default();
+    let rows = rows.map(|row| read(row, &mut room));
+    Ok((rows.collect(), answer.has_more))
 }
 
-fn read(row: &Value) -> StoredEvent {
+fn read(row: &Value, room: &mut Room) -> StoredEvent {
     let text = |index: usize| row[index].as_str().unwrap_or_default().to_owned();
     let properties = match &row[2] {
+        Value::String(json) if !room.takes(json) => {
+            serde_json::from_value(too_large()).unwrap_or_default()
+        }
         Value::String(json) => serde_json::from_str(json).unwrap_or_default(),
         Value::Object(properties) => properties.clone(),
         _ => Map::new(),
@@ -203,9 +209,12 @@ async fn add_persons(
 ) -> Result<(), ApiError> {
     let ids: Vec<&str> = events.iter().map(|event| &*event.distinct_id).collect();
     let rows: Vec<(String, bool, sqlx::types::Json<Properties>)> = sqlx::query_as(
-        "SELECT d.distinct_id, p.is_identified, jsonb_strip_nulls(jsonb_build_object(
-             'email', p.properties->'email', 'name', p.properties->'name',
-             'username', p.properties->'username'))
+        "SELECT d.distinct_id, p.is_identified, (
+             SELECT coalesce(jsonb_object_agg(name, CASE jsonb_typeof(p.properties->name)
+                 WHEN 'string' THEN to_jsonb(left(p.properties->>name, 1000))
+                 ELSE p.properties->name END), '{}')
+             FROM unnest(ARRAY['email', 'name', 'username']) AS name
+             WHERE jsonb_typeof(p.properties->name) IN ('string', 'number', 'boolean'))
          FROM person_distinct_ids d JOIN persons p ON p.team_id = d.team_id AND p.id = d.person_id
          WHERE d.team_id = $1 AND d.distinct_id = ANY($2)",
     )
