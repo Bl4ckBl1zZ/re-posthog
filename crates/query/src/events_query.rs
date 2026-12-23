@@ -54,8 +54,13 @@ enum Shape {
     PersonName,
 }
 
+/// How far back the newest events are looked for before all of the range is read.
+const NEWEST: [Duration; 2] = [Duration::days(1), Duration::days(7)];
+
 pub(crate) struct Plan {
-    pub query: Query,
+    /// The last one gives the answer. One before it does too if it gives a full page:
+    /// these read only the newest days, and the newest events come first.
+    pub queries: Vec<Query>,
     pub limit: u32,
     /// As written in `select`.
     pub columns: Vec<String>,
@@ -89,12 +94,9 @@ pub(crate) fn has_aggregate(expr: &Expr) -> bool {
     found
 }
 
-/// A time, or `time|uuid` from the last row of the page before.
-fn boundary(text: &str, op: CompareOp, clock: &Clock) -> Result<Expr> {
-    let (time, id) = match text.split_once('|') {
-        Some((time, id)) => (time, Some(id)),
-        None => (text, None),
-    };
+/// The time in a [`boundary`].
+fn time_of(text: &str, clock: &Clock) -> Result<DateTime<Utc>> {
+    let time = text.split_once('|').map_or(text, |(time, _)| time);
     let bad = || Error::new(format!("`{text}` is not a date."), Span::default());
     let (parsed, _) = clock.parse(time).ok_or_else(bad)?;
     // As in PostHog, `dStart` is midnight, and `-1d` this time yesterday.
@@ -103,12 +105,18 @@ fn boundary(text: &str, op: CompareOp, clock: &Clock) -> Result<Expr> {
         text if text.ends_with("End") => clock.end_of_day(parsed),
         _ => Some(parsed),
     };
-    let time = time.ok_or_else(bad)?;
+    time.ok_or_else(bad)
+}
+
+/// A time, or `time|uuid` from the last row of the page before.
+fn boundary(text: &str, op: CompareOp, clock: &Clock) -> Result<Expr> {
+    let time = time_of(text, clock)?;
     let timestamp = || field(["timestamp"]);
-    let Some(id) = id else {
+    let Some((_, id)) = text.split_once('|') else {
         return Ok(compare(op, timestamp(), time));
     };
-    let id: uuid::Uuid = id.parse().map_err(|_| bad())?;
+    let bad = |_| Error::new(format!("`{text}` is not a date."), Span::default());
+    let id: uuid::Uuid = id.parse().map_err(bad)?;
     let reached = match op {
         CompareOp::Lt => CompareOp::LtEq,
         _ => CompareOp::GtEq,
@@ -259,6 +267,12 @@ impl EventsQuery {
             order_by.push((field(["uuid"]), descending));
         }
 
+        let is_newest_first = !grouped
+            && order_by.first().is_some_and(|(expr, descending)| {
+                *descending
+                    && matches!(&expr.kind, ExprKind::Field(chain) if chain == &["timestamp"])
+            });
+
         let limit = self.limit.unwrap_or(100).clamp(1, 50_000);
         let offset = self.offset.unwrap_or(0);
         let (conditions, having): (Vec<Expr>, Vec<Expr>) = filters
@@ -284,9 +298,32 @@ impl EventsQuery {
             let order = if descending { Order::Desc } else { Order::Asc };
             query = query.order_by(expr, order);
         }
+        let mut queries = Vec::new();
+        // The events of one person are found by an index, and are few.
+        if is_newest_first && self.person_id.is_none() {
+            let end = match self.before.as_deref() {
+                Some(before) => time_of(before, clock)?,
+                None => soon,
+            };
+            let start = match self.after.as_deref().unwrap_or("-24h") {
+                "all" => DateTime::<Utc>::MIN_UTC,
+                after => time_of(after, clock)?,
+            };
+            for days in NEWEST {
+                // Else it saves too little.
+                if let Some(since) = end.checked_sub_signed(days)
+                    && end.signed_duration_since(start) >= days * 4
+                {
+                    let newest = compare(CompareOp::Gt, field(["timestamp"]), since);
+                    let newest = query.clone().filter(newest);
+                    queries.push(newest.limit(limit + 1).offset(offset).build());
+                }
+            }
+        }
+        // One more, to know if there are more.
+        queries.push(query.limit(limit + 1).offset(offset).build());
         Ok(Plan {
-            // One more, to know if there are more.
-            query: query.limit(limit + 1).offset(offset).build(),
+            queries,
             limit,
             columns: self.select.clone(),
             shapes,

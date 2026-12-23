@@ -929,16 +929,25 @@ impl Engine {
                 max_limit: u64::from(plan.limit) + 1,
                 ..Options::default()
             };
-            let compiled = compile(&plan.query, &own.environment, &options)?;
+            let queries = plan.queries.iter();
+            let compiled = queries.map(|query| compile(query, &own.environment, &options));
+            let compiled = compiled.collect::<Result<Vec<_>, _>>()?;
             Ok::<_, QueryError>((plan, compiled))
         });
         let author = |error: QueryError| error.for_author("");
         let (plan, compiled) = made.await.map_err(author)?;
-        // The end of the range is now, so it is never the same query again.
-        let answer = self.answer(target, compiled, Limits::default(), Duration::ZERO);
-        let answer = answer.await.map_err(author)?;
-        let mut rows = answer.rows.rows;
         let limit = plan.limit as usize;
+        let mut last = None;
+        for query in compiled {
+            // The end of the range is now, so it is never the same query again.
+            let answer = self.answer(target, query, Limits::default(), Duration::ZERO);
+            let answer = last.insert(answer.await.map_err(author)?);
+            if answer.rows.rows.len() > limit {
+                break;
+            }
+        }
+        let answer = last.ok_or_else(|| ApiError::internal("an events query without a query"))?;
+        let mut rows = answer.rows.rows;
         let has_more = rows.len() > limit;
         rows.truncate(limit);
         plan.shape(&mut rows, target.team.id.0);
