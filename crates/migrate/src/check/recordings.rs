@@ -794,8 +794,9 @@ async fn find_blocks(
                       volume that is not mounted? Otherwise these parts of recordings are lost";
         section.block("recordings", "", reason, Found::about(nowhere, missing));
     }
-    let reason = "blocks in objects that are cut short in every store that has them";
-    section.block("recordings", "", reason, Found::about(cut_short, short));
+    let reason = "blocks in objects that are cut short in every store that has them. They are \
+                  broken at the source too, and are left out";
+    section.warn("recordings", "", reason, Found::about(cut_short, short));
     let reason = "objects with another size in each store. The copy takes the one that is complete";
     section.info("recordings", "", reason, differ);
     if !incomplete {
@@ -811,6 +812,9 @@ async fn find_blocks(
     decode_samples(ctx, section, samples).await
 }
 
+const URL_FORM: &str = "block urls in an unknown form, so these recordings would be lost. Upgrade the \
+                        source first, or accept it";
+
 async fn decode_samples(
     ctx: &Ctx<'_>,
     section: &mut Section,
@@ -821,7 +825,7 @@ async fn decode_samples(
         let store = &ctx.source.stores[n];
         for url in urls {
             let Some((bucket, key, range)) = parse_url(url) else {
-                section.block("recordings", "", "block urls in an unknown form", 1);
+                section.block("recordings", "", URL_FORM, 1);
                 continue;
             };
             if range.end - range.start > LARGEST_SAMPLE {
@@ -837,7 +841,10 @@ async fn decode_samples(
                 Ok(_) => good += 1,
                 Err(problem) => {
                     bad += 1;
-                    let reason = format!("a block of the sample {problem}, so it cannot be copied");
+                    let reason = format!(
+                        "a block of the sample {problem}, so it cannot be copied. If it does \
+                                          not play at the source either, accept it"
+                    );
                     section.block("recordings", store.name(), &reason, 1);
                 }
             }
@@ -873,7 +880,8 @@ async fn old_formats(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
         section.whole_list("formats of pinned recordings", &rows, VERSIONS);
         for (version, _, files) in &rows {
             if !matches!(version.as_str(), "none" | "2022-12-22" | "2023-08-01") {
-                let reason = "pinned recordings in an unknown format";
+                let reason = "pinned recordings in an unknown format, which would be lost. Export \
+                              them at the source, or accept it";
                 section.block("recordings", version, reason, *files);
             }
         }

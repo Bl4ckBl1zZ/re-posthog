@@ -341,6 +341,8 @@ pub(crate) struct Shared<'a> {
     pub made: u32,
     /// What generated columns are called in the query, for error messages.
     pub labels: Vec<(Name, String)>,
+    /// See [`super::Compiled::reads_whole_json`].
+    pub whole_json: bool,
 }
 
 impl Shared<'_> {
@@ -375,7 +377,7 @@ pub(crate) fn json_value(shared: &mut Shared, json: Sql, path: &[Key]) -> Sql {
 
 /// Event properties that have a column of their own, which holds what [`json_value`]
 /// gives: see 0003, 0004, 0006 and 0008 in `migrations/clickhouse`.
-pub(crate) const PROPERTY_COLUMNS: [(&str, &str); 41] = [
+pub(crate) const PROPERTY_COLUMNS: [(&str, &str); 42] = [
     ("$current_url", "p_current_url"),
     ("$pathname", "p_pathname"),
     ("$host", "p_host"),
@@ -417,6 +419,7 @@ pub(crate) const PROPERTY_COLUMNS: [(&str, &str); 41] = [
     ("$external_click_url", "p_external_click_url"),
     ("fbclid", "p_fbclid"),
     ("gad_source", "p_gad_source"),
+    ("$raw_user_agent", "p_raw_user_agent"),
 ];
 
 /// The same for persons: see `migrations/clickhouse/0014_person_columns.sql`.
@@ -445,6 +448,99 @@ const AD_IDS: [&str; 15] = [
 /// `migrations/clickhouse/0007_custom_properties.sql`.
 const CUSTOM: &str = "p_custom";
 
+/// The JSON of the properties with a `$` in front, without those in [`LEFT_OUT`]: see
+/// `migrations/clickhouse/0010_dollar_properties.sql`.
+const DOLLAR: &str = "p_dollar";
+
+/// They have a column, are large, or are something that nobody filters by. A property that
+/// gets a column later stays out of this list, since stored events have it in `p_dollar`.
+const LEFT_OUT: [&str; 84] = [
+    "$current_url",
+    "$pathname",
+    "$host",
+    "$referring_domain",
+    "$browser",
+    "$os",
+    "$device_type",
+    "$lib",
+    "$screen_name",
+    "$geoip_country_code",
+    "$geoip_subdivision_1_code",
+    "$geoip_city_name",
+    "$browser_language",
+    "$timezone",
+    "$window_id",
+    "$event_type",
+    "$feature_flag",
+    "$feature_flag_response",
+    "$exception_fingerprint",
+    "$exception_issue_id",
+    "$ai_trace_id",
+    "$ai_session_id",
+    "$ai_parent_id",
+    "$ai_model",
+    "$ai_provider",
+    "$ai_total_cost_usd",
+    "$ai_input_tokens",
+    "$ai_output_tokens",
+    "$ai_latency",
+    "$ai_is_error",
+    "$prev_pageview_pathname",
+    "$prev_pageview_duration",
+    "$external_click_url",
+    "$raw_user_agent",
+    "$set",
+    "$set_once",
+    "$unset",
+    "$elements",
+    "$elements_chain",
+    "$feature_flag_payloads",
+    "$heatmap_data",
+    "$snapshot_data",
+    "$snapshot_items",
+    "$web_vitals_LCP_event",
+    "$web_vitals_INP_event",
+    "$web_vitals_CLS_event",
+    "$web_vitals_FCP_event",
+    "$performance_raw",
+    "$exception_list",
+    "$exception_stack_trace_raw",
+    "$exception_steps",
+    "$ai_input",
+    "$ai_output",
+    "$ai_output_choices",
+    "$ai_input_state",
+    "$ai_output_state",
+    "$ai_tools",
+    "$ai_instructions",
+    "$ai_model_parameters",
+    "$insert_id",
+    "$session_id",
+    "$pageview_id",
+    "$prev_pageview_id",
+    "$device_id",
+    "$time",
+    "$sent_at",
+    "$feature_flag_request_id",
+    "$initialization_time",
+    "$sdk_debug_extensions_init_time_ms",
+    "$sdk_debug_extensions_init_method",
+    "$lib_rate_limit_remaining_tokens",
+    "$lib_custom_api_host",
+    "$config_defaults",
+    "$sdk_dist_channel",
+    "$configured_session_timeout_ms",
+    "$exception_capture_enabled_server_side",
+    "$autocapture_disabled_server_side",
+    "$web_vitals_enabled_server_side",
+    "$dead_clicks_enabled_server_side",
+    "$session_recording_network_payload_capture",
+    "$session_recording_canvas_recording",
+    "$recording_status",
+    "$process_person_profile",
+    "$groups",
+];
+
 /// One place in a query where a table is used. Collects the columns that the query
 /// needs, and then becomes a subquery with only those.
 pub(crate) struct TableUse {
@@ -453,7 +549,8 @@ pub(crate) struct TableUse {
     columns: Vec<(Sql, Name)>,
     /// The same, by what is read.
     known: HashMap<String, Name>,
-    /// Those of [`PROPERTY_COLUMNS`], [`CUSTOM`] and [`PERSON_COLUMNS`] that are read.
+    /// Those of [`PROPERTY_COLUMNS`], [`CUSTOM`], [`DOLLAR`] and [`PERSON_COLUMNS`] that are
+    /// read.
     more: BTreeSet<&'static str>,
     overrides: bool,
     person: Option<Box<TableUse>>,
@@ -654,6 +751,13 @@ impl TableUse {
             self.more.insert(CUSTOM);
             return json_value(shared, row(CUSTOM), path);
         }
+        if let Some(Key::Name(name)) = path.first()
+            && !LEFT_OUT.contains(&name.as_str())
+        {
+            self.more.insert(DOLLAR);
+            return json_value(shared, row(DOLLAR), path);
+        }
+        shared.whole_json = true;
         json_value(shared, row("properties"), path)
     }
 
@@ -1213,12 +1317,22 @@ mod tests {
 
     /// The migration must make the columns as queries expect them.
     #[test]
+    fn the_migration_leaves_out_what_queries_read_elsewhere() {
+        let file = include_str!("../../../../migrations/clickhouse/0010_dollar_properties.sql");
+        let (_, list) = file.split_once("NOT IN").unwrap();
+        let (list, _) = list.split_once("),").unwrap();
+        let list: Vec<&str> = list.split('\'').skip(1).step_by(2).collect();
+        assert_eq!(list, LEFT_OUT);
+    }
+
+    #[test]
     fn property_columns_are_those_of_the_migrations() {
         let events = concat!(
             include_str!("../../../../migrations/clickhouse/0003_property_columns.sql"),
             include_str!("../../../../migrations/clickhouse/0004_errors.sql"),
             include_str!("../../../../migrations/clickhouse/0006_ai_properties.sql"),
-            include_str!("../../../../migrations/clickhouse/0008_web_columns.sql")
+            include_str!("../../../../migrations/clickhouse/0008_web_columns.sql"),
+            include_str!("../../../../migrations/clickhouse/0010_dollar_properties.sql")
         );
         let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
         let made = |file: &str| -> Vec<String> {
@@ -1226,7 +1340,7 @@ mod tests {
                 .split("ADD COLUMN IF NOT EXISTS ")
                 .filter(|part| part.starts_with("p_"))
                 .map(|part| part.split(" CODEC").next().unwrap_or_default().to_owned())
-                .filter(|column| !column.starts_with("p_ad_ids"))
+                .filter(|column| !column.starts_with("p_ad_ids") && !column.starts_with(DOLLAR))
                 .collect()
         };
         let expected = |columns: &[(&str, &str)]| -> Vec<String> {

@@ -20,6 +20,9 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 use uuid::Uuid;
 
+/// No cohort or action has this number. Small ones exist in a new database.
+const MISSING: i64 = 999_999_999_999;
+
 struct Api {
     app: Router,
     context: Context,
@@ -653,12 +656,12 @@ async fn cohort_endpoints() {
         with(json!({"filters": {}})),
         with(json!({"filters": {"properties": {"type": "AND", "values": []}}})),
         with(json!({"_create_static_person_ids": [Uuid::nil()]})),
-        only(json!({"type": "cohort", "key": "id", "value": 1})),
+        only(json!({"type": "cohort", "key": "id", "value": MISSING})),
         only(json!({"type": "person", "key": "a", "operator": "regex", "value": "("})),
         only(json!({"type": "person", "key": "a", "operator": "?", "value": "x"})),
         only(did(
             "performed_event",
-            json!({"event_type": "actions", "key": 1}),
+            json!({"event_type": "actions", "key": MISSING}),
         )),
         only(did("performed_event", json!({"explicit_datetime": "soon"}))),
         json!({"name": "x", "is_static": true, "query": {"kind": "TrendsQuery"}}),
@@ -708,13 +711,87 @@ async fn cohort_endpoints() {
     api.ok("POST", &format!("cohorts/{buyers}/recalculate"), json!({}))
         .await;
     api.work().await;
-    let broken = api.get(&format!("cohorts/{buyers}")).await;
+    // Moved projects can have criteria on what is deleted: nobody did it, and it says so.
+    let left = api.get(&format!("cohorts/{buyers}")).await;
     assert_eq!(
-        (&broken["errors_calculating"], &broken["count"]),
-        (&json!(1), &json!(4))
+        (&left["errors_calculating"], &left["count"]),
+        (&json!(0), &json!(0))
     );
-    let detail = broken["last_error_message"].as_str().unwrap();
-    assert!(detail.contains("does not exist any more"), "{detail}");
+    let warning = left["warning"].as_str().unwrap();
+    assert!(warning.contains(&format!("action {action}")), "{warning}");
+    let change = json!({"name": "Buyers of old", "filters": left["filters"]});
+    let renamed = api.ok("PATCH", &format!("cohorts/{buyers}"), change).await;
+    // The criteria are the same, so there is nothing to calculate.
+    assert_eq!(renamed["is_calculating"], false);
+    let again = format!("cohorts/{buyers}/recalculate");
+    let asked = api.ok("POST", &again, json!({})).await;
+    assert_eq!(asked["is_calculating"], true);
+    api.work().await;
+    let done = api.get(&format!("cohorts/{buyers}")).await;
+    assert_eq!(done["is_calculating"], false);
+
+    let past = api
+        .get(&format!("cohorts/{buyers}/calculation_history"))
+        .await;
+    let counts = past["results"].as_array().unwrap().iter();
+    let counts: Vec<_> = counts.map(|row| row["count"].clone()).collect();
+    assert_eq!(counts[..2], [json!(0), json!(0)], "{past}");
+}
+
+/// A cohort of a moved project can name cohorts that are gone, also turned around.
+#[tokio::test]
+async fn a_deleted_cohort_has_nobody() {
+    let api = Api::new().await;
+    let gone = api.dynamic("Gone", "AND", json!([plan("pro")])).await;
+    let id = gone.as_i64().unwrap();
+    for negated in [false, true] {
+        let criterion = json!({
+            "type": "cohort", "key": "id", "value": gone, "negation": negated
+        });
+        let name = format!("Uses it {negated}");
+        let user = api
+            .dynamic(&name, "OR", json!([criterion, plan("free")]))
+            .await;
+        sqlx::query("UPDATE cohorts SET deleted_at = now() WHERE id = $1")
+            .bind(id)
+            .execute(&api.context.postgres)
+            .await
+            .unwrap();
+        api.work().await;
+        let left = api.get(&format!("cohorts/{user}")).await;
+        let warning = left["warning"].as_str().unwrap();
+        assert!(warning.contains(&format!("cohort {gone}")), "{warning}");
+        let name = format!("Free {negated}");
+        let free = api.dynamic(&name, "OR", json!([plan("free")])).await;
+        api.work().await;
+        assert_eq!(api.members(&user).await, api.members(&free).await);
+        sqlx::query("UPDATE cohorts SET deleted_at = NULL WHERE id = $1")
+            .bind(id)
+            .execute(&api.context.postgres)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn shows_the_events_that_an_action_would_match() {
+    let api = Api::new().await;
+    let all = api
+        .ok(
+            "POST",
+            "actions/preview",
+            json!({"steps": [{"event": null}]}),
+        )
+        .await;
+    let total = all["count"].as_i64().unwrap();
+    assert!(total > 0, "{all}");
+    assert_eq!(
+        all["results"].as_array().unwrap().len() as i64,
+        total.min(10)
+    );
+    let none = json!({"steps": [{"event": "nobody does this"}]});
+    let none = api.ok("POST", "actions/preview", none).await;
+    assert_eq!(none, json!({"count": 0, "results": []}));
 }
 
 #[tokio::test]

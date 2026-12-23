@@ -54,7 +54,7 @@ export function TracesPage() {
   if (any.data?.hasSpans === false && rows?.length === 0) {
     return (
       <>
-        <PageHeader title="Traces" />
+        <PageHeader title="Traces" description="What each request did and how long it took, sent with OpenTelemetry." />
         <Install product="traces" />
       </>
     )
@@ -89,7 +89,7 @@ export function TracesPage() {
   ]
   return (
     <>
-      <PageHeader title="Traces" />
+      <PageHeader title="Traces" description="What each request did and how long it took, sent with OpenTelemetry." />
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <DateRangePicker
           value={dateRange}

@@ -5,7 +5,11 @@ use app_core::error::{ApiError, ErrorBody};
 use app_core::http::{Input, Page, PageQuery, Params, QueryOf, contains_pattern};
 use app_core::ids::{ProjectId, TeamId};
 use app_core::user_json;
-use app_query::engine::load_target;
+use app_query::engine::{QueryError, load_target};
+use app_query::execute::{Database, Limits, execute};
+use app_query::hogql::ast::{ArithmeticOp, CompareOp, IntervalUnit};
+use app_query::hogql::build::{self, Order, arithmetic, call, compare, field, interval, select};
+use app_query::hogql::{Options, compile};
 use axum::Json;
 use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -343,6 +347,104 @@ pub async fn update(
     log(&mut transaction, &access, &row, what).await?;
     transaction.commit().await?;
     Ok(Json(row))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PreviewRequest {
+    steps: Vec<ActionStep>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MatchingEvent {
+    uuid: String,
+    event: String,
+    distinct_id: String,
+    timestamp: String,
+    /// Of the page.
+    url: Option<String>,
+    /// Of the element that was clicked.
+    text: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Preview {
+    /// Matching events of the last 7 days.
+    count: i64,
+    /// The newest 10 of them.
+    results: Vec<MatchingEvent>,
+}
+
+/// Shows which events of the last 7 days match, before the action is saved.
+#[utoipa::path(post, path = "/api/projects/{team_id}/actions/preview",
+    operation_id = "previewAction", tag = TAG, params(("team_id" = i64, Path)),
+    request_body = PreviewRequest,
+    responses((status = 200, body = Preview), (status = 400, body = ErrorBody)))]
+pub async fn preview(
+    State(context): State<Context>,
+    Params(team): Params<i64>,
+    headers: HeaderMap,
+    Input(PreviewRequest { steps }): Input<PreviewRequest>,
+) -> Result<Json<Preview>, ApiError> {
+    context.auth.team(&headers, TeamId(team), READ).await?;
+    let query = Scope::read("query");
+    let access = context.auth.team(&headers, TeamId(team), query).await?;
+    let change = ActionChange {
+        steps: Some(steps),
+        ..ActionChange::default()
+    };
+    let steps = check(&context, &access, &change).await?.unwrap_or_default();
+    let target = load_target(&context.postgres, &*context.persons, access.team.clone()).await?;
+    let wrong = |error: app_query::hogql::Error| ApiError::invalid("steps", error.describe(""));
+    let condition = target.action("events", &steps).map_err(wrong)?;
+    let time = || field(["events", "timestamp"]);
+    let now = || call("now", []);
+    let start = arithmetic(ArithmeticOp::Sub, now(), interval(7, IntervalUnit::Day));
+    let condition = build::and([
+        compare(CompareOp::Gt, time(), start),
+        compare(CompareOp::LtEq, time(), now()),
+        condition,
+    ]);
+    let count = select([call("count", [])]).from("events");
+    let count = count.filter(condition.clone()).build();
+    let texts = field(["events", "elements_chain_texts"]);
+    let newest = select([
+        call("toString", [field(["events", "uuid"])]),
+        field(["events", "event"]),
+        field(["events", "distinct_id"]),
+        time(),
+        field(["events", "properties", "$current_url"]),
+        call("arrayElement", [texts, 1.into()]),
+    ]);
+    let newest = newest.from("events").filter(condition);
+    let newest = newest.order_by(time(), Order::Desc).limit(10).build();
+    let database = Database::of(&context);
+    let limits = Limits {
+        timeout: std::time::Duration::from_secs(20),
+        ..Limits::default()
+    };
+    let run = async |query| {
+        let query = compile(&query, &target.environment, &Options::default()).map_err(wrong)?;
+        let rows = execute(&database, &query, target.environment.timezone, limits).await;
+        rows.map_err(|error| QueryError::from(std::sync::Arc::new(error)).for_reader())
+    };
+    let count = run(count).await?;
+    let newest = run(newest).await?;
+    let results = newest.rows.iter().map(|row| {
+        let text = |at: usize| row[at].as_str().filter(|text| !text.is_empty());
+        let text = |at| text(at).map(str::to_owned);
+        MatchingEvent {
+            uuid: text(0).unwrap_or_default(),
+            event: text(1).unwrap_or_default(),
+            distinct_id: text(2).unwrap_or_default(),
+            timestamp: text(3).unwrap_or_default(),
+            url: text(4),
+            text: text(5),
+        }
+    });
+    Ok(Json(Preview {
+        count: count.rows[0][0].as_i64().unwrap_or_default(),
+        results: results.collect(),
+    }))
 }
 
 /// The same as setting `deleted`.

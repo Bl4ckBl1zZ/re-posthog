@@ -63,16 +63,18 @@ async fn async_deletions(
         _ => "unknown",
     };
     let open = |kinds: &str| format!("delete_verified_at IS NULL AND deletion_type {kinds}");
-    let reason = "open deletes of groups, which newer versions ignore. Decide whether the events \
-                  of these groups should go";
-    section.block(
+    let reason = "open deletes of groups, which the source ignores. Their events are copied, as \
+                  they are still at the source. Delete them there first if they must go";
+    section.warn(
         "deletes",
         TABLE,
         reason,
         ctx.found(TABLE, &open("= 2")).await?,
     );
     let odd = ctx.found(TABLE, &open("NOT IN (0, 1, 2, 3, 4, 5)")).await?;
-    section.block("deletes", TABLE, "open deletes of an unknown kind", odd);
+    let reason = "open deletes of an unknown kind. What they ask for is still at the source, and \
+                  is copied";
+    section.warn("deletes", TABLE, reason, odd);
     let rows = kinds
         .iter()
         .map(|(kind, count, oldest)| vec![json!(name(*kind)), json!(count), json!(oldest)]);
@@ -114,12 +116,9 @@ async fn async_deletions(
                 invalid.push(key);
             }
         }
-        section.block(
-            "deletes",
-            TABLE,
-            "open deletes whose key is not a uuid",
-            Found::of(invalid),
-        );
+        let reason = "open deletes whose key is not a uuid, so nobody knows what they mean. The \
+                      source never does them either. Delete it there first if something must go";
+        section.warn("deletes", TABLE, reason, Found::of(invalid));
     }
     Ok((persons, events))
 }

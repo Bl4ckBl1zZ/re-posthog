@@ -97,7 +97,7 @@ export const mock: MockFeature = (world) => {
   })
   const { variables } = sqlData(world)
   return {
-    'GET /api/environments/:team/query/schema/': () => ({ tables: TABLES }),
+    'GET /api/environments/:team/query/schema/': () => ({ tables: TABLES, exchange_rates_until: '2026-12-22' }),
     'POST /api/environments/:team/query/validate/': ({ body }) => {
       const start = String(body.query).indexOf('evnt')
       const errors =

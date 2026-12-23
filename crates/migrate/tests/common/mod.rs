@@ -415,6 +415,50 @@ impl Fixture {
         fixture
     }
 
+    /// The same rows in the tables of a real PostHog, with all their columns.
+    pub async fn real(name: &str) -> Self {
+        let fixture = Self::new(name).await;
+        let name = &fixture.name;
+        let hand = format!("{name}_hand");
+        clickhouse(
+            "default",
+            &format!(
+                "DROP DATABASE IF EXISTS {hand} SYNC; RENAME DATABASE {name} TO {hand}; \
+                 CREATE DATABASE {name};"
+            ),
+        );
+        clickhouse(name, &read("clickhouse/real.sql"));
+        let stop = format!(
+            "SELECT 'SYSTEM STOP MERGES ' || name || ';' FROM system.tables \
+             WHERE database = '{name}' AND engine LIKE '%MergeTree' FORMAT TSVRaw"
+        );
+        // One block each, whose equal rows must stay.
+        let fill = format!(
+            "SELECT 'INSERT INTO {name}.' || table || ' (' || names || ') SELECT ' || names || \
+                 ' FROM {hand}.' || table || ' SETTINGS optimize_on_insert = 0;' \
+             FROM (SELECT h.table AS table, \
+                 arrayStringConcat(groupArray('`' || h.name || '`'), ', ') AS names \
+                 FROM system.columns h JOIN system.columns r \
+                 ON r.table = h.table AND r.name = h.name \
+                 WHERE h.database = '{hand}' AND r.database = '{name}' \
+                 AND h.default_kind IN ('', 'DEFAULT') AND r.default_kind IN ('', 'DEFAULT') \
+                 GROUP BY h.table) FORMAT TSVRaw"
+        );
+        for sql in [stop, fill] {
+            let sql = clickhouse(name, &sql);
+            assert!(sql.lines().count() > 5, "{sql}");
+            clickhouse(name, &sql);
+        }
+        clickhouse("default", &format!("DROP DATABASE {hand} SYNC"));
+        let real = read("postgres/real.sql");
+        let sql = format!(
+            "ALTER SCHEMA public RENAME TO hand; CREATE SCHEMA public; {real}\n{}",
+            read("postgres/fill.sql")
+        );
+        fixture.sql(&sql).await;
+        fixture
+    }
+
     pub fn set(&mut self, name: &str, value: &str) {
         self.unset(name);
         self.environment.push((name.into(), value.into()));

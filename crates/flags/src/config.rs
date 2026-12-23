@@ -6,7 +6,12 @@ use reqwest::Url;
 use serde_json::{Map, Value, json};
 
 /// The answer of `/array/<token>/config`, for the page that asks.
-pub fn build(team: &Team, has_flags: bool, headers: &HeaderMap) -> Map<String, Value> {
+pub fn build(
+    team: &Team,
+    has_flags: bool,
+    suppressed: &[Value],
+    headers: &HeaderMap,
+) -> Map<String, Value> {
     let on = |name: &str| is_on(&team.settings[name]);
     let console_logs = team.settings["logs_settings"].get("capture_console_logs");
     let performance = match on("capture_performance_opt_in") || on("autocapture_web_vitals_opt_in")
@@ -29,7 +34,7 @@ pub fn build(team: &Team, has_flags: bool, headers: &HeaderMap) -> Map<String, V
         "elementsChainAsString": true,
         "errorTracking": {
             "autocaptureExceptions": on("autocapture_exceptions_opt_in"),
-            "suppressionRules": [],
+            "suppressionRules": suppressed,
         },
         "logs": {"captureConsoleLogs": console_logs.is_some_and(is_on)},
         "sessionRecording": session_recording(team, headers),
@@ -236,7 +241,7 @@ mod tests {
             replay_enabled: true,
             ..testing::team(1)
         };
-        build(&team, true, &headers.collect())["sessionRecording"].clone()
+        build(&team, true, &[], &headers.collect())["sessionRecording"].clone()
     }
 
     #[test]
@@ -245,7 +250,7 @@ mod tests {
             replay_enabled: false,
             ..testing::team(1)
         };
-        let config = build(&team, true, &HeaderMap::new());
+        let config = build(&team, true, &[], &HeaderMap::new());
         let fixture = include_str!("../../../fixtures/sdk/project.json");
         let fixture: Value = serde_json::from_str(fixture).unwrap();
         assert_eq!(Value::Object(config), fixture["config"]);

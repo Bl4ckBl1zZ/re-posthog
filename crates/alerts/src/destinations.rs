@@ -4,7 +4,6 @@
 use app_core::auth::Scope;
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
-use app_core::outgoing::check_url;
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -53,7 +52,7 @@ pub struct DeleteAlertDestinations {
 
 /// Checks an address and returns it sealed, with its host.
 pub fn seal(context: &Context, attr: &str, address: &str) -> Result<(String, String), ApiError> {
-    let url = check_url(address, context.config.allow_private_network);
+    let url = context.config.network().check(address);
     let url = url.map_err(|error| ApiError::invalid(attr, error))?;
     let host = url.host_str().unwrap_or_default().to_owned();
     Ok((context.secrets.seal_text(URL_PURPOSE, url.as_str()), host))

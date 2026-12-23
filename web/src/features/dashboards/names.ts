@@ -63,7 +63,7 @@ const WIDGETS: Record<string, { name: string; page?: string }> = {
   error_tracking_list: { name: 'Top issues', page: 'error_tracking' },
   experiments_list: { name: 'Experiments', page: 'experiments' },
   experiment_results: { name: 'Experiment results', page: 'experiments' },
-  survey_results: { name: 'Survey results' },
+  survey_results: { name: 'Survey results', page: 'surveys' },
   logs_list: { name: 'Recent logs' },
   metrics_table: { name: 'Metrics' },
   notebook_widget: { name: 'Notebook' },

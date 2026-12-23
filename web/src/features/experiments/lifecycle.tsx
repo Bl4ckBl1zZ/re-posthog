@@ -1,5 +1,5 @@
 import { useNavigate } from '@tanstack/react-router'
-import { Archive, ArchiveRestore, CircleStop, Copy, Ellipsis, Pause, Play, RotateCcw, Trash2, Trophy } from 'lucide-react'
+import { Archive, ArchiveRestore, CircleStop, Copy, Ellipsis, Pause, Play, RotateCcw, Snowflake, Trash2, Trophy } from 'lucide-react'
 import { useState } from 'react'
 
 import type { UseMutationResult } from '@tanstack/react-query'
@@ -16,7 +16,7 @@ import { Checkbox } from '@/components/switch'
 import { type Action, type Conclusion, type Experiment, variantsOf } from './api'
 import { CONCLUSIONS, toKey } from './status'
 
-type Open = 'launch' | 'pause' | 'end' | 'ship' | 'archive' | 'reset' | 'duplicate' | 'delete' | null
+type Open = 'launch' | 'pause' | 'freeze' | 'end' | 'ship' | 'archive' | 'reset' | 'duplicate' | 'delete' | null
 
 interface LifecycleProps {
   experiment: Experiment
@@ -37,7 +37,8 @@ export function Lifecycle({ experiment, act, remove }: LifecycleProps) {
   }
   const close = (isOpen: boolean) => !isOpen && setOpen(null)
   const run = (action: Action) => act.mutate(action, { onSuccess: () => setOpen(null) })
-  const isLive = status === 'running' || status === 'paused'
+  const isRunning = status === 'running' || status === 'exposure_frozen'
+  const isLive = isRunning || status === 'paused'
   const question = { onOpenChange: close, pending: act.isPending, error: act.error }
   return (
     <>
@@ -46,7 +47,7 @@ export function Lifecycle({ experiment, act, remove }: LifecycleProps) {
           Launch
         </Button>
       )}
-      {status === 'running' && (
+      {isRunning && (
         <Button icon={<Pause size={14} aria-hidden />} onClick={() => show('pause')}>
           Pause
         </Button>
@@ -70,6 +71,16 @@ export function Lifecycle({ experiment, act, remove }: LifecycleProps) {
         <MenuItem icon={<Copy size={14} aria-hidden />} onSelect={() => show('duplicate')}>
           Duplicate
         </MenuItem>
+        {experiment.can_freeze_exposure && (
+          <MenuItem icon={<Snowflake size={14} aria-hidden />} onSelect={() => show('freeze')}>
+            Let nobody new in
+          </MenuItem>
+        )}
+        {status === 'exposure_frozen' && (
+          <MenuItem icon={<Snowflake size={14} aria-hidden />} onSelect={() => run({ action: 'unfreeze_exposure' })}>
+            Let new people in
+          </MenuItem>
+        )}
         {status !== 'draft' && (
           <MenuItem icon={<RotateCcw size={14} aria-hidden />} onSelect={() => show('reset')}>
             Reset to draft
@@ -108,6 +119,16 @@ export function Lifecycle({ experiment, act, remove }: LifecycleProps) {
         onConfirm={() => run({ action: 'pause' })}
       >
         The flag <code>{flag.key}</code> is disabled, so nobody gets a variant until you resume. Results stay.
+      </ConfirmDialog>
+      <ConfirmDialog
+        {...question}
+        open={open === 'freeze'}
+        title="Let nobody new in?"
+        confirmLabel="Freeze experiment"
+        onConfirm={() => run({ action: 'freeze_exposure' })}
+      >
+        People who take part keep their variants, and what they do still counts. Nobody else gets one. Use this to see what
+        a change does over a longer time.
       </ConfirmDialog>
       <ConfirmDialog
         {...question}

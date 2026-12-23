@@ -192,6 +192,11 @@ def wide(ids):
         "retention hours": retention(period="Hour", count=12, outer={"start": "2026-10-20", "end": "2026-10-20"}),
         "retention weeks recurring": retention(period="Week", count=4, kind="retention_recurring"),
         "retention by browser": retention(outer={"breakdownFilter": {"breakdowns": [{"property": "$browser", "type": "event"}]}}),
+        # Who never starts must not decide which browsers become "Other".
+        **{f"retention limit {name}": retention("$rageclick", kind="retention_recurring", outer={
+            "dateRange": {"date_from": "2026-10-13", "date_to": "2026-11-02"},
+            "breakdownFilter": {"breakdowns": [{"property": "$browser", "type": "event"}], "breakdown_limit": limit}}, **options)
+           for name, limit, options in (("24 hours", 2, {"timeWindowMode": "24_hour_windows"}), ("24 hours all", 25, {"timeWindowMode": "24_hour_windows"}), ("days", 2, {}))},
         "retention by plan": retention(period="Week", count=4, outer={"breakdownFilter": {"breakdowns": [{"property": "plan", "type": "person"}]}}),
         "retention by cohort": retention(outer={"breakdownFilter": {"breakdowns": [{"property": cohort["payers"], "type": "cohort"}]}}),
         "retention of groups": retention("$feature_flag_called", "purchase", outer={"aggregation_group_type_index": 0}),

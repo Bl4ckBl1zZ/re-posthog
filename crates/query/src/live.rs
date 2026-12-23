@@ -15,7 +15,7 @@ use axum::response::{IntoResponse as _, Response};
 use chrono::{DateTime, Utc};
 use futures::{StreamExt as _, stream};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::value::RawValue;
 use tokio::sync::Semaphore;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
@@ -24,7 +24,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-/// Open pages. Each one looks at the events of all teams.
+/// Open pages.
 static READERS: Semaphore = Semaphore::const_new(100);
 /// The app gives up after 60 seconds of silence.
 const COMMENT: Duration = Duration::from_secs(15);
@@ -47,7 +47,7 @@ struct LiveEventBody {
     distinct_id: String,
     timestamp: DateTime<Utc>,
     #[schema(value_type = Object)]
-    properties: Value,
+    properties: Box<RawValue>,
 }
 
 impl Filter {
@@ -80,7 +80,7 @@ async fn live_events(
         ApiError::Unavailable("Too many live views are open. Try again in a moment.".into())
     })?;
     let team = access.team.id;
-    let events = context.live.subscribe();
+    let events = context.live.subscribe(team);
     let end = Instant::now() + MAX_TIME;
     let state = (events, filter, place);
     let events = stream::unfold(state, move |(mut events, filter, place)| async move {
@@ -91,15 +91,19 @@ async fn live_events(
                 Ok(Err(RecvError::Lagged(_))) => continue,
                 Ok(Err(RecvError::Closed)) | Err(_) => return None,
             };
-            if event.team_id != team || !filter.matches(&event) {
+            if !filter.matches(&event) {
                 continue;
             }
+            // As text, since a large event needs many times its size as values.
+            let Ok(properties) = serde_json::from_str(&event.properties) else {
+                continue;
+            };
             let body = LiveEventBody {
                 uuid: event.uuid,
                 event: event.event.to_string(),
                 distinct_id: event.distinct_id.to_string(),
                 timestamp: event.timestamp,
-                properties: serde_json::from_str(&event.properties).unwrap_or_default(),
+                properties,
             };
             let Ok(message) = Event::default().json_data(&body) else {
                 continue;

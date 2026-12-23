@@ -51,7 +51,7 @@ const VITAL: &[(&str, &[&str])] = &[
             "evaluation_contexts",
         ],
     ),
-    ("cohorts", &["project_id", "filters", "is_static"]),
+    ("cohorts", &["project_id", "filters", "query", "is_static"]),
     // Clients read these.
     (
         "ai_prompts",
@@ -230,7 +230,10 @@ async fn secrets(
         ("batch_exports", "credentials", "batch_export:"),
         ("alert_destinations", "sealed_url", app_alerts::URL_PURPOSE),
     ] {
-        let sql = format!("SELECT id::text, {column} FROM {table} WHERE {column} IS NOT NULL");
+        // Empty: an export whose key was not at the source.
+        let sql = format!(
+            "SELECT id::text, {column} FROM {table} WHERE nullif({column}, '') IS NOT NULL"
+        );
         let rows: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
             .fetch_all(target.pool())
             .await?;

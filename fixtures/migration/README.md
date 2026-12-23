@@ -6,6 +6,8 @@ Synthetic samples of what a self-hosted PostHog stores. No name, key, hash or ev
 | --- | --- |
 | `postgres/schema.sql`, `postgres/data.sql` | A small source database with awkward rows: tombstones, merged ids, a distinct id without person, a uuid used twice, e-mails that differ by case, old filter formats, a deleted flag whose key is used again, columns and tables of a fork |
 | `clickhouse/schema.sql`, `clickhouse/data.sql` | Events and person tables for the same teams: duplicates, one uuid under several keys, late rows, broken JSON, wrong clocks, pending person overrides, open deletes of each kind with events before and after them, a recording whose delete is on another day, events forwarded by our mirror, a static cohort that is only half in Postgres |
+| `postgres/real.sql`, `postgres/fill.sql` | The same for Postgres, made by `postgres/generate.py`, and what moves the rows there. The tables `ee_*` stay as in `schema.sql` |
+| `clickhouse/real.sql` | The tables that a real PostHog has, with all columns, made by `clickhouse/generate.py` from its metadata. The tests put the rows of `data.sql` into them |
 | `clickhouse/target.sql` | Our side: key, engine and deduplication window of the target table, with live events that the source has too |
 | `mirror/forward.json` | Events as we store them, as we must forward them, and as the old instance keeps them: `$ip`, marker, long names, time |
 | `secrets/vectors.json` | Encrypted fields (both key schemes, rotated, nested, lost key), flag payloads, passwords, API keys, flag hashes, person uuids, TOTP codes, with all keys and plaintexts |
@@ -13,7 +15,7 @@ Synthetic samples of what a self-hosted PostHog stores. No name, key, hash or ev
 | `recordings/legacy/` | An LTS file and rows of `session_recording_events` |
 | `recordings/expected.json` | The index rows, and the events that each session must decode to. `null` means that the block is missing and must be reported |
 
-`clickhouse/schema.sql` uses plain engines in place of `Replicated...` and has no Distributed tables. Logs and traces have no fixtures yet. v1, LTS and `session_recording_events` are built from knowledge of older releases and not from the reference code: see page 05.
+`clickhouse/schema.sql` uses plain engines in place of `Replicated...` and has no Distributed tables, `real.sql` has those. Logs and traces have no fixtures yet. v1, LTS and `session_recording_events` are built from knowledge of older releases and not from the reference code: see page 05.
 
 ## Check without a database (about 5 seconds)
 

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, linkOptions } from '@tanstack/react-router'
-import { Ellipsis, MessageCircleQuestion } from 'lucide-react'
+import { Ellipsis, MessageCircleQuestion, Plus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
@@ -8,7 +8,7 @@ import { useCurrentProject } from '@/app/session'
 import { Banner } from '@/components/banner'
 import { Button, IconButton, LinkButton } from '@/components/button'
 import { Input } from '@/components/field'
-import { PageHeader } from '@/components/page'
+import { PageHeader, Panel } from '@/components/page'
 import { EmptyState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
 import { Tabs } from '@/components/tabs'
@@ -40,14 +40,14 @@ export function SurveysPage() {
         title="Surveys"
         description="Ask people questions while they use your product."
         actions={
-          <LinkButton to="/project/$teamId/surveys/new" params={{ teamId: team.id }} variant="primary">
+          <LinkButton to="/project/$teamId/surveys/new" params={{ teamId: team.id }} variant="primary" icon={<Plus size={16} aria-hidden />}>
             New survey
           </LinkButton>
         }
       />
       <div className="flex flex-col gap-4">
         <TurnOn />
-        <div className="w-full max-w-72">
+        <div className="w-full sm:max-w-72">
           <Input type="search" aria-label="Search surveys" placeholder="Search surveys" value={text} onValueChange={setText} />
         </div>
         <Tabs
@@ -138,19 +138,21 @@ function SurveyTable({ search, archived }: { search: string; archived: boolean }
     },
   ]
   return (
-    <DataTable
-      label="Surveys"
-      columns={columns}
-      rows={surveys.data}
-      rowKey={(row) => row.id}
-      error={surveys.error}
-      onRetry={() => void surveys.refetch()}
-      rowLink={(row) => linkOptions({ to: '/project/$teamId/surveys/$surveyId', params: { teamId: team.id, surveyId: row.id } })}
-      empty={
-        <EmptyState icon={<MessageCircleQuestion size={20} aria-hidden />} title={search || archived ? 'No surveys found' : 'No surveys yet'}>
-          {!search && !archived && 'Make one from a template, and launch it when it is ready.'}
-        </EmptyState>
-      }
-    />
+    <Panel flush>
+      <DataTable
+        label="Surveys"
+        columns={columns}
+        rows={surveys.data}
+        rowKey={(row) => row.id}
+        error={surveys.error}
+        onRetry={() => void surveys.refetch()}
+        rowLink={(row) => linkOptions({ to: '/project/$teamId/surveys/$surveyId', params: { teamId: team.id, surveyId: row.id } })}
+        empty={
+          <EmptyState icon={<MessageCircleQuestion size={20} aria-hidden />} title={search || archived ? 'No surveys found' : 'No surveys yet'}>
+            {!search && !archived && 'Make one from a template, and launch it when it is ready.'}
+          </EmptyState>
+        }
+      />
+    </Panel>
   )
 }

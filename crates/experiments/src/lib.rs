@@ -6,9 +6,13 @@
 
 mod change;
 mod distributions;
+mod health;
+mod history;
 mod holdouts;
 mod http;
+mod merge;
 mod metric;
+mod planning;
 mod query;
 mod record;
 mod results;
@@ -28,9 +32,14 @@ pub fn routes() -> OpenApiRouter<Context> {
     http::routes()
 }
 
+/// Whether this metric gives results.
+pub fn knows_metric(metric: &serde_json::Value) -> bool {
+    metric::Metric::parse(metric).is_ok()
+}
+
 /// Handlers for the background jobs of this module.
 pub fn jobs() -> Vec<Arc<dyn JobHandler>> {
-    vec![]
+    vec![Arc::new(history::Daily), Arc::new(history::Fill)]
 }
 
 /// Background work, until `stop`.

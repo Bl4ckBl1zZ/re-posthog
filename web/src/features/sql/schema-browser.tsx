@@ -18,7 +18,7 @@ interface SchemaBrowserProps {
 
 /** Tables with their columns, properties and the tables next to them. A click writes the name. */
 export function SchemaBrowser({ teamId, onPick }: SchemaBrowserProps) {
-  const schema = useQuery(schemaQuery(teamId))
+  const schema = useQuery({ ...schemaQuery(teamId), select: (answer) => answer.tables })
   const [search, setSearch] = useState('')
   const settled = useSettled(search.trim().toLowerCase())
   const { data: tables, error } = schema

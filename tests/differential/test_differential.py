@@ -23,7 +23,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import check
 import compare
-from broad import Broad
+from broad import Broad, point_of
 import collect
 from collect import Gone, Run, Side, load, save, tidy
 from diff import judge, recognised
@@ -541,6 +541,134 @@ class WideTest(unittest.TestCase):
         self.assertTrue(self.differences([{"label": "a", "data": None}], [{"label": "a", "data": []}]))
         self.assertTrue(self.differences([{"label": "a", "count": None}], [{"label": "a", "count": 0}]))
 
+    def test_lost_hour(self):
+        """1 November in New York: 01:00 comes twice."""
+        dates = [f"2026-11-0{day}T{hour}:00:00-0{offset}:00" for day, hour, offset in
+                 [(1, "00", 4), (1, "01", 4), (1, "01", 5), (1, "02", 5), (1, "03", 5)]]
+        def table(dates, numbers, value="Chrome"):
+            return [{"breakdown_value": value, "date": date, "label": f"Hour {place}", "values": [{"count": number, "label": "Hour 0"}]}
+                    for place, (date, number) in enumerate(zip(dates, numbers))]
+        ours = table(dates, [1, 2, 3, 4, 5])
+        theirs = table([*dates[:2], *dates[3:]], [1, 2, 3, 4])
+        self.assertTrue(compare.is_lost_hour(theirs, ours))
+        self.assertTrue(compare.is_lost_hour(theirs + table([*dates[:2], *dates[3:]], [0] * 4, "Edge"), ours + table(dates, [0] * 5, "Edge")))
+        wrong = {
+            "a number": (table([*dates[:2], *dates[3:]], [1, 2, 3, 9]), ours),
+            "a date before that hour": (table([dates[1], *dates[1:2], *dates[3:]], [1, 2, 3, 4]), ours),
+            "a date after it": (table([*dates[:2], dates[3], dates[3]], [1, 2, 3, 4]), ours),
+            "two rows more": (theirs[:3], ours),
+            "as many rows": (table(dates, [1, 2, 3, 4, 9]), ours),
+            "one row less": (ours, theirs),
+            "another browser": (table([*dates[:2], *dates[3:]], [1, 2, 3, 4], "Edge"), ours),
+            "a night like any other": (table(["2026-11-05T00:00:00-05:00"], [1]), table(["2026-11-05T00:00:00-05:00", "2026-11-05T01:00:00-05:00"], [1, 2])),
+            "days": ([{**row, "label": "Day 0"} for row in theirs], [{**row, "label": "Day 0"} for row in ours]),
+            "no rows": ([], ours),
+        }
+        for name, sides in wrong.items():
+            with self.subTest(name):
+                self.assertFalse(compare.is_lost_hour(*sides))
+
+    def test_only_zeros(self):
+        def table(value, *numbers, **more):
+            return [{"breakdown_value": value, "date": "2026-10-20", "label": f"Day {place}", "values": [{"count": number, "label": "Day 0", **more}]}
+                    for place, number in enumerate(numbers)]
+        some = table("Chrome", 1.0, 2.0)
+        self.assertTrue(compare.has_only_more_zeros(table("Edge", 0.0, 0.0), []))
+        self.assertTrue(compare.has_only_more_zeros(some + table("Edge", 0.0, 0.0), some))
+        wrong = {
+            "one number": (table("Edge", 0.0, 1.0), []),
+            "a sum": (table("Edge", 0.0, aggregation_value=0.5), []),
+            "the others": (table(compare.OTHER, 0.0, 0.0), []),
+            "no breakdown": ([{key: one for key, one in row.items() if key != "breakdown_value"} for row in table("", 0.0)], []),
+            "what both have": (table("Chrome", 1.0, 3.0) + table("Edge", 0.0), some),
+            "nothing more": (some, some),
+            "more in ours": ([], table("Edge", 0.0)),
+            "a table without cells": ([{"breakdown_value": "Edge", "values": []}], []),
+        }
+        for name, sides in wrong.items():
+            with self.subTest(name):
+                self.assertFalse(compare.has_only_more_zeros(*sides))
+
+    def test_ranked_by_all(self):
+        def table(value, *numbers):
+            return [{"breakdown_value": value, "date": f"2026-10-2{place}", "label": f"Day {place}", "values": [{"count": number, "label": "Day 0"}]}
+                    for place, number in enumerate(numbers)]
+        def tables(**numbers):
+            return [row for value, some in numbers.items() for row in table(compare.OTHER if value == "other" else value, *some)]
+        # Edge began as often as Safari, and Firefox most often.
+        full = tables(Safari=[2, 1], Chrome=[4, 0], Edge=[1, 2], Firefox=[4, 1])
+        theirs = tables(Safari=[2, 1], Chrome=[4, 0], other=[5, 3])
+        ours = tables(Firefox=[4, 1], Chrome=[4, 0], other=[3, 3])
+        in_order = tables(Firefox=[4, 1], Chrome=[4, 0], Edge=[1, 2], Safari=[2, 1])
+        self.assertTrue(compare.is_ranked_by_all(theirs, ours, full))
+        self.assertTrue(compare.is_ranked_by_all(full, in_order, full))
+        limited = {
+            "Edge instead of Firefox with a right sum": tables(Edge=[1, 2], Chrome=[4, 0], other=[6, 2]),
+            "the right ones in another order": tables(Chrome=[4, 0], Firefox=[4, 1], other=[3, 3]),
+            "Firefox with other numbers and a right sum": tables(Firefox=[4, 2], Chrome=[4, 0], other=[3, 2]),
+            "a browser of both": tables(Firefox=[4, 1], Chrome=[3, 0], other=[4, 3]),
+            "a sum": tables(Firefox=[4, 1], Chrome=[4, 0], other=[3, 4]),
+            "a table more": tables(Firefox=[4, 1], Chrome=[4, 0], Edge=[1, 2], other=[2, 1]),
+            "a table less": tables(Firefox=[4, 1], other=[7, 3]),
+            "without the others": tables(Firefox=[4, 1], Chrome=[4, 0], Safari=[2, 1]),
+            "the others first": tables(other=[3, 3], Firefox=[4, 1], Chrome=[4, 0]),
+            "a date": [{**row, "date": "2026-10-25"} for row in ours],
+            "no rows": [],
+        }
+        ordered = {
+            "a wrong order": tables(Firefox=[4, 1], Chrome=[4, 0], Safari=[2, 1], Edge=[1, 2]),
+            "a number": tables(Firefox=[4, 1], Chrome=[4, 0], Edge=[1, 2], Safari=[2, 0]),
+            "numbers of each other": tables(Firefox=[4, 1], Chrome=[4, 0], Edge=[2, 1], Safari=[1, 2]),
+        }
+        for a, cases in ((theirs, limited), (full, ordered)):
+            for name, b in cases.items():
+                with self.subTest(name):
+                    self.assertFalse(compare.is_ranked_by_all(a, b, full))
+        self.assertFalse(compare.is_ranked_by_all(theirs, ours, None))
+
+        # The same in the whole comparison, where the answer with all has its own name.
+        rule = '[[accept]]\npath = "random/{}/rows"\nranked_by_all = "all"\nreason = "only for this test, long enough"\n'
+        rules = compare.Accepted(rule.format("limit") + rule.format("all"))
+        meta = {"seed": 1, "events": 1, "namespace": "r~", "sections": ["random"]}
+        def failures(b, name="limit"):
+            sides = [{"limit": {"rows": theirs}, "all": {"rows": full}, "days": {"rows": theirs}}, {"limit": {"rows": ours}, "all": {"rows": in_order}, "days": {"rows": theirs}}]
+            sides[1][name] = {"rows": b}
+            return compare.compare(*({"meta": meta, "random": side} for side in json.loads(json.dumps(sides))), rules)[0]
+        self.assertEqual(failures(ours), [])
+        self.assertTrue(failures(limited["Edge instead of Firefox with a right sum"]))
+        self.assertTrue(failures(ordered["a wrong order"], "all"))
+        self.assertTrue(failures(ours, "days"), "a question without a rule")
+
+    def test_only_our_counted_answer(self):
+        rule = '[[accept]]\npath = "people/x/people"\nours = "{}"\nreason = "only for this test, long enough"\n'
+        meta = {"seed": 1, "events": 1, "namespace": "r~", "sections": ["people"]}
+
+        def failures(b, name="x"):
+            sides = [{"meta": meta, "people": {name: {"people": people}}} for people in (["a", "b", "c"], b)]
+            return compare.compare(*sides, compare.Accepted(rule.format(compare.fingerprint(["a", "b"]))))[0]
+        self.assertEqual(failures(["a", "b"]), [])
+        for other in (["a"], ["b", "a"], ["a", "c"], [], ["a", "b", "b"]):
+            self.assertTrue(failures(other), other)
+        self.assertTrue(failures(["a", "b"], "y"), "a question without a rule")
+        self.assertEqual(compare.fingerprint([{"n": 0.1 + 0.2, "m": 1}]), compare.fingerprint([{"m": 1.0, "n": 0.3}]))
+        self.assertNotEqual(compare.fingerprint([1]), compare.fingerprint([1.0001]))
+        with self.assertRaisesRegex(ValueError, "rows or people"):
+            compare.Accepted(rule.replace("x/people", "x/count").format("0"))
+
+    def test_people_of_a_refused_question(self):
+        meta = {"seed": 1, "events": 1, "namespace": "r~", "sections": ["random", "people"]}
+        ours = {"meta": meta, "random": {"x": {"rows": [1]}}, "people": {"x": {"people": ["a"]}}}
+        refused = {"meta": meta, "random": {"x": {"refused": "400"}}, "people": {}}
+        failures, _, notes = compare.compare(refused, ours)
+        self.assertEqual(failures, [])
+        self.assertIn("for x", " ".join(notes))
+        self.assertTrue(compare.compare({**refused, "random": {"x": {"rows": [1]}}}, ours)[0], "only the list is missing")
+        self.assertTrue(compare.compare(ours, {**ours, "people": {}})[0], "ours is missing")
+
+    def test_an_order_without_numbers_is_seen(self):
+        rows = [{"breakdown_value": "a", "values": 1}, {"breakdown_value": "b", "values": 2}]
+        self.assertTrue(self.differences(rows, rows[::-1], ""))
+
     def test_within_and_more(self):
         rule = '[[accept]]\npath = "random/*/rows/*/{}"\nreason = "only for this test, long enough"\n{}'
         near = rule.format("count", "within = 1e-6")
@@ -615,12 +743,38 @@ class PartsTest(unittest.TestCase):
         self.assertEqual(broad.behind({"source": query, "funnelStep": -2, "funnelStepBreakdown": 5})["point"],
                          {"funnelStep": -2, "funnelStepBreakdown": "cohort payers"})
 
+    def test_people_of_the_previous_period_and_sessions(self):
+        rows = [{"compare_label": name, "order": 0, "days": days, "data": data} for name, days, data in (
+            ("current", ["2026-10-08", "2026-10-09"], [1, 2]), ("previous", ["2026-10-01", "2026-10-02"], [9, 3]))]
+        point = point_of({"kind": "TrendsQuery"}, rows)
+        self.assertEqual((point["compare"], point["day"]), ("previous", "2026-10-08"))
+        self.stop_at = 0
+        broad = Broad(self.make(), {"b": "7", "a": "7"})
+        broad.without_profile = {}
+        broad.ask = lambda _: {"results": [[{"session_id": "s1"}], [{"id": "7"}]]}
+        self.assertEqual(broad.behind({"source": {"kind": "FunnelsQuery"}})["people"], ["a", "s1"])
+
+    def test_only_some_questions(self):
+        self.stop_at = 0
+        broad = Broad(self.make(), {})
+        broad.only = {"b"}
+        broad.block = lambda block, _: (dict.fromkeys(block, 1), {})
+        self.assertEqual(broad.all("wide utc", {"a": {}, "b": {}})[0], {"b": 1})
+        self.assertEqual(broad.all("web utc", {"a": {}})[0], {})
+
     def test_parts_of_another_recording(self):
         self.stop_at = 0
         self.assertIsNone(self.make().run("load"))
         self.assertEqual(self.asked, [])
         with self.assertRaisesRegex(RuntimeError, "another users"):
             self.make(users=3).run()
+        run = self.make()
+        loaded = {"meta": {**run.identity(), "definitions": {}}, "sent_at": [], "missing": run.traffic.n}
+        run.count = lambda: 0
+        with self.assertRaisesRegex(RuntimeError, "another definitions"):
+            run.go_on_from(loaded)
+        with mock.patch.dict(os.environ, QUESTIONS="a"), self.assertRaisesRegex(RuntimeError, "has 0 of"):
+            run.go_on_from(loaded)
 
     def test_an_error_is_asked_again(self):
         parts = collect.Parts(self.folder)

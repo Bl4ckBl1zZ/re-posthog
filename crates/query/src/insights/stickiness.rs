@@ -94,7 +94,14 @@ impl Stickiness {
     }
 
     /// `actor_id` and `active`, the number of intervals in which they did it.
-    fn actors(&self, insight: &Insight<'_>, series: &Node, range: &Range) -> Result<Query, Error> {
+    /// `current` is `range`, or for the period before, the one that it is compared with.
+    fn actors(
+        &self,
+        insight: &Insight<'_>,
+        series: &Node,
+        range: &Range,
+        current: &Range,
+    ) -> Result<Query, Error> {
         let target = insight.target;
         let time = || field(["timestamp"]);
         let group = match (series.math.as_deref(), series.math_group_type_index) {
@@ -108,19 +115,25 @@ impl Stickiness {
         };
         let interval: Expr = match self.settings.interval_count {
             None => range.place(range.align(range.from), time())?,
-            // Counted back from the end, so that the last one is whole.
+            // Counted back from the end, so that the last one is whole. As in PostHog, also
+            // the period before is counted from the end of the current one.
             Some(count) => {
                 let zone: Expr = range.clock.timezone.name().into();
                 let local = |time: Expr| call("toTimeZone", [time, zone.clone()]);
                 let unit = range.unit().into();
-                let age = call("age", [unit, local(time()), local(range.end().into())]);
+                let age = call("age", [unit, local(time()), local(current.end().into())]);
                 call("intDiv", [age, count.into()])
             }
         };
         let criteria = self.settings.stickiness_filter.as_ref();
         let criteria = criteria.and_then(|filter| filter.stickiness_criteria.as_ref());
+        let last = match self.settings.interval_count {
+            None => range.to,
+            Some(_) => range.to.max(current.to),
+        };
         let places = Range {
             days_of_week: None,
+            to: last,
             ..range.clone()
         };
         let places = places.buckets().map_err(wrong)?.len();
@@ -191,7 +204,9 @@ pub(super) async fn run(insight: &Insight<'_>, node: &Value) -> Result<QueryResp
                 call("count", []).named("people"),
             ])
             .from_query(
-                stickiness.actors(insight, series, period).map_err(hogql)?,
+                stickiness
+                    .actors(insight, series, period, &periods[0].0)
+                    .map_err(hogql)?,
                 "actors",
             )
             .group_by([field(["active"])])
@@ -268,7 +283,9 @@ pub(super) async fn actors(
         .find(|(_, previous)| *previous == is_previous);
     let (period, _) = period.ok_or_else(|| bad("The insight does not compare periods."))?;
     let mut query = select([field(["actor_id"]).named("actor_id")]).from_query(
-        stickiness.actors(insight, series, period).map_err(hogql)?,
+        stickiness
+            .actors(insight, series, period, &periods[0].0)
+            .map_err(hogql)?,
         "actors",
     );
     if let Some(day) = chosen.day() {

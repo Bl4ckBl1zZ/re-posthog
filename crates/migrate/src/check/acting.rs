@@ -27,21 +27,33 @@ async fn counted(
 pub async fn acting(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     let mut waiting: BTreeMap<&str, i64> = BTreeMap::new();
 
+    // Those of alerts and issues are copied, so they are not among the lost ones.
+    let filters = if ctx.schema.has("posthog_hogfunction", "filters") {
+        "coalesce(filters::text, '')"
+    } else {
+        "''"
+    };
+    let sql = format!(
+        "SELECT CASE WHEN coalesce(type, 'destination') = 'destination' THEN coalesce(template_id, '') \
+         WHEN type = 'internal_destination' AND ({filters} LIKE '%$insight_alert_%' \
+             OR {filters} LIKE '%$error_tracking_issue_%') THEN coalesce(template_id, '') \
+         ELSE '=' || type END, count(*) FROM posthog_hogfunction \
+         WHERE enabled AND NOT deleted AND type IS DISTINCT FROM 'transformation' \
+         GROUP BY 1 ORDER BY 1 LIMIT 1000"
+    );
     let functions = counted(
         ctx,
         section,
         "posthog_hogfunction",
         &["type", "template_id", "enabled", "deleted"],
-        "SELECT CASE WHEN coalesce(type, 'destination') = 'destination' THEN coalesce(template_id, '') \
-         ELSE '=' || type END, count(*) FROM posthog_hogfunction \
-         WHERE enabled AND NOT deleted AND type IS DISTINCT FROM 'transformation' \
-         GROUP BY 1 ORDER BY 1 LIMIT 1000",
+        &sql,
     )
     .await?;
     for (kind, count) in functions {
         let kind = kind.unwrap_or_default();
         if kind == "=internal_destination" {
-            let reason = "tell of things inside PostHog. Only those of alerts are copied";
+            let reason =
+                "tell of things inside PostHog other than alerts and issues. They are not copied";
             section.warn("destinations", "internal", reason, count);
         } else if kind.starts_with('=') {
             let reason = "run in the browser of visitors or elsewhere, and are not copied";

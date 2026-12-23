@@ -194,12 +194,9 @@ async fn modes(
                 }
             }
             _ => {
-                section.block(
-                    "projects",
-                    &item,
-                    "has an unknown mode for person properties",
-                    1,
-                );
+                let reason = "has an unknown mode for person properties. Numbers with filters on \
+                              persons can differ";
+                section.warn("projects", &item, reason, 1);
                 "unknown"
             }
         };
@@ -475,7 +472,9 @@ pub async fn rights(ctx: &Ctx<'_>, section: &mut Section) -> Result<Rights, Chec
 pub async fn access(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     let unknown = "level NOT IN (1, 8, 15)";
     let unknown = ctx.found("posthog_organizationmembership", unknown).await?;
-    section.block("access", "", "memberships with an unknown level", unknown);
+    let reason =
+        "memberships with an unknown level. Give these members another level at the source";
+    section.block("access", "", reason, unknown);
 
     let Rights {
         teams,
@@ -491,7 +490,8 @@ pub async fn access(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
     }
     for (team, users) in &by_team {
         let reason = "is closed to members who may use another environment of the same project. \
-                      The new instance has one member list per project, so they would see it";
+                      The new instance has one member list per project, so they would see it. \
+                      Move it into a project of its own, or accept that they see it";
         section.block(
             "access",
             &format!("environment {team}"),
@@ -529,6 +529,9 @@ pub async fn access(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
     organisation_limits(ctx, section).await
 }
 
+const UNKNOWN_LEVEL: &str = "unknown access level, so people could get more rights than today. Set \
+                             this rule again at the source, or remove it";
+
 fn judge_rules(section: &mut Section, rules: &[Rule]) {
     for rule in rules {
         // The whole rule: a change makes it another one, which nobody has accepted.
@@ -542,7 +545,7 @@ fn judge_rules(section: &mut Section, rules: &[Rule]) {
         if rule.resource == "project" {
             if project_level(&rule.level).is_none() {
                 let item = format!("{environment}, project, level {}", rule.level);
-                section.block("access", &item, "unknown access level", this);
+                section.block("access", &item, UNKNOWN_LEVEL, this);
             }
             if rule.role.is_none() && rule.member.is_none() && rule.level == "member" {
                 let reason = "every member of the organisation may enter, by a rule and not only \
@@ -551,12 +554,13 @@ fn judge_rules(section: &mut Section, rules: &[Rule]) {
             }
             if rule.role.is_some() {
                 let reason = "roles give access to projects. The new instance has no roles: their \
-                              members of today would be copied, and later changes to a role have no effect";
-                section.block("access", &environment, reason, this);
+                              members of today are copied, and later changes to a role have no effect";
+                section.warn("access", &environment, reason, this);
             }
             if rule.member.is_some() && rule.level == "none" {
                 let reason = "single members are shut out of a project. The new instance can only \
-                              list who may enter";
+                              list who may enter. Make the project private at the source and list \
+                              the members, or accept that these may enter";
                 section.block("access", &environment, reason, this);
             }
             continue;
@@ -576,10 +580,11 @@ fn judge_rules(section: &mut Section, rules: &[Rule]) {
             }
             "none" | "viewer" => {
                 let reason = "rules that keep people from seeing or changing something. The new \
-                              instance has no such rules, so access would widen";
+                              instance has no such rules, so access would widen. Make the project \
+                              private and list who may enter, or accept it";
                 section.block("access", &item, reason, this);
             }
-            _ => section.block("access", &item, "unknown access level", this),
+            _ => section.block("access", &item, UNKNOWN_LEVEL, this),
         }
     }
 }
@@ -592,43 +597,43 @@ async fn old_rules(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErro
             "ee_explicitteammembership",
             "",
             "true",
-            "members of private projects, old form. The new instance has no such rules, so access could widen",
+            "members of private projects, old form. The new instance has no such rules, so access could widen. Look at each, and accept it if that is fine",
         ),
         rule(
             "ee_dashboardprivilege",
             "",
             "true",
-            "rights on single dashboards, old form. The new instance has no such rules, so access could widen",
+            "rights on single dashboards, old form. The new instance has no such rules, so access could widen. Look at each, and accept it if that is fine",
         ),
         rule(
             "ee_featureflagroleaccess",
             "",
             "true",
-            "rights of roles on flags, old form. The new instance has no such rules, so access could widen",
+            "rights of roles on flags, old form. The new instance has no such rules, so access could widen. Look at each, and accept it if that is fine",
         ),
         rule(
             "ee_organizationresourceaccess",
             "",
             "access_level < 37",
-            "limits for flags and other resources, old form. The new instance has no such rules, so access could widen",
+            "limits for flags and other resources, old form. The new instance has no such rules, so access could widen. Look at each, and accept it if that is fine",
         ),
         rule(
             "access_control_propertyaccesscontrol",
             "",
             "true",
-            "properties hidden from some people. The new instance has no such rules, so access could widen",
+            "properties hidden from some people. The new instance has no such rules, so access could widen. Look at each, and accept it if that is fine",
         ),
         rule(
             "posthog_dashboard",
             "restriction_level",
             "NOT deleted AND restriction_level > 21",
-            "dashboards that only some may edit, old form. The new instance has no such rules, so access could widen",
+            "dashboards that only some may edit, old form. The new instance has no such rules, so access could widen. Look at each, and accept it if that is fine",
         ),
         rule(
             "posthog_team",
             "access_control",
             "access_control",
-            "private projects, old form. The new instance has no such rules, so access could widen",
+            "private projects, old form. The new instance has no such rules, so access could widen. Look at each, and accept it if that is fine",
         ),
     ];
     look(ctx, section, &list).await
@@ -655,42 +660,57 @@ fn rule(
 async fn organisation_limits(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     const TABLE: &str = "posthog_organization";
     let list = [
-        rule(
-            TABLE,
-            "members_can_invite",
-            "members_can_invite = false",
-            "members may not invite others. The new instance has no such switch",
-        ),
-        rule(
-            TABLE,
-            "members_can_create_projects",
-            "members_can_create_projects = false",
-            "members may not make projects. The new instance has no such switch",
-        ),
+        // At the new instance only admins may do both. So nobody gets more rights, but some
+        // members lose one.
+        Look {
+            severity: Severity::Warning,
+            ..rule(
+                TABLE,
+                "members_can_create_projects",
+                "members_can_create_projects",
+                "every member may make projects. At the new instance only admins and owners may",
+            )
+        },
+        Look {
+            severity: Severity::Info,
+            ..rule(
+                TABLE,
+                "members_can_invite",
+                "members_can_invite IS DISTINCT FROM false",
+                "every member may invite others. At the new instance only admins and owners may",
+            )
+        },
         rule(
             TABLE,
             "members_can_use_personal_api_keys",
             "members_can_use_personal_api_keys = false",
-            "members may not use personal API keys. The new instance has no such switch",
+            "members may not use personal API keys. The new instance has no such switch, so they could. \
+             Accept it if that is fine",
         ),
         rule(
             TABLE,
             "members_can_see_org_members",
             "members_can_see_org_members = false",
-            "members may not see each other. The new instance has no such switch",
+            "members may not see each other. The new instance has no such switch, so they would. Accept \
+             it if that is fine",
         ),
         rule(
             TABLE,
             "allow_publicly_shared_resources",
             "allow_publicly_shared_resources = false",
-            "public links are off. The new instance has no such switch",
+            "public links are off. The new instance has no such switch, so links that exist would work \
+             again. Remove them at the source, or accept it",
         ),
-        rule(
-            TABLE,
-            "enforce_verified_domains",
-            "enforce_verified_domains",
-            "only addresses of verified domains may join. The new instance has no such switch",
-        ),
+        Look {
+            severity: Severity::Warning,
+            ..rule(
+                TABLE,
+                "enforce_verified_domains",
+                "enforce_verified_domains",
+                "only addresses of verified domains may join. The new instance has no such switch: \
+                 there people join when an admin invites them",
+            )
+        },
     ];
     look(ctx, section, &list).await
 }
@@ -822,7 +842,7 @@ pub async fn sign_in(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
         let forced = "coalesce(sso_enforcement, '') <> ''";
         let forced = ctx.found("posthog_organizationdomain", forced).await?;
         let reason = "domains whose users must sign in with SSO. It is not enforced there, so a \
-                      password would be enough";
+                      password would be enough. Make sure that these users have none, or accept it";
         section.block("access", "posthog_organizationdomain", reason, forced);
     }
     second_factor(ctx, section).await?;
@@ -891,8 +911,8 @@ async fn second_factor(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Check
         let odd = "confirmed AND (step <> 30 OR digits <> 6 OR t0 <> 0)";
         if ctx.schema.has("otp_totp_totpdevice", "digits") {
             let odd = ctx.found("otp_totp_totpdevice", odd).await?;
-            let reason =
-                "second factors with unusual settings, which the new instance does not know";
+            let reason = "second factors with unusual settings, which the new instance does not know. Their \
+                 codes would be refused: let these users set up theirs again first";
             section.block("users", "otp_totp_totpdevice", reason, odd);
         }
         if ctx.schema.has("otp_totp_totpdevice", "drift") {

@@ -13,7 +13,7 @@ use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
 use app_core::jobs::{JobError, JobHandler, NewJob};
-use app_core::outgoing::client;
+use app_core::network::{Client, PRIVATE, Redirects, is_refused};
 use app_core::secrets::Secrets;
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -21,9 +21,11 @@ use chrono::{DateTime, Utc};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use object_store::aws::{AmazonS3, AmazonS3Builder};
-use object_store::client::{HttpClient, HttpConnector};
+use object_store::client::{
+    HttpClient, HttpConnector, HttpError, HttpErrorKind, HttpRequest, HttpResponse, HttpService,
+};
 use object_store::path::Path;
-use object_store::{ClientOptions, ObjectStoreExt as _, WriteMultipart};
+use object_store::{ClientOptions, ObjectStoreExt as _, RetryConfig, WriteMultipart};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -37,6 +39,7 @@ const TIMEOUT: Duration = Duration::from_secs(2 * 3600);
 const QUERY_SECONDS: u64 = 300;
 pub const PART_ROWS: u64 = 500_000;
 const PART: usize = 8 << 20;
+const ABORT: Duration = Duration::from_secs(3);
 /// Time for events that were received at the end of the hour to get into the log.
 const MARGIN: chrono::Duration = chrono::Duration::seconds(60);
 const MOST_ATTEMPTS: i32 = 8;
@@ -120,19 +123,21 @@ pub fn floor(time: DateTime<Utc>, interval: &str) -> DateTime<Utc> {
 }
 
 /// Refuses private addresses, like all requests to places that users choose.
-#[derive(Debug)]
-struct Guarded {
-    allow_private: bool,
-}
+#[derive(Debug, Clone)]
+struct Guarded(Client);
 
 impl HttpConnector for Guarded {
     fn connect(&self, _options: &ClientOptions) -> object_store::Result<HttpClient> {
-        let client = client(self.allow_private, Duration::from_secs(300));
-        let client = client.map_err(|error| object_store::Error::Generic {
-            store: "S3",
-            source: Box::new(error),
-        })?;
-        Ok(HttpClient::new(client))
+        Ok(HttpClient::new(self.clone()))
+    }
+}
+
+#[async_trait]
+impl HttpService for Guarded {
+    async fn call(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        let refused = |why: String| HttpError::new_boxed(HttpErrorKind::InvalidRequest, why.into());
+        let (client, _) = self.0.to(&request.uri().to_string()).map_err(refused)?;
+        client.call(request).await
     }
 }
 
@@ -142,10 +147,12 @@ pub fn store(
     credentials: &Credentials,
 ) -> Result<AmazonS3, String> {
     let endpoint = export.endpoint.as_deref();
-    let allow_private = context.config.allow_private_network;
+    let network = context.config.network();
     if let Some(endpoint) = endpoint {
-        app_core::outgoing::check_url(endpoint, allow_private)?;
+        network.check(endpoint)?;
     }
+    let client = network.client(Duration::from_secs(300), Redirects::Refused);
+    let client = client.map_err(|_| "This server cannot send requests now.".to_owned())?;
     let is_plain = endpoint.is_some_and(|endpoint| endpoint.starts_with("http://"));
     let mut builder = AmazonS3Builder::new()
         .with_bucket_name(&export.bucket)
@@ -153,7 +160,13 @@ pub fn store(
         .with_access_key_id(&credentials.access_key_id)
         .with_secret_access_key(&credentials.secret_access_key)
         .with_allow_http(is_plain)
-        .with_http_connector(Guarded { allow_private });
+        .with_http_connector(Guarded(client))
+        // The job tries the whole file again.
+        .with_retry(RetryConfig {
+            max_retries: 4,
+            retry_timeout: Duration::from_secs(60),
+            ..RetryConfig::default()
+        });
     if let Some(endpoint) = endpoint {
         builder = builder
             .with_endpoint(endpoint)
@@ -166,12 +179,8 @@ pub fn store(
 /// its signature.
 pub fn describe(error: &object_store::Error) -> String {
     use object_store::Error;
-    let mut cause: Option<&dyn std::error::Error> = Some(error);
-    while let Some(inner) = cause {
-        if inner.to_string() == app_core::outgoing::PRIVATE {
-            return app_core::outgoing::PRIVATE.into();
-        }
-        cause = inner.source();
+    if is_refused(error) {
+        return PRIVATE.into();
     }
     let code = |text: &str| {
         let start = text.find("<Code>")? + 6;
@@ -334,14 +343,11 @@ impl JobHandler for Run {
     ) -> Result<(), JobError> {
         let id = payload["run"].as_i64();
         let id = id.ok_or_else(|| JobError::Fatal("payload".into()))?;
-        match stop.run_until_cancelled(run(context, id)).await {
-            Some(result) => result,
-            None => Err(retry("stopped")),
-        }
+        run(context, id, &stop).await
     }
 }
 
-async fn run(context: &Context, id: i64) -> Result<(), JobError> {
+async fn run(context: &Context, id: i64, stop: &CancellationToken) -> Result<(), JobError> {
     let postgres = &context.postgres;
     let started: Option<(Uuid, DateTime<Utc>, DateTime<Utc>, i32)> = sqlx::query_as(
         "UPDATE batch_export_runs SET status = 'running', attempts = attempts + 1
@@ -363,7 +369,7 @@ async fn run(context: &Context, id: i64) -> Result<(), JobError> {
     let Some(export) = export else {
         return Ok(());
     };
-    let error = match write(context, &export, from, to, PART_ROWS).await {
+    let error = match write(context, &export, from, to, PART_ROWS, stop).await {
         Ok(written) => {
             COUNTERS.done.fetch_add(1, Relaxed);
             sqlx::query(
@@ -381,6 +387,17 @@ async fn run(context: &Context, id: i64) -> Result<(), JobError> {
         }
         Err(error) => error,
     };
+    if stop.is_cancelled() {
+        // It is not to blame for that.
+        sqlx::query(
+            "UPDATE batch_export_runs SET status = 'waiting', attempts = attempts - 1 WHERE id = $1",
+        )
+        .bind(id)
+        .execute(postgres)
+        .await
+        .map_err(retry)?;
+        return Err(retry("stopped"));
+    }
     COUNTERS.failed.fetch_add(1, Relaxed);
     let is_last = attempts >= MOST_ATTEMPTS;
     sqlx::query(
@@ -485,6 +502,10 @@ fn unreadable(export: &Export, error: &app_core::clickhouse::Error) -> String {
     "The events could not be read. It is tried again.".to_owned()
 }
 
+fn stopped() -> String {
+    "The server stopped.".to_owned()
+}
+
 /// Parquet files cannot be joined, so each part becomes a file. The parts of a JSON file
 /// follow each other in one.
 pub async fn write(
@@ -493,13 +514,14 @@ pub async fn write(
     from: DateTime<Utc>,
     to: DateTime<Utc>,
     part_rows: u64,
+    stop: &CancellationToken,
 ) -> Result<Written, String> {
     let credentials = Credentials::open(&context.secrets, export)?;
     let store = store(context, export, &credentials)?;
     let name = file_name(export, from, to);
-    let (parts, rows) = parts(context, export, (from, to), part_rows)
-        .await
-        .map_err(|error| unreadable(export, &error))?;
+    let parts = parts(context, export, (from, to), part_rows);
+    let parts = stop.run_until_cancelled(parts).await.ok_or_else(stopped)?;
+    let (parts, rows) = parts.map_err(|error| unreadable(export, &error))?;
     let mut file = name.clone();
     let mut bytes = 0;
     if export.format == "parquet" {
@@ -508,13 +530,13 @@ pub async fn write(
                 0 => name.clone(),
                 _ => part_name(&name, index + 1),
             };
-            bytes += write_file(context, export, &store, &name, &[*part]).await?;
+            bytes += write_file(context, export, &store, &name, &[*part], stop).await?;
         }
         if parts.len() > 1 {
             file = format!("{name} and {} more", parts.len() - 1);
         }
     } else {
-        bytes = write_file(context, export, &store, &name, &parts).await?;
+        bytes = write_file(context, export, &store, &name, &parts, stop).await?;
     }
     Ok(Written { rows, bytes, file })
 }
@@ -532,19 +554,24 @@ async fn write_file(
     store: &AmazonS3,
     name: &str,
     parts: &[Span],
+    stop: &CancellationToken,
 ) -> Result<u64, String> {
     let path = Path::parse(name).map_err(|_| "The folder is not valid.".to_owned())?;
     let upload = store.put_multipart(&path).await;
     let upload = upload.map_err(|error| describe(&error))?;
-    // Aborts by itself only when it is told to, so every way out does that.
+    // Parts of a file that is never finished stay in the store, and cost money. An upload
+    // aborts only when it is told to, so every way out does that.
     let mut upload = WriteMultipart::new_with_chunk_size(upload, PART);
-    match fill(context, export, &mut upload, parts).await {
+    let filled = stop.run_until_cancelled(fill(context, export, &mut upload, parts));
+    let filled = filled.await.unwrap_or_else(|| Err(stopped()));
+    match filled {
         Ok(bytes) => {
             upload.finish().await.map_err(|error| describe(&error))?;
             Ok(bytes)
         }
         Err(error) => {
-            let _ = upload.abort().await;
+            // A server that stops has only some seconds.
+            let _ = tokio::time::timeout(ABORT, upload.abort()).await;
             Err(error)
         }
     }

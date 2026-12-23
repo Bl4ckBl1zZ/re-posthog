@@ -112,6 +112,17 @@ export interface Usage {
   writtenMb: number;
 }
 
+/** What the sampler and the generator need of a stack. */
+export interface Running {
+  /** Without a proxy in between, for load. */
+  readonly directUrl: string;
+  /** Zeroes while the service is down. */
+  usage(service: Service): Usage;
+  pressure(kind: "cpu" | "memory" | "io"): number;
+  outOfMemoryKills(): number;
+  diskMb(service: Service): Promise<number>;
+}
+
 const dir = join(LANE_DIR, "stack");
 /** Below it, one mounted disk for each service. */
 const mount = join(dir, "disk");
@@ -125,7 +136,7 @@ const address = (last: number) => `10.211.${Math.floor(PORT / 100) % 256}.${last
 const addresses = { postgres: address(2), clickhouse: address(3), app: address(132) };
 const inNetwork = { web: { app: addresses.app }, data: { ...addresses, app: address(4) } };
 
-export class Stack {
+export class Stack implements Running {
   /** Without a proxy in between, for load. */
   readonly directUrl = `http://${addresses.app}:8000`;
   /** On localhost, which browsers treat as secure. */

@@ -254,8 +254,7 @@ fn apply(
     if let Some(endpoint) = input.endpoint {
         let endpoint = endpoint.trim().trim_end_matches('/').to_owned();
         if !endpoint.is_empty() {
-            let checked =
-                app_core::outgoing::check_url(&endpoint, context.config.allow_private_network);
+            let checked = context.config.network().check(&endpoint);
             checked.map_err(|detail| ApiError::invalid("endpoint", detail))?;
         }
         export.endpoint = Some(endpoint).filter(|endpoint| !endpoint.is_empty());

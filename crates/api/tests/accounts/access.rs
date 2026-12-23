@@ -3,6 +3,7 @@
 use app_core::auth::{Authorizer as _, Level, Scope};
 use app_core::error::ApiError;
 use app_core::ids::{ProjectId, TeamId};
+use axum::body::Body;
 use axum::http::{HeaderMap, header};
 use serde_json::json;
 
@@ -407,4 +408,41 @@ async fn expired_credentials_and_other_schemes() {
     };
     assert_eq!(with("Basic dTpw").await, 200);
     assert_eq!(with("Bearer phx_wrong").await, 401);
+}
+
+/// Handlers read the whole body, and make many times its size of it, before they look at
+/// the key.
+#[tokio::test]
+async fn strangers_cannot_send_much() {
+    let server = Server::new(false).await;
+    let person = server.person().await;
+    let body = |size: usize| format!("{{\"query\":[{}0]}}", "0,".repeat(size / 2));
+    let post = |who: &As, path: &str, body: String, is_known: bool| {
+        let mut request = server.request(who, "POST", path);
+        let json = "application/json".parse().unwrap();
+        request.headers_mut().insert(header::CONTENT_TYPE, json);
+        *request.body_mut() = match is_known {
+            true => Body::from(body),
+            // In parts, without the size.
+            false => Body::from_stream(futures::stream::iter([Ok::<_, std::io::Error>(body)])),
+        };
+        server.send(request)
+    };
+    let wrong = As::Key("phx_wrong".into());
+    for path in ["/api/environments/1/query/", "/api/login/", "/mcp"] {
+        for who in [&As::Nobody, &wrong] {
+            let answer = post(who, path, body(100_000), true).await;
+            assert_eq!(answer.status, 401, "{path} {who:?}");
+            let answer = post(who, path, body(100_000), false).await;
+            assert!(answer.status.is_client_error(), "{path} {who:?}");
+        }
+    }
+    for (size, expected) in [(1000, "required"), (100_000, "parse_error")] {
+        let answer = post(&As::Nobody, "/api/login/", body(size), false).await;
+        assert_eq!(answer.code(), expected);
+    }
+    // Nobody has this project, but the person is known.
+    let path = "/api/environments/1/query/";
+    let answer = post(&person.cookie, path, body(100_000), true).await;
+    assert_ne!(answer.status, 401);
 }

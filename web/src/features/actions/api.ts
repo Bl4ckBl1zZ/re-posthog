@@ -59,6 +59,26 @@ export const updateAction = (teamId: number, id: number, body: ActionChange) =>
 export const duplicateAction = (teamId: number, id: number) =>
   request<Action>('POST', projectPath(teamId, `actions/${id}/duplicate/`))
 
+export interface MatchingEvent {
+  uuid: string
+  event: string
+  distinct_id: string
+  timestamp: string
+  url: string | null
+  text: string | null
+}
+
+/** Events of the last 7 days that these steps match, saved or not. */
+export const previewQuery = (teamId: number, steps: ActionStep[]) =>
+  queryOptions({
+    queryKey: ['actions', teamId, 'preview', steps],
+    queryFn: ({ signal }) =>
+      request<{ count: number; results: MatchingEvent[] }>('POST', projectPath(teamId, 'actions/preview/'), {
+        body: { steps },
+        signal,
+      }),
+  })
+
 /** One line about a step, for lists. */
 export function describeStep(step: ActionStep): string {
   const parts = [step.event ? step.event : 'any event']

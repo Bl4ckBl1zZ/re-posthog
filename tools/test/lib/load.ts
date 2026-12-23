@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Accounts, Team } from "./seed.ts";
-import type { Stack } from "./stack.ts";
+import type { Running } from "./stack.ts";
 
 const TARGET = join(process.env.CARGO_TARGET_DIR ?? "target", "release");
 
@@ -20,6 +20,8 @@ export interface LoadReport {
   open_events: number;
   acknowledged_replays: number;
   acknowledged_pairs: number;
+  offered_errors: number;
+  acknowledged_errors: number;
   flags_checked: number;
   statuses: Record<string, Record<string, number>>;
   latency_of_200: Record<string, { count: number; p50_ms: number; p95_ms: number; p99_ms: number; max_ms: number }>;
@@ -61,7 +63,7 @@ function tool(name: string, args: Record<string, string | number>, env = {}): Pr
 }
 
 export async function generate(
-  stack: Stack, team: Team, directory: string, seed: number, schedule: Segment[], more: Record<string, string | number> = {},
+  stack: Pick<Running, "directUrl">, team: Team, directory: string, seed: number, schedule: Segment[], more: Record<string, string | number> = {},
 ): Promise<LoadReport> {
   const report = join(directory, "load.json");
   const code = await tool("loadgen", {
@@ -74,7 +76,7 @@ export async function generate(
 
 /** Undefined if the server could not be asked. */
 export async function check(
-  stack: Stack, accounts: Accounts, team: Team, directory: string, seed: number, settle: number, clockSeconds = 0,
+  stack: Pick<Running, "directUrl">, accounts: Accounts, team: Team, directory: string, seed: number, settle: number, clockSeconds = 0,
 ): Promise<CheckReport | undefined> {
   const report = join(directory, "check.json");
   const code = await tool(

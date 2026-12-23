@@ -72,6 +72,7 @@ pub fn definitions(input: &Value) -> app_flags::model::Definitions {
         bucketing_identifier: text(&flag["bucketing_identifier"], "distinct_id"),
         evaluation_contexts: serde_json::from_value(contexts(&flag)).unwrap_or_default(),
         has_encrypted_payloads: false,
+        has_experiment: false,
         filters: flag["filters"].clone(),
         undecodable: None,
     });

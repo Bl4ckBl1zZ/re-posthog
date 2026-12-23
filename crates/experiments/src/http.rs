@@ -11,8 +11,9 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, StatusCode};
-use serde::Deserialize;
+use axum::response::{IntoResponse as _, Response};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use utoipa::{IntoParams, ToSchema};
@@ -20,8 +21,10 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::change::{Copying, Ending, ExperimentChange, Shipping, Work};
+use crate::health::Health;
 use crate::record::{COLUMNS, Experiment, ExperimentView, show};
-use crate::{holdouts, shared_metrics};
+use crate::results::Subject;
+use crate::{history, holdouts, planning, shared_metrics};
 
 const TAG: &str = "experiments";
 
@@ -29,11 +32,21 @@ pub fn routes() -> OpenApiRouter<Context> {
     let mut router = OpenApiRouter::new();
     for endpoints in [
         routes!(list, create),
+        // Before the experiment with an id, since these are no ids.
+        routes!(matching_ids),
+        routes!(bulk_update_tags),
+        routes!(stats),
+        routes!(calculate_running_time),
         routes!(get, update, delete),
         routes!(launch),
         routes!(pause),
         routes!(resume),
         routes!(end),
+        routes!(freeze_exposure),
+        routes!(unfreeze_exposure),
+        routes!(timeseries_results),
+        routes!(recalculate_timeseries),
+        routes!(health),
         routes!(ship_variant),
         routes!(archive),
         routes!(unarchive),
@@ -106,7 +119,7 @@ pub struct ListQuery {
     offset: Option<i64>,
     /// In the name or the key of the flag.
     search: Option<String>,
-    /// `draft`, `running`, `paused`, `stopped` or `all`.
+    /// `draft`, `running`, `paused`, `exposure_frozen`, `stopped` or `all`.
     status: Option<String>,
     /// Without it, archived experiments are left out.
     archived: Option<bool>,
@@ -116,6 +129,73 @@ pub struct ListQuery {
     /// `name`, `created_at`, `updated_at`, `start_date`, `end_date`, `duration`,
     /// `status`, `conclusion` or `created_by`, with `-` for the reverse order.
     order: Option<String>,
+}
+
+/// Which experiments a list is about.
+struct Chosen {
+    /// With `$1` to `$5` for [`bind`].
+    condition: String,
+    creators: Option<Vec<i64>>,
+    search: Option<String>,
+    archived: bool,
+    flag: Option<i64>,
+}
+
+macro_rules! bind {
+    ($query:expr, $access:expr, $chosen:expr) => {
+        $query
+            .bind($access.team.id)
+            .bind($chosen.archived)
+            .bind(&$chosen.search)
+            .bind(&$chosen.creators)
+            .bind($chosen.flag)
+    };
+}
+
+impl Chosen {
+    fn new(query: &ListQuery) -> Result<Self, ApiError> {
+        const FROZEN: &str = "(SELECT f.filters @? '$.groups[*]' AND NOT f.filters @? \
+            '$.groups[*] ? (!(@.exposure_frozen == true))' FROM feature_flags f \
+            WHERE f.id = experiments.feature_flag_id)";
+        const FLAG: &str = "(SELECT f.active FROM feature_flags f \
+            WHERE f.id = experiments.feature_flag_id)";
+        let running = "start_date IS NOT NULL AND end_date IS NULL";
+        let status = match query.status.as_deref().map(str::to_lowercase).as_deref() {
+            None | Some("" | "all") => "true".to_owned(),
+            Some("draft") => "start_date IS NULL".into(),
+            Some("running") => format!("{running} AND {FLAG} AND NOT {FROZEN}"),
+            Some("exposure_frozen") => format!("{running} AND {FLAG} AND {FROZEN}"),
+            Some("paused") => format!("{running} AND NOT {FLAG}"),
+            Some("stopped" | "complete") => "end_date IS NOT NULL".into(),
+            Some(_) => return Err(ApiError::invalid("status", "This is not a status.")),
+        };
+        let creators = query.created_by_id.as_deref().map(|text| {
+            let text = text.trim().trim_matches(['[', ']']);
+            let ids = text.split(',').map(|id| id.trim().trim_matches('"'));
+            ids.filter(|id| !id.is_empty())
+                .map(str::parse)
+                .collect::<Result<Vec<i64>, _>>()
+        });
+        let creators = creators
+            .transpose()
+            .map_err(|_| ApiError::invalid("created_by_id", "A list of ids is needed."))?;
+        let search = query.search.clone().filter(|text| !text.trim().is_empty());
+        let chosen = format!(
+            "team_id = $1 AND deleted_at IS NULL AND archived = $2 \
+             AND ($3::text IS NULL OR strpos(lower(name), lower($3)) > 0 OR EXISTS (\
+                SELECT FROM feature_flags f WHERE f.id = experiments.feature_flag_id \
+                AND strpos(lower(f.key), lower($3)) > 0)) \
+             AND ($4::bigint[] IS NULL OR created_by = ANY($4)) \
+             AND ($5::bigint IS NULL OR feature_flag_id = $5) AND {status}"
+        );
+        Ok(Self {
+            condition: chosen,
+            creators,
+            search,
+            archived: query.archived.unwrap_or(false),
+            flag: query.feature_flag_id,
+        })
+    }
 }
 
 /// Lists the experiments of a project.
@@ -131,17 +211,7 @@ async fn list(
 ) -> Result<Json<Page<ExperimentView>>, ApiError> {
     let access = access(&context, &headers, team, false).await?;
     let page = PageQuery::new(query.limit, query.offset)?;
-    const FLAG: &str = "(SELECT f.active FROM feature_flags f \
-        WHERE f.id = experiments.feature_flag_id)";
-    let running = "start_date IS NOT NULL AND end_date IS NULL";
-    let status = match query.status.as_deref().map(str::to_lowercase).as_deref() {
-        None | Some("" | "all") => "true".to_owned(),
-        Some("draft") => "start_date IS NULL".into(),
-        Some("running") => format!("{running} AND {FLAG}"),
-        Some("paused") => format!("{running} AND NOT {FLAG}"),
-        Some("stopped" | "complete") => "end_date IS NOT NULL".into(),
-        Some(_) => return Err(ApiError::invalid("status", "This is not a status.")),
-    };
+    let chosen = Chosen::new(&query)?;
     let order = query.order.as_deref().filter(|order| !order.is_empty());
     let order = order.unwrap_or("-created_at");
     let (column, direction) = match order.strip_prefix('-') {
@@ -169,52 +239,220 @@ async fn list(
             return Err(ApiError::invalid("order", detail));
         }
     };
-    let creators = query.created_by_id.as_deref().map(|text| {
-        let text = text.trim().trim_matches(['[', ']']);
-        let ids = text.split(',').map(|id| id.trim().trim_matches('"'));
-        ids.filter(|id| !id.is_empty())
-            .map(str::parse)
-            .collect::<Result<Vec<i64>, _>>()
-    });
-    let creators = creators
-        .transpose()
-        .map_err(|_| ApiError::invalid("created_by_id", "A list of ids is needed."))?;
-    let search = query.search.filter(|text| !text.trim().is_empty());
-    let chosen = format!(
-        "team_id = $1 AND deleted_at IS NULL AND archived = $2 \
-         AND ($3::text IS NULL OR strpos(lower(name), lower($3)) > 0 OR EXISTS (\
-            SELECT FROM feature_flags f WHERE f.id = experiments.feature_flag_id \
-            AND strpos(lower(f.key), lower($3)) > 0)) \
-         AND ($4::bigint[] IS NULL OR created_by = ANY($4)) \
-         AND ($5::bigint IS NULL OR feature_flag_id = $5) AND {status}"
+    let count = format!(
+        "SELECT count(*) FROM experiments WHERE {}",
+        chosen.condition
     );
-    macro_rules! bind {
-        ($query:expr) => {
-            $query
-                .bind(access.team.id)
-                .bind(query.archived.unwrap_or(false))
-                .bind(&search)
-                .bind(&creators)
-                .bind(query.feature_flag_id)
-        };
-    }
-    let count = format!("SELECT count(*) FROM experiments WHERE {chosen}");
     // `created_by` in the rows is an object, and the condition is about the column.
     let rows = format!(
-        "SELECT {COLUMNS} FROM experiments WHERE {chosen} \
-         ORDER BY {sorted} {direction} NULLS LAST, id DESC LIMIT $6 OFFSET $7"
+        "SELECT {COLUMNS} FROM experiments WHERE {} \
+         ORDER BY {sorted} {direction} NULLS LAST, id DESC LIMIT $6 OFFSET $7",
+        chosen.condition
     );
     let mut db = context.postgres.acquire().await?;
-    let count: i64 = bind!(sqlx::query_scalar(sqlx::AssertSqlSafe(count)))
-        .fetch_one(&mut *db)
-        .await?;
-    let rows: Vec<Experiment> = bind!(sqlx::query_as(sqlx::AssertSqlSafe(rows)))
+    let count: i64 = bind!(
+        sqlx::query_scalar(sqlx::AssertSqlSafe(count)),
+        access,
+        chosen
+    )
+    .fetch_one(&mut *db)
+    .await?;
+    let rows: Vec<Experiment> = bind!(sqlx::query_as(sqlx::AssertSqlSafe(rows)), access, chosen)
         .bind(page.limit)
         .bind(page.offset)
         .fetch_all(&mut *db)
         .await?;
     let shown = show(&mut db, access.team.id, rows).await?;
     Ok(Json(page.answer(&context, &uri, count, shown)))
+}
+#[derive(Debug, Serialize, ToSchema)]
+struct MatchingIds {
+    ids: Vec<i64>,
+    total: usize,
+}
+
+/// The ids of all experiments that fit the filters of the list, to change them together.
+#[utoipa::path(get, path = "/api/projects/{team_id}/experiments/matching_ids",
+    operation_id = "listMatchingExperimentIds", tag = TAG,
+    params(("team_id" = i64, Path), ListQuery), responses((status = 200, body = MatchingIds)))]
+async fn matching_ids(
+    State(context): State<Context>,
+    Params(team): Params<i64>,
+    QueryOf(query): QueryOf<ListQuery>,
+    headers: HeaderMap,
+) -> Result<Json<MatchingIds>, ApiError> {
+    let access = access(&context, &headers, team, false).await?;
+    let chosen = Chosen::new(&query)?;
+    let ids = format!(
+        "SELECT id FROM experiments WHERE {} ORDER BY id",
+        chosen.condition
+    );
+    let ids: Vec<i64> = bind!(sqlx::query_scalar(sqlx::AssertSqlSafe(ids)), access, chosen)
+        .fetch_all(&context.postgres)
+        .await?;
+    let total = ids.len();
+    Ok(Json(MatchingIds { ids, total }))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum TagAction {
+    Add,
+    Remove,
+    /// These instead of all others.
+    Set,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+struct TagsChange {
+    ids: Vec<i64>,
+    action: TagAction,
+    tags: Vec<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct Tagged {
+    id: i64,
+    /// All tags that it has now.
+    tags: Vec<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct Untagged {
+    id: i64,
+    reason: &'static str,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct TagsChanged {
+    updated: Vec<Tagged>,
+    skipped: Vec<Untagged>,
+}
+
+/// Changes the tags of many experiments.
+#[utoipa::path(post, path = "/api/projects/{team_id}/experiments/bulk_update_tags",
+    operation_id = "bulkUpdateExperimentTags", tag = TAG, params(("team_id" = i64, Path)),
+    request_body = TagsChange, responses((status = 200, body = TagsChanged)))]
+async fn bulk_update_tags(
+    State(context): State<Context>,
+    Params(team): Params<i64>,
+    headers: HeaderMap,
+    Input(change): Input<TagsChange>,
+) -> Result<Json<TagsChanged>, ApiError> {
+    let access = access(&context, &headers, team, true).await?;
+    if change.ids.is_empty() || change.ids.len() > 500 {
+        return Err(ApiError::invalid(
+            "ids",
+            "Between 1 and 500 ids are needed.",
+        ));
+    }
+    let tags = crate::change::tags(&change.tags)?;
+    if tags.is_empty() && change.action != TagAction::Set {
+        let detail = "tags must not be empty for this action.";
+        return Err(ApiError::invalid("tags", detail));
+    }
+    let mut ids = change.ids;
+    ids.sort_unstable();
+    ids.dedup();
+    let mut work = Work::start(&context, &access.team, access.user_id).await?;
+    let known: Vec<(i64, Vec<String>)> = sqlx::query_as(
+        "SELECT id, tags FROM experiments \
+         WHERE team_id = $1 AND id = ANY($2) AND deleted_at IS NULL ORDER BY id FOR UPDATE",
+    )
+    .bind(access.team.id)
+    .bind(&ids)
+    .fetch_all(&mut *work.db)
+    .await?;
+    let mut updated = Vec::with_capacity(known.len());
+    for (id, before) in known {
+        let mut next = before.clone();
+        match change.action {
+            TagAction::Set => next.clone_from(&tags),
+            TagAction::Add => next.extend(tags.iter().cloned()),
+            TagAction::Remove => next.retain(|tag| !tags.contains(tag)),
+        }
+        next.sort();
+        next.dedup();
+        if next != before {
+            let change = ExperimentChange {
+                tags: Some(next.clone()),
+                ..ExperimentChange::default()
+            };
+            work.update(id, change).await?;
+        }
+        updated.push(Tagged { id, tags: next });
+    }
+    work.commit().await?;
+    let is_known = |id: &i64| updated.iter().any(|tagged| tagged.id == *id);
+    let skipped = ids.iter().filter(|id| !is_known(id)).map(|id| Untagged {
+        id: *id,
+        reason: "Not found or no edit access",
+    });
+    let skipped = skipped.collect();
+    Ok(Json(TagsChanged { updated, skipped }))
+}
+
+/// How much a project experiments. Days are those of the project.
+#[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
+struct Velocity {
+    launched_last_30d: i64,
+    launched_previous_30d: i64,
+    /// Of the first number, compared with the second.
+    #[sqlx(skip)]
+    percent_change: f64,
+    active_experiments: i64,
+    completed_last_30d: i64,
+}
+
+/// Counts experiments that were started and ended.
+#[utoipa::path(get, path = "/api/projects/{team_id}/experiments/stats",
+    operation_id = "getExperimentStats", tag = TAG, params(("team_id" = i64, Path)),
+    responses((status = 200, body = Velocity)))]
+async fn stats(
+    State(context): State<Context>,
+    Params(team): Params<i64>,
+    headers: HeaderMap,
+) -> Result<Json<Velocity>, ApiError> {
+    let access = access(&context, &headers, team, false).await?;
+    let mut counts: Velocity = sqlx::query_as(
+        "WITH days AS (SELECT (now() AT TIME ZONE $2)::date AS today), \
+         dated AS (SELECT (start_date AT TIME ZONE $2)::date AS started, \
+           (end_date AT TIME ZONE $2)::date AS ended FROM experiments \
+           WHERE team_id = $1 AND deleted_at IS NULL AND NOT archived) \
+         SELECT count(*) FILTER (WHERE started BETWEEN today - 30 AND today) \
+             AS launched_last_30d, \
+           count(*) FILTER (WHERE started >= today - 60 AND started < today - 30) \
+             AS launched_previous_30d, \
+           count(*) FILTER (WHERE started IS NOT NULL AND ended IS NULL) AS active_experiments, \
+           count(*) FILTER (WHERE ended BETWEEN today - 30 AND today) AS completed_last_30d \
+         FROM dated CROSS JOIN days",
+    )
+    .bind(access.team.id)
+    .bind(&access.team.timezone)
+    .fetch_one(&context.postgres)
+    .await?;
+    let (now, before) = (counts.launched_last_30d, counts.launched_previous_30d);
+    counts.percent_change = match before {
+        0 if now > 0 => 100.0,
+        0 => 0.0,
+        _ => ((now - before) as f64 / before as f64 * 1000.0).round_ties_even() / 10.0,
+    };
+    Ok(Json(counts))
+}
+
+/// How many people an experiment needs, and for how long it must run. Changes nothing.
+#[utoipa::path(post, path = "/api/projects/{team_id}/experiments/calculate_running_time",
+    operation_id = "calculateExperimentRunningTime", tag = TAG,
+    params(("team_id" = i64, Path)), request_body = planning::Plan,
+    responses((status = 200, body = planning::Estimate)))]
+async fn calculate_running_time(
+    State(context): State<Context>,
+    Params(team): Params<i64>,
+    headers: HeaderMap,
+    Input(plan): Input<planning::Plan>,
+) -> Result<Json<planning::Estimate>, ApiError> {
+    access(&context, &headers, team, false).await?;
+    planning::estimate(&plan).map(Json)
 }
 
 /// Creates an experiment, and its flag if there is none with the key.
@@ -263,11 +501,17 @@ async fn update(
     Params((team, id)): Params<(i64, i64)>,
     headers: HeaderMap,
     Input(change): Input<ExperimentChange>,
-) -> Result<Json<ExperimentView>, ApiError> {
+) -> Result<Response, ApiError> {
     let access = access(&context, &headers, team, true).await?;
     let mut work = Work::start(&context, &access.team, access.user_id).await?;
-    work.update(id, change).await?;
-    Ok(Json(work.finish(id).await?))
+    if let Err(error) = work.update(id, change).await {
+        return match work.conflict {
+            // It says more than other errors, so that clients can merge by themselves.
+            Some(body) => Ok((StatusCode::CONFLICT, Json(body)).into_response()),
+            None => Err(error),
+        };
+    }
+    Ok(Json(work.finish(id).await?).into_response())
 }
 
 /// Not allowed, as in PostHog: an experiment is deleted by changing `deleted`.
@@ -374,6 +618,107 @@ action!(
     Archiving,
     |work, id, archiving| work.archive(id, archiving.disable_feature_flag)
 );
+
+action!(
+    /// Lets new people into a frozen experiment again.
+    unfreeze_exposure,
+    "/api/projects/{team_id}/experiments/{id}/unfreeze_exposure",
+    "unfreezeExperimentExposure",
+    Nothing,
+    |work, id, _body| work.unfreeze(id)
+);
+
+/// Keeps new people out of a running experiment. Those who take part keep their variants,
+/// and what they do still counts.
+#[utoipa::path(post, path = "/api/projects/{team_id}/experiments/{id}/freeze_exposure",
+    operation_id = "freezeExperimentExposure", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = i64, Path)),
+    responses((status = 200, body = ExperimentView)))]
+async fn freeze_exposure(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, i64)>,
+    headers: HeaderMap,
+) -> Result<Json<ExperimentView>, ApiError> {
+    let access = access(&context, &headers, team, true).await?;
+    Work::freeze(&context, &access.team, access.user_id, id).await?;
+    let work = Work::start(&context, &access.team, access.user_id).await?;
+    Ok(Json(work.finish(id).await?))
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct MetricQuery {
+    /// `uuid` of a metric of the experiment, or of a shared one.
+    metric_uuid: Option<String>,
+}
+
+/// The results of a metric for each day since the start.
+#[utoipa::path(get, path = "/api/projects/{team_id}/experiments/{id}/timeseries_results",
+    operation_id = "getExperimentTimeseries", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = i64, Path), MetricQuery),
+    responses((status = 200, body = history::Timeseries)))]
+async fn timeseries_results(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, i64)>,
+    QueryOf(query): QueryOf<MetricQuery>,
+    headers: HeaderMap,
+) -> Result<Json<history::Timeseries>, ApiError> {
+    let access = access(&context, &headers, team, false).await?;
+    let subject = Subject::load(&context, &access.team, id).await?;
+    let metric = query.metric_uuid.filter(|metric| !metric.is_empty());
+    let metric = metric.ok_or_else(|| {
+        ApiError::invalid("metric_uuid", "metric_uuid query parameter is required")
+    })?;
+    history::timeseries(&context, &subject, &metric)
+        .await
+        .map(Json)
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+struct Recalculating {
+    /// Only its `uuid` is read.
+    #[schema(value_type = Object)]
+    metric: Value,
+}
+
+/// Calculates the results of a metric for all days. This runs in the background, and once.
+#[utoipa::path(post, path = "/api/projects/{team_id}/experiments/{id}/recalculate_timeseries",
+    operation_id = "recalculateExperimentTimeseries", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = i64, Path)), request_body = Recalculating,
+    responses((status = 201, body = history::Recalculation),
+        (status = 200, body = history::Recalculation, description = "It runs already.")))]
+async fn recalculate_timeseries(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, i64)>,
+    headers: HeaderMap,
+    Input(body): Input<Recalculating>,
+) -> Result<(StatusCode, Json<history::Recalculation>), ApiError> {
+    let access = access(&context, &headers, team, true).await?;
+    let subject = Subject::load(&context, &access.team, id).await?;
+    let metric = body.metric["uuid"].as_str().unwrap_or_default();
+    let (run, is_known) = history::recalculate(&context, &subject, metric).await?;
+    let status = match is_known {
+        true => StatusCode::OK,
+        false => StatusCode::CREATED,
+    };
+    Ok((status, Json(run)))
+}
+
+/// What is wrong with the settings of an experiment. The query for exposures has the
+/// checks of who takes part.
+#[utoipa::path(get, path = "/api/projects/{team_id}/experiments/{id}/health",
+    operation_id = "getExperimentHealth", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = i64, Path)),
+    responses((status = 200, body = Health)))]
+async fn health(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, i64)>,
+    headers: HeaderMap,
+) -> Result<Json<Health>, ApiError> {
+    let access = access(&context, &headers, team, false).await?;
+    let subject = Subject::load(&context, &access.team, id).await?;
+    crate::health::settings(&context, &subject).await.map(Json)
+}
 
 /// Gives everybody one variant, and ends the experiment.
 #[utoipa::path(post, path = "/api/projects/{team_id}/experiments/{id}/ship_variant",

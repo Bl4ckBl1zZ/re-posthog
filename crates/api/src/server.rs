@@ -6,8 +6,9 @@
 use std::borrow::Cow;
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
+use std::task::{Context as Task, Poll, ready};
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
@@ -23,14 +24,17 @@ use app_persons::PgPersons;
 use app_query::engine::Engine;
 use app_query::execute::Database;
 use axum::extract::{ConnectInfo, Request};
-use axum::http::{HeaderName, HeaderValue, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::response::IntoResponse as _;
 use axum::routing::get;
 use axum::{Extension, Router};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
 use hyper_util::server::graceful::GracefulShutdown;
-use tokio::net::TcpListener;
+use tokio::io::{AsyncRead, Interest, ReadBuf};
+use tokio::net::tcp::OwnedReadHalf;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -259,7 +263,8 @@ async fn is_ready(context: &Context, waiting: &Waiting) -> Result<(), Cow<'stati
 }
 
 /// `axum::serve` cannot set `half_close`. Without it hyper drops the request of a
-/// browser that leaves the page while it sends its last events.
+/// browser that leaves the page while it sends its last events. For requests that only
+/// read, [`connection`] looks itself whether the client has gone.
 async fn serve(listener: TcpListener, router: Router, stop: CancellationToken) {
     let mut builder = auto::Builder::new(TokioExecutor::new());
     builder
@@ -284,8 +289,11 @@ async fn serve(listener: TcpListener, router: Router, stop: CancellationToken) {
             }
         };
         let _ = stream.set_nodelay(true);
-        let service = connection(router.clone(), peer);
-        let connection = builder.serve_connection_with_upgrades(TokioIo::new(stream), service);
+        let (read, write) = stream.into_split();
+        let read = Arc::new(read);
+        let service = connection(router.clone(), peer, read.clone());
+        let stream = TokioIo::new(tokio::io::join(Incoming(read), write));
+        let connection = builder.serve_connection_with_upgrades(stream, service);
         let connection = graceful.watch(connection.into_owned());
         tokio::spawn(async move {
             // Clients that went away. Nothing to do about them.
@@ -304,6 +312,7 @@ async fn serve(listener: TcpListener, router: Router, stop: CancellationToken) {
 fn connection(
     router: Router,
     peer: SocketAddr,
+    client: Arc<OwnedReadHalf>,
 ) -> impl hyper::service::Service<
     Request<hyper::body::Incoming>,
     Response = axum::response::Response,
@@ -312,8 +321,58 @@ fn connection(
 > + Clone {
     service_fn(move |mut request: Request<hyper::body::Incoming>| {
         request.extensions_mut().insert(ConnectInfo(peer));
-        router.clone().oneshot(request)
+        let only_reads = request.method() == Method::GET || request.uri().path().contains("/query");
+        let (router, client) = (router.clone(), client.clone());
+        async move {
+            let answer = router.oneshot(request);
+            if !only_reads {
+                return answer.await;
+            }
+            // Dropping the answer stops its query, or takes it out of the queue.
+            tokio::select! {
+                biased;
+                answer = answer => answer,
+                () = gone(client.as_ref().as_ref()) => {
+                    Ok(StatusCode::REQUEST_TIMEOUT.into_response())
+                }
+            }
+        }
     })
+}
+
+/// Returns once the client has closed the connection.
+async fn gone(client: &TcpStream) {
+    while let Ok(ready) = client.ready(Interest::READABLE).await {
+        if ready.is_read_closed() {
+            return;
+        }
+        // It has sent its next request already.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// What a client sends. Others can look at the connection at the same time.
+struct Incoming(Arc<OwnedReadHalf>);
+
+impl AsyncRead for Incoming {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        task: &mut Task<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let stream: &TcpStream = self.0.as_ref().as_ref();
+        loop {
+            ready!(stream.poll_read_ready(task))?;
+            match stream.try_read(buffer.initialize_unfilled()) {
+                Ok(count) => {
+                    buffer.advance(count);
+                    return Poll::Ready(Ok(()));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => return Poll::Ready(Err(error)),
+            }
+        }
+    }
 }
 
 /// Runs a part on a thread of its own. The compiler cannot prove that some of them may

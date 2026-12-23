@@ -9,7 +9,8 @@ the tool needs. What is read from where: [compat/migration](compat/migration).
 1. **`migrate check`** says what would be lost, change or stop the migration. Solve each
    blocker, or accept it with its number: `migrate accept 12`. `migrate findings` lists them.
 2. **`migrate copy`** brings organisations, projects, users, keys, persons, groups, flags,
-   cohorts, insights and dashboards. The instance must be empty: nobody has signed up.
+   cohorts, insights and dashboards, and the products below. The instance must be empty: nobody
+   has signed up.
 3. **Mirror.** Set `MIRROR_URL` to the old instance and send clients here. The tokens are the
    same. Every event goes to both, so either can be left.
 4. **`migrate copy --events`** and **`migrate copy --recordings`** bring the history.
@@ -36,6 +37,26 @@ If more than a fifth of the persons, and more than 100, are gone at the source, 
 deleted. `migrate copy --allow-many-deletes` does it.
 
 Events that the source has promised to delete, and still has, are left out of the history.
+
+## Alerts, reports, destinations and other products
+
+Alerts, subscriptions and destinations arrive **switched off**, since the old instance still sends
+the same. `migrate cutover --finish` starts those that are on there. Do not switch them on before:
+people would get everything twice. `verify` warns about it.
+
+| At the source | Here |
+|---|---|
+| Alerts with people, webhooks, Discord and Teams | The same |
+| Subscriptions by e-mail | The same |
+| Destinations made from the templates for webhooks, Discord, Teams and e-mail | The same. Own code is never copied |
+| Slack | Destinations stay off until somebody enters the address of an incoming webhook. Add it to alerts and subscriptions by hand |
+| Other destinations, such as HubSpot | Not copied. A finding has the name of the template: use a webhook or an HTTP request |
+| Batch exports to S3 | Copied and **off, also after the cutover**. Look at the folder and the format, then switch them on |
+| Experiments, holdouts, shared metrics | The same. Metrics of the older forms give no result: make them again |
+| Issues, rules, releases and source maps of error tracking | The same. Roles are not assignees here |
+| Surveys | The same. A daily limit on how many people see one does not exist here |
+| Web analytics: channels, path cleaning, pinned actions as goals | The same |
+| AI prompts, early access features | The same |
 
 ## What `verify` compares
 

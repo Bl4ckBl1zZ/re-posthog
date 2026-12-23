@@ -2425,6 +2425,13 @@
     "pk": false,
     "unique": false,
     "since": "0180"
+   },
+   "is_deleted": {
+    "type": "boolean",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "rust/persons_migrations/20260727000002"
    }
   },
   "removed": {
@@ -2474,6 +2481,13 @@
     "pk": false,
     "unique": false,
     "since": "0188"
+   },
+   "is_deleted": {
+    "type": "boolean",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "rust/persons_migrations/20260727000002"
    }
   },
   "removed": {},
@@ -17870,6 +17884,203 @@
     "pk": false,
     "unique": false,
     "since": "dashboards"
+   }
+  },
+  "removed": {},
+  "dropped_in": null
+ },
+ "posthog_experimentsavedmetric": {
+  "models": [
+   "experiments.ExperimentSavedMetric"
+  ],
+  "columns": {
+   "id": {
+    "type": "bigint identity",
+    "null": false,
+    "pk": true,
+    "unique": false,
+    "since": "from the model"
+   },
+   "name": {
+    "type": "varchar(400)",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "description": {
+    "type": "varchar(400)",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "team_id": {
+    "type": "FK -> posthog.team",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "query": {
+    "type": "jsonb",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "metadata": {
+    "type": "jsonb",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "created_by_id": {
+    "type": "FK -> settings.AUTH_USER_MODEL",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "created_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "updated_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   }
+  },
+  "removed": {},
+  "dropped_in": null
+ },
+ "posthog_experimenttosavedmetric": {
+  "models": [
+   "experiments.ExperimentToSavedMetric"
+  ],
+  "columns": {
+   "id": {
+    "type": "bigint identity",
+    "null": false,
+    "pk": true,
+    "unique": false,
+    "since": "from the model"
+   },
+   "experiment_id": {
+    "type": "FK -> experiments.experiment",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "saved_metric_id": {
+    "type": "FK -> experiments.experimentsavedmetric",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "metadata": {
+    "type": "jsonb",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "created_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "updated_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   }
+  },
+  "removed": {},
+  "dropped_in": null
+ },
+ "posthog_survey_actions": {
+  "models": [
+   "surveys.Survey.actions"
+  ],
+  "columns": {
+   "id": {
+    "type": "bigint identity",
+    "null": false,
+    "pk": true,
+    "unique": false,
+    "since": "from the model"
+   },
+   "survey_id": {
+    "type": "FK -> surveys.survey",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "action_id": {
+    "type": "FK -> actions.action",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   }
+  },
+  "removed": {},
+  "dropped_in": null
+ },
+ "posthog_surveyresponsearchive": {
+  "models": [
+   "surveys.SurveyResponseArchive"
+  ],
+  "columns": {
+   "id": {
+    "type": "uuid",
+    "null": false,
+    "pk": true,
+    "unique": false,
+    "since": "from the model"
+   },
+   "team_id": {
+    "type": "FK -> posthog.team",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "survey_id": {
+    "type": "FK -> surveys.survey",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "response_uuid": {
+    "type": "uuid",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "archived_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
    }
   },
   "removed": {},

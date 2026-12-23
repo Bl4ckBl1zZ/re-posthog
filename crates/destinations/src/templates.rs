@@ -11,7 +11,8 @@ use sha2::Sha256;
 use utoipa::ToSchema;
 
 use crate::template::{self, Escape, text};
-use app_core::outgoing::{Letter, Message, Request, check_url};
+use app_core::network::Network;
+use app_core::outgoing::{Letter, Message, Request};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -329,7 +330,7 @@ impl Template {
     pub fn check(
         &self,
         inputs: &Map<String, Value>,
-        allow_private: bool,
+        network: &Network,
     ) -> Result<Map<String, Value>, (&'static str, String)> {
         let mut checked = Map::new();
         for field in &self.inputs {
@@ -366,7 +367,7 @@ impl Template {
             if let (_, "url", Value::String(url)) = (self.id, field.key, &value) {
                 let has_template = !field.secret && url.contains('{');
                 if !has_template {
-                    check_url(url, allow_private).map_err(|error| (field.key, error))?;
+                    network.check(url).map_err(|error| (field.key, error))?;
                 }
             }
             checked.insert(field.key.to_owned(), value);
@@ -439,7 +440,7 @@ impl Template {
                 headers.push(("webhook-id".into(), id.into()));
                 let key = word("signing_secret");
                 if !key.is_empty() {
-                    headers.extend(signature(&key, id, &body));
+                    headers.extend(signature(&key, id, Utc::now().timestamp(), &body));
                 }
                 headers.extend(list("secret_headers"));
                 let method = match word("method") {
@@ -490,15 +491,32 @@ pub fn discord(text: &str) -> Value {
 }
 
 pub fn teams(text: &str) -> Value {
+    // The whole message can have 28 KB. This is how long the text is in JSON.
+    let mut room = 25_000_usize;
+    let fits = |c: &char| {
+        let length = match *c {
+            '"' | '\\' | '\n' | '\r' | '\t' => 2,
+            c if c.is_ascii_control() => 6,
+            c => c.len_utf8(),
+        };
+        room = room.saturating_sub(length);
+        room > 0
+    };
+    let short: String = text.chars().take_while(fits).collect();
+    let text = match short.len() < text.len() {
+        true => format!("{short}…"),
+        false => short,
+    };
     json!({
         "type": "message",
         "attachments": [{
             "contentType": "application/vnd.microsoft.card.adaptive",
+            "contentUrl": null,
             "content": {
                 "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
                 "type": "AdaptiveCard",
                 "version": "1.2",
-                "body": [{"type": "TextBlock", "text": cut(text, 20_000), "wrap": true}],
+                "body": [{"type": "TextBlock", "text": text, "wrap": true}],
             },
         }],
     })
@@ -516,8 +534,7 @@ fn cut(text: &str, most: usize) -> String {
 }
 
 /// See standardwebhooks.com.
-fn signature(key: &str, id: &str, body: &str) -> [(String, String); 2] {
-    let time = Utc::now().timestamp().to_string();
+fn signature(key: &str, id: &str, time: i64, body: &str) -> [(String, String); 2] {
     let raw = key
         .strip_prefix("whsec_")
         .and_then(|key| STANDARD.decode(key).ok());
@@ -527,7 +544,7 @@ fn signature(key: &str, id: &str, body: &str) -> [(String, String); 2] {
     mac.update(format!("{id}.{time}.{body}").as_bytes());
     let signed = STANDARD.encode(mac.finalize().into_bytes());
     [
-        ("webhook-timestamp".into(), time),
+        ("webhook-timestamp".into(), time.to_string()),
         ("webhook-signature".into(), format!("v1,{signed}")),
     ]
 }
@@ -553,7 +570,7 @@ mod tests {
         }
         all.extend(inputs.as_object().unwrap().clone());
         let checked = template
-            .check(&all, false)
+            .check(&all, &Network::default())
             .map_err(|(key, error)| format!("{key}: {error}"))?;
         template.message(&checked, &globals(), "id1")
     }
@@ -649,6 +666,29 @@ mod tests {
         assert_eq!(mail.subject, "Ann  Bcc: x@y.z");
         assert_eq!(mail.to.len(), 2);
         assert!(message("email", json!({"to": "{person.name}"})).is_err());
+    }
+
+    /// From the tests of the reference implementation in Go.
+    #[test]
+    fn signatures_are_those_of_standard_webhooks() {
+        let (key, id) = (
+            "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw",
+            "msg_p5jXN8AQM9LWM0D4loKWxJek",
+        );
+        let [time, signed] = signature(key, id, 1_614_265_330, r#"{"test": 2432232314}"#);
+        assert_eq!(time.1, "1614265330");
+        assert_eq!(signed.1, "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=");
+    }
+
+    #[test]
+    fn long_messages_fit_in_teams() {
+        for text in ["é\"\n", "日本", "a", "\u{1}"] {
+            let text = text.repeat(30_000);
+            let body = teams(&text).to_string();
+            assert!((20_000..28_000).contains(&body.len()), "{}", body.len());
+            assert!(body.contains('…'));
+        }
+        assert!(!teams("short").to_string().contains('…'));
     }
 
     #[test]

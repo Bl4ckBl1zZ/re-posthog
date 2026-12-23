@@ -53,7 +53,7 @@ export function ExperimentsPage() {
   )
 }
 
-const STATUSES: Status[] = ['draft', 'running', 'paused', 'stopped']
+const STATUSES: Status[] = ['draft', 'running', 'paused', 'exposure_frozen', 'stopped']
 
 function List({ archived }: { archived: boolean }) {
   const { team } = useCurrentProject()

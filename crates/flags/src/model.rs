@@ -171,6 +171,8 @@ pub struct FlagRow {
     pub bucketing_identifier: String,
     pub evaluation_contexts: Vec<String>,
     pub has_encrypted_payloads: bool,
+    /// An experiment uses it, which can also be a draft or have ended.
+    pub has_experiment: bool,
     pub filters: Value,
     /// If serde cannot hold the stored document. Then `filters` is null.
     pub undecodable: Option<Format>,
@@ -203,6 +205,7 @@ pub struct Flag {
     pub contexts: Vec<String>,
     pub continuity: bool,
     pub buckets_on_device: bool,
+    pub has_experiment: bool,
     pub filters: Filters,
     /// Depends on a flag that does not exist, directly or not.
     pub missing_dependency: bool,
@@ -224,6 +227,7 @@ impl Flag {
             contexts: vec![],
             continuity: false,
             buckets_on_device: false,
+            has_experiment: false,
             filters,
             missing_dependency: false,
             in_cycle: false,
@@ -634,6 +638,7 @@ impl Definitions {
                 contexts: row.evaluation_contexts,
                 continuity: row.ensure_experience_continuity,
                 buckets_on_device: row.bucketing_identifier == "device_id",
+                has_experiment: row.has_experiment,
                 filters: filters.filter(|_| row.active).unwrap_or_default(),
                 missing_dependency: false,
                 in_cycle: false,

@@ -18,8 +18,23 @@ All settings are environment variables, read once at startup by
 | `CACHE_BYTES` | 64 MiB | Limit for all in-process caches together |
 | `LOG_MAX_BYTES` | 20 GiB | Size at which the disk log refuses data: two fifths for events, two for recordings, one for logs and traces |
 | `SIGNUP_ENABLED` | `false` | Anyone may make an account. The first one always works |
-| `ALLOW_PRIVATE_NETWORK` | `false` | Webhooks may call private addresses |
+| `ALLOWED_PRIVATE_HOSTS` | none | Names, addresses and ranges in your own network that may be called, with commas: `ntfy.lan, 192.168.1.5, 10.1.0.0/16`. See below |
+| `ALLOW_PRIVATE_NETWORK` | `false` | All private addresses may be called |
 | `MIRROR_URL`, `MIRROR_MARKER` | none | Old instance that gets a copy of every event, and the value that marks those copies. Never change the marker during a migration |
 | `SMTP_URL`, `EMAIL_FROM` | none | Without them, admins see links instead of users getting them by e-mail |
 | `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | none | Store files in S3 instead of `DATA_DIR` |
 | `RUST_LOG` | `info` | Log level |
+
+## Requests to other servers
+Destinations, webhooks of alerts and subscriptions, batch exports and source maps go to addresses that people
+type in, or that come with an event. Addresses in private networks are refused, so that nobody can reach your
+databases or the server itself this way. This is checked when an address is saved, for each connection
+after its name was looked up, and for each redirect.
+
+If a service of yours is in the same network, put it into `ALLOWED_PRIVATE_HOSTS`. A name allows all addresses that
+it points to, and an entry allows all ports. `ALLOW_PRIVATE_NETWORK` opens everything, also the databases, to
+everybody who can edit a project, and, through source maps, to everybody who can send events.
+The addresses where clouds keep the passwords of a machine, such as `169.254.169.254`, stay closed unless the
+address itself is in `ALLOWED_PRIVATE_HOSTS`.
+
+Servers in these settings (databases, S3, SMTP, the mirror) are not checked.

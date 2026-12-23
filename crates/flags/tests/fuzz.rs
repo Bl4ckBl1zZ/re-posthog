@@ -161,6 +161,7 @@ fn flag(id: i64, filters: Value) -> FlagRow {
         bucketing_identifier: "distinct_id".into(),
         evaluation_contexts: vec![],
         has_encrypted_payloads: false,
+        has_experiment: false,
         filters,
         undecodable: None,
     }

@@ -14,6 +14,8 @@ pub mod templates;
 #[cfg(test)]
 mod tests;
 
+pub use internal::is_internal;
+
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 

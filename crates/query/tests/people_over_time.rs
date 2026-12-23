@@ -749,6 +749,47 @@ async fn stickiness_by_day() {
 }
 
 #[tokio::test]
+async fn stickiness_of_pairs_of_days_before() {
+    let days = [(1, 28), (1, 29), (2, 29), (2, 30), (3, 28), (3, 29)];
+    let times = days.map(|(person, day)| (person, format!("2024-04-{day} 12:00:00")));
+    let events = times
+        .each_ref()
+        .map(|(person, time)| (*person, A, time.as_str(), json!({})));
+    let server = server(|_| {}, &events).await;
+    let mut query = stickiness("2024-05-01", "2024-05-03");
+    query["intervalCount"] = json!(2);
+    query["compareFilter"] = json!({"compare": true});
+    // The pairs are counted back from the 3rd of May, also for the days before: the 28th
+    // and the 29th are together, and the 30th is with the 1st.
+    let results = server.results(query.clone()).await;
+    assert_eq!(results[1]["compare_label"], "previous");
+    assert_eq!(results[1]["data"], json!([2, 1]));
+    let source = |day: i64| json!({"kind": "StickinessActorsQuery", "day": day, "compare": "previous", "source": query});
+    assert_eq!(server.people(source(2)).await, [2]);
+}
+
+#[tokio::test]
+async fn lifecycle_without_an_interval() {
+    let server = server(|_| {}, &[(1, A, "2024-05-02 10:10:00", json!({}))]).await;
+    // The month begins before the range, and exact dates leave it out.
+    let mut query = lifecycle("2024-05-02T10:00:00", "2024-05-02T12:30:00", "month");
+    query["dateRange"]["explicitDate"] = json!(true);
+    assert_eq!(server.results(query).await, json!([]));
+}
+
+#[tokio::test]
+async fn paths_begin_with_the_whole_day() {
+    let server = server(|_| {}, &walks()).await;
+    let paths = |from: &str| {
+        json!({"kind": "PathsQuery", "pathsFilter": {},
+               "dateRange": {"date_from": from, "date_to": "2024-05-01T23:00:00", "explicitDate": true}})
+    };
+    let all = server.results(paths("2024-05-01T00:00:00")).await;
+    assert!(!all.as_array().unwrap().is_empty());
+    assert_eq!(server.results(paths("2024-05-01T22:30:00")).await, all);
+}
+
+#[tokio::test]
 async fn stickiness_compared_in_a_time_zone() {
     let server = server(
         |team| team.timezone = "America/New_York".to_owned(),

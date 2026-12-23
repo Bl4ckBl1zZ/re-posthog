@@ -1,12 +1,13 @@
 //! OpenTelemetry traces of AI libraries, at the paths of PostHog. Each AI span becomes one
 //! `$ai_…` event in the log. Other spans of a request are ignored.
 
-use std::io::Read as _;
+use std::sync::Arc;
 
+use app_capture::{UploadError, UploadLimits, Uploads};
 use app_core::context::Context;
 use app_core::event::{CapturedEvent, LogRecord as _};
-use app_core::log::Stream;
-use axum::body::{Body, to_bytes};
+use app_core::log::{LogError, Stream};
+use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
@@ -20,13 +21,30 @@ use uuid::Uuid;
 /// Of the body as it was sent.
 const SENT_BYTES: usize = 4 * 1024 * 1024;
 const DECODED_BYTES: usize = 25 * 1024 * 1024;
+/// Memory for all requests together.
+const IN_FLIGHT: usize = 192 * 1024 * 1024;
+const LIMITS: UploadLimits = UploadLimits {
+    sent: SENT_BYTES,
+    decoded: DECODED_BYTES,
+    copies: 4,
+};
+/// Of attributes and what is in them. Each takes about 100 bytes, and can be sent in 2.
+const MAX_VALUES: usize = 300_000;
 const MAX_SPANS: usize = 1000;
 const MAX_AI_SPANS: usize = 100;
 
 pub fn routes() -> OpenApiRouter<Context> {
+    let uploads = Arc::new(Uploads::new(app_capture::Settings {
+        in_flight_bytes: IN_FLIGHT,
+        ..app_capture::Settings::default()
+    }));
     let mut router = OpenApiRouter::new();
     for path in ["/i/v0/ai/otel", "/i/v0/ai/otel/", "/i/v0/ai/otel/v1/traces"] {
-        router = router.route(path, post(receive));
+        let uploads = Arc::clone(&uploads);
+        let handle = move |State(context): State<Context>, request: Request| async move {
+            receive(&context, &uploads, request).await
+        };
+        router = router.route(path, post(handle));
     }
     router
 }
@@ -157,14 +175,22 @@ fn bad(text: impl Into<String>) -> Refused {
     Refused(StatusCode::BAD_REQUEST, text.into())
 }
 
-async fn receive(State(context): State<Context>, request: Request) -> Response {
+fn too_large(text: impl Into<String>) -> Refused {
+    Refused(StatusCode::PAYLOAD_TOO_LARGE, text.into())
+}
+
+fn busy() -> Refused {
+    Refused(StatusCode::SERVICE_UNAVAILABLE, "try again later".into())
+}
+
+async fn receive(context: &Context, uploads: &Uploads, request: Request) -> Response {
     let (head, body) = request.into_parts();
     let is_json = head
         .headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.starts_with("application/json"));
-    let stored = store(&context, &head.headers, body, is_json).await;
+    let stored = store(context, uploads, &head.headers, body, is_json).await;
     if let Err(Refused(status, text)) = &stored
         && matches!(
             *status,
@@ -202,6 +228,7 @@ fn token(headers: &HeaderMap) -> Option<&str> {
 
 async fn store(
     context: &Context,
+    uploads: &Uploads,
     headers: &HeaderMap,
     body: Body,
     is_json: bool,
@@ -210,56 +237,52 @@ async fn store(
         let text = "send the project token as Authorization: Bearer <token>";
         Refused(StatusCode::UNAUTHORIZED, text.into())
     })?;
-    let body = to_bytes(body, SENT_BYTES).await.map_err(|_| {
-        let text = format!("the body is over {SENT_BYTES} bytes, or ended early");
-        Refused(StatusCode::PAYLOAD_TOO_LARGE, text)
-    })?;
-    let is_gzip = headers
-        .get(header::CONTENT_ENCODING)
-        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"gzip"));
     let now = Utc::now();
     let token = token.to_owned();
-    let work = move || records(&token, body, is_gzip, is_json, now);
-    let records = tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| bad("the spans cannot be read"))??;
+    let work = move |body: &[u8]| records(&token, body, is_json, now);
+    let read = uploads.read(headers, None, body, LIMITS, work).await;
+    let (records, _memory) = read.map_err(|error| match error {
+        UploadError::TooLarge(limit) => too_large(format!("the body is over {limit} bytes")),
+        UploadError::Busy => busy(),
+        UploadError::Broken(why) => bad(why),
+    })?;
+    let records = records?;
     if records.is_empty() {
         return Ok(());
     }
     let appended = context.log.append(Stream::Events, records).await;
     appended.map(|_| ()).map_err(|error| {
+        if let LogError::TooLarge { max, .. } = error {
+            return too_large(format!("a span is over {max} bytes"));
+        }
         tracing::error!(%error, "the log did not take AI spans");
-        Refused(StatusCode::SERVICE_UNAVAILABLE, "try again later".into())
+        busy()
     })
 }
 
 fn records(
     token: &str,
-    body: Bytes,
-    is_gzip: bool,
+    body: &[u8],
     is_json: bool,
     now: DateTime<Utc>,
 ) -> Result<Vec<Bytes>, Refused> {
-    let body = if is_gzip {
-        let mut plain = vec![];
-        let mut reader =
-            flate2::read::MultiGzDecoder::new(&body[..]).take(DECODED_BYTES as u64 + 1);
-        reader
-            .read_to_end(&mut plain)
-            .map_err(|_| bad("invalid gzip data"))?;
-        if plain.len() > DECODED_BYTES {
-            let text = format!("over {DECODED_BYTES} bytes when unpacked");
-            return Err(Refused(StatusCode::PAYLOAD_TOO_LARGE, text));
-        }
-        plain.into()
+    // Before they are read: small values take many times the memory of their text.
+    let values = if is_json {
+        json_values(body)
     } else {
-        body
+        proto_values(body, Message::Export).map_err(|error| bad(error.to_string()))?
     };
+    if values > MAX_VALUES {
+        return Err(too_large(format!(
+            "over {MAX_VALUES} values in one request"
+        )));
+    }
     let spans = if is_json {
-        from_json(&body)?
+        from_json(body)?
     } else {
         from_proto(body)?
     };
+    let mut bytes = 0;
     let mut records = vec![];
     for (resource, span) in spans {
         let Some(event) = event(token, &resource, span, now) else {
@@ -268,18 +291,109 @@ fn records(
         if records.len() == MAX_AI_SPANS {
             return Err(bad(format!("over {MAX_AI_SPANS} AI spans in one request")));
         }
-        records.push(event.encode().map_err(|_| bad("a span cannot be stored"))?);
+        let record = event.encode();
+        let record = record.map_err(|_| bad("a span cannot be stored"))?;
+        // Each repeats what its resource says.
+        bytes += record.len();
+        if bytes > DECODED_BYTES {
+            let text = format!("the events of one request are over {DECODED_BYTES} bytes");
+            return Err(too_large(text));
+        }
+        records.push(record);
     }
     Ok(records)
 }
 
-fn from_proto(body: Bytes) -> Result<Vec<(Attributes, Span)>, Refused> {
+/// At least the number of values in a JSON text.
+fn json_values(body: &[u8]) -> usize {
+    let mut count = 1;
+    let mut bytes = body.iter();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b',' | b':' | b'[' | b'{' => count += 1,
+            b'"' => {
+                while let Some(byte) = bytes.next() {
+                    match byte {
+                        b'\\' => _ = bytes.next(),
+                        b'"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    count
+}
+
+/// The messages of `proto` that can be there many times, or have such.
+#[derive(Clone, Copy)]
+enum Message {
+    Export,
+    ResourceSpans,
+    Resource,
+    ScopeSpans,
+    Span,
+    Event,
+    KeyValue,
+    AnyValue,
+    List,
+    Pairs,
+}
+
+/// How many messages there are, without making them.
+fn proto_values(mut body: &[u8], message: Message) -> Result<usize, prost::DecodeError> {
+    // Those of Prost take 100 levels, and three calls for each level of a value.
+    fn walk(body: &mut &[u8], message: Message, depth: usize) -> Result<usize, prost::DecodeError> {
+        use prost::encoding::{DecodeContext, WireType, decode_key, decode_varint, skip_field};
+
+        let mut count = 1;
+        while !body.is_empty() {
+            let (tag, kind) = decode_key(body)?;
+            let inner = match (message, tag) {
+                (Message::Export, 1) => Message::ResourceSpans,
+                (Message::ResourceSpans, 1) => Message::Resource,
+                (Message::ResourceSpans, 2) => Message::ScopeSpans,
+                (Message::ScopeSpans, 2) => Message::Span,
+                (Message::Span, 11) => Message::Event,
+                (Message::Resource | Message::Pairs, 1)
+                | (Message::Span, 9)
+                | (Message::Event, 3) => Message::KeyValue,
+                (Message::KeyValue, 2) | (Message::List, 1) => Message::AnyValue,
+                (Message::AnyValue, 5) => Message::List,
+                (Message::AnyValue, 6) => Message::Pairs,
+                _ => {
+                    skip_field(kind, tag, body, DecodeContext::default())?;
+                    continue;
+                }
+            };
+            let size = match kind {
+                WireType::LengthDelimited => usize::try_from(decode_varint(body)?).ok(),
+                _ => None,
+            };
+            let part = size.and_then(|size| body.split_at_checked(size));
+            let Some((mut part, rest)) = part.filter(|_| depth < 200) else {
+                // Not valid, which `decode` explains.
+                return Ok(count);
+            };
+            count += walk(&mut part, inner, depth + 1)?;
+            *body = rest;
+        }
+        Ok(count)
+    }
+    walk(&mut body, message, 0)
+}
+
+/// What all spans of a resource say, once for all of them.
+type Shared = Arc<Attributes>;
+
+fn from_proto(body: &[u8]) -> Result<Vec<(Shared, Span)>, Refused> {
     use prost::Message as _;
 
     let export = proto::Export::decode(body).map_err(|error| bad(error.to_string()))?;
     let mut spans = vec![];
     for group in export.resource_spans {
-        let resource = pairs(group.resource.map(|resource| resource.attributes));
+        let resource = Arc::new(pairs(group.resource.map(|resource| resource.attributes)));
         for span in group.scope_spans.into_iter().flat_map(|scope| scope.spans) {
             count(spans.len())?;
             let mut events = span.events.into_iter().rev();
@@ -289,7 +403,7 @@ fn from_proto(body: Bytes) -> Result<Vec<(Attributes, Span)>, Refused> {
             });
             let status = span.status.unwrap_or_default();
             spans.push((
-                resource.clone(),
+                Arc::clone(&resource),
                 Span {
                     trace_id: hex(&span.trace_id),
                     span_id: hex(&span.span_id),
@@ -343,9 +457,12 @@ fn value(any: proto::Any) -> Value {
 }
 
 /// The JSON encoding: ids are hexadecimal, 64-bit numbers are text.
-fn from_json(body: &[u8]) -> Result<Vec<(Attributes, Span)>, Refused> {
+fn from_json(body: &[u8]) -> Result<Vec<(Shared, Span)>, Refused> {
+    fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
+        value[key].as_array().map(Vec::as_slice).unwrap_or_default()
+    }
+
     let export: Value = serde_json::from_slice(body).map_err(|error| bad(error.to_string()))?;
-    let list = |value: &Value, key: &str| value[key].as_array().cloned().unwrap_or_default();
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     let nanos = |value: &Value| {
         let number = value.as_str().and_then(|text| text.parse().ok());
@@ -353,11 +470,11 @@ fn from_json(body: &[u8]) -> Result<Vec<(Attributes, Span)>, Refused> {
     };
     let mut spans = vec![];
     for group in list(&export, "resourceSpans") {
-        let resource = json_pairs(&group["resource"]["attributes"]);
-        for scope in list(&group, "scopeSpans") {
-            for span in list(&scope, "spans") {
+        let resource = Arc::new(json_pairs(&group["resource"]["attributes"]));
+        for scope in list(group, "scopeSpans") {
+            for span in list(scope, "spans") {
                 count(spans.len())?;
-                let events = list(&span, "events");
+                let events = list(span, "events");
                 let exceptions = events.iter().rev().map(|event| {
                     let attributes = json_pairs(&event["attributes"]);
                     let tells = attributes.keys().any(|key| key.starts_with("exception."));
@@ -366,7 +483,7 @@ fn from_json(body: &[u8]) -> Result<Vec<(Attributes, Span)>, Refused> {
                 let mut exceptions = exceptions.filter(|(is_exception, _)| *is_exception);
                 let code = &span["status"]["code"];
                 spans.push((
-                    resource.clone(),
+                    Arc::clone(&resource),
                     Span {
                         trace_id: text(&span["traceId"]).to_lowercase(),
                         span_id: text(&span["spanId"]).to_lowercase(),
@@ -636,7 +753,10 @@ fn event(
 
 /// Traceloop has an attribute for each part of a message: `gen_ai.prompt.0.role`.
 fn add_indexed(properties: &mut Attributes, prefix: &str, to: &str) {
-    let mut messages = std::collections::BTreeMap::<usize, Attributes>::new();
+    type Numbered = std::collections::BTreeMap<usize, Attributes>;
+    let mut messages = Numbered::new();
+    // Of each message.
+    let mut calls = std::collections::BTreeMap::<usize, Numbered>::new();
     let keys = properties.keys().filter(|key| key.starts_with(prefix));
     for key in keys.cloned().collect::<Vec<_>>() {
         let Some((index, field)) = key[prefix.len()..].split_once('.') else {
@@ -650,20 +770,27 @@ fn add_indexed(properties: &mut Attributes, prefix: &str, to: &str) {
         let call = field.strip_prefix("tool_calls.");
         let call = call.and_then(|rest| rest.split_once('.'));
         if let Some((number, part)) = call {
-            let calls = message.entry("tool_calls").or_insert_with(|| json!([]));
-            let number = number.parse::<usize>().unwrap_or(0).min(MAX_AI_SPANS);
-            if let Value::Array(calls) = calls {
-                while calls.len() <= number {
-                    calls.push(json!({"type": "function", "function": {}}));
+            let number = number.parse::<usize>().unwrap_or(0);
+            let call = calls.entry(index).or_default().entry(number).or_default();
+            match part {
+                "name" | "arguments" => {
+                    let function = call.entry("function").or_insert_with(|| json!({}));
+                    function[part] = value;
                 }
-                match part {
-                    "name" | "arguments" => calls[number]["function"][part] = value,
-                    _ => calls[number][part] = value,
-                }
+                _ => _ = call.insert(part.to_owned(), value),
             }
         } else {
             message.insert(field.to_owned(), value);
         }
+    }
+    for (index, calls) in calls {
+        let calls = calls.into_values().map(|mut call| {
+            call.entry("type").or_insert("function".into());
+            call.entry("function").or_insert_with(|| json!({}));
+            Value::Object(call)
+        });
+        let message = messages.entry(index).or_default();
+        message.insert("tool_calls".into(), calls.collect());
     }
     if !messages.is_empty() && !properties.contains_key(to) {
         let messages = messages.into_values().map(Value::Object);
@@ -1125,5 +1252,79 @@ mod tests {
         );
         let large = vec![b' '; SENT_BYTES + 1];
         assert_eq!(status("application/json", "phc_test_1", large).await, 413);
+    }
+
+    /// The most memory that this process ever had. Each test has a process of its own.
+    #[cfg(target_os = "linux")]
+    fn peak_megabytes() -> usize {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let line = status.lines().find(|line| line.starts_with("VmHWM:"));
+        let number = line.unwrap().split_whitespace().nth(1).unwrap();
+        number.parse::<usize>().unwrap() / 1024
+    }
+
+    /// Anybody can send these, also without knowing a token.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn small_requests_do_not_need_much_memory() {
+        let resource = |spans: Vec<proto::Span>| {
+            let attributes = vec![text("a", &"x".repeat(1 << 20))];
+            let resource_spans = vec![proto::ResourceSpans {
+                resource: Some(proto::Resource { attributes }),
+                scope_spans: vec![proto::ScopeSpans { spans }],
+            }];
+            proto::Export { resource_spans }.encode_to_vec()
+        };
+        // What all spans of a request share, with as many spans as it may have.
+        let shared = resource((0..1000).map(|_| span(1, None, vec![])).collect());
+        let chat = || vec![text("gen_ai.operation.name", "chat")];
+        let copied = resource((0..100).map(|_| span(1, None, chat())).collect());
+        // Calls with a high number.
+        let call = |n| text(&format!("gen_ai.prompt.{n}.tool_calls.100.id"), "x");
+        let calls = export(vec![span(1, None, (0..5_000).map(call).collect())]);
+        // Many small values.
+        let zeros = vec!["0"; 5_000_000].join(",");
+        let json = format!("{{\"resourceSpans\":[{zeros}]}}").into_bytes();
+        let list = proto::List {
+            values: vec![proto::AnyValue::default(); 5_000_000],
+        };
+        let list = pair("gen_ai.x", proto::Any::Array(list));
+        let values = export(vec![span(1, None, vec![list])]);
+        let mut wrong = vec![];
+        for (name, kind, body, expected) in [
+            ("shared", "application/x-protobuf", shared, 200),
+            ("copied", "application/x-protobuf", copied, 413),
+            ("calls", "application/x-protobuf", calls, 200),
+            ("json", "application/json", json, 413),
+            ("values", "application/x-protobuf", values, 413),
+        ] {
+            let mut zip = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
+            std::io::Write::write_all(&mut zip, &body).unwrap();
+            drop(body);
+            let body = zip.finish().unwrap();
+            // The next peak is that of this request.
+            std::fs::write("/proc/self/clear_refs", "5").unwrap();
+            let before = peak_megabytes();
+            let sent = body.len();
+            let status = send_zipped(kind, body).await;
+            let used = peak_megabytes() - before;
+            println!("{name}: {sent} bytes, {used} MB, {status}");
+            if used > 150 || status != expected {
+                wrong.push(name);
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn send_zipped(kind: &str, body: Vec<u8>) -> StatusCode {
+        let app = routes().split_for_parts().0.with_state(context());
+        let request = Request::post("/i/v0/ai/otel")
+            .header("content-type", kind)
+            .header("content-encoding", "gzip")
+            .header("authorization", "Bearer phc_test_1")
+            .body(Body::from(body))
+            .unwrap();
+        app.oneshot(request).await.unwrap().status()
     }
 }

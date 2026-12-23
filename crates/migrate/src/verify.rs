@@ -23,7 +23,7 @@ use std::time::Duration;
 use app_core::ids::TeamId;
 use app_flags::evaluate::{self, Evaluation, Selection, Stored, Subject};
 use app_flags::matching::{Settings, person_created_at_key};
-use app_flags::model::{CohortRow, Definitions, FlagRow};
+use app_flags::model::{CohortRow, Definitions, Flag, FlagRow};
 use app_flags::store::{Deadline, read_stored};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::{Map, Value, json};
@@ -33,7 +33,7 @@ use uuid::Uuid;
 use crate::check::{Ctx, answer};
 use crate::cli::Say;
 use crate::config::Config;
-use crate::convert::{CohortRow as OldCohort, convert_cohort};
+use crate::convert::{CohortRow as OldCohort, cohort_columns, convert_cohort};
 use crate::copy::{self, CopyError};
 use crate::progress::{Progress as _, TargetProgress, Unit, UnitId};
 use crate::report::{Found, Report, Section};
@@ -277,18 +277,15 @@ async fn source_rows(ctx: &Ctx<'_>, team: i64, project: i64) -> Result<Rows, Cop
     let flags = texts.iter().filter_map(|(text,)| {
         let (row, _) = copy::Old::read(text)?;
         let id = row.number("id")?;
-        let mut filters = row.get("filters").clone();
-        // The oldest form has only a percentage, in a column.
-        let has_groups = filters["groups"].is_array() || filters.get("version").is_some();
-        if let (false, Some(percentage)) = (has_groups, row.number("rollout_percentage")) {
-            filters = json!({"groups": [{"properties": [], "rollout_percentage": percentage}]});
-        }
+        // The oldest form has only a percentage in a column. PostHog does not read it.
+        let filters = row.get("filters").clone();
         Some(FlagRow {
             id,
             key: row.any_text(&["key"]).to_owned(),
             name: String::new(),
             active: row.is("active"),
             ensure_experience_continuity: row.is("ensure_experience_continuity"),
+            has_experiment: false,
             version: 1,
             evaluation_runtime: row.text("evaluation_runtime").unwrap_or("all").to_owned(),
             bucketing_identifier: row
@@ -326,7 +323,7 @@ async fn source_rows(ctx: &Ctx<'_>, team: i64, project: i64) -> Result<Rows, Cop
         Some(CohortRow {
             id: row.number("id")?,
             is_static,
-            filters: conversion.value,
+            filters: cohort_columns(conversion.value).0,
             undecodable: false,
         })
     });
@@ -360,6 +357,7 @@ async fn target_rows(pool: &PgPool, team: i64, project: i64) -> Result<Rows, Cop
         name: String::new(),
         active: row.2,
         ensure_experience_continuity: row.3,
+        has_experiment: false,
         version: 1,
         evaluation_runtime: row.4,
         bucketing_identifier: row.5,
@@ -459,14 +457,66 @@ async fn known(ctx: &Ctx<'_>, team: i64, sample: &[Sampled]) -> Result<Known, Co
 }
 
 /// Results by flag id.
-fn results(definitions: &Definitions, evaluation: Evaluation) -> BTreeMap<i64, String> {
+/// The result by flag, and how to show it.
+fn results(definitions: &Definitions, evaluation: Evaluation) -> BTreeMap<i64, (String, String)> {
     let list = evaluation.flags.into_iter().map(|(index, outcome)| {
         let flag = &definitions.flags[index];
         let payload = outcome.payload(flag);
         let result = json!([outcome.enabled, outcome.variant, payload]);
-        (flag.id, result.to_string())
+        let shown = shown(outcome.enabled, outcome.variant.as_deref(), outcome.code);
+        (flag.id, (result.to_string(), shown))
     });
     list.collect()
+}
+
+/// `on, variant a, condition_match`. A payload can hold anything, so it is not shown.
+fn shown(enabled: bool, variant: Option<&str>, reason: &str) -> String {
+    let state = if enabled { "on" } else { "off" };
+    match variant {
+        Some(variant) => format!("{state}, variant {variant}, {reason}"),
+        None => format!("{state}, {reason}"),
+    }
+}
+
+/// Persons with another result, by flag, what it was compared with, and both answers.
+type Unlike = BTreeMap<(i64, &'static str, String, String), Vec<Uuid>>;
+
+fn show_unlike(section: &mut Section, unlike: Unlike, flags: &[Flag]) {
+    /// Persons that are named.
+    const NAMED: usize = 5;
+    if unlike.is_empty() {
+        return;
+    }
+    let rows = unlike
+        .into_iter()
+        .map(|((id, with, there, here), persons)| {
+            let key = flags.iter().find(|flag| flag.id == id);
+            let there_here_same = there == here;
+            let named: Vec<&Uuid> = persons.iter().take(NAMED).collect();
+            vec![
+                json!(id),
+                json!(key.map(|flag| &flag.key)),
+                json!(with),
+                json!(there),
+                json!(if there_here_same {
+                    format!("{here}, with another payload")
+                } else {
+                    here
+                }),
+                json!(persons.len()),
+                json!(named),
+            ]
+        });
+    let columns = [
+        "flag",
+        "key",
+        "compared with",
+        "there",
+        "here",
+        "persons",
+        "some of them",
+    ];
+    section.table("Flags with another result", &columns, rows.collect());
 }
 
 fn active_only(definitions: &Definitions) -> Selection {
@@ -537,6 +587,9 @@ async fn flags(
         let mut different: BTreeMap<i64, Vec<Uuid>> = BTreeMap::new();
         let mut compared = 0;
         let mut at_server: BTreeMap<String, Vec<Uuid>> = BTreeMap::new();
+        let mut unlike = Unlike::new();
+        let mut failing: BTreeMap<i64, Vec<Uuid>> = BTreeMap::new();
+        let mut answers = 0;
         let (mut asked, mut silent) = (0, 0_i64);
         for person in &sample {
             let Some(distinct_id) = person.distinct_id.clone() else {
@@ -578,13 +631,25 @@ async fn flags(
                 match api::old_flags(ctx, server, &tokens[&team], id, &groups).await? {
                     None => silent += 1,
                     Some(before) => {
+                        let evaluated = after.flags.iter().map(|(index, _)| &new.flags[*index]);
+                        answers += evaluated
+                            .filter(|flag| before.contains_key(&flag.key))
+                            .count();
                         for (index, outcome) in &after.flags {
                             let flag = &new.flags[*index];
                             let payload = json!(outcome.payload(flag));
                             let variant = outcome.variant.as_deref();
                             let now = api::result(outcome.enabled, variant, &payload);
                             // Some are only for other SDKs, and not in the answer.
-                            if before.get(&flag.key).is_some_and(|result| *result != now) {
+                            if let Some(before) = before.get(&flag.key)
+                                && before.result != now
+                            {
+                                let there = &before.result;
+                                let there =
+                                    shown(there[0] == true, there[1].as_str(), &before.reason);
+                                let here = shown(outcome.enabled, variant, outcome.code);
+                                let key = (flag.id, "the old server", there, here);
+                                unlike.entry(key).or_default().push(person.uuid);
                                 at_server
                                     .entry(flag.id.to_string())
                                     .or_default()
@@ -594,11 +659,19 @@ async fn flags(
                     }
                 }
             }
+            for (index, outcome) in &after.flags {
+                if outcome.failed {
+                    let id = new.flags[*index].id;
+                    failing.entry(id).or_default().push(person.uuid);
+                }
+            }
             let before = results(&old, before);
             let after = results(&new, after);
             compared += 1;
             for (flag, result) in &before {
-                if after.get(flag).is_some_and(|now| now != result) {
+                if let Some(now) = after.get(flag).filter(|now| now.0 != result.0) {
+                    let key = (*flag, "its rows", result.1.clone(), now.1.clone());
+                    unlike.entry(key).or_default().push(person.uuid);
                     different.entry(*flag).or_default().push(person.uuid);
                 }
             }
@@ -610,7 +683,14 @@ async fn flags(
             json!(compared),
             json!(different.len()),
             json!(asked as i64 - silent),
+            json!(answers),
         ]);
+        show_unlike(section, unlike, &new.flags);
+        for (flag, persons) in failing {
+            let reason = "cannot be evaluated here for persons of the sample, so apps get no result \
+                          for it. Look at its conditions and cohorts at the source";
+            section.block("flags", &format!("flag {flag}"), reason, Found::of(persons));
+        }
         for (flag, persons) in at_server {
             let reason = "gives another result here than the old server for persons of the sample";
             section.block("flags", &format!("flag {flag}"), reason, Found::of(persons));
@@ -635,6 +715,7 @@ async fn flags(
         "persons compared",
         "flags with another result",
         "asked at the old server",
+        "results compared with it",
     ];
     section.table("Flags", &columns, table);
     Ok(())

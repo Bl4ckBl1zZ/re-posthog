@@ -89,8 +89,13 @@ def only_definitions(side, ns):
     flags[f"{ns[0]}_switched-off"] = {"name": "switched off", "active": False, "filters": definitions.flags(ns, cohort)["everyone"]}
     missing("/feature_flags/", "key", flags)
     board = missing("/dashboards/", "name", {f"{ns}Übersicht": {"description": "a\nb"}})[f"{ns}Übersicht"]
+    # Two that need the members of a cohort, which a migration must bring too.
+    trend = definitions.insights(ns)["trends weekly users"]
+    of_cohort = {"key": "id", "type": "cohort", "value": cohort, "operator": "in"}
+    queries = {**definitions.insights(ns), "in a cohort": {**trend, "properties": [*trend["properties"], of_cohort]},
+               "by cohort": {**trend, "breakdownFilter": {"breakdown_type": "cohort", "breakdown": [cohort, "all"]}}}
     insights = {f"{ns}{name}": {"query": {"kind": "InsightVizNode", "source": query}, "dashboards": [board], "saved": True}
-                for name, query in definitions.insights(ns).items()}
+                for name, query in queries.items()}
     missing("/insights/", "name", insights)
     missing("/annotations/", "content", {"Release — v1 🚀": {"date_marker": "2026-11-10T12:00:00Z", "scope": "project"}})
     # The worker that calculates it may be stopped after this.

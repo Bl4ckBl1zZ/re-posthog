@@ -79,6 +79,18 @@ test('shows and deletes rules', async () => {
   expect(await screen.findByText('No rules yet')).toBeTruthy()
 })
 
+test('changes when an issue is a spike', async () => {
+  const { user } = renderApp(`${LIST}/rules?kind=spikes`)
+  const threshold = await screen.findByRole('textbox', { name: 'At least this many in five minutes' })
+  expect(threshold).toHaveProperty('value', '500')
+  const save = screen.getByRole('button', { name: 'Save' })
+  await user.clear(threshold)
+  expect(save).toHaveProperty('disabled', true)
+  await user.type(threshold, '50')
+  await user.click(save)
+  expect(await screen.findByText('Saved')).toBeTruthy()
+})
+
 test('shows source maps and why one is missing', async () => {
   renderApp(`${LIST}/source-maps`)
   expect(await screen.findByText('This file has no source map.')).toBeTruthy()

@@ -63,7 +63,7 @@ SELECT toUUID(concat(substring(lower(hex(sipHash128(n))), 1, 8), '-', substring(
   at, toUUID(concat(substring(lower(hex(sipHash128(person, 7))), 1, 8), '-0000-4000-8000-', leftPad(hex(person), 12, '0'))), toDateTime64('2025-01-01 00:00:00', 3),
   concat('{"email":"user-', toString(person), '@customer.test","name":"User ', toString(person), '","plan":"pro","company":"Company ', toString(person % 9000), '","$initial_os":"Mac OS X","$initial_browser":"Chrome","$initial_referrer":"$direct","$initial_current_url":"https://app.example.test/start","$geoip_country_code":"DE","$geoip_city_name":"Example","seats":', toString(person % 50), ',"$creator_event_uuid":"', lower(hex(sipHash128(person, 9))), '"}'),
   'full', toDateTime(at), at
-FROM numbers({COUNT}) SETTINGS max_insert_threads = 2, max_threads = 4, max_block_size = 8192, min_insert_block_size_rows = 50000, min_insert_block_size_bytes = 50000000, max_partitions_per_insert_block = 0
+FROM numbers({COUNT}) SETTINGS {THREADS}, max_block_size = 8192, min_insert_block_size_rows = 50000, min_insert_block_size_bytes = 50000000, max_partitions_per_insert_block = 0
 "#;
 
 /// Prompt and answer of 6 KB each.
@@ -306,10 +306,17 @@ async fn measure() {
     let start = Instant::now();
     let now = chrono::Utc::now();
     let first = (now - chrono::TimeDelta::days(364)).timestamp_millis();
-    let part = 2_000_000;
+    // A source with little memory cannot fill several blocks at once.
+    let is_small = std::env::var("OLD_MEMORY").is_ok();
+    let (part, threads) = if is_small {
+        (200_000, "max_insert_threads = 1, max_threads = 1")
+    } else {
+        (2_000_000, "max_insert_threads = 2, max_threads = 4")
+    };
     for from in (0..events).step_by(part) {
         let sql = EVENTS
             .replace("{FROM}", &from.to_string())
+            .replace("{THREADS}", threads)
             .replace("{COUNT}", &(events - from).min(part as u64).to_string())
             .replace("{ALL}", &events.to_string())
             .replace("{SPAN}", &(363 * 86_400).to_string())
@@ -413,6 +420,30 @@ async fn measure() {
     );
     bench.sample(&["verify", "--events"], Some(4000), None);
     bench.tail();
+    // Parts that were merged into others stay on the disk for some minutes.
+    let parts: Vec<serde_json::Value> = ours
+        .statement(
+            "SELECT database = currentDatabase() AS is_ours, table, active, \
+             toUInt32(count()) AS parts, toUInt32(sum(rows)) AS rows, \
+             toUInt32(sum(bytes_on_disk) / 1000000) AS mb FROM system.parts \
+             GROUP BY ALL HAVING mb > 5 ORDER BY mb DESC",
+        )
+        .rows()
+        .await
+        .unwrap();
+    for part in parts {
+        println!("disk here: {part}");
+    }
+    let columns: Vec<serde_json::Value> = ours
+        .statement(
+            "SELECT column, toUInt32(sum(column_bytes_on_disk) / 1000000) AS mb \
+             FROM system.parts_columns WHERE active AND table = 'events' \
+             AND database = currentDatabase() GROUP BY column ORDER BY mb DESC LIMIT 12",
+        )
+        .rows()
+        .await
+        .unwrap();
+    println!("largest columns here: {columns:?}");
     let doubled: Vec<serde_json::Value> = ours
         .statement(
             "SELECT count() AS rows, uniqExact(uuid) AS ids, count(DISTINCT partition) AS months \

@@ -154,6 +154,7 @@ name = "app-ai"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "app-capture",
  "app-core",
  "app-query",
  "axum",
@@ -511,6 +512,7 @@ dependencies = [
  "libm",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "sqlx",
  "thiserror",
  "tokio",
@@ -671,6 +673,7 @@ dependencies = [
  "app-core",
  "app-destinations",
  "app-errors",
+ "app-experiments",
  "app-flags",
  "app-ingest",
  "app-jobs",

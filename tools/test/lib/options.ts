@@ -16,6 +16,7 @@ const { values, positionals } = parseArgs({
     only: { type: "string" },
     cpus: { type: "string" },
     events: { type: "string" },
+    image: { type: "string" },
   },
 });
 
@@ -23,6 +24,8 @@ export const quick = values.quick;
 export const standin = values.standin || values.faults !== "";
 export const faults = values.faults;
 export const only = values.only;
+/** For `soak`: a built image instead of the binary. */
+export const image = values.image;
 export const minutes = values.minutes ? Number(values.minutes) : undefined;
 /** For the whole stack in `budget`. Fewer than 2 stand for 2 slower ones. */
 export const cpuLimit = values.cpus ? Number(values.cpus) : 2;
@@ -36,7 +39,7 @@ export const seed = values.seed ? Number(values.seed) : Date.now() % 1_000_000;
 
 const target = join(process.env.CARGO_TARGET_DIR ?? "target", "release");
 export const binary = join(target, standin ? "standin" : "analytics");
-if (!existsSync(binary)) throw new Error(`${binary} is missing: start this with tools/test/run`);
+if (!image && !existsSync(binary)) throw new Error(`${binary} is missing: start this with tools/test/run`);
 
 const scripts = "tests/sdk/node_modules/posthog-js/dist";
 /** For Stack.start. */

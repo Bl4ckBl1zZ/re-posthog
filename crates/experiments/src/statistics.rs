@@ -58,6 +58,126 @@ pub enum Statistic {
         /// Of both values of each person.
         products: f64,
     },
+    Quantile(Quantile),
+}
+
+/// 0.975 of the normal distribution. It is taken out again, so it does not depend on alpha.
+const Z: f64 = 1.959_963_984_540_054;
+/// With fewer events, their quantile may vary by nothing at all.
+const QUANTILE_FLOOR: f64 = 1e-5;
+
+/// A quantile of the values of all events of a group. People are assigned and not events, so
+/// the variance is that of events of the same person together (Deng, Knoblich and Lu 2018).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Quantile {
+    level: f64,
+    value: f64,
+    /// Values at both ends of an interval for `reference` events.
+    low: f64,
+    high: f64,
+    reference: f64,
+    /// Events of each person that are not above the quantile.
+    below: Sums,
+    /// All events of each person.
+    events: Sums,
+    products: f64,
+}
+
+/// For how many events intervals are asked for. How many there are is known only later.
+fn references() -> impl Iterator<Item = f64> {
+    (0..20).map(|power| 100.0 * f64::from(1 << power))
+}
+
+impl Quantile {
+    /// What to ask for: the quantile itself, then the lower and upper end for each reference.
+    pub fn levels(level: f64) -> Vec<f64> {
+        let round = |value: f64| (value * 1e10).round_ties_even() / 1e10;
+        let ends = references().flat_map(|reference| {
+            let error = Z * (level * (1.0 - level) / reference).sqrt();
+            [
+                round((level - error).max(1e-8)),
+                round((level + error).min(1.0 - 1e-8)),
+            ]
+        });
+        std::iter::once(level).chain(ends).collect()
+    }
+
+    /// `grid` has the values for [`Self::levels`].
+    pub fn new(level: f64, grid: &[f64], below: Sums, events: Sums, products: f64) -> Result<Self> {
+        if events.sum <= 0.0 || grid.len() != 41 {
+            return Err(Unusable("there are no events"));
+        }
+        if below.n <= 0.0 || below.sum < 0.0 || below.sum > events.sum {
+            return Err(Unusable("the events do not fit the people"));
+        }
+        let ends = references().zip(grid[1..].as_chunks::<2>().0);
+        let ends = ends.map(|(reference, [low, high])| (reference, *low, *high));
+        let chosen = ends
+            .enumerate()
+            .filter(|(index, (reference, ..))| *index == 0 || *reference <= events.sum)
+            .filter(|(_, (_, low, high))| high > low)
+            .last();
+        let Some((_, (reference, low, high))) = chosen else {
+            return Err(Unusable("too many events have the same value"));
+        };
+        let quantile = Self {
+            level,
+            value: grid[0],
+            low,
+            high,
+            reference,
+            below,
+            events,
+            products,
+        };
+        quantile.check()?;
+        Ok(quantile)
+    }
+
+    pub fn value(&self) -> f64 {
+        self.value
+    }
+
+    fn check(&self) -> Result<()> {
+        let n = self.events.sum;
+        let odds = self.level / (1.0 - self.level);
+        if n <= Z * Z * odds || n <= Z * Z / odds || self.raw_variance() <= 0.0 {
+            return Err(Unusable("too few events for this quantile"));
+        }
+        if self.value == self.low || self.value == self.high {
+            return Err(Unusable("too many events have the value of the quantile"));
+        }
+        if self.events.squares <= 0.0 || n * n / self.events.squares < 50.0 {
+            return Err(Unusable("a few people have most of the events"));
+        }
+        let is_finite = self.value.is_finite() && self.raw_variance().is_finite();
+        is_finite
+            .then_some(())
+            .ok_or(Unusable("the values are not finite"))
+    }
+
+    fn raw_variance(&self) -> f64 {
+        let (n, people) = (self.events.sum, self.below.n);
+        if n <= 1.0 || people <= 1.0 {
+            return 0.0;
+        }
+        let width = (self.high - self.low) / (2.0 * Z);
+        let independent = self.reference / n * (n - 1.0) * width * width;
+        let (below, all) = (self.below.sum / people, n / people);
+        let covariance = covariance(people, self.below.sum, n, self.products);
+        let clustered = (self.below.variance() - 2.0 * below * covariance / all
+            + below.powi(2) * self.events.variance() / all.powi(2))
+            / (people * all.powi(2));
+        independent * clustered / (self.level * (1.0 - self.level) / n)
+    }
+
+    fn variance(&self) -> f64 {
+        let variance = self.raw_variance();
+        match self.events.sum >= 100.0 {
+            true => variance.max(QUANTILE_FLOOR),
+            false => variance,
+        }
+    }
 }
 
 impl Statistic {
@@ -76,6 +196,7 @@ impl Statistic {
                     false => Ok(()),
                 }
             }
+            Self::Quantile(quantile) => quantile.check(),
         }
     }
 
@@ -83,6 +204,15 @@ impl Statistic {
         match self {
             Self::Mean(sums) | Self::Ratio { top: sums, .. } => sums.n,
             Self::Proportion { n, .. } => *n,
+            Self::Quantile(quantile) => quantile.events.sum,
+        }
+    }
+
+    /// Those who got a variant by chance.
+    fn people(&self) -> f64 {
+        match self {
+            Self::Quantile(quantile) => quantile.below.n,
+            _ => self.n(),
         }
     }
 
@@ -91,12 +221,15 @@ impl Statistic {
             Self::Mean(sums) => sums.mean(),
             Self::Proportion { n, sum } => sum / n,
             Self::Ratio { top, bottom, .. } => top.sum / bottom.sum,
+            Self::Quantile(quantile) => quantile.value,
         }
     }
 
-    fn variance(&self) -> f64 {
+    /// Of the value of one person, or of one event for quantiles.
+    pub fn variance(&self) -> f64 {
         match self {
             Self::Mean(sums) => sums.variance(),
+            Self::Quantile(quantile) => quantile.variance(),
             Self::Proportion { .. } => self.mean() * (1.0 - self.mean()),
             Self::Ratio {
                 top,
@@ -117,6 +250,7 @@ impl Statistic {
         match self {
             Self::Mean(sums) | Self::Ratio { top: sums, .. } => sums.sum,
             Self::Proportion { sum, .. } => *sum,
+            Self::Quantile(quantile) => quantile.below.sum,
         }
     }
 }
@@ -245,7 +379,7 @@ impl Pair {
     }
 
     fn sizes(&self) -> f64 {
-        self.test.n() + self.control.n()
+        self.test.people() + self.control.people()
     }
 }
 
@@ -280,7 +414,7 @@ pub fn bayesian(pair: &Pair, level: f64, relative: bool) -> Result<Bayesian> {
                     return Err(Unusable("the values are too large"));
                 }
             }
-            Statistic::Ratio { .. } => {}
+            Statistic::Ratio { .. } | Statistic::Quantile(_) => {}
         }
         let is_valid = statistic.mean().is_finite() && statistic.variance() >= 0.0;
         if !is_valid || !statistic.variance().is_finite() {

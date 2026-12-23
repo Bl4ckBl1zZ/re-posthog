@@ -59,6 +59,14 @@ const CLICKHOUSE: &[(&str, &str)] = &[
         include_str!("../../../migrations/clickhouse/0009_person_and_group_index.sql"),
     ),
     (
+        "0010_dollar_properties",
+        include_str!("../../../migrations/clickhouse/0010_dollar_properties.sql"),
+    ),
+    (
+        "0011_new_exchange_rates",
+        include_str!("../../../migrations/clickhouse/0011_new_exchange_rates.sql"),
+    ),
+    (
         "0014_person_columns",
         include_str!("../../../migrations/clickhouse/0014_person_columns.sql"),
     ),
@@ -68,6 +76,17 @@ const CLICKHOUSE: &[(&str, &str)] = &[
 const RATES: &str = "0004_exchange_rates";
 const RATES_ROWS: &[u8] =
     include_bytes!("../../../migrations/clickhouse/0004_exchange_rates.tsv.gz");
+
+/// The rates after those. `tools/exchange-rates` makes both files, for each version anew.
+const NEW_RATES: &[u8] =
+    include_bytes!("../../../migrations/clickhouse/0011_new_exchange_rates.tsv.gz");
+
+/// The last day for which this version knows what currencies were worth. Later days have
+/// the rates of this one.
+pub fn exchange_rates_until() -> chrono::NaiveDate {
+    let day = include_str!("../../../migrations/clickhouse/0011_new_exchange_rates.day");
+    day.trim().parse().unwrap_or_default()
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -266,22 +285,48 @@ async fn apply_clickhouse(
             done.map_err(|error| clickhouse_error(&error, &refuses))?;
         }
         if name == RATES {
-            let mut rows = vec![];
-            let read = GzDecoder::new(RATES_ROWS).read_to_end(&mut rows);
-            read.map_err(|error| Error::Stuck {
-                problem: "this program is damaged: its exchange rates cannot be read".into(),
-                cause: Some(error.to_string()),
-            })?;
-            let insert = clickhouse.statement("INSERT INTO exchange_rates FORMAT TSV");
-            let insert = insert.insert(rows.into(), None).await;
-            insert.map_err(|error| clickhouse_error(&error, &refuses))?;
+            insert_rates(clickhouse, "exchange_rates", RATES_ROWS, &refuses).await?;
         }
         let insert =
             clickhouse.statement("INSERT INTO schema_migrations (name) VALUES ({name:String})");
         let insert = insert.param("name", name).execute().await;
         insert.map_err(|error| clickhouse_error(&error, &refuses))?;
     }
+    renew_rates(clickhouse).await
+}
+
+async fn insert_rates(
+    clickhouse: &ClickHouse,
+    table: &str,
+    file: &[u8],
+    refuses: &str,
+) -> Result<(), Error> {
+    let mut rows = vec![];
+    let read = GzDecoder::new(file).read_to_end(&mut rows);
+    read.map_err(|error| Error::Stuck {
+        problem: "this program is damaged: its exchange rates cannot be read".into(),
+        cause: Some(error.to_string()),
+    })?;
+    let insert = clickhouse.statement(format!("INSERT INTO {table} FORMAT TSV"));
+    let insert = insert.insert(rows.into(), None).await;
+    insert.map_err(|error| clickhouse_error(&error, refuses))?;
     Ok(())
+}
+
+/// Brings the rates of this version, unless an earlier start did or a newer version was
+/// here. New rows take the place of old ones.
+async fn renew_rates(clickhouse: &ClickHouse) -> Result<(), Error> {
+    let refuses = "refuses the exchange rates";
+    let known = "SELECT toUInt32(joinGet('new_exchange_rates', 'rates', '', toUInt32(0))[1])";
+    let known = clickhouse.statement(known).execute().await;
+    let known = known.map_err(|error| clickhouse_error(&error, refuses))?;
+    let known: u32 = String::from_utf8_lossy(&known).trim().parse().unwrap_or(0);
+    let own = exchange_rates_until().format("%Y%m%d").to_string();
+    if format!("{known:08}") >= own {
+        return Ok(());
+    }
+    tracing::info!("loading exchange rates until {own}");
+    insert_rates(clickhouse, "new_exchange_rates", NEW_RATES, refuses).await
 }
 
 /// Not limited like a query. ClickHouse rewrites stored rows in the background, if a
@@ -518,6 +563,27 @@ mod tests {
             .unwrap();
         let run = tokio::time::timeout(Duration::from_secs(60), run).await;
         run.unwrap().unwrap();
+        drop(&home, &clickhouse).await;
+    }
+
+    #[tokio::test]
+    async fn rates_come_with_a_newer_version_only() {
+        let home = context();
+        let clickhouse = empty(&home).await;
+        let run = async |sql: &str| clickhouse.statement(sql).execute().await.unwrap();
+        let start = async || {
+            let done = migrate_clickhouse(&home.postgres, &clickhouse).await;
+            done.unwrap();
+            let rate = "SELECT joinGet('new_exchange_rates', 'rates', 'EUR', toUInt32(202501))[1]";
+            run(rate).await
+        };
+        assert_eq!(start().await, "0.9625566\n");
+        run("INSERT INTO new_exchange_rates VALUES ('EUR', 202501, [7])").await;
+        assert_eq!(start().await, "7\n", "nothing to do");
+        run("INSERT INTO new_exchange_rates VALUES ('', 0, [20990101])").await;
+        assert_eq!(start().await, "7\n", "a newer version was here");
+        run("INSERT INTO new_exchange_rates VALUES ('', 0, [20250630])").await;
+        assert_eq!(start().await, "0.9625566\n");
         drop(&home, &clickhouse).await;
     }
 

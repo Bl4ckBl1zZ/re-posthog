@@ -63,7 +63,27 @@ while events come in.
 
 ## Currencies
 
-`convertCurrency(from, to, amount, time)` uses the rates that PostHog has in its code: one
-for each day from 2000 to 2024. Later days have the last rate, and a currency without a
-rate gives 0. They are in ClickHouse's table `exchange_rates`. PostHog gets newer rates
-from a service, which we do not have. For newer ones, add a ClickHouse migration.
+`convertCurrency(from, to, amount, time)` uses one rate for each day from 2000 on. Days after
+the last known one have its rate, and a currency without a rate gives 0. The SQL editor and
+the page of an insight that converts say up to which day there are rates
+(`exchange_rates_until` in `query/schema/`).
+
+- Until 2024 the rates are those that PostHog has in its code (table `exchange_rates`).
+- From 2025 on they are ours (`new_exchange_rates`): the euro foreign exchange reference rates
+  of the **European Central Bank** for about 30 currencies and those tied to them, and the
+  quarterly **Treasury Reporting Rates of Exchange** of the U.S. Treasury for the others. The
+  ECB's may be used freely if it is named and changes are said: we divide them by the rate of the
+  dollar. The Treasury's are free without restriction. Both are for information, not
+  for booking payments.
+- PostHog takes newer rates from a paid service, so amounts can differ by a little for the ECB's
+  currencies, and by more for those with a rate per quarter. For ETB, LBP, MMK, NGN, SDG, SSP,
+  SYP and YER, official and market rates are far apart, and PostHog may use the other one.
+  AWG and BTC keep their last rate of 2024.
+
+**Newer rates.** A server never downloads them: they come with a new version.
+
+1. On a computer with internet, run `python3 -I tools/exchange-rates`. It writes
+   `migrations/clickhouse/0011_new_exchange_rates.tsv.gz` and `.day`, and prints jumps of over
+   25 % to look at.
+2. Commit both files and release. At its start, a server loads them if they go further than what
+   it has. An older version leaves newer rates alone.

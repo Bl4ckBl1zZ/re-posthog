@@ -2,7 +2,7 @@ import { fail, type MockFeature, page } from '@/testing/mock'
 import { answerQueries } from '@/testing/query'
 import { mockState } from '@/testing/state'
 
-import type { ComparedVariant, Experiment, Exposures, Holdout, Metric, MetricResult, SharedMetric, Variant } from './api'
+import type { ComparedVariant, Experiment, Exposures, Finding, Holdout, Metric, MetricResult, SharedMetric, Variant } from './api'
 
 const CREATOR = { first_name: 'Ada', email: 'ada@example.com' }
 
@@ -30,6 +30,8 @@ function experiment(fields: Partial<Experiment> & Pick<Experiment, 'id' | 'name'
     saved_metrics: [],
     stats_config: { method: 'bayesian' },
     excluded_variants: [],
+    running_time_calculation: {},
+    can_freeze_exposure: fields.status === 'running',
     conclusion: null,
     conclusion_comment: null,
     archived: false,
@@ -60,6 +62,9 @@ const REVENUE: Metric = {
 
 /** Tests can look at this and change it. */
 export const experiments = mockState(() => ({
+  findings: [] as Finding[],
+  /** Metrics whose days have been calculated. */
+  calculated: [] as unknown[],
   items: [
     experiment({
       id: 1,
@@ -103,6 +108,12 @@ function result(metric: Metric, method: 'bayesian' | 'frequentist'): MetricResul
   return { baseline, variant_results: [{ key: 'test', number_of_samples: 1525, method, ...variant }] }
 }
 
+function withParts(metric: Metric, whole: MetricResult): MetricResult {
+  if (!metric.breakdownFilter) return whole
+  const { baseline, variant_results: variants } = whole
+  return { ...whole, breakdown_results: [{ breakdown_value: ['Chrome'], baseline, variants }] }
+}
+
 const DAYS = Array.from({ length: 13 }, (_, day) => `2026-12-${10 + day}`)
 const EXPOSURES: Exposures = {
   timeseries: ['control', 'test'].map((variant, place) => ({
@@ -112,6 +123,7 @@ const EXPOSURES: Exposures = {
   })),
   total_exposures: { control: 1520, test: 1525, $multiple: 4 },
   sample_ratio_mismatch: { expected: { control: 1522.5, test: 1522.5 }, p_value: 0.93 },
+  health_findings: [],
 }
 
 export const mock: MockFeature = (world) => {
@@ -123,7 +135,7 @@ export const mock: MockFeature = (world) => {
   }
   answerQueries(world, 'experiments', {
     ExperimentQuery: ({ experiment_id: id, metric }) => ({
-      results: result(metric as Metric, find(String(id)).stats_config.method ?? 'bayesian'),
+      results: withParts(metric as Metric, result(metric as Metric, find(String(id)).stats_config.method ?? 'bayesian')),
     }),
     ExperimentExposureQuery: () => ({ results: EXPOSURES }),
   })
@@ -168,7 +180,29 @@ export const mock: MockFeature = (world) => {
       return Response.json(made, { status: 201 })
     },
     'GET /api/projects/:team/experiments/:id/': ({ params }) => find(params.id),
-    'PATCH /api/projects/:team/experiments/:id/': act((item, { saved_metrics_ids: links, feature_flag: config, version, ...body }) => {
+    'GET /api/projects/:team/experiments/:id/health/': () => ({ findings: state.findings }),
+    'GET /api/projects/:team/experiments/:id/timeseries_results/': ({ query }) => {
+      const isThere = state.calculated.includes(query.get('metric_uuid'))
+      return {
+        status: isThere ? 'completed' : 'pending',
+        timeseries: Object.fromEntries(DAYS.map((day) => [day, isThere ? result(PURCHASE, 'bayesian') : null])),
+        errors: null,
+        computed_at: null,
+        recalculation_status: null,
+      }
+    },
+    'POST /api/projects/:team/experiments/:id/recalculate_timeseries/': ({ body }) => {
+      state.calculated.push((body.metric as Metric).uuid)
+      return Response.json({ status: 'pending' }, { status: 201 })
+    },
+    'POST /api/projects/:team/experiments/calculate_running_time/': () => ({
+      baseline_value: 0.12,
+      recommended_sample_size: 23_467,
+      recommended_running_time_days: 101,
+    }),
+    'POST /api/projects/:team/experiments/:id/freeze_exposure/': act((item) => void Object.assign(item, { status: 'exposure_frozen', can_freeze_exposure: false })),
+    'POST /api/projects/:team/experiments/:id/unfreeze_exposure/': act((item) => void Object.assign(item, { status: 'running', can_freeze_exposure: true })),
+    'PATCH /api/projects/:team/experiments/:id/': act((item, { saved_metrics_ids: links, feature_flag: config, version, original_experiment: _loaded, ...body }) => {
       if (version !== undefined && version !== item.version) {
         throw fail(409, 'conflict', 'This experiment changed since you started editing it.')
       }

@@ -59,11 +59,11 @@ impl Formats {
             let mut row = vec![json!(thing)];
             row.extend(all.iter().map(|list| json!(list.len())));
             rows.push(row);
-            // A flag that is not evaluated gives another value to the users of an app, and a
-            // cohort or an action that is lost changes everything that uses it.
+            // A flag that is not evaluated gives another value to the users of an app, and so
+            // does one with a cohort that is lost.
             let (lost, failed) = match thing {
                 "flags" => (Severity::Blocker, Severity::Blocker),
-                "cohorts" | "actions" => (Severity::Warning, Severity::Blocker),
+                "cohorts" => (Severity::Warning, Severity::Blocker),
                 _ => (Severity::Warning, Severity::Warning),
             };
             for (list, severity, reason) in [
