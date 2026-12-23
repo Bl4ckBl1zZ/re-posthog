@@ -174,6 +174,7 @@ All of these give an error that says so, with its position:
   do not exist.
 - `logs` and `trace_spans` have the lines and spans that are still kept. A name can start with `posthog.`,
   as in `posthog.trace_spans`. `pattern` of logs and the numbers of dropped events and links do not exist.
+  Ids of traces and spans are upper-case hex, and not Base64. Always filter by `timestamp`: that is how they are sorted.
 - `convertCurrency` has other rates than PostHog from 2025 on: see `docs/insights.md`.
 - `behavioral` filters find people who did an event or action, once or so many times,
   in a time. Other behaviour needs a cohort.

@@ -169,6 +169,9 @@ async fn receive(
     let pairs: Vec<(String, String)> = form_urlencoded::parse(query.unwrap_or_default().as_bytes())
         .into_owned()
         .collect();
+    if app_capture::is_mirrored(&head.headers) {
+        return Err(Refusal::bad(app_capture::MIRRORED));
+    }
     let token = token(&head.headers, &pairs)?;
     let max_age_days = max_age(&pairs)?;
     let team = context.teams.by_token(&token);

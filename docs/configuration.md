@@ -16,11 +16,11 @@ All settings are environment variables, read once at startup by
 | `TRUSTED_PROXIES` | `0` | How many proxies in front add to `X-Forwarded-For`. `compose.yml` sets `1` |
 | `GEOIP_DATABASE` | none | File in MaxMind's format |
 | `CACHE_BYTES` | 64 MiB | Limit for all in-process caches together |
-| `LOG_MAX_BYTES` | 20 GiB | Size at which the disk log refuses data: two fifths for events, two for recordings, one for logs and traces |
+| `LOG_MAX_BYTES` | 20 GiB | Size at which the disk log refuses data: two fifths for events, two for recordings, one for logs and traces. See [operations](operations.md) |
 | `SIGNUP_ENABLED` | `false` | Anyone may make an account. The first one always works |
 | `ALLOWED_PRIVATE_HOSTS` | none | Names, addresses and ranges in your own network that may be called, with commas: `ntfy.lan, 192.168.1.5, 10.1.0.0/16`. See below |
 | `ALLOW_PRIVATE_NETWORK` | `false` | All private addresses may be called |
-| `MIRROR_URL`, `MIRROR_MARKER` | none | Old instance that gets a copy of every event, and the value that marks those copies. Never change the marker during a migration |
+| `MIRROR_URL`, `MIRROR_MARKER` | none | Old instance that gets a copy of every event, log and span, and the value that marks those copies. Never change the marker during a migration |
 | `SMTP_URL`, `EMAIL_FROM` | none | Without them, admins see links instead of users getting them by e-mail |
 | `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | none | Store files in S3 instead of `DATA_DIR` |
 | `RUST_LOG` | `info` | Log level |

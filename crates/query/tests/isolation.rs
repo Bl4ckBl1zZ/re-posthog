@@ -51,6 +51,8 @@ fn the_id_of_the_team_is_only_a_constant() {
         "SELECT (SELECT team_id FROM groups LIMIT 1)",
         "SELECT 1 FROM events e JOIN persons p ON e.team_id = p.team_id",
         "SELECT team_id FROM (SELECT team_id FROM cohort_people)",
+        "SELECT *, team_id, attributes.a FROM logs WHERE team_id = 2",
+        "SELECT resource_attributes.`x') OR team_id = 2 --` FROM trace_spans WHERE 1 = 1 OR 1 = 1",
         "SELECT *, s.team_id FROM logs JOIN posthog.trace_spans s ON logs.trace_id = s.trace_id",
     ] {
         let query = parse_query(hogql).unwrap();
@@ -192,6 +194,10 @@ fn other_tables_and_columns_are_refused() {
         "SELECT * FROM person_overrides",
         "SELECT * FROM cohort_members",
         "SELECT * FROM replay_blocks",
+        "SELECT * FROM log_attributes",
+        "SELECT * FROM posthog.person_overrides",
+        "SELECT expires_at FROM logs",
+        "SELECT is_copy FROM trace_spans",
         "SELECT * FROM lane_e.events",
         "SELECT * FROM numbers_mt(10)",
         "SELECT * FROM system.numbers",
@@ -254,6 +260,23 @@ async fn fill(clickhouse: &ClickHouse, team: TeamId, mark: &str, factor: u32) {
         ));
     }
     insert(clickhouse, "events", &events).await;
+    let telemetry = |n: u32| {
+        json!({"team_id": team, "uuid": person(u128::from(n)), "trace_id": format!("T{}", n % 3),
+            "span_id": format!("S{n}"), "timestamp": format!("2024-01-0{} 10:00:00", 1 + n % 3),
+            "attributes": {"a": mark, "n": n.to_string()}, "resource_attributes": {"host": mark},
+            "service_name": "shop", "expires_at": "2100-01-01 00:00:00"})
+    };
+    let logs =
+        (0..6 * factor).map(|n| with(telemetry(n), json!({"body": mark, "severity_text": "info"})));
+    insert(clickhouse, "logs", &logs.collect::<Vec<_>>()).await;
+    let events = json!([{"name": mark, "attributes": {"k": mark}}]).to_string();
+    let spans = (0..6 * factor).map(|n| {
+        with(
+            telemetry(n),
+            json!({"name": mark, "duration_nano": n, "events": events}),
+        )
+    });
+    insert(clickhouse, "trace_spans", &spans.collect::<Vec<_>>()).await;
     let team = team.0;
     let mut rows = [vec![], vec![], vec![], vec![], vec![]];
     for n in 0..4 * u64::from(factor) {
@@ -302,6 +325,19 @@ async fn data_of_another_team_changes_nothing() {
     let mut queries: Vec<String> = (1..=400u64)
         .map(|seed| Random(seed * 104_729).query())
         .collect();
+    let telemetry = [
+        "SELECT * FROM logs",
+        "SELECT count(), uniq(uuid), min(timestamp), max(observed_timestamp) FROM logs",
+        "SELECT level, message, attributes.a, attributes['n'] FROM logs WHERE toFloat(attributes.n) >= 2",
+        "SELECT attributes.missing FROM logs WHERE resource_attributes.host = 'own'",
+        "SELECT a['a'] FROM (SELECT attributes AS a FROM posthog.logs)",
+        "SELECT *, JSONExtractString(events[1], 'name') FROM trace_spans",
+        "SELECT l.body, s.name, count() FROM logs l JOIN trace_spans s ON l.trace_id = s.trace_id GROUP BY 1, 2",
+        "SELECT time_bucket, quantile(0.9)(duration_nano) FROM trace_spans GROUP BY 1 ORDER BY 1",
+        "SELECT body FROM logs WHERE timestamp > '2024-01-02' UNION ALL SELECT name FROM trace_spans",
+        "SELECT service_name, count() FROM logs WHERE trace_id IN (SELECT trace_id FROM trace_spans) GROUP BY 1",
+    ];
+    queries.extend(telemetry.map(str::to_owned));
     let as_written = queries.len();
     let any = queries.iter().filter(|q| q.contains("LEFT ANY JOIN"));
     let usual: Vec<_> = any

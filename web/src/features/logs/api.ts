@@ -60,16 +60,36 @@ const post = <Answer>(teamId: number, path: string, body: unknown, signal?: Abor
 export const listLogs = (teamId: number, filter: LogsFilter, limit: number, signal: AbortSignal) =>
   post<LogsPage>(teamId, 'logs/query/', { query: { ...filter, limit } }, signal)
 
+export const logsPage = (teamId: number, filter: LogsFilter, after: string | null, limit: number, signal?: AbortSignal) =>
+  post<LogsPage>(teamId, 'logs/query/', { query: { ...filter, limit, ...(after !== null && { after }) } }, signal)
+
+export interface Pattern {
+  pattern: string
+  estimated_count: number
+  estimated_error_count: number
+  volume_share_pct: number
+  last_seen: string
+  services: string[]
+  match_regex: string | null
+}
+
+export const patternsQuery = (teamId: number, filter: LogsFilter) =>
+  queryOptions({
+    queryKey: ['logs', teamId, 'patterns', filter],
+    queryFn: ({ signal }) =>
+      post<{ patterns: Pattern[]; scanned_count: number; total_count: number; sampled: boolean }>(
+        teamId,
+        'logs/patterns/',
+        { query: filter },
+        signal,
+      ),
+    placeholderData: keepPreviousData,
+  })
+
 export const logsQuery = (teamId: number, filter: LogsFilter) =>
   infiniteQueryOptions({
     queryKey: ['logs', teamId, 'list', filter],
-    queryFn: ({ pageParam, signal }) =>
-      post<LogsPage>(
-        teamId,
-        'logs/query/',
-        { query: { ...filter, limit: PAGE, ...(pageParam !== null && { after: pageParam }) } },
-        signal,
-      ),
+    queryFn: ({ pageParam, signal }) => logsPage(teamId, filter, pageParam, PAGE, signal),
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.nextCursor,
     placeholderData: keepPreviousData,
@@ -291,11 +311,44 @@ export const settingsQuery = (teamId: number) =>
 export const changeSettings = (teamId: number, body: Partial<LogsSettings>) =>
   request<LogsSettings>('PATCH', projectPath(teamId, 'logs/settings/'), { body })
 
+/** The filter as a query that an alert can watch. */
+export const alertSql = (teamId: number, filter: LogsFilter, windowMinutes: number) =>
+  request<{ query: string }>('POST', projectPath(teamId, 'logs/alert_query/'), {
+    body: { query: { ...filter, windowMinutes } },
+  })
+
+export interface NewRule {
+  name: string
+  enabled: boolean
+  rule_type: 'severity_sampling' | 'path_drop' | 'rate_limit'
+  scope_service: string | null
+  /** In PostHog's formats, by the type. */
+  config: Record<string, unknown>
+}
+export interface SamplingRule extends NewRule {
+  id: string
+  source: 'logs' | 'spans'
+}
+
+const rulesPath = 'logs/sampling_rules/'
+export const samplingRulesQuery = (teamId: number, source: SamplingRule['source']) =>
+  queryOptions({
+    queryKey: ['logs', teamId, 'rules', source],
+    queryFn: ({ signal }) => request<Page<SamplingRule>>('GET', projectPath(teamId, rulesPath), { query: { source }, signal }),
+  })
+export const createRule = (teamId: number, body: NewRule) =>
+  request<SamplingRule>('POST', projectPath(teamId, rulesPath), { body })
+export const changeRule = (teamId: number, id: string, body: Partial<NewRule>) =>
+  request<SamplingRule>('PATCH', projectPath(teamId, `${rulesPath}${id}/`), { body })
+export const deleteRule = (teamId: number, id: string) =>
+  request<void>('DELETE', projectPath(teamId, `${rulesPath}${id}/`))
+
 export interface SavedView {
   id: string
   short_id: string
   name: string
   filters: Record<string, unknown>
+  columns?: unknown
 }
 
 export const viewsQuery = (teamId: number) =>
@@ -304,7 +357,7 @@ export const viewsQuery = (teamId: number) =>
     queryFn: ({ signal }) => request<Page<SavedView>>('GET', projectPath(teamId, 'logs/views/'), { signal }),
   })
 
-export const createView = (teamId: number, body: { name: string; filters: Record<string, unknown> }) =>
+export const createView = (teamId: number, body: { name: string; filters: Record<string, unknown>; columns: unknown[] | null }) =>
   request<SavedView>('POST', projectPath(teamId, 'logs/views/'), { body })
 
 export const deleteView = (teamId: number, id: string) =>

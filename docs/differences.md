@@ -96,7 +96,13 @@ when it is solved. No row for what works as in PostHog.
 | A flag belongs to one environment | As for SDKs of PostHog, but its list shows them together | After a move the flag is only there | Make it in the other one too |
 | `$ai_` costs come from a price list in the program | No download | New models have no cost until an update | Send `$ai_input_token_price` |
 | The MCP server has no sessions, so no `switch-project` | Simpler | Each tool takes a `project_id` | - |
-| Logs have no columns of your own in the list | Not built | An error from the API | Open the entry |
+| Logs come by OTLP over HTTP only: no intakes for Datadog, Vercel and Firehose, no gRPC and no signed uploads | Not built | 404 at those addresses | A collector of OpenTelemetry between, [logs.md](logs.md) |
+| Alerts on logs are alerts on an insight that counts them, checked every 2 or 15 minutes. PostHog's are not copied | One kind of alerts | No "3 of the last 5 checks" | "Alert" on the logs page |
+| Logs are kept as long as the project says: no rules for single services, and no metrics from logs | Not built | `migrate check` names such rules | Leave out what is not needed with a sampling rule |
+| Columns of your own in the list of logs are attributes only, and in the API also paths in the body; no expressions | The SQL editor does the rest | An error from the API | [hogql.md](hogql.md) |
+| `trace_id` and `span_id` of logs in SQL are upper-case hex, and not Base64 | The same as on the pages | Copied queries with such an id find nothing | Write the id in hex |
+| Patterns of logs are made when somebody looks, and two times cannot be compared | Not built | From 10,000 logs on the numbers are estimates | - |
+| A sampling rule chooses by the id of the row if a log has no trace | PostHog chooses by chance | While both run, they keep different logs, and `migrate verify --logs` warns | - |
 
 ## Not built
 

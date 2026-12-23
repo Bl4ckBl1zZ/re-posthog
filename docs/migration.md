@@ -12,8 +12,9 @@ the tool needs. What is read from where: [compat/migration](compat/migration).
    cohorts, insights and dashboards, and the products below. The instance must be empty: nobody
    has signed up.
 3. **Mirror.** Set `MIRROR_URL` to the old instance and send clients here. The tokens are the
-   same. Every event goes to both, so either can be left.
-4. **`migrate copy --events`** and **`migrate copy --recordings`** bring the history.
+   same. Every event goes to both, so either can be left. Logs and traces too, see below.
+4. **`migrate copy --events`** and **`migrate copy --recordings`** bring the history,
+   and **`migrate copy --logs`** logs and traces.
 5. **`migrate copy`** again, as often as you like, then **`migrate verify`**.
 6. **`migrate cutover`** lists what is still open. With `--finish` it copies and compares once
    more, ends the migration, and prints how to go back: [below](#going-back-to-the-old-instance).
@@ -145,6 +146,32 @@ people would get everything twice. `verify` warns about it.
 | Surveys | The same, with their public pages. Nobody who has answered is asked again. Summaries by AI are not copied |
 | Web analytics: channels, path cleaning, pinned actions as goals | The same |
 | AI prompts, early access features | The same |
+| Saved views and sampling rules of logs, saved views of traces | The same. Alerts on logs are not copied |
+
+## Logs and traces
+
+`migrate copy --logs` brings what is not older than the new project keeps it: 14 days, or what
+the old project had set. It says for each environment how many rows were too old. To bring more,
+set a longer time under Logs, Settings first. The copy can be stopped and repeated: a row keeps
+its id, and only rows that are not here are stored. `migrate verify --logs` compares the ids and
+lists the numbers by service and day. `cutover --finish` does both once more. Saved views and
+the attributes that link persons and sessions come with `migrate copy`.
+
+- **The mirror.** With `MIRROR_URL`, uploads to `/i/v1/logs` and `/i/v1/traces` go to the old
+  instance too. There each row has the attributes `$mirrored_by` and `$mirrored_uuid`, by which
+  the copy leaves it out and `verify` finds it here. Do not send the same logs to both sides
+  yourself: nothing would tell the two apart, and the copy would bring them again.
+- **Going back.** The old instance then has the logs from between, except those in the list of
+  warnings (`mirror_given_up`, stream `logs`). PostHog removes no doubles, so an upload whose
+  answer was not clear is not sent again and may be missing there. After a crash of this
+  instance, up to 4 uploads may be there twice. Here nothing is missing or double.
+  `migrate rollback --send-events` sends events only: without the mirror, logs and traces from
+  between are only here.
+- If the old instance is away for so long that the log on disk gets nearly full, the older half
+  of what waits is not sent. PostHog also changes the time of logs that arrive more than 24
+  hours late.
+- Not copied: alerts on logs, rules for retention, signing secrets, metrics, and
+  the message of the status of a span, which PostHog does not store.
 
 ### Gaps in error tracking
 

@@ -11,10 +11,12 @@ use serde_json::{Value, json};
 use siphasher::sip::SipHasher13;
 use uuid::Uuid;
 
+use crate::import::{OldLog, OldSpan};
 use crate::otlp::{
     self, AnyValue, KeyValue, LogRecord, LogsRequest, Resource, Scope, Span, TracesRequest,
 };
 use crate::record::{Head, Signal};
+use crate::sampling::{Buckets, Rules, Subject};
 
 /// Attribute with the time that the client gave, if it was replaced. PostHog's name.
 pub const ORIGINAL_TIMESTAMP: &str = "posthog.original_timestamp";
@@ -37,6 +39,8 @@ pub struct Rows {
     pub spans: Vec<u8>,
     pub log_count: usize,
     pub span_count: usize,
+    /// Limits of rules that leave out a part.
+    pub buckets: Buckets,
     suggestions: BTreeMap<Suggestion, (u64, i64)>,
 }
 
@@ -70,6 +74,8 @@ struct LogRow<'a> {
     event_name: String,
     bytes: usize,
     expires_at: i64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    is_copy: bool,
 }
 
 #[derive(Serialize)]
@@ -99,6 +105,8 @@ struct SpanRow<'a> {
     links: String,
     bytes: usize,
     expires_at: i64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    is_copy: bool,
 }
 
 /// What all records of one source share.
@@ -111,11 +119,16 @@ struct Source {
 impl Source {
     fn new(resource: Option<Resource>) -> Self {
         let attributes = map(resource.unwrap_or_default().attributes);
+        let service = attributes.get("service.name").cloned().unwrap_or_default();
+        Self::known(attributes, service)
+    }
+
+    fn known(attributes: Attributes, service: String) -> Self {
         let mut hasher = SipHasher13::new();
         attributes.hash(&mut hasher);
         Self {
             fingerprint: hasher.finish(),
-            service: attributes.get("service.name").cloned().unwrap_or_default(),
+            service,
             attributes,
         }
     }
@@ -160,7 +173,7 @@ fn from_nanos(nanos: u64) -> Option<DateTime<Utc>> {
 
 /// Of the rows of one upload, in the order in which they came: ClickHouse sorts ids by
 /// their second half, so records with the same time keep their order.
-fn row_id(head: &Head, index: usize) -> Uuid {
+pub fn row_id(head: &Head, index: usize) -> Uuid {
     let (_, random) = head.id.as_u64_pair();
     let time = head.received_at.timestamp_millis() as u64;
     let first = time << 16 | 0x7000 | (random >> 32 & 0xfff);
@@ -171,7 +184,7 @@ fn row_id(head: &Head, index: usize) -> Uuid {
 impl Head {
     /// The time of a record, which is that of arrival if the client's is far off. Then the
     /// attributes keep the original.
-    fn time(&self, nanos: u64, attributes: &mut Attributes) -> DateTime<Utc> {
+    pub fn time(&self, nanos: u64, attributes: &mut Attributes) -> DateTime<Utc> {
         let Some(time) = from_nanos(nanos) else {
             return self.received_at;
         };
@@ -228,7 +241,21 @@ fn otlp_size(message: &impl prost::Message) -> usize {
 }
 
 impl Rows {
-    pub fn add(&mut self, head: &Head, body: &[u8], target: &Target) -> anyhow::Result<()> {
+    pub fn new(buckets: Buckets) -> Self {
+        Self {
+            buckets,
+            ..Self::default()
+        }
+    }
+
+    /// `rules` are those of the project for this kind of data.
+    pub fn add(
+        &mut self,
+        head: &Head,
+        body: &[u8],
+        target: &Target,
+        rules: &Rules,
+    ) -> anyhow::Result<()> {
         let wrong = |_| anyhow::anyhow!("the body cannot be read");
         let observed = write_time(head.received_at);
         let mut index = 0;
@@ -242,8 +269,10 @@ impl Rows {
                         let scope = scope(group.scope);
                         for log in group.log_records {
                             let row = (row_id(head, index), observed.as_str(), scope.as_str());
-                            let time = self.log(head, target, &source, row, log)?;
-                            *hours.entry(hour(time)).or_default() += 1;
+                            let time = self.log(head, target, rules, &source, row, log)?;
+                            if let Some(time) = time {
+                                *hours.entry(hour(time)).or_default() += 1;
+                            }
                             index += 1;
                         }
                     }
@@ -259,8 +288,10 @@ impl Rows {
                         let scope = scope(group.scope);
                         for span in group.spans {
                             let row = (row_id(head, index), observed.as_str(), scope.as_str());
-                            let time = self.span(head, target, &source, row, span)?;
-                            *hours.entry(hour(time)).or_default() += 1;
+                            let time = self.span(head, target, rules, &source, row, span)?;
+                            if let Some(time) = time {
+                                *hours.entry(hour(time)).or_default() += 1;
+                            }
                             index += 1;
                         }
                     }
@@ -272,14 +303,17 @@ impl Rows {
         Ok(())
     }
 
+    /// `None` if a rule leaves it out.
+    #[allow(clippy::too_many_arguments)]
     fn log(
         &mut self,
         head: &Head,
         target: &Target,
+        rules: &Rules,
         source: &Source,
         (uuid, observed_timestamp, instrumentation_scope): (Uuid, &str, &str),
         log: LogRecord,
-    ) -> serde_json::Result<DateTime<Utc>> {
+    ) -> serde_json::Result<Option<DateTime<Utc>>> {
         let mut attributes = map(log.attributes);
         let nanos = match log.time_unix_nano {
             0 => log.observed_time_unix_nano,
@@ -289,6 +323,21 @@ impl Rows {
         let body = log.body.map_or_else(String::new, AnyValue::into_text);
         let (severity_text, severity_number) =
             severity(log.severity_number, &log.severity_text, &body);
+        let bytes = body.len() + size(&attributes) + size(&source.attributes);
+        let subject = Subject {
+            id: uuid,
+            service: &source.service,
+            level: Some(severity_text),
+            body: Some(&body),
+            span: None,
+            trace: &log.trace_id,
+            attributes: &attributes,
+            resource: &source.attributes,
+            bytes,
+        };
+        if !rules.keeps(&subject, head.received_at, &mut self.buckets) {
+            return Ok(None);
+        }
         let expires_at = expiry(time, target.logs_days);
         self.suggest(
             "log",
@@ -298,7 +347,6 @@ impl Rows {
             &attributes,
             expires_at,
         );
-        let bytes = body.len() + size(&attributes) + size(&source.attributes);
         let row = LogRow {
             team_id: target.team,
             uuid,
@@ -318,21 +366,25 @@ impl Rows {
             event_name: log.event_name,
             bytes,
             expires_at,
+            is_copy: false,
         };
         serde_json::to_writer(&mut self.logs, &row)?;
         self.logs.push(b'\n');
         self.log_count += 1;
-        Ok(time)
+        Ok(Some(time))
     }
 
+    /// `None` if a rule leaves it out.
+    #[allow(clippy::too_many_arguments)]
     fn span(
         &mut self,
         head: &Head,
         target: &Target,
+        rules: &Rules,
         source: &Source,
         (uuid, observed_timestamp, instrumentation_scope): (Uuid, &str, &str),
         span: Span,
-    ) -> serde_json::Result<DateTime<Utc>> {
+    ) -> serde_json::Result<Option<DateTime<Utc>>> {
         let mut attributes = map(span.attributes);
         let time = head.time(span.start_time_unix_nano, &mut attributes);
         let (start, end) = (span.start_time_unix_nano, span.end_time_unix_nano);
@@ -344,6 +396,22 @@ impl Rows {
         // Longer than a year is a broken clock.
         let duration = duration.min(366 * 86_400 * 1_000_000_000);
         let end = time + TimeDelta::nanoseconds(duration.cast_signed());
+        let bytes = span.name.len() + size(&attributes) + size(&source.attributes);
+        let code = span.status.as_ref().map_or(0, |status| status.code);
+        let subject = Subject {
+            id: uuid,
+            service: &source.service,
+            level: None,
+            body: None,
+            span: Some((&span.name, span.kind, code)),
+            trace: &span.trace_id,
+            attributes: &attributes,
+            resource: &source.attributes,
+            bytes,
+        };
+        if !rules.keeps(&subject, head.received_at, &mut self.buckets) {
+            return Ok(None);
+        }
         let expires_at = expiry(time, target.traces_days);
         self.suggest(
             "span",
@@ -353,7 +421,6 @@ impl Rows {
             &attributes,
             expires_at,
         );
-        let bytes = span.name.len() + size(&attributes) + size(&source.attributes);
         let events: Vec<Value> = span
             .events
             .into_iter()
@@ -401,11 +468,112 @@ impl Rows {
             events,
             links,
             expires_at,
+            is_copy: false,
         };
         serde_json::to_writer(&mut self.spans, &row)?;
         self.spans.push(b'\n');
         self.span_count += 1;
-        Ok(time)
+        Ok(Some(time))
+    }
+
+    pub fn old_log(&mut self, target: &Target, log: OldLog) -> serde_json::Result<()> {
+        let source = Source::known(log.resource_attributes, log.service_name);
+        let time = log.timestamp;
+        let expires_at = expiry(time, target.logs_days);
+        let hours = BTreeMap::from([(hour(time), 1)]);
+        self.suggest(
+            "log",
+            target.team,
+            &source.service,
+            time,
+            &log.attributes,
+            expires_at,
+        );
+        self.suggest_source("resource", target.team, &source, &hours, target.logs_days);
+        let row = LogRow {
+            team_id: target.team,
+            uuid: log.uuid,
+            timestamp: write_time(time),
+            observed_timestamp: &write_time(log.observed),
+            trace_id: log.trace_id,
+            span_id: log.span_id,
+            trace_flags: log.trace_flags,
+            bytes: log.body.len() + size(&log.attributes) + size(&source.attributes),
+            body: log.body,
+            severity_text: &log.severity_text,
+            severity_number: log.severity_number,
+            service_name: &source.service,
+            attributes: log.attributes,
+            resource_attributes: &source.attributes,
+            resource_fingerprint: source.fingerprint,
+            instrumentation_scope: &log.instrumentation_scope,
+            event_name: log.event_name,
+            expires_at,
+            is_copy: true,
+        };
+        serde_json::to_writer(&mut self.logs, &row)?;
+        self.logs.push(b'\n');
+        Ok(())
+    }
+
+    pub fn old_span(&mut self, target: &Target, span: OldSpan) -> serde_json::Result<()> {
+        let source = Source::known(span.resource_attributes, span.service_name);
+        let time = span.timestamp;
+        let expires_at = expiry(time, target.traces_days);
+        let hours = BTreeMap::from([(hour(time), 1)]);
+        self.suggest(
+            "span",
+            target.team,
+            &source.service,
+            time,
+            &span.attributes,
+            expires_at,
+        );
+        self.suggest_source(
+            "span_resource",
+            target.team,
+            &source,
+            &hours,
+            target.traces_days,
+        );
+        let duration = (span.end_time - time).num_nanoseconds().unwrap_or(0).max(0);
+        let (events, links) = (
+            serde_json::to_string(&span.events)?,
+            serde_json::to_string(&span.links)?,
+        );
+        let bytes = span.name.len() + size(&span.attributes) + size(&source.attributes);
+        let row = SpanRow {
+            team_id: target.team,
+            uuid: span.uuid,
+            trace_id: span.trace_id,
+            span_id: span.span_id,
+            is_root_span: span.parent_span_id.bytes().all(|digit| digit == b'0'),
+            parent_span_id: span.parent_span_id,
+            trace_state: span.trace_state,
+            name: span.name,
+            kind: span.kind,
+            flags: span.flags,
+            timestamp: write_time(time),
+            end_time: write_time(span.end_time.max(time)),
+            duration_nano: duration.cast_unsigned(),
+            observed_timestamp: &write_time(span.observed),
+            service_name: &source.service,
+            attributes: span.attributes,
+            resource_attributes: &source.attributes,
+            resource_fingerprint: source.fingerprint,
+            instrumentation_scope: &span.instrumentation_scope,
+            status_code: span.status_code,
+            // The other instance does not keep it.
+            status_message: String::new(),
+            bytes: bytes + events.len() + links.len(),
+            events,
+            links,
+            expires_at,
+            is_copy: true,
+        };
+        serde_json::to_writer(&mut self.spans, &row)?;
+        self.spans.push(b'\n');
+        Ok(())
     }
 
     fn suggest(

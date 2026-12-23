@@ -33,7 +33,7 @@ mod formats;
 mod instance;
 mod persons;
 mod product;
-mod products;
+pub(crate) mod products;
 pub mod recordings;
 mod secrets;
 

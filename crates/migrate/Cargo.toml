@@ -21,6 +21,7 @@ app-experiments.workspace = true
 app-flags.workspace = true
 app-ingest.workspace = true
 app-jobs.workspace = true
+app-logs.workspace = true
 app-persons.workspace = true
 app-query.workspace = true
 app-replay.workspace = true

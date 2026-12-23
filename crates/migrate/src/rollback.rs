@@ -44,6 +44,12 @@ const NEW: &[(&str, &str, &str)] = &[
     ("batch_exports", "created_at", "batch exports"),
     ("ai_prompts", "created_at", "versions of AI prompts"),
     (
+        "logs_sampling_rules",
+        "created_at",
+        "rules that leave out logs",
+    ),
+    ("logs_views", "created_at", "saved views of logs and traces"),
+    (
         "early_access_features",
         "created_at",
         "early access features",

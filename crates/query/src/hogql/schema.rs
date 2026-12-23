@@ -388,6 +388,8 @@ const SPANS: &[ColumnInfo] = &[
     column("observed_timestamp", Base::UtcTime, "When it was received"),
     column("duration_nano", Base::Int, "Billionths of a second"),
     column("status_code", Base::Int, "0 unknown, 1 good, 2 error"),
+    hidden("status_message", Base::String, "Why it failed"),
+    hidden("trace_state", Base::String, "What tracing systems pass on"),
     column("service_name", Base::String, "The service"),
     column("attributes", Base::Map, "Attributes of the span"),
     column(

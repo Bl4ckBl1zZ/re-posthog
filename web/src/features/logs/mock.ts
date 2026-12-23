@@ -1,7 +1,7 @@
 import { fail, type MockFeature, page } from '@/testing/mock'
 import { mockState } from '@/testing/state'
 
-import type { AttributeFilter, Log, LogsSettings, SavedView, Span } from './api'
+import type { AttributeFilter, Log, LogsSettings, NewRule, SamplingRule, SavedView, Span } from './api'
 
 export const TRACE_ID = '5B8EFFF798038103D269B633813FC60C'
 const NONE = '0'.repeat(32)
@@ -54,7 +54,7 @@ function makeSpan(id: number, parent: number, name: string, start: number, milli
 }
 
 /** Tests can look at this and change it. */
-export const logs = mockState((): { logs: Log[]; spans: Span[]; settings: LogsSettings; views: SavedView[] } => ({
+export const logs = mockState((): { logs: Log[]; spans: Span[]; settings: LogsSettings; views: SavedView[]; rules: SamplingRule[] } => ({
   logs: [
     makeLog(0, {
       body: '{"message":"Payment failed","code":402}',
@@ -87,6 +87,7 @@ export const logs = mockState((): { logs: Log[]; spans: Span[]; settings: LogsSe
     used_today_bytes: 5 * 2 ** 20,
   },
   views: [],
+  rules: [],
 }))
 
 interface Query {
@@ -111,6 +112,7 @@ function fits(log: Log, query: Query): boolean {
     (!sessionId || log.attributes.sessionId === sessionId) &&
     (!query.liveLogsCheckpoint || log.observed_timestamp >= query.liveLogsCheckpoint) &&
     filterGroup.every(({ key, type, value }) => {
+      if (key === 'message') return value?.includes(log.body)
       if (type === 'log') return value?.includes(log.span_id)
       return value?.includes((type === 'log_attribute' ? log.attributes : log.resource_attributes)[key] ?? '')
     })
@@ -181,10 +183,46 @@ export const mock: MockFeature = (world) => {
       }
       return Object.assign(state.settings, body)
     },
+    'POST /api/projects/:team/logs/alert_query/': () => ({ query: 'SELECT count() AS logs FROM logs' }),
+    'POST /api/projects/:team/logs/patterns/': ({ body }) => {
+      const found = state.logs.filter((log) => fits(log, query(body)))
+      const texts = [...new Set(found.map((log) => log.body))]
+      return {
+        patterns: texts.map((text) => {
+          const own = found.filter((log) => log.body === text)
+          return {
+            pattern: text.replaceAll(/\d+/g, '<num>'),
+            estimated_count: own.length,
+            estimated_error_count: own.filter((log) => log.severity_text === 'error').length,
+            volume_share_pct: (own.length / found.length) * 100,
+            last_seen: own[0]?.timestamp ?? '',
+            services: [...new Set(own.map((log) => log.service_name))],
+            match_regex: text,
+          }
+        }),
+        scanned_count: found.length,
+        total_count: found.length,
+        sampled: false,
+      }
+    },
+    'GET /api/projects/:team/logs/sampling_rules/': ({ query: sent }) =>
+      page(state.rules.filter(({ source }) => source === sent.get('source'))),
+    'POST /api/projects/:team/logs/sampling_rules/': ({ body }) => {
+      const rule: SamplingRule = { ...(body as unknown as NewRule), id: `rule${state.rules.length + 1}`, source: 'logs' }
+      state.rules.push(rule)
+      return Response.json(rule, { status: 201 })
+    },
+    'PATCH /api/projects/:team/logs/sampling_rules/:id/': ({ params, body }) => {
+      const rule = state.rules.find(({ id }) => id === params.id)
+      return rule === undefined ? new Response(null, { status: 404 }) : Object.assign(rule, body)
+    },
+    'DELETE /api/projects/:team/logs/sampling_rules/:id/': ({ params }) => {
+      state.rules = state.rules.filter(({ id }) => id !== params.id)
+    },
     'GET /api/projects/:team/logs/views/': () => page(state.views),
     'POST /api/projects/:team/logs/views/': ({ body }) => {
       const id = `view${state.views.length + 1}`
-      const view = { id, short_id: id, name: String(body.name), filters: body.filters as SavedView['filters'] }
+      const view = { id, short_id: id, name: String(body.name), filters: body.filters as SavedView['filters'], columns: body.columns }
       state.views.push(view)
       return view
     },

@@ -106,6 +106,10 @@ is wrong, and so does the log:
 it again and again. `install`, `update` and `restore` wait 45 seconds for the disk and
 then end with an error, never with success. A full disk is not a broken one.
 
+How long that lasts depends on `LOG_MAX_BYTES`. Of the default, 20 GiB, events have two fifths,
+8 GiB: with 15 million events a month and 2 KB each, that is about 8 days. Recordings have as
+much, and logs and traces the last 4 GiB. One kind of data cannot take the room of another.
+
 If the log on disk gets full too, intake answers 503 until there is room. Keep the clock
 of the server right (NTP): when it jumps by days, events that SDKs send again just
 then are stored twice.

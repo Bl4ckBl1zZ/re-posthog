@@ -7,6 +7,7 @@ import type { Span } from './api'
 import { formatNanos } from './format'
 import { logs, makeLog, TRACE_ID } from './mock'
 import { toTree, visible } from './tree'
+import { fromView, toView } from './views'
 
 // Lists draw only what is visible, and here nothing has a size.
 beforeEach(() => {
@@ -148,4 +149,56 @@ test('a tree of spans keeps strange ones', () => {
 
 test('writes times', () => {
   expect([500, 1500, 2.5e6, 420e6, 1.25e9, 90e9].map(formatNanos)).toEqual(['500 ns', '1.50 µs', '2.50 ms', '420 ms', '1.25 s', '1 min 30 s'])
+})
+
+test('reads views of PostHog', () => {
+  const filter = { key: 'n', type: 'log_attribute', operator: 'exact', value: 7 }
+  const group = (type: string, values: unknown[]) => ({ type, values: [{ type, values }] })
+  const view = { severityLevels: ['error', 'odd'], serviceNames: [], searchTerm: 'x', dateRange: { date_from: '-7d' } }
+  expect(fromView({ ...view, filterGroup: group('AND', [filter, filter]) })).toMatchObject({
+    from: '-7d',
+    q: 'x',
+    levels: ['error'],
+    services: undefined,
+    filters: [{ ...filter, value: ['7'] }, { ...filter, value: ['7'] }],
+  })
+  expect(fromView({ ...view, filterGroup: group('OR', [filter, filter]) })).toBeNull()
+  const search = { from: '-1d', to: undefined, q: 'a', levels: ['warn' as const], services: ['shop'] }
+  expect(fromView(toView(search))).toMatchObject(search)
+})
+
+test('makes an alert from the filters', async () => {
+  const { user, router } = renderApp('/project/1/logs?levels=["error"]')
+  await user.click(await screen.findByRole('button', { name: 'Alert' }))
+  await user.type(await screen.findByLabelText('Name'), 'Many errors')
+  await user.click(screen.getByRole('button', { name: 'Create alert' }))
+  await waitFor(() => expect(router.state.location.pathname).toBe('/project/1/alerts'))
+  expect((await screen.findAllByText('Many errors')).length).toBeGreaterThan(0)
+})
+
+test('shows attributes as columns, and groups by pattern', async () => {
+  const { user, router } = renderApp('/project/1/logs?columns=["attributes.payment.provider"]')
+  expect(await screen.findByRole('columnheader', { name: 'payment.provider' })).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Patterns' }))
+  await user.click(await screen.findByRole('button', { name: 'Show logs like The cache is slow' }))
+  await waitFor(() =>
+    expect(router.state.location.search).toMatchObject({ filters: [{ key: 'message', operator: 'regex' }] }),
+  )
+  await table()
+})
+
+test('makes, stops and deletes a sampling rule', async () => {
+  const { user, world } = renderApp('/project/1/logs/settings')
+  await user.click(await screen.findByRole('button', { name: 'New rule' }))
+  await user.type(await screen.findByLabelText('Name'), 'Health')
+  await user.type(screen.getByLabelText('Attribute'), 'http.route')
+  await user.type(screen.getByLabelText('Value'), '/health')
+  await user.click(screen.getByRole('button', { name: 'Create rule' }))
+  const list = await screen.findByRole('list', { name: 'Sampling rules' })
+  expect(within(list).getByText('Leaves out matching logs')).toBeTruthy()
+  await user.click(within(list).getByRole('switch', { name: 'Health' }))
+  await waitFor(() => expect(logs(world).rules[0]?.enabled).toBe(false))
+  await user.click(within(list).getByRole('button', { name: 'Delete Health' }))
+  await user.click(await screen.findByRole('button', { name: 'Delete rule' }))
+  expect(await screen.findByText('No rules: everything is stored.')).toBeTruthy()
 })

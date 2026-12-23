@@ -40,15 +40,7 @@ pub(crate) async fn query(
 ) -> Result<Json<LogsPage>, ApiError> {
     let team = open(&context, &headers, &team, LOGS).await?;
     let query = search(sent)?;
-    if query["customColumns"]
-        .as_array()
-        .is_some_and(|columns| !columns.is_empty())
-    {
-        return Err(ApiError::invalid(
-            "customColumns",
-            "Custom columns are not supported.",
-        ));
-    }
+    let custom = custom_columns(&query["customColumns"])?;
     let limit = limit(&query, 1000, MAX_LOGS)?;
     let range = range(&team, &query)?;
     let is_earliest = query["orderBy"] == "earliest";
@@ -73,7 +65,7 @@ pub(crate) async fn query(
         ));
     }
     let checkpoint = checkpoint(&context, &team).await?;
-    let with = |column: &str| match query["excludeAttributes"] == true {
+    let with = |column: &str| match query["excludeAttributes"] == true && custom.is_empty() {
         true => format!("CAST(map() AS Map(String, String)) AS {column}"),
         false => column.to_owned(),
     };
@@ -97,6 +89,9 @@ pub(crate) async fn query(
     let next_cursor = last.map(|row| write_cursor(&row["timestamp"], "uuid", &row["uuid"]));
     for row in &mut results {
         row["live_logs_checkpoint"] = checkpoint.clone();
+        for column in &custom {
+            row[&column.name] = column.of(row);
+        }
     }
     Ok(Json(LogsPage {
         query,
@@ -104,7 +99,7 @@ pub(crate) async fn query(
         has_more,
         next_cursor,
         max_exportable: MAX_LOGS,
-        columns: None,
+        columns: (!custom.is_empty()).then(|| custom.into_iter().map(|one| one.name).collect()),
     }))
 }
 
@@ -290,4 +285,139 @@ pub(crate) async fn has_logs(
     let team = open(&context, &headers, &team, LOGS).await?;
     let has_logs = has_any(&context, &team, Table::Logs).await?;
     Ok(Json(HasLogs { has_logs }))
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AlertQuery {
+    /// SQL for an insight, with one row and one column.
+    query: String,
+}
+
+/// Turns a filter into a query for an alert: how many logs match in the last
+/// `windowMinutes`, 5 if not given. `dateRange` does not count.
+#[utoipa::path(post, path = "/api/projects/{team_id}/logs/alert_query",
+    operation_id = "getLogsAlertQuery", params(("team_id" = i64, Path)), request_body = Search,
+    responses((status = 200, body = AlertQuery), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub(crate) async fn alert_query(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path(team): Path<String>,
+    sent: Body<Search>,
+) -> Result<Json<AlertQuery>, ApiError> {
+    open(&context, &headers, &team, LOGS).await?;
+    let query = search(sent)?;
+    let minutes = match &query["windowMinutes"] {
+        Value::Null => Some(5),
+        minutes => minutes
+            .as_u64()
+            .filter(|minutes| (1..=1440).contains(minutes)),
+    };
+    let minutes = minutes.and_then(|minutes| u32::try_from(minutes).ok());
+    let minutes = minutes
+        .ok_or_else(|| ApiError::invalid("windowMinutes", "This must be from 1 to 1440."))?;
+    let query = crate::hogql::count(&query, minutes)?;
+    Ok(Json(AlertQuery { query }))
+}
+
+/// A column that was asked for by the name of an attribute.
+struct Custom {
+    name: String,
+    source: String,
+    path: String,
+}
+
+impl Custom {
+    fn of(&self, row: &Value) -> Value {
+        if self.source != "body" {
+            return row[&self.source][&self.path].clone();
+        }
+        let body = row["body"].as_str().unwrap_or_default();
+        let body: Value = serde_json::from_str(body).unwrap_or_default();
+        let mut parts = self.path.split('.');
+        parts
+            .try_fold(&body, |value, part| value.get(part))
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+/// PostHog takes any expression here. That is what the SQL editor is for.
+fn custom_columns(value: &Value) -> Result<Vec<Custom>, ApiError> {
+    const MAX: usize = 50;
+    let names = strings(value, "customColumns")?;
+    let wrong = |detail: &str| ApiError::invalid("customColumns", detail);
+    if names.len() > MAX {
+        return Err(wrong("These are too many columns."));
+    }
+    let columns = names.into_iter().map(|name| {
+        let parts = name.split_once('.').filter(|(source, path)| {
+            matches!(*source, "attributes" | "resource_attributes" | "body") && !path.is_empty()
+        });
+        let (source, path) = parts.ok_or_else(|| {
+            wrong("Use `attributes.<name>`, `resource_attributes.<name>` or `body.<path>`.")
+        })?;
+        let (source, path) = (source.to_owned(), path.to_owned());
+        Ok(Custom { name, source, path })
+    });
+    columns.collect()
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct PatternsAnswer {
+    /// The most frequent first.
+    patterns: Vec<crate::patterns::Pattern>,
+    /// How many logs were looked at.
+    scanned_count: usize,
+    total_count: u64,
+    /// Whether that is only a part, so that the counts are estimates.
+    sampled: bool,
+}
+
+/// Groups logs that say the same with other numbers, ids and times in them.
+#[utoipa::path(post, path = "/api/projects/{team_id}/logs/patterns",
+    operation_id = "getLogsPatterns", params(("team_id" = i64, Path)), request_body = Search,
+    responses((status = 200, body = PatternsAnswer), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub(crate) async fn patterns(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path(team): Path<String>,
+    sent: Body<Search>,
+) -> Result<Json<PatternsAnswer>, ApiError> {
+    /// As many as PostHog looks at.
+    const SAMPLE: u64 = 10_000;
+    const SHOWN: usize = 200;
+    let team = open(&context, &headers, &team, LOGS).await?;
+    let query = search(sent)?;
+    let range = range(&team, &query)?;
+    let mut filter = Filter::new(&context, &team, Table::Logs, &query, None).await?;
+    let all = filter.clone();
+    let total = count_rows(&context, Table::Logs, all, range, "count()").await?;
+    filter.time(range);
+    let sampled = total > SAMPLE;
+    if sampled {
+        // By the id, so that the same question gives the same answer.
+        let part = total.div_ceil(SAMPLE);
+        filter.push(format!("cityHash64(uuid) % {part} = 0"));
+    }
+    let sql = format!(
+        "SELECT substringUTF8(body, 1, {}) AS body, toString(severity_text) AS severity_text, \
+         toString(service_name) AS service_name, timestamp FROM logs WHERE {} LIMIT {}",
+        crate::patterns::MAX_TEXT,
+        filter.sql(),
+        SAMPLE * 2,
+    );
+    let lines: Vec<crate::patterns::Line> = rows(&context, sql, filter.params).await?;
+    let scanned_count = lines.len();
+    let work = move || crate::patterns::find(lines, total, SHOWN);
+    let patterns = tokio::task::spawn_blocking(work).await;
+    Ok(Json(PatternsAnswer {
+        patterns: patterns.map_err(ApiError::internal)?,
+        scanned_count,
+        total_count: total,
+        sampled,
+    }))
 }

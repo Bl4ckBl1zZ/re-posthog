@@ -26,6 +26,8 @@ pub struct Product {
     /// Which Postgres tables hold its settings and its other rows.
     pub postgres: fn(&str) -> bool,
     left_behind: &'static str,
+    /// The command that copies its rows, if `migrate copy` and the copy of events do not.
+    command: Option<&'static str>,
 }
 
 /// A table that PostHog replaces by one with the next number, such as `logs34`.
@@ -54,22 +56,26 @@ pub const PRODUCTS: &[Product] = &[
         left_behind: "its events are copied with the prompts and answers that the source still \
                       has, and so are managed prompts with their labels. Scores, data sets, \
                       evaluations and conversations with the assistant are not",
+        command: None,
     },
     Product {
         name: "logs",
-        is_copied: false,
+        is_copied: true,
         tables: |name| name == "logs" || numbered(name, "logs"),
         events: None,
         postgres: |name| name.starts_with("logs_"),
-        left_behind: "nothing of it is copied",
+        left_behind: "alerts on logs, rules for retention and metrics, and signing secrets are not \
+                      copied",
+        command: Some("migrate copy --logs"),
     },
     Product {
         name: "traces",
-        is_copied: false,
+        is_copied: true,
         tables: |name| name == "trace_spans" || numbered(name, "trace_spans"),
         events: None,
         postgres: |name| name.starts_with("tracing_"),
-        left_behind: "nothing of it is copied",
+        left_behind: "rules for the retention of traces are not copied",
+        command: Some("migrate copy --logs"),
     },
     Product {
         name: "metrics",
@@ -84,6 +90,7 @@ pub const PRODUCTS: &[Product] = &[
         events: None,
         postgres: |name| name.starts_with("metrics_"),
         left_behind: "nothing of it is copied",
+        command: None,
     },
 ];
 
@@ -180,7 +187,21 @@ pub async fn left_behind(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Che
                 leftover.push(vec![json!(product.name), json!(table), count.into()]);
             }
         }
-        if product.is_copied && objects == 0 {
+        if let Some(command) = product.command {
+            if all > 0 {
+                let reason = format!(
+                    "is only copied with its own command: `{command}`. It brings what is not \
+                     older than the new project keeps it, 14 days if not set otherwise"
+                );
+                let found = Found::about(all, &users);
+                section.warn("products", product.name, &reason, found);
+            }
+            if objects > 0 {
+                let tables = leftover.iter().map(|row| row[1].to_string());
+                let found = Found::about(objects, tables);
+                section.warn("products", product.name, product.left_behind, found);
+            }
+        } else if product.is_copied && objects == 0 {
             let reason = "has data, and all that it has here is copied";
             section.info("products", product.name, reason, Found::about(all, &users));
         } else if recent > 0 {
@@ -217,7 +238,11 @@ pub async fn left_behind(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Che
         section.skip(
             product.name,
             product.left_behind,
-            if product.events.is_none() { all } else { 0 },
+            if product.events.is_none() && product.command.is_none() {
+                all
+            } else {
+                0
+            },
         );
         section.skip(product.name, "rows in Postgres are not copied", objects);
     }
