@@ -163,9 +163,15 @@ test("an invited person joins, and gets a new password", async ({ page, data, br
   await context.clearCookies();
   await other.goto(reset);
   await other.getByLabel("New password").fill("another long password 8");
-  await other.getByRole("button", { name: /password/i }).last().click();
-  await expect(other.getByText(/password (was )?changed|new password/i).first()).toBeVisible();
+  await other.getByRole("radio", { name: /Yes: stay/ }).click();
   await shot("web-reset", { page: other });
+  await other.getByRole("button", { name: "Change password" }).click();
+  await expect(other.getByRole("button", { name: "Change password" })).toHaveCount(0);
+  await other.goto("/login");
+  await other.getByLabel("E-mail").fill(email);
+  await other.getByLabel("Password", { exact: true }).fill("another long password 8");
+  await other.getByRole("button", { name: "Sign in" }).click();
+  await expect(other.getByRole("button", { name: /Change project/ })).toBeVisible();
   await context.close();
 
   await page.getByRole("button", { name: "Remove Lee" }).click();
@@ -260,4 +266,22 @@ test("the live view takes up events again after a pause", async ({ page, data, s
   await data.capture([{ event: "order paid", distinct_id: "ann" }]);
   await expect(page.getByRole("button", { name: "order paid" }).first()).toBeVisible();
   await shot("web-live");
+});
+
+test("a person with everything that is linked", async ({ page, data, shot }) => {
+  await data.capture([
+    { event: "order placed", distinct_id: "ann", properties: { $set: { email: "ann@example.test", plan: "pro" } } },
+  ]);
+  await page.goto(`/project/${data.team.id}/persons`);
+  await page.getByRole("link", { name: "ann@example.test" }).click();
+  await expect(heading(page, "ann@example.test")).toBeVisible();
+  await shot("web-person");
+  const tabs = page.getByRole("tab");
+  await expect(tabs.first()).toBeVisible();
+  for (const tab of await tabs.all()) {
+    await tab.click();
+    await expect(page.getByRole("tabpanel")).toBeVisible();
+    await expect(page.getByText(/went wrong|not found/i)).toHaveCount(0);
+    await page.waitForLoadState("networkidle");
+  }
 });
