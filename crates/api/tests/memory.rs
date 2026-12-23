@@ -37,6 +37,7 @@ async fn flood(
     let (start, end) = body.split_at(body.len() - 1);
     let mut sockets = Vec::new();
     for _ in 0..count {
+        // Both ends are in this process, so each takes two of the files that it may open.
         let mut socket = TcpStream::connect(address).await.unwrap();
         // Some may be refused before they are whole.
         let _ = socket.write_all(head.as_bytes()).await;
@@ -136,7 +137,7 @@ async fn many_tiny_values_of_strangers() {
     let password = format!(r#"{{"password":[{list}0]}}"#);
     let insight = format!(r#"{{"name":"x","query":[{list}0]}}"#);
     let key = "authorization: Bearer phx_nobody";
-    let count: usize = std::env::var("BURST").map_or(400, |count| count.parse().unwrap());
+    let count: usize = std::env::var("BURST").map_or(200, |count| count.parse().unwrap());
     let before = memory("VmRSS:");
     for (head, body) in [
         (
