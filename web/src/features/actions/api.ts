@@ -1,0 +1,73 @@
+import { queryOptions } from '@tanstack/react-query'
+
+import { type Page, projectPath, request } from '@/api/request'
+import type { PropertyFilter } from '@/components/property-filter'
+
+export type Matching = 'exact' | 'contains' | 'regex'
+
+/** One way to match. All that is given has to fit the event. */
+export interface ActionStep {
+  event?: string | null
+  properties?: PropertyFilter[]
+  /** These four are about the element that was clicked, so they need `$autocapture`. */
+  selector?: string | null
+  tag_name?: string | null
+  text?: string | null
+  text_matching?: Matching | null
+  href?: string | null
+  href_matching?: Matching | null
+  url?: string | null
+  url_matching?: Matching | null
+}
+
+export interface Action {
+  id: number
+  name: string
+  description: string
+  tags: string[]
+  steps: ActionStep[]
+  created_at: string
+  updated_at: string
+  created_by: { first_name: string; email: string } | null
+  deleted: boolean
+  pinned_at: string | null
+}
+
+export type ActionChange = Partial<Pick<Action, 'name' | 'description' | 'tags' | 'steps' | 'pinned_at' | 'deleted'>>
+
+export const AUTOCAPTURE = '$autocapture'
+
+export const actionsQuery = (teamId: number, search = '') =>
+  queryOptions({
+    queryKey: ['actions', teamId, 'list', search],
+    queryFn: ({ signal }) =>
+      request<Page<Action>>('GET', projectPath(teamId, 'actions/'), { query: { search, limit: 1000 }, signal }),
+  })
+
+export const actionQuery = (teamId: number, id: number) =>
+  queryOptions({
+    queryKey: ['actions', teamId, 'one', id],
+    queryFn: ({ signal }) => request<Action>('GET', projectPath(teamId, `actions/${id}/`), { signal }),
+  })
+
+export const createAction = (teamId: number, body: ActionChange) =>
+  request<Action>('POST', projectPath(teamId, 'actions/'), { body })
+
+export const updateAction = (teamId: number, id: number, body: ActionChange) =>
+  request<Action>('PATCH', projectPath(teamId, `actions/${id}/`), { body })
+
+export const duplicateAction = (teamId: number, id: number) =>
+  request<Action>('POST', projectPath(teamId, `actions/${id}/duplicate/`))
+
+/** One line about a step, for lists. */
+export function describeStep(step: ActionStep): string {
+  const parts = [step.event ? step.event : 'any event']
+  if (step.text) parts.push(`text ${step.text_matching ?? 'exact'} "${step.text}"`)
+  if (step.selector) parts.push(`selector ${step.selector}`)
+  if (step.tag_name) parts.push(`tag ${step.tag_name}`)
+  if (step.href) parts.push(`link ${step.href_matching ?? 'exact'} "${step.href}"`)
+  if (step.url) parts.push(`URL ${step.url_matching ?? 'contains'} "${step.url}"`)
+  const count = step.properties?.length ?? 0
+  if (count > 0) parts.push(count === 1 ? '1 filter' : `${count} filters`)
+  return parts.join(', ')
+}

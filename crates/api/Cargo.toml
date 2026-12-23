@@ -19,6 +19,7 @@ app-ai.workspace = true
 app-core.workspace = true
 app-capture.workspace = true
 app-definitions.workspace = true
+app-cohorts.workspace = true
 app-flags.workspace = true
 app-ingest.workspace = true
 app-jobs.workspace = true
