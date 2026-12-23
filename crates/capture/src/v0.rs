@@ -14,12 +14,12 @@ use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use serde_json::value::RawValue;
 
-use crate::body::{self, Buffer, Format, receive};
+use crate::body::{self, Buffer, receive};
 use crate::fields::{self, Event, Fields, Node, ParseError};
 use crate::http::{self, Reject};
 use crate::intake::{Hold, Intake, MAX_EVENTS};
 use crate::json::{self, Object};
-use crate::payload::{self, Query};
+use crate::payload::{self, Payload, Query};
 use crate::properties::{Properties, clean_id, derived_uuid, id_text, is_too_big, new_uuid};
 use crate::store;
 use crate::timestamp::{Times, parse_sent_at};
@@ -53,21 +53,15 @@ pub async fn handle(
     }
 
     let result = async {
-        let format = if payload::may_stream(&head.headers, &query) {
-            Format::Detect
-        } else {
-            Format::Is(crate::body::Encoding::Identity)
-        };
-        let mut received = receive(&intake, body, format, SENT_BYTES, DECODED_BYTES).await?;
-        let place = received.place.take();
+        let received = receive(&intake, body, SENT_BYTES).await?;
         let now = intake.now();
         let stored = store::finish(async move {
-            let _place = place;
-            let size = received.buffer.as_slice().len();
-            let wrapped = !payload::is_json(received.buffer.as_slice());
+            let _place = received.place;
+            let payload = Payload::new(received.buffer, &head.headers, &query, path.unwrap_twice)?;
+            let need = payload.size.map(store::events_need);
             let work = move || {
                 let twice = path.unwrap_twice;
-                let text = payload::decode(received, &head.headers, &query, DECODED_BYTES, twice)?;
+                let text = payload::decode(payload, &head.headers, &query, DECODED_BYTES, twice)?;
                 let source = Source {
                     now,
                     ip,
@@ -75,7 +69,7 @@ pub async fn handle(
                 };
                 records(text, &source, path)
             };
-            let done = store::compute(&intake, size, wrapped, work).await;
+            let done = store::compute(&intake, need, work).await;
             let Some(records) = done.unwrap_or_else(|| Err(Reject::unavailable()))? else {
                 return Ok(http::ok(false));
             };
@@ -106,8 +100,9 @@ struct Batch<'a> {
 
 struct Records {
     records: Vec<Bytes>,
-    /// Some events were left out. The others are stored all the same, as PostHog does:
-    /// not every SDK splits a batch and tries again after 413.
+    /// Some events were left out. The others are stored all the same, since not every
+    /// SDK splits a batch and tries again after 413. PostHog stores only those before
+    /// the first one that is too big.
     is_too_big: bool,
     _hold: Hold,
 }

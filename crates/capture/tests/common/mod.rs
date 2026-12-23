@@ -121,15 +121,26 @@ pub async fn listen(router: Router) -> SocketAddr {
 
 /// A connection on which a request with this many bytes was started.
 pub async fn connect(server: SocketAddr, path: &str, length: usize, start: &[u8]) -> TcpStream {
+    let mut stream = open(server, path, length, "").await;
+    stream.write_all(start).await.unwrap();
+    stream
+}
+
+/// The same for capture v1 with a compressed body.
+pub async fn connect_zstd(server: SocketAddr, length: usize) -> TcpStream {
+    let encoding = "content-encoding: zstd\r\n";
+    open(server, "/i/v1/analytics/events", length, encoding).await
+}
+
+async fn open(server: SocketAddr, path: &str, length: usize, more: &str) -> TcpStream {
     let mut stream = TcpStream::connect(server).await.unwrap();
     let info = "posthog-sdk-info: posthog-node/6.13.3\r\nposthog-attempt: 1\r\n\
         posthog-request-id: 0197c5a0-0000-7000-8000-000000000100\r\n\
         posthog-request-timestamp: 2025-07-01T12:00:00Z\r\nuser-agent: test/1\r\n";
     let head = format!(
         "POST {path} HTTP/1.1\r\nhost: test\r\nauthorization: Bearer {TOKEN}\r\n\
-        content-type: application/json\r\n{info}content-length: {length}\r\n\r\n"
+        content-type: application/json\r\n{info}{more}content-length: {length}\r\n\r\n"
     );
     stream.write_all(head.as_bytes()).await.unwrap();
-    stream.write_all(start).await.unwrap();
     stream
 }

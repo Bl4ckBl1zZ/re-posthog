@@ -131,7 +131,8 @@ Body is plain text, exactly the string shown. One bad event rejects the whole re
 
 When the log refuses one event of a batch, the whole request fails: 503 when it may work later, 413 when the event is too
 large, 400 `invalid event could not be processed` otherwise. Events already written are then sent again, so deduplicate by
-uuid. Fixtures: `batch/sink-*`.
+uuid. Fixtures: `batch/sink-*`. For an event that is too large, PostHog stops there: those before it are normally stored,
+and those after it are never sent to the log. We store all the others, since not every SDK sends them again after 413.
 
 For overload we answer 503 with `Retry-After: 30`; 429 and 408 lose data. The reasons and limits are in
 [client-behaviour.md](client-behaviour.md).
