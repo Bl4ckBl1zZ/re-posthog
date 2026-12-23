@@ -199,11 +199,11 @@ update() {
   if "$HERE/analytics" start-updated; then
     rm -f "$KEEP/.update"
   else
-    echo "The update failed. To go back to $old with all events since the backup:" >&2
+    echo "THE NEW VERSION DOES NOT RUN. To go back to $old with all events since the backup:" >&2
     echo "  $back$HERE/analytics restore $id --with-version --keep-log --yes" >&2
     exit 1
   fi
-  say "updated. To go back later:"
+  say "updated: $image runs. To go back later:"
   echo "  $back$HERE/analytics restore $id --with-version --keep-log"
 }
 
@@ -212,12 +212,17 @@ start_stack() {
   if [[ -n $(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter status=restarting) ]]; then
     compose stop app
   fi
-  compose up -d --wait --wait-timeout 300
+  if compose up -d --wait --wait-timeout 300; then return 0; fi
+  # Compose also ends at once if a database misses its health check for a moment, as on a busy
+  # server. So this starts what does not run yet, and what counts is the app: see wait_ready.
+  warn "a service was not healthy, see above. Waiting for the app itself, for up to $(setting READY_TIMEOUT 600) s"
+  compose up -d
 }
 
 start_updated() {
-  start_stack || { compose ps -a; return 1; }
-  wait_ready
+  if start_stack && wait_ready && [[ $(inspect "$(container app)" '{{.Config.Image}}') == "$(setting ANALYTICS_IMAGE)" ]]; then return 0; fi
+  compose ps -a
+  return 1
 }
 
 status() {

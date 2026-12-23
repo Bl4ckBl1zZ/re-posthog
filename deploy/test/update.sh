@@ -4,6 +4,14 @@ source "$(dirname "$0")/lib.sh"
 begin update 22420
 # Going back needs a log that keeps what it has processed since the backup.
 sed -i 's/app: { labels/app: { environment: { KEEP_SEGMENTS: "1000000" }, labels/' "$DIR/compose.override.yml"
+# On a busy server a health check comes too late now and then.
+cat >> "$DIR/compose.override.yml" <<'END'
+x-sick: &sick { test: "test ! -e /tmp/sick && pg_isready -q -h 127.0.0.1 -U analytics", interval: 1s, retries: 1 }
+END
+sed -i 's/^  postgres: { labels/  postgres: { healthcheck: *sick, labels/' "$DIR/compose.override.yml"
+# An alias must come after what it names.
+{ grep '^x-sick' "$DIR/compose.override.yml"; grep -v '^x-sick' "$DIR/compose.override.yml"; } > "$WORK/override"
+cp "$WORK/override" "$DIR/compose.override.yml"
 # A checkout with version tags, as on a real server.
 git init -q --bare "$WORK/origin"
 git -C "$DIR" init -qb master
@@ -36,6 +44,7 @@ sleep 2
 if READY_TIMEOUT=15 analytics update standin:broken > "$WORK/out" 2>&1; then fail 'a broken version was accepted'; fi
 sleep 2
 kill "$loader"; wait "$loader"
+grep -q 'THE NEW VERSION DOES NOT RUN' "$WORK/out" || fail 'does not say that the new version does not run'
 back=$(grep -- '--with-version --keep-log' "$WORK/out" | tail -1) || { cat "$WORK/out"; fail 'no way back'; }
 # Everything accepted since the backup, also by the broken version, survives.
 bash -c "$back" > "$WORK/out" 2>&1 || { cat "$WORK/out"; fail 'going back'; }
@@ -43,4 +52,12 @@ bash -c "$back" > "$WORK/out" 2>&1 || { cat "$WORK/out"; fail 'going back'; }
 drained
 stored "$WORK/acked"
 check "back from a broken version, all $(wc -l < "$WORK/acked") events are there"
+
+docker exec "$(service postgres)" touch /tmp/sick
+until [[ $(docker inspect -f '{{.State.Health.Status}}' "$(service postgres)") == unhealthy ]]; do sleep 0.2; done
+analytics update "$repository:v1" > "$WORK/out" 2>&1 || { cat "$WORK/out"; fail 'an update while Postgres misses its health check'; }
+[[ $(state version) == 1 ]] || fail 'not version 1'
+grep -q 'a service was not healthy' "$WORK/out" || fail 'the health check was not missed'
+grep -q "updated: $repository:v1 runs" "$WORK/out" || fail 'does not say that the new version runs'
+check 'an update while Postgres misses its health check'
 docker rmi "$repository:v1" "$repository:v2" "$repository:v9" > /dev/null

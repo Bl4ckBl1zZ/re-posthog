@@ -29,7 +29,8 @@ restore() {
       restore_pending || die "no restore was interrupted. If the app is stopped: $HERE/analytics install"
       # They may be stopped, or gone after `docker compose down`.
       if [[ -f $HERE/.env && ( -z $DOKPLOY || -z $(container postgres 2> /dev/null) || -z $(container clickhouse 2> /dev/null) || -z $(container app 2> /dev/null) ) ]]; then
-        compose up -d --wait postgres clickhouse
+        # Again, because it ends at once if one of them misses its health check for a moment.
+        compose up -d --wait postgres clickhouse || { sleep 20; compose up -d --wait --wait-timeout 300 postgres clickhouse; }
         if [[ -z $(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.service=app) ]]; then compose create app; fi
       else
         docker start "$(container postgres)" "$(container clickhouse)" > /dev/null
