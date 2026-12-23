@@ -27,7 +27,7 @@ function apply(theme: Theme): void {
 /** For this browser, and for others in which this person has not chosen one yet. */
 export function setTheme(theme: Theme): void {
   apply(theme)
-  const saved = api.PATCH('/api/users/{user}/', { params: { path: { user: '@me' } }, body: { settings: { theme } } })
+  const saved = api.PATCH('/api/users/{user}/', { params: { path: { user: '@me' } }, body: { settings: { theme } as never } })
   // Here it works anyway.
   void saved.catch(() => undefined)
 }

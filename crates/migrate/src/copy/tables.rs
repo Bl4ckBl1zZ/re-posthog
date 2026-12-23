@@ -872,8 +872,8 @@ fn user(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     }
     let names = [old.any_text(&["first_name"]), old.any_text(&["last_name"])];
     let password = old.text("password").filter(|text| !text.starts_with('!'));
-    let has_device = cx.side(DEVICES, "user_id", old).iter();
-    let has_device = has_device.clone().any(|device| device.is("confirmed"));
+    let mut devices = cx.side(DEVICES, "user_id", old).iter();
+    let has_device = devices.any(|device| device.is("confirmed"));
     let mut passkeys = cx.side(PASSKEYS, "user_id", old).iter();
     let only_passkey = old.is("passkeys_enabled_for_2fa")
         && !has_device
