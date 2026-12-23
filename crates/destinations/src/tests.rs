@@ -479,7 +479,10 @@ async fn paths_work_with_and_without_a_slash() {
     let world = World::new().await;
     for path in ["destination_templates", "destinations", "batch_exports"] {
         let plain = world.ok("GET", path, Value::Null).await;
-        assert_eq!(world.ok("GET", &format!("{path}/"), Value::Null).await, plain);
+        assert_eq!(
+            world.ok("GET", &format!("{path}/"), Value::Null).await,
+            plain
+        );
     }
 }
 
