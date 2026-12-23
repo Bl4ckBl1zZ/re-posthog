@@ -103,6 +103,8 @@ Limits: 200,000 bytes of text, and 100 levels of nesting.
 |---|---|
 | `{filters}` | Date range, property filters and test accounts, for the table of that `SELECT` |
 | `{filters.dateRange.from}`, `{filters.dateRange.to}` | The limits. Without one, a comparison with it is true |
+| `{filters.previous}`, `{filters.previous.dateRange.from}` and `.to` | The same for the period before |
+| `{filters.interval}` | The interval, `day` if none is set |
 | `{variables.name}` | A variable of the insight or dashboard. A list works with `IN` |
 | `{name}` | An entry of `values` in the query node |
 
@@ -150,6 +152,14 @@ All of these give an error that says so, with its position:
 - A wrong date in a filter is an error. PostHog takes the current time.
 - HogQLX tags (`<Sparkline />`) and `{% %}` templates do not exist.
 - `modifiers` are ignored.
+- `NULL LIKE NULL` is false when neither side is a constant.
+- A filter on `distinct_id` of persons does not find persons without events.
+- `{filters.breakdown}`, `{filters(...)}`, `{filters.interval('week')}` and
+  `compareFilter.compare_to` do not exist.
+- `matchesAction`, `matchesInsight`, `convertCurrency`, `sparkline` and `behavioral`
+  filters give an error. They come later.
+- Functions that ignore the time limit do not exist: edit distances, `h3*`, `geo*`,
+  `bitmap*`, `groupArrayIntersect`, `rankCorr`, `neighbor`, `runningDifference`.
 
 ## Limits when running
 
@@ -157,11 +167,11 @@ All of these give an error that says so, with its position:
 |---|---|
 | Rows | 100 without `LIMIT`, and at most 50,000. `hasMore` says if there are more |
 | Time | 60 seconds |
-| Memory | 1 GB |
+| Memory | 700 MB |
 | Rows read | 2 billion |
-| Size of the result | 100 MB |
-| At the same time | 4 for each environment, 6 in all. Others wait up to 30 seconds |
-| Kept results | 60 seconds. `"refresh": "force_blocking"` runs the query again |
+| Size of the result | 10 MB, and 400,000 values (rows x columns) |
+| At the same time | 2 in all. Environments take turns, and wait up to 70 seconds |
+| Kept results | 60 seconds, if not larger than 4 MB. `"refresh": "force_blocking"` runs the query again |
 
 If the client closes the connection, ClickHouse stops the query, unless another
 client waits for the same one.
@@ -189,6 +199,10 @@ ClickHouse SQL (`compile.rs`, `sql.rs`). Insights make the first tree in code, w
   parameters. No text of a user is ever part of the SQL.
 
 To add a column, edit `schema.rs`. To add a function, edit `functions.rs`: think
-first about whether it can read anything outside of the query. Then add a case to
+first about whether it can read anything outside of the query, and whether it stops at
+the time limit. Its name also goes into `tests/functions.txt`. Then add a case to
 `tests/corpus.rs`, which runs on ClickHouse. `tests/golden.txt` has the exact SQL
 of some queries.
+
+Common event properties have a column of their own (`PROPERTY_COLUMNS` in `schema.rs`),
+which queries use without being told. To add one, add it there and in a new migration.
