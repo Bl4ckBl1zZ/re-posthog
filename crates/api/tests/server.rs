@@ -704,3 +704,116 @@ async fn only_the_log_of_the_database_is_used() {
     end(stop, server).await;
     own.drop().await;
 }
+
+/// One new error is one message, also if the server stops before it is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_error_is_announced_once() {
+    let own = OwnDatabase::new().await;
+    let data = tempfile::tempdir().unwrap();
+    let start = async || {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let stop = CancellationToken::new();
+        let mut config = config(data.path(), &url);
+        config.database_url = app_core::config::Hidden(own.url.clone());
+        let server = tokio::spawn(app_api::server::run(config, listener, stop.clone()));
+        until("accepted", async || {
+            (accepts(&url).await? == (200, 200)).then_some(())
+        })
+        .await;
+        (url, stop, server)
+    };
+    let end = async |stop: CancellationToken, server: tokio::task::JoinHandle<_>| {
+        stop.cancel();
+        let ended = tokio::time::timeout(Duration::from_secs(60), server).await;
+        let ended: anyhow::Result<()> = ended.unwrap().unwrap();
+        ended.unwrap();
+    };
+    let receiver = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(wiremock::ResponseTemplate::new(200))
+        .mount(&receiver)
+        .await;
+    let (url, stop, server) = start().await;
+
+    // Events of all tests are in the same ClickHouse.
+    let random = uuid::Uuid::new_v4();
+    let team = i64::try_from(random.as_u128() >> 90).unwrap() + 1_000_000;
+    let token = format!("phc_{}", random.simple());
+    let inputs = json!({"url": format!("{}/hook", receiver.uri()), "body": {
+        "event": "{event.event}", "issue": "{event.distinct_id}", "url": "{event.url}",
+        "name": "{event.properties.name}", "description": "{event.properties.description}"}});
+    let seed = format!(
+        "INSERT INTO organizations (id, name, slug) VALUES ('{random}', 'x', '{token}');
+         INSERT INTO projects (id, organization_id, name) VALUES ({team}, '{random}', 'x');
+         INSERT INTO teams (id, project_id, name, api_token) VALUES ({team}, {team}, 'x', '{token}');
+         INSERT INTO destinations (team_id, name, template_id, filters, inputs) VALUES ({team}, 'x',
+             'webhook', '{{\"events\": [{{\"id\": \"$error_tracking_issue_created\"}}]}}', '{inputs}');"
+    );
+    let seed = sqlx::raw_sql(sqlx::AssertSqlSafe(seed));
+    seed.execute(&own.pool).await.unwrap();
+    let send = async |url: &str| {
+        let event = json!({"event": "$exception", "distinct_id": "ann",
+            "uuid": uuid::Uuid::now_v7(), "properties": {
+                "$exception_list": [{"type": "TypeError", "value": "x is undefined"}]}});
+        let batch = json!({"api_key": token, "batch": [event]});
+        let request = Client::new().post(format!("{url}/batch/")).json(&batch);
+        assert_eq!(request.send().await.unwrap().status(), StatusCode::OK);
+    };
+    let count = async |sql: &'static str| -> i64 {
+        let count = sqlx::query_scalar(sql).fetch_one(&own.pool).await;
+        count.unwrap()
+    };
+    const ISSUES: &str = "SELECT count(*) FROM error_issues";
+    const WAITING: &str = "SELECT count(*) FROM jobs WHERE kind = 'destinations.internal_event' \
+        AND state IN ('ready', 'running')";
+
+    // Nobody can read the destinations, so the message cannot go out before the end.
+    let mut lock = own.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE destinations IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    send(&url).await;
+    until("an issue", async || {
+        (count(ISSUES).await == 1).then_some(())
+    })
+    .await;
+    assert_eq!(count(WAITING).await, 1);
+    end(stop, server).await;
+    assert_eq!(count(WAITING).await, 1);
+    assert!(receiver.received_requests().await.unwrap().is_empty());
+    lock.rollback().await.unwrap();
+
+    let (url, stop, server) = start().await;
+    until("a message", async || {
+        let requests = receiver.received_requests().await?;
+        (!requests.is_empty()).then_some(())
+    })
+    .await;
+    // The same again says nothing new.
+    send(&url).await;
+    until("no work", async || {
+        let seen = app_core::testing::context().clickhouse;
+        let sql = "SELECT count() FROM events WHERE team_id = {team:Int64}";
+        let seen = seen.statement(sql).param("team", team).execute().await.ok()?;
+        (seen.trim_ascii() == b"2" && count(WAITING).await == 0).then_some(())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    end(stop, server).await;
+    let requests = receiver.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let message: Value = requests[0].body_json().unwrap();
+    let issue: uuid::Uuid = sqlx::query_scalar("SELECT id FROM error_issues")
+        .fetch_one(&own.pool)
+        .await
+        .unwrap();
+    assert_eq!(message["event"], "$error_tracking_issue_created");
+    assert_eq!(message["issue"], issue.to_string());
+    assert_eq!(message["name"], "TypeError");
+    assert_eq!(message["description"], "x is undefined");
+    let page = message["url"].as_str().unwrap();
+    assert!(page.contains(&issue.to_string()), "{page}");
+    own.drop().await;
+}

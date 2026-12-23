@@ -431,6 +431,7 @@ pub async fn split(
     let mut new = vec![];
     for (fingerprint, first_seen) in taken {
         let id = Uuid::now_v7();
+        // Not announced: a person made it from exceptions that are known.
         sqlx::query(
             "INSERT INTO error_issues (id, team_id, name, description, first_seen) \
              VALUES ($1, $2, $3, $4, $5)",

@@ -428,6 +428,7 @@ impl Consumer {
             let items = places.iter().map(|&at| app_errors::Item {
                 uuid: pending[at].captured.uuid,
                 timestamp: pending[at].built.timestamp,
+                is_historical: pending[at].captured.historical_migration,
                 properties: std::mem::take(&mut pending[at].built.properties),
             });
             let items: Vec<app_errors::Item> = items.collect();

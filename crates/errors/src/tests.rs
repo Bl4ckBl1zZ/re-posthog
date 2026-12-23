@@ -118,6 +118,7 @@ impl Setup {
         let items = [Item {
             uuid: Uuid::now_v7(),
             timestamp,
+            is_historical: false,
             properties: properties.to_string(),
         }];
         let outcomes = self.processor.process(self.team.id, &items).await;
@@ -130,6 +131,17 @@ impl Setup {
 
     /// And stores it, as ingestion does.
     async fn capture(&self, properties: Value, person: u128, at: DateTime<Utc>) -> Option<Value> {
+        self.store(properties, person, at, (1, false)).await
+    }
+
+    /// The version, and if it was brought in later.
+    async fn store(
+        &self,
+        properties: Value,
+        person: u128,
+        at: DateTime<Utc>,
+        (version, is_historical): (u64, bool),
+    ) -> Option<Value> {
         let done = self.process(&properties, at).await?;
         let time = at.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
         let row = json!({
@@ -137,11 +149,12 @@ impl Setup {
             "distinct_id": format!("d{person}"), "timestamp": time,
             "created_at": time, "properties": done.to_string(),
             "person_id": Uuid::from_u128(person), "person_properties": "{}",
-            "session_id": properties["$session_id"].as_str().unwrap_or_default(), "version": 1,
+            "session_id": properties["$session_id"].as_str().unwrap_or_default(), "version": version,
+            "historical_migration": is_historical,
         });
         let insert = "INSERT INTO events (team_id, uuid, event, distinct_id, timestamp, \
-            created_at, properties, person_id, person_properties, session_id, version) \
-            FORMAT JSONEachRow";
+            created_at, properties, person_id, person_properties, session_id, version, \
+            historical_migration) FORMAT JSONEachRow";
         let insert = self.context.clickhouse.statement(insert);
         insert.insert(row.to_string().into(), None).await.unwrap();
         Some(done)
@@ -626,6 +639,27 @@ async fn messages_about_issues() {
         serde_json::from_value(properties["exception_timestamp"].clone()).unwrap();
     assert_eq!(seen.timestamp_micros(), at.timestamp_micros());
 
+    // Old exceptions that somebody brings in make issues without a word.
+    let mut long = python("old");
+    long["$issue_description"] = "x".repeat(20_000).into();
+    let old = Item {
+        uuid: Uuid::now_v7(),
+        timestamp: at,
+        is_historical: true,
+        properties: long.to_string(),
+    };
+    let done = s.processor.process(s.team.id, &[old]).await.unwrap();
+    assert!(matches!(done[0], Outcome::Stored(_)));
+    assert!(s.messages().is_empty());
+    let kept: i32 = sqlx::query_scalar(
+        "SELECT max(length(description)) FROM error_issues WHERE team_id = $1",
+    )
+    .bind(s.team.id)
+    .fetch_one(&s.context.postgres)
+    .await
+    .unwrap();
+    assert_eq!(kept, 255);
+
     let path = format!("issues/{id}");
     let set = async |status: &str| {
         s.ask(Method::PATCH, &path, json!({ "status": status }))
@@ -678,6 +712,12 @@ async fn spikes() {
         s.capture(python("sudden"), n, ago(1)).await.unwrap();
     }
     let sudden = s.capture(python("sudden"), 9, ago(8)).await.unwrap();
+    // As many, but copied from PostHog or brought in later.
+    for n in 0..5 {
+        let (copied, late) = (python("copied"), python("late"));
+        s.store(copied, n, ago(1), (0, false)).await.unwrap();
+        s.store(late, n, ago(1), (1, true)).await.unwrap();
+    }
     let find = async || {
         let stop = CancellationToken::new();
         let done = crate::spikes::Spikes
@@ -998,6 +1038,7 @@ async fn nothing_changes_if_postgres_is_away() {
     let items = [Item {
         uuid: Uuid::now_v7(),
         timestamp: Utc::now(),
+        is_historical: false,
         properties: python("buy").to_string(),
     }];
     let result = Processor::new(context).process(s.team.id, &items).await;

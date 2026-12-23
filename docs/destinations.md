@@ -45,6 +45,9 @@ from the server itself, through the job `destinations.internal_event` (`internal
 A job with the same uuid is sent once.
 
 - Only destinations whose filters name such an event get it, not those for every event.
+- An issue is announced as reopened when a new exception comes, and also when a person sets it to active.
+  A change of many issues at once sends one message for each of them, as in PostHog.
+- Exceptions with `historical_migration` and those copied from PostHog make issues, but are never announced.
 - `person` is null, and `event.url` is the page of the issue.
 - They are not in ClickHouse. `event_data` of the delivery has their data, and is deleted with it
   after 7 days.

@@ -126,6 +126,7 @@ async fn find(context: &Context, now: DateTime<Utc>) -> Result<(), ApiError> {
                  AND timestamp > fromUnixTimestamp64Milli({now:Int64}) - {bucket:Int64} \
                  AND timestamp <= fromUnixTimestamp64Milli({now:Int64}) \
                  AND p_exception_issue_id IS NOT NULL \
+                 AND NOT historical_migration AND version > 0 \
              GROUP BY team_id, issue HAVING count() >= {least:Int64} \
              ORDER BY count() DESC LIMIT {most:UInt64}",
         )
@@ -145,15 +146,22 @@ async fn find(context: &Context, now: DateTime<Utc>) -> Result<(), ApiError> {
     for Active { team_id, issue } in active {
         by_team.entry(TeamId(team_id)).or_default().push(issue);
     }
+    // A team that fails does not hold up the others.
+    let mut result = Ok(());
     for (team, issues) in by_team {
-        find_in(context, team, of(&team), &issues, now).await?;
+        let found = find_in(context, team, of(&team), &issues, now).await;
+        result = result.and(found);
     }
-    Ok(())
+    result
 }
 
+/// Copied exceptions, which have the version 0, and those brought in later only say what is
+/// usual. They never make a spike.
 const RECENT: &str = "FROM events WHERE team_id = {team:Int64} AND event = '$exception' \
     AND timestamp > fromUnixTimestamp64Milli({now:Int64}) - {bucket:Int64} * {buckets:Int64} \
-    AND timestamp <= fromUnixTimestamp64Milli({now:Int64}) AND p_exception_issue_id IS NOT NULL";
+    AND timestamp <= fromUnixTimestamp64Milli({now:Int64}) AND p_exception_issue_id IS NOT NULL \
+    AND ((NOT historical_migration AND version > 0) \
+        OR timestamp <= fromUnixTimestamp64Milli({now:Int64}) - {bucket:Int64})";
 /// Of an event. 0 is now.
 const AGE: &str = "toUInt32(intDiv(dateDiff('millisecond', timestamp, \
     fromUnixTimestamp64Milli({now:Int64})), {bucket:Int64} * 1000)) AS bucket";

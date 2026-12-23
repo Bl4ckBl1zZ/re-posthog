@@ -22,6 +22,8 @@ use crate::symbols::{Maps, Symbols, choose};
 
 pub const EVENT: &str = "$exception";
 const MAX_NAME: usize = 255;
+/// It is in every message about the issue. The whole text stays in the events.
+const MAX_DESCRIPTION: usize = 255;
 /// Frames in one statement.
 const FRAMES: usize = 500;
 /// Known frames, so that they are not written with every event.
@@ -31,6 +33,8 @@ const KNOWN_FRAMES: u64 = 50_000;
 pub struct Item {
     pub uuid: Uuid,
     pub timestamp: DateTime<Utc>,
+    /// Brought in later. Nobody gets a message about it.
+    pub is_historical: bool,
     /// JSON.
     pub properties: String,
 }
@@ -46,6 +50,7 @@ pub struct Processor {
 struct Work {
     uuid: Uuid,
     timestamp: DateTime<Utc>,
+    is_historical: bool,
     properties: BTreeMap<String, Box<RawValue>>,
     list: Vec<Exception>,
     /// From the best to the oldest.
@@ -220,7 +225,7 @@ impl Processor {
             .bind(team)
             .execute(&mut *transaction)
             .await?;
-            if opened.rows_affected() == 1 {
+            if opened.rows_affected() == 1 && !work.is_historical {
                 let change = Change::Reopened(Some(work.timestamp));
                 messages::send(&self.context, &mut transaction, team, id, change).await?;
             }
@@ -282,7 +287,7 @@ impl Processor {
         .bind(id)
         .bind(team)
         .bind(shortened(&clean(&name), MAX_NAME))
-        .bind(clean(&description))
+        .bind(shortened(&clean(&description), MAX_DESCRIPTION))
         .bind(assignee.or(work.assignee))
         .bind(first_seen)
         .execute(&mut *transaction)
@@ -304,8 +309,10 @@ impl Processor {
             let known = known.into_values().next();
             return known.ok_or_else(|| ApiError::Unavailable("The issue changes now.".into()));
         }
-        let change = Change::Created(work.timestamp);
-        messages::send(&self.context, &mut transaction, team, id, change).await?;
+        if !work.is_historical {
+            let change = Change::Created(work.timestamp);
+            messages::send(&self.context, &mut transaction, team, id, change).await?;
+        }
         transaction.commit().await?;
         Ok(Issue {
             id,
@@ -382,6 +389,7 @@ impl Work {
         Ok(Self {
             uuid: item.uuid,
             timestamp: item.timestamp,
+            is_historical: item.is_historical,
             properties,
             list,
             fingerprints: vec![],
