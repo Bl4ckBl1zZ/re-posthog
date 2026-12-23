@@ -10,6 +10,7 @@ use crate::dates::DateRange;
 use crate::filters::{Filters, Rules, Scope as FilterScope};
 
 use super::ast::{self, ArithmeticOp, CompareOp, Constant, Expr, ExprKind};
+use super::channel::{Entry, channel_type};
 use super::error::{Error, Result, Span};
 use super::functions::{self, Kind};
 use super::macros;
@@ -429,7 +430,7 @@ impl Compiler<'_> {
         }
         if let Some(filter) = &select.filter {
             let filter = self.without_aggregates("WHERE", |this| this.condition(filter))?;
-            self.limit_time(&filter.sql);
+            self.limit_reading(&filter.sql);
             out.filter = Some(filter.sql);
         }
         let names: Vec<Name> = out.columns.iter().map(|(_, name)| *name).collect();
@@ -749,7 +750,7 @@ impl Compiler<'_> {
 
     /// Passes limits on the time of events to the sessions joined to them, which are
     /// made from all events otherwise.
-    fn limit_time(&mut self, filter: &Sql) {
+    fn limit_reading(&mut self, filter: &Sql) {
         for binding in &mut self.scope().bindings {
             if let Binding::Table(_, table) = binding {
                 let mut bounds = Vec::new();
@@ -757,6 +758,10 @@ impl Compiler<'_> {
                     time_bounds(filter, &column, &mut bounds);
                 }
                 table.limit_time(&bounds);
+                let person = table.person_column_name();
+                if let Some(person) = person.and_then(|column| only_value(filter, &column)) {
+                    table.limit_person(person);
+                }
             }
         }
     }
@@ -1163,6 +1168,40 @@ impl Compiler<'_> {
         let rules = Rules::new(env, self.options.now);
         let condition = filters.condition(dates, scope, time, &rules);
         self.made_condition(condition, view, &alias, span)
+    }
+
+    /// `channelType(source, medium, campaign, domain, url, gclid, fbclid, gad_source)`
+    /// for insights that make sessions themselves.
+    fn channel(&mut self, args: &[Expr], span: Span) -> Result<Typed> {
+        let args = args.iter().map(|arg| Ok(self.raw(arg)?.sql));
+        let args: Vec<Sql> = args.collect::<Result<_>>()?;
+        let Ok(
+            [
+                source,
+                medium,
+                campaign,
+                domain,
+                url,
+                gclid,
+                fbclid,
+                gad_source,
+            ],
+        ) = <[Sql; 8]>::try_from(args)
+        else {
+            return Err(Error::new("`channelType` needs 8 values.", span));
+        };
+        let entry = Entry {
+            source,
+            medium,
+            campaign,
+            domain,
+            url,
+            gclid,
+            fbclid,
+            gad_source,
+        };
+        let channel = channel_type(&mut self.shared, entry);
+        Ok(Typed::new(channel, Type::new(Base::String)))
     }
 
     /// `matchesAction('Signed up')`, also with the id of the action.
@@ -1780,6 +1819,9 @@ impl Compiler<'_> {
         let Some((function, combinators)) = functions::find(&call.name) else {
             if call.name.eq_ignore_ascii_case("matchesAction") {
                 return self.matches_action(&call.args, span);
+            }
+            if call.name == "channelType" {
+                return self.channel(&call.args, span);
             }
             if let Some(made) = macros::expand(call, span)? {
                 return self.raw(&made);
@@ -2634,6 +2676,19 @@ fn interval_function(unit: ast::IntervalUnit) -> &'static str {
         IntervalUnit::Month => "toIntervalMonth",
         IntervalUnit::Quarter => "toIntervalQuarter",
         IntervalUnit::Year => "toIntervalYear",
+    }
+}
+
+/// The constant that `column` must be equal to, from conditions that all rows must meet.
+fn only_value(filter: &Sql, column: &Sql) -> Option<Sql> {
+    let Sql::Infix(operator, args) = filter else {
+        return None;
+    };
+    match (*operator, args.as_slice()) {
+        ("AND", parts) => parts.iter().find_map(|part| only_value(part, column)),
+        ("=", [left, right]) if left == column => right.is_constant().then(|| right.clone()),
+        ("=", [left, right]) if right == column => left.is_constant().then(|| left.clone()),
+        _ => None,
     }
 }
 

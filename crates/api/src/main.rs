@@ -37,9 +37,10 @@ async fn main() -> anyhow::Result<()> {
         ["migrate", ..] => app_migrate::cli(args[1..].to_vec()).await,
         ["reset-password", email] => reset_password(email).await,
         ["log", "reset", "--to-copy", copy] => reset_log(copy).await,
+        ["log", "accept"] => accept_log().await,
         _ => bail!(
             "unknown command; use `serve`, `health`, `migrate`, `openapi`, \
-             `reset-password <email>` or `log reset --to-copy <directory>`"
+             `reset-password <email>`, `log accept` or `log reset --to-copy <directory>`"
         ),
     }
 }
@@ -100,6 +101,17 @@ async fn reset_log(copy: &str) -> anyhow::Result<()> {
         let (stream, offset) = (stream.name(), position.committed);
         writeln!(std::io::stdout(), "{stream}: continues at {offset}")?;
     }
+    Ok(())
+}
+
+/// After the log was lost, or replaced on purpose. The server that refused goes on by
+/// itself.
+async fn accept_log() -> anyhow::Result<()> {
+    let id = app_api::disk::accept(&Config::from_env()?).await?;
+    writeln!(
+        std::io::stdout(),
+        "the log {id} belongs to this database now"
+    )?;
     Ok(())
 }
 

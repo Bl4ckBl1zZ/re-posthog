@@ -7,7 +7,8 @@ use utoipa::{OpenApi, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub mod accounts;
-mod disk;
+mod addresses;
+pub mod disk;
 mod instance;
 pub mod server;
 mod web;
@@ -70,16 +71,22 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
 
 /// The whole server. Without a context it only has the health check and the web app.
 pub fn router(context: Option<Context>) -> Router {
-    let mut router = base().split_for_parts().0;
+    let mut router = base().split_for_parts().0.fallback(web::serve);
+    let mut auth = None;
     if let Some(context) = context {
+        auth = Some(context.auth.clone());
         let modules = modules().split_for_parts().0.with_state(context);
         let mcp = app_ai::mcp::router(modules.clone());
+        router = router.fallback_service(addresses::others(modules.clone()));
         router = router.merge(modules).merge(mcp);
     }
     let doc = openapi();
-    router
+    let router = router
         .route("/_health/", get(health))
         .route("/api/openapi.json", get(move || async { Json(doc) }))
-        .fallback(web::serve)
-        .layer(axum::middleware::from_fn(accounts::remember_peer))
+        .layer(axum::middleware::from_fn(accounts::remember_peer));
+    match auth {
+        Some(auth) => addresses::with_own_team(router, auth),
+        None => router,
+    }
 }

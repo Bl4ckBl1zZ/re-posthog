@@ -756,6 +756,15 @@ impl Authorizer for Accounts {
         self.team_for(principal, team.0, scope).await
     }
 
+    async fn own_team(&self, headers: &HeaderMap) -> Result<TeamId, ApiError> {
+        // The endpoint itself checks what the caller may do.
+        let team = match self.principal(headers, false).await? {
+            Principal::Team { team, .. } => Some(team),
+            Principal::User(caller) => self.current_team(&caller).await?.map(|(team, _)| team),
+        };
+        team.map(TeamId).ok_or(ApiError::NotFound)
+    }
+
     async fn project(
         &self,
         headers: &HeaderMap,

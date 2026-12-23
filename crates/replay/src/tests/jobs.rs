@@ -21,6 +21,58 @@ async fn run_expiry(s: &Setup, hours: i64) {
 }
 
 /// A block that expires in so many seconds.
+/// Its uploads that are still in the log are dropped, and shared files keep the rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn all_recordings_of_a_deleted_team_go() {
+    let mut s = setup().await;
+    let item = || json!([click(now()), console(now(), "log", "x")]);
+    let kept = upload(&s.other, "kept", &item());
+    s.store(&[
+        upload(&s.team, "a", &item()),
+        upload(&s.team, "b", &item()),
+        kept.clone(),
+    ])
+    .await;
+    s.call(Method::DELETE, "/b", None).await;
+    let stop = CancellationToken::new();
+    let delete = async |s: &Setup| crate::delete_team(&s.context, &stop, s.team.id).await;
+    let early = delete(&s).await;
+    assert!(matches!(early, Err(JobError::Fatal(_))), "{early:?}");
+    assert_eq!(s.rows().await.len(), 2);
+
+    sqlx::query("DELETE FROM teams WHERE id = $1")
+        .bind(s.team.id)
+        .execute(&s.context.postgres)
+        .await
+        .unwrap();
+    s.context.teams = Arc::new(FakeTeams(vec![Arc::new(s.other.clone())]));
+    s.append(&[upload(&s.team, "late", &item())]).await;
+    let (deleted, ()) = tokio::join!(delete(&s), s.drain());
+    deleted.unwrap();
+    assert_eq!((s.rows().await.len(), s.log_count().await), (0, 0));
+    let left = "SELECT count(*) FROM recording_deletions WHERE team_id = $1";
+    let left: i64 = sqlx::query_scalar(left)
+        .bind(s.team.id)
+        .fetch_one(&s.context.postgres)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    // Again does nothing.
+    delete(&s).await.unwrap();
+
+    let others = rows(&s.context, &s.other).await;
+    assert_eq!(others.len(), 1);
+    s.erase(25).await;
+    let file = s.blobs.0.lock().unwrap()[&others[0].location].clone();
+    let own = others[0].offset as usize..(others[0].offset + others[0].length) as usize;
+    let rest = file.iter().enumerate().filter(|(at, _)| !own.contains(at));
+    assert!(rest.into_iter().all(|(_, byte)| *byte == 0));
+    assert_eq!(
+        sorted_lines(&zstd::decode_all(&file[own]).unwrap()),
+        lines(&kept)
+    );
+}
+
 pub fn expiring(team: &Team, session: &str, seconds: i64) -> OldBlock {
     OldBlock {
         team_id: team.id,

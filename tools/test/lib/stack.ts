@@ -150,15 +150,7 @@ export class Stack {
     await mountAll();
     // The programs must not meet `lost+found`, and Postgres wants an empty directory.
     for (const service of SERVICES) await run("sudo", ["mkdir", "-m", "777", join(diskOf(service), "data")]);
-    const memory = limits ? `${limits.memoryMb}M` : "infinity";
-    await run("sudo", [
-      "systemctl", "set-property", "--runtime", slice,
-      `CPUQuota=${limits ? `${limits.cpus * 100}%` : ""}`, `MemoryMax=${memory}`,
-      `MemorySwapMax=${limits ? "0" : "infinity"}`,
-      // Programs choose their number of threads by the CPUs they see, and a quota
-      // does not show. These are two threads of one core, like 2 vCPU of a server.
-      `AllowedCPUs=${limits ? `${cpus().length - limits.cpus}-${cpus().length - 1}` : ""}`,
-    ]);
+    await this.limit(limits);
     this.killsBefore = this.countKills();
     await run("docker", [
       "network", "create", "--label", "job=rewrite", "--label", `lane=${LANE}`,
@@ -235,6 +227,20 @@ export class Stack {
     await this.ready("app", 90);
     // For seed.ts. Far above the ids that the product gives, so they never meet.
     await this.sql("CREATE SEQUENCE test_ids START 1000000;");
+  }
+
+  /** Also for a stack that runs, for example after its data was made. */
+  async limit(limits: Options["limits"]) {
+    const memory = limits ? `${limits.memoryMb}M` : "infinity";
+    await run("sudo", [
+      "systemctl", "set-property", "--runtime", slice,
+      `CPUQuota=${limits ? `${limits.cpus * 100}%` : ""}`, `MemoryMax=${memory}`,
+      `MemorySwapMax=${limits ? "0" : "infinity"}`,
+      // Programs choose their number of threads by the CPUs they see, and a quota
+      // does not show. These are two threads of one core, like 2 vCPU of a server, also
+      // with a quota below that, which stands for slower ones.
+      `AllowedCPUs=${limits ? `${cpus().length - Math.max(2, Math.ceil(limits.cpus))}-${cpus().length - 1}` : ""}`,
+    ]);
   }
 
   private async container(service: Service, memory: string, args: string[]) {
@@ -352,6 +358,11 @@ export class Stack {
   }
 
   sql = sql;
+
+  /** In the database of the product. `{postgres}` becomes the address of Postgres. */
+  analytics = (text: string) =>
+    run("docker", ["exec", "-i", name("clickhouse"), "clickhouse-client", "--user", "analytics", "--password", "dev", "-d", "analytics"],
+      text.replaceAll("{postgres}", `${addresses.postgres}:5432`));
 
   async logs(service: Service, lines = 200): Promise<string> {
     return new Promise((resolve) => {

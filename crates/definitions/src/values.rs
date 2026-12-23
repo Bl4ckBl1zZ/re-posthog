@@ -28,6 +28,7 @@ pub struct Which {
     /// In the value.
     value: Option<String>,
     /// Only for events: values of these. As JSON, or with commas.
+    #[serde(alias = "event_name")]
     event_names: Option<String>,
     /// Needed for groups.
     #[param(minimum = 0, maximum = 4)]

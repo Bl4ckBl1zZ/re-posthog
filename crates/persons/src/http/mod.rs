@@ -23,6 +23,9 @@ pub(crate) fn routes() -> OpenApiRouter<Context> {
         .routes(routes!(persons::list))
         .routes(routes!(persons::read, persons::update, persons::delete))
         .routes(routes!(persons::bulk_delete))
+        .routes(routes!(persons::by_distinct_ids))
+        .routes(routes!(persons::by_uuids))
+        .routes(routes!(persons::deletions))
         .routes(routes!(persons::update_property))
         .routes(routes!(persons::delete_property))
         .routes(routes!(persons::split))
@@ -44,6 +47,18 @@ pub(crate) fn routes() -> OpenApiRouter<Context> {
         .route(
             &format!("{persons}/bulk_delete/"),
             post(persons::bulk_delete),
+        )
+        .route(
+            &format!("{persons}/batch_by_distinct_ids/"),
+            post(persons::by_distinct_ids),
+        )
+        .route(
+            &format!("{persons}/batch_by_uuids/"),
+            post(persons::by_uuids),
+        )
+        .route(
+            &format!("{persons}/deletion_status/"),
+            get(persons::deletions),
         )
         .route(
             &format!("{persons}/{{id}}/update_property/"),
@@ -132,17 +147,28 @@ fn escape(value: &str) -> String {
     out
 }
 
-/// A search reads many rows if few match. It must not hold up everything else.
-async fn search<'a>(context: &Context) -> Result<sqlx::Transaction<'a, sqlx::Postgres>, ApiError> {
-    let begin = "BEGIN READ ONLY; SET LOCAL statement_timeout = '20s'";
-    Ok(context.postgres.begin_with(begin).await?)
+/// A search can read many rows if few match. It must not hold up everything else. The
+/// best way to search depends on the term, so each one gets its own plan.
+macro_rules! begin_search {
+    ($most:literal $(, $setting:literal)*) => {
+        concat!(
+            "BEGIN READ ONLY; SET LOCAL plan_cache_mode = force_custom_plan; ",
+            $("SET LOCAL ", $setting, "; ",)*
+            "SET LOCAL statement_timeout = '",
+            $most,
+            "'"
+        )
+    };
+}
+use begin_search;
+
+fn is_too_slow(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Database(cause) if cause.code().as_deref() == Some("57014"))
 }
 
 fn too_slow(error: sqlx::Error) -> ApiError {
-    match &error {
-        sqlx::Error::Database(cause) if cause.code().as_deref() == Some("57014") => {
-            ApiError::Unavailable("The search took too long. Try an exact value.".into())
-        }
-        _ => error.into(),
+    if is_too_slow(&error) {
+        return ApiError::Unavailable("The search took too long. Try an exact value.".into());
     }
+    error.into()
 }

@@ -21,7 +21,8 @@ complete() {
   for _ in {1..60}; do if client check 2> /dev/null; then return; fi; sleep 1; done
   client check
 }
-start_load() { client load "$WORK/sent-$1" 600 & loader=$!; sleep 3; }
+# With exec, so that `kill` stops Python itself.
+start_load() { (exec python3 "$ROOT/deploy/test/real.py" "$URL" "$WORK/session" load "$WORK/sent-$1" 600) & loader=$!; sleep 3; }
 stop_load() { sleep 3; kill "$loader"; wait "$loader" 2> /dev/null || true; }
 back() { grep -- '--with-version --keep-log' "$WORK/out" | tail -1; }
 

@@ -9,6 +9,7 @@ mod results;
 mod search;
 mod sharing;
 mod templates;
+mod tiles;
 mod variables;
 
 use std::sync::Arc;

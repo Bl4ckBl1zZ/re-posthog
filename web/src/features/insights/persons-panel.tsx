@@ -1,7 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import { useState } from 'react'
 
-import { type QueryNode, useQueryRun } from '@/api/query'
+import { type QueryNode, type QuerySpec, useQueryRun } from '@/api/query'
 import { Button } from '@/components/button'
 import { QueryView } from '@/components/query-view'
 import { SidePanel } from '@/components/side-panel'
@@ -28,25 +28,42 @@ export function actorName({ id, distinct_ids, properties = {} }: Actor): string 
   return word(properties.email) ?? word(properties.name) ?? word(properties.username) ?? distinct_ids?.[0] ?? id
 }
 
+interface PersonsPanelProps {
+  teamId: number
+  actors: Actors | null
+  onClose: () => void
+  /** Filters of the dashboard that the value was counted with. */
+  overrides?: Omit<QuerySpec, 'query'>
+}
+
 /** The persons behind a value of a chart, at the side of the page. */
-export function PersonsPanel({ teamId, actors, onClose }: { teamId: number; actors: Actors | null; onClose: () => void }) {
+export function PersonsPanel({ teamId, actors, onClose, overrides }: PersonsPanelProps) {
   // Keeps its content while it slides away.
   const [last, setLast] = useState(actors)
   if (actors && actors !== last) setLast(actors)
   return (
     <SidePanel open={actors !== null} onClose={onClose} title={last?.title ?? 'Persons'} contentKey={JSON.stringify(last?.source)}>
-      {last && <Persons teamId={teamId} source={last.source} title={last.title} />}
+      {last && <Persons teamId={teamId} source={last.source} title={last.title} overrides={overrides} />}
     </SidePanel>
   )
 }
 
 const isGroups = (rows: readonly [Actor, ...unknown[]][]) => rows[0]?.[0].group_type_index !== undefined
 
-function Persons({ teamId, source, title }: { teamId: number; source: QueryNode; title: string }) {
+interface PersonsProps {
+  teamId: number
+  source: QueryNode
+  title: string
+  overrides: PersonsPanelProps['overrides']
+}
+
+function Persons({ teamId, source, title, overrides }: PersonsProps) {
   const [limit, setLimit] = useState(PAGE)
   const run = useQueryRun<[Actor, ...unknown[]][]>(teamId, {
+    ...overrides,
     query: { kind: 'ActorsQuery', source, select: ['actor'], orderBy: [], limit },
   })
+  const isFiltered = overrides?.filtersOverride !== undefined || overrides?.variablesOverride !== undefined
   return (
     <QueryView run={run}>
       {({ results, hasMore }) =>
@@ -58,7 +75,8 @@ function Persons({ teamId, source, title }: { teamId: number; source: QueryNode;
               <p className="text-muted">
                 {hasMore ? `The first ${results.length}` : plural(results.length, isGroups(results) ? 'group' : 'person')}
               </p>
-              {!isGroups(results) && (
+              {/* A cohort is saved without the filters of a dashboard, so it would have other people. */}
+              {!isGroups(results) && !isFiltered && (
                 <SaveAsCohort teamId={teamId} name={title} query={{ kind: 'ActorsQuery', source, select: ['actor'] }} />
               )}
             </div>

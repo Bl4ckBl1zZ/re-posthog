@@ -4,7 +4,7 @@ import { answerQueries } from '@/testing/query'
 import { mockState } from '@/testing/state'
 import { insights, makeInsight } from '@/features/insights/mock'
 
-import type { Dashboard, DashboardTemplate, Person, QueryVariable, Sharing, Tile, TileChange, TileInsight } from './api'
+import type { Dashboard, DashboardChange, DashboardTemplate, Person, QueryVariable, Sharing, Tile, TileChange, TileInsight } from './api'
 
 const robin: Person = { id: 1, uuid: '0195aaaa-0000-7000-8000-000000000001', first_name: 'Robin Example', email: 'robin@example.com' }
 
@@ -143,7 +143,7 @@ export const mock: MockFeature = (world) => {
   const changeTile = (to: Dashboard, { deleted, insight: added, ...change }: TileChange) => {
     if (change.id === undefined) {
       const known = INSIGHTS.find(({ id }) => id === added) ?? null
-      if (!known && !change.text) throw fail(400, 'invalid_input', 'The insight does not exist.', 'tiles')
+      if (!known && !change.text && !change.button_tile) throw fail(400, 'invalid_input', 'The insight does not exist.', 'tiles')
       to.tiles.push({ id: state.nextId++, layouts: {}, color: null, text: null, ...change, insight: known })
     } else if (deleted) to.tiles = to.tiles.filter(({ id }) => id !== change.id)
     else to.tiles = to.tiles.map((tile) => (tile.id === change.id ? { ...tile, ...change, id: tile.id } : tile))
@@ -181,12 +181,13 @@ export const mock: MockFeature = (world) => {
     'GET /api/projects/:team/dashboards/:id/': ({ params }) => find(params.id),
     'PATCH /api/projects/:team/dashboards/:id/': ({ params, body }) => {
       const item = find(params.id)
-      const { tiles = [], deleted, delete_insights: _, ...rest } = body as { tiles?: TileChange[]; deleted?: boolean; delete_insights?: boolean }
+      const { tiles = [], deleted, delete_insights: _, groups, group_display, ...rest } = body as DashboardChange
       if (deleted) {
         state.items = state.items.filter((other) => other !== item)
         return { id: item.id, deleted: true }
       }
       Object.assign(item, rest)
+      item.customization = { ...item.customization, ...(groups && { groups }), ...(group_display && { group_display }) }
       tiles.forEach((tile) => changeTile(item, tile))
       return item
     },
@@ -244,7 +245,10 @@ export const mock: MockFeature = (world) => {
       const sharing = sharingOf(params)
       sharing.share_passwords = sharing.share_passwords.filter(({ id }) => String(id) !== params.password)
       sharing.password_required = sharing.share_passwords.length > 0
-      if (!sharing.password_required) state.passwords.delete(sharing.access_token ?? '')
+      if (!sharing.password_required) {
+        state.passwords.delete(sharing.access_token ?? '')
+        sharing.enabled = false
+      }
       return undefined
     },
     'GET /api/shared/:token/': ({ params, headers }) => {

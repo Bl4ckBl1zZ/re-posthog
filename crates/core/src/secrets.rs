@@ -98,6 +98,16 @@ impl Secrets {
         );
         URL_SAFE_NO_PAD.encode(hash)
     }
+
+    /// For `erased_distinct_ids.id_hash`. Distinct ids can be e-mail addresses, which
+    /// are easy to guess from a hash without a key.
+    pub fn erased_id_hash(&self, team: crate::ids::TeamId, distinct_id: &str) -> [u8; 32] {
+        let team = team.to_string();
+        mac(
+            &*self.hashing,
+            &[b"erased_id:", team.as_bytes(), b":", distinct_id.as_bytes()],
+        )
+    }
 }
 
 fn mac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
@@ -112,7 +122,7 @@ fn mac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ids::UserId;
+    use crate::ids::{TeamId, UserId};
 
     fn secrets(byte: u8) -> Secrets {
         Secrets::new(&STANDARD.encode([byte; 32])).unwrap()
@@ -153,6 +163,15 @@ mod tests {
             hash(1, "abcdef12"),
             secrets(2).code_hash(UserId(1), "abcdef12")
         );
+    }
+
+    #[test]
+    fn hashes_of_erased_ids_need_the_key_and_the_team() {
+        let hash = |byte, team, id: &str| secrets(byte).erased_id_hash(TeamId(team), id);
+        assert_eq!(hash(1, 1, "a"), hash(1, 1, "a"));
+        assert_ne!(hash(1, 1, "a"), hash(2, 1, "a"));
+        assert_ne!(hash(1, 1, "a"), hash(1, 2, "a"));
+        assert_ne!(hash(1, 1, "1:a"), hash(1, 11, "a"));
     }
 
     #[test]

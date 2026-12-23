@@ -83,16 +83,18 @@ export function EventList({ label, scope }: { label: string; scope: Partial<Quer
             setLimit(STEP)
           }}
         />
-        <EventPicker
-          teamId={team.id}
-          value={{ type: 'event', event }}
-          onChange={(entity) => {
-            if (entity.type === 'event') setEvent(entity.event)
-            setLimit(STEP)
-          }}
-          onlyEvents
-          aria-label="Event"
-        />
+        <div className="w-full sm:w-64">
+          <EventPicker
+            teamId={team.id}
+            value={{ type: 'event', event }}
+            onChange={(entity) => {
+              if (entity.type === 'event') setEvent(entity.event)
+              setLimit(STEP)
+            }}
+            onlyEvents
+            aria-label="Event"
+          />
+        </div>
       </div>
       <QueryView run={run}>
         {({ results, hasMore }) => (

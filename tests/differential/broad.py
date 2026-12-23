@@ -124,7 +124,15 @@ class Broad:
     def ids(self):
         made = self.run.parts.get("actions", lambda: {
             name: self.make("/actions/", "name", f"{self.ns}{name}", steps=steps) for name, steps in wide.actions(self.ns).items()})
-        return wide.Ids(self.ns, self.run.cohort_ids, made)
+        # Always in the same order: the random questions choose by position.
+        cohorts = self.run.cohort_ids
+        return wide.Ids(self.ns, {name: cohorts[name] for name in wide.NO_IDS.cohorts}, {name: made[name] for name in wide.NO_IDS.actions})
+
+    @functools.cached_property
+    def without_profile(self):
+        """Person ids that only events have. They depend on the project."""
+        return dict(self.side.rows("SELECT toString(person_id) AS id, min(distinct_id) FROM events"
+                                   f" WHERE properties.run = '{self.ns}' GROUP BY id LIMIT 50000"))
 
     def make(self, path, field, value, **fields):
         """The id of a new object, or of the one that a stopped recording made."""
@@ -153,7 +161,7 @@ class Broad:
 
         def rename(inner, is_value=False):
             if isinstance(inner, dict):
-                return {key: rename(one, key in ("breakdown", "breakdown_value")) for key, one in inner.items()}
+                return {key: rename(one, key in ("breakdown", "breakdown_value", "funnelStepBreakdown")) for key, one in inner.items()}
             if isinstance(inner, list):
                 return [rename(one, is_value) for one in inner]
             return names.get(str(inner), inner) if is_value else inner
@@ -197,7 +205,7 @@ class Broad:
         for actor, *_ in found["results"]:
             number = str(actor.get("id") if isinstance(actor, dict) else actor)
             names = self.names.get(number)
-            who.append(min(names) if names else self.run.traffic.sessions.get(number, number))
+            who.append(min(names) if names else self.run.traffic.sessions.get(number) or self.without_profile.get(number, number))
         return {"point": shown, "people": sorted(who), "has_more": found.get("hasMore")}
 
     # Everything

@@ -171,4 +171,21 @@ ready
 for file in before later update; do complete "$work/$file"; done
 quietly "$code/analytics" restore --finish
 check 'back to the version before, with all events'
+# The data volume is gone, for example because Dokploy deleted unused volumes.
+docker rm -f "$app-app-1" > /dev/null
+docker volume rm "${app}_app-data" > /dev/null
+client deploy analytics > /dev/null
+for _ in {1..60}; do if docker logs "$app-app-1" 2>&1 | grep -q 'THE LOG IS MISSING'; then break; fi; sleep 1; done
+docker logs "$app-app-1" 2>&1 | grep 'THE LOG IS MISSING' | tail -1 | cut -c1-300 || fail 'it does not say that the log is missing'
+# Traefik finds the new container a little later.
+for _ in {1..30}; do
+  answer=$(site -w '\n%{http_code}' "$URL/_ready")
+  if [[ $answer == *'no events are accepted'*503 ]]; then break; fi
+  sleep 1
+done
+[[ $answer == *'no events are accepted'*503 ]] || fail "it started empty: $answer"
+quietly "$code/analytics" restore "$last" --yes
+ready
+complete "$work/before"
+check 'without its data volume it refuses, and a restore brings it back'
 echo "dokploy: all passed in $SECONDS s"

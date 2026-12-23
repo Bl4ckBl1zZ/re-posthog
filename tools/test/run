@@ -42,7 +42,7 @@ uv_tool() {
 }
 
 case $suite in
-  load | crash)
+  load | crash | persons)
     # BUILT: the programs are in place already, as on a runner of GitHub.
     [[ -n ${BUILT:-} ]] || build
     # Only for the runs that move the clock.
@@ -95,8 +95,8 @@ case $suite in
   clean) clean ;;
   *)
     sed -n '2,3p' "$0"
-    echo "suites: sdk, sdk-ai, load [idle|month|bursts|overload|soak], budget, crash, e2e, faults, clean"
-    echo "options: --quick --standin --faults a,b=1 --seed N --minutes N --outage SECONDS --only NAME"
+    echo "suites: sdk, sdk-ai, load [idle|month|bursts|overload|soak], budget, persons, crash, e2e, faults, clean"
+    echo "options: --quick --standin --faults a,b=1 --seed N --minutes N --outage SECONDS --only NAME --cpus N --events MILLIONS"
     exit 2
     ;;
 esac

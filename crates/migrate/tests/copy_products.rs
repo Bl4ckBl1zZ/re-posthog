@@ -390,12 +390,40 @@ async fn a_second_copy(fixture: &Fixture, key: &str) {
     assert_eq!(rows(fixture, name).await, json!([{"name": "Mine"}]));
 }
 
-async fn the_cutover(fixture: &Fixture) {
+async fn something_is_lost(fixture: &Fixture, data: &std::path::Path, key: &str) {
+    // The file of a source map is lost, and a secret of a destination is from another key.
+    std::fs::remove_file(data.join("blobs").join(key)).unwrap();
+    let broken = "UPDATE destinations SET secret_inputs = 'AAAA' WHERE id = \
+                  (SELECT id FROM destinations ORDER BY id LIMIT 1); \
+                  UPDATE ai_prompts SET prompt = '\"other\"'";
+    change(fixture, broken).await;
+    let found = step(fixture, "verify").await;
+    has(
+        &found,
+        "blocker error_symbol_sets",
+        "have no file in the store",
+    );
+    has(&found, "blocker destinations", "SECRET_KEY");
+    has(&found, "blocker ai_prompts", "not as they were copied");
+}
+
+async fn the_cutover(fixture: &Fixture, data: &std::path::Path, key: &str) {
     // Somebody is too fast.
     let early = "UPDATE subscriptions SET enabled = true WHERE id = 1";
     change(fixture, early).await;
     let found = step(fixture, "verify").await;
     has(&found, "warning subscriptions", "before the cutover");
+    assert!(
+        !found.iter().any(|f| f.contains("SECRET_KEY")),
+        "{found:#?}"
+    );
+    assert!(
+        !found
+            .iter()
+            .any(|f| f.contains("have no file in the store")),
+        "{found:#?}"
+    );
+    Box::pin(something_is_lost(fixture, data, key)).await;
     change(fixture, "UPDATE subscriptions SET enabled = false").await;
     step(fixture, "verify").await;
 
@@ -486,5 +514,5 @@ async fn newer_products_arrive_and_wait_for_the_cutover() {
     let key = Box::pin(issues_and_symbols(&fixture, &found, &data)).await;
     Box::pin(experiments_and_surveys(&fixture, &found)).await;
     Box::pin(a_second_copy(&fixture, &key)).await;
-    Box::pin(the_cutover(&fixture)).await;
+    Box::pin(the_cutover(&fixture, &data, &key)).await;
 }

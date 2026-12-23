@@ -10,6 +10,7 @@ use utoipa_axum::routes;
 mod annotations;
 mod events;
 mod properties;
+mod stored;
 #[cfg(test)]
 mod tests;
 mod values;
@@ -25,6 +26,8 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(properties::list),
         routes!(properties::read, properties::update, properties::delete),
         routes!(values::events),
+        routes!(stored::list),
+        routes!(stored::read_one),
         routes!(values::persons),
         routes!(values::groups),
         routes!(warnings::list),

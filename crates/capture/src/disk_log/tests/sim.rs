@@ -341,6 +341,11 @@ impl SimFs {
         self.try_names(dir).unwrap()
     }
 
+    /// Of a directory with an absolute path.
+    pub fn names_at(&self, dir: &str) -> Vec<String> {
+        self.list(Path::new(dir)).unwrap().unwrap_or_default()
+    }
+
     /// `None` without power.
     pub fn try_names(&self, dir: &str) -> Option<Vec<String>> {
         self.delay();
@@ -522,6 +527,19 @@ impl Fs for SimFs {
             sim.nodes += 1;
             sim.dirs.insert(id, Dir::default());
             sim.change(dir, Change::Add(name, id));
+            Ok(())
+        })
+    }
+
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        self.with(|sim| {
+            sim.simple(Op::Remove)?;
+            let id = sim.lookup(path)?;
+            if !sim.dirs[&id].now.is_empty() {
+                return Err(ErrorKind::DirectoryNotEmpty.into());
+            }
+            let (dir, name) = sim.parent(path)?;
+            sim.change(dir, Change::Remove(name));
             Ok(())
         })
     }

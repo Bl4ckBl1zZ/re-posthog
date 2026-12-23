@@ -182,6 +182,9 @@ test('days without calls are 0', () => {
 test('every snippet asks for the flag', () => {
   for (const kind of ['boolean', 'variants', 'config'] as const) {
     const about = { key: 'my-flag', kind, variant: 'b', hasPayload: true, group: 'company', host: 'https://a.example', token: 'phc_x' }
-    for (const { id, code } of flagSnippets(about)) if (id !== 'http') expect(code, id).toContain('my-flag')
+    for (const { id, code, older } of flagSnippets(about)) {
+      if (id !== 'http') expect(code, id).toContain('my-flag')
+      if (older) expect(older.code, id).toContain('my-flag')
+    }
   }
 })

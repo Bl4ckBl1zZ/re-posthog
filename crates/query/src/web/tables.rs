@@ -25,29 +25,19 @@ fn clicks_query(web: &Web) -> Built<(Query, u32)> {
         Some(true) => parse_expr("cutQueryStringAndFragment(properties.$external_click_url)")?,
         _ => property("$external_click_url"),
     };
-    let inner = query_template(
-        "SELECT any(person_id) AS w_person, count() AS w_clicks, {url} AS w_url,
-            min(session.$start_timestamp) AS w_start
-         FROM events WHERE {time} AND event = '$autocapture'
-            AND properties.$event_type = 'click'
+    let is_click = parse_expr(
+        "event = '$autocapture' AND properties.$event_type = 'click'
             AND properties.$external_click_url != NULL AND properties.$external_click_url != ''
             AND cutToFirstSignificantSubdomain(properties.$external_click_url)
-                != cutToFirstSignificantSubdomain(properties.$host)
-            AND {filters}
-         GROUP BY $session_id, w_url",
-        &[
-            ("url", web.clean(url)),
-            ("time", web.during(&timestamp())),
-            ("filters", web.event_filters(Pick::All)?),
-        ],
+                != cutToFirstSignificantSubdomain(properties.$host)",
     )?;
-    let start = field(["w_start"]);
-    let mut query = select([field(["w_url"]).named("url")]);
-    for (letter, when) in [("n", web.now(&start)), ("b", web.before(&start))] {
-        let sum = |name: &str, column: &str| call(name, [field([column]), when.clone()]);
+    let time = timestamp();
+    let mut query = select([web.clean(url).named("url")]);
+    for (letter, when) in [("n", web.now(&time)), ("b", web.before(&time))] {
+        let visitors = call("uniqIf", [field(["person_id"]), when.clone()]);
         query = query
-            .column(sum("uniqIf", "w_person").named(format!("{letter}_visitors")))
-            .column(sum("sumIf", "w_clicks").named(format!("{letter}_clicks")));
+            .column(visitors.named(format!("{letter}_visitors")))
+            .column(call("countIf", [when]).named(format!("{letter}_clicks")));
     }
     let (order, descending) = web.order();
     let by = match order {
@@ -57,7 +47,10 @@ fn clicks_query(web: &Web) -> Built<(Query, u32)> {
     let way = if descending { Order::Desc } else { Order::Asc };
     let (limit, offset) = web.limits();
     let query = query
-        .from_query(inner, "w")
+        .from("events")
+        .filter(web.during(&time))
+        .filter(is_click)
+        .filter(web.event_filters(Pick::All)?)
         .group_by([field(["url"])])
         .having(parse_expr("n_clicks > 0 OR b_clicks > 0")?)
         .order_by(field([format!("n_{by}")]), way)
@@ -160,24 +153,6 @@ pub(super) async fn vitals(insight: &Insight<'_>, web: &Arc<Web>) -> Found {
     Ok((answer, results))
 }
 
-const AD_IDS: [&str; 15] = [
-    "gclid",
-    "gad_source",
-    "gclsrc",
-    "dclid",
-    "gbraid",
-    "wbraid",
-    "fbclid",
-    "msclkid",
-    "twclid",
-    "li_fat_id",
-    "mc_cid",
-    "igshid",
-    "ttclid",
-    "_kx",
-    "irclid",
-];
-
 /// Name in `groupBy`, name of the column.
 const ORIGINS: [(&str, &str, &str); 7] = [
     ("ChannelType", "channel_type", "$channel_type"),
@@ -189,7 +164,7 @@ const ORIGINS: [(&str, &str, &str); 7] = [
     ("Source", "utm_source", "$entry_utm_source"),
     ("Medium", "utm_medium", "$entry_utm_medium"),
     ("Campaign", "utm_campaign", "$entry_utm_campaign"),
-    ("AdIds", "ad_ids", ""),
+    ("AdIds", "ad_ids", "$ad_ids"),
     ("InitialURL", "example_entry_urls", "$entry_current_url"),
 ];
 
@@ -200,21 +175,10 @@ fn attribution_query(web: &Web) -> Built<(Query, u32)> {
     if let Some(other) = wanted.iter().find(|name| !known(name)) {
         return Err(wrong(format!("Sessions have no `{other}` to group by.")));
     }
-    let ad_ids = AD_IDS.map(|name| {
-        let id = field([format!("$entry_{name}")]);
-        call("if", [call("isNotNull", [id]), name.into(), "".into()])
-    });
-    let ad_ids = expr_template(
-        "nullIf(arrayStringConcat(arrayFilter(x -> x != '', {ids}), ','), '')",
-        &[("ids", array(ad_ids))],
-    )?;
     let mut query = select([call("count", []).named("w_count")]);
     let mut keys: Vec<Expr> = vec![];
     for (name, column, from) in ORIGINS {
-        let value = match from {
-            "" => ad_ids.clone(),
-            from => field([from]),
-        };
+        let value = field([from]);
         let alias = format!("w_{column}");
         query = query.column(if wanted.iter().any(|other| other == name) {
             keys.push(field([alias.as_str()]));

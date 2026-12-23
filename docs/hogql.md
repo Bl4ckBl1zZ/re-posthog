@@ -166,7 +166,7 @@ All of these give an error that says so, with its position:
 - `matchesInsight` gives an error. It comes later.
 - `getSurveyResponse` and `uniqueSurveySubmissionsFilter` work as in PostHog. `explainCSPReport`,
   `embedText`, `languageCodeToName`, `getTrafficType`, `isLikelyBot` and the like, `lookupDomainType` and
-  its relatives, `tumble`, `hop`, `percentile_cont` and the `$virt_` columns do not exist.
+  its relatives, `tumble`, `hop`, `percentile_cont` and the `$virt_` columns of persons do not exist.
 - `convertCurrency` has rates until 2024: see `docs/insights.md`.
 - `behavioral` filters find people who did an event or action, once or so many times,
   in a time. Other behaviour needs a cohort.
@@ -193,14 +193,20 @@ What people save is in `crates/query/tests/saved_insights.txt`, which a test run
 `WebVitalsPathBreakdownQuery` and `SessionAttributionExplorerQuery` go to the same
 endpoint, with the fields and results of PostHog. The code is in `crates/query/src/web`.
 
-- Visits count for the period in which their session started. Without a comparison, tables
-  other than pages with a bounce rate also count sessions from before the range, as in PostHog.
+- Sessions count for the period in which they started. So do visitors and views in the
+  overview and in tables about sessions, such as channels, referrers and entry pages. Without
+  a comparison, these tables also count sessions from before the range, as in PostHog.
+- Tables about events, such as pages, devices, countries, outbound clicks and goals, count by
+  the time of the event. PostHog takes that of the session here too. This differs only for
+  sessions that are open when one period ends and the next begins, and it is much faster.
 - The bounce rate of a page is that of the sessions that began there. It is empty for a
   page where none did. PostHog shows 0 there if the time on page is asked for too.
 - `session.$channel_type` follows PostHog's rules, and those of the project in the setting
   `modifiers.customChannelTypeRules`. The known sites are in `hogql/channels.txt`.
-- Not there: `FirstPageview...` breakdowns, `includeTrafficMetrics`, `sampling`,
-  bots, and the fields that say how a result was made (`preComputeStrategy`).
+- `properties.$virt_is_bot`, `$virt_bot_name`, `$virt_bot_operator`, `$virt_traffic_type` and
+  `$virt_traffic_category` work in all queries and filters, by the user agent. PostHog also
+  knows the networks of some crawlers, and rules of the project. The list is `hogql/bots.txt`.
+- Not there: `includeTrafficMetrics`, `sampling`, and the fields that say how a result was made (`preComputeStrategy`).
 
 ## Limits when running
 

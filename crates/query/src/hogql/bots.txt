@@ -1,0 +1,521 @@
+GPTBot	GPTBot	ai_crawler	AI Agent	OpenAI
+Google-CloudVertexBot	Google Cloud Vertex	ai_crawler	AI Agent	Google
+Google-Extended	Google AI	ai_crawler	AI Agent	Google
+GoogleOther	GoogleOther	ai_crawler	AI Agent	Google
+Claude-SearchBot	Claude Search	ai_search	AI Agent	Anthropic
+Claude-User	Claude User	ai_assistant	AI Agent	Anthropic
+ClaudeBot	Claude	ai_crawler	AI Agent	Anthropic
+Claude-Web	Claude Web	ai_crawler	AI Agent	Anthropic
+anthropic-ai	Anthropic	ai_crawler	AI Agent	Anthropic
+Perplexity-User	Perplexity User	ai_assistant	AI Agent	Perplexity
+PerplexityBot	Perplexity	ai_search	AI Agent	Perplexity
+CCBot	Common Crawl	ai_crawler	AI Agent	Common Crawl
+meta-externalagent	Meta AI	ai_crawler	AI Agent	Meta
+Bytespider	ByteDance	ai_crawler	AI Agent	ByteDance
+TikTokSpider	TikTok AI	ai_crawler	AI Agent	ByteDance
+cohere-ai	Cohere	ai_crawler	AI Agent	Cohere
+Diffbot	Diffbot	ai_crawler	AI Agent	Diffbot
+omgili	Webz.io	ai_crawler	AI Agent	Webz.io
+Webzio-Extended	Webz.io Extended	ai_crawler	AI Agent	Webz.io
+Timpibot	Timpi	ai_crawler	AI Agent	Timpi
+Amazonbot	Amazon	ai_crawler	AI Agent	Amazon
+PetalBot	Petal	ai_crawler	AI Agent	Huawei
+Brightbot	Brightbot	ai_crawler	AI Agent	Bright Data
+amazon-kendra	Amazon Kendra	ai_crawler	AI Agent	Amazon
+OAI-SearchBot	OpenAI Search	ai_search	AI Agent	OpenAI
+Applebot-Extended	Apple AI	ai_search	AI Agent	Apple
+ExaSearchBot/	Exa Search	ai_search	AI Agent	Exa
+Kimi-SearchBot/	Kimi Search	ai_search	AI Agent	Moonshot AI
+MistralAI-Index/	Mistral AI Index	ai_search	AI Agent	Mistral
+LinerBot/	Liner Search	ai_search	AI Agent	Liner
+PhindBot	Phind	ai_search	AI Agent	Phind
+TavilyBot	Tavily	ai_search	AI Agent	Tavily
+ChatGPT-User	ChatGPT	ai_assistant	AI Agent	OpenAI
+meta-externalfetcher	Meta Fetcher	ai_assistant	AI Agent	Meta
+Meta-ExternalFetcher	Meta Fetcher	ai_assistant	AI Agent	Meta
+DuckAssistBot	DuckDuckGo AI	ai_assistant	AI Agent	DuckDuckGo
+MistralAI-User	Mistral AI	ai_assistant	AI Agent	Mistral
+Manus-User	Manus	ai_assistant	AI Agent	Manus
+Google-NotebookLM	NotebookLM	ai_assistant	AI Agent	Google
+Shap-User	Shap	ai_assistant	AI Agent	Shap
+claude-code/	Claude Code	ai_assistant	AI Agent	Anthropic
+claude-code-mcp-client	Claude Code	ai_assistant	AI Agent	Anthropic
+GitHubCopilot	GitHub Copilot	ai_assistant	AI Agent	GitHub
+OpenCode-User/	OpenCode	ai_assistant	AI Agent	SST
+^opencode[/-]	OpenCode	ai_assistant	AI Agent	SST
+GoogleAgent-URLContext	Gemini URL Context	ai_assistant	AI Agent	Google
+Google-Jetski-Antigravity	Antigravity	ai_assistant	AI Agent	Google
+^Cursor/[0-9.]+ \(	Cursor	ai_assistant	AI Agent	Anysphere
+qodercli	Qoder	ai_assistant	AI Agent	Alibaba
+KiroServer/	Kiro	ai_assistant	AI Agent	Amazon
+Augment-WebFetch/	Augment	ai_assistant	AI Agent	Augment Code
+QwenCode/	Qwen Code	ai_assistant	AI Agent	Alibaba
+ZCode-WebFetch/	ZCode	ai_assistant	AI Agent	ZCode
+deepseek-harness/	DeepSeek Harness	ai_assistant	AI Agent	DeepSeek
+ExaUser/	Exa User	ai_assistant	AI Agent	Exa
+amazon-Quick-on-behalf-of-	Amazon Quick	ai_assistant	AI Agent	Amazon
+grok-agent/	Grok	ai_assistant	AI Agent	xAI
+PerplexityUser/	Perplexity User	ai_assistant	AI Agent	Perplexity
+Kimi-User/	Kimi	ai_assistant	AI Agent	Moonshot AI
+Liner-User/	Liner	ai_assistant	AI Agent	Liner
+Gemini-Deep-Research	Gemini Deep Research	ai_assistant	AI Agent	Google
+Amzn-User/	Amazon User	ai_assistant	AI Agent	Amazon
+kagi-fetcher	Kagi	ai_assistant	AI Agent	Kagi
+Mozilla-Tabstack/	Tabstack	ai_assistant	AI Agent	Mozilla
+^MiniMaxAgent	MiniMax Agent	ai_assistant	AI Agent	MiniMax
+desktop\.hog\.dev	PostHog Desktop	ai_assistant	AI Agent	PostHog
+mobile\.hog\.dev	PostHog Mobile	ai_assistant	AI Agent	PostHog
+agent\.hog\.dev	PostHog Desktop Agent	ai_assistant	AI Agent	PostHog
+cloud\.hog\.dev	PostHog Desktop Cloud	ai_assistant	AI Agent	PostHog
+Claude/.*Electron	Claude Desktop	ai_assistant	AI Agent	Anthropic
+ChatGPT/.*Electron	ChatGPT Desktop	ai_assistant	AI Agent	OpenAI
+Applebot/	Applebot	ai_search	AI Agent	Apple
+Googlebot	Googlebot	search_crawler	Bot	Google
+bingbot	Bingbot	search_crawler	Bot	Microsoft
+Bingbot	Bingbot	search_crawler	Bot	Microsoft
+YandexBot	Yandex	search_crawler	Bot	Yandex
+Baiduspider	Baidu	search_crawler	Bot	Baidu
+DuckDuckBot	DuckDuckGo	search_crawler	Bot	DuckDuckGo
+Slurp	Yahoo	search_crawler	Bot	Yahoo
+Yeti/	Naver	search_crawler	Bot	Naver
+YisouSpider	Yisou	search_crawler	Bot	Yisou
+Sogou web spider	Sogou	search_crawler	Bot	Sogou
+pageburst	Pageburst	search_crawler	Bot	Pageburst
+360Spider	360 Spider	search_crawler	Bot	Qihoo 360
+Qwantbot	Qwant	search_crawler	Bot	Qwant
+YouBot	You.com	ai_search	AI Agent	You.com
+DataForSeoBot	DataForSeo	search_crawler	Bot	DataForSeo
+AwarioBot	Awario	search_crawler	Bot	Awario
+ArchiveTeam ArchiveBot	ArchiveTeam ArchiveBot	search_crawler	Bot	ArchiveTeam
+AdsBot-Google	Google Ads	search_crawler	Bot	Google
+Google-InspectionTool	Google Inspection	search_crawler	Bot	Google
+Google-Food	Google Food	search_crawler	Bot	Google
+Google-Adwords	Google Adwords	search_crawler	Bot	Google
+AhrefsSiteAudit	Ahrefs Site Audit	seo_crawler	Bot	Ahrefs
+AhrefsBot	Ahrefs	seo_crawler	Bot	Ahrefs
+Barkrowler	Barkrowler	seo_crawler	Bot	Babbar
+SemrushBot	Semrush	seo_crawler	Bot	Semrush
+SERankingBacklinksBot	SE Ranking	seo_crawler	Bot	SE Ranking
+MJ12bot	Majestic	seo_crawler	Bot	Majestic
+DotBot	Moz	seo_crawler	Bot	Moz
+Lighthouse	Lighthouse	seo_crawler	Bot	Google
+MeltwaterNews	Meltwater	seo_crawler	Bot	Meltwater
+SiteAuditBot	Semrush Site Audit	seo_crawler	Bot	Semrush
+Screaming Frog SEO Spider	Screaming Frog	seo_crawler	Bot	Screaming Frog
+PTST	WebPageTest	seo_crawler	Bot	Catchpoint
+FacebookBot	Facebook Bot	social_crawler	Bot	Meta
+facebookexternalhit	Facebook	social_crawler	Bot	Meta
+Twitterbot	Twitter	social_crawler	Bot	X
+LinkedInBot	LinkedIn	social_crawler	Bot	LinkedIn
+Pinterest	Pinterest	social_crawler	Bot	Pinterest
+Slackbot	Slack	social_crawler	Bot	Salesforce
+Slack-ImgProxy	Slack Image Proxy	social_crawler	Bot	Salesforce
+TelegramBot	Telegram	social_crawler	Bot	Telegram
+WhatsApp	WhatsApp	social_crawler	Bot	Meta
+GoogleImageProxy	Google Image Proxy	social_crawler	Bot	Google
+Iframely	Iframely	social_crawler	Bot	Iframely
+SkypeUriPreview	Skype Preview	social_crawler	Bot	Microsoft
+Pingdom	Pingdom	monitoring	Bot	SolarWinds
+UptimeRobot	UptimeRobot	monitoring	Bot	UptimeRobot
+Site24x7	Site24x7	monitoring	Bot	Zoho
+StatusCake	StatusCake	monitoring	Bot	StatusCake
+Google-Ads-Conversions	Google Ads Conversions	monitoring	Bot	Google
+Datadog	Datadog	monitoring	Bot	Datadog
+GrafanaSyntheticMonitoring	Grafana Synthetic	monitoring	Bot	Grafana Labs
+DMBrowser	Doctom Monitor	monitoring	Bot	Doctom
+DigitalOcean Uptime Probe	DigitalOcean Uptime	monitoring	Bot	DigitalOcean
+HubSpot	HubSpot Crawler	monitoring	Bot	HubSpot
+curl/	curl	http_client	Automation	curl
+^curl$	curl	http_client	Automation	curl
+Wget	Wget	http_client	Automation	GNU
+python-requests	Python Requests	http_client	Automation	Python
+axios	Axios	http_client	Automation	axios
+node-fetch	Node Fetch	http_client	Automation	Node.js
+Go-http-client	Go HTTP	http_client	Automation	Go
+okhttp	OkHttp	http_client	Automation	Square
+Apache-HttpClient	Apache HTTP	http_client	Automation	Apache
+libwww-perl	LWP	http_client	Automation	Perl
+Scrapy	Scrapy	http_client	Automation	Scrapy
+httpx	httpx	http_client	Automation	Python
+Google-Apps-Script	Google Apps Script	http_client	Automation	Google
+^node$	Node.js	http_client	Automation	Node.js
+undici	undici	http_client	Automation	Node.js
+Bun/	Bun	http_client	Automation	Oven
+Deno/	Deno	http_client	Automation	Deno
+Python-urllib/	Python urllib	http_client	Automation	Python
+^Java/	Java HTTP	http_client	Automation	Oracle
+GuzzleHttp/	Guzzle	http_client	Automation	Guzzle
+reqwest/	reqwest	http_client	Automation	reqwest
+lua-resty-http/	lua-resty-http	http_client	Automation	OpenResty
+^colly	Colly	http_client	Automation	Colly
+^n8n$	n8n	http_client	Automation	n8n
+PostmanRuntime/	Postman	http_client	Automation	Postman
+PowerShell/	PowerShell	http_client	Automation	Microsoft
+^Ruby$	Ruby Net::HTTP	http_client	Automation	Ruby
+^got \(	got	http_client	Automation	got
+aria2/	aria2	http_client	Automation	aria2
+HTTrack	HTTrack	http_client	Automation	HTTrack
+crawl4ai	Crawl4AI	http_client	Automation	Crawl4AI
+Vercel Edge Functions	Vercel Edge Functions	http_client	Automation	Vercel
+Google-Cloud-Scheduler	Google Cloud Scheduler	http_client	Automation	Google
+Google-Cloud-Tasks	Google Cloud Tasks	http_client	Automation	Google
+PlayStore-Google	Google Play Store	http_client	Bot	Google
+Amazon CloudFront	Amazon CloudFront	http_client	Bot	Amazon
+AmazonProductDiscovery	Amazon Product Discovery	http_client	Bot	Amazon
+Google-BusinessLinkVerification	Google Business Link	http_client	Bot	Google
+Storebot-Google	Google Storebot	http_client	Bot	Google
+Google-Read-Aloud	Google Read Aloud	http_client	Bot	Google
+Google-Appointments	Google Appointments	http_client	Bot	Google
+Google-Actions	Google Actions	http_client	Bot	Google
+OneTrust	OneTrust	http_client	Bot	OneTrust
+Checkly	Checkly	monitoring	Bot	Checkly
+RuxitSynthetic	dynatrace-monitor	monitoring	Bot	Dynatrace
+Google-AdWords-Express	Google-AdWords-Express	seo_crawler	Bot	Google
+meta-externalads	meta-externalads	seo_crawler	Bot	Meta
+Google-Safety	Google-Safety	monitoring	Bot	Google
+GTmetrix	GTmetrix	monitoring	Bot	GTmetrix
+TwilioKnowledge	Twilio Knowledge	ai_crawler	AI Agent	Twilio
+Google-Agent	Google-Agent	ai_assistant	AI Agent	Google
+Google-Structured-Data-Testing	Google Schema Markup Testing Tool	monitoring	Bot	Google
+google-structured-data-testing-tool	google-structured-data-testing-tool	search_crawler	Bot	Google
+adbeat	Adbeat	search_crawler	Bot	Adbeat
+SEBot-WA	SE Ranking Bot	monitoring	Bot	SE Ranking
+Ads-Naver	adsnaver	search_crawler	Bot	Naver
+Better Uptime Bot	Better Stack	monitoring	Bot	BetterStack
+woorankreview	WooRank	search_crawler	Bot	WooRank
+Viber	viber-crawler	social_crawler	Bot	Rakuten
+Taboolabot	Taboola	seo_crawler	Bot	Taboola
+Archive-It	Internet Archive - Archive-It	search_crawler	Bot	Internet Archive
+seo4ajax.com	seo4ajax	seo_crawler	Bot	Prerender.io
+CookieHubScan	cookiehub-scan	http_client	Automation	CookieHub
+BitSightBot	BitSight	monitoring	Bot	BitSight
+ArchiveBox	ArchiveBox	search_crawler	Bot	ArchiveBox
+Dataprovider	Dataprovider.com	search_crawler	Bot	Dataprovider
+BingPreview	Bing Preview	social_crawler	Bot	Microsoft
+Convertify	Convertify	http_client	Automation	Convertify
+GoogleAgent-Mariner	GoogleAgent-Mariner	ai_assistant	AI Agent	Google
+DareBoost	dareboost-crawler	seo_crawler	Bot	Dareboost
+AccessibleWebBot	Accessible Web Bot	monitoring	Bot	AccessibleWebBot
+Stripebot	Stripebot	monitoring	Bot	Stripe
+Bluesky	Bluesky	social_crawler	Bot	Bluesky
+TagInspector	Tag Inspector	search_crawler	Bot	Tag Inspector
+oast	Interactsh	monitoring	Bot	ProjectDiscovery
+CookieScript	CookieScript	monitoring	Bot	CookieScript
+Mediapartners	google-adsense-googlebot	search_crawler	Bot	Google
+OhDear	OhDearBot	monitoring	Bot	Oh Dear
+Siteimprove	Siteimprove	search_crawler	Bot	Siteimprove
+SnapchatAds	SnapchatAdsBot	seo_crawler	Bot	Snap
+MarketGoo	marketgoo	seo_crawler	Bot	MarketGoo
+oncrawl	oncrawl	seo_crawler	Bot	OnCrawl
+kinsta-bot	Kinsta	monitoring	Bot	Kinsta
+CensysInspect	CensysInspectBot	monitoring	Bot	Censys
+SeznamBot	SeznamBot	search_crawler	Bot	Seznam
+WPMU DEV	WPMU DEV	search_crawler	Bot	WPMU DEV
+Google Web Preview	google-preview	search_crawler	Bot	Google
+Catchpoint	catchpoint	monitoring	Bot	Catchpoint
+Snap URL Preview Service	SnapURLPreviewBot	social_crawler	Bot	Snap
+Blackboard	blackboard-crawler	search_crawler	Bot	Blackboard
+Foregenix	Foregenix ThreatView/WebScan	monitoring	Bot	Foregenix
+FirecrawlAgent	FirecrawlAgent	ai_crawler	AI Agent	Firecrawl
+firecrawl-search/	FirecrawlAgent	ai_crawler	AI Agent	Firecrawl
+FirecrawlLocal/	FirecrawlAgent	ai_crawler	AI Agent	Firecrawl
+Seekport	seekport-crawler	search_crawler	Bot	Seekport
+ev-crawler	Headline	search_crawler	Bot	Headline
+bitdiscovery	Tenable.asm	monitoring	Bot	Tenable.asm
+SecurityHeaders	SecurityHeaders	monitoring	Bot	Probely
+vercel-screenshot	Vercel Screenshot Bot	social_crawler	Bot	Vercel
+AppEngine-Google	google-appengine	search_crawler	Bot	Google
+InternetMeasurement	InternetMeasurementBot	monitoring	Bot	DNS-OARC
+GoogleDocs	Google Docs	http_client	Automation	Google
+linkchecker.pro	LinkChecker Bot	seo_crawler	Bot	Webmasterworld
+zgrab	zgrab	http_client	Automation	ZMap
+amazon-QBusiness	Amazon Q	ai_crawler	AI Agent	Amazon
+aiohttp	python-aiohttp	http_client	Automation	Python
+WellKnownBot	wellknown-crawler	search_crawler	Bot	Wellknown-crawler
+OKX-dolphin-crawler	OKX-dolphin-crawler	monitoring	Bot	OKX
+BrightEdge Crawler	BrightEdge Bot	seo_crawler	Bot	BrightEdge
+Asana	Asana	search_crawler	Bot	Asana
+Google-PageRenderer	Google PageRenderer	social_crawler	Bot	Google
+charlotte	Charlotte	search_crawler	Bot	Salesforce
+AmazonSellerInitiatedListing	Amazon Seller Initiated Listing	http_client	Automation	Amazon
+Splunk Synthetics	Splunk Synthetics	monitoring	Bot	Splunk
+Detectify	Detectify	monitoring	Bot	Detectify
+Ghost Inspector	Ghost Inspector	monitoring	Bot	Ghost Inspector
+Monsidobot	Monsido	monitoring	Bot	Monsido
+SearchAtlas Bot	SearchAtlas	seo_crawler	Bot	SearchAtlas
+VelenPublicWebCrawler	Velen	ai_crawler	AI Agent	Velen
+Cookiebot	Cookiebot	monitoring	Bot	Cookiebot
+nmap	nmap	http_client	Automation	Nmap
+MicrosoftPreview	Microsoft Preview	social_crawler	Bot	Microsoft
+Chrome Privacy Preserving Prefetch Proxy	Chrome Prefetch Proxy	http_client	Automation	Google
+Lightpanda	Lightpanda	headless_browser	Automation	Lightpanda
+Mozlila/	Mozlila Typo Bot	headless_browser	Automation	Unknown
+\) AppleWebKit/537\.36 Chrome/	Malformed Chrome UA	headless_browser	Automation	Unknown
+HeadlessChrome	Headless Chrome	headless_browser	Automation	Google
+PhantomJS	PhantomJS	headless_browser	Automation	PhantomJS
+Puppeteer	Puppeteer	headless_browser	Automation	Google
+Playwright	Playwright	headless_browser	Automation	Microsoft
+Selenium	Selenium	headless_browser	Automation	Selenium
+SlimerJS	SlimerJS	headless_browser	Automation	SlimerJS
+wkhtmltopdf	wkhtmltopdf	headless_browser	Automation	wkhtmltopdf
+Chrome/1\d\d.*Edge/1[2-8]\.	Spoofed Edge UA	headless_browser	Automation	Unknown
+Safari/537\.3$	Truncated WebKit UA	headless_browser	Automation	Unknown
+AppleWebKit/537\.36$	Truncated WebKit UA	headless_browser	Automation	Unknown
+(^\s|\s$)	Whitespace-padded UA	headless_browser	Automation	Unknown
+^Mozilla/5\.0$	Bare Mozilla UA	headless_browser	Automation	Unknown
+Chrome/\d+\.\d+\.\d+\.\d{4,} (Mobile )?Safari/537\.36$	Impossible Chrome patch version	headless_browser	Automation	Unknown
+ClueWeb-Crawler	ClueWeb	search_crawler	Bot	Carnegie Mellon University
+mwmbl	Mwmbl	search_crawler	Bot	Mwmbl
+MojeekBot	Mojeek	search_crawler	Bot	Mojeek
+meta-webindexer	Meta Web Indexer	search_crawler	Bot	Meta
+archive\.org_bot	Internet Archive	search_crawler	Bot	Internet Archive
+jobcrawler	jobcrawler	search_crawler	Bot	Unknown
+url-crawler	url-crawler	search_crawler	Bot	Unknown
+FlamingoBot	FlamingoBot	search_crawler	Bot	hackernews.pink
+heritrix	Heritrix	search_crawler	Bot	image-meta.com
+crawlcrawl-actors	crawlcrawl	search_crawler	Bot	Unknown
+crawler_eb_germany	crawler_eb_germany	search_crawler	Bot	Unknown
+Inkeep-Crawler	Inkeep	ai_crawler	AI Agent	Inkeep
+KhojifyBot	Khojify	ai_crawler	AI Agent	Khojify
+AzureAI-SearchBot	Azure AI Search	ai_crawler	AI Agent	Microsoft
+GrowthXBot	GrowthX	ai_crawler	AI Agent	GrowthX
+RegieBrainBot	Regie.ai	ai_crawler	AI Agent	Regie.ai
+IntelvaneBot	Intelvane	ai_crawler	AI Agent	Intelvane
+ModelContextProtocol	Model Context Protocol	ai_crawler	AI Agent	Unknown
+Amazon-Bedrock-AgentCore-Browser	Amazon Bedrock AgentCore	ai_assistant	AI Agent	Amazon
+ResearchBot	ResearchBot	ai_crawler	AI Agent	Unknown
+ShapBot	Shap	ai_search	AI Agent	Shap
+ABEvalBot	ABEvalBot	ai_crawler	AI Agent	Unknown
+OzDocsCrawler	OzDocs	ai_crawler	AI Agent	Unknown
+polygazer	polygazer	ai_crawler	AI Agent	Unknown
+BIC-Probe	BIC Probe	ai_crawler	AI Agent	pracharvedam.ai
+AIWebIndex	AIWebIndex	ai_crawler	AI Agent	Lyrenth
+MBCrawler	Monitor Backlinks	seo_crawler	Bot	Monitor Backlinks
+AffsignalCrawler	Affsignal	seo_crawler	Bot	Affsignal
+RankyDockyBot	RankyDocky	seo_crawler	Bot	RankyDocky
+pricingbrief-bot	PricingBrief	seo_crawler	Bot	PricingBrief
+SolvedEarthPriceBot	SolvedEarth Price Bot	seo_crawler	Bot	SolvedEarth
+SiteavailObservatory	Siteavail	seo_crawler	Bot	Siteavail
+appzbot	appzbot	seo_crawler	Bot	Unknown
+Optimize Pilot Research Bot	Optimize Pilot	seo_crawler	Bot	Optimize Pilot
+KalleWorks-Monitor	KalleWorks	monitoring	Bot	KalleWorks
+LosClouds-Monitor	LosClouds	monitoring	Bot	LosClouds
+Exit1-Website-Monitor	Exit1	monitoring	Bot	Exit1
+UptimeWizardBot	UptimeWizard	monitoring	Bot	UptimeWizard
+PreflightBot	Preflight	monitoring	Bot	Preflight
+MerchantSecurityScanner	Stripe Merchant Security Scanner	monitoring	Bot	Stripe
+Discordbot	Discord	social_crawler	Bot	Discord
+VioscaleAIBot	Vioscale AI	ai_crawler	AI Agent	Vioscale
+Amzn-SearchBot	Amazon Search	ai_search	AI Agent	Amazon
+LeapwaveVIP	Leapwave	ai_crawler	AI Agent	Leapwave
+docs-puller	docs-puller	ai_crawler	AI Agent	docs-puller
+ToolchestBot	Toolchest	ai_crawler	AI Agent	Toolchest AI
+scopy-docs-crawler	scopy docs crawler	ai_crawler	AI Agent	scopy
+unstale-collector	unstale	ai_crawler	AI Agent	unstale
+llms-txt-sync	llms-txt-sync	ai_crawler	AI Agent	llms-txt-sync
+PromptingBot	PromptingBot	ai_crawler	AI Agent	PromptingBot
+llm-code-docs-scraper	LLM code docs scraper	ai_crawler	AI Agent	llm-code-docs-scraper
+whichapi-bot	WhichAPI	ai_crawler	AI Agent	WhichAPI
+Codex-YCB2B	Codex public research	ai_crawler	AI Agent	OpenAI
+PostHog-BusinessKnowledge	PostHog BusinessKnowledge	ai_crawler	AI Agent	PostHog
+LlmsTxtBot	LlmsTxtBot	ai_crawler	AI Agent	llms-txt
+every-api/	Every API	ai_crawler	AI Agent	every-api
+RightAIChoiceBot	Right AI Choice	ai_crawler	AI Agent	Right AI Choice
+FlashBrain	FlashBrain	ai_crawler	AI Agent	Flash Teams
+NagetBot	NagetBot	ai_crawler	AI Agent	Naget
+ContextRocketBot	ContextRocket	ai_crawler	AI Agent	ContextRocket
+AgentNativeSearchBot	Agent Native Search	ai_crawler	AI Agent	agent-native-search
+ElevenlabsCrawler	ElevenLabs Crawler	ai_crawler	AI Agent	ElevenLabs
+rag-customer-support-ingest	rag-customer-support-ingest	ai_crawler	AI Agent	rag-customer-support-ingest
+OmnichannelWebsiteIngestionBot	Omnichannel Website Ingestion	ai_crawler	AI Agent	Neurotime
+llms-txt-check/	llms-txt-check	ai_crawler	AI Agent	llms-txt-check
+ref-tools-crawler	Ref	ai_crawler	AI Agent	Ref
+LinkupBot	Linkup	ai_search	AI Agent	Linkup
+redCactiBot	redCactiBot	search_crawler	Bot	redCacti
+BelleaireCrawler	BelleaireCrawler	search_crawler	Bot	Belleaire
+PersimmonDesignResearch	Persimmon Design Research	search_crawler	Bot	Persimmon Software
+barkReleasesBot	barkReleasesBot	search_crawler	Bot	bark
+prospector/	Prospector	search_crawler	Bot	Rebase
+YandexRenderResourcesBot	Yandex Render Resources	search_crawler	Bot	Yandex
+YandexAccessibilityBot	Yandex Accessibility	search_crawler	Bot	Yandex
+rewebbot	rewebbot	search_crawler	Bot	reweb
+Querit-SearchBot	Querit Search	search_crawler	Bot	Querit
+ImpactVibeDesignResearch	ImpactVibe Design Research	search_crawler	Bot	ImpactVibe
+crawl-engine	crawl-engine	search_crawler	Bot	Creasource
+CompanyFeedServer	CompanyFeedServer	search_crawler	Bot	company-feed-server
+BranchenbuchBot	BranchenbuchBot	search_crawler	Bot	Branchenbuch
+ReachBot	ReachBot	search_crawler	Bot	ReachBot
+IbouBot	IbouBot	search_crawler	Bot	IbouBot
+Hypeline	Hypeline	search_crawler	Bot	Hypeline
+OldSchoolBot	OldSchoolBot	search_crawler	Bot	OldSchoolBot
+TutusooBot	TutusooBot	search_crawler	Bot	Tutusoo
+HiringRadarBot	HiringRadar	search_crawler	Bot	HiringRadar
+slopsearch-linux-crawler	slopsearch	search_crawler	Bot	slopsearch
+ForgeYourPathAiJobCrawler	ForgeYourPath Job Crawler	search_crawler	Bot	ForgeYourPath
+OkaraBot	OkaraBot	search_crawler	Bot	OkaraBot
+DesignMD-Extract-Bot	DesignMD Extract	search_crawler	Bot	DesignMD
+LyonlBot	LyonlBot	search_crawler	Bot	LyonlBot
+Sokjan Crawler	Sokjan Crawler	search_crawler	Bot	Sokjan
+ScryBot	ScryBot	search_crawler	Bot	ScryBot
+Heexybot	Heexybot	search_crawler	Bot	Heexy
+bne\.es_bot	Biblioteca Nacional de España	search_crawler	Bot	Biblioteca Nacional de España
+Zetlyn	Zetlyn	search_crawler	Bot	Zetlyn
+algorand-platform-newspaper	Algorand platform newspaper	search_crawler	Bot	algorand.pxke.me
+VendiditBot	Vendidit	search_crawler	Bot	Vendidit
+Zee Company Intelligence	Zee Company Intelligence	search_crawler	Bot	Lazyweb
+NicheStuffBot	NicheStuff	search_crawler	Bot	NicheStuff
+Axiom-DocBot	Axiom DocBot	search_crawler	Bot	Axiom
+RealPressBot	RealPressBot	search_crawler	Bot	real.press
+StraddleLibraryBot	Straddle Library	search_crawler	Bot	Straddle
+LurantaBot	Luranta	search_crawler	Bot	Luranta
+UnstenciledBot	Unstenciled	search_crawler	Bot	Unstenciled
+InloraBot	Inlora	search_crawler	Bot	Inlora
+EfficientRustCrawler	Efficient Rust Crawler	search_crawler	Bot	Xape
+DatalenkCreatorResearch	Datalenk Creator Research	search_crawler	Bot	Datalenk
+Wrzutka-Bot	Wrzutka	search_crawler	Bot	Wrzutka
+Polon/	Polon	search_crawler	Bot	Polon
+Babel42Bot	Babel42	search_crawler	Bot	Babel42
+jscrawler	jscrawler	search_crawler	Bot	jscrawler
+PolycoreSupabaseDetector	Polycore Supabase Detector	search_crawler	Bot	Polycore
+UnboundCompute-PublicSnapshot	UnboundCompute Public Snapshot	search_crawler	Bot	UnboundCompute
+swissAItalentBot	swissAItalentBot	search_crawler	Bot	swissaitalent.ch
+AtlasSearchBot	AtlasSearch	search_crawler	Bot	AtlasSearch
+KakaoBot	KakaoBot	search_crawler	Bot	Kakao
+ibou-search	Ibou Search	search_crawler	Bot	Ibou
+matnx\.com/bot	AtlasBot	search_crawler	Bot	matnx
+DittaBot	DittaBot	search_crawler	Bot	DittaBot
+T2Bot/	T2Bot	search_crawler	Bot	T2
+CitePackBot	CitePack	search_crawler	Bot	CitePack
+ContextFetchBot	ContextFetch	search_crawler	Bot	ContextFetch
+MachBot/	MachBot	search_crawler	Bot	Mach GTM
+KERN-OSINT-Crawler	KERN OSINT Crawler	search_crawler	Bot	KERN
+NCKU-CSIE-WebMining	NCKU CSIE WebMining Crawler	search_crawler	Bot	NCKU CSIE
+PoliasBot	PoliasBot	search_crawler	Bot	Polias
+DevParekhResearch	DevParekhResearch	search_crawler	Bot	DevParekhResearch
+TalarionSearchBot	Talarion Search	search_crawler	Bot	Talarion
+SofyaBot	SofyaBot	search_crawler	Bot	Sofya
+PkgSeer Documentation Crawler	PkgSeer Documentation Crawler	search_crawler	Bot	PkgSeer
+WorklynSearchBot	Worklyn Search	search_crawler	Bot	Worklyn
+SterkinmatchesLeadgen	Sterkinmatches Leadgen	search_crawler	Bot	Sterkinmatches
+Brevva/	Brevva	search_crawler	Bot	Brevva
+FastCrawler/	FastCrawler	search_crawler	Bot	FastCrawler
+GTMStackResearch	GTMStack Research	search_crawler	Bot	GTMStack
+JobSearchBot	JobSearchBot	search_crawler	Bot	JobSearchBot
+Walsingham/	Walsingham	search_crawler	Bot	Walsingham
+SubBegoneBot	SubBegoneBot	search_crawler	Bot	SubBegone
+scrape-site/	scrape-site	search_crawler	Bot	scrape-site
+RevnoxBot	RevnoxBot	search_crawler	Bot	Revnox
+AlterionLabs/	AlterionLabs	search_crawler	Bot	AlterionLabs
+usehardal-analytics-crawler	Hardal Analytics Crawler	search_crawler	Bot	Hardal
+Yoinka-Events	Yoinka Events	search_crawler	Bot	Yoinka
+LaunchReadyCodeBot	LaunchReadyCodeBot	seo_crawler	Bot	LaunchReadyCode
+PricingArchiveBot	PricingArchiveBot	seo_crawler	Bot	pricing-archive
+SEOMasterBot	SEOMasterBot	seo_crawler	Bot	SEOMaster
+CanICancelIt-LinkCheck	CanICancelIt LinkCheck	seo_crawler	Bot	CanICancelIt
+serpstatbot	Serpstat	seo_crawler	Bot	Serpstat
+StackPick	StackPick	seo_crawler	Bot	StackPick
+UXXRAYBot	UXXRAY	seo_crawler	Bot	UXXRAY
+NoFluffGraderBot	NoFluff Grader	seo_crawler	Bot	NoFluff Marketing
+PagePilot-SiteAudit	PagePilot Site Audit	seo_crawler	Bot	PagePilot
+double-ats-customer-discoverer	Double ATS Customer Discoverer	seo_crawler	Bot	Double
+BenchRankBot	BenchRank	seo_crawler	Bot	BenchRank
+QlyzeBot	Qlyze	seo_crawler	Bot	Qlyze
+AutozellaBot	Autozella	seo_crawler	Bot	Autozella
+DottpaceAudit	Dottpace Audit	seo_crawler	Bot	Dottpace
+Clearscopebot	Clearscope	seo_crawler	Bot	Clearscope
+PagePeeker	PagePeeker	social_crawler	Bot	PagePeeker
+Synapse \(bot	Synapse	social_crawler	Bot	Matrix.org
+Unfurlist	Unfurlist	social_crawler	Bot	Doist
+heap\.page source monitor	heap.page	monitoring	Bot	heap.page
+PulseWatch-Prober	PulseWatch	monitoring	Bot	PulseWatch
+Scryer/	Scryer	monitoring	Bot	Scryer
+UnusualAgentAudit	UnusualAgentAudit	monitoring	Bot	unusual.ai
+VersionWatchBot	VersionWatch	monitoring	Bot	VersionWatch
+a14y/	a14y	monitoring	Bot	a14y
+UptimeLensBot	UptimeLens	monitoring	Bot	UptimeLens
+InterruptIndexBot	InterruptIndex	monitoring	Bot	InterruptIndex
+CurbCutScanner	CurbCut Scanner	monitoring	Bot	CurbCut
+VantageBot	VantageBot	monitoring	Bot	webapp-monitor
+NimbusBlocklistSync	Nimbus Blocklist Sync	monitoring	Bot	Nimbus
+latency\.app/bot	Latency	monitoring	Bot	Latency
+HonestClaw-Scanner	HonestClaw Scanner	monitoring	Bot	HonestClaw
+PricingWatchBot	PricingWatchBot	monitoring	Bot	PricingWatchBot
+ORBIQ Research Lab	ORBIQ Research Lab	monitoring	Bot	ORBIQ
+StackClarityWatcher	StackClarity Watcher	monitoring	Bot	StackClarity
+RimetryStatusBot	Rimetry Status	monitoring	Bot	Rimetry
+MrAnandPortfolio	MrAnandPortfolio	http_client	Bot	mranand.com
+PostHogImageFetcherBot	PostHog Image Fetcher	http_client	Bot	PostHog
+1nsight-logo-fetcher	1nsight Logo Fetcher	http_client	Bot	1nsight
+KimiBot/	Kimi	ai_crawler	AI Agent	Moonshot AI
+MistralAI-Training/	Mistral AI Training	ai_crawler	AI Agent	Mistral
+AI2Bot	AI2 Bot	ai_crawler	AI Agent	Allen Institute for AI
+Ai2Bot	AI2 Bot	ai_crawler	AI Agent	Allen Institute for AI
+Context7-Crawler/	Context7	ai_crawler	AI Agent	Upstash
+Cloudflare-AutoRAG	Cloudflare AI Search	ai_crawler	AI Agent	Cloudflare
+Cloudflare-AI-Search	Cloudflare AI Search	ai_crawler	AI Agent	Cloudflare
+amazon-bedrock-knowledgebase-on-behalf-of-	Amazon Bedrock Knowledge Bases	ai_crawler	AI Agent	Amazon
+atlassian-bot	Atlassian	ai_crawler	AI Agent	Atlassian
+ImagesiftBot	Imagesift	ai_crawler	AI Agent	Imagesift
+SBIntuitionsBot	SB Intuitions	ai_crawler	AI Agent	SB Intuitions
+img2dataset	img2dataset	ai_crawler	AI Agent	img2dataset
+img2downloader	img2dataset	ai_crawler	AI Agent	img2dataset
+laion-huggingface-processor	LAION	ai_crawler	AI Agent	LAION
+ICC-Crawler/	ICC Crawler	ai_crawler	AI Agent	NICT
+PostHogCrawler	PostHog Crawler	ai_crawler	AI Agent	PostHog
+Reflectionbot	Reflection AI	ai_crawler	AI Agent	Reflection AI
+Coveobot	Coveo	search_crawler	Bot	Coveo
+coccoc	Coc Coc	search_crawler	Bot	Coc Coc
+Algolia Crawler	Algolia Crawler	search_crawler	Bot	Algolia
+ia_archiver	Internet Archive	search_crawler	Bot	Internet Archive
+Turnitin	Turnitin	search_crawler	Bot	Turnitin
+FeedFetcher-Google	Google Feedfetcher	search_crawler	Bot	Google
+AmazonSelectionExplorerBot	Amazon Selection Explorer	search_crawler	Bot	Amazon
+Facebot	Facebot	social_crawler	Bot	Meta
+googlemessages/	Google Messages	social_crawler	Bot	Google
+OAI-AdsBot/	OpenAI Ads	seo_crawler	Bot	OpenAI
+Google-Display-Ads-Bot	Google Display Ads	seo_crawler	Bot	Google
+lychee/	lychee	monitoring	Bot	lychee
+Consul Health Check	Consul Health Check	monitoring	Bot	HashiCorp
+Google-Site-Verification/	Google Site Verification	monitoring	Bot	Google
+Google Search Console	Google Search Console	monitoring	Bot	Google
+CloudflareObservatory/	Cloudflare Observatory	monitoring	Bot	Cloudflare
+SentryUptimeBot	Sentry Uptime	monitoring	Bot	Sentry
+Amazon-Route53-Health-Check-Service	Amazon Route 53 Health Check	monitoring	Bot	Amazon
+GoogleStackdriverMonitoring-UptimeChecks	Google Cloud Uptime Checks	monitoring	Bot	Google
+HetrixTools	HetrixTools	monitoring	Bot	HetrixTools
+projectdiscovery/nuclei	Nuclei	monitoring	Bot	ProjectDiscovery
+Acunetix	Acunetix	monitoring	Bot	Invicti
+l9scan/	LeakIX	monitoring	Bot	LeakIX
+Cortex-Xpanse	Cortex Xpanse	monitoring	Bot	Palo Alto Networks
+NetcraftSurveyAgent	Netcraft	monitoring	Bot	Netcraft
+kapa\.ai	kapa.ai	ai_crawler	AI Agent	kapa.ai
+code-docs-corpus/	code-docs-corpus	ai_crawler	AI Agent	Unknown
+ConareBot	ConareBot	ai_crawler	AI Agent	Conare
+atlaswiedzy/	Atlas Wiedzy	ai_crawler	AI Agent	Atlas Wiedzy
+TrainingDataFoundationBot	TrainingDataFoundationBot	ai_crawler	AI Agent	Unknown
+Docs-Mirrors-	Docs Mirrors	ai_crawler	AI Agent	Unknown
+-docs-ingest	Docs ingest	ai_crawler	AI Agent	Unknown
+ClawifiBot	ClawifiBot	ai_crawler	AI Agent	Clawifi
+InfraStack surface reader	InfraStack	ai_crawler	AI Agent	InfraStack
+GeneralRetrieval-Research	GeneralRetrieval	ai_crawler	AI Agent	Unknown
+AiInsightsBot	AiInsightsBot	ai_crawler	AI Agent	Unknown
+imagelocbot	imagelocbot	ai_crawler	AI Agent	Unknown
+KeenableBot	Keenable	ai_search	AI Agent	Keenable
+zedsearch-bot/	zedsearch	ai_search	AI Agent	Unknown
+ZenaAI-DocResearch	Zena AI	ai_assistant	AI Agent	Zena AI
+mdbrowse	mdbrowse	ai_assistant	AI Agent	Unknown
+docs-reader	docs-reader	ai_assistant	AI Agent	Unknown
+vault-research-capture	vault-research-capture	ai_assistant	AI Agent	Unknown
+OpenAI File Downloader	OpenAI File Downloader	ai_assistant	AI Agent	OpenAI
+XaiImageApiFetch	xAI Image Fetch	ai_assistant	AI Agent	xAI
+Bravebot	Bravebot	search_crawler	Bot	Brave
+Kagibot	Kagibot	search_crawler	Bot	Kagi
+CREDBot	CREDBot	search_crawler	Bot	Unknown
+SearchMisterBot	SearchMisterBot	search_crawler	Bot	Unknown
+SearcliBot	SearcliBot	search_crawler	Bot	Unknown
+RiverBot	RiverBot	search_crawler	Bot	Unknown
+BashBot	BashBot	search_crawler	Bot	Unknown
+Blackbox Exporter/	Prometheus Blackbox Exporter	monitoring	Bot	Prometheus
+markdown-link-check/	markdown-link-check	monitoring	Bot	markdown-link-check
+link-check/	link-check	monitoring	Bot	link-check
+scrapibara	scrapibara	http_client	Automation	Unknown

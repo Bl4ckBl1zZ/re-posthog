@@ -7,6 +7,7 @@ use bytes::{Bytes, BytesMut};
 use serde::de::DeserializeOwned;
 
 use crate::config::Hidden;
+use crate::deletes::Locks;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -36,6 +37,9 @@ pub enum Error {
     /// long lists in parts of up to 1,000 values. Trying again does not help.
     #[error("the parameters are too large")]
     TooLarge,
+    /// Rows were left after a delete was repeated. See `delete_rows`.
+    #[error("rows are left after a delete")]
+    NotDeleted,
     #[error("unexpected ClickHouse result: {0}")]
     Result(#[from] serde_json::Error),
 }
@@ -50,7 +54,7 @@ impl Error {
     /// The same statement can work later, for example when memory is free again.
     pub fn is_temporary(&self) -> bool {
         match self {
-            Self::Unreachable(_) => true,
+            Self::Unreachable(_) | Self::NotDeleted => true,
             // Timeouts, too many queries or parts, memory, disk space, read-only
             // tables, shutdown.
             Self::Rejected { code, .. } => matches!(
@@ -62,13 +66,38 @@ impl Error {
     }
 }
 
+/// A safety net: a query that asks for too much gets what is allowed.
+fn lower(query: &mut [(String, String)]) {
+    for (name, value) in query {
+        let limit = READ_LIMITS.iter().find(|(limited, _)| limited == name);
+        if let Some((_, limit)) = limit
+            && value.parse().is_ok_and(|value: u64| value > *limit)
+        {
+            tracing::warn!(name, asked = %value, limit, "lowered a setting of a query");
+            *value = limit.to_string();
+        }
+    }
+}
+
 /// What fits in a URL, with some room for settings.
 const MAX_URL: usize = 64_000;
+
+/// The most that the user for reading may ask for in `deploy/compose.yml`. ClickHouse
+/// refuses a query that asks for more, so the client lowers the number.
+const READ_LIMITS: [(&str, u64); 5] = [
+    ("max_execution_time", 300),
+    ("max_memory_usage", 1 << 30),
+    ("max_threads", 2),
+    ("max_bytes_before_external_group_by", 384 << 20),
+    ("max_bytes_before_external_sort", 384 << 20),
+];
 
 #[derive(Clone)]
 pub struct ClickHouse {
     http: reqwest::Client,
     config: Config,
+    deletes: Locks,
+    is_limited: bool,
 }
 
 /// One statement. Values go in as parameters, `{name:Type}` in the SQL, and never
@@ -88,7 +117,24 @@ impl ClickHouse {
             .connect_timeout(Duration::from_secs(5))
             .build()
             .map_err(|error| Error::Unreachable(error.to_string()))?;
-        Ok(Self { http, config })
+        let deletes = Locks::default();
+        Ok(Self {
+            http,
+            config,
+            deletes,
+            is_limited: false,
+        })
+    }
+
+    /// For the user for reading of our own ClickHouse, whose limits are known: lowers
+    /// settings that ask for more. Not for the ClickHouse of somebody else.
+    pub fn limited(mut self) -> Self {
+        self.is_limited = true;
+        self
+    }
+
+    pub(crate) fn deletes(&self) -> &Locks {
+        &self.deletes
     }
 
     pub fn database(&self) -> &str {
@@ -344,6 +390,9 @@ impl ClickHouse {
             let seconds = timeout.as_secs().max(1).to_string();
             query.push(("max_execution_time".into(), seconds));
         }
+        if self.is_limited {
+            lower(&mut query);
+        }
         if self.config.read_only {
             query.retain(|(name, _)| name != "readonly");
             query.push(("readonly".into(), "2".into()));
@@ -383,4 +432,57 @@ fn escape(value: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The recordings, logs and AI traces asked for more, and only failed on a server
+    /// that was installed as we say.
+    #[test]
+    fn reading_never_asks_for_more_than_the_user_may() {
+        let lowered = |name: &str, value: &str| {
+            let mut query = [(name.to_owned(), value.to_owned())];
+            lower(&mut query);
+            query[0].1.clone()
+        };
+        assert_eq!(lowered("max_threads", "4"), "2");
+        assert_eq!(lowered("max_threads", "1"), "1");
+        assert_eq!(lowered("max_execution_time", "7200"), "300");
+        assert_eq!(lowered("max_memory_usage", "1500000000"), "1073741824");
+        assert_eq!(lowered("max_rows_to_read", "7200"), "7200");
+        assert_eq!(lowered("param_max_threads", "4"), "4");
+    }
+
+    #[test]
+    fn only_the_client_of_our_own_server_lowers() {
+        let config = Config {
+            url: "http://127.0.0.1:1".into(),
+            database: "d".into(),
+            user: "u".into(),
+            password: Hidden(String::new()),
+            read_only: true,
+        };
+        let client = ClickHouse::new(config).unwrap();
+        for (client, threads) in [(client.clone(), "4"), (client.limited(), "2")] {
+            let query = client.statement("SELECT 1").setting("max_threads", 4).query;
+            let request = client.request(query, "".into(), Duration::from_secs(1), true);
+            let url = request.unwrap().url().to_string();
+            assert!(url.contains(&format!("max_threads={threads}&")), "{url}");
+            assert!(url.contains("readonly=2"), "{url}");
+        }
+    }
+
+    #[test]
+    fn the_limits_are_those_of_the_compose_file() {
+        let file = include_str!("../../../deploy/compose.yml");
+        let (_, file) = file.split_once("<constraints>").unwrap();
+        let (constraints, _) = file.split_once("</constraints>").unwrap();
+        for (name, limit) in READ_LIMITS {
+            let line = format!("<{name}><min>1</min><max>{limit}</max></{name}>");
+            assert!(constraints.contains(&line), "{name}");
+        }
+        assert_eq!(constraints.matches("<max>").count(), READ_LIMITS.len());
+    }
 }

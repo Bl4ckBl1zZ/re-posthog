@@ -361,9 +361,9 @@ async fn from_the_sdk_to_the_assistant() {
     let url = format!("http://{}", listener.local_addr().unwrap());
     let config = Config::read(|name| match name {
         "PUBLIC_URL" => Some(url.clone()),
-        "DATA_DIR" => Some(data.path().to_str().unwrap().into()),
+        "DATA_DIR" | "LOG_NAME" => Some(data.path().to_str().unwrap().into()),
         "SECRET_KEY" => Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into()),
-        "SIGNUP_ENABLED" => Some("true".into()),
+        "SIGNUP_ENABLED" | "ALLOW_PRIVATE_NETWORK" => Some("true".into()),
         _ => std::env::var(name).ok(),
     })
     .unwrap();

@@ -50,6 +50,14 @@ const CLICKHOUSE: &[(&str, &str)] = &[
         "0007_custom_properties",
         include_str!("../../../migrations/clickhouse/0007_custom_properties.sql"),
     ),
+    (
+        "0008_web_columns",
+        include_str!("../../../migrations/clickhouse/0008_web_columns.sql"),
+    ),
+    (
+        "0009_person_and_group_index",
+        include_str!("../../../migrations/clickhouse/0009_person_and_group_index.sql"),
+    ),
 ];
 
 /// This one has rows too.
@@ -406,6 +414,28 @@ mod tests {
             let count = clickhouse.statement(count).execute().await.unwrap();
             assert_eq!(count, format!("{}\n", CLICKHOUSE.len()), "each file once");
             drop(&home, &clickhouse).await;
+        }
+    }
+
+    /// Databases out there have run these files, so a change would never reach them.
+    #[test]
+    fn released_files_stay_as_they_are() {
+        use sha2::Digest as _;
+
+        let folder = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../migrations"));
+        let list = std::fs::read_to_string(folder.join("released.txt")).unwrap();
+        let lines = list.lines().filter(|line| !line.starts_with('#'));
+        for line in lines.filter(|line| !line.is_empty()) {
+            let (expected, name) = line.split_once("  ").unwrap();
+            let name = name.trim();
+            let file = std::fs::read(folder.join(name));
+            let file = file.unwrap_or_else(|error| panic!("{name}: {error}"));
+            let bytes = sha2::Sha256::digest(&file);
+            let found: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+            assert_eq!(
+                found, expected,
+                "{name} is released. Add a new file instead"
+            );
         }
     }
 

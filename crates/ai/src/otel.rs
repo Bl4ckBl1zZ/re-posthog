@@ -522,6 +522,17 @@ fn event(
         let id = properties.get(*key)?.as_str()?;
         (!id.is_empty()).then(|| id.to_owned())
     });
+    let has = |prefix: &str| properties.keys().any(|key| key.starts_with(prefix));
+    let is_anthropic = has("anthropic.");
+    // As in PostHog, only the names of these libraries say what a span is called.
+    let is_general = !is_anthropic && !has("pydantic_ai.") && !has("logfire.");
+    if let Some(session) = properties.remove("anthropic.session.id")
+        && session.as_str().is_some_and(|session| !session.is_empty())
+    {
+        // Wider than a conversation.
+        let entry = properties.entry("$ai_session_id");
+        entry.or_insert(session);
+    }
     for (from, to) in NAMES {
         let Some(mut value) = properties.remove(from) else {
             continue;
@@ -544,7 +555,10 @@ fn event(
     add_instructions(&mut properties);
     add_indexed(&mut properties, "gen_ai.prompt.", "$ai_input");
     add_indexed(&mut properties, "gen_ai.completion.", "$ai_output_choices");
-    add_states(&mut properties);
+    if is_anthropic {
+        add_anthropic(&mut properties);
+    }
+    add_states(&mut properties, is_general);
     for key in [
         "gen_ai.operation.name",
         "llm.request.type",
@@ -579,8 +593,9 @@ fn event(
     entry.or_insert(place.unwrap_or(true.into()));
     if span.is_error {
         let text = error_text(&span.exception)
-            .or_else(|| error_text(&properties))
+            .or_else(|| error_text(&properties).filter(|_| has_message(&properties)))
             .or_else(|| (!span.status.is_empty()).then_some(span.status))
+            .or_else(|| error_text(&properties))
             .unwrap_or_else(|| "The span has an error without a message.".into());
         properties.insert("$ai_is_error".into(), true.into());
         properties.entry("$ai_error").or_insert(text.into());
@@ -657,11 +672,7 @@ fn add_indexed(properties: &mut Attributes, prefix: &str, to: &str) {
 }
 
 /// What went into a tool or an agent and what came out, and why a model stopped.
-fn add_states(properties: &mut Attributes) {
-    // As in PostHog, the general names stay, and name a span only for these libraries.
-    let own = ["pydantic_ai.", "logfire.", "anthropic."];
-    let is_own = |key: &String| own.iter().any(|prefix| key.starts_with(prefix));
-    let is_general = !properties.keys().any(is_own);
+fn add_states(properties: &mut Attributes, is_general: bool) {
     for (from, to) in [
         ("ai.toolCall.args", "$ai_input_state"),
         ("gen_ai.tool.call.arguments", "$ai_input_state"),
@@ -713,6 +724,131 @@ fn add_states(properties: &mut Attributes) {
     }
 }
 
+/// Spans that the SDKs of Anthropic send themselves. Other libraries can use the general
+/// names here in another sense, so they mean this only in these spans.
+fn add_anthropic(properties: &mut Attributes) {
+    let number = |properties: &Attributes, key: &str| {
+        let value = properties.get(key)?;
+        let number = value.as_f64().or_else(|| value.as_str()?.parse().ok())?;
+        number.is_finite().then_some(number)
+    };
+    // Whole numbers stay whole.
+    #[expect(clippy::cast_possible_truncation, reason = "counts of tokens")]
+    let count = |number: f64| match number.fract() {
+        0.0 => Value::from(number as i64),
+        _ => number.into(),
+    };
+    for (from, to) in [
+        (
+            "gen_ai.usage.cache_write.input_tokens",
+            "$ai_cache_creation_input_tokens",
+        ),
+        (
+            "gen_ai.usage.reasoning.output_tokens",
+            "$ai_reasoning_tokens",
+        ),
+        ("gen_ai.request.max_tokens", "$ai_max_tokens"),
+        ("gen_ai.request.stream", "$ai_stream"),
+    ] {
+        if let Some(value) = properties.remove(from) {
+            properties.entry(to).or_insert(value);
+        }
+    }
+    // What the cache holds is in the input here, so it must not be counted twice.
+    if properties.contains_key("$ai_input_tokens") {
+        let entry = properties.entry("$ai_cache_reporting_exclusive");
+        entry.or_insert(false.into());
+    }
+    let ways = [
+        (
+            "anthropic.usage.cache_creation.ephemeral_5m_input_tokens",
+            "$ai_cache_creation_5m_input_tokens",
+        ),
+        (
+            "anthropic.usage.cache_creation.ephemeral_1h_input_tokens",
+            "$ai_cache_creation_1h_input_tokens",
+        ),
+    ];
+    let [short, long] = ways.map(|(from, _)| number(properties, from));
+    if (short.is_some() || long.is_some())
+        && !ways.iter().any(|(_, to)| properties.contains_key(*to))
+    {
+        let parts = [short.unwrap_or(0.0), long.unwrap_or(0.0)];
+        let sum = parts[0] + parts[1];
+        let total = "$ai_cache_creation_input_tokens";
+        // The parts can be those of one of several calls.
+        if number(properties, total).is_none_or(|total| (total - sum).abs() < 0.5) {
+            properties.insert(total.into(), count(sum));
+            for ((from, to), part) in ways.into_iter().zip(parts) {
+                properties.remove(from);
+                properties.insert(to.into(), count(part));
+            }
+        }
+    }
+    for (more, to) in [
+        (
+            "anthropic.usage.compaction.input_tokens",
+            "$ai_input_tokens",
+        ),
+        (
+            "anthropic.usage.compaction.output_tokens",
+            "$ai_output_tokens",
+        ),
+    ] {
+        if let (Some(more), Some(tokens)) = (number(properties, more), number(properties, to))
+            && more > 0.0
+        {
+            properties.insert(to.into(), count(tokens + more));
+        }
+    }
+    for from in [
+        "anthropic.message.stop_reason",
+        "anthropic.session.turn.stop_reason",
+    ] {
+        if let Some(Value::String(reason)) = properties.remove(from)
+            && (1..=128).contains(&reason.len())
+        {
+            let entry = properties.entry("$ai_stop_reason");
+            entry.or_insert(reason.into());
+        }
+    }
+    if let Some(result) = properties.remove("anthropic.tool_result.content") {
+        let entry = properties.entry("gen_ai.tool.call.result");
+        entry.or_insert(result);
+    }
+    let searches = web_searches(properties.get("$ai_output_choices"));
+    if searches > 0 {
+        let entry = properties.entry("$ai_web_search_count");
+        entry.or_insert(searches.into());
+    }
+    properties.insert("$ai_lib".into(), "opentelemetry/anthropic".into());
+}
+
+/// Searches that Anthropic made itself and that found something: these cost a fee.
+fn web_searches(messages: Option<&Value>) -> usize {
+    let messages = messages.and_then(Value::as_array).into_iter().flatten();
+    let parts: Vec<_> = messages
+        .flat_map(|message| message["parts"].as_array().into_iter().flatten())
+        .collect();
+    let ids = |is_it: &dyn Fn(&str, &Value) -> bool| {
+        let parts = parts.iter().filter(|part| {
+            let kind = part["type"].as_str().unwrap_or_default();
+            is_it(kind, part)
+        });
+        let ids = parts.filter_map(|part| part["id"].as_str());
+        ids.collect::<std::collections::BTreeSet<_>>()
+    };
+    let asked = ids(&|kind, part| {
+        ["tool_call", "server_tool_call"].contains(&kind) && part["name"] == "web_search"
+    });
+    let answered = ids(&|kind, part| {
+        ["tool_call_response", "server_tool_call_response"].contains(&kind)
+            && part["response"].is_array()
+    });
+    let both = asked.intersection(&answered);
+    both.filter(|id| id.starts_with("srvtoolu_")).count()
+}
+
 /// Some libraries send the system prompt apart from the messages.
 fn add_instructions(properties: &mut Attributes) {
     let Some(value) = properties.remove("gen_ai.system_instructions") else {
@@ -738,6 +874,13 @@ fn add_instructions(properties: &mut Attributes) {
     {
         messages.insert(0, json!({"role": "system", "content": text}));
     }
+}
+
+/// The bare type of an error says less than the status of the span.
+fn has_message(attributes: &Attributes) -> bool {
+    let keys = ["exception.message", "error.message"];
+    keys.iter()
+        .any(|key| matches!(attributes.get(*key), Some(Value::String(text)) if !text.is_empty()))
 }
 
 fn error_text(attributes: &Attributes) -> Option<String> {
@@ -883,6 +1026,49 @@ mod tests {
         assert_eq!(of(2)["$ai_error"], "Timeout: slow");
         // Without a name, all spans of a trace belong to one person.
         assert_eq!(events[0].distinct_id, events[2].distinct_id);
+    }
+
+    #[tokio::test]
+    async fn the_sdk_of_anthropic() {
+        let number = |key: &str, value: i64| pair(key, proto::Any::Int(value));
+        let messages = json!([{"role": "assistant", "parts": [
+            {"type": "server_tool_call", "id": "srvtoolu_1", "name": "web_search"},
+            {"type": "server_tool_call", "id": "srvtoolu_2", "name": "web_search"},
+            {"type": "tool_call", "id": "toolu_3", "name": "web_search"},
+            {"type": "server_tool_call_response", "id": "srvtoolu_1", "response": []},
+            {"type": "server_tool_call_response", "id": "srvtoolu_2", "response": {"error": 1}},
+            {"type": "tool_call_response", "id": "toolu_3", "response": []}]}]);
+        let attributes = vec![
+            text("gen_ai.operation.name", "chat"),
+            text("gen_ai.conversation.id", "thread"),
+            text("anthropic.session.id", "session"),
+            text("anthropic.message.stop_reason", "end_turn"),
+            text("gen_ai.output.messages", &messages.to_string()),
+            number("gen_ai.usage.input_tokens", 600),
+            number("gen_ai.usage.cache_write.input_tokens", 300),
+            number(
+                "anthropic.usage.cache_creation.ephemeral_1h_input_tokens",
+                300,
+            ),
+            number("anthropic.usage.compaction.input_tokens", 50),
+        ];
+        let body = export(vec![span(1, None, attributes)]);
+        let (status, events) = send("application/x-protobuf", "phc_test", body).await;
+        assert_eq!(status, StatusCode::OK);
+        let properties: Value = serde_json::from_str(events[0].properties.get()).unwrap();
+        for (name, expected) in [
+            ("$ai_session_id", json!("session")),
+            ("$ai_stop_reason", json!("end_turn")),
+            ("$ai_input_tokens", json!(650)),
+            ("$ai_cache_creation_input_tokens", json!(300)),
+            ("$ai_cache_creation_5m_input_tokens", json!(0)),
+            ("$ai_cache_creation_1h_input_tokens", json!(300)),
+            ("$ai_cache_reporting_exclusive", json!(false)),
+            ("$ai_web_search_count", json!(1)),
+            ("$ai_lib", json!("opentelemetry/anthropic")),
+        ] {
+            assert_eq!(properties[name], expected, "{name}");
+        }
     }
 
     #[tokio::test]

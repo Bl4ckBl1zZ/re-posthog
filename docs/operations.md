@@ -44,6 +44,39 @@ If the log on disk gets full too, intake answers 503 until there is room. Keep t
 of the server right (NTP): when it jumps by days, events that SDKs send again just
 then are stored twice.
 
+Only the very first start waits for Postgres before it accepts events.
+
+## When the log is missing or another one
+
+The database knows which event log belongs to it. If the app finds no log in `/data/log`
+although there was one, or another one, it does not make a new, empty log, since that would
+hide lost events. It stays up, answers SDKs with 503, so they keep their events and try
+again, and says in its output and on the page about the instance what is missing. It looks
+again every 30 seconds.
+
+| It says `NO EVENTS ARE ACCEPTED:` and | |
+|---|---|
+| `THE LOG IS MISSING` | No log in `/data/log`, but there was one. With `and /data has blobs, ingest`, only the log is gone; without it, the whole volume is another one |
+| `the log in /data/log is another one` | The data volume of another installation |
+| `THE LOG IS TOO OLD: at least … records that it had are not in it` | An older copy of the right log |
+
+`install` and `update` then end with an error and show this text.
+
+- Usually the data volume is not mounted, or it is the wrong one. Mount the right one.
+- If the log is really gone, or you want to use what is there:
+  `docker compose exec app /analytics log accept`. Without a log it makes a new one. Events
+  that were in the old log and not processed yet are then lost.
+
+It also refuses a log that lacks records which the database has seen in it: that is an older
+copy, for example one that was copied by hand to a new machine while the app still ran. Stop
+the app, copy `/data` again and start it there. If only Postgres is from a backup and the log
+stayed, the app goes on.
+
+If the data volume is lost, also in Dokploy, for example because it deleted unused
+volumes: start the stack, and restore the newest backup, without what came after it, with `./analytics restore <backup>`.
+
+A restore needs nothing of this: a restored log says which log it is a copy of.
+
 ## Backups
 
     ./analytics backup               # while everything runs
@@ -161,6 +194,42 @@ Settings that must stay, because events could get lost or doubled without them:
 | `fsync_after_insert`, `fsync_part_directory`, `min_compressed_bytes_to_fsync_after_merge` (tables) | The app deletes events from its log once ClickHouse has them. Without fsync, a power cut in between loses them |
 
 The rest of the configuration is only about size.
+
+## Deletes that ClickHouse loses
+Found with ClickHouse 26.8.72.6: if several `DELETE FROM` or `ALTER TABLE ... UPDATE` for one
+table are sent at the same time, one can be lost. It returns without an error and
+`system.mutations` says `is_done = 1`, but the rows stay as they were, for good. The same
+statement sent again works. With 8 clients it hit 6 of 720 deletes and 9 of 720 updates,
+with 2 clients none of 720. Changes that only wait for each other are safe.
+
+It looks like this: each change gets a number, and is added to the list a moment later. If
+one with a higher number is picked up in between, the table counts as changed up to that
+number, and the lower one is never done. The log of the server shows this order.
+
+So the app deletes with `ClickHouse::delete_rows` in `app_core`, which looks if the rows
+are gone and repeats the delete, and nothing is noted as deleted before that. The jobs
+that change stored events check in the same way, and one at a time. If you delete rows by
+hand, count them afterwards.
+
+To see if a new version still does it, with the image of `compose.yml`; an empty list
+three times in a row is a good sign:
+
+    docker run -d --rm --name lost --memory 2g -e CLICKHOUSE_SKIP_USER_SETUP=1 <image>
+    docker exec -i lost bash <<'EOF'
+    for round in 1 2 3; do
+      clickhouse-client -n -q "DROP TABLE IF EXISTS t SYNC;
+        CREATE TABLE t (id UInt32) ENGINE = MergeTree ORDER BY id;
+        INSERT INTO t SELECT number FROM numbers(240)"
+      for client in 0 1 2 3 4 5 6 7; do
+        for n in $(seq 0 29); do
+          echo "DELETE FROM t WHERE id = $((n * 8 + client)) SETTINGS lightweight_deletes_sync = 1;"
+        done | clickhouse-client -n &
+      done
+      wait
+      clickhouse-client -q "SELECT groupArray(id) AS lost FROM t"
+    done
+    EOF
+    docker stop lost
 
 ## State and numbers
 Someone who manages the installation finds "Instance" at the bottom of the menu: versions, how far ingestion is

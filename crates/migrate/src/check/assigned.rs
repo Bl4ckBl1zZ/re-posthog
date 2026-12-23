@@ -63,7 +63,6 @@ const LEFT: &[(&str, &str)] = &[
         "posthog_featureflagdashboards",
         "links between flags and dashboards",
     ),
-    ("posthog_buttontile", "buttons on dashboards"),
     (
         "posthog_errortrackingstackframe",
         "source lines next to old errors",
@@ -446,7 +445,7 @@ mod tests {
     fn every_mapped_table_has_its_place() {
         let lost: Vec<&String> = KNOWN.keys().filter(|name| fate(name).is_none()).collect();
         assert!(lost.is_empty(), "{lost:?}");
-        assert!(matches!(fate("posthog_buttontile"), Some(Fate::Left(_))));
+        assert!(matches!(fate("posthog_filesystem"), Some(Fate::Left(_))));
         assert_eq!(fate("fork_project_access"), None);
         // No table is on two lists.
         for (table, _) in LEFT {

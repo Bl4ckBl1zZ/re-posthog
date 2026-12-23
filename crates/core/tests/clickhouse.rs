@@ -1,8 +1,11 @@
 //! Needs the lane's ClickHouse: `dev shared up` and `dev lane-db <lane> create`.
 #![allow(clippy::unwrap_used)]
 
+use std::time::Duration;
+
 use app_core::clickhouse::Error;
 use app_core::testing::context;
+use futures::StreamExt;
 use serde::Deserialize;
 
 #[derive(Deserialize, Debug, PartialEq)]
@@ -141,4 +144,64 @@ async fn refused_values_do_not_reach_the_logs() {
     let error = wrong.unwrap_err();
     assert!(matches!(&error, Error::Rejected { message, .. } if message.contains("jane")));
     assert!(!format!("{error} {error:?}").contains("jane"));
+}
+
+/// Those that ClickHouse does at once can get lost. Ours come back only when all is gone,
+/// also while another process deletes in the same table.
+#[tokio::test(flavor = "multi_thread")]
+async fn deletes_at_once_remove_all() {
+    let clickhouse = context().clickhouse;
+    let table = format!("test_{}", uuid::Uuid::new_v4().simple());
+    let run = |sql: String| clickhouse.statement(sql).execute();
+    run(format!(
+        "CREATE TABLE {table} (kind String, n UInt32) ENGINE = MergeTree ORDER BY (kind, n)"
+    ))
+    .await
+    .unwrap();
+    // Several parts, so that merges happen too.
+    for part in 0..6 {
+        run(format!(
+            "INSERT INTO {table} SELECT ['ours', 'raw', 'kept'][number % 3 + 1], number \
+             FROM numbers({}, 48)",
+            part * 48
+        ))
+        .await
+        .unwrap();
+    }
+    let time = Duration::from_secs(60);
+    let ours = futures::future::join_all((0..288).step_by(12).map(|first| {
+        let (clickhouse, table) = (&clickhouse, &table);
+        async move {
+            let condition =
+                "kind = {kind:String} AND n >= {first:UInt32} AND n < {first:UInt32} + 12";
+            let delete = async || {
+                let values = clickhouse.delete_rows(table, condition, time, |delete| {
+                    delete.param("kind", "ours").param("first", first)
+                });
+                values.await.unwrap()
+            };
+            assert!(delete().await, "there was something to delete");
+            let left = format!("SELECT count() FROM {table} WHERE {condition}");
+            let left = clickhouse.statement(left).param("kind", "ours");
+            assert_eq!(left.param("first", first).execute().await.unwrap(), "0\n");
+            assert!(!delete().await, "nothing was left");
+        }
+    }));
+    let raw = (0..288).skip(1).step_by(3).map(|n| {
+        let raw = format!("DELETE FROM {table} WHERE kind = 'raw' AND n = {n}");
+        run(raw)
+    });
+    let raw = futures::stream::iter(raw).buffer_unordered(4);
+    let (_, raw) = tokio::join!(ours, raw.collect::<Vec<_>>());
+    assert!(raw.iter().all(Result::is_ok));
+    let count = |kind: &str| run(format!("SELECT count() FROM {table} WHERE kind = '{kind}'"));
+    let (ours, raw, kept) = (count("ours"), count("raw"), count("kept"));
+    let (ours, raw, kept) = tokio::try_join!(ours, raw, kept).unwrap();
+    run(format!("DROP TABLE {table}")).await.unwrap();
+    // How often it happens, for whoever wants to know if it still does.
+    println!(
+        "{} of 96 plain deletes were lost",
+        String::from_utf8_lossy(&raw).trim()
+    );
+    assert_eq!((ours, kept), ("0\n".into(), "96\n".into()));
 }

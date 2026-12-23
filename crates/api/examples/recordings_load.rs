@@ -32,7 +32,7 @@ async fn main() -> anyhow::Result<()> {
     {
         let config = Config::read(|name| match name {
             "PUBLIC_URL" => Some(format!("http://{address}")),
-            "DATA_DIR" => Some(data.clone()),
+            "DATA_DIR" | "LOG_NAME" => Some(data.clone()),
             "SECRET_KEY" => Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into()),
             "SIGNUP_ENABLED" => Some("true".into()),
             _ => std::env::var(name).ok(),

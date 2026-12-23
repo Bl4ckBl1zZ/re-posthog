@@ -23,7 +23,7 @@ const PERSON_EVENTS: &str = "persons.delete_events";
 
 /// Searches after a deletion, before the job is tried again later. Two are enough,
 /// unless something else changes events at the same time.
-const MAX_ROUNDS: usize = 10;
+pub(crate) const MAX_ROUNDS: usize = 10;
 
 /// Which rows of `person_deletions`. They have the persons and their distinct ids, so
 /// that no personal data stays in the finished job.

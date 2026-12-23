@@ -13,6 +13,7 @@ import { common, type Pair } from './api'
 import { type Breakdown, showValue } from './breakdowns'
 import { Change } from './change'
 import { useWebState } from './use-search'
+import { WhenSeen } from './when-seen'
 
 interface Row {
   value: unknown
@@ -209,11 +210,13 @@ export function BreakdownPanel({
           onChange={onOpen}
         />
       </div>
-      {breakdown.id === 'Map' ? (
-        <CountryMap breakdown={breakdown} />
-      ) : (
-        <BreakdownTable key={breakdown.id} breakdown={breakdown} />
-      )}
+      <WhenSeen>
+        {breakdown.id === 'Map' ? (
+          <CountryMap breakdown={breakdown} />
+        ) : (
+          <BreakdownTable key={breakdown.id} breakdown={breakdown} />
+        )}
+      </WhenSeen>
     </section>
   )
 }

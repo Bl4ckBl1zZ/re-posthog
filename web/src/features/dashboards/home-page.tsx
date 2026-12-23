@@ -13,11 +13,12 @@ import { toast } from '@/components/toast'
 
 import { dashboardQuery, type Home, homeQuery, type InsightSummary, setHomeDashboard, type Tile, tileSpec } from './api'
 import { NewDashboardDialog } from './dialogs'
-import { TileGrid } from './grid'
+import { GroupedGrid } from './grouped-grid'
+import { bandsOf, showsTabs } from './groups'
 import { insightName, kindOf } from './names'
 import { InsightTile } from './insight-tile'
 import { placeTiles } from './layout'
-import { TextTile } from './tile'
+import { PlainTile } from './plain-tile'
 
 export function HomePage() {
   const { team, project } = useCurrentProject()
@@ -109,7 +110,7 @@ function PrimaryDashboard({ teamId, id }: { teamId: number; id: number }) {
   })
   if (dashboard.error) return <ErrorState error={dashboard.error} onRetry={() => void dashboard.refetch()} />
   if (!dashboard.data) return <Skeleton className="h-80 w-full" />
-  const { name, tiles, filters, variables } = dashboard.data
+  const { name, tiles, filters, variables, customization } = dashboard.data
   const byId = new Map(tiles.map((tile) => [tile.id, tile]))
   const draw = (tile: Tile | undefined) => {
     if (!tile) return null
@@ -117,7 +118,7 @@ function PrimaryDashboard({ teamId, id }: { teamId: number; id: number }) {
     return tile.insight && spec ? (
       <InsightTile tile={{ ...tile, insight: tile.insight }} spec={spec} isStoredFor />
     ) : (
-      <TextTile body={tile.text?.body ?? ''} color={tile.color} />
+      <PlainTile tile={tile} teamId={teamId} />
     )
   }
   return (
@@ -131,7 +132,9 @@ function PrimaryDashboard({ teamId, id }: { teamId: number; id: number }) {
           Open dashboard
         </LinkButton>
       </div>
-      <TileGrid places={placeTiles(tiles)}>{(tile) => draw(byId.get(tile))}</TileGrid>
+      <GroupedGrid bands={bandsOf(placeTiles(tiles), tiles, showsTabs(customization))} customization={customization}>
+        {(tile) => draw(byId.get(tile))}
+      </GroupedGrid>
     </section>
   )
 }

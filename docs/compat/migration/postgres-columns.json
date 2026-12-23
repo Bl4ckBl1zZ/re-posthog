@@ -17803,6 +17803,78 @@
   "removed": {},
   "dropped_in": null
  },
+ "posthog_dashboardwidget": {
+  "models": [
+   "dashboards.DashboardWidget"
+  ],
+  "columns": {
+   "id": {
+    "type": "uuid",
+    "null": false,
+    "pk": true,
+    "unique": false,
+    "since": "dashboards"
+   },
+   "widget_type": {
+    "type": "varchar(64)",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "dashboards"
+   },
+   "name": {
+    "type": "varchar(400)",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "dashboards"
+   },
+   "description": {
+    "type": "text",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "dashboards"
+   },
+   "config": {
+    "type": "jsonb",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "dashboards"
+   },
+   "last_modified_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "dashboards"
+   },
+   "created_by_id": {
+    "type": "FK -> posthog.user",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "dashboards"
+   },
+   "last_modified_by_id": {
+    "type": "FK -> posthog.user",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "dashboards"
+   },
+   "team_id": {
+    "type": "FK -> posthog.team",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "dashboards"
+   }
+  },
+  "removed": {},
+  "dropped_in": null
+ },
  "posthog_experimentsavedmetric": {
   "models": [
    "experiments.ExperimentSavedMetric"

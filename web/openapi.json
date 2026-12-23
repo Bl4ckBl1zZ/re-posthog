@@ -6352,6 +6352,56 @@
         }
       }
     },
+    "/api/projects/{team_id}/dashboards/bulk_delete/": {
+      "post": {
+        "tags": [
+          "dashboards"
+        ],
+        "summary": "Deletes up to 100 dashboards, `ids`. With `delete_insights` also the insights that are on\nno other one. Those that do not exist are in `skipped`.",
+        "operationId": "deleteDashboards",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{team_id}/dashboards/create_from_template_json/": {
       "post": {
         "tags": [
@@ -10217,6 +10267,173 @@
         }
       }
     },
+    "/api/projects/{team_id}/events": {
+      "get": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Events, newest first. Kept for scripts: the query endpoint can do more.",
+        "operationId": "listStoredEvents",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "event",
+            "in": "query",
+            "description": "Only events with this name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "person_id",
+            "in": "query",
+            "description": "Only events of this person: its uuid or id.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "distinct_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "action_id",
+            "in": "query",
+            "description": "Only events that match this action.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "properties",
+            "in": "query",
+            "description": "Property filters as JSON, in the format of insights.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Only events before this time. In 5 seconds, if not given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Only events after this time. 24 hours before `before`, if not given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "orderBy",
+            "in": "query",
+            "description": "`[\"-timestamp\"]` for the newest first, which is the default, or `[\"timestamp\"]`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "100 if not given, and at most 1,000.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "At most 50,000. The address in `next` is faster.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "include_person",
+            "in": "query",
+            "description": "Adds the person of each event.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoredEvents"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{team_id}/events/values": {
       "get": {
         "tags": [
@@ -10285,6 +10502,91 @@
             }
           },
           "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/events/{uuid}": {
+      "get": {
+        "tags": [
+          "events"
+        ],
+        "summary": "One event by its uuid.",
+        "operationId": "getStoredEvent",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "include_person",
+            "in": "query",
+            "description": "Adds the person of the event.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoredEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -15733,6 +16035,154 @@
         }
       }
     },
+    "/api/projects/{team_id}/persons/batch_by_distinct_ids": {
+      "post": {
+        "summary": "The persons of many distinct ids.",
+        "operationId": "getPersonsByDistinctIds",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DistinctIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonsByKey"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/persons/batch_by_uuids": {
+      "post": {
+        "summary": "Many persons at once.",
+        "operationId": "getPersonsByUuids",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Uuids"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonsByKey"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{team_id}/persons/bulk_delete": {
       "post": {
         "summary": "Deletes many persons at once. Unknown ones are ignored.",
@@ -15806,6 +16256,107 @@
           },
           "503": {
             "description": "Try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/persons/deletion_status": {
+      "get": {
+        "summary": "How far the deletion of events is, newest first.",
+        "operationId": "listPersonDeletions",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "`pending`, `completed` or `all`, which is the default.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "person_uuid",
+            "in": "query",
+            "description": "Only of this person.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Deletion"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -24281,6 +24832,37 @@
           }
         }
       },
+      "Deletion": {
+        "type": "object",
+        "description": "A person whose events someone asked to delete.",
+        "required": [
+          "person_uuid",
+          "created_at",
+          "status"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "delete_verified_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the events were gone."
+          },
+          "person_uuid": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string",
+            "description": "`pending` or `completed`."
+          }
+        }
+      },
       "DeliveryCounts": {
         "type": "object",
         "description": "Deliveries of the last 24 hours.",
@@ -24560,6 +25142,18 @@
           }
         }
       },
+      "DistinctIds": {
+        "type": "object",
+        "properties": {
+          "distinct_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The first 200 count."
+          }
+        }
+      },
       "Download": {
         "type": "object",
         "required": [
@@ -24762,6 +25356,81 @@
           }
         }
       },
+      "Element": {
+        "type": "object",
+        "description": "What was clicked, or an element around it.",
+        "required": [
+          "attributes",
+          "order"
+        ],
+        "properties": {
+          "attr_class": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "attr_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attributes": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "event": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Always null."
+          },
+          "href": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nth_child": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "nth_of_type": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "order": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tag_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "Ending": {
         "type": "object",
         "properties": {
@@ -24840,6 +25509,14 @@
             "type": "integer",
             "format": "int32",
             "description": "1 member, 8 admin, 15 owner. Admin for project admins as well."
+          },
+          "event_retention_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Older events are deleted every day. Null keeps them all."
           },
           "id": {
             "type": "integer",
@@ -25197,6 +25874,34 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/EventRow"
+            }
+          }
+        }
+      },
+      "EventPerson": {
+        "type": "object",
+        "required": [
+          "is_identified",
+          "distinct_ids",
+          "properties"
+        ],
+        "properties": {
+          "distinct_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only one of them."
+          },
+          "is_identified": {
+            "type": "boolean"
+          },
+          "properties": {
+            "type": "object",
+            "description": "Only `email`, `name` and `username`.",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
             }
           }
         }
@@ -29179,6 +29884,67 @@
           }
         }
       },
+      "Page_Deletion": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the next page."
+          },
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A person whose events someone asked to delete.",
+              "required": [
+                "person_uuid",
+                "created_at",
+                "status"
+              ],
+              "properties": {
+                "created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "delete_verified_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time",
+                  "description": "When the events were gone."
+                },
+                "person_uuid": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "status": {
+                  "type": "string",
+                  "description": "`pending` or `completed`."
+                }
+              }
+            }
+          }
+        }
+      },
       "Page_EarlyAccessFeature": {
         "type": "object",
         "description": "One page of a list.",
@@ -31146,6 +31912,24 @@
               "null"
             ],
             "description": "The key itself, only in the answer that creates it."
+          }
+        }
+      },
+      "PersonsByKey": {
+        "type": "object",
+        "description": "Persons by what was asked for. Unknown ones are missing.",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Person"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           }
         }
       },
@@ -33458,6 +34242,81 @@
           "suppressed"
         ]
       },
+      "StoredEvent": {
+        "type": "object",
+        "required": [
+          "id",
+          "distinct_id",
+          "properties",
+          "event",
+          "timestamp",
+          "elements",
+          "elements_chain"
+        ],
+        "properties": {
+          "distinct_id": {
+            "type": "string"
+          },
+          "elements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Element"
+            }
+          },
+          "elements_chain": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "person": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EventPerson",
+                "description": "Null unless `include_person` is set."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "properties": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "timestamp": {
+            "type": "string",
+            "description": "In UTC."
+          }
+        }
+      },
+      "StoredEvents": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the next page."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StoredEvent"
+            }
+          }
+        }
+      },
       "StoredFrame": {
         "type": "object",
         "required": [
@@ -34952,6 +35811,14 @@
             "format": "int64",
             "description": "Null keeps old events."
           },
+          "event_retention_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "1 to 36,500. Older events are deleted for good, the first time within a day.\nNull keeps them all."
+          },
           "name": {
             "type": [
               "string",
@@ -35432,6 +36299,19 @@
           "total": {
             "type": "integer",
             "minimum": 0
+          }
+        }
+      },
+      "Uuids": {
+        "type": "object",
+        "properties": {
+          "uuids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "The first 200 count."
           }
         }
       },

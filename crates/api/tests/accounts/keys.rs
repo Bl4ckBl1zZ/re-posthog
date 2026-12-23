@@ -216,3 +216,47 @@ async fn made_up_keys_cost_little() {
         server.get(&one, "/api/users/@me/").await.expect(401);
     }
 }
+
+#[tokio::test]
+async fn other_addresses_of_posthog() {
+    let server = Server::new(false).await;
+    let organization = server.organization().await;
+    let person = server.member(organization, 8).await;
+    let (_, teams) = server.project(organization, false, 1).await;
+    let team = teams[0];
+    let who = &person.cookie;
+    for path in [
+        format!("/api/projects/{team}/persons/"),
+        format!("/api/environments/{team}/persons/"),
+        "/api/projects/@current/persons/".into(),
+        "/api/environments/@current/persons/?limit=5".into(),
+        "/api/person/".into(),
+        "/api/person".into(),
+    ] {
+        server.get(who, &path).await.expect(200);
+    }
+    // PostHog's documentation has this address.
+    for path in [
+        format!("/api/projects/{team}/query/"),
+        "/api/projects/@current/query/".into(),
+    ] {
+        let reply = server.post(who, &path, json!({})).await;
+        assert!(
+            [400, 422].contains(&reply.status.as_u16()),
+            "{path}: {}",
+            reply.status
+        );
+    }
+    let nobody = As::Key(format!("phx_{}", random()));
+    for path in ["/api/person/", "/api/projects/@current/persons/"] {
+        server.get(&nobody, path).await.expect(401);
+    }
+    server
+        .get(who, "/api/environments/-1/persons/")
+        .await
+        .expect(404);
+    server
+        .get(who, &format!("/api/environments/{team}/nothing/"))
+        .await
+        .expect(404);
+}

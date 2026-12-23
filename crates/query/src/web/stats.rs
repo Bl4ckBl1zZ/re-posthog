@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::{Built, Found, Pick, Results, Web, ask, columns, is_page, timestamp};
 use crate::filters::wrong;
-use crate::hogql::ast::{CompareOp, Expr, JoinKind, Query};
+use crate::hogql::ast::{CompareOp, Expr, ExprKind, JoinKind, Query};
 use crate::hogql::build::*;
 use crate::hogql::parse_expr;
 use crate::insights::Insight;
@@ -25,6 +25,8 @@ enum Missing {
 
 struct Breakdown {
     value: Expr,
+    /// The columns of a session that the value is made of. Empty for values of events.
+    of_session: Vec<&'static str>,
     missing: Missing,
 }
 
@@ -35,17 +37,19 @@ fn with_host(web: &Web, host: Expr, path: Expr) -> Expr {
     }
 }
 
-/// The page where the session began.
-fn entry_page(web: &Web) -> Expr {
-    let path = web.clean(field(["session", "$entry_pathname"]));
-    with_host(web, field(["session", "$entry_hostname"]), path)
+/// The page where the session began, and the columns for it.
+fn entry_page(web: &Web) -> (Expr, Vec<&'static str>) {
+    let path = web.clean(field(["$entry_pathname"]));
+    let value = with_host(web, field(["$entry_hostname"]), path);
+    (value, vec!["$entry_pathname", "$entry_hostname"])
 }
 
 fn breakdown(web: &Web) -> Built<Breakdown> {
     use Missing::{AnyPart, FirstPart, Hidden, Shown};
-    let entry = |name: &str| {
-        let name = format!("$entry_{name}");
-        call("nullIf", [field(["session", &name]), "".into()])
+    let mut of_session = vec![];
+    let mut entry = |name: &'static str| {
+        of_session.push(name);
+        call("nullIf", [field([name]), "".into()])
     };
     let kind = web.node.breakdown_by.as_deref().unwrap_or_default();
     let (value, missing) = match kind {
@@ -53,13 +57,18 @@ fn breakdown(web: &Web) -> Built<Breakdown> {
             let path = web.clean(property("$pathname"));
             (with_host(web, property("$host"), path), Hidden)
         }
-        "InitialPage" => (entry_page(web), Hidden),
+        "InitialPage" => {
+            let (value, names) = entry_page(web);
+            of_session = names;
+            (value, Hidden)
+        }
         "ExitPage" => {
-            let path = web.clean(field(["session", "$end_pathname"]));
-            let host = field(["session", "$end_hostname"]);
+            let path = web.clean(field(["$end_pathname"]));
+            let host = field(["$end_hostname"]);
+            of_session = vec!["$end_pathname", "$end_hostname"];
             (with_host(web, host, path), Hidden)
         }
-        "ExitClick" => (field(["session", "$last_external_click_url"]), Hidden),
+        "ExitClick" => (entry("$last_external_click_url"), Hidden),
         "PreviousPage" => {
             // Inside of an app, after a click to another page of the site, and from
             // another site.
@@ -75,26 +84,48 @@ fn breakdown(web: &Web) -> Built<Breakdown> {
             (value, Hidden)
         }
         "ScreenName" => (property("$screen_name"), Hidden),
-        "InitialChannelType" => (field(["session", "$channel_type"]), Hidden),
-        "InitialReferringDomain" => (entry("referring_domain"), Shown),
+        "InitialChannelType" => (entry("$channel_type"), Hidden),
+        "InitialReferringDomain" => (entry("$entry_referring_domain"), Shown),
         "InitialReferringURL" => {
             let referrer = property("$session_entry_referrer");
             (call("cutQueryStringAndFragment", [referrer]), Hidden)
         }
-        "InitialUTMSource" => (entry("utm_source"), Shown),
-        "InitialUTMCampaign" => (entry("utm_campaign"), Shown),
-        "InitialUTMMedium" => (entry("utm_medium"), Shown),
-        "InitialUTMTerm" => (entry("utm_term"), Shown),
-        "InitialUTMContent" => (entry("utm_content"), Shown),
-        "InitialUTMSourceMediumCampaign" => {
+        "InitialUTMSource" => (entry("$entry_utm_source"), Shown),
+        "InitialUTMCampaign" => (entry("$entry_utm_campaign"), Shown),
+        "InitialUTMMedium" => (entry("$entry_utm_medium"), Shown),
+        "InitialUTMTerm" => (entry("$entry_utm_term"), Shown),
+        "InitialUTMContent" => (entry("$entry_utm_content"), Shown),
+        // As the first page view has them. PostHog shows these for `Initial...` to some.
+        "FirstPageviewChannelType" => (entry("$page_channel_type"), Hidden),
+        "FirstPageviewReferringDomain" => (entry("$page_referring_domain"), Shown),
+        "FirstPageviewUTMSource" => (entry("$page_utm_source"), Shown),
+        "FirstPageviewUTMCampaign" => (entry("$page_utm_campaign"), Shown),
+        "FirstPageviewUTMMedium" => (entry("$page_utm_medium"), Shown),
+        "FirstPageviewUTMTerm" => (entry("$page_utm_term"), Shown),
+        "FirstPageviewUTMContent" => (entry("$page_utm_content"), Shown),
+        "InitialUTMSourceMediumCampaign" | "FirstPageviewUTMSourceMediumCampaign" => {
+            let [source, domain, medium, campaign] = match kind.starts_with("First") {
+                true => [
+                    "$page_utm_source",
+                    "$page_referring_domain",
+                    "$page_utm_medium",
+                    "$page_utm_campaign",
+                ],
+                false => [
+                    "$entry_utm_source",
+                    "$entry_referring_domain",
+                    "$entry_utm_medium",
+                    "$entry_utm_campaign",
+                ],
+            };
             let value = expr_template(
                 "concat(coalesce({source}, if({domain} = NULL, NULL, concat('referrer:', {domain})), '(none)'), ' / ',
                     coalesce({medium}, '(none)'), ' / ', coalesce({campaign}, '(none)'))",
                 &[
-                    ("source", entry("utm_source")),
-                    ("domain", entry("referring_domain")),
-                    ("medium", entry("utm_medium")),
-                    ("campaign", entry("utm_campaign")),
+                    ("source", entry(source)),
+                    ("domain", entry(domain)),
+                    ("medium", entry(medium)),
+                    ("campaign", entry(campaign)),
                 ],
             )?;
             (value, Hidden)
@@ -134,7 +165,11 @@ fn breakdown(web: &Web) -> Built<Breakdown> {
         "" => return Err(wrong("`breakdownBy` is missing.")),
         other => return Err(wrong(format!("A breakdown by `{other}` is not supported."))),
     };
-    Ok(Breakdown { value, missing })
+    Ok(Breakdown {
+        value,
+        of_session,
+        missing,
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -199,135 +234,200 @@ impl Web {
     }
 }
 
-/// One scan of the events, by session and value.
-fn simple(web: &Web, breakdown: &Breakdown) -> Built<Table> {
+/// The numbers of each value for a kind of row, with `{when}` for the period.
+struct Counting {
+    metrics: Vec<Metric>,
+    numbers: Vec<String>,
+}
+
+impl Counting {
+    /// With a goal, the share of visitors who reached it is added by [`Self::pairs`].
+    fn new(has_goal: bool, visitors: &str, views: &str, goals: &str, buyers: &str) -> Self {
+        let mut metrics = vec![VISITORS];
+        let mut numbers = vec![visitors];
+        if has_goal {
+            metrics.extend([
+                metric("total_conversions", "TotalConversions", Kind::Total),
+                metric("unique_conversions", "UniqueConversions", Kind::Total),
+                metric("conversion_rate", "ConversionRate", Kind::Share),
+            ]);
+            numbers.extend([goals, buyers]);
+        } else {
+            metrics.push(VIEWS);
+            numbers.push(views);
+        }
+        Self {
+            metrics,
+            numbers: numbers.into_iter().map(str::to_owned).collect(),
+        }
+    }
+
+    fn with_bounces(mut self) -> Self {
+        self.metrics.push(BOUNCES);
+        self.numbers.push("avgIf($is_bounce, {when})".to_owned());
+        self
+    }
+
+    fn pairs(&self, web: &Web, time: &Expr) -> Built<Vec<(Expr, String)>> {
+        let numbers: Vec<&str> = self.numbers.iter().map(String::as_str).collect();
+        let mut pairs = web.pairs(time, &numbers, false)?;
+        if self.metrics.iter().any(|m| m.name == "conversion_rate") {
+            // Now and before of visitors, conversions, and visitors who did it.
+            let share = |all: usize, some: usize| {
+                let values = [
+                    ("all", pairs[all].0.clone()),
+                    ("some", pairs[some].0.clone()),
+                ];
+                expr_template("if({all} = 0, NULL, {some} / {all})", &values)
+            };
+            let now = share(0, 4)?;
+            let before = match web.previous {
+                Some(_) => share(1, 5)?,
+                None => null(),
+            };
+            pairs.extend([(now, "m3".to_owned()), (before, "p3".to_owned())]);
+        }
+        Ok(pairs)
+    }
+}
+
+/// Counts by a property of the events.
+fn by_event(web: &Web, breakdown: &Breakdown) -> Built<Table> {
+    let goal = web.goal()?;
+    let is_shown = match &goal {
+        Some(goal) => or([is_page(), goal.clone()]),
+        None => is_page(),
+    };
+    let counting = Counting::new(
+        goal.is_some(),
+        "uniqIf(person_id, {when})",
+        "countIf({when})",
+        "countIf({when} AND w_goal)",
+        "uniqIf(person_id, {when} AND w_goal)",
+    );
+    let value = breakdown.value.clone();
+    let is_language = web.node.breakdown_by.as_deref() == Some("Language");
+    let mut query = match is_language {
+        true => {
+            let language = "if({value} = NULL, NULL, splitByChar('-', assumeNotNull({value}))[1])";
+            let region =
+                "topKIf(1)(splitByChar('-', assumeNotNull({value}))[2], {value} != NULL)[1]";
+            let of = |text| expr_template(text, &[("value", value.clone())]);
+            select([of(language)?.named("value"), of(region)?.named("region")])
+        }
+        false => select([value.named("value")]),
+    };
+    for (column, name) in counting.pairs(web, &timestamp())? {
+        let mut column = column;
+        column.visit_mut(&mut |expr| {
+            if let (ExprKind::Field(chain), Some(goal)) = (&expr.kind, &goal)
+                && chain.len() == 1
+                && chain[0] == "w_goal"
+            {
+                *expr = goal.clone();
+            }
+            Ok(())
+        })?;
+        query = query.column(column.named(name));
+    }
+    let query = query
+        .from("events")
+        .filter(web.during(&timestamp()))
+        .filter(is_shown)
+        .filter(web.event_filters(Pick::All)?)
+        .group_by([field(["value"])])
+        .build();
+    Ok(Table {
+        query,
+        metrics: counting.metrics,
+    })
+}
+
+/// Counts by a property of the sessions, such as where they came from.
+fn by_session(web: &Web, breakdown: &Breakdown) -> Built<Table> {
     let goal = web.goal()?;
     let with_bounces = web.node.include_bounce_rate == Some(true) && goal.is_none();
     let is_shown = match &goal {
         Some(goal) => or([is_page(), goal.clone()]),
         None => is_page(),
     };
-    let mut inner = select([
-        parse_expr("any(person_id)")?.named("w_person"),
-        call("count", []).named("w_views"),
-        breakdown.value.clone().named("w_value"),
-        field(["$session_id"]).named("w_session"),
-    ]);
-    if web.previous.is_some() {
-        inner = inner.column(parse_expr("min(session.$start_timestamp)")?.named("w_start"));
-    }
-    let mut metrics = vec![VISITORS];
-    let mut numbers = vec!["uniqIf(w_person, {when})"];
-    if let Some(goal) = goal {
-        let goal = || goal.clone();
-        let buyer = call("if", [goal(), field(["person_id"]), null()]);
-        inner = inner
-            .column(call("countIf", [goal()]).named("w_goals"))
-            .column(call("any", [buyer]).named("w_buyer"));
-        metrics.extend([
-            metric("total_conversions", "TotalConversions", Kind::Total),
-            metric("unique_conversions", "UniqueConversions", Kind::Total),
-            metric("conversion_rate", "ConversionRate", Kind::Share),
-        ]);
-        numbers.extend([
-            "sumIf(w_goals, {when})",
-            "uniqIf(w_buyer, {when})",
-            // Filled in below.
-            "countIf({when})",
-        ]);
-    } else {
-        metrics.push(VIEWS);
-        numbers.push("sumIf(w_views, {when})");
-    }
+    let mut wanted = breakdown.of_session.clone();
+    let mut counting = Counting::new(
+        goal.is_some(),
+        "uniqIf(w_person, {when})",
+        "sumIf(w_views, {when})",
+        "sumIf(w_goals, {when})",
+        "uniqIf(w_buyer, {when} AND w_goals > 0)",
+    );
     if with_bounces {
-        inner = inner.column(parse_expr("any(session.$is_bounce)")?.named("w_bounce"));
-        metrics.push(BOUNCES);
-        numbers.push("avgIf(w_bounce, {when})");
+        wanted.push("$is_bounce");
+        counting = counting.with_bounces();
     }
-    let inner = inner
-        .from("events")
-        .filter(web.during(&timestamp()))
-        .filter(is_shown)
-        .filter(web.event_filters(Pick::All)?)
-        .group_by([field(["w_session"]), field(["w_value"])]);
-
-    let is_language = web.node.breakdown_by.as_deref() == Some("Language");
-    let value = match is_language {
-        true => {
-            parse_expr("if(w_value = NULL, NULL, splitByChar('-', assumeNotNull(w_value))[1])")?
-        }
-        false => field(["w_value"]),
-    };
-    let mut outer = select([value.named("value")]);
-    let mut pairs = web.pairs(&field(["w_start"]), &numbers, false)?;
-    if let Some(rate) = metrics.iter().position(|m| m.name == "conversion_rate") {
-        let share = |all: &str| {
-            let text = "if({all} = 0, NULL, {some} / {all})";
-            let find = |name: String| {
-                let found = pairs.iter().find(|(_, other)| *other == name);
-                found.map_or_else(null, |(expr, _)| expr.clone())
-            };
-            expr_template(
-                text,
-                &[
-                    ("all", find(format!("{all}0"))),
-                    ("some", find(format!("{all}2"))),
-                ],
-            )
+    let mut more = vec![];
+    if let Some(goal) = goal {
+        let of = |text| {
+            let shown = parse_expr("{shown}")?;
+            expr_template(text, &[("goal", goal.clone()), ("shown", shown)])
         };
-        let (now, before) = (share("m")?, share("p")?);
-        pairs[2 * rate].0 = now;
-        if web.previous.is_some() {
-            pairs[2 * rate + 1].0 = before;
-        }
+        more.push(("w_goals", of("countIf({shown} AND {goal})")?));
+        more.push(("w_buyer", of("anyIf(person_id, {shown} AND {goal})")?));
     }
-    for (column, name) in pairs {
-        outer = outer.column(column.named(name));
+    let inner = web.sessions(is_shown, Pick::All, &wanted, more)?;
+    let mut query = select([breakdown.value.clone().named("value")]);
+    for (column, name) in counting.pairs(web, &field(["w_start"]))? {
+        query = query.column(column.named(name));
     }
-    if is_language {
-        let region = "topKIf(1)(splitByChar('-', assumeNotNull(w_value))[2], w_value != NULL)[1]";
-        outer = outer.column(parse_expr(region)?.named("region"));
-    }
-    let query = outer
-        .from_query(inner.build(), "w")
+    let query = query
+        .from_query(inner, "w")
         .group_by([field(["value"])])
         .build();
-    Ok(Table { query, metrics })
+    Ok(Table {
+        query,
+        metrics: counting.metrics,
+    })
 }
 
-/// Pages with the bounce rate of the sessions that began there, and the time that
-/// people stayed.
-fn pages(web: &Web, breakdown: &Breakdown) -> Built<Table> {
+/// Counts by a property of the events, with the bounce rate of the sessions that began
+/// with it, and for pages the time that people stayed.
+fn with_bounces(web: &Web, breakdown: &Breakdown) -> Built<Table> {
     let time = timestamp();
-    let start = || parse_expr("min(session.$start_timestamp)").map(|start| start.named("w_start"));
-    let by = |value: &Expr, pick| -> Built<SelectBuilder> {
-        let query = select([value.clone().named("w_value"), start()?])
-            .from("events")
-            .filter(web.during(&time))
-            .filter(is_page())
-            .filter(web.event_filters(pick)?);
-        Ok(query.group_by([field(["$session_id"]), field(["w_value"])]))
-    };
-    let numbers = |inner: Query, numbers: &[&str], time: &Expr| -> Built<Query> {
-        let mut query = select([field(["w_value"]).named("value")]);
+    let is_page_table = web.node.breakdown_by.as_deref() == Some("Page");
+    let numbers = |query: SelectBuilder, numbers: &[&str], time: &Expr| -> Built<Query> {
+        let mut query = query;
         for (column, name) in web.pairs(time, numbers, true)? {
             query = query.column(column.named(name));
         }
-        let query = query.from_query(inner, "w");
         Ok(query.group_by([field(["value"])]).build())
     };
-    let start = field(["w_start"]);
-    let counts = by(&breakdown.value, Pick::All)?
-        .column(parse_expr("any(person_id)")?.named("w_person"))
-        .column(call("count", []).named("w_views"));
+    let counts = select([breakdown.value.clone().named("value")])
+        .from("events")
+        .filter(web.during(&time))
+        .filter(is_page())
+        .filter(web.event_filters(Pick::All)?);
     let counts = numbers(
-        counts.build(),
-        &["uniqIf(w_person, {when})", "sumIf(w_views, {when})"],
-        &start,
+        counts,
+        &["uniqIf(person_id, {when})", "countIf({when})"],
+        &time,
     )?;
-    let bounces = by(&entry_page(web), Pick::NoPath)?
-        .column(parse_expr("any(session.$is_bounce)")?.named("w_bounce"));
-    let bounces = numbers(bounces.build(), &["avgIf(w_bounce, {when})"], &start)?;
+    let (value, sessions) = if is_page_table {
+        let (value, mut wanted) = entry_page(web);
+        wanted.push("$is_bounce");
+        let sessions = web.sessions(is_page(), Pick::NoPath, &wanted, vec![])?;
+        (value, sessions)
+    } else {
+        let first = expr_template(
+            "argMinIf({value}, timestamp, {shown})",
+            &[
+                ("value", breakdown.value.clone()),
+                ("shown", parse_expr("{shown}")?),
+            ],
+        )?;
+        let more = vec![("w_value", first)];
+        let sessions = web.sessions(is_page(), Pick::All, &["$is_bounce"], more)?;
+        (field(["w_value"]), sessions)
+    };
+    let bounces = select([value.named("value")]).from_query(sessions, "w");
+    let bounces = numbers(bounces, &["avgIf($is_bounce, {when})"], &field(["w_start"]))?;
 
     let from = |table: &str, name: &str| field([table, name]);
     let on = |table: &str| eq(from("counts", "value"), from(table, "value"));
@@ -336,25 +436,21 @@ fn pages(web: &Web, breakdown: &Breakdown) -> Built<Table> {
     let mut query = select([from("counts", "value").named("value")])
         .from_query(counts, "counts")
         .join_query(JoinKind::Left, bounces, "bounces", on("bounces"));
-    if web.node.include_avg_time_on_page == Some(true) {
+    if is_page_table && web.node.include_avg_time_on_page == Some(true) {
         // The page after knows how long this one was open.
         let path = web.clean(property("$prev_pageview_pathname"));
-        let spent = query_template(
-            "SELECT {page} AS w_value, timestamp AS w_time,
-                least(toFloat(properties.$prev_pageview_duration), 86400) AS w_seconds
-             FROM events WHERE {time} AND event IN ('$pageview', '$pageleave', '$screen')
-                AND properties.$prev_pageview_duration != NULL AND {filters}",
-            &[
-                ("page", with_host(web, property("$host"), path)),
-                ("time", web.during(&time)),
-                ("filters", web.event_filters(Pick::PreviousPath)?),
-            ],
+        let is_after = parse_expr(
+            "event IN ('$pageview', '$pageleave', '$screen')
+                AND properties.$prev_pageview_duration != NULL",
         )?;
-        let spent = numbers(
-            spent,
-            &["quantileIf(0.9)(w_seconds, {when})"],
-            &field(["w_time"]),
-        )?;
+        let spent = select([with_host(web, property("$host"), path).named("value")])
+            .from("events")
+            .filter(web.during(&time))
+            .filter(is_after)
+            .filter(web.event_filters(Pick::PreviousPath)?);
+        let seconds =
+            "quantileIf(0.9)(least(toFloat(properties.$prev_pageview_duration), 86400), {when})";
+        let spent = numbers(spent, &[seconds], &time)?;
         query = query.join_query(JoinKind::Left, spent, "spent", on("spent"));
         tables.push(("spent", 0));
         metrics.push(TIME);
@@ -373,30 +469,21 @@ fn pages(web: &Web, breakdown: &Breakdown) -> Built<Table> {
 }
 
 fn frustration(web: &Web, breakdown: &Breakdown) -> Built<Table> {
-    let inner = query_template(
-        "SELECT {value} AS w_value, min(session.$start_timestamp) AS w_start,
-            countIf(event = '$rageclick') AS w_rage, countIf(event = '$dead_click') AS w_dead,
-            countIf(event = '$exception') AS w_errors
-         FROM events WHERE {time} AND {filters}
-            AND event IN ('$rageclick', '$dead_click', '$exception')
-         GROUP BY $session_id, w_value",
-        &[
-            ("value", breakdown.value.clone()),
-            ("time", web.during(&timestamp())),
-            ("filters", web.event_filters(Pick::All)?),
-        ],
-    )?;
     let numbers = [
-        "sumIf(w_rage, {when})",
-        "sumIf(w_dead, {when})",
-        "sumIf(w_errors, {when})",
+        "countIf({when} AND event = '$rageclick')",
+        "countIf({when} AND event = '$dead_click')",
+        "countIf({when} AND event = '$exception')",
     ];
-    let mut query = select([field(["w_value"]).named("value")]);
-    for (column, name) in web.pairs(&field(["w_start"]), &numbers, false)? {
+    let mut query = select([breakdown.value.clone().named("value")]);
+    for (column, name) in web.pairs(&timestamp(), &numbers, false)? {
         query = query.column(column.named(name));
     }
+    let kinds = parse_expr("event IN ('$rageclick', '$dead_click', '$exception')")?;
     let query = query
-        .from_query(inner, "w")
+        .from("events")
+        .filter(web.during(&timestamp()))
+        .filter(kinds)
+        .filter(web.event_filters(Pick::All)?)
         .group_by([field(["value"])])
         .build();
     Ok(Table {
@@ -413,12 +500,14 @@ fn build(web: &Web) -> Built<(Query, Shape)> {
     let kind = web.node.breakdown_by.as_deref().unwrap_or_default();
     let breakdown = breakdown(web)?;
     let wants = |flag: Option<bool>| flag == Some(true);
-    let by_entry = wants(web.node.include_bounce_rate) || wants(web.node.include_avg_time_on_page);
+    let wants_more =
+        wants(web.node.include_bounce_rate) || wants(web.node.include_avg_time_on_page);
     let is_frustration = kind == "FrustrationMetrics";
     let table = match kind {
         "FrustrationMetrics" => frustration(web, &breakdown)?,
-        "Page" if by_entry && web.node.conversion_goal.is_none() => pages(web, &breakdown)?,
-        _ => simple(web, &breakdown)?,
+        _ if !breakdown.of_session.is_empty() => by_session(web, &breakdown)?,
+        _ if wants_more && web.node.conversion_goal.is_none() => with_bounces(web, &breakdown)?,
+        _ => by_event(web, &breakdown)?,
     };
     let Table { query, metrics } = table;
 
