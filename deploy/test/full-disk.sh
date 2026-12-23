@@ -2,10 +2,12 @@
 # Each disk gets full in turn, under load, during backups and during restores. Then the
 # disk of the app breaks. Nothing that was accepted may be lost. Each part of the data
 # has a small disk of its own, a file that is mounted, so this needs sudo and 35 GB.
-# Usage: full-disk.sh <image> [load|backup|restore|broken]. Without a part, all at once.
+# Usage: [PARTS="load broken"] full-disk.sh <image> [load|backup|restore|broken]. Without
+# a part, all of them or those in PARTS, at the same time.
 if [[ -z ${2:-} ]]; then
   set -euo pipefail
-  out=$(mktemp -d) pids=() failed=0 parts=(load backup restore broken)
+  out=$(mktemp -d) pids=() failed=0
+  read -ra parts <<< "${PARTS:-load backup restore broken}"
   for part in "${parts[@]}"; do bash "$0" "$1" "$part" > "$out/$part" 2>&1 & pids+=($!); done
   for i in "${!parts[@]}"; do
     wait "${pids[i]}" || failed=1
