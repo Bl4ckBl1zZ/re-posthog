@@ -300,6 +300,22 @@ async fn without_the_end_file_it_skips_enough() {
     }
 }
 
+/// Not one header of the last group is left to tell how many records it had.
+#[tokio::test]
+async fn without_the_end_file_a_group_can_be_gone_completely() {
+    for count in 4..8 {
+        let fs = SimFs::new();
+        fill(&fs, &[(0, 3), (3, count)]).await;
+        fs.erase("events/end");
+        let start = places(3)[3];
+        fs.edit(&segments(&fs)[0], |file| file[start..].fill(9));
+        let log = open(&fs, &config()).unwrap();
+        assert_eq!(lost(&log).await[0], 3);
+        let next = log.append(Events, vec![Bytes::new()]).await.unwrap();
+        assert!(next >= count, "{count}: {next}");
+    }
+}
+
 #[tokio::test]
 async fn small_files_survive_damage_to_one_copy() {
     let original = SimFs::new();

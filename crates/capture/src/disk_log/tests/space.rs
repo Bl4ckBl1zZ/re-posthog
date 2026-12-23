@@ -135,36 +135,37 @@ async fn space_is_not_freed_for_a_position_that_is_not_durable() {
     }
 }
 
-/// Otherwise a crash could leave a gap.
+/// Otherwise a crash could leave a gap. The writer needs the space of two segments
+/// while the first one is being removed, or while that is not durable yet.
 #[tokio::test(flavor = "multi_thread")]
 async fn segments_are_deleted_in_order() {
-    let fs = SimFs::new();
-    let log = full_log(&fs, Duration::ZERO).await;
-    let segments = || {
-        let names = fs.names("events").into_iter();
-        names.filter(|n| n.ends_with(".seg")).collect::<Vec<_>>()
-    };
-    let before = segments();
-    fs.hold(Held::Remove, &before[0]);
-    log.commit(Events, Ingest, 74).await.unwrap();
-    fs.wait_for_held();
-    let waiting = tokio::spawn({
-        let log = std::sync::Arc::clone(&log);
-        // Needs the space of both.
-        async move { append(&log, Events, 200 * KB).await }
-    });
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(segments(), before);
-    // The first one is gone, but not durably. The second one has to wait for that.
-    fs.hold(Held::Sync, "events");
-    while segments().contains(&before[0]) {
-        tokio::time::sleep(Duration::from_millis(1)).await;
+    for removed in [false, true] {
+        let fs = SimFs::new();
+        let log = full_log(&fs, Duration::ZERO).await;
+        let segments = || {
+            let names = fs.names("events").into_iter();
+            names.filter(|n| n.ends_with(".seg")).collect::<Vec<_>>()
+        };
+        let before = segments();
+        fs.hold(Held::Remove, &before[0]);
+        log.commit(Events, Ingest, 74).await.unwrap();
+        fs.wait_for_held();
+        if removed {
+            fs.hold(Held::Sync, "events");
+            while segments().contains(&before[0]) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            fs.wait_for_held();
+        }
+        let waiting = tokio::spawn({
+            let log = std::sync::Arc::clone(&log);
+            async move { append(&log, Events, 200 * KB).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(segments(), before[usize::from(removed)..]);
+        fs.release();
+        waiting.await.unwrap().unwrap();
     }
-    fs.wait_for_held();
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(segments(), before[1..]);
-    fs.release();
-    waiting.await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -229,6 +230,12 @@ async fn failing_files_show_in_the_metrics_and_are_tried_again() {
     for _ in 0..30 {
         append(&log, Events, 4 * KB).await.unwrap();
     }
+    assert_eq!(metrics().problems, [""; 0]);
+    fs.fail(0, Some(Op::Write), Fault::Eio);
+    append(&log, Events, KB).await.unwrap_err();
+    assert_eq!(metrics().failed_appends, 2);
+    assert!(metrics().problems[0].contains("cannot write"));
+    append(&log, Events, KB).await.unwrap();
     assert_eq!(metrics().problems, [""; 0]);
 
     let size = metrics().size_bytes;
