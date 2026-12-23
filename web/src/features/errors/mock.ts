@@ -71,6 +71,7 @@ export const mock: MockFeature = () => {
     assignee: index === 1 ? { type: 'user', id: 2 } : null,
     first_seen: at(9000 - index * 100),
     resolved_at: null,
+    tags: index === 0 ? ['cart'] : [],
     last_seen: at(index * 60),
     library: 'web',
     source,
@@ -91,6 +92,8 @@ export const mock: MockFeature = () => {
           description: 'Old tabs after a release',
           assignee: null,
           sampling_rate: 0.9,
+          severity: null,
+          tag: null,
           order_key: 0,
         },
       ],
@@ -130,6 +133,7 @@ export const mock: MockFeature = () => {
         (issue) =>
           (body.status === null || issue.status === body.status) &&
           (body.severity === null || issue.severity === body.severity) &&
+          (body.tag === null || issue.tags.includes(body.tag as string)) &&
           (body.assignee === null || issue.assignee?.id === body.assignee) &&
           `${issue.name} ${issue.description}`.toLowerCase().includes(search),
       )
@@ -137,6 +141,13 @@ export const mock: MockFeature = () => {
     },
     'POST /api/projects/:team/error_tracking/issues/bulk': ({ body }) => {
       const ids = body.ids as string[]
+      if (body.action === 'add_tag' || body.action === 'remove_tag') {
+        for (const issue of ids.map(find)) {
+          const others = issue.tags.filter((tag) => tag !== body.tag)
+          issue.tags = body.action === 'add_tag' ? [...others, body.tag as string].toSorted() : others
+        }
+        return { success: true }
+      }
       const change =
         body.action === 'assign'
           ? { assignee: body.assignee }
@@ -146,6 +157,9 @@ export const mock: MockFeature = () => {
       for (const id of ids) Object.assign(find(id), change)
       return { success: true }
     },
+    'GET /api/projects/:team/error_tracking/tags': () => ({
+      results: [...new Set(['cart', 'payment', ...issues.flatMap(({ tags }) => tags)])].toSorted(),
+    }),
     'GET /api/projects/:team/error_tracking/issues/:id': ({ params }) => find(params.id),
     'PATCH /api/projects/:team/error_tracking/issues/:id': ({ params, body }) => Object.assign(find(params.id), body),
     'POST /api/projects/:team/error_tracking/issues/:id/merge': ({ params, body }) => {
@@ -197,7 +211,7 @@ export const mock: MockFeature = () => {
     'GET /api/projects/:team/error_tracking/rules/:kind': ({ params }) => ({ results: rules.get(params.kind ?? '') ?? [] }),
     'POST /api/projects/:team/error_tracking/rules/:kind': ({ params, body }) => {
       const list = rules.get(params.kind ?? '') ?? []
-      const rule = { assignee: null, sampling_rate: 1, ...body, id: `r${nextId++}`, order_key: list.length } as Rule
+      const rule = { assignee: null, sampling_rate: 1, severity: null, tag: null, ...body, id: `r${nextId++}`, order_key: list.length } as Rule
       rules.set(params.kind ?? '', [...list, rule])
       return rule
     },

@@ -26,6 +26,7 @@ export interface Issue {
   assignee: Assignee | null
   first_seen: string
   resolved_at: string | null
+  tags: string[]
 }
 
 export interface IssueDetail extends Issue {
@@ -103,6 +104,7 @@ export interface Scope {
 export interface ListQuery extends Scope {
   status: Status | null
   severity: Severity | null
+  tag: string | null
   assignee: number | null
   search: string
   order_by: Order
@@ -180,6 +182,16 @@ export const framesQuery = (teamId: number, rawIds: readonly string[]) =>
 
 export type IssueChange = { status: Status } | { severity: Severity | null } | { assignee: Assignee | null }
 
+/** Tags that issues have or that rules give. */
+export const tagsQuery = (teamId: number) =>
+  queryOptions({
+    queryKey: key(teamId, 'issues', 'tags'),
+    queryFn: async ({ signal }) => (await request<{ results: string[] }>('GET', path(teamId, 'tags'), { signal })).results,
+  })
+
+export const tagIssue = (teamId: number, id: string, action: 'add_tag' | 'remove_tag', tag: string) =>
+  request<unknown>('POST', path(teamId, 'issues/bulk'), { body: { action, ids: [id], tag } })
+
 /** One way for one issue and for many. */
 export const changeIssues = (teamId: number, ids: readonly string[], change: IssueChange) =>
   request<unknown>('POST', path(teamId, 'issues/bulk'), {
@@ -197,7 +209,7 @@ export const splitIssue = (teamId: number, id: string, fingerprints: readonly st
 
 // --- Rules ---------------------------------------------------------------------------
 
-export const RULE_KINDS = ['grouping_rules', 'assignment_rules', 'suppression_rules'] as const
+export const RULE_KINDS = ['grouping_rules', 'assignment_rules', 'severity_rules', 'tag_rules', 'suppression_rules'] as const
 export type RuleKind = (typeof RULE_KINDS)[number]
 
 export interface RuleFilters {
@@ -213,6 +225,8 @@ export interface Rule {
   assignee: Assignee | null
   /** Share of the events that a suppression rule drops, from 0 to 1. */
   sampling_rate: number
+  severity: Severity | null
+  tag: string | null
   order_key: number
 }
 
@@ -221,6 +235,8 @@ export interface RuleBody {
   description: string
   assignee?: Assignee | null
   sampling_rate?: number
+  severity?: Severity
+  tag?: string
 }
 
 export const rulesQuery = (teamId: number, kind: RuleKind) =>

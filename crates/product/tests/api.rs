@@ -914,6 +914,22 @@ async fn shared_links() {
     api.ok("PATCH", &path, json!({"enabled": false})).await;
     assert_eq!(open(new).await.0, 404);
 
+    // A recording is only told apart: `app_replay` has what it shows.
+    let recording = "0123456789abcdef0123456789abcdef";
+    sqlx::query(
+        "INSERT INTO shared_links (token, team_id, recording_session_id, enabled) \
+         SELECT $1, team_id, 's', true FROM shared_links WHERE token = $2",
+    )
+    .bind(recording)
+    .bind(new)
+    .execute(&api.context.postgres)
+    .await
+    .unwrap();
+    let (status, shown) = open(recording).await;
+    assert_eq!((status, &shown["recording"]), (200, &json!(true)));
+    let tile = format!("/api/shared/{recording}/tiles/0/");
+    assert_eq!(api.send(None, "GET", &tile, Value::Null).await.0, 404);
+
     // An insight alone, and one that was deleted.
     let path = format!("insights/{}/", insight["short_id"].as_str().unwrap());
     let on = api

@@ -73,6 +73,30 @@ test('says how bad an issue is, and finds it by that', async () => {
   expect(screen.queryByRole('link', { name: 'TimeoutError' })).toBeNull()
 })
 
+test('adds and removes tags, and finds issues by them', async () => {
+  const { user, world } = renderApp(`${LIST}/${FIRST}`)
+  await user.click(await screen.findByRole('button', { name: 'Add tag' }))
+  await user.click(await screen.findByRole('button', { name: 'payment' }))
+  await user.click(await screen.findByRole('button', { name: 'Remove tag cart' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove tag cart' })).toBeNull())
+  expect(screen.getByRole('button', { name: 'Remove tag payment' })).toBeTruthy()
+  expect(sent(world, 'POST', `${API}/issues/bulk`)).toEqual([
+    { action: 'add_tag', ids: [FIRST], tag: 'payment' },
+    { action: 'remove_tag', ids: [FIRST], tag: 'cart' },
+  ])
+  renderApp(`${LIST}?tag=cart`)
+  expect(await screen.findByRole('link', { name: 'TypeError' })).toBeTruthy()
+  expect(screen.queryByRole('link', { name: 'TimeoutError' })).toBeNull()
+})
+
+test('makes a rule for a tag', async () => {
+  const { user, world } = renderApp(`${LIST}/rules?kind=tag_rules`)
+  await user.click(await screen.findByRole('button', { name: 'Add rule' }))
+  expect(await screen.findByRole('textbox', { name: 'Tag' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Save rule' })).toHaveProperty('disabled', true)
+  expect(sent(world, 'POST', `${API}/rules/tag_rules`)).toEqual([])
+})
+
 test('says when an issue does not exist', async () => {
   renderApp(`${LIST}/0195eeee-0000-7000-8000-000000000099`)
   expect(await screen.findByText('There is no such issue')).toBeTruthy()

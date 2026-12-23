@@ -1,13 +1,14 @@
 //! Links that play one recording to people without an account.
 //!
 //! The links are in `shared_links`, as those to dashboards and insights. A link with a
-//! password, as the migration can bring, does not open: nobody can give the password here
-//! yet.
+//! password, as the migration can bring, opens with the pass that
+//! `/api/shared/{token}/unlock/` gives for it.
 
 use app_core::auth::{Scope, TeamAccess};
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::ids::TeamId;
+use app_core::sharing::is_open;
 use app_core::teams::check_public_links;
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
@@ -17,7 +18,7 @@ use axum::response::Response;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{PgConnection, PgPool};
+use sqlx::PgConnection;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -37,7 +38,7 @@ pub struct RecordingSharing {
     /// The secret part of the link. Missing until it was shared for the first time.
     access_token: Option<String>,
     created_at: Option<DateTime<Utc>>,
-    /// The link has a password from PostHog, and does not open. Renew it.
+    /// The link has a password from PostHog. A new link has none.
     password_required: bool,
 }
 
@@ -208,19 +209,23 @@ pub async fn remove_links(
 
 /// What a link opens. Nobody has to be signed in, so a link that is off, over or unknown
 /// is all the same to the caller.
-async fn open(postgres: &PgPool, token: &str) -> Result<(TeamId, String), ApiError> {
+async fn open(
+    context: &Context,
+    token: &str,
+    headers: &HeaderMap,
+) -> Result<(TeamId, String), ApiError> {
     super::check_id(token)?;
-    let link: Option<(TeamId, String, bool)> = sqlx::query_as(
-        "SELECT team_id, recording_session_id, EXISTS (SELECT FROM shared_link_passwords password \
+    let link: Option<(TeamId, String, Vec<i64>)> = sqlx::query_as(
+        "SELECT team_id, recording_session_id, ARRAY(SELECT id FROM shared_link_passwords password \
          WHERE password.token = link.token) FROM shared_links link WHERE token = $1 AND enabled \
          AND recording_session_id IS NOT NULL AND (expires_at IS NULL OR expires_at > now()) \
          AND team_id IN (SELECT id FROM public_teams)",
     )
     .bind(token)
-    .fetch_optional(postgres)
+    .fetch_optional(&context.postgres)
     .await?;
-    let (team, session_id, has_password) = link.ok_or(ApiError::NotFound)?;
-    if has_password {
+    let (team, session_id, passwords) = link.ok_or(ApiError::NotFound)?;
+    if !is_open(&context.secrets, token, &passwords, headers) {
         return Err(ApiError::Forbidden);
     }
     if !is_session_id(&session_id) {
@@ -250,8 +255,9 @@ pub struct SharedRecording {
 pub async fn shared(
     State(context): State<Context>,
     Path(token): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<SharedRecording>, ApiError> {
-    let (team, session_id) = open(&context.postgres, &token).await?;
+    let (team, session_id) = open(&context, &token, &headers).await?;
     let found = recordings_by_id(&context, team, &[session_id]).await?;
     let recording = found.into_iter().next().ok_or(ApiError::NotFound)?;
     Ok(Json(SharedRecording {
@@ -272,9 +278,10 @@ pub async fn shared(
 pub async fn shared_blocks(
     State(context): State<Context>,
     Path(token): Path<String>,
+    headers: HeaderMap,
     page: Result<Query<BlockPage>, QueryRejection>,
 ) -> Result<Json<BlockList>, ApiError> {
-    let (team, session_id) = open(&context.postgres, &token).await?;
+    let (team, session_id) = open(&context, &token, &headers).await?;
     data::list_blocks(&context, team, &session_id, page).await
 }
 
@@ -291,6 +298,6 @@ pub async fn shared_snapshots(
     headers: HeaderMap,
     times: Result<Query<Times>, QueryRejection>,
 ) -> Result<Response, ApiError> {
-    let (team, session_id) = open(&context.postgres, &token).await?;
+    let (team, session_id) = open(&context, &token, &headers).await?;
     data::play(&context, team, &session_id, &headers, times).await
 }

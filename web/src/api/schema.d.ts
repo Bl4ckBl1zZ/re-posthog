@@ -2125,6 +2125,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/error_tracking/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the tags that issues have or that rules give. */
+        get: operations["listErrorTags"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/event_definitions": {
         parameters: {
             query?: never;
@@ -5215,14 +5232,15 @@ export interface components {
             /** Format: int64 */
             value: number;
         };
-        /** @description One of `status`, `severity` and `assignee`, as `action` says. */
+        /** @description One of `status`, `severity`, `assignee` and `tag`, as `action` says. */
         BulkChange: {
-            /** @description `set_status`, `set_severity` or `assign` */
+            /** @description `set_status`, `set_severity`, `assign`, `add_tag` or `remove_tag` */
             action: string;
             assignee?: components["schemas"]["Assignee"] | null;
             ids: string[];
             severity?: components["schemas"]["Severity"] | null;
             status?: components["schemas"]["Status"] | null;
+            tag?: string | null;
         };
         BulkDelete: {
             /** @description 1 to 1000. */
@@ -5862,6 +5880,9 @@ export interface components {
              * @description Of suppression: the part that is dropped, from 0 to 1.
              */
             sampling_rate: number;
+            severity?: components["schemas"]["Severity"] | null;
+            /** @description Of tag rules. */
+            tag?: string | null;
         };
         ErrorUse: {
             /** Format: int64 */
@@ -6589,6 +6610,7 @@ export interface components {
             resolved_at?: string | null;
             severity?: components["schemas"]["Severity"] | null;
             status: components["schemas"]["Status"];
+            tags: string[];
         };
         /** @description What is missing stays as it is. */
         IssueChange: {
@@ -6765,6 +6787,11 @@ export interface components {
             severity: components["schemas"]["Severity"] | null;
             /** @default null */
             status: components["schemas"]["Status"] | null;
+            /**
+             * @description None: all of them.
+             * @default null
+             */
+            tag: string | null;
         };
         ListedIssue: components["schemas"]["Issue"] & {
             aggregations: components["schemas"]["Numbers"];
@@ -8311,7 +8338,7 @@ export interface components {
             /** Format: date-time */
             created_at?: string | null;
             enabled: boolean;
-            /** @description The link has a password from PostHog, and does not open. Renew it. */
+            /** @description The link has a password from PostHog. A new link has none. */
             password_required: boolean;
         };
         RecordingStatus: {
@@ -8467,6 +8494,8 @@ export interface components {
             filters?: Record<string, never> | null;
             /** Format: double */
             sampling_rate?: number | null;
+            severity?: components["schemas"]["Severity"] | null;
+            tag?: string | null;
         };
         RuleList: {
             results: components["schemas"]["ErrorRule"][];
@@ -9214,6 +9243,9 @@ export interface components {
         };
         /** @enum {string} */
         TagAction: "add" | "remove" | "set";
+        TagList: {
+            results: string[];
+        };
         Tagged: {
             /** Format: int64 */
             id: number;
@@ -15708,7 +15740,7 @@ export interface operations {
             header?: never;
             path: {
                 team_id: number;
-                kind: "grouping_rules" | "suppression_rules" | "assignment_rules";
+                kind: "grouping_rules" | "suppression_rules" | "assignment_rules" | "severity_rules" | "tag_rules";
             };
             cookie?: never;
         };
@@ -15754,7 +15786,7 @@ export interface operations {
             header?: never;
             path: {
                 team_id: number;
-                kind: "grouping_rules" | "suppression_rules" | "assignment_rules";
+                kind: "grouping_rules" | "suppression_rules" | "assignment_rules" | "severity_rules" | "tag_rules";
             };
             cookie?: never;
         };
@@ -15812,7 +15844,7 @@ export interface operations {
             header?: never;
             path: {
                 team_id: number;
-                kind: "grouping_rules" | "suppression_rules" | "assignment_rules";
+                kind: "grouping_rules" | "suppression_rules" | "assignment_rules" | "severity_rules" | "tag_rules";
             };
             cookie?: never;
         };
@@ -15870,7 +15902,7 @@ export interface operations {
             header?: never;
             path: {
                 team_id: number;
-                kind: "grouping_rules" | "suppression_rules" | "assignment_rules";
+                kind: "grouping_rules" | "suppression_rules" | "assignment_rules" | "severity_rules" | "tag_rules";
                 id: string;
             };
             cookie?: never;
@@ -15915,7 +15947,7 @@ export interface operations {
             header?: never;
             path: {
                 team_id: number;
-                kind: "grouping_rules" | "suppression_rules" | "assignment_rules";
+                kind: "grouping_rules" | "suppression_rules" | "assignment_rules" | "severity_rules" | "tag_rules";
                 id: string;
             };
             cookie?: never;
@@ -16459,6 +16491,51 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Download"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listErrorTags: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TagList"];
                 };
             };
             401: {

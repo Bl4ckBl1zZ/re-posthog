@@ -210,6 +210,7 @@ export function readIssues(settings: unknown): Settings<IssuesSettings> {
       assignee: assignee ?? null,
       search: '',
       severity: null,
+      tag: null,
       order_by: reader.oneOf<IssueOrder>('orderBy', ['last_seen', 'first_seen', 'occurrences', 'users', 'sessions']) ?? 'occurrences',
       ascending: !reader.isDescending(),
     },

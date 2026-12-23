@@ -1,22 +1,32 @@
-//! Reads source maps in a process of its own. The parser of scripts goes deeper with every
-//! nesting of the code, and anybody can name a script to read: one that is made for it ends
-//! the process, and that must not be the server.
+//! Reads source maps and symbols of programs in a process of its own. The parser of scripts
+//! goes deeper with every nesting of the code, and anybody can name a script to read: one that
+//! is made for it ends the process, and that must not be the server.
 
-use std::io::{Read as _, Write as _};
+use std::collections::BTreeMap;
+use std::io::{Cursor, Read as _, Write as _};
 use std::process::{ExitCode, Stdio};
 use std::time::Duration;
 
 use rustix::process::{Resource, Rlimit, setrlimit};
-use symbolic::sourcemapcache::{SourceMapCache, SourceMapCacheWriter};
+use serde::Deserialize;
+use symbolic::debuginfo::Archive;
+use symbolic::sourcemapcache::SourceMapCacheWriter;
+use symbolic::symcache::SymCacheConverter;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::Command;
+use zip::ZipArchive;
 
-use crate::symbols::script_and_map;
+use crate::symbols::{Quick, script_and_map, unpack};
 
 /// What the program is started with to be the reader.
 pub const COMMAND: &str = "read-source-map";
 
 const TIME: Duration = Duration::from_secs(20);
+/// For programs. Only who has a key can upload them.
+const LONG_TIME: Duration = Duration::from_secs(60);
+/// Of a program with its symbols, and of its sources.
+const MAX_PROGRAM: usize = 1 << 30;
+const MAX_SOURCES: usize = 40 << 20;
 /// Or less, if the container has less: this process should end before all of its memory is
 /// used, as the server is in there too.
 const MEMORY: u64 = 2 << 30;
@@ -24,10 +34,9 @@ const MEMORY: u64 = 2 << 30;
 pub const MAX_ANSWER: u64 = 160 << 20;
 /// Comes before the answer.
 const START: &[u8] = b"\0source map\0";
-const FAILED: &str = "The source map cannot be read";
 
-/// The whole life of the reader: a script and its map on standard input, and the quick form
-/// of them on standard output.
+/// The whole life of the reader: a file on standard input, and its quick form on standard
+/// output. The first byte says which it is.
 pub fn read_source_map() -> ExitCode {
     match answer() {
         Some(()) => ExitCode::SUCCESS,
@@ -41,20 +50,88 @@ fn answer() -> Option<()> {
         setrlimit(resource, Rlimit { current, maximum }).ok()
     };
     limit(Resource::Data, memory())?;
-    limit(Resource::Cpu, TIME.as_secs())?;
+    limit(Resource::Cpu, LONG_TIME.as_secs())?;
     limit(Resource::Core, 0)?;
     // Without memory this process is the one to end.
     let _ = std::fs::write("/proc/self/oom_score_adj", "1000");
-    let mut plain = vec![];
-    std::io::stdin().read_to_end(&mut plain).ok()?;
-    let (script, map) = script_and_map(&plain).ok()?;
-    drop(plain);
-    let writer = SourceMapCacheWriter::new(&script, &map).ok()?;
+    let mut kind = [0];
+    std::io::stdin().read_exact(&mut kind).ok()?;
+    let mut file = vec![];
+    std::io::stdin().read_to_end(&mut file).ok()?;
     let mut data = START.to_vec();
-    writer.serialize(&mut data).ok()?;
+    match kind[0] {
+        Quick::SCRIPT => {
+            let (script, map) = script_and_map(&file).ok()?;
+            drop(file);
+            let writer = SourceMapCacheWriter::new(&script, &map).ok()?;
+            writer.serialize(&mut data).ok()?;
+        }
+        _ => program(file, &mut data)?,
+    }
     let mut out = std::io::stdout().lock();
     out.write_all(&data).ok()?;
     out.flush().ok()
+}
+
+/// Sources of a program, as `posthog-cli` adds them.
+#[derive(Deserialize)]
+struct Manifest {
+    /// The path at the time of building, and the one in the archive.
+    files: BTreeMap<String, String>,
+}
+
+/// An archive with a program, or the part of it that has the symbols.
+fn program(file: Vec<u8>, data: &mut Vec<u8>) -> Option<()> {
+    // Older versions of `posthog-cli` uploaded the archive as it is.
+    let archive = match file.starts_with(b"PK") {
+        true => file,
+        false => unpack(&file, MAX_PROGRAM).ok()?.1,
+    };
+    let mut archive = ZipArchive::new(Cursor::new(archive)).ok()?;
+    let mut sources = BTreeMap::new();
+    let mut left = MAX_SOURCES;
+    if let Some(manifest) = part(&mut archive, "__source/manifest.json", &mut left)
+        && let Ok(manifest) = serde_json::from_slice::<Manifest>(&manifest)
+    {
+        for (path, name) in manifest.files {
+            let source = part(&mut archive, &name, &mut left);
+            if let Some(source) = source.and_then(|source| String::from_utf8(source).ok()) {
+                sources.insert(path, source);
+            }
+        }
+    }
+    let is_program =
+        |name: &&str| name.contains("/Contents/Resources/DWARF/") && !name.ends_with('/');
+    let name = match archive.index_for_name("dwarf") {
+        Some(_) => "dwarf".to_owned(),
+        None => archive.file_names().find(is_program)?.to_owned(),
+    };
+    let program = part(&mut archive, &name, &mut MAX_PROGRAM.clone())?;
+    drop(archive);
+    let objects = Archive::parse(&program).ok()?;
+    let mut objects: Vec<_> = objects.objects().filter_map(Result::ok).collect();
+    // A file for several processors: exceptions come from phones, not from simulators.
+    objects.sort_by_key(|object| !object.arch().name().starts_with("arm64"));
+    let mut converter = SymCacheConverter::new();
+    converter.process_object(objects.first()?).ok()?;
+    let sources = serde_json::to_vec(&sources).ok()?;
+    Quick::start(data, Quick::PROGRAM, &sources).ok()?;
+    converter.serialize(data).ok()
+}
+
+/// Of an archive. What it says about sizes may be wrong.
+fn part(
+    archive: &mut ZipArchive<Cursor<Vec<u8>>>,
+    name: &str,
+    left: &mut usize,
+) -> Option<Vec<u8>> {
+    let file = archive.by_name(name).ok()?;
+    let mut data = vec![];
+    let result = file.take(*left as u64 + 1).read_to_end(&mut data);
+    let rest = left.checked_sub(data.len());
+    *left = rest.unwrap_or(0);
+    result.ok()?;
+    rest.map(|_| data)
 }
 
 fn memory() -> u64 {
@@ -85,8 +162,20 @@ fn command() -> std::io::Result<Command> {
     Ok(command)
 }
 
-/// The quick form of a script and its map, which are packed as one text after the other.
-pub async fn read(plain: Vec<u8>) -> Result<Vec<u8>, &'static str> {
+/// The quick form of a file. A script and its map are one text after the other.
+pub async fn read(kind: u8, file: Vec<u8>) -> Result<Vec<u8>, &'static str> {
+    let (time, failed, too_long) = match kind {
+        Quick::SCRIPT => (
+            TIME,
+            "The source map cannot be read",
+            "The source map takes too long to read",
+        ),
+        _ => (
+            LONG_TIME,
+            "The symbols cannot be read, or there is too little memory for them",
+            "The symbols take too long to read",
+        ),
+    };
     let work = async {
         let mut reader = command()?
             .stdin(Stdio::piped())
@@ -101,28 +190,28 @@ pub async fn read(plain: Vec<u8>) -> Result<Vec<u8>, &'static str> {
         let mut output = output.take(MAX_ANSWER + 1);
         let give = async move {
             // It may end before it has read everything.
-            let _ = input.write_all(&plain).await;
+            let _ = input.write_all(&[kind]).await;
+            let _ = input.write_all(&file).await;
         };
         let ((), taken) = tokio::join!(give, output.read_to_end(&mut data));
         taken?;
         drop(output);
         Ok((reader.wait().await?, data))
     };
-    let (status, mut data) = match tokio::time::timeout(TIME, work).await {
-        Err(_) => return Err("The source map takes too long to read"),
+    let (status, mut data) = match tokio::time::timeout(time, work).await {
+        Err(_) => return Err(too_long),
         Ok(Err(error)) => {
             tracing::error!(%error, "the reader of source maps does not start");
-            return Err(FAILED);
+            return Err(failed);
         }
         Ok(Ok(done)) => done,
     };
     if data.len() as u64 > MAX_ANSWER {
-        return Err("The source map is too large");
+        return Err("The symbols are too large");
     }
     let start = data.windows(START.len()).position(|part| part == START);
-    let start = start.filter(|_| status.success()).ok_or(FAILED)?;
+    let start = start.filter(|_| status.success()).ok_or(failed)?;
     data.drain(..start + START.len());
-    SourceMapCache::parse(&data).map_err(|_| FAILED)?;
     Ok(data)
 }
 

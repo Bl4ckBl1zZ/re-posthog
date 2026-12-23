@@ -2,33 +2,69 @@ import '@rrweb/replay/dist/style.css'
 
 import { Replayer } from '@rrweb/replay'
 
+import { canvasPlugin } from './canvas'
 import type { Screen, Size } from './controller'
-import { forReplayer, type RawEvent } from './events'
+import { fieldsOf, forReplayer, type RawEvent, SOURCE, TYPE } from './events'
+
+/** What the recorded page may load. It is what the app may, less all of our own server. */
+const policy = (outside: boolean) => {
+  const from = outside ? ' https:' : ''
+  return `default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:${from}; font-src data:${from}; media-src data: blob:${from}`
+}
+
+/** Fonts are loaded by our page, not by the recorded one, so its policy does not hold for them. */
+export function isOutsideFont({ type, data }: RawEvent): boolean {
+  const { source, buffer } = fieldsOf(data)
+  return type === TYPE.Incremental && source === SOURCE.Font && buffer !== true
+}
 
 /**
  * rrweb, in an element of the page. The recorded page is in a frame without scripts. Never turn on
  * `UNSAFE_replayCanvas`: it lets the frame run them, and recordings come from anyone.
+ *
+ * With `outside`, pictures and fonts come from the servers of the recorded page, which then learn
+ * that somebody watches it.
  */
-export function createScreen(root: HTMLElement, events: RawEvent[], onSize: (size: Size) => void): Screen {
+export function createScreen(root: HTMLElement, all: RawEvent[], onSize: (size: Size) => void, outside: boolean): Screen {
+  const isAllowed = (event: RawEvent) => outside || !isOutsideFont(event)
+  const canvas = canvasPlugin()
   // rrweb writes into the list and its events.
-  const replayer = new Replayer(forReplayer(events.map((event) => ({ ...event }))), {
+  const replayer = new Replayer(forReplayer(all.filter(isAllowed).map((event) => ({ ...event }))), {
     root,
     showWarning: false,
     showDebug: false,
     triggerFocus: false,
     skipInactive: false,
     mouseTail: false,
+    plugins: [canvas],
   })
-  replayer.iframe.title = 'Recorded page'
+  const { iframe } = replayer
+  // Before rrweb writes the page into it, which it does a moment later. A policy cannot be taken
+  // back, not by a new page in the same document either.
+  const page = iframe.contentDocument
+  if (!page) throw new Error('The browser gave no frame for the recording.')
+  for (const [name, value] of [
+    ['http-equiv', policy(outside)],
+    ['name', 'no-referrer'],
+  ] as const) {
+    const meta = page.createElement('meta')
+    meta.setAttribute(name, name === 'name' ? 'referrer' : 'Content-Security-Policy')
+    meta.content = value
+    page.head.append(meta)
+  }
+  iframe.title = 'Recorded page'
   // Nothing in it can be used, so the keyboard skips it.
-  replayer.iframe.tabIndex = -1
+  iframe.tabIndex = -1
   replayer.on('resize', (size) => onSize(size as Size))
   return {
     play: (offset) => replayer.play(offset),
     pause: (offset) => replayer.pause(offset),
     setSpeed: (speed) => replayer.setConfig({ speed }),
-    add: (event) => forReplayer([{ ...event }]).forEach((copy) => replayer.addEvent(copy)),
+    add: (event) => isAllowed(event) && forReplayer([{ ...event }]).forEach((copy) => replayer.addEvent(copy)),
     time: () => replayer.getCurrentTime(),
-    destroy: () => replayer.destroy(),
+    destroy: () => {
+      canvas.destroy()
+      replayer.destroy()
+    },
   }
 }

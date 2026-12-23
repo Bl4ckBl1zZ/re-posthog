@@ -3,6 +3,7 @@ import { fail, type MockFeature, page } from '@/testing/mock'
 import { answerQueries } from '@/testing/query'
 import { mockState } from '@/testing/state'
 import { insights, makeInsight } from '@/features/insights/mock'
+import { replay } from '@/features/replay/mock'
 
 import type { Dashboard, DashboardChange, DashboardTemplate, Person, QueryVariable, Sharing, Tile, TileChange, TileInsight } from './api'
 
@@ -156,9 +157,11 @@ export const mock: MockFeature = (world) => {
   }
   const byToken = (token: string | undefined) => {
     for (const [key, sharing] of state.sharing) if (sharing.enabled && sharing.access_token === token) return key.split('/')
+    for (const [id, link] of replay(world).sharing) if (link.enabled && link.access_token === token) return ['recording', id]
     throw fail(404, 'not_found', 'Not found.')
   }
-  const isOpen = (token = '', headers: Headers) => !state.passwords.has(token) || headers.get('Authorization') === 'Bearer pass'
+  const isOpen = (token = '', headers: Headers) =>
+    !(state.passwords.has(token) || replay(world).locked.has(token)) || headers.get('Authorization') === 'Bearer pass'
   const transfer = (from: Dashboard, to: Dashboard, id: unknown, keep: boolean) => {
     const tile = from.tiles.find((item) => item.id === id)
     if (!tile) throw fail(404, 'not_found', 'Not found.')
@@ -262,13 +265,15 @@ export const mock: MockFeature = (world) => {
       const [kind, id] = byToken(params.token)
       if (!isOpen(params.token, headers)) return { password_required: true }
       const common = { password_required: false, settings: {}, timezone: 'Europe/Berlin', week_starts_monday: true }
+      if (kind === 'recording') return { ...common, recording: true }
       if (kind === 'insights') return { ...common, insight: INSIGHTS.find((item) => item.short_id === id) }
       const { name, description, tiles } = find(id)
       return { ...common, dashboard: { id: Number(id), name, description, tiles } }
     },
     'POST /api/shared/:token/unlock/': ({ params, body }) => {
       byToken(params.token)
-      if (state.passwords.get(params.token ?? '') !== body.password) {
+      const password = replay(world).locked.has(params.token ?? '') ? 'open sesame' : state.passwords.get(params.token ?? '')
+      if (password !== body.password) {
         throw fail(400, 'invalid_input', 'This password is not right.', 'password')
       }
       return { pass: 'pass' }

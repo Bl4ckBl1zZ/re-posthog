@@ -1,4 +1,6 @@
 //! Links that show a dashboard or an insight to people without an account.
+//!
+//! Links to recordings are in `app_replay`. Here they are only told apart and unlocked.
 
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -11,10 +13,11 @@ use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
 use app_core::password::Hasher;
+use app_core::sharing::{is_open, pass};
 use app_core::teams::check_public_links;
 use axum::Json;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{delete, get, post};
 use chrono::{DateTime, Utc};
 use moka::future::Cache;
@@ -30,8 +33,6 @@ use crate::{dashboards, insights};
 
 const READ: Scope = Scope::read("sharing_configuration");
 const WRITE: Scope = Scope::write("sharing_configuration");
-/// How long somebody can look after giving the password.
-const OPEN_HOURS: i64 = 24;
 /// Wrong passwords for a link from one address, and from all together. The second is
 /// high, since whoever reaches it locks out everybody.
 const MAX_WRONG: u32 = 10;
@@ -415,6 +416,7 @@ struct Link {
     team_id: TeamId,
     dashboard_id: Option<i64>,
     insight_id: Option<i64>,
+    is_recording: bool,
     settings: Value,
     passwords: Vec<i64>,
 }
@@ -422,38 +424,15 @@ struct Link {
 async fn link(context: &Context, token: &str) -> Result<Link, ApiError> {
     let found = sqlx::query_as(
         "SELECT team_id, dashboard_id, insight_id, settings,
+            recording_session_id IS NOT NULL AS is_recording,
             ARRAY(SELECT id FROM shared_link_passwords p WHERE p.token = l.token) AS passwords
          FROM shared_links l WHERE token = $1 AND enabled
             AND (expires_at IS NULL OR expires_at > now())
-            AND num_nonnulls(dashboard_id, insight_id) = 1
+            AND num_nonnulls(dashboard_id, insight_id, recording_session_id) = 1
             AND team_id IN (SELECT id FROM public_teams)",
     );
     let found = found.bind(token).fetch_optional(&context.postgres).await?;
     found.ok_or(ApiError::NotFound)
-}
-
-fn purpose(token: &str) -> String {
-    format!("share:{token}")
-}
-
-/// Whether the caller may see it: there is no password, or they have given it.
-fn is_open(context: &Context, link: &Link, token: &str, headers: &HeaderMap) -> bool {
-    if link.passwords.is_empty() {
-        return true;
-    }
-    let pass = headers.get(header::AUTHORIZATION);
-    let pass = pass.and_then(|pass| pass.to_str().ok()?.strip_prefix("Bearer "));
-    let pass = pass.and_then(|pass| context.secrets.open_text(&purpose(token), pass).ok());
-    // Works until its password is deleted, or its time is over.
-    let pass = pass.as_deref().and_then(|pass| pass.split_once(':'));
-    pass.is_some_and(|(password, until)| {
-        password
-            .parse()
-            .is_ok_and(|id: i64| link.passwords.contains(&id))
-            && until
-                .parse()
-                .is_ok_and(|until: i64| until > Utc::now().timestamp())
-    })
 }
 
 /// The query as far as the page needs it to draw the result. Filters often have names and
@@ -565,7 +544,7 @@ async fn open(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let link = link(&context, &token).await?;
-    if !is_open(&context, &link, &token, &headers) {
+    if !is_open(&context.secrets, &token, &link.passwords, &headers) {
         return Ok(Json(json!({"password_required": true})));
     }
     let team = context
@@ -614,6 +593,9 @@ async fn open(
         let result = answer(&context, link.team_id, question, Refresh::Stored).await?;
         insights::merge(&mut insight, result);
         shown["insight"] = public_insight(&insight, None);
+    } else if link.is_recording {
+        // The page gets it from `/api/shared_recordings/`.
+        shown["recording"] = json!(true);
     }
     Ok(Json(shown))
 }
@@ -625,7 +607,7 @@ async fn tile(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let link = link(&context, &token).await?;
-    if !is_open(&context, &link, &token, &headers) {
+    if !is_open(&context.secrets, &token, &link.passwords, &headers) {
         return Err(ApiError::Forbidden);
     }
     let (query, filters, variables) = if let Some(dashboard) = link.dashboard_id {
@@ -704,10 +686,7 @@ async fn unlock(
         {
             own.store(0, Ordering::Relaxed);
             together.fetch_sub(1, Ordering::Relaxed);
-            let until = Utc::now().timestamp() + OPEN_HOURS * 3600;
-            let pass = context
-                .secrets
-                .seal_text(&purpose(&token), &format!("{id}:{until}"));
+            let pass = pass(&context.secrets, &token, id);
             return Ok(Json(json!({"pass": pass})));
         }
     }

@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useParams } from '@tanstack/react-router'
 import { Lock } from 'lucide-react'
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { ApiError } from '@/api/request'
@@ -20,9 +20,13 @@ import { heightOf, placeTiles } from './layout'
 import { PlainTile } from './plain-tile'
 import { TileFrame, useWasSeen } from './tile'
 
+const SharedRecording = lazy(() =>
+  import('@/features/replay/shared-recording').then((module) => ({ default: module.SharedRecording })),
+)
+
 /**
- * What a link shows to people without an account. It only talks to `/api/shared/`, which decides
- * what they get. There are no links into the app.
+ * What a link shows to people without an account. It only talks to `/api/shared/`, or for a
+ * recording to `/api/shared_recordings/`, which decide what they get. There are no links into the app.
  */
 export function SharedPage() {
   return <Shared embedded={false} />
@@ -64,6 +68,12 @@ function Shared({ embedded }: { embedded: boolean }) {
           if (next === pass) void shared.refetch()
         }}
       />
+    )
+  } else if (data?.recording) {
+    content = (
+      <Suspense fallback={<LoadingState />}>
+        <SharedRecording token={token} pass={pass} timezone={data.timezone} />
+      </Suspense>
     )
   } else if (data) content = <Content token={token} pass={pass} data={data} embedded={embedded} />
   else if (error instanceof ApiError && error.status === 404) {
