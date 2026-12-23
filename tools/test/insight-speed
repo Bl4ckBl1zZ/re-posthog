@@ -34,7 +34,7 @@ fill)
   ((free >= 25)) || { echo "only $free GB of disk are free"; exit 3; }
   docker rm -fv "$name" >/dev/null 2>&1 || true
   config
-  docker run -d --name "$name" --label job=rewrite --cpus "$(nproc)" --memory 12g --memory-swap 12g --ulimit nofile=262144:262144 \
+  docker run -d --name "$name" --label job=rewrite --cpus "$(nproc)" --memory 14g --memory-swap 14g --ulimit nofile=262144:262144 \
     -e CLICKHOUSE_DB=analytics -e CLICKHOUSE_USER=analytics -e CLICKHOUSE_PASSWORD=speed -e CLICKHOUSE_READ_PASSWORD=speed \
     -e CLICKHOUSE_SKIP_USER_SETUP=1 -p "127.0.0.1:$port:8123" \
     -v "$state/clickhouse-server.xml:/etc/clickhouse-server/config.d/analytics.xml:ro" \

@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 const TEAM: TeamId = TeamId(900_001);
 const PERSONS: u64 = 500_000;
 const DAYS: i64 = 180;
-const BATCH: u64 = 500_000;
+const BATCH: u64 = 1_000_000;
 
 fn number(name: &str, default: u64) -> u64 {
     let value = std::env::var(name).ok();
@@ -35,7 +35,9 @@ async fn write(context: &Context, sql: &str, params: &[(&str, u64)]) {
     }
     statement
         .setting("max_execution_time", 1800)
-        .setting("max_memory_usage", 2_000_000_000u64)
+        // These two filled 90 million events with 8 cores and 14 GB.
+        .setting("min_insert_block_size_rows", 500_000)
+        .setting("max_memory_usage", 2_500_000_000_u64)
         .execute()
         .await
         .unwrap();
