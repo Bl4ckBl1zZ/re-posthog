@@ -700,7 +700,10 @@ async fn send_error(shared: &Shared, number: u64) {
         },
     }]});
     let work = v0(shared, "/batch/", gzip(&body.to_string()), 0, false);
-    if tokio::time::timeout_at(shared.deadline, work).await.is_ok_and(|(stored, _)| stored) {
+    if tokio::time::timeout_at(shared.deadline, work)
+        .await
+        .is_ok_and(|(stored, _)| stored)
+    {
         shared.report(Outcome::Error);
     }
 }

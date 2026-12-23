@@ -1,5 +1,10 @@
-//! With the databases of the lane, and a server that plays the other side.
+//! With the databases of the lane, and a server that plays the other side. Those in `s3`
+//! need `tools/s3.sh`.
 #![allow(clippy::unwrap_used)]
+
+mod private;
+mod providers;
+mod s3;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -61,6 +66,16 @@ impl World {
             team,
             router,
         }
+    }
+
+    /// As a server without special settings.
+    fn strict(mut self) -> Self {
+        let mut config = (*self.context.config).clone();
+        config.allow_private_network = false;
+        self.context.config = Arc::new(config);
+        let router = crate::routes().split_for_parts().0;
+        self.router = router.with_state(self.context.clone());
+        self
     }
 
     async fn call(&self, who: &str, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
@@ -604,7 +619,7 @@ fn hour(hour: u32) -> DateTime<Utc> {
 }
 
 /// Plays S3 for one upload in parts.
-async fn s3(server: &MockServer) {
+async fn mock_s3(server: &MockServer) {
     let answer = |body: &str| ResponseTemplate::new(200).set_body_string(body);
     let started = answer(
         "<InitiateMultipartUploadResult><UploadId>u1</UploadId></InitiateMultipartUploadResult>",
@@ -630,7 +645,7 @@ async fn s3(server: &MockServer) {
 async fn an_hour_becomes_a_file() {
     let world = World::new().await;
     let server = MockServer::start().await;
-    s3(&server).await;
+    mock_s3(&server).await;
     let uuids = world.send(&["paid", "viewed", "secret"], true).await;
     let now = Utc::now();
     for format in ["jsonl", "parquet"] {
@@ -652,8 +667,9 @@ async fn an_hour_becomes_a_file() {
             now - day,
             now + day,
             export::PART_ROWS,
-        );
-        let written = written.await;
+            &CancellationToken::new(),
+        )
+        .await;
         let written = written.unwrap();
         assert_eq!(written.rows, 2);
         let requests = server.received_requests().await.unwrap();
@@ -685,7 +701,7 @@ async fn an_hour_becomes_a_file() {
 async fn many_events_are_exported_in_parts() {
     let world = World::new().await;
     let server = MockServer::start().await;
-    s3(&server).await;
+    mock_s3(&server).await;
     let uuids: Vec<Uuid> = (0..5).map(|_| Uuid::new_v4()).collect();
     // Received in three different minutes: 2, 2 and 1.
     let rows = uuids.iter().enumerate().map(|(index, uuid)| {
@@ -709,7 +725,8 @@ async fn many_events_are_exported_in_parts() {
         let made = world.ok("POST", "batch_exports", new).await;
         let row = row(&world, made["id"].as_str().unwrap().parse().unwrap()).await;
         let before = server.received_requests().await.unwrap().len();
-        let written = export::write(&world.context, &row, hour(9), hour(10), 2).await;
+        let stop = CancellationToken::new();
+        let written = export::write(&world.context, &row, hour(9), hour(10), 2, &stop).await;
         assert_eq!(written.unwrap().rows, 5);
         let requests = server.received_requests().await.unwrap().split_off(before);
         let sent: Vec<_> = requests

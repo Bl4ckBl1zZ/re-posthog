@@ -355,7 +355,7 @@ fn prepare(
         let detail = "The address belongs to another server now. Enter the secrets again.";
         return Err(ApiError::invalid("inputs.url", detail));
     }
-    let checked = template.check(&new, context.config.allow_private_network);
+    let checked = template.check(&new, &context.config.network());
     let checked =
         checked.map_err(|(key, detail)| ApiError::invalid(&format!("inputs.{key}"), detail))?;
     Ok(checked
@@ -499,6 +499,7 @@ async fn update(
              disabled_reason = CASE WHEN $7 IS NULL THEN disabled_reason END,
              failures = CASE WHEN $8 THEN 0 ELSE failures END,
              failing_since = CASE WHEN $8 THEN NULL ELSE failing_since END,
+             paused_until = CASE WHEN $8 OR $9 THEN NULL ELSE paused_until END,
              updated_at = now()
          WHERE id = $1",
     )
@@ -510,6 +511,8 @@ async fn update(
     .bind(change.filters.map(Value::from))
     .bind(change.enabled)
     .bind(is_switched_on)
+    // It can be another address now.
+    .bind(fields.contains(&"inputs"))
     .execute(&mut *transaction)
     .await?;
     if is_switched_on {

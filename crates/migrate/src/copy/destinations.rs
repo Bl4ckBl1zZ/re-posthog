@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use app_core::network::Network;
 use app_destinations::filters::Filter;
 use app_destinations::templates;
 use serde_json::{Map, Value, json};
@@ -301,7 +302,12 @@ fn convert(old: &Old, given: &Map<String, Value>) -> Option<Converted> {
     let mut all = made.inputs.clone();
     all.extend(made.secret.clone());
     // Whether private addresses are allowed is a setting that sending looks at.
-    if made.problem.is_none() && template.check(&all, true).is_err() {
+    // Which addresses may be called is a setting of the new server, checked when it sends.
+    let network = Network {
+        any: true,
+        ..Network::default()
+    };
+    if made.problem.is_none() && template.check(&all, &network).is_err() {
         made.problem = Some(UNKNOWN);
     }
     if made.problem.is_none() {
