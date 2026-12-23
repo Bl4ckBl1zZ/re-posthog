@@ -1,4 +1,4 @@
-import { Tags } from 'lucide-react'
+import { Tags, TriangleAlert } from 'lucide-react'
 
 import type { FeatureNav } from '@/app/nav'
 
@@ -11,6 +11,14 @@ export const nav: FeatureNav = {
       to: '/project/$teamId/data-management/events',
       icon: Tags,
       keywords: 'data management events properties taxonomy schema',
+    },
+  ],
+  commands: [
+    {
+      label: 'Ingestion warnings',
+      to: '/project/$teamId/data-management/ingestion-warnings',
+      icon: TriangleAlert,
+      keywords: 'data management problems lost dropped events merge',
     },
   ],
 }

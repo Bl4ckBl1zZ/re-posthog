@@ -83,10 +83,12 @@ export function ExplorePage() {
   }
   const wanted: EventFilters = {
     event: search.event ?? null,
+    action: search.action ?? null,
     properties: search.filters ?? [],
     range,
     withoutTests: search.without_tests ?? false,
-    oldestFirst: search.oldest_first ?? false,
+    sort: search.sort ?? null,
+    ascending: search.ascending ?? false,
   }
   const { rows, error, isLoading, more } = useEvents(team.id, wanted, columns)
   const open = useMemo(() => parseKey(search.open), [search.open])
@@ -102,9 +104,11 @@ export function ExplorePage() {
       sortValue: ({ timestamp }) => timestamp,
     },
     ...columns.map((column, index): Column<EventRow> => ({
-      id: `${index} ${column}`,
+      id: column,
       header: titleOf(column),
       width: codeOf(column).startsWith('coalesce') ? '20rem' : '13rem',
+      // The server sorts. This only makes the title a button.
+      sortValue: ({ values }) => toText(values[index]),
       cell: ({ values }) => <Cell value={values[index]} isName={codeOf(column) === 'event'} />,
     })),
   ]
@@ -130,10 +134,19 @@ export function ExplorePage() {
           <div className="w-56">
             <EventPicker
               teamId={team.id}
-              aria-label="Event"
-              onlyEvents
-              value={{ type: 'event', event: wanted.event }}
-              onChange={(entity) => entity.type === 'event' && change({ event: entity.event ?? undefined })}
+              aria-label="Event or action"
+              value={
+                wanted.action === null
+                  ? { type: 'event', event: wanted.event }
+                  : { type: 'action', id: wanted.action, name: search.action_name ?? `Action ${wanted.action}` }
+              }
+              onChange={(entity) =>
+                change(
+                  entity.type === 'event'
+                    ? { event: entity.event ?? undefined, action: undefined, action_name: undefined }
+                    : { event: undefined, action: entity.id, action_name: entity.name },
+                )
+              }
             />
           </div>
           <DateRangePicker
@@ -174,8 +187,14 @@ export function ExplorePage() {
             rowKey={({ uuid }) => uuid}
             height="calc(100dvh - 20rem)"
             selectedKey={open?.uuid ?? null}
-            sort={{ column: 'time', descending: !wanted.oldestFirst }}
-            onSortChange={({ descending }) => change({ oldest_first: descending ? undefined : true })}
+            sort={{ column: wanted.sort ?? 'time', descending: !wanted.ascending }}
+            onSortChange={({ column, descending }) => {
+              const sort = column === 'time' ? undefined : column
+              // The newest first is what people want of the time, and A to Z of everything else.
+              const isNew = sort !== search.sort
+              const ascending = isNew ? sort !== undefined : !descending
+              change({ sort, ascending: ascending || undefined })
+            }}
             rowLink={(row) => ({
               to: '/project/$teamId/activity/explore',
               params: { teamId: team.id },

@@ -406,8 +406,13 @@ async fn events_query() {
         ),
         (json!({"where": ["event ="]}), "In `where`, `event =`: "),
         (
-            json!({"actionId": 3}),
-            "`actionId` is not supported in an EventsQuery.",
+            json!({"actionSteps": []}),
+            "`actionSteps` is not supported in an EventsQuery.",
+        ),
+        (json!({"actionId": 3}), "There is no such action."),
+        (
+            json!({"actionId": "x"}),
+            "`actionId` must be a number.",
         ),
         (
             json!({"personId": "x"}),
@@ -419,6 +424,21 @@ async fn events_query() {
         let error = detail(run(more.clone()).await.unwrap_err());
         assert!(error.starts_with(expected), "{more}: {error}");
     }
+    let action: i64 = sqlx::query_scalar(
+        "INSERT INTO actions (project_id, name, steps) \
+         VALUES ($1, 'Bought', '[{\"event\": \"purchase\"}]') RETURNING id",
+    )
+    .bind(team.project_id)
+    .fetch_one(&context.postgres)
+    .await
+    .unwrap();
+    for id in [json!(action), json!(action.to_string())] {
+        let answer = run(json!({ "actionId": id })).await.unwrap();
+        assert_eq!(answer.results, json!([["purchase"]]));
+    }
+    let person = json!({"select": ["event"], "orderBy": ["person_display_name -- Person DESC"]});
+    let answer = run(person).await.unwrap();
+    assert_eq!(answer.results, json!([["purchase"], ["$pageview"]]));
     // `dStart` is the start of today, not this time of it.
     let now = chrono::Utc::now().format("%F %T").to_string();
     let today = event(team.id, "today", "u3", &now, json!({}));

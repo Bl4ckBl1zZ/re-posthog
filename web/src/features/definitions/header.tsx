@@ -6,6 +6,7 @@ import { PageHeader } from '@/components/page'
 const PAGES = [
   { to: '/project/$teamId/data-management/events', label: 'Events' },
   { to: '/project/$teamId/data-management/properties', label: 'Properties' },
+  { to: '/project/$teamId/data-management/ingestion-warnings', label: 'Ingestion warnings' },
 ] as const
 
 export function DefinitionsHeader() {
