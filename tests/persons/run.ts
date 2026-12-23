@@ -1,6 +1,6 @@
 // How long people wait on the pages of persons and groups in a large project, and if the
 // jobs and the outbox keep up, while events with $identify arrive.
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { app, finish, quick } from "../../tools/test/lib/options.ts";
@@ -47,6 +47,14 @@ try {
   const sizes = await stack.sql(`SELECT relname || ' ' || pg_size_pretty(pg_total_relation_size(oid)) FROM pg_class
     WHERE relname IN ('persons', 'person_distinct_ids', 'groups') ORDER BY 1;`);
   say(`Postgres: ${sizes.trim().replaceAll("\n", ", ")}`);
+
+  // An update of a server with this many persons waits for it.
+  const search = readFileSync(new URL("../../migrations/postgres/0033_person_search.sql", import.meta.url), "utf8");
+  await stack.sql("ALTER TABLE persons DROP COLUMN search;");
+  const updating = Date.now();
+  await stack.sql(search);
+  say(`migration of the search: ${((Date.now() - updating) / 1000).toFixed(0)} s`);
+  await stack.sql("VACUUM ANALYZE persons;");
 
   const headers = { authorization: `Bearer ${accounts.apiKey}`, "content-type": "application/json" };
   const base = `${stack.directUrl}/api/projects/${team.id}`;

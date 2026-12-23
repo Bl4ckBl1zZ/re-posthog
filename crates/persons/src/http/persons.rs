@@ -227,8 +227,7 @@ async fn filtered(
 /// is fast if few persons have the term. Otherwise the newest persons with it are found
 /// soon by reading them in order.
 const BY_INDEX: &str = begin_search!("300ms");
-const NEWEST_FIRST: &str =
-    begin_search!("500ms", "enable_bitmapscan = off", "enable_sort = off");
+const NEWEST_FIRST: &str = begin_search!("500ms", "enable_bitmapscan = off", "enable_sort = off");
 const PATIENT: &str = begin_search!("20s");
 
 /// The index has groups of three letters or digits.

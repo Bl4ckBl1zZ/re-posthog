@@ -411,8 +411,8 @@ async fn stored_events() {
     let api = Api::new().await;
     let (team, other) = (api.team.id, api.other.id);
     api.sql(
-        "INSERT INTO persons (team_id, uuid, properties, version)
-             VALUES ($T, '0197c5a0-0000-7000-8000-0000000000aa', '{\"email\": \"a@example.com\", \"age\": 5}', 1);
+        "INSERT INTO persons (team_id, uuid, properties, version, created_at)
+             VALUES ($T, '0197c5a0-0000-7000-8000-0000000000aa', '{\"email\": \"a@example.com\", \"age\": 5}', 1, now());
          INSERT INTO person_distinct_ids (team_id, distinct_id, person_id, version)
              SELECT team_id, 'it''s a', id, 1 FROM persons WHERE team_id = $T",
     )
@@ -443,7 +443,9 @@ async fn stored_events() {
     insert.insert(rows.join("\n").into(), None).await.unwrap();
     let numbers = |page: &Value| -> Vec<i64> {
         let events = page["results"].as_array().unwrap().iter();
-        events.map(|event| event["properties"]["n"].as_i64().unwrap()).collect()
+        events
+            .map(|event| event["properties"]["n"].as_i64().unwrap())
+            .collect()
     };
     let id = {
         let sql = "SELECT id FROM persons WHERE team_id = $1";
@@ -481,14 +483,25 @@ async fn stored_events() {
     }
     assert_eq!(seen, [1, 3, 2, 4, 5]);
 
-    let one = api.get(&format!("events/{}/?include_person=true", uuid(1))).await;
-    assert_eq!((&one["id"], &one["event"]), (&json!(uuid(1)), &json!("odd")));
+    let one = api
+        .get(&format!("events/{}/?include_person=true", uuid(1)))
+        .await;
+    assert_eq!(
+        (&one["id"], &one["event"]),
+        (&json!(uuid(1)), &json!("odd"))
+    );
     assert_eq!(
         one["person"],
         json!({"is_identified": false, "distinct_ids": ["it's a"], "properties": {"email": "a@example.com"}})
     );
     assert_eq!(one["elements"][0]["href"], "/");
-    assert!(one["timestamp"].as_str().unwrap().ends_with(".250000+00:00"), "{one}");
+    assert!(
+        one["timestamp"]
+            .as_str()
+            .unwrap()
+            .ends_with(".250000+00:00"),
+        "{one}"
+    );
     let bare = api.get(&format!("events/{}", uuid(5))).await;
     assert_eq!(bare["person"], Value::Null);
 
@@ -506,5 +519,6 @@ async fn stored_events() {
         assert_eq!(status, expected, "{path}: {body}");
     }
     api.denied("GET", "events", Value::Null).await;
-    api.denied("GET", &format!("events/{}", uuid(1)), Value::Null).await;
+    api.denied("GET", &format!("events/{}", uuid(1)), Value::Null)
+        .await;
 }

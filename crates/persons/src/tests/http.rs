@@ -130,7 +130,10 @@ async fn access() {
         (false, get("persons/deletion_status"), 200),
         (
             false,
-            post("persons/batch_by_distinct_ids", json!({"distinct_ids": ["p"]})),
+            post(
+                "persons/batch_by_distinct_ids",
+                json!({"distinct_ids": ["p"]}),
+            ),
             200,
         ),
         (
@@ -281,7 +284,7 @@ async fn access() {
                 .count()
         })
         .sum();
-    assert_eq!(documented, 16);
+    assert_eq!(documented, 19);
     api.setup.finish().await;
 }
 
@@ -495,7 +498,10 @@ async fn deletion() {
     assert_eq!(api.setup.number(deletions).await, 1);
 
     let gone = api.get("persons/deletion_status/?status=pending").await;
-    assert_eq!((&gone["count"], &gone["results"][0]["person_uuid"]), (&json!(1), &json!(api.uuid("b"))));
+    assert_eq!(
+        (&gone["count"], &gone["results"][0]["person_uuid"]),
+        (&json!(1), &json!(api.uuid("b")))
+    );
     assert_eq!(gone["results"][0]["status"], "pending");
     for (query, count) in [
         ("status=completed".to_owned(), 0),
@@ -505,19 +511,27 @@ async fn deletion() {
         let found = api.get(&format!("persons/deletion_status?{query}")).await;
         assert_eq!(found["count"], count, "{query}");
     }
-    assert_eq!(api.call(get("persons/deletion_status?status=x")).await.0, 400);
+    assert_eq!(
+        api.call(get("persons/deletion_status?status=x")).await.0,
+        400
+    );
 
     let (c, d) = (api.uuid("c").to_string(), api.uuid("d").to_string());
     let ids = json!({"distinct_ids": ["c", "d", "nobody"]});
     let (_, found) = api.call(post("persons/batch_by_distinct_ids/", ids)).await;
     let found = found["results"].as_object().unwrap();
     assert_eq!(found.len(), 2);
-    assert_eq!((&found["c"]["uuid"], &found["d"]["uuid"]), (&json!(c), &json!(d)));
+    assert_eq!(
+        (&found["c"]["uuid"], &found["d"]["uuid"]),
+        (&json!(c), &json!(d))
+    );
     let ids = json!({"uuids": [c, api.uuid("nobody")]});
     let (_, found) = api.call(post("persons/batch_by_uuids/", ids)).await;
     assert_eq!(found["results"].as_object().unwrap().len(), 1);
     assert_eq!(found["results"][&c]["distinct_ids"], json!(["c"]));
-    let (status, _) = api.call(post("persons/batch_by_uuids", json!({"uuids": ["x"]}))).await;
+    let (status, _) = api
+        .call(post("persons/batch_by_uuids", json!({"uuids": ["x"]})))
+        .await;
     assert_eq!(status, 400);
 
     let id = api.get(&path("c")).await["id"].clone();

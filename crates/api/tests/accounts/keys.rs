@@ -236,14 +236,27 @@ async fn other_addresses_of_posthog() {
         server.get(who, &path).await.expect(200);
     }
     // PostHog's documentation has this address.
-    for path in [format!("/api/projects/{team}/query/"), "/api/projects/@current/query/".into()] {
+    for path in [
+        format!("/api/projects/{team}/query/"),
+        "/api/projects/@current/query/".into(),
+    ] {
         let reply = server.post(who, &path, json!({})).await;
-        assert!([400, 422].contains(&reply.status.as_u16()), "{path}: {}", reply.status);
+        assert!(
+            [400, 422].contains(&reply.status.as_u16()),
+            "{path}: {}",
+            reply.status
+        );
     }
     let nobody = As::Key(format!("phx_{}", random()));
     for path in ["/api/person/", "/api/projects/@current/persons/"] {
         server.get(&nobody, path).await.expect(401);
     }
-    server.get(who, "/api/environments/-1/persons/").await.expect(404);
-    server.get(who, &format!("/api/environments/{team}/nothing/")).await.expect(404);
+    server
+        .get(who, "/api/environments/-1/persons/")
+        .await
+        .expect(404);
+    server
+        .get(who, &format!("/api/environments/{team}/nothing/"))
+        .await
+        .expect(404);
 }

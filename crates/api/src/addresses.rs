@@ -17,8 +17,11 @@ use tower::{Layer, ServiceExt};
 
 use crate::web;
 
-const WITHOUT_TEAM: [(&str, &str); 3] =
-    [("event", "events"), ("person", "persons"), ("cohort", "cohorts")];
+const WITHOUT_TEAM: [(&str, &str); 3] = [
+    ("event", "events"),
+    ("person", "persons"),
+    ("cohort", "cohorts"),
+];
 
 /// What comes after the id if the endpoint itself knows `@current`. In some of them it
 /// is another id: that of the project.
@@ -109,23 +112,39 @@ mod tests {
     #[test]
     fn finds_the_other_address() {
         for (path, expected) in [
-            ("/api/projects/1/query/?a=b", Some("/api/environments/1/query/?a=b")),
-            ("/api/environments/1/persons/x/", Some("/api/projects/1/persons/x/")),
+            (
+                "/api/projects/1/query/?a=b",
+                Some("/api/environments/1/query/?a=b"),
+            ),
+            (
+                "/api/environments/1/persons/x/",
+                Some("/api/projects/1/persons/x/"),
+            ),
             ("/api/environments/1/", None),
             ("/api/environments/1", None),
             ("/api/organizations/1/x", None),
             ("/projects/1/x", None),
         ] {
             let uri = path.parse().ok().and_then(|uri| other(&uri));
-            assert_eq!(uri.map(|uri| uri.to_string()).as_deref(), expected, "{path}");
+            assert_eq!(
+                uri.map(|uri| uri.to_string()).as_deref(),
+                expected,
+                "{path}"
+            );
         }
         for (path, expected) in [
             ("/api/event/", Some(("projects", "events/"))),
             ("/api/event", Some(("projects", "events/"))),
             ("/api/person/5/", Some(("projects", "persons/5/"))),
             ("/api/events/", None),
-            ("/api/projects/@current/persons/", Some(("projects", "persons/"))),
-            ("/api/environments/%40current/query/", Some(("environments", "query/"))),
+            (
+                "/api/projects/@current/persons/",
+                Some(("projects", "persons/")),
+            ),
+            (
+                "/api/environments/%40current/query/",
+                Some(("environments", "query/")),
+            ),
             ("/api/projects/@current/", None),
             ("/api/projects/@current/activity_log/", None),
             ("/api/projects/1/persons/", None),

@@ -375,6 +375,7 @@ dependencies = [
  "axum",
  "chrono",
  "http-body-util",
+ "reqwest",
  "serde",
  "serde_json",
  "sqlx",

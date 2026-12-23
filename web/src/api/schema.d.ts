@@ -2039,6 +2039,23 @@ export interface paths {
         patch: operations["updateEventDefinition"];
         trace?: never;
     };
+    "/api/projects/{team_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Events, newest first. Kept for scripts: the query endpoint can do more. */
+        get: operations["listStoredEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/events/values": {
         parameters: {
             query?: never;
@@ -2048,6 +2065,23 @@ export interface paths {
         };
         /** Values of the last seven days. */
         get: operations["listEventPropertyValues"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/events/{uuid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One event by its uuid. */
+        get: operations["getStoredEvent"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2924,6 +2958,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/persons/batch_by_distinct_ids": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The persons of many distinct ids. */
+        post: operations["getPersonsByDistinctIds"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/persons/batch_by_uuids": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Many persons at once. */
+        post: operations["getPersonsByUuids"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/persons/bulk_delete": {
         parameters: {
             query?: never;
@@ -2935,6 +3003,23 @@ export interface paths {
         put?: never;
         /** Deletes many persons at once. Unknown ones are ignored. */
         post: operations["deletePersons"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/persons/deletion_status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** How far the deletion of events is, newest first. */
+        get: operations["listPersonDeletions"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4386,6 +4471,20 @@ export interface components {
         DeleteAlertDestinations: {
             destination_ids: string[];
         };
+        /** @description A person whose events someone asked to delete. */
+        Deletion: {
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description When the events were gone.
+             */
+            delete_verified_at?: string | null;
+            /** Format: uuid */
+            person_uuid: string;
+            /** @description `pending` or `completed`. */
+            status: string;
+        };
         /** @description Deliveries of the last 24 hours. */
         DeliveryCounts: {
             /** Format: int64 */
@@ -4488,6 +4587,10 @@ export interface components {
             /** Format: int64 */
             total_bytes: number;
         };
+        DistinctIds: {
+            /** @description The first 200 count. */
+            distinct_ids?: string[];
+        };
         Download: {
             /** @description Works for an hour. */
             url: string;
@@ -4539,6 +4642,24 @@ export interface components {
             new: string;
             /** @description Must be there exactly once. */
             old: string;
+        };
+        /** @description What was clicked, or an element around it. */
+        Element: {
+            attr_class?: string[] | null;
+            attr_id?: string | null;
+            attributes: {
+                [key: string]: unknown;
+            };
+            /** @description Always null. */
+            event?: string | null;
+            href?: string | null;
+            /** Format: int64 */
+            nth_child?: number | null;
+            /** Format: int64 */
+            nth_of_type?: number | null;
+            order: number;
+            tag_name?: string | null;
+            text?: string | null;
         };
         Ending: {
             /**
@@ -4702,6 +4823,15 @@ export interface components {
         EventPage: {
             has_more: boolean;
             results: components["schemas"]["EventRow"][];
+        };
+        EventPerson: {
+            /** @description Only one of them. */
+            distinct_ids: string[];
+            is_identified: boolean;
+            /** @description Only `email`, `name` and `username`. */
+            properties: {
+                [key: string]: unknown;
+            };
         };
         EventQuery: {
             /**
@@ -5925,6 +6055,27 @@ export interface components {
             }[];
         };
         /** @description One page of a list. */
+        Page_Deletion: {
+            /** Format: int64 */
+            count: number;
+            /** @description Address of the next page. */
+            next?: string | null;
+            previous?: string | null;
+            results: {
+                /** Format: date-time */
+                created_at: string;
+                /**
+                 * Format: date-time
+                 * @description When the events were gone.
+                 */
+                delete_verified_at?: string | null;
+                /** Format: uuid */
+                person_uuid: string;
+                /** @description `pending` or `completed`. */
+                status: string;
+            }[];
+        };
+        /** @description One page of a list. */
         Page_EarlyAccessFeature: {
             /** Format: int64 */
             count: number;
@@ -6469,6 +6620,12 @@ export interface components {
             scopes: string[];
             /** @description The key itself, only in the answer that creates it. */
             value?: string | null;
+        };
+        /** @description Persons by what was asked for. Unknown ones are missing. */
+        PersonsByKey: {
+            results: {
+                [key: string]: components["schemas"]["Person"];
+            };
         };
         Playlist: {
             /** Format: date-time */
@@ -7098,6 +7255,24 @@ export interface components {
         };
         /** @enum {string} */
         Status: "active" | "resolved" | "suppressed";
+        StoredEvent: {
+            distinct_id: string;
+            elements: components["schemas"]["Element"][];
+            elements_chain: string;
+            event: string;
+            id: string;
+            person?: components["schemas"]["EventPerson"] | null;
+            properties: {
+                [key: string]: unknown;
+            };
+            /** @description In UTC. */
+            timestamp: string;
+        };
+        StoredEvents: {
+            /** @description Address of the next page. */
+            next?: string | null;
+            results: components["schemas"]["StoredEvent"][];
+        };
         StoredFrame: {
             /** @description The frame as it is in the event. */
             contents: Record<string, never>;
@@ -7597,6 +7772,10 @@ export interface components {
             /** @description The first 100. */
             results: components["schemas"]["UsedIn"][];
             total: number;
+        };
+        Uuids: {
+            /** @description The first 200 count. */
+            uuids?: string[];
         };
         ValidateRequest: {
             /** @description The text is one expression about events, not a whole query. */
@@ -14283,6 +14462,81 @@ export interface operations {
             };
         };
     };
+    listStoredEvents: {
+        parameters: {
+            query?: {
+                /** @description Only events with this name. */
+                event?: string;
+                /** @description Only events of this person: its uuid or id. */
+                person_id?: string;
+                distinct_id?: string;
+                /** @description Only events that match this action. */
+                action_id?: string;
+                /** @description Property filters as JSON, in the format of insights. */
+                properties?: string;
+                /** @description Only events before this time. In 5 seconds, if not given. */
+                before?: string;
+                /** @description Only events after this time. 24 hours before `before`, if not given. */
+                after?: string;
+                /** @description `["-timestamp"]` for the newest first, which is the default, or `["timestamp"]`. */
+                orderBy?: string;
+                /** @description 100 if not given, and at most 1,000. */
+                limit?: number;
+                /** @description At most 50,000. The address in `next` is faster. */
+                offset?: number;
+                /** @description Adds the person of each event. */
+                include_person?: boolean;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StoredEvents"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     listEventPropertyValues: {
         parameters: {
             query: {
@@ -14312,6 +14566,63 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getStoredEvent: {
+        parameters: {
+            query?: {
+                /** @description Adds the person of the event. */
+                include_person?: boolean;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StoredEvent"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16811,6 +17122,120 @@ export interface operations {
             };
         };
     };
+    getPersonsByDistinctIds: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DistinctIds"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonsByKey"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getPersonsByUuids: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Uuids"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonsByKey"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     deletePersons: {
         parameters: {
             query?: never;
@@ -16868,6 +17293,66 @@ export interface operations {
             };
             /** @description Try again */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listPersonDeletions: {
+        parameters: {
+            query?: {
+                /** @description `pending`, `completed` or `all`, which is the default. */
+                status?: string;
+                /** @description Only of this person. */
+                person_uuid?: string;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_Deletion"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

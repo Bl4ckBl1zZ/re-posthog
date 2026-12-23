@@ -137,7 +137,9 @@ fn time(text: &str) -> Option<DateTime<Utc>> {
         return Some(time.to_utc());
     }
     let formats = ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f"];
-    let mut times = formats.iter().map(|f| NaiveDateTime::parse_from_str(text, f));
+    let mut times = formats
+        .iter()
+        .map(|f| NaiveDateTime::parse_from_str(text, f));
     let time = times.find_map(Result::ok).or_else(|| {
         let date: NaiveDate = text.parse().ok()?;
         date.and_hms_opt(0, 0, 0)
@@ -239,8 +241,8 @@ fn property_filters(text: &str) -> Result<Value, ApiError> {
             _ => {}
         }
     }
-    let mut filters: Value = serde_json::from_str(text)
-        .map_err(|_| ApiError::invalid("properties", "Must be JSON."))?;
+    let mut filters: Value =
+        serde_json::from_str(text).map_err(|_| ApiError::invalid("properties", "Must be JSON."))?;
     clean(&mut filters);
     Ok(filters)
 }
@@ -259,7 +261,10 @@ pub async fn list(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let team = TeamId(team);
-    context.auth.team(&headers, team, Scope::read("query")).await?;
+    context
+        .auth
+        .team(&headers, team, Scope::read("query"))
+        .await?;
     let limit = number("limit", filters.limit.as_ref())?;
     let limit = limit.unwrap_or(100).min(MOST);
     let offset = number("offset", filters.offset.as_ref())?.unwrap_or(0);
@@ -345,7 +350,12 @@ pub async fn list(
 }
 
 /// The same request for another time.
-fn next_page(context: &Context, uri: &Uri, before: Option<String>, after: String) -> Option<String> {
+fn next_page(
+    context: &Context,
+    uri: &Uri,
+    before: Option<String>,
+    after: String,
+) -> Option<String> {
     let address = format!("{}{uri}", context.config.public_url.trim_end_matches('/'));
     let mut address: reqwest::Url = address.parse().ok()?;
     let pairs = address.query_pairs().into_owned();
@@ -379,7 +389,10 @@ pub async fn read_one(
     headers: HeaderMap,
 ) -> Result<Json<StoredEvent>, ApiError> {
     let team = TeamId(team);
-    context.auth.team(&headers, team, Scope::read("query")).await?;
+    context
+        .auth
+        .team(&headers, team, Scope::read("query"))
+        .await?;
     let uuid: Uuid = uuid.parse().map_err(|_| ApiError::Invalid {
         code: "invalid",
         detail: "Invalid UUID".into(),
@@ -410,7 +423,10 @@ fn elements(chain: &str) -> Vec<Element> {
     }
     parts.push(&chain[start..]);
     let parts = parts.into_iter().filter(|part| !part.is_empty());
-    parts.enumerate().map(|(order, part)| element(part, order)).collect()
+    parts
+        .enumerate()
+        .map(|(order, part)| element(part, order))
+        .collect()
 }
 
 fn element(text: &str, order: usize) -> Element {
@@ -473,7 +489,10 @@ mod tests {
                 "attr_class": ["big", "md:w-4"], "href": "/a b", "attr_id": null, "nth_child": 2,
                 "nth_of_type": null, "attributes": {"attr__data-x": "1;2"}, "order": 0})
         );
-        assert_eq!((found[1].tag_name.as_deref(), found[1].order), (Some("div"), 1));
+        assert_eq!(
+            (found[1].tag_name.as_deref(), found[1].order),
+            (Some("div"), 1)
+        );
         assert_eq!(elements(""), []);
         // Not closed: nothing is read past its end.
         assert_eq!(elements("a:text=\"x").len(), 1);
