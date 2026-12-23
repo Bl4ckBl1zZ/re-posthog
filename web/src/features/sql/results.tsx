@@ -1,7 +1,7 @@
 import { Download, Maximize2 } from 'lucide-react'
 import { type ReactNode, useMemo, useState } from 'react'
 
-import type { QueryAnswer, QueryRun } from '@/api/query'
+import type { QueryAnswer, QueryNode, QueryRun } from '@/api/query'
 import { saveCsv, saveJson } from '@/charts/core/save-rows'
 import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
@@ -13,6 +13,7 @@ import { MultiCombobox } from '@/components/combobox'
 import { SidePanel } from '@/components/side-panel'
 import { EmptyState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
+import { hasPersons, SaveAsCohort } from '@/features/cohorts/save-as-cohort'
 import { plural } from '@/lib/format'
 
 import { SqlCell } from './cell'
@@ -24,6 +25,9 @@ type Row = readonly unknown[]
 
 interface ResultsProps {
   run: QueryRun<Row[]>
+  teamId: number
+  /** What gave the result. */
+  query: QueryNode | undefined
   title: string
   timezone: string
   display: Display
@@ -45,7 +49,7 @@ const toObjects = (columns: readonly string[], rows: readonly Row[]) =>
   rows.map((row) => Object.fromEntries(columns.map((column, index) => [column, row[index]])))
 
 /** The answer to a query as a table or chart, with what can be done with it. */
-export function Results({ run, title, timezone, display, chart, onDisplay, onChart }: ResultsProps) {
+export function Results({ run, teamId, query, title, timezone, display, chart, onDisplay, onChart }: ResultsProps) {
   const { data } = run
   return (
     <section aria-label="Results" className="min-w-0 rounded-lg border border-line bg-surface">
@@ -56,6 +60,9 @@ export function Results({ run, title, timezone, display, chart, onDisplay, onCha
         <div className="w-36">
           <Select aria-label="Show as" options={DISPLAYS} value={display} onChange={onDisplay} />
         </div>
+        {data && query && data.results.length > 0 && hasPersons(data.columns ?? []) && (
+          <SaveAsCohort teamId={teamId} name={title} query={query} />
+        )}
         <Menu
           align="end"
           trigger={

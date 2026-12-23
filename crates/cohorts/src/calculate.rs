@@ -5,15 +5,17 @@
 //! begun keeps its version until the next calculation but one.
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::{ProjectId, TeamId};
 use app_core::jobs::{JobError, JobHandler, NewJob};
-use app_core::query::{Freshness, QueryRequest};
+use app_core::query::{Freshness, PERSON_COLUMNS, QueryRequest};
+use app_core::teams::Team;
 use app_query::engine::{QueryError, load_target};
-use app_query::execute::{Database, Limits, execute};
+use app_query::execute::{Database, Limits, RunError, each_row};
 use app_query::hogql::{Options, compile};
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -27,10 +29,16 @@ use crate::plan::{self, Known};
 
 const CALCULATE: &str = "cohort_calculate";
 const FILL: &str = "cohort_fill";
-/// Members that are read and written at once. The query runs again for the next ones.
-const PAGE: u32 = 250_000;
-/// Results of a query that can become members.
-pub const MAX_FILL: usize = 50_000;
+/// Members that are written at once.
+const PART: usize = 100_000;
+/// More would need too much memory here.
+const MAX_MEMBERS: usize = 5_000_000;
+/// Of the time of the database, for all cohorts that are only calculated again because
+/// time has passed: a quarter.
+const BUDGET: Duration = Duration::from_secs(900);
+/// How often the oldest ones are looked for. They wait in short lines, so that a cohort
+/// that somebody just changed has its turn soon.
+const TICK: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Deserialize)]
 struct Payload {
@@ -147,11 +155,11 @@ pub async fn calculate(context: &Context, team: TeamId, cohort: i64) -> Result<(
         return forget(context, team.id, cohort, i64::MAX).await;
     };
     let started = Instant::now();
-    let (version, visible): (i64, i64) = sqlx::query_as(
+    let (version, visible, found_fingerprint): (i64, i64, Option<i64>) = sqlx::query_as(
         "INSERT INTO cohort_calculations AS c (cohort_id, team_id, pending_version, started_at)
          VALUES ($1, $2, 1, now()) ON CONFLICT (cohort_id, team_id) DO UPDATE
          SET pending_version = greatest(c.version, c.pending_version) + 1, started_at = now()
-         RETURNING pending_version, version",
+         RETURNING pending_version, version, fingerprint",
     )
     .bind(cohort)
     .bind(team.id)
@@ -160,26 +168,45 @@ pub async fn calculate(context: &Context, team: TeamId, cohort: i64) -> Result<(
     .map_err(|error| retry(error.into()))?;
     let team_id = team.id;
     let result = match found.is_static {
-        true => copy(context, team_id, cohort, version).await,
-        false => search(context, team, cohort, version).await,
+        true => copy(context, team_id, cohort).await,
+        false => search(context, team, cohort).await,
     };
-    match result {
-        Ok(count) => {
+    let result = async {
+        let members = result?;
+        let fingerprint = fingerprint(&members);
+        let count = members.len() as i64;
+        // Often nobody came or went. Then the ones that are there stay.
+        let is_same = found_fingerprint == Some(fingerprint)
+            && visible > 0
+            && stored(context, team_id, cohort, visible).await? >= count;
+        if !is_same {
+            for part in members.chunks(PART) {
+                write(context, team_id, cohort, version, part).await?;
+            }
+        }
+        Ok::<_, Failure>((count, fingerprint, is_same))
+    };
+    match result.await {
+        Ok((count, fingerprint, is_same)) => {
             sqlx::query(
                 "UPDATE cohort_calculations SET version = $3, member_count = $4,
                      calculated_at = now(), started_at = NULL, duration_ms = $5, errors = 0,
-                     last_error = NULL, last_error_at = NULL
-                 WHERE cohort_id = $1 AND team_id = $2 AND version < $3",
+                     last_error = NULL, last_error_at = NULL, fingerprint = $6
+                 WHERE cohort_id = $1 AND team_id = $2 AND version <= $3",
             )
             .bind(cohort)
             .bind(team_id)
-            .bind(version)
+            .bind(if is_same { visible } else { version })
             .bind(count)
             .bind(i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX))
+            .bind(fingerprint)
             .execute(postgres)
             .await
             .map_err(|error| retry(error.into()))?;
-            forget(context, team_id, cohort, visible).await
+            match is_same {
+                true => Ok(()),
+                false => forget(context, team_id, cohort, visible).await,
+            }
         }
         Err(failure) => {
             let (text, error) = match failure {
@@ -191,12 +218,13 @@ pub async fn calculate(context: &Context, team: TeamId, cohort: i64) -> Result<(
             };
             sqlx::query(
                 "UPDATE cohort_calculations SET errors = errors + 1, last_error = $3,
-                     last_error_at = now(), started_at = NULL
+                     last_error_at = now(), started_at = NULL, duration_ms = $4
                  WHERE cohort_id = $1 AND team_id = $2",
             )
             .bind(cohort)
             .bind(team_id)
             .bind(text)
+            .bind(i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX))
             .execute(postgres)
             .await
             .map_err(|error| retry(error.into()))?;
@@ -214,75 +242,92 @@ pub async fn calculate(context: &Context, team: TeamId, cohort: i64) -> Result<(
     }
 }
 
-/// Finds the members of a dynamic cohort.
-async fn search(
-    context: &Context,
-    team: std::sync::Arc<app_core::teams::Team>,
-    cohort: i64,
-    version: i64,
-) -> Result<i64, Failure> {
+/// Changes when somebody comes or goes, whatever the order.
+fn fingerprint(members: &[Uuid]) -> i64 {
+    let mut all = 0_u64;
+    for id in members {
+        // A sum of the ids themselves would be the same for many groups.
+        let (high, low) = id.as_u64_pair();
+        let mut mixed = (high ^ low.rotate_left(32)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        mixed = (mixed ^ (mixed >> 29) ^ low).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        all = all.wrapping_add(mixed ^ (mixed >> 32));
+    }
+    all.cast_signed()
+}
+
+/// Finds the members of a dynamic cohort. People come first: the query uses one of the
+/// two processors and a third of the memory, and pauses while others run.
+async fn search(context: &Context, team: Arc<Team>, cohort: i64) -> Result<Vec<Uuid>, Failure> {
     let known = Known::load(&context.postgres, team.project_id).await?;
     let target = load_target(&context.postgres, &*context.persons, team).await?;
     let limits = Limits {
-        timeout: Duration::from_secs(290),
+        timeout: Duration::from_secs(295),
+        memory_bytes: 500_000_000,
+        spill_bytes: 200_000_000,
         read_rows: 20_000_000_000,
-        result_bytes: 30_000_000,
-        result_values: 3 * PAGE as usize,
+        result_bytes: 1_000_000_000,
+        threads: 1,
+        priority: 2,
         ..Limits::default()
     };
-    let mut count = 0;
-    let mut last = None;
-    loop {
-        let query = plan::members(&target, &known, cohort, last, PAGE).map_err(QueryError::from)?;
-        let options = Options {
-            max_limit: PAGE.into(),
-            ..Options::default()
-        };
-        let compiled = compile(&query, &target.environment, &options).map_err(QueryError::from)?;
-        let database = Database::of(context);
-        let rows = execute(&database, &compiled, target.environment.timezone, limits).await;
-        let rows = rows.map_err(|error| QueryError::from(std::sync::Arc::new(error)))?;
-        let ids = rows
-            .rows
-            .iter()
-            .filter_map(|row| row.first()?.as_str()?.parse().ok());
-        let ids: Vec<Uuid> = ids.collect();
-        if ids.len() != rows.rows.len() {
-            let detail = "a member of a cohort is not a uuid";
-            return Err(Failure::Later(ApiError::internal(detail)));
-        }
-        write(context, target.team.id, cohort, version, &ids).await?;
-        count += ids.len() as i64;
-        last = ids.last().copied();
-        if ids.len() < PAGE as usize {
-            return Ok(count);
-        }
+    let query = plan::members(&target, &known, cohort).map_err(QueryError::from)?;
+    let options = Options {
+        default_limit: MAX_MEMBERS as u64,
+        max_limit: MAX_MEMBERS as u64,
+        ..Options::default()
+    };
+    let compiled = compile(&query, &target.environment, &options).map_err(QueryError::from)?;
+    let mut members = vec![];
+    let read = |line: &[u8]| {
+        let (id,): (Uuid,) =
+            serde_json::from_slice(line).map_err(|error| RunError::Other(error.into()))?;
+        members.push(id);
+        Ok(())
+    };
+    let done = each_row(&Database::of(context), &compiled, limits, read).await;
+    done.map_err(|error| QueryError::from(Arc::new(error)))?;
+    match members.len() < MAX_MEMBERS {
+        true => Ok(members),
+        false => Err(Failure::Criteria(
+            "The cohort has 5,000,000 persons or more.".into(),
+        )),
     }
 }
 
-/// Copies the members of a static cohort from Postgres, where merges move them.
-async fn copy(context: &Context, team: TeamId, cohort: i64, version: i64) -> Result<i64, Failure> {
-    let mut count = 0;
-    let mut last = Uuid::nil();
-    loop {
-        let ids: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT person_uuid FROM static_cohort_members
-             WHERE cohort_id = $1 AND team_id = $2 AND person_uuid > $3
-             ORDER BY person_uuid LIMIT $4",
-        )
-        .bind(cohort)
-        .bind(team)
-        .bind(last)
-        .bind(i64::from(PAGE))
-        .fetch_all(&context.postgres)
-        .await?;
-        write(context, team, cohort, version, &ids).await?;
-        count += ids.len() as i64;
-        match ids.last() {
-            Some(id) if ids.len() == PAGE as usize => last = *id,
-            _ => return Ok(count),
-        }
+/// The members of a static cohort. Postgres has them, since merges move them there.
+async fn copy(context: &Context, team: TeamId, cohort: i64) -> Result<Vec<Uuid>, Failure> {
+    let members = sqlx::query_scalar(
+        "SELECT person_uuid FROM static_cohort_members WHERE cohort_id = $1 AND team_id = $2",
+    );
+    let members = members.bind(cohort).bind(team);
+    Ok(members.fetch_all(&context.postgres).await?)
+}
+
+/// How many members are there. Fewer than expected after a cohort was deleted and brought
+/// back, or with a backup from another time.
+async fn stored(
+    context: &Context,
+    team: TeamId,
+    cohort: i64,
+    version: i64,
+) -> Result<i64, app_core::clickhouse::Error> {
+    #[derive(Deserialize)]
+    struct Count {
+        count: String,
     }
+    let count = context.clickhouse.statement(
+        "SELECT toString(count()) AS count FROM cohort_members WHERE team_id = {team:Int64} \
+         AND cohort_id = {cohort:Int64} AND version = {version:UInt64}",
+    );
+    let count = count
+        .param("team", team)
+        .param("cohort", cohort)
+        .param("version", version);
+    let rows: Vec<Count> = count.rows().await?;
+    Ok(rows
+        .first()
+        .and_then(|row| row.count.parse().ok())
+        .unwrap_or(0))
 }
 
 async fn write(
@@ -410,62 +455,30 @@ fn source(mut query: &Value) -> &Value {
     query
 }
 
-/// The columns that can say who somebody is, the best one first.
-const COLUMNS: [(&str, Column); 6] = [
-    ("person_id", Column::Person),
-    ("actor_id", Column::Person),
-    ("id", Column::Person),
-    ("actor", Column::Person),
-    ("person", Column::Person),
-    ("distinct_id", Column::DistinctId),
-];
-
-async fn run(
-    context: &Context,
-    team: TeamId,
-    query: Value,
-) -> Result<(Vec<String>, Vec<Value>), ApiError> {
-    let request = QueryRequest {
-        query,
-        filters_override: None,
-        variables_override: None,
-        freshness: Freshness::Recalculate,
-    };
-    let answer = context.query.run(team, request).await?;
-    let rows = match answer.results {
-        Value::Array(rows) => rows,
-        _ => vec![],
-    };
-    Ok((answer.columns.unwrap_or_default(), rows))
-}
-
-fn best(columns: &[String]) -> Result<(usize, Column), ApiError> {
-    let place = |name: &str| columns.iter().position(|column| column == name);
-    let found = COLUMNS
-        .iter()
-        .find_map(|(name, kind)| Some((place(name)?, *kind)));
-    found.ok_or_else(|| {
-        let detail = "The query must have a column person_id or distinct_id.";
-        ApiError::invalid("query", detail)
-    })
-}
-
-/// The text of a SQL query around `query`. Its own limit counts.
-fn around(query: &Value, columns: &str, limit: usize) -> Value {
-    let mut outer = query.clone();
-    let text = query["query"].as_str().unwrap_or_default();
-    let text = text.trim().trim_end_matches(';');
-    outer["query"] = format!("SELECT {columns} FROM (\n{text}\n) LIMIT {limit}").into();
-    outer
-}
-
 /// Finds out before the cohort is made whether its query can work.
 pub async fn check_query(context: &Context, team: TeamId, query: &Value) -> Result<(), ApiError> {
     let query = source(query);
     match query["kind"].as_str() {
         Some("HogQLQuery") => {
-            let (columns, _) = run(context, team, around(query, "*", 0)).await?;
-            best(&columns).map(drop)
+            let mut outer = query.clone();
+            let text = query["query"].as_str().unwrap_or_default();
+            let text = text.trim().trim_end_matches(';');
+            outer["query"] = format!("SELECT * FROM (\n{text}\n) LIMIT 0").into();
+            let request = QueryRequest {
+                query: outer,
+                filters_override: None,
+                variables_override: None,
+                freshness: Freshness::Recalculate,
+            };
+            let columns = context.query.run(team, request).await?.columns;
+            let columns = columns.unwrap_or_default();
+            match columns.iter().any(|name| PERSON_COLUMNS.contains(&&**name)) {
+                true => Ok(()),
+                false => Err(ApiError::invalid(
+                    "query",
+                    "The query must have a column person_id or distinct_id.",
+                )),
+            }
         }
         Some("ActorsQuery") => Ok(()),
         _ => {
@@ -476,34 +489,13 @@ pub async fn check_query(context: &Context, team: TeamId, query: &Value) -> Resu
 }
 
 async fn persons_of(context: &Context, team: TeamId, query: &Value) -> Result<Ids, ApiError> {
-    let query = source(query);
-    let (columns, rows) = match query["kind"].as_str() {
-        Some("HogQLQuery") => {
-            let (columns, _) = run(context, team, around(query, "*", 0)).await?;
-            let (place, _) = best(&columns)?;
-            let column = format!("DISTINCT {}", columns[place]);
-            run(context, team, around(query, &column, MAX_FILL)).await?
-        }
-        _ => {
-            let mut query = query.clone();
-            query["limit"] = MAX_FILL.into();
-            run(context, team, query).await?
-        }
-    };
-    if rows.len() >= MAX_FILL {
-        let detail = "The query has 50,000 results or more. Make several cohorts.";
-        return Err(ApiError::invalid("query", detail));
-    }
-    let (place, column) = best(&columns)?;
-    let ids = rows.iter().filter_map(|row| {
-        let value = &row[place];
-        let id = [value, &value["id"], &value["uuid"]];
-        let mut id = id.into_iter().filter_map(Value::as_str);
-        id.next().map(str::to_owned)
-    });
+    let people = context.query.people(team, source(query)).await?;
     Ok(Ids {
-        column,
-        ids: ids.collect(),
+        column: match people.are_distinct_ids {
+            true => Column::DistinctId,
+            false => Column::Person,
+        },
+        ids: people.ids,
     })
 }
 
@@ -517,12 +509,11 @@ impl JobHandler for Schedule {
     }
 
     fn every(&self) -> Option<Duration> {
-        Some(Duration::from_secs(600))
+        Some(TICK)
     }
 
-    /// Each cohort once in an hour, or less often if that takes long, so that all of them
-    /// together need only a small part of the database's time. Broken ones wait longer
-    /// each time.
+    /// The oldest first, each at most once in an hour, and all of them within the budget.
+    /// Broken ones wait longer each time.
     async fn run(
         &self,
         context: &Context,
@@ -530,25 +521,43 @@ impl JobHandler for Schedule {
         _stop: CancellationToken,
     ) -> Result<(), JobError> {
         let error = |error: sqlx::Error| retry(error.into());
+        // What is done counts for an hour. What fails has taken time too.
+        let spent: i64 = sqlx::query_scalar(
+            "SELECT coalesce(sum(duration_ms), 0)::bigint FROM cohort_calculations
+             WHERE greatest(calculated_at, last_error_at) > now() - interval '1 hour'",
+        )
+        .fetch_one(&context.postgres)
+        .await
+        .map_err(error)?;
+        let mut left = BUDGET.as_millis() as i64 - spent;
         // Members of static cohorts change when persons are merged or deleted.
-        let due: Vec<(i64, i64)> = sqlx::query_as(
-            "SELECT c.id, t.id FROM cohorts c JOIN teams t ON t.project_id = c.project_id
+        let due: Vec<(i64, i64, i64)> = sqlx::query_as(
+            "SELECT c.id, t.id, coalesce(k.duration_ms, 1000) FROM cohorts c
+             JOIN teams t ON t.project_id = c.project_id
              LEFT JOIN cohort_calculations k ON k.cohort_id = c.id AND k.team_id = t.id
              CROSS JOIN LATERAL (
                  SELECT greatest(k.calculated_at, k.last_error_at, k.started_at) AS last
              ) AS tried
              WHERE c.deleted_at IS NULL AND (NOT c.is_static OR k.version > 0)
+                 -- New ones have a job of their own already.
+                 AND (tried.last IS NOT NULL OR c.created_at < now() - interval '10 minutes')
                  AND (tried.last IS NULL OR tried.last < now() - greatest(
                      interval '1 hour',
-                     coalesce(k.duration_ms, 0) * 50 * interval '1 millisecond',
                      CASE WHEN k.errors > 0
                          THEN interval '30 minutes' * (2 ^ least(k.errors, 8)) END))
-             ORDER BY tried.last NULLS FIRST, c.id LIMIT 500",
+             ORDER BY tried.last NULLS FIRST, c.id LIMIT 100",
         )
         .fetch_all(&context.postgres)
         .await
         .map_err(error)?;
-        for (cohort, team) in due {
+        // About as much as fits until the next look, but at least one.
+        let mut now = TICK.as_millis() as i64 / 2;
+        for (cohort, team, duration) in due {
+            if left <= 0 || now <= 0 {
+                break;
+            }
+            left -= duration;
+            now -= duration;
             let job = calculation(cohort, TeamId(team));
             context.jobs.enqueue(job).await.map_err(retry)?;
         }

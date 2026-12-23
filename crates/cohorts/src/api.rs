@@ -281,7 +281,7 @@ async fn check_filters(
     criteria::read(filters).map_err(wrong)?;
     known.replace(id, name, filters.clone());
     let target = load_target(&context.postgres, &*context.persons, access.team.clone()).await?;
-    let query = plan::members(&target, known, id, None, 1)
+    let query = plan::members(&target, known, id)
         .and_then(|query| compile(&query, &target.environment, &Options::default()));
     query.map(drop).map_err(|error| wrong(error.describe("")))?;
     check_patterns(context, filters).await

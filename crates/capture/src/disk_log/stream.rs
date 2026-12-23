@@ -220,6 +220,8 @@ pub(super) struct Shared {
     pub counters: Counters,
     /// Held while deleting, so that files go away in order.
     pub deleting: Mutex<()>,
+    /// Held while the directory is synced, until a failure is noted.
+    pub syncing_dir: Mutex<()>,
 }
 
 /// Where a read continues.
@@ -236,7 +238,14 @@ impl Shared {
         lock(&self.state)
     }
 
+    /// The writer and the keeper both do this, with one handle, and an error is reported
+    /// only once. So whoever comes after the one that got it must fail too: a name that
+    /// it added may be lost, although its own sync works.
     pub fn sync_dir(&self) -> io::Result<()> {
+        let _syncing = lock(&self.syncing_dir);
+        if let Some(why) = self.failure.get() {
+            return Err(io::Error::other(why.to_owned()));
+        }
         let result = self.dir.sync();
         if let Err(error) = &result {
             self.failure.set("sync of a log directory failed", error);

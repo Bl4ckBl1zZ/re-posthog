@@ -41,4 +41,4 @@ Different from PostHog:
 ## Static cohorts
 
 Members come from a CSV file, a list of person uuids, or a query with a column `person_id` or `distinct_id`
-(at most 50,000 results). A file is up to 20 MB or 1,000,000 rows.
+(under 1,000,000 persons), or the persons of an insight (`ActorsQuery`). "Save as cohort" makes both. A file is up to 20 MB or 1,000,000 rows.
