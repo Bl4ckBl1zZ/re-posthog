@@ -20,7 +20,6 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::actions;
 use crate::dates::{Clock, DateRange};
 use crate::events_query::EventsQuery;
 use crate::execute::{Database, Limits, Rows, RunError, count_values, fetch};
@@ -102,14 +101,6 @@ impl Target {
             Scope::Session => View::Sessions,
         };
         hogql::qualify(&mut condition, view, table, &self.environment);
-        Ok(condition)
-    }
-
-    /// The events of an action, from its `steps`, in the table that the query calls
-    /// `table`.
-    pub fn action(&self, table: &str, steps: &Value) -> Result<ast::Expr, hogql::Error> {
-        let mut condition = actions::steps(steps, &self.rules())?;
-        hogql::qualify(&mut condition, View::Events, table, &self.environment);
         Ok(condition)
     }
 

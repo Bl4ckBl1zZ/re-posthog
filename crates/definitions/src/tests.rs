@@ -295,61 +295,6 @@ async fn values() {
 }
 
 #[tokio::test]
-async fn actions() {
-    let api = Api::new().await;
-    let steps = json!([{"event": "$autocapture", "selector": "a.buy > span", "text": "Buy",
-        "text_matching": "contains"}, {"event": "$pageview", "url": "/pay",
-        "properties": [{"key": "$browser", "value": "Chrome", "type": "event"}]}]);
-    let new = json!({"name": " Buys ", "steps": steps, "tags": ["B", "a"]});
-    api.denied("POST", "actions", new.clone()).await;
-    let (status, action) = api.call("POST", "actions/", new.clone()).await;
-    assert_eq!(
-        (status, &action["name"], &action["tags"]),
-        (201, &json!("Buys"), &json!(["a", "b"]))
-    );
-    assert_eq!(action["steps"], steps);
-    let (status, error) = api.call("POST", "actions", new).await;
-    assert_eq!((status, &error["code"]), (400, &json!("unique")));
-    for wrong in [
-        json!({"name": ""}),
-        json!({}),
-        json!({"name": "x", "steps": [{"event": "$autocapture", "selector": "a:hover"}]}),
-        json!({"name": "x", "steps": [{"url": "a", "url_matching": "like"}]}),
-        json!({"name": "x", "steps": [{"properties": [{"key": "a", "value": 1, "operator": "?"}]}]}),
-        json!({"name": "x", "steps": 5}),
-    ] {
-        assert_eq!(
-            api.call("POST", "actions", wrong.clone()).await.0,
-            400,
-            "{wrong}"
-        );
-    }
-    let path = format!("actions/{}", action["id"]);
-    let pin = json!({"pinned_at": "2026-01-01T00:00:00Z", "description": "All buys"});
-    assert_eq!(api.call("PATCH", &path, pin).await.0, 200);
-    let (status, copy) = api
-        .call("POST", &format!("{path}/duplicate"), Value::Null)
-        .await;
-    assert_eq!(
-        (status, &copy["name"], &copy["pinned_at"]),
-        (201, &json!("Buys (copy)"), &Value::Null)
-    );
-    assert_eq!(
-        names(&api.get("actions?search=buys").await),
-        ["Buys", "Buys (copy)"]
-    );
-    api.denied("DELETE", &path, Value::Null).await;
-    api.denied("GET", &path, Value::Null).await;
-    assert_eq!(api.call("DELETE", &path, Value::Null).await.0, 204);
-    assert_eq!(names(&api.get("actions/").await), ["Buys (copy)"]);
-    let (_, back) = api.call("PATCH", &path, json!({"deleted": false})).await;
-    assert_eq!(
-        (&back["deleted"], &back["description"]),
-        (&json!(false), &json!("All buys"))
-    );
-}
-
-#[tokio::test]
 async fn annotations() {
     let api = Api::new().await;
     api.sql(

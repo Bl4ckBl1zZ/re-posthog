@@ -1,5 +1,5 @@
-//! What people say about their data: descriptions of events and properties, actions
-//! made of events, and notes on charts. All of it is shared by the environments of a
+//! What people say about their data: descriptions of events and properties, and notes
+//! on charts. All of it is shared by the environments of a
 //! project.
 
 use app_core::context::Context;
@@ -7,7 +7,6 @@ use app_core::http::with_slash;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-mod actions;
 mod annotations;
 mod events;
 mod properties;
@@ -27,9 +26,6 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(values::events),
         routes!(values::persons),
         routes!(values::groups),
-        routes!(actions::list, actions::create),
-        routes!(actions::read, actions::update, actions::delete),
-        routes!(actions::duplicate),
         routes!(annotations::list, annotations::create),
         routes!(annotations::read, annotations::update, annotations::delete),
     ] {

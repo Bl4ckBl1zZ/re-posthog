@@ -1,6 +1,6 @@
 [package]
 name = "app-definitions"
-description = "Names of events and properties, actions and annotations."
+description = "Names of events and properties, and annotations."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
