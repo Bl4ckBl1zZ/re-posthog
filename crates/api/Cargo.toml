@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 app-core.workspace = true
+app-alerts.workspace = true
 app-capture.workspace = true
 app-destinations.workspace = true
 app-flags.workspace = true
@@ -63,6 +64,9 @@ tracing-subscriber.workspace = true
 utoipa.workspace = true
 utoipa-axum.workspace = true
 uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
 
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
 tikv-jemallocator.workspace = true

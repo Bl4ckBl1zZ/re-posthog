@@ -24,6 +24,7 @@ dbg_macro = "deny"
 todo = "deny"
 
 [workspace.dependencies]
+app-alerts = { path = "crates/alerts" }
 app-capture = { path = "crates/capture" }
 app-core = { path = "crates/core" }
 app-destinations = { path = "crates/destinations" }

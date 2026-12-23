@@ -1,0 +1,145 @@
+import { screen, waitFor, within } from '@testing-library/react'
+import { describe, expect, test } from 'vitest'
+
+import { fail, page } from '@/testing/mock'
+import { renderApp } from '@/testing/render'
+import { sent, type World } from '@/testing/world'
+
+import { alerts } from './mock'
+import { difference, kindOf, toInput, toValues } from './values'
+
+const ALERTS = '/api/projects/1/alerts/'
+const SUBSCRIPTIONS = '/api/projects/1/subscriptions/'
+const FIRST = '0195cccc-0000-7000-8000-000000000001'
+
+/** The lists to choose from belong to other features. */
+const withInsight = (world: World) => {
+  const query = { kind: 'InsightVizNode', source: { kind: 'TrendsQuery' } }
+  world.intercept = ({ path }) =>
+    path === '/api/projects/1/insights/'
+      ? Response.json(page([{ id: 11, short_id: 'views001', name: 'Page views', query }]))
+      : undefined
+}
+
+test('makes an alert on a change in percent', async () => {
+  const { user, world } = renderApp('/project/1/alerts', withInsight)
+  await user.click(await screen.findByRole('button', { name: 'New alert' }))
+  const dialog = within(await screen.findByRole('dialog'))
+  await user.type(dialog.getByLabelText('Name'), 'Views fell')
+  await user.click(dialog.getByLabelText('Insight'))
+  await user.click(await screen.findByRole('option', { name: 'Page views' }))
+  await user.click(dialog.getByLabelText('Fires when'))
+  await user.click(await screen.findByRole('option', { name: 'It fell by more than' }))
+  await user.type(dialog.getByLabelText('More than'), '20')
+  await user.click(dialog.getByRole('button', { name: 'Create alert' }))
+  await waitFor(() => expect(sent(world, 'POST', ALERTS)).toHaveLength(1))
+  expect(sent(world, 'POST', ALERTS)[0]).toMatchObject({
+    name: 'Views fell',
+    insight: 11,
+    condition: { type: 'relative_decrease' },
+    threshold: { configuration: { type: 'percentage', bounds: { lower: null, upper: 0.2 } } },
+    config: { type: 'TrendsAlertConfig', series_index: 0 },
+    subscribed_users: ['0195aaaa-0000-7000-8000-000000000001'],
+  })
+  // It is open next to the list.
+  expect(await screen.findByText(/Not checked yet/)).toBeTruthy()
+})
+
+test('says at the field what is missing', async () => {
+  const { user } = renderApp('/project/1/alerts', withInsight)
+  await user.click(await screen.findByRole('button', { name: 'New alert' }))
+  const dialog = within(await screen.findByRole('dialog'))
+  await user.type(dialog.getByLabelText('Name'), 'No limits')
+  await user.click(dialog.getByLabelText('Insight'))
+  await user.click(await screen.findByRole('option', { name: 'Page views' }))
+  await user.click(dialog.getByRole('button', { name: 'Create alert' }))
+  expect(await dialog.findByText('Set a lower or an upper limit.')).toBeTruthy()
+})
+
+test('shows the history, snoozes and wakes up', async () => {
+  const { user, world } = renderApp(`/project/1/alerts?alert=${FIRST}`)
+  const panel = within(await screen.findByRole('dialog', { name: 'Too few views' }))
+  expect(await panel.findByText(/is less than lower threshold/)).toBeTruthy()
+  expect(panel.getByText('Email: robin@example.com')).toBeTruthy()
+  await user.click(panel.getByRole('button', { name: 'Snooze' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'For 4 hours' }))
+  await user.click(await panel.findByRole('button', { name: 'Wake up' }))
+  await waitFor(() => expect(sent(world, 'PATCH', `${ALERTS}${FIRST}/`)).toHaveLength(2))
+  expect(sent(world, 'PATCH', `${ALERTS}${FIRST}/`)).toEqual([{ snoozed_until: '4h' }, { snoozed_until: null }])
+})
+
+test('adds a chat and hides its address', async () => {
+  const { user } = renderApp(`/project/1/alerts?alert=${FIRST}`)
+  await user.type(await screen.findByLabelText('Webhook address'), 'https://hooks.slack.com/services/secret')
+  await user.click(screen.getByRole('button', { name: 'Add' }))
+  expect(await screen.findByText('https://hooks.slack.com')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: /^Remove Slack/ }))
+  await waitFor(() => expect(screen.queryByText('https://hooks.slack.com')).toBeNull())
+})
+
+test('deletes an alert after asking', async () => {
+  const { user, world } = renderApp(`/project/1/alerts?alert=${FIRST}`)
+  await user.click(await screen.findByRole('button', { name: 'Delete alert' }))
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete alert' }))
+  await waitFor(() => expect(alerts(world).items).toHaveLength(1))
+  await waitFor(() => expect(screen.queryByText('Too few views')).toBeNull())
+})
+
+test('makes a subscription and sends one by hand', async () => {
+  const { user, world } = renderApp('/project/1/alerts?tab=subscriptions', withInsight)
+  await user.click(await screen.findByRole('button', { name: 'New subscription' }))
+  const dialog = within(await screen.findByRole('dialog'))
+  await user.click(dialog.getByLabelText('Insight'))
+  await user.click(await screen.findByRole('option', { name: 'Page views' }))
+  await user.click(dialog.getByRole('button', { name: 'Create subscription' }))
+  await waitFor(() => expect(sent(world, 'POST', SUBSCRIPTIONS)).toHaveLength(1))
+  expect(sent(world, 'POST', SUBSCRIPTIONS)[0]).toMatchObject({
+    insight: 11,
+    target_type: 'email',
+    target_value: 'robin@example.com',
+    frequency: 'weekly',
+    send_test_now: true,
+  })
+  expect(await screen.findByText(/the server refused the message/)).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Send one now' }))
+  expect(await screen.findByText('On its way')).toBeTruthy()
+})
+
+test('shows that the list did not load', async () => {
+  renderApp('/project/1/alerts', (world) => {
+    world.intercept = ({ path }) => (path === ALERTS ? fail(403, 'permission_denied', 'No access.') : undefined)
+  })
+  expect(await screen.findByText('No access.')).toBeTruthy()
+})
+
+describe('values of the form', () => {
+  test('come back as they were, with settings that the form does not know', () => {
+    const { world } = renderApp('/project/1/alerts')
+    const [alert] = alerts(world).items
+    if (!alert) throw new Error('no alert')
+    const other = {
+      ...alert,
+      config: { type: 'HogQLAlertConfig', column: 'n', evaluation: 'any_row', label_column: 'day' },
+      detector_config: { type: 'mad' as const, threshold: 0.9, window: 40, preprocessing: { diffs_n: 1 } },
+      threshold: null,
+      schedule_restriction: { blocked_windows: [{ start: '22:00', end: '06:00' }, { start: '12:00', end: '13:00' }] },
+    }
+    const input = toInput(toValues(other, 'me'), 'HogQLQuery', other)
+    expect(input).toMatchObject({
+      config: other.config,
+      detector_config: other.detector_config,
+      schedule_restriction: other.schedule_restriction,
+    })
+    expect(difference(input, { ...input, name: 'before' })).toEqual({ name: other.name })
+  })
+
+  test('percent is a part of one on the server', () => {
+    const values = { ...toValues(null, 'me'), rule: 'relative_increase' as const, upper: '7' }
+    expect(toInput(values, null, null).threshold?.configuration.bounds?.upper).toBe(0.07)
+  })
+
+  test('the kind of an insight is inside of its nodes', () => {
+    expect(kindOf({ kind: 'InsightVizNode', source: { kind: 'FunnelsQuery' } })).toBe('FunnelsQuery')
+    expect(kindOf({ kind: 'PathsQuery' })).toBeNull()
+  })
+})

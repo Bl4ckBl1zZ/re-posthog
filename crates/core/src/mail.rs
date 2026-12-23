@@ -16,8 +16,29 @@ pub struct Mail {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("cannot send mail: {0}")]
-pub struct MailError(String);
+#[error("cannot send mail: {reason}")]
+pub struct MailError {
+    reason: String,
+    pub fate: Fate,
+}
+
+/// What became of a mail that was not confirmed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fate {
+    /// It cannot be sent. Trying again does not help.
+    Refused,
+    /// It did not arrive, and can be sent again.
+    NotSent,
+    /// It may have arrived. Sending it again could make two.
+    Unknown,
+}
+
+fn refused(reason: impl Into<String>) -> MailError {
+    MailError {
+        reason: reason.into(),
+        fate: Fate::Refused,
+    }
+}
 
 #[async_trait]
 pub trait Mailer: Send + Sync {
@@ -35,11 +56,11 @@ impl SmtpMailer {
     pub fn new(url: &str, from: &str) -> Result<Self, MailError> {
         // The parser's message may repeat the address, which holds a password.
         let transport = AsyncSmtpTransport::<Tokio1Executor>::from_url(url)
-            .map_err(|_| MailError("the address of the mail server is not valid".into()))?;
+            .map_err(|_| refused("the address of the mail server is not valid"))?;
         let from = from.parse();
         Ok(Self {
             transport: transport.timeout(Some(Duration::from_secs(15))).build(),
-            from: from.map_err(|_| MailError("the sender is not valid".into()))?,
+            from: from.map_err(|_| refused("the sender is not valid"))?,
         })
     }
 }
@@ -48,7 +69,7 @@ impl SmtpMailer {
 impl Mailer for SmtpMailer {
     async fn send(&self, mail: Mail) -> Result<(), MailError> {
         let to = mail.to.parse();
-        let to = to.map_err(|_| MailError("the recipient is not valid".into()))?;
+        let to = to.map_err(|_| refused("the recipient is not valid"))?;
         let message = Message::builder()
             .from(self.from.clone())
             .to(Mailbox::new(None, to))
@@ -57,18 +78,26 @@ impl Mailer for SmtpMailer {
             None => message.body(mail.text),
             Some(html) => message.multipart(MultiPart::alternative_plain_html(mail.text, html)),
         };
-        let message = message.map_err(|error| MailError(error.to_string()))?;
+        let message = message.map_err(|error| refused(error.to_string()))?;
         let sent = self.transport.send(message).await;
         // Servers repeat the recipient in their answer, so only the kind is kept.
         sent.map(|_| ()).map_err(|error| {
-            let kind = if error.is_permanent() {
-                "the server refused the message"
+            // The library tells a connection that never came about from one that was lost
+            // in the middle only in its text.
+            let is_unconnected = error.to_string().starts_with("Connection error");
+            let (reason, fate) = if error.is_permanent() {
+                ("the server refused the message", Fate::Refused)
+            } else if error.is_transient() || error.is_tls() || is_unconnected {
+                ("the server cannot be used now", Fate::NotSent)
             } else if error.is_timeout() {
-                "the server did not answer in time"
+                ("the server did not answer in time", Fate::Unknown)
             } else {
-                "the connection to the server failed"
+                ("the connection to the server failed", Fate::Unknown)
             };
-            MailError(kind.into())
+            MailError {
+                reason: reason.into(),
+                fate,
+            }
         })
     }
 }
@@ -157,6 +186,46 @@ mod tests {
             assert!(received.contains("RCPT TO:<me@example.com>"));
             assert!(received.contains("The link"));
             assert!(!received.contains("\nBcc:"), "{received}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_surely_did_not_arrive_is_known() {
+        let mail = Mail {
+            to: "me@example.com".into(),
+            subject: "A".into(),
+            text: "B".into(),
+            html: None,
+        };
+        for (answer, fate) in [
+            (None, Fate::NotSent),
+            (Some("451 later"), Fate::NotSent),
+            (Some("550 never"), Fate::Refused),
+            (Some(""), Fate::Unknown),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("smtp://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                match answer {
+                    None => drop(listener),
+                    // Hangs up in the middle of the conversation.
+                    Some("") => {
+                        use tokio::io::AsyncWriteExt as _;
+                        let (mut stream, _) = listener.accept().await.unwrap();
+                        stream.write_all(b"220 test\r\n").await.unwrap();
+                    }
+                    Some(answer) => drop(serve(listener, answer).await),
+                }
+            });
+            if answer.is_none() {
+                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let mailer = SmtpMailer::new(&url, "from@example.com").unwrap();
+            let error = mailer.send(mail.clone()).await.unwrap_err();
+            assert_eq!(error.fate, fate, "{answer:?} {error}");
+            drop(mailer);
+            server.await.unwrap();
         }
     }
 }

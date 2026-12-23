@@ -33,6 +33,7 @@ export function toMe(world: World): Me {
     is_email_verified: world.emailVerified,
     has_password: true,
     is_2fa_enabled: world.totp,
+    is_staff: world.instanceAdmin,
     organization,
     organizations: world.organizations.map(({ id, name, membership_level }) => ({ id, name, membership_level })),
     team: organization?.teams.find(({ id }) => id === world.teamId) ?? null,

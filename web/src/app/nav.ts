@@ -11,6 +11,8 @@ export interface NavItem {
   icon: LucideIcon
   /** Other words to find it by in the command palette. */
   keywords?: string
+  /** Only for those who run the installation. */
+  instanceAdmin?: boolean
 }
 
 /** The parts of the sidebar. `footer` is at the bottom, without a title. */

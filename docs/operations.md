@@ -119,3 +119,20 @@ Settings that must stay, because events could get lost or doubled without them:
 | `fsync_after_insert`, `fsync_part_directory`, `min_compressed_bytes_to_fsync_after_merge` (tables) | The app deletes events from its log once ClickHouse has them. Without fsync, a power cut in between loses them |
 
 The rest of the configuration is only about size.
+
+## State and numbers
+Someone who manages the installation finds "Instance" at the bottom of the menu: versions, how far ingestion is
+behind, the size of the log, disks and jobs. The same as JSON: `GET /api/instance/status`.
+
+`GET /_metrics` has the numbers of all modules for Prometheus. It needs a personal API key of an instance admin with
+full access, as a bearer token:
+
+    scrape_configs:
+      - job_name: analytics
+        metrics_path: /_metrics
+        authorization: { credentials_file: /etc/prometheus/analytics-key }
+        static_configs: [{ targets: ["analytics.example.com"] }]
+        scheme: https
+
+Worth an alarm: `log_level` of 2 or more (0 fine, 1 half full, 2 nearly full, 3 full), `log_refuses_writes`,
+`ingest_lag_seconds`, `ingest_stopped`, `disk_free_bytes`, `postgres_up`.

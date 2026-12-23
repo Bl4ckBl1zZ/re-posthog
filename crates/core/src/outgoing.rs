@@ -12,7 +12,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue, RETRY_AFTER, USER_AGEN
 
 use crate::config::Config;
 use crate::error::ApiError;
-use crate::mail::{Mail, Mailer, SmtpMailer};
+use crate::mail::{Fate, Mail, Mailer, SmtpMailer};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// Of the answer, to show it.
@@ -68,6 +68,8 @@ pub struct Failure {
     pub message: String,
     /// Trying again can help.
     pub is_temporary: bool,
+    /// The other side may have got it, so trying again can make two.
+    pub may_have_arrived: bool,
     pub retry_after: Option<Duration>,
 }
 
@@ -76,6 +78,7 @@ impl Failure {
         Self {
             message: message.into(),
             is_temporary: false,
+            may_have_arrived: false,
             retry_after: None,
         }
     }
@@ -277,6 +280,8 @@ impl Sender {
             Failure {
                 message: format!("{what}: status {}.", status.as_u16()),
                 is_temporary,
+                // With 503 it says that it did nothing.
+                may_have_arrived: status.is_server_error() && status.as_u16() != 503,
                 retry_after,
             }
         });
@@ -308,14 +313,20 @@ impl Sender {
                 html: mail.html.clone(),
             });
             if let Err(error) = sent.await {
-                failed = Some(error.to_string());
+                failed = Some(error);
             }
         }
         match failed {
             None => Outcome::default(),
             // Again for several people would be a second mail for some of them.
-            Some(error) if mail.to.len() > 1 => Failure::lasting(error).into(),
-            Some(error) => Failure::temporary(error).into(),
+            Some(error) if mail.to.len() > 1 || error.fate == Fate::Refused => {
+                Failure::lasting(error.to_string()).into()
+            }
+            Some(error) => Failure {
+                may_have_arrived: error.fate == Fate::Unknown,
+                ..Failure::temporary(error.to_string())
+            }
+            .into(),
         }
     }
 }
@@ -329,13 +340,17 @@ fn describe(error: &reqwest::Error) -> Failure {
         }
         source = cause.source();
     }
-    Failure::temporary(if error.is_timeout() {
+    let message = if error.is_timeout() {
         "The other side did not answer in time."
     } else if error.is_connect() {
         "There is no connection to the address."
     } else {
         "The connection broke."
-    })
+    };
+    Failure {
+        may_have_arrived: !error.is_connect(),
+        ..Failure::temporary(message)
+    }
 }
 
 fn retry_after(value: &HeaderValue) -> Option<Duration> {

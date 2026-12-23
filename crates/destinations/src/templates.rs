@@ -246,14 +246,14 @@ pub fn find(id: &str) -> Option<Template> {
     all().into_iter().find(|template| template.id == id)
 }
 
-fn slack_escape(text: &str) -> String {
+pub fn slack_escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
 
 /// Text of an event must not mention everybody, or look like a link to somewhere else.
-fn markdown_escape(text: &str) -> String {
+pub fn markdown_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for character in text.chars() {
         if "\\*_~`|[]()<>#".contains(character) {

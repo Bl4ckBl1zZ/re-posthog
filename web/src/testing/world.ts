@@ -14,6 +14,8 @@ export interface World {
   /** Whether the person has opened the link in the mail that asks for it. */
   emailVerified: boolean
   invitedHasAccount: boolean
+  /** Runs the whole installation. */
+  instanceAdmin: boolean
   organizations: Organization[]
   organizationId: string | null
   teamId: number | null
@@ -73,6 +75,7 @@ export function createWorld(): World {
     totp: false,
     emailVerified: true,
     invitedHasAccount: false,
+    instanceAdmin: false,
     organizations: [
       {
         id: '0195bbbb-0000-7000-8000-000000000001',

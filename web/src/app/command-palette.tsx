@@ -4,8 +4,8 @@ import { FolderOpen, type LucideIcon, Moon, Sun, SunMoon } from 'lucide-react'
 
 import { SearchList, type SearchGroup, type SearchItem } from '@/components/search-list'
 
-import { NAV_FOOTER, NAV_GROUPS } from './nav'
-import { useCurrentProject } from './session'
+import { NAV_FOOTER, NAV_GROUPS, type NavItem } from './nav'
+import { useCurrentProject, useMe } from './session'
 import { setTheme } from './theme'
 
 /** Goes to any page or project by name. Opens with Ctrl+K or Cmd+K. */
@@ -14,6 +14,8 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
   const { organization, team } = useCurrentProject()
 
   const features = [...NAV_GROUPS.flatMap((group) => group.features), ...NAV_FOOTER]
+  const { is_staff: isInstanceAdmin = false } = useMe()
+  const allowed = (item: NavItem) => !item.instanceAdmin || isInstanceAdmin
   const toCommand = ({ label, to, icon, keywords = '' }: (typeof features)[number]['items'][number]): SearchItem => ({
     value: `${to} ${label}`,
     label,
@@ -43,8 +45,8 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
     run: () => setTheme(value),
   })
   const groups: SearchGroup[] = [
-    { value: 'Go to', items: features.flatMap((feature) => feature.items.map(toCommand)) },
-    { value: 'Do', items: features.flatMap((feature) => (feature.commands ?? []).map(toCommand)) },
+    { value: 'Go to', items: features.flatMap((feature) => feature.items.filter(allowed).map(toCommand)) },
+    { value: 'Do', items: features.flatMap((feature) => (feature.commands ?? []).filter(allowed).map(toCommand)) },
     { value: 'Switch project', items: projects },
     {
       value: 'Theme',

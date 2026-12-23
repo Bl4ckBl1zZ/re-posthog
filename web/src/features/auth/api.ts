@@ -34,6 +34,8 @@ export type Me = Pick<
    */
   organization?: Organization | null
   organizations: OrganizationSummary[]
+  /** Runs the whole installation. */
+  is_staff?: boolean
   /** The environment used last. */
   team?: TeamSummary | null
 }

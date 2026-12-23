@@ -66,7 +66,15 @@ async fn events_go_in_and_come_out() {
         .headers()
         .get_all("set-cookie")
         .iter()
-        .map(|cookie| cookie.to_str().unwrap().split(';').next().unwrap().to_owned())
+        .map(|cookie| {
+            cookie
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_owned()
+        })
         .collect();
     let cookie = cookies.join("; ");
     assert_eq!(status, 201, "{}", answer.text().await.unwrap());
@@ -103,7 +111,8 @@ async fn events_go_in_and_come_out() {
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
 
     // They can be queried, with the properties of the person.
-    let sql = "SELECT event, person.properties.plan, properties.$browser FROM events ORDER BY event";
+    let sql =
+        "SELECT event, person.properties.plan, properties.$browser FROM events ORDER BY event";
     let results = until("events", async || {
         let answer = http
             .post(format!("{url}/api/environments/{team}/query/"))
@@ -120,17 +129,92 @@ async fn events_go_in_and_come_out() {
     })
     .await;
     let row = |event: &str| json!([event, "pro", "Firefox"]);
-    assert_eq!(results, json!([row("clicked"), row("closed"), row("opened")]));
+    assert_eq!(
+        results,
+        json!([row("clicked"), row("closed"), row("opened")])
+    );
 
     // The person is there, and the page is served with its policy.
     let persons = get(&format!("/api/projects/{team}/persons/")).await;
     assert_eq!(persons["results"][0]["properties"]["plan"], "pro");
     let page = http.get(&url).header("accept", "text/html").send().await;
-    assert!(page.unwrap().headers().contains_key("content-security-policy"));
+    assert!(
+        page.unwrap()
+            .headers()
+            .contains_key("content-security-policy")
+    );
 
     // Without a session nobody gets in.
     let foreign = http.get(format!("{url}/api/projects/{team}/persons/"));
     assert_eq!(foreign.send().await.unwrap().status(), 401);
+
+    // The state of the installation is only for those who run it.
+    let state = async |path: &str, header: &str, value: &str| {
+        let request = http.get(format!("{url}{path}")).header(header, value);
+        let answer = request.send().await.unwrap();
+        (answer.status().as_u16(), answer.text().await.unwrap())
+    };
+    let pool = sqlx::PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let set = async |is_admin: bool| {
+        sqlx::query("UPDATE users SET is_instance_admin = $1 WHERE email = $2")
+            .bind(is_admin)
+            .bind(format!("{person}@example.com"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    let key = http
+        .post(format!("{url}/api/personal_api_keys/"))
+        .header("cookie", &cookie)
+        .header("origin", &url)
+        .json(&json!({"label": "Numbers", "scopes": ["*"]}))
+        .send()
+        .await
+        .unwrap();
+    let key: Value = key.json().await.unwrap();
+    let key = format!("Bearer {}", key["value"].as_str().unwrap());
+    set(false).await;
+    assert_eq!(
+        state("/api/instance/status", "cookie", &cookie).await.0,
+        403
+    );
+    assert_eq!(state("/_metrics", "authorization", &key).await.0, 403);
+    set(true).await;
+    let (status, body) = state("/api/instance/status", "cookie", &cookie).await;
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (status, &body["log"][0]["stream"]),
+        (200, &json!("events")),
+        "{body}"
+    );
+    assert!(body["clickhouse"]["version"].is_string() && body["postgres"]["version"].is_string());
+    assert!(body["disks"][0]["total_bytes"].as_u64().unwrap() > 0);
+    assert!(
+        body["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|table| table["name"] == "events")
+    );
+    assert_eq!(state("/_metrics", "cookie", &cookie).await.0, 401);
+    let (status, text) = state("/_metrics", "authorization", &key).await;
+    assert_eq!(status, 200, "{text}");
+    for name in [
+        "log_size_bytes{stream=\"events\"}",
+        "ingest_events_stored_total 3",
+        "ingest_lag_seconds",
+        "replay_blocks_total",
+        "persons_outbox_rows",
+        "flags_old_definitions_teams",
+        "jobs_attempts_total{kind=\"alerts.find_due\"",
+        "disk_free_bytes",
+        "postgres_up 1",
+    ] {
+        assert!(text.contains(name), "{name} is not in {text}");
+    }
+    set(false).await;
 
     stop.cancel();
     let ended = tokio::time::timeout(Duration::from_secs(30), server).await;

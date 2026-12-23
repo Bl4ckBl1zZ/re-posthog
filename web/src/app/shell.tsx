@@ -11,7 +11,7 @@ import { ConfirmEmailNotice, useMustConfirmEmail } from '@/features/auth/confirm
 import { AccountMenu } from './account-menu'
 import { type FeatureNav, NAV_FOOTER, NAV_GROUPS } from './nav'
 import { InFrame } from './root'
-import { useTeamId } from './session'
+import { useMe, useTeamId } from './session'
 import { ProjectSwitcher } from './switcher'
 
 const CommandPalette = lazy(() => import('./command-palette'))
@@ -142,10 +142,12 @@ function Sidebar({ onSearch }: { onSearch: () => void }) {
 
 function NavList({ features }: { features: FeatureNav[] }) {
   const teamId = useTeamId()
+  const { is_staff: isInstanceAdmin = false } = useMe()
   return (
     <ul className="flex flex-col gap-px">
       {features
         .flatMap((feature) => feature.items)
+        .filter((item) => !item.instanceAdmin || isInstanceAdmin)
         .map(({ label, to, icon: Icon }) => (
           <li key={to}>
             <Link

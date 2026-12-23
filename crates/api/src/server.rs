@@ -23,10 +23,10 @@ use app_jobs::PgQueue;
 use app_persons::PgPersons;
 use app_query::engine::Engine;
 use app_query::execute::Database;
-use axum::Router;
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::routing::get;
+use axum::{Extension, Router};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
@@ -57,7 +57,7 @@ const CONTENT_POLICY: &str = "default-src 'self'; script-src 'self'; \
     form-action 'self'; frame-ancestors 'self'";
 
 /// What all modules share. Needs the log and the files, but no database yet.
-pub async fn context(config: Config) -> anyhow::Result<(Context, Arc<Accounts>)> {
+pub async fn context(config: Config) -> anyhow::Result<(Context, Arc<Accounts>, Arc<DiskLog>)> {
     let config = Arc::new(config);
     let secrets = Secrets::new(&config.secret_key.0).context("SECRET_KEY")?;
     let postgres = sqlx::postgres::PgPoolOptions::new()
@@ -68,7 +68,7 @@ pub async fn context(config: Config) -> anyhow::Result<(Context, Arc<Accounts>)>
     let clickhouse = ClickHouse::new(config.clickhouse.clone())?;
     let clickhouse_read = ClickHouse::new(config.clickhouse_read.clone())?;
     let log = disk_log::Config::new(config.data_dir.join("log"), config.log_max_bytes);
-    let log = DiskLog::open(log).await.context("the log in DATA_DIR")?;
+    let log = Arc::new(DiskLog::open(log).await.context("the log in DATA_DIR")?);
     let accounts = Arc::new(Accounts::new(postgres.clone(), &config, secrets.clone())?);
     let persons = Arc::new(PgPersons::new(postgres.clone()));
     let database = Database {
@@ -86,7 +86,7 @@ pub async fn context(config: Config) -> anyhow::Result<(Context, Arc<Accounts>)>
         secrets,
         clickhouse,
         clickhouse_read,
-        log: Arc::new(log),
+        log: log.clone(),
         blobs: app_replay::blob::open(&config)?,
         auth: accounts.clone(),
         teams: accounts.clone(),
@@ -98,7 +98,7 @@ pub async fn context(config: Config) -> anyhow::Result<(Context, Arc<Accounts>)>
         postgres,
         config,
     };
-    Ok((context, accounts))
+    Ok((context, accounts, log))
 }
 
 /// Runs until `stop`. An error in any part ends all of it, so that the process is
@@ -108,9 +108,9 @@ pub async fn run(
     listener: TcpListener,
     stop: CancellationToken,
 ) -> anyhow::Result<()> {
-    let (context, accounts) = context(config).await?;
+    let (context, accounts, log) = context(config).await?;
     let is_migrated = Arc::new(AtomicBool::new(false));
-    let router = router(context.clone(), accounts, is_migrated.clone());
+    let router = router(context.clone(), accounts, is_migrated.clone()).layer(Extension(log));
     let mut work = tokio::spawn(background(context, is_migrated, stop.clone()));
     let mut early = None;
     {
@@ -156,7 +156,7 @@ fn router(context: Context, accounts: Arc<Accounts>, is_migrated: Arc<AtomicBool
     };
     crate::router(Some(context))
         .route("/_ready", get(ready))
-        .layer(axum::Extension(accounts))
+        .layer(Extension(accounts))
         .layer(CompressionLayer::new())
         .layer(set(header::CONTENT_SECURITY_POLICY, CONTENT_POLICY))
         .layer(set(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
@@ -266,17 +266,14 @@ async fn background(
     is_migrated: Arc<AtomicBool>,
     stop: CancellationToken,
 ) -> anyhow::Result<()> {
-    if stop
-        .run_until_cancelled(migrate(&context))
-        .await
-        .is_none()
-    {
+    if stop.run_until_cancelled(migrate(&context)).await.is_none() {
         return Ok(());
     }
     is_migrated.store(true, Ordering::Relaxed);
     tracing::info!("ready");
 
     let mut handlers = accounts::jobs();
+    handlers.extend(app_alerts::jobs());
     handlers.extend(app_capture::jobs());
     handlers.extend(app_flags::jobs());
     handlers.extend(app_ingest::jobs());
@@ -293,6 +290,7 @@ async fn background(
         };
     }
     start!("accounts", accounts::run);
+    start!("alerts", app_alerts::run);
     start!("capture", app_capture::run);
     start!("flags", app_flags::run);
     start!("ingestion", app_ingest::run);
