@@ -36,7 +36,7 @@ async fn write(context: &Context, sql: &str, params: &[(&str, u64)]) {
     statement
         .setting("max_execution_time", 1800)
         // These two filled 90 million events with 8 cores and 14 GB.
-        .setting("min_insert_block_size_rows", 500_000)
+        .setting("min_insert_block_size_rows", number("BLOCK", 500_000))
         .setting("max_memory_usage", 2_500_000_000_u64)
         .execute()
         .await

@@ -4,7 +4,7 @@
 #   insight-speed fill      # about 10 minutes on 8 cores; EVENTS=5000000 for less
 #   insight-speed measure   # RANGES=7,30  ONLY=retention
 #   insight-speed load      # five people with dashboards while events come in
-#   insight-speed dashboards # fill, and then load. EVENTS=3000000 is for a PC: 5 GB of memory
+#   insight-speed dashboards # fill, and then load. EVENTS=3000000 is for a PC: 3 GB of memory
 #   insight-speed web       # web analytics; RANGES, ONLY, and MINUTES=5 to stop early
 #   insight-speed web-page  # all queries of its overview at once; RANGES, MINUTES
 #   insight-speed all       # all of these, each with a limit, in about an hour
@@ -46,9 +46,9 @@ case ${1:-} in
 fill)
   free=$(df --output=avail -BG / | tail -1 | tr -dc 0-9)
   # Few events need little, and leave room for others on this computer.
-  export INSERTS=8
+  export INSERTS=8 BLOCK=500000
   cores=$(nproc) memory=14g disk=25
-  if ((${EVENTS:-90000000} <= 10000000)); then cores=4 memory=5g disk=6 INSERTS=1; fi
+  if ((${EVENTS:-90000000} <= 10000000)); then cores=4 memory=2500m disk=6 INSERTS=1 BLOCK=100000; fi
   ((free >= disk)) || { echo "only $free GB of disk are free"; exit 3; }
   docker rm -fv "$name" >/dev/null 2>&1 || true
   config
