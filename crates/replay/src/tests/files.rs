@@ -34,6 +34,29 @@ fn content(s: &Setup, file: &str) -> Bytes {
     s.blobs.0.lock().unwrap()[file].clone()
 }
 
+/// The server is killed during a delete, ClickHouse finishes it later, and the job runs
+/// before that.
+#[tokio::test]
+async fn a_delete_that_ends_after_the_job_is_erased_too() {
+    let s = setup().await;
+    let (file, rows) = shared_file(&s).await;
+    delete(&s, "a").await;
+    let row = rows.iter().find(|row| row.session_id == "b").unwrap();
+    let part = crate::store::Part::new(file.clone(), &(row.offset..row.offset + row.length));
+    crate::store::note(&s.context, vec![part]).await.unwrap();
+    s.erase(25).await;
+    let raw = s
+        .context
+        .clickhouse
+        .statement("DELETE FROM replay_blocks WHERE team_id = {team:Int64} AND session_id = 'b'");
+    raw.param("team", s.team.id).execute().await.unwrap();
+    delete(&s, "b").await;
+    s.erase(26).await;
+    let range = row.offset as usize..(row.offset + row.length) as usize;
+    assert!(content(&s, &file)[range].iter().all(|byte| *byte == 0));
+    s.check_files().await;
+}
+
 #[tokio::test]
 async fn deleted_recordings_leave_shared_files() {
     let s = setup().await;

@@ -54,6 +54,9 @@ const REST: TimeDelta = TimeDelta::hours(1);
 /// After this, a file is not left to rest any more.
 const URGENT: TimeDelta = TimeDelta::days(6);
 
+/// If deleted rows are still there after this, nobody is deleting them any more.
+const DELETE_AGE: TimeDelta = TimeDelta::days(2);
+
 /// The rest is for the next hour. Enough for 48 GB a day.
 const BYTES_PER_RUN: usize = 2 << 30;
 
@@ -301,7 +304,12 @@ async fn erase_file(context: &Context, now: DateTime<Utc>, file: &Due) -> anyhow
         }
     }
     if unknown.is_empty() {
-        forget(context, &file.note).await?;
+        // After a crash ClickHouse goes on with a delete. Its rows may still have been there,
+        // and without the note nobody would erase their data.
+        let is_deleting = !overlap(&file.used, &file.removed).is_empty();
+        if !is_deleting || file.note.changed_at < now - DELETE_AGE {
+            forget(context, &file.note).await?;
+        }
         return Ok(written);
     }
     tracing::error!(file = location, "rows of recordings are missing");

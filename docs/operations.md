@@ -345,7 +345,8 @@ as it takes if they are of a newer version of the server.
 
 - The first environment of a project cannot be deleted while it has others, because the dashboards
   and insights of the whole project are kept with it. Delete the project instead.
-- Recordings can no longer be opened at once. Their files are erased within 7 days.
+- Recordings can no longer be opened at once. Their files are erased within 7 days. If ClickHouse has lost
+  other rows of the same file, for example after a restore, it can take up to 60 days.
 - The disk log keeps what was sent for about two days after it was processed. Nothing reads the
   events of a deleted project from there again.
 - Damaged events that nobody can read any more stay for up to 30 days:
