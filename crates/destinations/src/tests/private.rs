@@ -108,3 +108,49 @@ async fn batch_exports_do_not_call_this_machine() {
     }
     assert_eq!(trap.connections(), 0);
 }
+
+/// A store of anybody can answer without an end, to the test of an export and to a saved one.
+#[tokio::test]
+async fn an_endless_answer_of_a_store_is_not_kept() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    const MUCH: usize = 200 << 20;
+    let world = World::new().await;
+    for status in ["400 Bad Request", "200 OK"] {
+        for is_saved in [false, true] {
+            let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = server.local_addr().unwrap().port();
+            let taken = tokio::spawn(async move {
+                let (mut stream, _) = server.accept().await.unwrap();
+                let _ = stream.read(&mut [0; 4096]).await;
+                let head = format!("HTTP/1.1 {status}\r\n\r\n");
+                let _ = stream.write_all(head.as_bytes()).await;
+                let (part, mut taken) = (vec![b'x'; 1 << 20], 0);
+                while taken < MUCH && stream.write_all(&part).await.is_ok() {
+                    taken += part.len();
+                }
+                taken
+            });
+            let new = json!({"name": "a", "interval": "hour", "format": "jsonl", "bucket": "b",
+                "endpoint": format!("http://127.0.0.1:{port}"),
+                "access_key_id": "k", "secret_access_key": "s"});
+            if is_saved {
+                let made = world.ok("POST", "batch_exports", new).await;
+                let id = made["id"].as_str().unwrap().parse().unwrap();
+                let export = row(&world, id).await;
+                let (most, stop) = (export::PART_ROWS, CancellationToken::new());
+                let written =
+                    export::write(&world.context, &export, hour(1), hour(2), most, &stop).await;
+                assert!(written.is_err(), "{status}");
+            } else {
+                // What a store says to a small file that it took is not even read.
+                world.ok("POST", "batch_exports/test", new).await;
+            }
+            let taken = taken.await.unwrap();
+            assert!(
+                taken < MUCH / 4,
+                "{status}, saved: {is_saved}: {taken} bytes were taken"
+            );
+        }
+    }
+}

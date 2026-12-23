@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::time::Duration;
 
 use futures::TryStreamExt as _;
+use object_store::aws::AmazonS3Builder;
 use object_store::{ObjectStore as _, ObjectStoreExt as _};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -56,12 +57,16 @@ async fn write(world: &World, export: &Export) -> Result<Written, String> {
 
 /// What is there, without a proxy in between: the names, and the content of the first.
 async fn files(world: &World, export: &Export) -> (Vec<String>, Vec<u8>, String) {
-    let direct = Export {
-        endpoint: Some(format!("http://{STORE}")),
-        ..export.clone()
-    };
     let credentials = Credentials::open(&world.context.secrets, export).unwrap();
-    let store = export::store(&world.context, &direct, &credentials).unwrap();
+    // The client of exports takes no answer as long as a file.
+    let store = AmazonS3Builder::new()
+        .with_bucket_name(&export.bucket)
+        .with_endpoint(format!("http://{STORE}"))
+        .with_allow_http(true)
+        .with_access_key_id(credentials.access_key_id)
+        .with_secret_access_key(credentials.secret_access_key)
+        .build()
+        .unwrap();
     let prefix = object_store::path::Path::parse(&export.prefix).unwrap();
     let found: Vec<_> = store.list(Some(&prefix)).try_collect().await.unwrap();
     let names = found.iter().map(|it| it.location.to_string()).collect();

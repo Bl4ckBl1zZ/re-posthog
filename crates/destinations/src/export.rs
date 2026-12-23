@@ -20,9 +20,11 @@ use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use http_body_util::{BodyExt as _, Limited};
 use object_store::aws::{AmazonS3, AmazonS3Builder};
 use object_store::client::{
-    HttpClient, HttpConnector, HttpError, HttpErrorKind, HttpRequest, HttpResponse, HttpService,
+    HttpClient, HttpConnector, HttpError, HttpErrorKind, HttpRequest, HttpResponse,
+    HttpResponseBody, HttpService,
 };
 use object_store::path::Path;
 use object_store::{ClientOptions, ObjectStoreExt as _, RetryConfig, WriteMultipart};
@@ -39,6 +41,9 @@ const TIMEOUT: Duration = Duration::from_secs(2 * 3600);
 const QUERY_SECONDS: u64 = 300;
 pub const PART_ROWS: u64 = 500_000;
 const PART: usize = 8 << 20;
+/// Of the store to a request. Errors and confirmations take about 1 KB, and somebody can have
+/// hundreds at once.
+const MAX_ANSWER: usize = 64 << 10;
 const ABORT: Duration = Duration::from_secs(3);
 /// Time for events that were received at the end of the hour to get into the log.
 const MARGIN: chrono::Duration = chrono::Duration::seconds(60);
@@ -139,7 +144,16 @@ impl HttpService for Guarded {
     async fn call(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
         let refused = |why: String| HttpError::new_boxed(HttpErrorKind::InvalidRequest, why.into());
         let (client, _) = self.0.to(&request.uri().to_string()).map_err(refused)?;
-        client.call(request).await
+        let answer = client.call(request).await?;
+        Ok(answer.map(|body| HttpResponseBody::new(Limited::new(body, MAX_ANSWER).map_err(cut))))
+    }
+}
+
+/// The library reads answers and errors whole, and they can come from anybody's server.
+fn cut(error: Box<dyn std::error::Error + Send + Sync>) -> HttpError {
+    match error.downcast::<HttpError>() {
+        Ok(error) => *error,
+        Err(error) => HttpError::new_boxed(HttpErrorKind::Unknown, error),
     }
 }
 
