@@ -26,7 +26,8 @@ session with `sessionId` and the like. More names can be set under Logs, Setting
 ## What happens to an upload
 
 It is on the disk log before the answer, so nothing that was accepted is lost. A batch that is
-processed again after a crash changes nothing. A client that got no answer
+processed again after a crash or a power cut stores only what is missing. Just the numbers by which
+the suggestions in filters are sorted can be too high then. A client that got no answer
 sends the same upload again, and so does the gate in front after a crash. Such a repeat within 6
 hours is left out, here and in the mirror. It is known by its content: the bytes after unpacking,
 the project and the kind. Two equal lines in one upload stay two.
