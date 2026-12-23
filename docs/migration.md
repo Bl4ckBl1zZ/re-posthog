@@ -174,8 +174,9 @@ people would get everything twice. `verify` warns about it.
 
 `migrate copy --logs` brings what is not older than the new project keeps it: 14 days, or what
 the old project had set. It says for each environment how many rows were too old. To bring more,
-set a longer time under Logs, Settings first. The copy can be stopped and repeated: a row keeps
-its id, and only rows that are not here are stored. `migrate verify --logs` compares the ids and
+set a longer time under Logs, Settings first. 20 million logs of about 1 KB took 18 minutes
+without a speed limit, and 7 GB of disk until ClickHouse had merged them, then 3 GB. The copy can
+be stopped and repeated: a row keeps its id, and only rows that are not here are stored. `migrate verify --logs` compares the ids and
 lists the numbers by service and day. It also compares the contents of about 1,000 logs and 1,000
 spans of each day, others at each run, and names the fields that differ. Not all of them, since the
 old server would have to read everything once more. `cutover --finish` does both once more. Saved views and
