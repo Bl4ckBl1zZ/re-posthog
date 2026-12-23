@@ -420,7 +420,7 @@ async fn stored_events() {
     let person = "0197c5a0-0000-7000-8000-0000000000aa";
     let now = chrono::Utc::now();
     let uuid = |n: i64| format!("0197c5a0-0000-7000-8000-{n:012}");
-    let row = |team, n: i64, id: &str, minutes: i64| {
+    let row = |team: app_core::ids::TeamId, n: i64, id: &str, minutes: i64| {
         let time = now - chrono::Duration::minutes(minutes);
         let time = time.format("%Y-%m-%d %H:%M:%S.250000").to_string();
         json!({"team_id": team, "uuid": uuid(n), "event": if n % 2 == 0 { "even" } else { "odd" },

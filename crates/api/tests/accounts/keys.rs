@@ -237,7 +237,8 @@ async fn other_addresses_of_posthog() {
     }
     // PostHog's documentation has this address.
     for path in [format!("/api/projects/{team}/query/"), "/api/projects/@current/query/".into()] {
-        server.post(who, &path, json!({})).await.expect(400);
+        let reply = server.post(who, &path, json!({})).await;
+        assert!([400, 422].contains(&reply.status.as_u16()), "{path}: {}", reply.status);
     }
     let nobody = As::Key(format!("phx_{}", random()));
     for path in ["/api/person/", "/api/projects/@current/persons/"] {

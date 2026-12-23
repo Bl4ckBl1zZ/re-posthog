@@ -237,6 +237,21 @@ fn has_index(term: &str) -> bool {
     words.any(|word| word.chars().count() >= 3)
 }
 
+/// What to try, one after the other. `is_last`: nothing else can answer after these.
+fn ways(term: Option<&str>, is_last: bool) -> Vec<&'static str> {
+    let mut ways = vec![];
+    if term.is_some_and(has_index) {
+        ways.push(BY_INDEX);
+    }
+    if term.is_some() {
+        ways.push(NEWEST_FIRST);
+    }
+    if is_last {
+        ways.push(PATIENT);
+    }
+    ways
+}
+
 /// One row more than `limit`, if there is one.
 async fn search(
     context: &Context,
@@ -334,20 +349,16 @@ pub(crate) async fn list(
     if properties.is_none() {
         // Not in the middle of a list: the two have different orders.
         let can_ask_clickhouse = is_plain && term.is_some() && filters.cursor.is_none();
-        let ways = [
-            (BY_INDEX, term.as_deref().is_some_and(has_index)),
-            (NEWEST_FIRST, term.is_some()),
-            (PATIENT, !can_ask_clickhouse),
-        ];
-        let mut ways = ways.into_iter().filter(|(_, fits)| *fits).peekable();
-        while let Some((begin, _)) = ways.next() {
+        let ways = ways(term.as_deref(), !can_ask_clickhouse);
+        for (index, begin) in ways.iter().enumerate() {
+            let is_last = index + 1 == ways.len();
             let wanted = (&filters, &term, &email, &distinct_id);
             match search(&context, begin, team, limit, wanted).await {
                 Ok(found) => {
                     rows = found;
                     break;
                 }
-                Err(error) if is_too_slow(&error) && ways.peek().is_some() => {}
+                Err(error) if is_too_slow(&error) && !is_last => {}
                 Err(error) if is_too_slow(&error) && can_ask_clickhouse => {
                     properties = Some("[]".into());
                 }
