@@ -254,9 +254,20 @@ impl Walker<'_> {
                     self.bad(path, "too many entries");
                 }
                 if let Some(of) = schema.get("items") {
-                    for (i, item) in items.iter_mut().enumerate() {
-                        self.walk(item, of, owner, &format!("{path}[{i}]"));
-                    }
+                    let of_filters = is_filter(of);
+                    let mut place = 0;
+                    items.retain_mut(|item| {
+                        // The place where it was stored.
+                        let path = format!("{path}[{place}]");
+                        place += 1;
+                        // As `clean_list` does it for the old forms.
+                        if of_filters && is_empty_filter(item) {
+                            self.notes.changed(&path, "empty filter left out");
+                            return false;
+                        }
+                        self.walk(item, of, owner, &path);
+                        true
+                    });
                 }
             }
             Value::Object(map) => {
@@ -365,6 +376,19 @@ impl Walker<'_> {
             .find(|o| valid(o))
             .or(fitting.first().copied())
     }
+}
+
+/// Whether an entry of a list can be a property filter, maybe among groups of them.
+fn is_filter(schema: &Value) -> bool {
+    let options = schema["anyOf"].as_array();
+    schema["$ref"] == "#/definitions/AnyPropertyFilter"
+        || options.is_some_and(|options| options.iter().any(is_filter))
+}
+
+/// A row in the editor that nobody has filled in.
+fn is_empty_filter(value: &Value) -> bool {
+    let fields = value.as_object();
+    value.is_null() || fields.is_some_and(|fields| fields.values().all(Value::is_null))
 }
 
 fn is_type(value: &Value, name: &str) -> bool {

@@ -9,6 +9,7 @@ use app_migrate::convert::{
 use serde_json::{Value, json};
 
 use crate::paths;
+use crate::schema::errors;
 
 fn insight(filters: Value) -> Conversion {
     convert_insight(None, Some(&filters))
@@ -1012,4 +1013,109 @@ fn notes_hold_no_stored_words() {
     check("tile", &dashboard, &convert_tile_overrides);
     assert!(count > 2000, "{count}");
     assert!(leaks.is_empty(), "{leaks:#?}");
+}
+
+/// A random test has found that `null` stayed in the list without a note.
+#[test]
+fn empty_filters_in_a_new_query_are_left_out() {
+    let wrapped = |source: Value| json!({"kind": "InsightVizNode", "source": source});
+    let result = query(wrapped(json!({
+        "kind": "RetentionQuery", "properties": [null], "retentionFilter": {}, "version": 2,
+    })));
+    assert_eq!(result.outcome, Outcome::Ready, "{result:#?}");
+    assert_eq!(result.value["source"]["properties"], json!([]));
+    let changed = paths(&result, NoteKind::Changed);
+    assert!(changed.contains(&"source.properties[0]"), "{changed:?}");
+    assert_eq!(
+        errors(&result.value, "InsightVizNode"),
+        Vec::<String>::new()
+    );
+
+    // Every list of filters, with the two forms of an empty one around a real one.
+    let filter = json!({"key": "plan", "value": "pro", "operator": "exact", "type": "event"});
+    let list = json!([null, filter, {}, {"key": null, "value": null}]);
+    let group = json!({"type": "AND", "values": [{"type": "OR", "values": list}]});
+    let node = json!({"kind": "EventsNode", "event": "a", "properties": list,
+        "fixedProperties": list});
+    let of = |kind: &str, more: Value| {
+        let mut source = json!({"kind": kind, "properties": list});
+        for (key, value) in more.as_object().into_iter().flatten() {
+            source[key] = value.clone();
+        }
+        wrapped(source)
+    };
+    for (stored, places) in [
+        (
+            of("TrendsQuery", json!({"series": [node]})),
+            &[
+                "properties",
+                "series[0].properties",
+                "series[0].fixedProperties",
+            ][..],
+        ),
+        (
+            of(
+                "TrendsQuery",
+                json!({"series": [node], "properties": group}),
+            ),
+            &["properties.values[0].values", "series[0].properties"],
+        ),
+        (
+            of("FunnelsQuery", json!({"series": [node]})),
+            &["properties", "series[0].properties"],
+        ),
+        (
+            of("StickinessQuery", json!({"series": [node]})),
+            &["properties", "series[0].properties"],
+        ),
+        (
+            of("LifecycleQuery", json!({"series": [node]})),
+            &["properties", "series[0].properties"],
+        ),
+        (
+            of("PathsQuery", json!({"pathsFilter": {}})),
+            &["properties"],
+        ),
+        (
+            of(
+                "RetentionQuery",
+                json!({"retentionFilter": {"targetEntity": {
+                "id": "a", "type": "events", "properties": list}}}),
+            ),
+            &["properties", "retentionFilter.targetEntity.properties"],
+        ),
+        (
+            json!({"kind": "DataVisualizationNode", "source": {"kind": "HogQLQuery",
+                "query": "select 1", "filters": {"properties": list}}}),
+            &["filters.properties"],
+        ),
+    ] {
+        let result = query(stored);
+        let changed = paths(&result, NoteKind::Changed);
+        for place in places {
+            // Named by the place where it was stored.
+            for n in [0, 2, 3] {
+                let path = format!("source.{place}[{n}]");
+                assert!(changed.contains(&&*path), "{path}: {changed:?}");
+            }
+            let place = place.replace('[', ".").replace(']', "").replace('.', "/");
+            let left = result.value.pointer(&format!("/source/{place}"));
+            assert_eq!(left, Some(&json!([filter])), "{place}: {result:#?}");
+        }
+        let kind = result.value["kind"].as_str().unwrap();
+        assert_eq!(errors(&result.value, kind), Vec::<String>::new());
+    }
+
+    // Nothing but a filter is left out like that.
+    let trends = |more: Value| of("TrendsQuery", more);
+    blocked(
+        &query(trends(json!({"series": [null]}))),
+        "source.series[0]",
+    );
+    let breakdown = json!({"series": [node], "breakdownFilter": {"breakdowns": [null]}});
+    let result = query(trends(breakdown));
+    blocked(&result, "source.breakdownFilter.breakdowns[0]");
+    for leaf in [json!(null), json!({})] {
+        assert_eq!(current(leaf).outcome, Outcome::KeptOnly);
+    }
 }
