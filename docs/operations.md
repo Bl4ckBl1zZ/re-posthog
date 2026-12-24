@@ -447,9 +447,11 @@ as it takes if they are of a newer version of the server.
   the last one who manages the server, first has to choose somebody else.
 
 ## Privacy
-- Recordings show pages of other people. The player shows only what is in the recording. Whoever watches can turn on "Load
-  pictures and fonts from other servers" in their browser. Then the servers that the recorded page names see the IP address
-  of whoever watches, but not which recording it is.
+- Recordings show pages of other people. The player loads pictures, fonts and stylesheets from the servers that the
+  recorded page names, as PostHog does. They see the IP address of whoever watches, but not which recording it is, and a
+  stylesheet can read parts of the recorded page and send them to its server. This is also so for shared recordings. Whoever
+  does not want it presses "Block pictures, fonts and styles from other servers" in the player, once in each browser. Scripts
+  of the recorded page never run.
 - Whoever has the link of a shared recording sees the recorded page, its console messages and its requests, but no events
   and nothing about the person. PostHog's page shows no events either: its server refuses that question for a link
   (`sharing_enabled_actions` in `posthog/api/query.py`, version of the reference, read and not run).

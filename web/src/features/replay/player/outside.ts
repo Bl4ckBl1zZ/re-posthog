@@ -1,8 +1,9 @@
 import { useSyncExternalStore } from 'react'
 
 /**
- * Whether recorded pages may load pictures and fonts from other servers. It is off until somebody
- * turns it on, since those servers learn from it who watches what. Kept in this browser.
+ * Whether recorded pages may load pictures, fonts and stylesheets from other servers. They do, as in
+ * PostHog, until somebody turns it off: those servers see the address of whoever watches. Kept in
+ * this browser.
  */
 const KEY = 'replay outside'
 const listeners = new Set<() => void>()
@@ -11,9 +12,9 @@ let isOn: boolean | null = null
 export function allowsOutside(): boolean {
   if (isOn === null) {
     try {
-      isOn = localStorage.getItem(KEY) === 'yes'
+      isOn = localStorage.getItem(KEY) !== 'no'
     } catch {
-      isOn = false
+      isOn = true
     }
   }
   return isOn

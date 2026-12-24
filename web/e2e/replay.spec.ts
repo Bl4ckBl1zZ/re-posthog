@@ -84,10 +84,11 @@ test('a saved filter of PostHog names what it leaves out', async ({ page, checkP
 test.describe(() => {
   test.use({ allowErrors: true })
 
-  test('a recorded page runs nothing, and asks no other server unless it may', async ({ page, world }) => {
+  test('a recorded page runs nothing, and shows files of other servers until somebody blocks them', async ({ page, world }) => {
     const outside: string[] = []
     await page.context().route('https://outside.example/**', (route) => {
       outside.push(new URL(route.request().url()).pathname)
+      if (route.request().url().endsWith('.css')) return route.fulfill({ status: 200, contentType: 'text/css', body: 'p{color:rgb(1, 2, 3)}' })
       return route.fulfill({ status: 200, contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>' })
     })
 
@@ -103,12 +104,14 @@ test.describe(() => {
           element('head', {}, [
             element('meta', { 'http-equiv': 'refresh', content: '0;url=https://outside.example/refresh' }),
             element('meta', { name: 'referrer', content: 'unsafe-url' }),
-            element('link', { rel: 'stylesheet', href: `https://outside.example/${name}.css` }),
+            element('link', { rel: 'stylesheet', href: `https://outside.example/${name}.css`, crossorigin: 'anonymous', integrity: 'sha384-AAAA' }),
             element('style', {}, [text(`body{background:url(https://outside.example/${name}-back.png)}`)]),
           ]),
           element('body', {}, [
             element('p', {}, [text(`Page ${name}`)]),
             element('img', { src: `https://outside.example/${name}.png`, onerror: 'parent.hacked=1', referrerpolicy: 'unsafe-url' }),
+            element('img', { src: `http://outside.example/${name}-http.png`, crossorigin: 'anonymous' }),
+            element('img', { srcset: `https://outside.example/${name}-set.png 1x`, loading: 'lazy' }),
             element('img', { src: '/api/own.png' }),
             element('iframe', { src: 'https://outside.example/frame' }),
             element('script', {}, [text('parent.hacked = 1')]),
@@ -163,20 +166,22 @@ test.describe(() => {
     // The second full picture goes into the same frame.
     await page.getByRole('slider', { name: 'Position' }).fill('31000')
     await look('two')
-    expect(outside).toEqual([])
+    for (const file of ['.png', '-back.png', '-http.png', '-set.png', '.css']) await expect.poll(() => outside).toContain(`/two${file}`)
+    await expect(recorded.getByText('Page two')).toHaveCSS('color', 'rgb(1, 2, 3)')
+    const never = ['/frame', '/refresh']
+    for (const path of never) expect(outside).not.toContain(path)
 
-    await page.getByRole('button', { name: 'Load pictures and fonts from other servers' }).click()
+    // Somebody who does not want it says so once.
+    await page.getByRole('button', { name: 'Block pictures, fonts and styles from other servers' }).click()
     await look('two')
-    await expect.poll(() => outside).toContain('/two.png')
-    for (const path of ['/frame', '/refresh', '/two.css']) expect(outside).not.toContain(path)
-    // It is remembered, and can be taken back.
-    await page.reload()
-    await page.getByRole('button', { name: 'Block pictures and fonts from other servers' }).click()
-    await look('one')
     outside.length = 0
     await page.reload()
     await look('one')
     expect(outside).toEqual([])
+    await page.getByRole('button', { name: 'Load pictures, fonts and styles from other servers' }).click()
+    await look('one')
+    await expect.poll(() => outside).toContain('/one.png')
+    for (const path of never) expect(outside).not.toContain(path)
   })
 
   test('is shared with a link', async ({ page, world, checkPage }) => {
