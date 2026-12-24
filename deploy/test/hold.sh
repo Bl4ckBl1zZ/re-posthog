@@ -149,7 +149,8 @@ sleep 3
 
 if client once; then check 'nothing is sent to the app twice'; else problem 'something is sent to the app twice, or not answered as it should be'; fi
 
-# 1 s is an update. With a limit of 500 for one address, up to 34 were lost in 4 s: refused each time.
+# 1 s is an update. Up to v0.1.1 the limit of one address was 500, and the app had work with each refusal: up to 34 were
+# lost in 4 s, refused each time.
 for away in 1 4; do
   (ulimit -n 20000; client burst) & sender=$!
   sleep 3
@@ -181,10 +182,9 @@ few=yes
 attack 750 1 must || few=no
 attack 3000 1 must || few=no
 attack 750 3 must || few=no
+attack 3000 2 must || few=no
 if [[ $few == yes ]]; then check 'a few addresses with many slow connections do not stop others'; else problem 'a few addresses with many slow connections stop others'; fi
 attack 600 9
-# Two can use up the 4000 for all. Then this only measures.
-attack 3000 2
 sleep 3
 client normal must || problem 'after the slow connections, others are not served normally'
 [[ $(docker inspect -f '{{.State.OOMKilled}} {{.RestartCount}}' "$name-traefik") == 'false 0' ]] || fail 'Traefik ended'

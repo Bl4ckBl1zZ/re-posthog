@@ -121,22 +121,22 @@ services:
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-hold.service=${COMPOSE_PROJECT_NAME}-hold
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-hold.middlewares=${COMPOSE_PROJECT_NAME}-hold-503,${COMPOSE_PROJECT_NAME}-hold-each,${COMPOSE_PROJECT_NAME}-hold-limit,${COMPOSE_PROJECT_NAME}-hold
       # Traefik also serves other sites, so what it holds has a limit: 4000 requests for 10 s,
-      # and 3000 of one address: a server that sends 500 a second fills that in 6 s. What is refused
-      # comes back at the same moment as all the rest, and is refused again until the SDK gives up.
+      # and 1500 of one address, so that two cannot use them up. What is refused comes back with
+      # all the rest, and an SDK gives up after a few times: with 500 for one address, events were lost.
       # Never add `status` here: Traefik then takes maxRequestBodyBytes of memory for each.
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold.retry.attempts=40
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold.retry.initialinterval=250ms
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold.retry.timeout=10s
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-limit.inflightreq.amount=4000
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-limit.inflightreq.sourcecriterion.requesthost=true
-      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-each.inflightreq.amount=3000
+      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-each.inflightreq.amount=1500
       # Behind a tunnel, everybody has the address of its end: then by the header.
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-each.inflightreq.sourcecriterion.${CLIENT_IP_HEADER:+requestheadername=}${CLIENT_IP_HEADER:-ipstrategy.depth=${TRAEFIK_DEPTH:-0}}
-      # The rest gets 503, which SDKs try again. posthog-js drops events after a 429.
+      # The rest gets 503, which SDKs try again. posthog-js drops events after a 429. Traefik asks this service for
+      # the page of each refusal. Never the app: that is as much work for it as a request, while it is catching up.
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-503.errors.status=429
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-503.errors.statusrewrites.429=503
-      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-503.errors.service=${COMPOSE_PROJECT_NAME}-hold
-      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-503.errors.query=/_health
+      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-503.errors.service=noop@internal
     networks: { data: { aliases: [analytics-postgres] } }
     volumes: ["postgres-data:/var/lib/postgresql"]
     stop_grace_period: 60s

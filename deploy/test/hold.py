@@ -92,6 +92,9 @@ if command == "each":
     same, other = (call("GET", "/warm", headers={"cf-connecting-ip": visitor})[0] for visitor in ("198.51.100.7", "198.51.100.8"))
     held.close()
     must((same, other) == (503, 200), f"the same visitor got {same}, another one {other}")
+    # Nobody else asks for this. Traefik would for the page of a refusal, if it is told to.
+    asked = int(call("GET", "/count/_health", headers={"cf-connecting-ip": "198.51.100.8"})[1])
+    must(asked == 0, f"{asked} refusals were work for the app")
 if command == "certificate":
     print(hashlib.sha256(connect().getpeercert(True)).hexdigest())
 if command == "slow":
