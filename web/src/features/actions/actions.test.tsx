@@ -114,6 +114,7 @@ test('shows what uses the action', async () => {
   expect(await within(insights).findByRole('link', { name: 'Checkout funnel' })).toBeTruthy()
   const destinations = screen.getByRole('table', { name: 'Connected destinations' })
   expect(within(destinations).getByRole('link', { name: 'Checkout to Slack' })).toBeTruthy()
+  expect(screen.getByRole('link', { name: 'New destination' }).getAttribute('href')).toBe('/project/1/destinations/new?action=31')
 })
 
 test('an action that is not there', async () => {

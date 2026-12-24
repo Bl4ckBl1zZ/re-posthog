@@ -13,6 +13,7 @@ import { SceneHeader } from '@/components/scene'
 import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { Tooltip } from '@/components/tooltip'
 import { TEXT_LINK } from '@/features/auth/layout'
+import { formatNumber } from '@/lib/format'
 import { describeEvent, propertyLabel } from '@/lib/labels'
 
 import { authorName, definitionQuery, type EventDefinition, eventReferencesQuery, type Kind, type PropertyDefinition } from './api'
@@ -56,6 +57,9 @@ export function EventDefinitionPage() {
               <Fact title="Last seen" help="This is the last time this event was ingested. Event timestamps can be historical, so it may not match the timestamp of the latest event.">
                 {item.last_seen_at === null ? '-' : <Seen value={item.last_seen_at} />}
               </Fact>
+              <Fact title="30 day queries" help="Number of times this event has been queried in the last 30 days. Results from the cache and lists of events do not count.">
+                {item.query_usage_30_day ? formatNumber(item.query_usage_30_day) : '-'}
+              </Fact>
               <Fact title="Owner">{item.owner ? authorName(item.owner) : <span className="font-normal text-muted italic">No owner</span>}</Fact>
             </>
           }
@@ -63,7 +67,7 @@ export function EventDefinitionPage() {
         >
           <TopProperties event={item.name} />
           <Divider />
-          <Usage id={item.id} />
+          <Usage id={item.id} event={item.name} />
           <Divider />
           <Section title="Matching events" description="This is the list of recent events that match this definition.">
             <MatchingEvents which={{ event: item.name }} />
@@ -278,7 +282,7 @@ function View({ kind, item, isEditing, onEdit, facts, afterStatus, children }: V
 }
 
 /** Everything that uses the event, each kind in its own table. */
-function Usage({ id }: { id: string }) {
+function Usage({ id, event }: { id: string; event: string }) {
   const teamId = useTeamId()
   const { data, error, refetch } = useQuery(eventReferencesQuery(teamId, id))
   const table = (types: string[], label: string, empty: string) => (
@@ -301,7 +305,7 @@ function Usage({ id }: { id: string }) {
         title="Connected destinations"
         description="Get notified via Slack, webhooks or more whenever this event is captured."
         actions={
-          <Link to="/project/$teamId/destinations/new" params={{ teamId }} search={{ template: undefined }} className={TEXT_LINK}>
+          <Link to="/project/$teamId/destinations/new" params={{ teamId }} search={{ event }} className={TEXT_LINK}>
             New destination
           </Link>
         }

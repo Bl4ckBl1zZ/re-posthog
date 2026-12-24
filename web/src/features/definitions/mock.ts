@@ -67,7 +67,7 @@ export const mock: MockFeature = (world) => {
       made.set(event.id, event)
       return Response.json(event, { status: 201 })
     },
-    'GET /api/projects/:team/event_definitions/:id/': oneOf(() => ({ created_at: '2026-10-01T08:00:00Z', last_seen_at: '2026-12-22T08:00:00Z' })),
+    'GET /api/projects/:team/event_definitions/:id/': oneOf(() => ({ created_at: '2026-10-01T08:00:00Z', last_seen_at: '2026-12-22T08:00:00Z', query_usage_30_day: 1204 })),
     'GET /api/projects/:team/property_definitions/:id/': oneOf((id) => ({ property_type: id === 'event-amount' ? 'Numeric' : 'String' })),
     'POST /api/projects/:team/event_definitions/bulk_update/': many,
     'POST /api/projects/:team/property_definitions/bulk_update/': many,

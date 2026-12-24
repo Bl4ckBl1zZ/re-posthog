@@ -19,6 +19,7 @@ import { authorName } from '@/features/definitions/api'
 import { AuthorSelect, isBy } from '@/features/definitions/author-select'
 import { TableBox } from '@/features/definitions/section'
 import { useSearchText } from '@/features/definitions/use-search-text'
+import { PeopleTabs } from '@/features/persons/people-tabs'
 import { formatNumber } from '@/lib/format'
 import { useListMemory } from '@/lib/list-memory'
 import { useShortcut } from '@/lib/shortcuts'
@@ -137,6 +138,7 @@ export function CohortsPage() {
   const isFiltered = text !== undefined || type !== undefined || by.length > 0
   return (
     <>
+      <PeopleTabs teamId={teamId} />
       <SceneHeader
         name="Cohorts"
         description="A catalog of identified persons and your created cohorts."
@@ -177,9 +179,14 @@ export function CohortsPage() {
               link: { to: '/project/$teamId/replay', params: { teamId }, search: recordingsOf(cohort.id) },
             },
             {
+              label: 'Export important columns for users',
+              icon: <Download size={14} aria-hidden />,
+              onSelect: () => exportMembers(teamId, cohort.id, 'important'),
+            },
+            {
               label: 'Export all columns for users',
               icon: <Download size={14} aria-hidden />,
-              onSelect: () => exportMembers(teamId, cohort.id),
+              onSelect: () => exportMembers(teamId, cohort.id, 'all'),
             },
             !cohort.is_static && {
               label: 'Calculate now',

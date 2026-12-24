@@ -25,6 +25,8 @@ export interface EventDefinition extends Definition {
   owner?: Author | null
   /** The property whose value says most about one of these events. */
   primary_property?: string | null
+  /** Queries that named it in the last 30 days. */
+  query_usage_30_day?: number
 }
 
 export interface PropertyDefinition extends Definition {

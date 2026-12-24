@@ -100,6 +100,10 @@ pub trait QueryEngine: Send + Sync {
     /// The server stops: queries that wait end at once, and no more begin.
     fn stop(&self) {}
 
+    /// Writes down which events were queried since the last time. Without errors: these
+    /// counts may get lost.
+    async fn save_usage(&self) {}
+
     /// All persons of an `ActorsQuery` or of a `HogQLQuery` that has one of
     /// [`PERSON_COLUMNS`], in one run and without the limits of a page.
     async fn people(&self, team: TeamId, query: &Value) -> Result<People, ApiError> {

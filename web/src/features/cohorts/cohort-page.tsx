@@ -34,7 +34,7 @@ import { CriteriaEditor } from './criteria-editor'
 import { DeleteCohort } from './delete-cohort'
 import { recordingsOf } from './links'
 import { TestAccountsSwitch } from './new-cohort-page'
-import { PersonsTable } from './persons-table'
+import { CohortPersons } from './persons-table'
 import { useDuplicate } from './use-duplicate'
 import { UsedIn } from './used-in'
 
@@ -236,7 +236,7 @@ function Details({ cohort }: { cohort: Cohort }) {
                 <Facts cohort={cohort} />
                 <Criteria cohort={cohort} values={values} edit={edit} />
                 <Divider />
-                <PersonsTable cohort={cohort} />
+                <CohortPersons cohort={cohort} />
               </>
             ),
           },

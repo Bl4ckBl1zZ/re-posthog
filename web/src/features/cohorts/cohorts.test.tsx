@@ -22,6 +22,8 @@ const menuOf = async (name: string) => within((await screen.findByRole('link', {
 test('lists cohorts, and says why one cannot be deleted', async () => {
   const { user } = renderApp('/project/1/cohorts')
   expect(await screen.findByRole('link', { name: 'Trial users' })).toBeTruthy()
+  const tabs = within(screen.getByRole('navigation', { name: 'People and groups' }))
+  expect(tabs.getByRole('link', { name: 'Cohorts' }).getAttribute('aria-current')).toBe('page')
   expect(screen.getByRole('cell', { name: '1,204' })).toBeTruthy()
   await user.click(await menuOf('Paying customers'))
   await user.click(await screen.findByRole('menuitem', { name: 'Delete cohort' }))
@@ -126,6 +128,15 @@ test('makes a static cohort of chosen persons, or of who matches now', async () 
   expect(sent(world, 'POST', '/api/projects/1/cohorts/')).toEqual([
     { name: 'Chosen', description: '', is_static: true, _create_static_person_ids: ['0195cccc-0000-7000-8000-000000000001'] },
   ])
+})
+
+test('the persons of a cohort can have other columns, but not be deleted there', async () => {
+  const { user } = renderApp('/project/1/cohorts/12', withPersons)
+  const table = await screen.findByRole('table', { name: 'Persons' })
+  expect(await within(table).findByRole('link', { name: /ada@example.com/ })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /^(Delete|Remove) ada@example.com/ })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Configure columns' }))
+  expect(await screen.findByRole('dialog', { name: /columns/i })).toBeTruthy()
 })
 
 test('asks before a person is removed from a static cohort', async () => {

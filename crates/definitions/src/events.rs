@@ -39,6 +39,8 @@ pub struct EventDefinition {
     pub owner: Option<Value>,
     /// The property whose value says most about one of these events.
     pub primary_property: Option<String>,
+    /// Queries that named it in the last 30 days, without those from the cache.
+    pub query_usage_30_day: i64,
 }
 
 macro_rules! columns {
@@ -47,7 +49,9 @@ macro_rules! columns {
             "id, name, description, tags, verified, hidden, first_seen_at AS created_at, ",
             "last_seen_at, primary_property, ",
             user_json!("event_definitions.owner"),
-            " AS owner"
+            " AS owner, (SELECT coalesce(sum(q.queries), 0)::bigint FROM event_queries q ",
+            "WHERE q.event_definition_id = event_definitions.id AND q.day > current_date - 30) ",
+            "AS query_usage_30_day"
         )
     };
 }

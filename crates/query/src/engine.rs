@@ -41,6 +41,7 @@ use crate::insights::{CompareInput, Insight, laid_over};
 use crate::newest::{Found, Newest};
 use crate::queue::{Need, Queue, Slot, Who};
 use crate::traces;
+use crate::usage::Usage;
 use crate::web;
 use crate::work::aside;
 
@@ -239,6 +240,7 @@ pub struct Engine {
     results: Cache<[u8; 32], Arc<Kept>>,
     /// Whether the table `sessions` is filled, and when that was asked.
     has_sessions: std::sync::Mutex<Option<(Instant, bool)>>,
+    usage: Usage,
 }
 
 /// How long the answer to that is used. `QUERIES_ASK_AGAIN` in
@@ -271,6 +273,7 @@ impl Engine {
             reading: Arc::new(Semaphore::new(READING as usize)),
             results,
             has_sessions: std::sync::Mutex::new(None),
+            usage: Usage::default(),
         }
     }
 
@@ -1311,7 +1314,7 @@ impl QueryEngine for Engine {
             Freshness::Recalculate => Some(Duration::ZERO),
         };
         let insight = Insight::new(self, &target, max_age);
-        match kind {
+        let answer = match kind {
             "TrendsQuery" => insight.trends(&laid_over(node, &request)?).await,
             "CalendarHeatmapQuery" => insight.calendar(&laid_over(node, &request)?, true).await,
             "RetentionQuery" => insight.retention(&laid_over(node, &request)?).await,
@@ -1341,7 +1344,16 @@ impl QueryEngine for Engine {
                 "query",
                 format!("Queries of kind `{kind}` are not supported."),
             )),
+        }?;
+        if !answer.is_cached {
+            let actions = &target.environment.actions;
+            self.usage.add(target.team.project_id, node, actions);
         }
+        Ok(answer)
+    }
+
+    async fn save_usage(&self) {
+        self.usage.save(&self.postgres).await;
     }
 
     fn waits(&self, team: TeamId, user: Option<UserId>, name: &str) -> Option<Waits> {

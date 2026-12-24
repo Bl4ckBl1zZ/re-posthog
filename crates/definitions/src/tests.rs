@@ -249,6 +249,50 @@ async fn definitions() {
 }
 
 #[tokio::test]
+async fn counts_the_queries_of_an_event() {
+    let api = Api::new().await;
+    api.sql(
+        "INSERT INTO event_definitions (project_id, name) VALUES ($P, 'buy'), ($P, 'other'), ($O, 'buy');
+         INSERT INTO event_queries SELECT id, current_date - days, 10 FROM event_definitions,
+             unnest(ARRAY[29, 30]) AS days WHERE project_id = $P AND name = 'buy'",
+    )
+    .await;
+    let usage = async || {
+        let page = api.get("event_definitions?ordering=name").await;
+        let rows = page["results"].as_array().unwrap().iter();
+        rows.map(|row| row["query_usage_30_day"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(usage().await, [10, 0]);
+    let run = async |query: Value| {
+        let request = serde_json::from_value(json!({"query": query})).unwrap();
+        api.context.query.run(api.team.id, request).await
+    };
+    let sql = |query: &str| json!({"kind": "HogQLQuery", "query": query});
+    // The second one comes from the cache, and `nothing` is no event of the project.
+    let good = sql("SELECT count() FROM events WHERE event IN ('buy', 'nothing')");
+    assert!(!run(good.clone()).await.unwrap().is_cached);
+    assert!(run(good).await.unwrap().is_cached);
+    assert!(run(sql("SELECT wrong FROM events WHERE event = 'other'")).await.is_err());
+    api.context.query.save_usage().await;
+    assert_eq!(usage().await, [11, 0]);
+    let again = sql("SELECT count(), 1 FROM events WHERE event = 'buy'");
+    run(again).await.unwrap();
+    api.context.query.save_usage().await;
+    // Nothing is counted twice.
+    api.context.query.save_usage().await;
+    assert_eq!(usage().await, [12, 0]);
+    let days = "SELECT count(*) FROM event_queries q JOIN event_definitions d \
+        ON d.id = q.event_definition_id WHERE d.project_id = $1";
+    let days: i64 = sqlx::query_scalar(days)
+        .bind(api.team.project_id)
+        .fetch_one(&api.context.postgres)
+        .await
+        .unwrap();
+    assert_eq!(days, 2, "the day before the last 30 is gone");
+}
+
+#[tokio::test]
 async fn events_have_an_owner_and_a_primary_property() {
     let api = Api::new().await;
     api.sql("INSERT INTO event_definitions (project_id, name) VALUES ($P, 'buy')")

@@ -1,6 +1,7 @@
 //! HogQL and insight queries.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use app_core::context::Context;
 use app_core::jobs::JobHandler;
@@ -23,6 +24,7 @@ mod newest;
 mod queue;
 mod selector;
 mod traces;
+mod usage;
 mod web;
 mod work;
 
@@ -38,7 +40,12 @@ pub fn jobs() -> Vec<Arc<dyn JobHandler>> {
 
 /// Background work, until `stop`.
 pub async fn run(context: Context, stop: CancellationToken) -> anyhow::Result<()> {
-    stop.cancelled().await;
+    let minute = Duration::from_secs(60);
+    while let Some(()) = stop.run_until_cancelled(tokio::time::sleep(minute)).await {
+        let save = context.query.save_usage();
+        stop.run_until_cancelled(save).await;
+    }
     context.query.stop();
+    context.query.save_usage().await;
     Ok(())
 }

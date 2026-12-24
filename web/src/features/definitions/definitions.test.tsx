@@ -89,6 +89,8 @@ test('the page of an event has its properties, its uses and its events', async (
   const insight = await screen.findByRole('link', { name: 'Orders per day' })
   expect(insight.getAttribute('href')).toBe('/project/1/insights/abc12345')
   expect(screen.getByRole('link', { name: 'Tell the shop' })).toBeTruthy()
+  expect(screen.getByRole('link', { name: 'New destination' }).getAttribute('href')).toMatch(/destinations\/new\?event=order(\+|%20)placed$/)
+  expect(screen.getByText('30 day queries').closest('div')?.textContent).toContain('1,204')
   expect(await screen.findByRole('table', { name: 'Matching events' })).toBeTruthy()
   expect(screen.getByRole('link', { name: 'View recordings' }).getAttribute('href')).toContain('/project/1/replay?events=')
 })

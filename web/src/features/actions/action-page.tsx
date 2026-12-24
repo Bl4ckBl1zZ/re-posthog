@@ -307,7 +307,7 @@ function References({ id }: { id: number }) {
           hideType
         />
         <div>
-          <LinkButton size="sm" to="/project/$teamId/destinations/new" params={{ teamId }} search={{ template: undefined }}>
+          <LinkButton size="sm" to="/project/$teamId/destinations/new" params={{ teamId }} search={{ action: id }}>
             New destination
           </LinkButton>
         </div>

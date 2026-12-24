@@ -8,14 +8,14 @@ compiler and of the tests is that of the round.
 | Entry | State | What |
 |---|---|---|
 | 76 recordings of a cohort | done | Row menu and panel of the page. Needs the filter by cohort of the replay list |
-| 77 filter cohorts, export from the list | partly | Type and creator are done. One export with all columns; PostHog also has "important columns", which the server cannot do yet |
+| 77 filter cohorts, export from the list | done | Type and creator. Export of the important or of all columns, with `columns` of the export of the lane `people` |
 | 78 "Calculate now" | done | Better here, kept |
 | 79 duplicate with criteria | done | As dynamic or as static |
 | 80 people by hand | done | When it is made, and later with "Add users". Who is in it already cannot be chosen. At most 1,000 at once |
 | 81 static from criteria | done | "Criteria · One-time snapshot". The criteria stay readable |
 | 82 test users | done | Switch above the criteria |
 | 83 links in "Used in" | done | Also experiments, which now keep a cohort from being deleted |
-| 84 persons of a cohort | partly | Search, filters, export, card of a person. The columns cannot be chosen |
+| 84 persons of a cohort | done | The table of the lane `people`: columns, order, filters, saved views, export, card of a person |
 | 85 remove a person | done | Asks first |
 | 86 duplicate a group | done | |
 | 87 history of calculations | done | Better here, kept. In the tab "History", with who changed what |
@@ -24,10 +24,10 @@ compiler and of the tests is that of the round.
 | 90 recordings and insight of an action | done | Row menu and panel. Needs `event_filters` of the replay list |
 | 91 delete and duplicate on the page | done | In the panel |
 | 92 tags and filters of actions | done | |
-| 93 destinations of an action | partly | Listed on the page. "New destination" opens an empty one: its page cannot take an action from the address |
+| 93 destinations of an action | done | Listed on the page. "New destination" opens a form with the action, and on the page of an event with the event |
 | 94 matching events | done | At once, last 24 hours, also unsaved. Unsaved ones show the newest 50 |
 | 95 duplicate an action | done | A filled form, nothing is stored before Save |
-| 96 page of an event or property | partly | Owner and primary property are there now. The number of queries in 30 days is not: nothing records it, see "Wanted from others". No pictures, as agreed |
+| 96 page of an event or property | partly | Owner, primary property and the number of queries in 30 days, which begins at 0 with this version. No pictures, as agreed |
 | 97 link to a definition | done | Also to its open editor, with `?edit=true` |
 | 98 properties of an event | done | In the list and on the page, with examples of the newest event |
 | 99 recordings with an event | done | |
@@ -39,7 +39,7 @@ compiler and of the tests is that of the round.
 | 105 stop storing an event | done | When its definition is deleted. Only for admins of the project, and not for events that start with `$` |
 | 106 keys | done | `mod+alt+n`, `mod+alt+f`, and `mod+alt+s` to save |
 
-31 entries: 27 done, 4 partly, none left out.
+31 entries: 30 done, 1 partly (96), none left out.
 
 Asked for by the lane `parts`: `event_definitions/?search=` finds each word by itself. `property_definitions/` did already. Both have a test.
 
@@ -47,25 +47,26 @@ Asked for by the lane `parts`: `event_definitions/?search=` finds each word by i
 
 | Page | Still different |
 |---|---|
-| Cohorts | One export instead of two; "Calculate now" is ours |
-| Cohort | No "Email this cohort" and no real-time cohorts (products that do not exist here). Columns of the persons cannot be chosen |
+| Cohorts | "Calculate now" is ours |
+| Cohort | No "Email this cohort" and no real-time cohorts (products that do not exist here). Columns of the persons are not in the address of the page |
 | New cohort | No area to drop a file on |
 | Criteria | Same choices and names. The choice of the criterion is a plain list without groups. Rows are built as before: one control below the other, not a sentence |
 | Actions | - |
 | Action | Tags are saved at once, not with the form |
 | Event definitions | - |
 | Property definitions | - |
-| Page of an event or property | No number of queries of the last 30 days, no pictures. "Edit" opens the panel (104) |
+| Page of an event or property | No pictures. "Edit" opens the panel (104) |
 | Ingestion warnings | Says what to do about each, which is ours |
 | History | Events and properties are two tabs; PostHog mixes them in one list |
 
 ## Changes of the API
 
 `web/openapi.json` and `schema.d.ts` were not touched. They have to be made anew in the round.
-Migration `postgres/0066_event_owners.sql`: `owner` and `primary_property` of `event_definitions`.
+Migration `postgres/0066_event_owners.sql`: `owner` and `primary_property` of `event_definitions`, and the table `event_queries`.
 
 - `POST event_definitions/`, `POST event_definitions/bulk_update/`, `POST property_definitions/bulk_update/`
 - `GET event_definitions/tags/`, `GET property_definitions/tags/`
+- `event_definitions/`: rows have `query_usage_30_day`
 - `event_definitions/`: rows have `owner` and `primary_property`, and `PATCH` takes them. The owner must be a member of the organisation
 - `GET event_definitions/:id/references/`, `GET actions/:id/references/`
 - `event_definitions/`: `search` takes words in any order
@@ -77,17 +78,21 @@ Migration `postgres/0066_event_owners.sql`: `owner` and `primary_property` of `e
 
 ## Wanted from others
 
-- **people**: columns in `persons/export/`, for "Export important columns for users" (77). The mock of `persons/` should let filters of type
-  `cohort` through; until then the persons of a cohort are empty in the e2e pictures. The unit tests answer by themselves.
-- **whoever may change `crates/query/src/engine.rs`** (the lanes `insights` and `people` do now): count for each query that is really
-  calculated, not taken from the cache, which events it names. Collected in memory and added once a minute to a small table with project, event,
-  day and number, this costs next to nothing. The page then only sums up 30 rows. It starts at 0, as there is no past to count.
 - **shell**: `app/kinds.ts` leads recents of `event_definition` and `property_definition` to the list with `?q=`. They have pages now:
   `data-management/events/<id>` and `data-management/properties/<id>`.
 - **replay**: PostHog shows the value of the primary property beside the event in the list of a recording. It is `primary_property` of
   `event_definitions/`; those of the libraries are in `features/definitions/primary-property.tsx` (`builtInPrimary`).
-- **destinations** (no lane): an action in the address of `destinations/new` (93).
 - **nobody yet**: `GET /api/projects/:id/tags/`, which `TagEditor` asks for. Not made here, as it is about all kinds of things.
+
+## Queries of an event in 30 days
+
+- `crates/query/src/engine.rs`, end of `run_for`: a query that ran, and did not come from the cache, is given to `Usage` (`usage.rs`). That happens after
+  the answer is there, only in memory, and returns no error. At most 100 names of one query and 10,000 between two times of writing.
+- `app_query::run` writes the counts once a minute, and when the server stops, with one statement for at most 5 seconds. If it fails, that minute is lost.
+- Counted are insights, the persons behind them, SQL (`event = '…'` and `event IN (…)`) and AI and web queries that name an event, also those of
+  alerts. Names behind an action count too. Not counted: lists of events and sessions, so that looking at the page of an event does not raise its number.
+- It is about events and not about properties.
+- **How it merges:** MERGE_RESULT
 
 ## Stars, recents and folders (asked for by `shell`)
 
@@ -110,10 +115,15 @@ Pages of a cohort, an action, an event and a property call `useRecent` and have 
 - `exactOptionalPropertyTypes`, and the union of `PropertyFilter` in `features/actions/steps.ts`.
 
 **Server**
+- `usage.rs`: the patterns of `in_sql`, and the statement that deletes old days and adds new ones in one go.
+- Whoever writes a `QueryEngine` of its own for tests needs nothing: `save_usage` does nothing by default.
 - The strict jsonpath in `references.rs` and `cohorts/src/actions.rs`, and the new statement for experiments in `usage`.
 - `name ILIKE ALL($2)` with an empty list, which must find everything.
 
 **Tests**
+- The list of cohorts needs `features/persons/people-tabs`, and the page of a cohort `persons-table` and `search` (people). "Persons" and "Cohorts" are now
+  links in the tabs and in the sidebar.
+- `destinations/new?action=` and `?event=` need the lane `ai`; without it the types of the search do not fit.
 - New cohorts and actions have no form any more: the name is the box in the head, and Save takes over what is typed there.
 - Names of buttons in tables ("More", "Expand", boxes), headings that have a button inside, and dialogs in dialogs ("Discard the selection?").
 - Old tests elsewhere that look for "Upload a list", "Create cohort", "Create action", "Save changes" or "Group 1".
