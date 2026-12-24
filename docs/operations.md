@@ -97,11 +97,14 @@ address. Your other sites notice nothing. Dokploy keeps the Traefik that it was 
 
 Traefik serves your other sites too, so at most 4,000 requests go this way at a time, 1,500 of them from one
 address, so it takes at least three addresses to use them up, where it took eight with the limit of 500. More get a 503, never a 429, since posthog-js drops events after that. **A server of yours that sends 500 requests
-a second fills the 1,500 in 3 s.** The rest is refused and has to come again, which SDKs do a few times. By calculation that is enough until the app is away for about 9 s. **It was
-not measured yet.** With the limit of 500, as in v0.1.0 and the first v0.1.1 (f542c19f), each refusal was work for the app too: of 5,000 requests in 10 s, each tried 4 times as posthog-node does, 0, 1 and 34 were lost in
-three runs with the app away for 4 s, and none with 1 s. **Over IPv6, each address counts for itself,** and one machine often has very many: it can use up the 4,000 alone.
+a second fills the 1,500 in 3 s.** The rest is refused and has to come again, which SDKs do a few times. Measured with Traefik 3.6.7 and 3.8.0: of 5,000 requests
+in 10 s, each tried 4 times as posthog-node does, none was lost with the app away for 1 s, for 4 s (three times) and for 8 s (once). At 8 s that is
+close to what one can expect: by calculation, losses begin at about 9 s. With the limit of 500, as in v0.1.0 and the first v0.1.1 (f542c19f), 0, 1 and 34 were
+lost in three runs with 4 s. **Over IPv6, each address counts for itself,** and one machine often has very many: it can use up the 4,000 alone.
 This was so before too. The firewall of the provider can close IPv6 if you do not need it. A request that waits takes about 0.1 MB
-of Traefik's memory, and none waits much longer than 10 s. Large bodies stay with the sender. A request is only tried again
+of Traefik's memory, and is given up after about 10 s. **That holds while the DNS of the server answers:** Traefik asks for the
+container by name, and if each of its 29 tries hangs, a request can wait for minutes, until the client gives up. 5,400 slow connections of nine
+addresses took Traefik 3.6.7 to 1 GB, the limit of the test, and others waited up to 8 s; 3.8.0 took 0.8 GB and 3 s. Both went on. Large bodies stay with the sender. A request is only tried again
 while no connection to the app was made, so nothing arrives twice. Do not add `retry.status` to the labels: Traefik
 then takes the memory for the largest body for every request, also a small one.
 
