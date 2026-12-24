@@ -11141,6 +11141,11 @@ export interface components {
                 /** @description Only project members and admins of the organisation have access. */
                 is_private: boolean;
                 name: string;
+                /**
+                 * Format: uuid
+                 * @description The same, as PostHog calls it. Its MCP server finds the organisation with it.
+                 */
+                organization: string;
                 /** Format: uuid */
                 organization_id: string;
                 /**
@@ -11699,6 +11704,11 @@ export interface components {
             /** @description Only project members and admins of the organisation have access. */
             is_private: boolean;
             name: string;
+            /**
+             * Format: uuid
+             * @description The same, as PostHog calls it. Its MCP server finds the organisation with it.
+             */
+            organization: string;
             /** Format: uuid */
             organization_id: string;
             /**

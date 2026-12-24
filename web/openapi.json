@@ -46764,6 +46764,7 @@
               "required": [
                 "id",
                 "organization_id",
+                "organization",
                 "name",
                 "is_private",
                 "created_at",
@@ -46804,6 +46805,11 @@
                 },
                 "name": {
                   "type": "string"
+                },
+                "organization": {
+                  "type": "string",
+                  "format": "uuid",
+                  "description": "The same, as PostHog calls it. Its MCP server finds the organisation with it."
                 },
                 "organization_id": {
                   "type": "string",
@@ -48440,6 +48446,7 @@
         "required": [
           "id",
           "organization_id",
+          "organization",
           "name",
           "is_private",
           "created_at",
@@ -48480,6 +48487,11 @@
           },
           "name": {
             "type": "string"
+          },
+          "organization": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The same, as PostHog calls it. Its MCP server finds the organisation with it."
           },
           "organization_id": {
             "type": "string",
