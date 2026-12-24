@@ -564,6 +564,7 @@ impl Config {
             "MIGRATE_RECENT_MINUTES",
             "MIGRATE_COPY_",
             "MIGRATE_LARGEST_",
+            "MIGRATE_MEMORY_MB",
             // Only for `verify`, which saves no answers.
             "MIGRATE_SOURCE_API_",
             "MIGRATE_TARGET_API_",
@@ -716,6 +717,8 @@ mod tests {
         // How large an event may be changes no answer of `check`.
         let small = read("MIGRATE_LARGEST_AI_EVENT_MB", "25").unwrap();
         assert_eq!(small.limits.largest_ai_event, Some(25 << 20));
+        assert_eq!(small.fingerprint(), none.fingerprint());
+        let small = read("MIGRATE_MEMORY_MB", "1024").unwrap();
         assert_eq!(small.fingerprint(), none.fingerprint());
     }
 

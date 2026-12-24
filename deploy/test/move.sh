@@ -6,6 +6,8 @@
 # Usage: [ONLY_EARLY=1|SKIP_EARLY=1] move.sh <program> <the test program whole_move>, both built on this machine or by
 # tools/round. In place of the program it takes a release image too: analytics-amd64.tar.gz. Only on a VM that is
 # thrown away: it writes to /etc/dokploy.
+# SMALL=1 follows the two optional parts of step 3 too: small mode, and events left out by name. It brings an AI event
+# that is too large for that, and leaves out the early check and the way back, which the usual run has.
 # With a PostHog that already runs, and made-up data in it:
 #   OLD_PROJECT=<its Compose project> OLD_URL=http://127.0.0.1:<port> OLD_TOKEN=phc_... OLD_KEY=phx_... \
 #   BASE=<an empty folder> [PORT=8001] [HOOK=<command>] [VERIFY_DAYS='--from ... --to ...'] \
@@ -16,9 +18,11 @@
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 is_real=${OLD_PROJECT:-}
-usage() { sed -n 2,17p "$0" >&2; exit 2; }
+usage() { sed -n 2,19p "$0" >&2; exit 2; }
 [[ -x ${1:-} || ( ${1:-} == *.tar.gz && -f $1 ) ]] || usage
-program=$(realpath "$1") test_program=''
+program=$(realpath "$1") test_program='' small=${SMALL:-}
+[[ -z $small || -z $is_real ]] || { echo 'SMALL=1 is only for the fixtures' >&2; exit 2; }
+if [[ -n $small ]]; then SKIP_EARLY=1; fi
 if [[ -n $is_real ]]; then
   : "${OLD_URL:?}" "${OLD_TOKEN:?}" "${OLD_KEY:?}" "${BASE:?}"
   [[ ! -e $BASE/compose ]] || { echo "$BASE is not empty" >&2; exit 2; }
@@ -140,12 +144,13 @@ else
     docker build -q "${label[@]}" -t analytics:move -f - "$work" > /dev/null || fail 'no image'
 fi
 key=$(head -c 32 /dev/urandom | base64 -w 0) password=$(openssl rand -hex 32)
+limits=()
 deploy() { # more settings
   rm -rf "$stack/code"
   mkdir -p "$stack/code"
   cp -r "$ROOT/deploy" "$stack/code/deploy"
   printf '%s\n' ANALYTICS_IMAGE=analytics:move COMPOSE_PROJECT_NAME="$new" "SECRET_KEY=$key" "POSTGRES_PASSWORD=$password" \
-    "CLICKHOUSE_PASSWORD=$password" "CLICKHOUSE_READ_PASSWORD=$password" "BACKUP_DIR=$BASE/backups" "HTTP_BIND=0.0.0.0:$port" "$@" > "$stack/code/deploy/.env"
+    "CLICKHOUSE_PASSWORD=$password" "CLICKHOUSE_READ_PASSWORD=$password" "BACKUP_DIR=$BASE/backups" "HTTP_BIND=0.0.0.0:$port" "${limits[@]}" "$@" > "$stack/code/deploy/.env"
   (cd "$stack/code/deploy" && docker compose -p "$new" up -d --quiet-pull --wait > "$work/deploy" 2>&1) || { cat "$work/deploy"; fail 'deployment'; }
 }
 
@@ -208,8 +213,105 @@ again() { # block, title
   # shellcheck disable=SC1090
   source "$1" > "$work/out" 2>&1; local code=$?
   grep -vE '^  |^$' "$work/out" | cut -c1-200 | tail -40
+  # `accept` writes to the other one.
+  cp "$work/out" "$work/said"
   [[ $code =~ ^[034]$ ]] || { tail -40 "$work/out"; fail "$2: $code"; }
   accept
+}
+
+# --- small mode --------------------------------------------------------------------
+
+large=00000000-0000-7000-8000-0000000005a1 little=00000000-0000-7000-8000-0000000005a2
+ours() { docker exec "$new-clickhouse-1" clickhouse-client -d analytics -q "$1"; }
+is() { # what, wanted, found
+  echo "$1: $3"
+  [[ $3 == "$2" ]] || fail "$1: $3 instead of $2"
+}
+# Two AI events, of which one has 27 MB, and events with the two names that the page leaves out.
+small_data() {
+  local id text name ids row="'2026-03-02 19:30:00', 1, 'alice'" person="'00000000-0000-4000-8000-000000000401', 'full', now(), now()"
+  for id in "$large" "$little"; do
+    text="'\"a few words\"'"
+    if [[ $id == "$large" ]]; then text="concat('\"', repeat(repeat('many words ', 1000), 2500), '\"')"; fi
+    ch "INSERT INTO $database.sharded_events (uuid, event, properties, timestamp, team_id, distinct_id, created_at, person_id, person_mode, _timestamp, inserted_at)
+      SELECT '$id', '\$ai_generation', '{\"\$ai_trace_id\":\"small\"}', $row, now(), $person" || fail 'no AI event'
+    ch "INSERT INTO $database.sharded_ai_events (uuid, event, timestamp, team_id, distinct_id, properties, trace_id, input, _timestamp)
+      SELECT '$id', '\$ai_generation', $row, '{}', 'small', $text, now()" || fail 'no texts'
+  done
+  # The last one of the first name is there twice, and counts once.
+  for name in 'old test event:5b1 5b2 5b3 5b3' 'load test finished:5c1 5c2'; do
+    ids=${name#*:}
+    ch "INSERT INTO $database.sharded_events (uuid, event, properties, timestamp, team_id, distinct_id, created_at, person_id, person_mode, _timestamp, inserted_at)
+      SELECT concat('00000000-0000-7000-8000-000000000', arrayJoin(splitByChar(' ', '$ids'))), '${name%:*}', '{}', $row, now(), $person" || fail 'no events to leave out'
+  done
+}
+# What the last command said about the events that are left out.
+left_out() { # file
+  local name
+  for name in 'old test event]: 3' 'load test finished]: 2'; do
+    grep -qF "events [environment 1, ${name%: *}: left out on the user's order: MIGRATE_LEAVE_OUT_EVENTS has their name (${name##* })" "$1" ||
+      { grep -F 'left out' "$1"; fail "it does not count: $name"; }
+  done
+  echo 'both names are counted: 3 and 2'
+}
+copied() { ours "SELECT concat(toString(countIf(event = 'old test event')), ' ', toString(countIf(event = 'load test finished')), ' ',
+  toString(countIf(uuid = '$little')), ' ', toString(countIf(uuid = '$large')), ' ', toString(maxIf(length(properties), uuid = '$large') > 27000000)) FROM events FINAL"; }
+small_settings() {
+  follow 'MIGRATE_LARGEST_AI_EVENT_MB='
+  follow 'MIGRATE_LEAVE_OUT_EVENTS='
+  grep -E '^MIGRATE_(M[A-Z_]+|COPY_[A-Z_]+|LARGEST_[A-Z_]+|LEAVE_[A-Z_]+)=' "$stack/migrate.env"
+  if grep -q '^MIGRATE_MIN_FREE' "$stack/migrate.env"; then fail 'the reserve is not the usual one of 3 GB'; fi
+  # What the page says to do in Dokploy.
+  limits=(CLICKHOUSE_MEMORY=1536m)
+  deploy "PUBLIC_URL=http://127.0.0.1:$port" "$geoip"
+  is 'memory of ClickHouse' $((1536 << 20)) "$(docker inspect -f '{{.HostConfig.Memory}}' "$new-clickhouse-1")"
+  small_data
+}
+small_check() {
+  local id
+  id=$(docker ps -aq --filter "label=analytics.migrate=$new" | head -1)
+  is 'memory, with swap, and first to end' "$((1024 << 20)) $((1024 << 20)) 1000" "$(docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.OomScoreAdj}}' "$id")"
+  expect "left out on the user's order"
+  expect 'Events that are left out: insights that use them'
+  if grep -F 'is a name in MIGRATE_LEAVE_OUT_EVENTS that no event has' "$work/out"; then fail 'it does not find the names'; fi
+}
+small_copy() {
+  grep -F "the AI event $large is put aside" "$work/said" || fail 'the large AI event is not named'
+  left_out "$work/said"
+  is 'left out, left out, the little one, the large one' '0 0 1 0 0' "$(copied)"
+}
+# The apps still send one of them, to the new instance now.
+small_new() {
+  local sent=0
+  curl -fsS -H 'content-type: application/json' "http://127.0.0.1:$port/batch/" \
+    -d "{\"api_key\": \"$TOKEN\", \"batch\": [{\"event\": \"old test event\", \"distinct_id\": \"move-test\"}]}" || fail 'the new event is not taken'
+  echo
+  for _ in {1..45}; do
+    sent=$(ch "SELECT count() FROM $database.sharded_events WHERE event = 'old test event' AND JSONExtractString(properties, '\$mirrored_by') = 'move-2026'")
+    if [[ $sent == 1 ]]; then break; fi
+    sleep 2
+  done
+  is 'the new event at the old instance' 1 "$sent"
+  is 'with the new event' '1 0 1 0 0' "$(copied)"
+}
+small_end() {
+  local file
+  echo; echo '--- The large AI event keeps the move from its end'
+  # 4: something is open.
+  follow_file "$(grep -lx './analytics migrate cutover' "$work"/[0-9]*.sh)" 4
+  expect 'AI events larger than MIGRATE_LARGEST_AI_EVENT_MB'
+  follow 'migrate cutover --finish' 4
+  if grep -F 'The migration is finished' "$work/out"; then fail 'it has ended without the large AI event'; fi
+  echo; echo '--- With more memory, as the page says'
+  limits=()
+  deploy "PUBLIC_URL=http://127.0.0.1:$port/" "MIRROR_URL=http://$address:18080" MIRROR_MARKER=move-2026 "$geoip"
+  sed -i '/^MIGRATE_LARGEST_AI_EVENT_MB=/d; s/^MIGRATE_MEMORY_MB=.*/MIGRATE_MEMORY_MB=2560/' "$stack/migrate.env"
+  for file in copy verify; do echo "./analytics migrate $file --events" > "$work/small-$file"; done
+  again "$work/small-copy" 'the later copy of events'
+  if grep -F 'put aside' "$work/said"; then fail 'it is still put aside'; fi
+  is 'with the large one' '1 0 1 1 1' "$(copied)"
+  again "$work/small-verify" 'and its comparison'
+  left_out "$work/said"
 }
 
 # docs/move-early-check.md, against the same stand-in. All that it reads is the same afterwards.
@@ -346,8 +448,12 @@ follow 'CREATE ROLE migrate'
 follow 'MIGRATE_NETWORK='
 expect 14
 sed 's/^nano /sed -i "s,^MIGRATE_SOURCE_API_KEY=,\&'"${OLD_KEY:-phx_made_up}"'," /' "$(block 'nano ')" > "$work/key.sh"
-# shellcheck disable=SC1091
-source "$work/key.sh" || fail 'the key was not written'
+with_key() {
+  # shellcheck disable=SC1091
+  source "$work/key.sh" || fail 'the key was not written'
+}
+# In small mode it stays empty until the last comparison.
+if [[ -n $small ]]; then small_settings; else with_key; fi
 if [[ -n ${SETTINGS:-} ]]; then cat "$SETTINGS" >> "$stack/migrate.env"; fi
 if [[ -n ${VERIFY_DAYS:-} ]]; then sed -i "s/verify --old-flags/& $VERIFY_DAYS/" "$work"/[0-9]*.sh; fi
 [[ -n $is_real ]] || printf '%s\n' "MIGRATE_SOURCE_CLICKHOUSE_DATABASE=$database" MIGRATE_SOURCE_SECRET_KEY_FALLBACKS=synthetic-old-secret-key \
@@ -355,9 +461,11 @@ if [[ -n ${VERIFY_DAYS:-} ]]; then sed -i "s/verify --old-flags/& $VERIFY_DAYS/"
   MIGRATE_WAIT_SECONDS=5 >> "$stack/migrate.env"
 step check
 LINES_SHOWN=70 follow 'migrate check' '0 3 4'
+[[ -z $small ]] || small_check
 accept
 step first-copy
 again "$(block 'migrate copy')" 'the first copies'
+[[ -z $small ]] || small_copy
 again "$(block 'migrate verify --events')" 'the first comparison'
 sed -i "s/you@example.com/${ADMIN:-owner@example.test}/; s/person@example.com/${PERSON:-sso@example.test}/" "$work"/[0-9]*.sh
 follow 'make-admin'
@@ -374,6 +482,7 @@ deploy "PUBLIC_URL=http://127.0.0.1:$port/" "MIRROR_URL=http://$address:18080" M
 step switch
 follow '_ready'
 expect 200
+[[ -z $small ]] || small_new
 follow 'FROM posthog_user'
 follow 'reset-password'
 expect '/reset/'
@@ -381,24 +490,28 @@ file=$(grep -l 'migrate copy --events' "$work"/[0-9]*.sh | sed -n 2p)
 step copy
 again "$file" 'check and the copies after the switch'
 step verify
+[[ -z $small ]] || with_key
 again "$(block 'migrate verify --logs')" verify
 step cutover
+[[ -z $small ]] || small_end
 follow_file "$(grep -lx './analytics migrate cutover' "$work"/[0-9]*.sh)" 0
 expect 'Nothing is open'
 LINES_SHOWN=60 follow 'migrate cutover --finish'
 expect 'The migration is finished'
-step back
-follow 'migrate rollback --list' '0 3'
-[[ -e $stack/migration/only-here.tsv ]] || fail 'the list is not where the page says'
-follow 'migrate rollback --start' '0 3'
-follow_file "$(grep -lx './analytics migrate rollback' "$work"/[0-9]*.sh)" '0 3'
-step copy-again
-again "$file" 'coming again: the copies'
-step verify-again
-again "$(block 'migrate verify --logs')" 'coming again: verify'
-step cutover-again
-follow 'migrate cutover --finish'
-expect 'The migration is finished'
+if [[ -z $small ]]; then
+  step back
+  follow 'migrate rollback --list' '0 3'
+  [[ -e $stack/migration/only-here.tsv ]] || fail 'the list is not where the page says'
+  follow 'migrate rollback --start' '0 3'
+  follow_file "$(grep -lx './analytics migrate rollback' "$work"/[0-9]*.sh)" '0 3'
+  step copy-again
+  again "$file" 'coming again: the copies'
+  step verify-again
+  again "$(block 'migrate verify --logs')" 'coming again: verify'
+  step cutover-again
+  follow 'migrate cutover --finish'
+  expect 'The migration is finished'
+fi
 deploy "PUBLIC_URL=http://127.0.0.1:$port/" "$geoip"
 step close
 follow 'migrate close'
@@ -407,4 +520,5 @@ sed -i "s/-q 'DROP USER/-d $database -q 'DROP USER/" "$(block 'DROP ROLE')"
 follow 'DROP ROLE'
 [[ ! -e $stack/migrate.env ]] || fail 'the settings are still there'
 [[ $(ch "SELECT count() FROM system.users WHERE name = 'migrate'") == 0 ]] || fail 'the login is still there'
-echo "ALL OF THE PAGE WAS FOLLOWED in $SECONDS s"
+if [[ -n $small ]]; then echo "SMALL MODE: THE PAGE WAS FOLLOWED in $SECONDS s, without the early check and the way back"
+else echo "ALL OF THE PAGE WAS FOLLOWED in $SECONDS s"; fi
