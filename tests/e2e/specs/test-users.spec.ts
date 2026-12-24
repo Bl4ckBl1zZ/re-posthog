@@ -44,7 +44,7 @@ test("what is new leaves out internal and test users, once the project says so",
   await showFilters();
   await expect(leaveOut).toBeChecked();
   await page.getByRole("combobox", { name: "Chart type" }).click();
-  await page.getByRole("option", { name: "Number", exact: true }).click();
+  await page.getByRole("option", { name: /^Number / }).click();
   const figure = page.getByRole("figure");
   await expect(figure.getByRole("button", { name: "2", exact: true })).toBeVisible();
   await leaveOut.click();

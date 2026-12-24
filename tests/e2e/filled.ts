@@ -234,7 +234,6 @@ export async function fill(data: Data): Promise<Filled> {
   const subscription = await post("subscriptions/", { insight: first.id, title: "Visits of the week", target_type: "email", target_value: "team@example.test", frequency: "weekly", byweekday: ["monday"], interval: 1, start_date: new Date(now + DAY).toISOString(), send_test_now: false });
   const variable = await post("insight_variables/", { name: "Browser", type: "String", default_value: "Chrome" });
   const playlist = await post("session_recordings/playlists/", { name: "To watch" });
-  await ask(data, "PUT", `session_recordings/playlists/${playlist.short_id}/recordings/${session}/`, {});
   const rule = await post("logs/sampling_rules/", { name: "No mail logs", enabled: false, rule_type: "severity_sampling", scope_service: "mailer", scope_path_pattern: null, scope_attribute_filters: [], config: { actions: { INFO: { type: "drop" } } } });
   await post("llm_prompts/", { name: "support", prompt: "You help the customers of a shop." });
   await post("error_tracking/rules/suppression/", { filters: { type: "AND", values: [{ type: "event", key: "$exception_types", operator: "exact", value: ["Ignored"] }] } });
@@ -247,6 +246,7 @@ export async function fill(data: Data): Promise<Filled> {
     expect(issue).toBeTruthy();
     expect((await data.api.recording(data.team, session)).length).toBeGreaterThan(5);
   }).toPass({ timeout: 60_000 });
+  await ask(data, "PUT", `session_recordings/playlists/${playlist.short_id}/recordings/${session}/`, {});
   const event = list(await ask(data, "GET", "event_definitions/?search=order%20completed")).find((one) => one.name === "order completed");
   const property = list(await ask(data, "GET", "property_definitions/?search=price")).find((one) => one.name === "price");
   const [[person]] = (await data.api.query(data.team, "SELECT toString(person_id) FROM events WHERE distinct_id = 'shopper-3' LIMIT 1")) as [[string]];

@@ -115,8 +115,9 @@ test("a recording plays @slow", async ({ page, data, shot }) => {
   await page.getByRole("button", { name: /^Play( again)? \(space\)$/ }).click();
   await expect(recorded.getByText("Sold out")).toBeVisible({ timeout: 15_000 });
   await shot("replay");
-  await page.goto(`/project/${data.team.id}/replay`);
-  await expect(page.getByRole("link", { name: /ann/ }).first()).toBeVisible();
+  // Short visits are hidden if nobody says how long they have to be.
+  await page.goto(`/project/${data.team.id}/replay?min=0`);
+  await expect(page.getByRole("region", { name: "Recordings: rows" }).getByRole("button", { name: /^ann/ })).toBeVisible();
   await shot("replay-list");
 });
 

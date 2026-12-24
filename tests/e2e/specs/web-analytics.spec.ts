@@ -193,7 +193,7 @@ test("the list of sessions has their pages and people, and opens their events", 
   await expect(table(page, "Sessions").getByRole("row")).toHaveCount(3);
 
   await page.goto(`/project/${data.team.id}/web/sessions?from=-7d`);
-  await row(page, "Sessions", "Organic Search").getByRole("cell", { name: "No", exact: true }).click();
+  await row(page, "Sessions", "Organic Search").getByRole("link").first().click();
   await expect(page).toHaveURL(/activity\/sessions\//);
   await expect(page.getByRole("region", { name: "Events of the session" }).getByText("signed up").first()).toBeVisible();
   await expect(page.getByText("/many/")).toHaveCount(0);

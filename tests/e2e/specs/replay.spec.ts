@@ -190,7 +190,7 @@ test("a visit is recorded, played, found, shared and deleted @slow", async ({ pa
     await page.getByRole("alertdialog").getByRole("button", { name: "Delete recording" }).click();
     await expect(page).toHaveURL(new RegExp(`${replay}(\\?|$)`));
     await page.goto(`${replay}/${session}`);
-    await expect(page.getByRole("heading", { name: "This recording does not exist" })).toBeVisible();
+    await expect(page.getByText("This recording does not exist")).toBeVisible();
     await shared.reload();
     await expect(shared.getByRole("heading", { name: "This link does not work" })).toBeVisible();
   });

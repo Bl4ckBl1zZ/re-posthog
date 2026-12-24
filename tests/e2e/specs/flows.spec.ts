@@ -169,8 +169,9 @@ test("a flag is changed, and its history says how", async ({ page, data, shot })
   await expect(page.getByText(/60\s?%/).first()).toBeVisible();
   await page.goto(`${path}?tab=history`);
   await page.getByRole("button", { name: "Expand activity details" }).first().click();
-  await expect(page.getByRole("main").getByText(/60\s?%/).first()).toBeVisible();
-  await expect(page.getByRole("main").getByText(/20\s?%/).first()).toBeVisible();
+  const difference = page.getByRole("group", { name: "Old and new value" }).first();
+  await expect(difference).toContainText(/removed: "rollout_percentage": 20/);
+  await expect(difference).toContainText(/added: "rollout_percentage": 60/);
   await shot("flag-history");
   const { feature_flags: _, ...after } = await ask(data, "GET", `feature_flags/${flag.id}/`);
   expect(after.filters.groups[0].rollout_percentage).toBe(60);

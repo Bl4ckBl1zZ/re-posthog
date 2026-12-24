@@ -120,7 +120,7 @@ test("recordings are found by person, session and cohort, also with a filter of 
     await open({});
     await page.getByRole("button", { name: /^Filters/ }).click();
     await page.getByRole("tab", { name: "Saved filters" }).click();
-    await page.getByRole("button", { name: "Chrome orders" }).click();
+    await page.getByRole("button", { name: "Chrome orders", exact: true }).click();
     await expect(page).toHaveURL(/savedFilterId=/);
     await shows(["bob"]);
     await expect(page.getByRole("group", { name: "Filters that are on" }).getByText("Ordered with Chrome")).toBeVisible();

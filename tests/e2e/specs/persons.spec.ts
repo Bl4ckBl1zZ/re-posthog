@@ -27,7 +27,7 @@ test("finds a person, and shows what it did", async ({ page, data, shot }) => {
   await shot("person-events");
   await page.getByRole("tab", { name: "Recordings" }).click();
   await expect(page.getByRole("tab", { name: "Recordings" })).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByText(/No recordings|recordings? found/i).first()).toBeVisible();
+  await expect(page.getByText("No recording fits").first()).toBeVisible();
   await page.getByRole("tab", { name: "Cohorts" }).click();
   await expect(page.getByText("No cohorts found")).toBeVisible();
   await page.getByRole("tab", { name: "Feature flags" }).click();
