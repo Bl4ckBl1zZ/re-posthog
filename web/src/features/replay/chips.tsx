@@ -1,4 +1,4 @@
-import { Clock, FlaskConical, Globe, Hash, ListFilter, MousePointerClick, Smartphone, Terminal, User, X, Zap } from 'lucide-react'
+import { Clock, FlaskConical, Globe, Hash, ListFilter, MessageSquare, MousePointerClick, Smartphone, Terminal, User, X, Zap } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 
 import { useTeamId } from '@/app/session'
@@ -48,7 +48,7 @@ const without = <Item,>(list: readonly Item[], index: number) => (list.length > 
 
 /** Each filter that is set, besides the dates. */
 export function chipsOf(filters: Filters, names: { person?: string | undefined } = {}): Chip[] {
-  const { min, max, person, distinct_id, events = [], event_filters = [], properties = [], errors, levels, console, clicks, keys, source, url } = filters
+  const { min, max, person, distinct_id, events = [], event_filters = [], properties = [], errors, levels, console, commented, comment, clicks, keys, source, url } = filters
   const chips: Chip[] = []
   if (min !== undefined || max !== undefined) {
     chips.push({
@@ -132,6 +132,21 @@ export function chipsOf(filters: Filters, names: { person?: string | undefined }
       text: `Console contains “${console}”`,
       remove: { console: undefined },
       editor: (change) => <TextEditor label="Text in a console message" value={console} onChange={(next) => change({ console: next })} />,
+    })
+  }
+  if (commented || comment !== undefined) {
+    chips.push({
+      key: 'comment',
+      icon: <MessageSquare {...icon} />,
+      text: comment === undefined ? 'Has comments' : `A comment contains “${comment}”`,
+      remove: { commented: undefined, comment: undefined },
+      editor: (change) => (
+        <TextEditor
+          label="Text in a comment. Empty for any"
+          value={comment ?? ''}
+          onChange={(next) => change({ comment: next, commented: next === undefined ? true : undefined })}
+        />
+      ),
     })
   }
   if (url !== undefined) {

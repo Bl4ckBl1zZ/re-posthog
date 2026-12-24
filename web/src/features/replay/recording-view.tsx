@@ -150,7 +150,7 @@ function Loaded(props: RecordingViewProps & { recording: Recording; blocks: Bloc
   )
   const events = useQuery(sessionEventsQuery(team.id, recording))
   const properties = useQuery(propertiesQuery(team.id, [recording.id]))
-  const remarks = useRemarks(recording.id, begin)
+  const remarks = useRemarks(recording.id)
   const settings = useQuery({ ...recordingSettingsQuery(team.id), enabled: isDev && !compact && !bare, staleTime: 300_000 })
   // The player only has the messages of what it has loaded. The server has all of them.
   const messages = useQuery({ ...consoleQuery(team.id, recording.id, ''), enabled: isDev && !compact && !bare && !state.isComplete })
@@ -263,9 +263,9 @@ function Loaded(props: RecordingViewProps & { recording: Recording; blocks: Bloc
       }
       drawer={
         drawer === 'comment' ? (
-          <CommentBox sessionId={recording.id} seconds={seconds} onClose={() => setDrawer(null)} />
+          <CommentBox sessionId={recording.id} start={begin} seconds={seconds} onClose={() => setDrawer(null)} />
         ) : (
-          drawer === 'emoji' && <EmojiBox sessionId={recording.id} seconds={seconds} onClose={() => setDrawer(null)} />
+          drawer === 'emoji' && <EmojiBox sessionId={recording.id} start={begin} seconds={seconds} onClose={() => setDrawer(null)} />
         )
       }
       tools={

@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, Link, linkOptions, type LinkProps } from '@tanstack/react-router'
-import { Copy, Hourglass, ListVideo, Pin, Play, Plus, Share2, Trash2, Watch as History } from 'lucide-react'
+import { Copy, Hourglass, ListVideo, MessageSquare, Pin, Play, Plus, Share2, Trash2, Watch as History } from 'lucide-react'
 import type { ReactElement } from 'react'
 
 import { useCurrentProject, useMe } from '@/app/session'
@@ -17,6 +17,7 @@ import { type Column, DataTable } from '@/components/table'
 import { TimeAgo } from '@/components/time'
 import { formatNumber } from '@/lib/format'
 import { useListMemory } from '@/lib/list-memory'
+import { useSearchText } from '@/lib/search-text'
 import { useShortcut } from '@/lib/shortcuts'
 
 import { type BuiltIn, type BuiltInPlaylist, builtInQuery, type Playlist, playlistsQuery } from './api'
@@ -31,6 +32,7 @@ const route = getRouteApi('/signed-in/project/$teamId/replay/playlists')
 
 const ICONS: Record<BuiltIn, ReactElement> = {
   history: <History size={16} aria-hidden />,
+  commented: <MessageSquare size={16} aria-hidden />,
   shared: <Share2 size={16} aria-hidden />,
   expiring: <Hourglass size={16} aria-hidden />,
 }
@@ -150,8 +152,9 @@ function OwnTable() {
   const { create, duplicate, pin, remove } = useCollectionActions()
   const address = route.useSearch()
   const navigate = route.useNavigate()
-  const { search = '', pinned: isPinned = false, creator = ANYBODY, from, to } = address
-  const change = (next: Partial<CollectionsSearch>) => void navigate({ search: { ...address, ...next }, replace: true })
+  const [search, setSearch] = useSearchText(address.search, (next) => void navigate({ search: (now) => ({ ...now, search: next }), replace: true }))
+  const { pinned: isPinned = false, creator = ANYBODY, from, to } = address
+  const change = (next: Partial<CollectionsSearch>) => void navigate({ search: (now) => ({ ...now, ...next }), replace: true })
   const all = playlists.data?.filter(isCollection)
   const time = (date: string | undefined, isEnd: boolean) => {
     const at = Date.parse((date === undefined ? null : resolveDate(date, team.timezone, isEnd)) ?? '')
@@ -197,7 +200,7 @@ function OwnTable() {
             onChange={(next) => change({ creator: next === ANYBODY ? undefined : next })}
           />
           <div className="w-52">
-            <Input type="search" aria-label="Search for collections" placeholder="Search for collections" value={search} onValueChange={(next) => change({ search: next || undefined })} />
+            <Input type="search" aria-label="Search for collections" placeholder="Search for collections" value={search} onValueChange={setSearch} />
           </div>
         </div>
       }

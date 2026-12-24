@@ -17,7 +17,7 @@ import { nearest } from './player/timeline'
 import { toPages } from './player/waterfall'
 import { forgetPreferences, preferences, setPreferences, toggled } from './preferences'
 import { nextOf } from './queue'
-import { readMoment, remarksOf, withMoment } from './remarks'
+import { remarksOf } from './remarks'
 import { fitsAny, isBadPattern, MASKING, maskingOf, recordsAll, toBody, toValues } from './settings'
 import { readClock } from './sharing'
 import { flagName, fromDraft, fromTriggers, newDraft, problemOf, toDraft } from './trigger-groups'
@@ -63,14 +63,11 @@ test('choices are remembered, and nonsense in the store is not used', () => {
   expect(toggled(['a'], 'b')).toEqual(['a', 'b'])
 })
 
-test('a comment has its moment in the text', () => {
-  expect(withMoment('Look', 83)).toBe('[1:23] Look')
-  expect(readMoment('[1:23] Look')).toEqual({ seconds: 83, text: 'Look' })
-  expect(readMoment('[1:00:05] Look')).toEqual({ seconds: 3605, text: 'Look' })
-  expect(readMoment('Look [1:23]')).toEqual({ seconds: null, text: 'Look [1:23]' })
-  const comment = (id: string, content: string, source_comment: string | null = null) =>
-    ({ id, content, source_comment, created_by: null, created_at: '2026-12-01T00:00:00Z' }) as unknown as Comment
-  const remarks = remarksOf([comment('b', '[0:09] 🎉'), comment('a', '[0:02] Here'), comment('c', '[0:03] An answer', 'a'), comment('d', 'All of it')], 1000)
+test('comments with a time are moments, answers are not', () => {
+  const comment = (id: string, content: string, item_time: string | null, source_comment: string | null = null) =>
+    ({ id, content, item_time, source_comment, created_by: null, created_at: '2026-12-01T00:00:00Z' }) as unknown as Comment
+  const at = (seconds: number) => new Date(seconds * 1000).toISOString()
+  const remarks = remarksOf([comment('b', '🎉', at(10)), comment('a', 'Here', at(3)), comment('c', 'An answer', null, 'a'), comment('d', 'All of it', null)])
   expect(remarks.map(({ id, time, isEmoji }) => [id, time, isEmoji])).toEqual([
     ['d', null, false],
     ['a', 3000, false],
@@ -165,6 +162,7 @@ test('what is picked becomes a filter, or asks for its value', () => {
   expect(fromItem({ group: 'events', name: 'paid', value: 'paid' })).toEqual({ filters: { events: ['paid'] } })
   expect(fromItem({ group: 'actions', name: 'Bought', value: 7 })).toEqual({ filters: { event_filters: [{ action: 7, name: 'Bought' }] } })
   expect(fromItem({ group: 'recordings', name: 'visited_page', value: 'visited_page' })).toMatchObject({ open: { key: '$current_url' } })
+  expect(fromItem({ group: 'recordings', name: 'comment_text', value: 'comment_text' })).toEqual({ filters: { commented: true } })
   expect(fromItem({ group: 'recordings', name: 'click_count', value: 'click_count' })).toEqual({ filters: { clicks: 1 } })
 })
 
@@ -172,6 +170,7 @@ test('taking away one of several filters leaves the others', () => {
   const chips = chipsOf({ events: ['a', 'b'], errors: true, min: 60 })
   expect(chips.map(({ key }) => key)).toEqual(['length', 'event 0 a', 'event 1 b', 'levels'])
   expect(chips[1]?.remove).toEqual({ events: ['b'] })
+  expect(chipsOf({ comment: 'pay' })).toMatchObject([{ text: 'A comment contains “pay”', remove: { commented: undefined, comment: undefined } }])
   expect(chipsOf({ events: ['a'] })[0]?.remove).toEqual({ events: undefined })
 })
 

@@ -1,4 +1,5 @@
 import type { QueryNode } from '@/api/query'
+import { discussions } from '@/features/discussion/mock'
 import { cursorPage, fail, type MockFeature } from '@/testing/mock'
 import { answerQueries } from '@/testing/query'
 import { mockState } from '@/testing/state'
@@ -7,7 +8,7 @@ import type { Block, BuiltIn, Playlist, Recording, SessionProperties, Sharing } 
 
 const SECOND = 1000
 const LENGTH = 60
-const KINDS: BuiltIn[] = ['history', 'shared', 'expiring']
+const KINDS: BuiltIn[] = ['history', 'commented', 'shared', 'expiring']
 const PAGES = ['/', '/pricing', '/checkout?step=2', '/docs/start']
 
 function invent(index: number): Recording {
@@ -237,12 +238,21 @@ export const mock: MockFeature = (world) => {
     const items = state.items.get(found.short_id) ?? []
     return { ...found, recording_count: items.length, watched_count: items.filter((item) => state.history.includes(item)).length }
   }
+  /** With a comment that has this text, the newest first. */
+  const commented = (text = ''): string[] => {
+    const all = discussions(world).comments.filter(
+      (item) => item.scope === 'Replay' && !item.deleted && item.content.toLowerCase().includes(text.toLowerCase()),
+    )
+    return [...new Set(all.map(({ item_id }) => item_id).reverse())]
+  }
   const builtIn = (kind: BuiltIn): string[] =>
     kind === 'history'
       ? state.history
-      : kind === 'shared'
-        ? [...state.sharing].filter(([, link]) => link.enabled).map(([id]) => id)
-        : state.recordings.slice(-3).map(({ id }) => id)
+      : kind === 'commented'
+        ? commented()
+        : kind === 'shared'
+          ? [...state.sharing].filter(([, link]) => link.enabled).map(([id]) => id)
+          : state.recordings.slice(-3).map(({ id }) => id)
   const change = (id: string | undefined, next: (items: string[]) => string[]) => {
     const { short_id } = findPlaylist(id)
     const before = state.items.get(short_id) ?? []
@@ -283,6 +293,8 @@ export const mock: MockFeature = (world) => {
             (query.get('distinct_id') ?? item.distinct_id) === item.distinct_id &&
             item.click_count >= number('click_count_min', 0) &&
             item.keypress_count >= number('keypress_count_min', 0) &&
+            (query.get('commented') !== 'true' || commented().includes(item.id)) &&
+            (!query.has('comment_text') || commented(query.get('comment_text') ?? '').includes(item.id)) &&
             !(query.get('hide_viewed') === 'mine' && item.viewed) &&
             !(query.get('hide_viewed') === 'anybody' && (item.viewed || (item.viewers?.length ?? 0) > 0)) &&
             (item.start_url ?? '').includes(query.get('url') ?? ''),

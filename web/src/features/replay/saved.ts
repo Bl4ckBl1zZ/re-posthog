@@ -77,6 +77,10 @@ function partOf(leaf: Fields): Part | null {
   }
   if (type === 'recording' && isText(operator)) {
     if (key === 'visited_page') return { property: { type: 'event', key: '$current_url', operator, value } as PropertyFilter }
+    if (key === 'comment_text') {
+      if (operator === 'is_set') return { search: { commented: true } }
+      return operator === 'icontains' && text !== undefined ? { search: { comment: text } } : null
+    }
     const source = SOURCES.find((item) => item === text)
     if (key === 'snapshot_source' && operator === 'exact' && source) return { search: { source } }
     const count = Number(values[0])

@@ -2,6 +2,7 @@ import type { BuiltIn, Playlist, Recording } from './api'
 
 export const BUILT_IN_NAMES: Record<BuiltIn, { name: string; description: string }> = {
   history: { name: 'Watch history', description: 'What you have watched, the last one first.' },
+  commented: { name: 'Commented recordings', description: 'Those with comments, the newest comment first.' },
   shared: { name: 'Shared recordings', description: 'Those that have a public link.' },
   expiring: { name: 'Expiring recordings', description: 'Those that end soon. Put one into a collection to keep it.' },
 }

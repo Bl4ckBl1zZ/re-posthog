@@ -86,6 +86,8 @@ export function listRecordings(teamId: number, search: Filters | RecordingSearch
       person_id: rest.person,
       url: rest.url,
       console_text: rest.console,
+      commented: rest.commented || null,
+      comment_text: rest.comment,
       order: rest.order,
       direction: rest.direction,
       after,
@@ -400,7 +402,7 @@ export const playlistsWithQuery = (teamId: number, sessionId: string) =>
       ),
   })
 
-export const BUILT_IN = ['history', 'shared', 'expiring'] as const
+export const BUILT_IN = ['history', 'commented', 'shared', 'expiring'] as const
 export type BuiltIn = (typeof BUILT_IN)[number]
 
 export interface BuiltInPlaylist {

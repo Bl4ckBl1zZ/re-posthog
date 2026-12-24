@@ -60,6 +60,10 @@ export interface Filters {
   source?: Source | undefined
   /** Text in a console message. */
   console?: string | undefined
+  /** Somebody has commented on it. */
+  commented?: boolean | undefined
+  /** Text in a comment. */
+  comment?: string | undefined
   /** Uuid. */
   person?: string | undefined
   distinct_id?: string | undefined
@@ -132,6 +136,8 @@ export function readFilters(search: Record<string, unknown>): Filters {
     keys: searchNumber(search.keys),
     source: searchOneOf(search.source, SOURCES),
     console: searchText(search.console),
+    commented: searchFlag(search.commented) || undefined,
+    comment: searchText(search.comment),
     person: searchText(search.person),
     distinct_id: searchText(search.distinct_id),
     url: searchText(search.url),

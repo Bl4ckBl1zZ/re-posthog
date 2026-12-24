@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test } from 'vitest'
 
+import { comment, discussions } from '@/features/discussion/mock'
 import { renderApp } from '@/testing/render'
 import { sent, type World } from '@/testing/world'
 
@@ -208,6 +209,9 @@ test('saved filters of old and new kinds', () => {
     search: { person: 'u', properties: [{ type: 'event', key: '$current_url', operator: 'icontains', value: '/pay' }] },
     missing: ['session_ids'],
   })
+  const said = (operator: string) => read({ filter_group: { type: 'recording', key: 'comment_text', operator, value: 'pay' } })
+  expect([said('icontains'), said('is_set')]).toMatchObject([{ search: { comment: 'pay' } }, { search: { commented: true } }])
+  expect(said('is_not_set')?.missing).toEqual(['recording comment_text'])
 })
 
 test('a collection plays in place, and loses a recording', async () => {
@@ -273,6 +277,49 @@ test('the watch history is a collection that is there already', async () => {
   const names = (await within(rows).findAllByRole('button', { name: /^visitor/ })).map((button) => button.textContent)
   expect(names).toEqual(['visitor-1003', 'visitor-1001'])
   expect(world.requests.some(({ path }) => path.endsWith('/built_in_playlists/history/recordings'))).toBe(true)
+})
+
+test('a comment and an emoji are written with their moment', async () => {
+  const { user, world } = renderApp(`${base}/session-0?t=5`)
+  await user.click(await screen.findByRole('button', { name: 'React with an emoji (E)' }))
+  await user.click(await screen.findByRole('button', { name: 'React with 🔥' }))
+  await waitFor(() => expect(discussions(world).comments).toHaveLength(1))
+  const [written] = discussions(world).comments
+  expect(written).toMatchObject({ scope: 'Replay', item_id: 'session-0', content: '🔥' })
+  const start = Date.parse(replay(world).recordings[0]?.start_time ?? '')
+  // It may have played on a little until the click.
+  expect(Date.parse(written?.item_time ?? '') - start).toBeGreaterThanOrEqual(5000)
+})
+
+test('recordings are found by their comments', async () => {
+  const said = (id: string, item_id: string, content: string) => comment({ id, item_id, content, scope: 'Replay' })
+  const { user, world } = renderApp(`${base}?commented=true`, (prepared) => {
+    discussions(prepared).comments = [said('a', 'session-1', 'The button is broken'), said('b', 'session-3', 'Fine')]
+  })
+  await row('visitor-1003')
+  expect(within(await list()).getAllByRole('button', { name: /^visitor/ })).toHaveLength(2)
+  await user.click(screen.getByRole('button', { name: 'Has comments' }))
+  await user.type(await screen.findByLabelText('Text in a comment. Empty for any'), 'BUTTON{Enter}')
+  await waitFor(() => expect(lastQuery(world).get('comment_text')).toBe('BUTTON'))
+  expect(lastQuery(world).get('commented')).toBeNull()
+  await waitFor(async () => expect(within(await list()).queryByRole('button', { name: 'visitor-1003' })).toBeNull())
+})
+
+test('recordings with comments are a collection that is there already', async () => {
+  renderApp(`${base}/collections/commented`, (prepared) => {
+    discussions(prepared).comments = [comment({ id: 'a', item_id: 'session-3', content: 'Look', scope: 'Replay' })]
+  })
+  expect(await within(await list('Commented recordings')).findByRole('button', { name: 'visitor-1003' })).toBeTruthy()
+})
+
+test('a remembered search is in the box of the collections too', async () => {
+  const { user, router } = renderApp(`${base}/playlists`)
+  await user.type(await screen.findByRole('searchbox', { name: 'Search for collections' }), 'broken')
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ search: 'broken' }))
+  await router.navigate({ to: '/project/$teamId/replay', params: { teamId: 1 } })
+  await row('visitor-1001')
+  await router.navigate({ to: '/project/$teamId/replay/playlists', params: { teamId: 1 } })
+  await waitFor(() => expect(screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search for collections' }).value).toBe('broken'))
 })
 
 test('a recording is shared with a link, and with another one', async () => {
