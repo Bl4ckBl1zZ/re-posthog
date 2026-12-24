@@ -1,7 +1,6 @@
 # Lane `ai`: AI observability, destinations, batch exports
 
-Branch `ux/ai`. **Nothing here was compiled, type-checked, linted or tested.** It was written and read only: by one agent, without the
-second reader that `AGENTS.md` asks for. The first run of the compiler and of the tests is that of the round.
+The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run showed is in the report of the round; what is not fully done stands in [LEFT.md](../LEFT.md), and differences that stay in [differences.md](../../differences.md).
 
 ## Entries of `6-logs-ai-rest.md`
 
@@ -31,7 +30,7 @@ second reader that `AGENTS.md` asks for. The first run of the compiler and of th
 | 73 state in the address | done | Better here, kept |
 | 74 old addresses of destinations | done | Also `hog-` and `batch-export-` before an id |
 | 75 transformations | not | Whole product, waits for the owner |
-| 76 rules that drop events | not | Belongs to the lane `settings` |
+| 76 rules that drop events | done | By the lane `settings`, at `data-management/event-filtering` |
 | 77 sources, web scripts, migrations | not | Whole product, waits for the owner |
 | 78 choose a destination | done | With the kinds that exist, and the S3 export among them |
 | 79 list of destinations | done | |
@@ -47,7 +46,7 @@ second reader that `AGENTS.md` asks for. The first run of the compiler and of th
 | 89 revenue definitions | partly | Its old addresses say what to do instead. There is no revenue page |
 | 90 old addresses of missing products | done | One page, `missing/<product>` |
 
-39 entries: 25 done, 6 partly, 8 not. Of the 8, four wait for the owner (64, 65, 75, 77) and one belongs to another lane (76).
+39 entries: 26 done, 6 partly, 7 not. Of the 7, four wait for the owner (64, 65, 75, 77).
 
 ## Asked for by other lanes
 
@@ -105,40 +104,3 @@ Migration `postgres/0072_destinations_and_exports.sql` only adds, and widens two
 
 Behaviour that changes: a deleted destination or export keeps its secrets, encrypted as before, for up to one hour, so that it can be brought
 back. The clean-up then removes them.
-
-## Wanted from others
-
-- **shell**: keep the query of an old address and merge it with that of the target (`ai?view=traces`). The kind `batch_export` in `app/kinds.ts`.
-- **data**: links to `destinations/new?action=<id>` and `?event=<name>`.
-- **settings**: entry 76. `History` with the scopes `HogFunction` and `BatchExport`.
-- **whoever owns `crates/migrate`**: take over weekly exports and the time zone from PostHog.
-
-## `docs/differences.md`
-
-- "AI observability: no evaluations, …" stays, and can add sentiment, reviews and the order of tools.
-- "Batch exports go to S3 and the like only" stays, and can add: events only, no persons or sessions.
-- "Slack is the address of an incoming webhook" stays.
-- New: what a filter or a trigger option has left out is not counted, and inputs and logs of a delivery are not stored.
-- New: old addresses of products that are missing lead to a page that says what to use instead.
-
-## Likely to break in the round
-
-**Compiler**
-- `ai/mcp-page.tsx` needs no code of `ux/mcp`, as its link is plain text. The branches have to be merged together all the same.
-- Everything from other lanes: `components/scene`, `back-link`, `bulk-bar`, `filter-bar`, `app-link`, `taxonomic-picker`, `lib/labels`,
-  `lib/shortcuts`, `lib/list-memory`, `lib/search-text`, `lib/stored`, `SidePanel` with `xl` (parts, from ec14ddfe on), `app/star`, `app/folders` (shell), `features/persons/person-card` (people),
-  `features/discussion` (settings), `features/insights/links`, `add-to-dashboard` (insights). This branch does not compile without them.
-- Web: `combine` of `useQueries` in `trace-view.tsx`; columns in conditional spreads; `rowLink` with `replace`; links whose target is one of two
-  pages (`gallery.tsx`); `beforeLoad` in `destinations/routes.tsx`; `navigate({ search: kept })`.
-- Rust: `utoipa` with pairs and nested options (`headers`, `masking`, `ends_at`); types that `sqlx` has to find out; `tokio::select!` in `export.rs`.
-
-**Server**
-- The SQL for ClickHouse of `ai/tools/`, `ai/previews/` and `started_at`, and the HogQL of "Used together" (pairs, `arrayFlatten`).
-- Filters of exports go through the compiler of HogQL with a very high limit instead of the usual one.
-- Tests that walk all routes (`crates/api/tests`) see many new ones.
-
-**Tests**
-- Two fake answers fit the `TrendsQuery` of "Expected volume" and "Usage".
-- Exports are now in the time zone of the project; a test end to end expects UTC.
-
-**Pictures** of all pages of this lane have to be taken anew.

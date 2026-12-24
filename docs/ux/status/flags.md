@@ -1,7 +1,6 @@
 # Lane `flags`: feature flags, early access, experiments
 
-Branch `ux/flags`. **Nothing here was compiled, type-checked, linted or tested.** It was written and read only. The first run of the
-compiler and of the tests is that of the round. The tests were written with the code and have never run either.
+The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run showed is in the report of the round; what is not fully done stands in [LEFT.md](../LEFT.md), and differences that stay in [differences.md](../../differences.md).
 
 **The answers that SDKs get from flags do not change.** What was touched there: `surveys.rs` leaves deleted surveys out of the hosted page.
 
@@ -100,17 +99,6 @@ Of 70 entries 62 are done, 3 partly (41, 45, 57), 1 not (40), and 4 needed nothi
 
 Not here: AI, notebooks, data warehouse, web experiments, mascot.
 
-## Wanted from others
-
-- **`errors`**: migration `0070` must be there. `record.rs`, `surveys.rs` and the test `deleted_surveys_are_left_out` read `surveys.deleted_at`, and **without 0070 every request for a flag in the management API fails**. The page of a new survey should read `?flag=<id>&variant=<key>`.
-- **`shell`**: `FolderOf`, `StarButton` and `useRecent` get the types `feature_flag`, `early_access_feature`, `experiment`.
-- **`dashboards`**: `uploadPicture`, `PICTURE_TYPES` and `MOST_BYTES` of `features/dashboards/api` are used for the screenshots.
-- **`settings`**: `History` and `Discussion` get the scopes `FeatureFlag`, `EarlyAccessFeature`, `Experiment`. Settings of the environment must keep the `default_*` keys of flags and experiments.
-- **`replay`**: `RecordingsFor` with `{ flag, variant }`.
-
-Restoring a survey whose flags were deleted (asked by `errors`) needs no change: a flag is never removed from the table. Its own flags come back
-with it, turned off. A linked flag that was deleted meanwhile stays deleted; the survey then shows to nobody until the flag is restored.
-
 ## API
 
 New: `feature_flags/` `matching_ids/`, `bulk_update_tags/`, `bulk_archive/`, `bulk_delete/`, `activity/`, `across_projects/`, `<id>/dependent_flags/`,
@@ -120,20 +108,6 @@ New: `feature_flags/` `matching_ids/`, `bulk_update_tags/`, `bulk_archive/`, `bu
 `early_access_feature/`: a deleted feature is kept apart in `early_access_features_deleted`, so nothing else has to know about it.
 
 Migrations: `0067_flag_versions.sql`, `0068_experiment_messages.sql`. Both only add, and touch no large table.
-
-## Rows of `docs/differences.md`
-
-- Goes: "An experiment is copied to another project only by the API".
-- Stays: rights for each flag, web experiments without code.
-- New: history of flags has values only from this update on; no mails to those who joined an early access feature.
-
-## Risks for the first compile
-
-- Rust: the error type of closures (`refused`) in `bulk.rs` and `early.rs`; `#[sqlx(flatten)]` in `across.rs`; lifetimes of `explain` in
-  `evaluate.rs`; `MatchingIds` is the name of a schema in two crates; the SQL with `jsonb_populate_record` for restoring early access features never ran.
-- Web: parts of other lanes (`star`, `folders`, `scene`, `discussion`, `recordings-list`, `list-memory`, `zoned`) are there only after the merge.
-- Web: `useQueries` with `skipToken` in `answers.ts`; copies of metrics without `uuid`, a rest over a union.
-- `MetricsTable` and its neighbours need the table of results inside a `<td>`; labels in the tests are read from the code, not seen.
 
 ## Tests
 

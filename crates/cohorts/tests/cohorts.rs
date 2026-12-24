@@ -1222,6 +1222,53 @@ async fn persons_behind_a_tile_of_a_dashboard() {
     }
 }
 
+/// The persons of a query join those who are in a static cohort already, whose own query stays.
+#[tokio::test]
+async fn a_query_adds_to_a_static_cohort() {
+    let api = Api::new().await;
+    let buyers = |days: &str| {
+        let trends = json!({"kind": "TrendsQuery", "dateRange": {"date_from": days},
+            "trendsFilter": {"display": "BoldNumber"},
+            "series": [{"kind": "EventsNode", "event": "buy"}]});
+        let source = json!({"kind": "InsightActorsQuery", "source": trends, "series": 0});
+        json!({"kind": "ActorsQuery", "select": ["actor"], "source": source})
+    };
+    let pro = json!({"properties":
+        [{"key": "plan", "type": "person", "operator": "exact", "value": ["pro"]}]});
+    let body = json!({"name": "list", "is_static": true, "query": buyers("-7d"),
+        "filters_override": pro});
+    let made = api.ok("POST", "cohorts/", body).await;
+    let id = made["id"].clone();
+    let path = format!("cohorts/{id}/");
+    api.work().await;
+    assert_eq!(api.members(&id).await, ["ann", "cat"]);
+
+    // The stored query, sent back with a new name, adds nobody again.
+    let body = json!({"name": "a list", "query": made["query"]});
+    let same = api.ok("PATCH", &path, body).await;
+    assert_eq!(same["is_calculating"], false);
+
+    // Two at once are both done.
+    let first = api.ok("PATCH", &path, json!({"query": buyers("-7d")})).await;
+    assert_eq!(first["is_calculating"], true);
+    let sql = "SELECT person_id FROM events WHERE event = 'buy'";
+    let sql = json!({"kind": "HogQLQuery", "query": sql});
+    let second = api.ok("PATCH", &path, json!({"query": sql})).await;
+    assert_eq!(second["query"], made["query"]);
+    api.work().await;
+    assert_eq!(api.members(&id).await, ["ann", "bob", "cat", "eve"]);
+
+    let wrong = json!({"query": {"kind": "HogQLQuery", "query": "SELECT 1 AS one"}});
+    api.refused("PATCH", &path, wrong).await;
+    let filters = json!({"properties": {"type": "AND", "values":
+        [{"type": "person", "key": "plan", "operator": "exact", "value": ["pro"]}]}});
+    let dynamic = json!({"name": "dynamic", "filters": filters});
+    let dynamic = api.ok("POST", "cohorts/", dynamic).await["id"].clone();
+    let body = json!({"query": buyers("-7d")});
+    api.refused("PATCH", &format!("cohorts/{dynamic}/"), body)
+        .await;
+}
+
 /// Pages of the query end at 10,000 persons, but a cohort has all of them.
 #[tokio::test]
 async fn many_persons_behind_a_number() {

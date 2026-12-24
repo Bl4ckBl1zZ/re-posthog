@@ -4,6 +4,8 @@ import type { Drill } from './toggle'
 
 /** A breakdown of `WebStatsTableQuery`, and the conditions that a click on a value sets. */
 export interface Breakdown {
+  /** Part of the settings page of web analytics that changes how the values are made. */
+  settings?: { label: string; hash: string }
   id: string
   /** Heading of the tile and name of the table. */
   title: string
@@ -133,6 +135,7 @@ export const SOURCES: Breakdown[] = [
     ...plain('session', '$channel_type'),
     next: 'InitialReferringDomain',
     about: 'The kind of place that visitors come from, worked out from the referrer and the UTM parameters.',
+    settings: { label: 'Customize channel types', hash: 'channel-type' },
   },
   {
     id: 'InitialReferringDomain',

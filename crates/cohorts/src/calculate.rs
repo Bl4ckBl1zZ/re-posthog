@@ -49,6 +49,9 @@ const TICK: Duration = Duration::from_secs(60);
 struct Payload {
     cohort: i64,
     team: i64,
+    /// Finds more persons for a cohort that exists already. Without it the stored query is used.
+    #[serde(default)]
+    query: Option<Value>,
 }
 
 fn job(kind: &'static str, cohort: i64, team: TeamId) -> NewJob {
@@ -67,6 +70,18 @@ pub fn calculation(cohort: i64, team: TeamId) -> NewJob {
 /// Fills a static cohort with the results of its query soon.
 pub fn filling(cohort: i64, team: TeamId) -> NewJob {
     job(FILL, cohort, team)
+}
+
+/// Adds the results of another query to a static cohort soon. Two of them do not replace each
+/// other, as they add different persons.
+pub fn adding(cohort: i64, team: TeamId, query: &Value) -> NewJob {
+    NewJob {
+        max_attempts: 5,
+        ..NewJob::new(
+            FILL,
+            json!({"cohort": cohort, "team": team, "query": query}),
+        )
+    }
 }
 
 /// Shows cohorts as being calculated from now on, since a job may have to wait.
@@ -153,7 +168,7 @@ impl JobHandler for Calculate {
         payload: Value,
         _stop: CancellationToken,
     ) -> Result<(), JobError> {
-        let Payload { cohort, team } =
+        let Payload { cohort, team, .. } =
             serde_json::from_value(payload).map_err(|_| JobError::Fatal("wrong payload".into()))?;
         calculate(context, TeamId(team), cohort).await
     }
@@ -552,8 +567,12 @@ impl JobHandler for Fill {
         payload: Value,
         _stop: CancellationToken,
     ) -> Result<(), JobError> {
-        let Payload { cohort, team } =
-            serde_json::from_value(payload).map_err(|_| JobError::Fatal("wrong payload".into()))?;
+        let Payload {
+            cohort,
+            team,
+            query,
+        } = serde_json::from_value(payload)
+            .map_err(|_| JobError::Fatal("wrong payload".into()))?;
         let (id, team) = (cohort, TeamId(team));
         let Some(team) = context.teams.by_id(team).await.map_err(retry)? else {
             return Ok(());
@@ -564,11 +583,12 @@ impl JobHandler for Fill {
         let Some(cohort) = cohort else {
             return Ok(());
         };
-        if cohort.query.is_none() && cohort.filters == json!({}) {
+        let query = query.as_ref().or(cohort.query.as_ref());
+        if query.is_none() && cohort.filters == json!({}) {
             return Ok(());
         }
         let filled = async {
-            let ids = match &cohort.query {
+            let ids = match query {
                 Some(query) => persons_of(context, team.id, query).await?,
                 None => matching(context, &team, id, &cohort).await?,
             };

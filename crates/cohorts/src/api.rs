@@ -28,7 +28,7 @@ use tokio::sync::Semaphore;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::calculate::{announce, check_query, filling, request};
+use crate::calculate::{adding, announce, check_query, filling, request};
 use crate::import::{self, Added, Column, Ids};
 use crate::plan::{self, Known, Missing};
 use crate::{criteria, present};
@@ -205,7 +205,7 @@ pub struct CohortChange {
     #[schema(value_type = Option<Object>)]
     filters: Option<Option<Value>>,
     /// A `HogQLQuery` with a column `person_id` or `distinct_id`, or an `ActorsQuery`. Its
-    /// persons are added to the new static cohort.
+    /// persons are added to the new static cohort, or to the static cohort that is changed.
     #[schema(value_type = Option<Object>)]
     query: Option<Value>,
     /// Filters of a dashboard, for a `query` that lists the persons behind one of its tiles.
@@ -451,21 +451,7 @@ async fn make(
             let detail = "Send at most 1,000 persons at once.";
             return Err(ApiError::invalid("_create_static_person_ids", detail));
         }
-        let mut query = change.query.filter(|query| !query.is_null());
-        let over = change.filters_override.filter(|over| !over.is_null());
-        if let Some(over) = over {
-            let missing = || ApiError::invalid("filters_override", "This needs a query.");
-            let request = QueryRequest {
-                query: query.ok_or_else(missing)?,
-                filters_override: Some(over),
-                variables_override: None,
-                freshness: Freshness::Recalculate,
-            };
-            query = Some(context.query.with_overrides(&request)?);
-        }
-        if let Some(query) = &query {
-            check_query(context, access.team.id, query).await?;
-        }
+        let query = list_query(context, access, change.query, change.filters_override).await?;
         let has_others = query.is_some() || change.csv.is_some() || !change.person_ids.is_empty();
         let filters = filters.filter(|filters| !has_others && has_criteria(&filters["properties"]));
         if let Some(filters) = &filters {
@@ -536,6 +522,30 @@ async fn make(
     one(&context.postgres, access, id).await
 }
 
+/// A query that says who is in a static cohort, with the filters of its dashboard laid over it.
+async fn list_query(
+    context: &Context,
+    access: &TeamAccess,
+    query: Option<Value>,
+    over: Option<Value>,
+) -> Result<Option<Value>, ApiError> {
+    let mut query = query.filter(|query| !query.is_null());
+    if let Some(over) = over.filter(|over| !over.is_null()) {
+        let missing = || ApiError::invalid("filters_override", "This needs a query.");
+        let request = QueryRequest {
+            query: query.ok_or_else(missing)?,
+            filters_override: Some(over),
+            variables_override: None,
+            freshness: Freshness::Recalculate,
+        };
+        query = Some(context.query.with_overrides(&request)?);
+    }
+    if let Some(query) = &query {
+        check_query(context, access.team.id, query).await?;
+    }
+    Ok(query)
+}
+
 async fn add_lists(
     context: &Context,
     team: TeamId,
@@ -579,6 +589,7 @@ async fn modify(
 ) -> Result<Cohort, ApiError> {
     check_name(change.name.as_deref())?;
     let project = access.team.project_id;
+    let query = list_query(context, access, change.query, change.filters_override).await?;
     // Whoever waits for the lock below holds a connection, and whoever has it needs more of
     // them. Without a limit, many changes at once wait for each other.
     static CHANGES: Semaphore = Semaphore::const_new(4);
@@ -601,6 +612,12 @@ async fn modify(
     if change.csv.is_some() && (!old.is_static || deleted) {
         let detail = "Persons can only be added to a static cohort.";
         return Err(ApiError::invalid("csv", detail));
+    }
+    // Whoever changes only the name may send the stored query back.
+    let query = query.filter(|query| change.name.is_none() || Some(query) != old.query.as_ref());
+    if query.is_some() && (!old.is_static || deleted) {
+        let detail = "Persons can only be added to a static cohort.";
+        return Err(ApiError::invalid("query", detail));
     }
     let mut known = Known::load(&context.postgres, project).await?;
     let filters = change.filters.flatten().map(criteria::clean);
@@ -645,6 +662,12 @@ async fn modify(
     log(&mut transaction, access, &made, what).await?;
     if filters.is_some() || old.deleted != deleted {
         calculate_all(context, &mut transaction, project, &known, id).await?;
+    }
+    if let Some(query) = &query {
+        // The calculation comes after it.
+        announce(&mut transaction, &[id], &[access.team.id]).await?;
+        let job = adding(id, access.team.id, query);
+        context.jobs.enqueue_in(&mut transaction, job).await?;
     }
     transaction.commit().await?;
     if let Some(csv) = change.csv {

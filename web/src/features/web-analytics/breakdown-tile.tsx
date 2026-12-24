@@ -1,10 +1,10 @@
-import { ChartLine, ExternalLink, Table2 } from 'lucide-react'
+import { ChartLine, ExternalLink, Settings, Table2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 
 import { type QueryAnswer, type QueryRun, useQueryRun } from '@/api/query'
 import { useCurrentProject, useTeamId } from '@/app/session'
 import { BREAKDOWN_NULL, BREAKDOWN_OTHER, PlacesCredit, TimeSeriesChart, type TrendResult, WorldMap } from '@/charts'
-import { Button, IconButton } from '@/components/button'
+import { Button, IconButton, LinkButton } from '@/components/button'
 import { QueryView } from '@/components/query-view'
 import { EmptyState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
@@ -391,6 +391,11 @@ export function BreakdownTile({ place, label, choices, splits, withGraph = false
       }
       buttons={
         <>
+          {breakdown.settings && (
+            <LinkButton size="sm" icon={<Settings size={14} aria-hidden />} to="/project/$teamId/settings/web-analytics" params={{ teamId }} hash={breakdown.settings.hash}>
+              {breakdown.settings.label}
+            </LinkButton>
+          )}
           <CopyTable title={breakdown.title} table={table} />
           {insight !== undefined && <InsightLink href={insight} />}
           {breakdown.id !== 'Map' && <MoreButton title={breakdown.title} onClick={() => setLarge(true)} />}

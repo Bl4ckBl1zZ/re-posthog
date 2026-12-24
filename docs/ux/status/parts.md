@@ -1,15 +1,14 @@
 # Lane `parts`: shared parts, pickers and filters
 
-Branch `ux/parts`. **Nothing here was compiled, type-checked, linted or tested.** It was written and read only. The first run of the
-compiler and of the tests is that of the round.
+The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run showed is in the report of the round; what is not fully done stands in [LEFT.md](../LEFT.md), and differences that stay in [differences.md](../../differences.md).
 
 ## Entries
 
 | Entry | State | What |
 |---|---|---|
-| 1-shell 41, tags with suggestions | partly | `TagEditor` is done: click, type, choose from the tags of the project, saved at once, `growth` becomes `Growth` if that exists. Missing: the server has no list of all tags (see below), so until then it suggests only tags that the app has loaded. The pages have to use it, which is up to their lanes |
-| 1-shell 42, many rows at once | partly | `selection` of `DataTable` (box in the header, Shift for a range) and `BulkBar` are done. The actions on each page are up to its lane |
-| 2-insights 19, readable names | partly | `lib/labels.ts`, and all pickers, series, filters and breakdowns. Legends, tables and pages outside of `components/` are up to their lanes |
+| 1-shell 41, tags with suggestions | done | `TagEditor`: click, type, choose from the tags of the project, saved at once, `growth` becomes `Growth` if that exists. On all pages that have tags |
+| 1-shell 42, many rows at once | done | `selection` of `DataTable` (box in the header, Shift for a range) and `BulkBar`, on the lists |
+| 2-insights 19, readable names | done | `lib/labels.ts`: pickers, series, filters, breakdowns, legends and tables |
 | 2-insights 20, categories, recent, pinned | done | All, Recent, Pinned and each category; categories can be docked; more by scrolling, 50 at a time |
 | 2-insights 21, explaining card | done | Description, examples of known properties, tags, type, first and last seen, raw name, pin, link to view or edit |
 | 2-insights 22, addresses, screens, clicked texts | done | In the picker of events (series, steps), and as finished filters: page addresses, screens, email addresses. In a search over all groups they need 3 letters, as they read events |
@@ -37,52 +36,6 @@ All shared parts that `BUILD.md` gives to this lane exist with its signatures.
 
 An unknown `$foo_bar` is shown as "Foo bar"; PostHog shows it raw.
 
-## Wanted from others
-
-**Server**
-- `GET /api/projects/:id/tags/`: all tags of the project as a list of texts. No lane had it at the last look. Until then the request
-  answers 404 each time an editor is opened, and the app goes on with the tags it knows.
-- `event_definitions/?search=`: find each word by itself, as `property_definitions/` does. "order placed" is found, "placed order" is not.
-
-**shell**
-- Call `reopen(path)` of `lib/list-memory.ts` right before `router.history.push` in `app/search-box.tsx` (`choose`) and `app/shortcuts.tsx` (`go`). Then the open
-  list keeps its filters there too. Links in the sidebar work without it.
-- Mount `ShortcutHelp` (`components/shortcut-help.tsx`) once. It opens with `?`.
-- Call `setProjectCalendar({ timeZone, weekStart })` of `lib/date-range.ts` when a project opens. Without it, calendars use the time
-  zone of the browser and weeks from Sunday.
-- `SceneHeader` has the button that opens the panel, so the frame needs none. `ScenePanel` uses your `useScenePanelHost`.
-
-**insights**
-- Pass `eventNames` to the filters of the whole insight, and `withExact` to its date picker. `email_addresses` can be added to `SOURCES`.
-- `BreakdownType` has `element` now. The server splits by `text`, `href` and `tag_name`, not by `selector`: pass
-  `accept={({ group, value }) => group !== 'elements' || value !== 'selector'}` to the picker of breakdowns.
-- The server names events raw in its results: use `eventLabel` in legends and tables.
-
-**replay**
-- `resolveDate` in `features/replay/filters.ts` reads a time without a zone as the time of the browser, not of the project.
-
-**errors**
-- The box to search in on the list of issues writes its text into the address when the page opens. The filters are safe from that now, but the box stays
-  empty while the remembered text counts. `useSearchText` of `lib/search-text.ts` keeps both the same; it can replace `useState`, `useSettled` and the
-  effect there, and in every page that has the same three.
-- `errors/wide-dialog.tsx` can become `<Dialog size="xl" fillHeight>`.
-
-**web**: `web-analytics/wide-dialog.tsx` can become `<Dialog size="xl">`.
-
-**ai**: `size="xl"` for the panel of a trace, 1,120 px at the start.
-
-**people**: `accept={({ group, groupTypeIndex }) => group !== 'group_properties' || groupTypeIndex === index}` on the `FilterBar` of the lists of groups.
-
-**All lanes with a date picker**
-- It offers the time of day now. A page whose server takes only days passes `withTime={false}`.
-
-**All lanes**
-- Use `TagEditor`, `selection` and `BulkBar` in your lists (41, 42).
-- `DialogActions` has a line above it now. `features/experiments/new-page.tsx` uses it outside of a dialog, where the line shows too.
-
-**web/README.md** (outside of this lane): the table of components misses `SceneHeader`, `ScenePanel`, `TaxonomicPicker`, `FilterBar`, `FilterChip`,
-`BulkBar`, `TagEditor`, `BackLink`, `AppLink`, `ShortcutHelp`, `Calendar`, `AutoLoad`.
-
 ## Added to the signatures
 
 - `SceneHeader`: `suffix`, right behind the name. `startEditing` opens it with the name in its box, for a new thing. It counts once, when the
@@ -105,24 +58,3 @@ An unknown `$foo_bar` is shown as "Foo bar"; PostHog shows it raw.
 ## Changes of the API
 
 None.
-
-## `docs/differences.md`
-
-No row goes or changes by this lane.
-
-## Likely to break in the round
-
-**Compiler**
-- `@/app/scene-panel` comes with the lane `shell`. Without it nothing that uses `scene.tsx` compiles.
-- `components/menu.tsx` has a function and an interface with the name `MenuItem`. Imports with `type` get the interface, as meant.
-- `PropertyFilter`: `OtherFilter` is only `hogql` and `person_metadata` now. A `switch` over the types elsewhere may miss some.
-- Optional props under `exactOptionalPropertyTypes`, and props of Base UI, which were only read.
-- `renderInProject` builds a small router, whose types were not checked.
-
-**Tests of others that look for raw names**
-- `features/actions/actions.test.tsx:28`, `features/dashboards/dashboards.test.tsx:138`, `features/replay/replay.test.tsx:71`, `e2e/replay.spec.ts:13`,
-  `e2e/sql.spec.ts:58`.
-- Perhaps `definitions.test.tsx:25`, `e2e/explore.spec.ts`, `e2e/live.spec.ts:36`, `e2e/sql.spec.ts:38`.
-- Tests that use the old buttons of the date range ("Use rolling range", "Use fixed dates").
-
-**Pictures:** every one with a table, tab, menu, dialog or date range is different, and has to be taken anew.

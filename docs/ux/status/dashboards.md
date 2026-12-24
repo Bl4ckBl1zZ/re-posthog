@@ -1,7 +1,6 @@
 # Lane `dashboards`: dashboards, home page, annotations
 
-Branch `ux/dashboards`. **Nothing here was compiled, type-checked, linted or tested.** It was written and read only. The first run of the
-compiler and of the tests is that of the round.
+The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run showed is in the report of the round; what is not fully done stands in [LEFT.md](../LEFT.md), and differences that stay in [differences.md](../../differences.md).
 
 ## Entries
 
@@ -100,22 +99,6 @@ Fresh eyes on the running app are still needed: all of this was compared by read
 
 **Names of props**: compared with `ux/insights` (aff0d2d3). `noteSlot` and `onZoom` are as used here.
 
-## Wanted from others
-
-**shell**
-- `app/routes.tsx`, `unknownPageRoute`: a target of `findRedirect` can have a search of its own. Join `location.searchStr` with `&` if it has one
-  (`dashboard/1/tiles/new?tileType=image` becomes `dashboard/1?tile=new?tileType=image` now, and opens the form for a text).
-- `lib.rs` of `app-product`: ours adds two lines (`mod uploads`, its routes), away from yours, so it should merge by itself.
-
-**web**
-- `messages-menu.tsx` is no longer used by dashboards. The test "a dashboard makes a subscription for itself" has to use "Subscribe".
-
-**errors**: nothing. `quick-filters.tsx` has the same exports as before.
-
-**sql**: `/sql?dashboard=<id>&name=` puts a saved query on that dashboard and goes back to it.
-
-**web/README.md**: `sortedBy` (`features/dashboards/sorting.ts`) sorts the rows of a table whose order is in the address. It could move to `lib/`.
-
 ## Changes of the API
 
 All below `/api/projects/{id}/` unless written out.
@@ -129,33 +112,3 @@ All below `/api/projects/{id}/` unless written out.
 - `POST uploaded_media/` `{name, data}` (base64), and `GET /uploaded_media/{id}` without an account, as shared dashboards show these pictures
 - Annotations: `emoji`, `dashboard_item`, `dashboard_id`, `GET annotations/{id}/`; `DELETE` only hides, `PATCH {deleted: false}` brings back
 - Migrations 0059 and 0060
-
-## `docs/differences.md`
-
-- Goes, in part: "Quick filters are on dashboards only" if `errors` has them too. The row on pictures in subscriptions is for messages only now: a dashboard itself can
-  be saved as PNG and PDF in the browser.
-- New: a text tile is written as Markdown with a preview. A PDF goes through the print window. A result filters the dashboard only by a value of a property.
-- New: the picture of a tile can be seen by everybody who knows its address, as in PostHog, since public dashboards show it.
-
-## Likely to break in the round
-
-**Compiler**
-- Imports from `ux/parts` (`scene`, `back-link`, `bulk-bar`, `tag-editor`, `lib/shortcuts`, `lib/stored`, `lib/list-memory`, `lib/labels`, `MenuMore`, `rowMenu`, `selection`), `ux/shell` (`star`,
-  `folders`, `home-choice`, `api`), `ux/insights` (`links`, `noteSlot` and `onZoom` of `InsightResult`, `ChartExportsSlot`, `save-rows`), `ux/web` (`subscription-button`, `manage-alerts`,
-  `manage-subscriptions`) and `ux/settings` (`discussion`). Without these branches it does not compile.
-- `react-grid-layout`: the types of `transferConfig`, `GridTransferProvider` and `useContainerWidth` were read in its files, never checked.
-- `exactOptionalPropertyTypes` in `dashboard-page.tsx`, where many props are spread; `Object.fromEntries` in `filter-bar.tsx`; the rules for hooks in `use-layout.ts` and `dashboard-page.tsx`.
-- `search.ts` and `searchQuery` are gone, as the palette of `shell` does not need them. The old palette does.
-- SQL of `home.rs`, `templates.rs`, `uploads.rs` and the copy to another project has never run.
-
-**Tests**
-- `dashboards.test.tsx` was mostly written anew. Those that open a menu beside a menu, find a toast by its text, or go back in the history are the most likely to need a change.
-- `alerts.test.tsx` as above. `annotations.test.tsx` and `widgets.test.tsx` were changed too.
-
-**By hand, in a real browser**
-- Dragging between two groups, resizing from the left, and Undo right after.
-- The picture and the PDF of a long dashboard. The canvas of a browser has a largest size.
-- Right click on each kind of chart: it asks the chart by a click that opens nothing.
-- A picture that was made in PostHog, on a dashboard that was copied from there.
-
-**Pictures:** all of dashboards, home, sharing and annotations have to be taken anew. New: `dashboard-panel`, `dashboard-text`, `dashboards`. `dashboard-arrange` is gone.

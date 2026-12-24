@@ -1,11 +1,6 @@
 # Lane `web`: alerts, subscriptions, web analytics
 
-Branch `ux/web`, entries 61 to 104 of [3-dashboards.md](../3-dashboards.md). **Nothing here was compiled, type-checked or tested**,
-neither Rust nor web. The tests were written and not run.
-
-It imports parts of other branches that are not in this one, so it only compiles once they are together: `parts` (`scene`,
-`filter-bar`, `app-link`, `shortcuts`, `list-memory`, `stored`, `search-text`, `labels`, new props of `DataTable`, `size="xl"` of `Dialog`), `insights` (`links`),
-`replay` (`recording-dialog`, search of the list), `errors` (search of the list), `people` (`person-card`, page `activity/sessions/$sessionId`), `logs` (`logs/alerts/$alertId`).
+The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run showed is in the report of the round; what is not fully done stands in [LEFT.md](../LEFT.md), and differences that stay in [differences.md](../../differences.md).
 
 ## Entries
 
@@ -60,7 +55,7 @@ It imports parts of other branches that are not in this one, so it only compiles
 
 ## Pages, compared region by region
 
-PostHog was read in its code, with all flags off. Nothing was looked at in a browser.
+PostHog was read in its code, with all flags off.
 
 - **Alerts**: same columns, filters and row menu. Ours has "New alert" and a filter for one insight or dashboard.
 - **Dialog of an alert**: same steps, preview above, two columns, simulation below. Deleting asks, as in PostHog.
@@ -71,15 +66,9 @@ PostHog was read in its code, with all flags off. Nothing was looked at in a bro
 - **Live**: same numbers and cards. No banner for feedback. If only the server can check a filter (people, sessions, cohorts, larger than), the numbers are asked for every 30 seconds and there is no list of events.
 - **Installation Health**: same sections. No links to PostHog's documents. "Path cleaning" is missing, as its suggestions come from AI. The reverse proxy counts as set up when the SDK sends to an address of its own, which it does with any server of ours.
 - **Session attribution**: moved from the tabs to the panel at the right, as in PostHog.
-- "Customize channel types" is missing: the project has no such setting. The button for a survey in a row is left out.
+- "Customize channel types" stands below the tile of the channels. The button for a survey in a row is left out.
 
 `useRecent` is not called: PostHog does not note alerts and subscriptions as recent, and `app/kinds.ts` has no kind for them.
-
-## Wanted from others
-
-- `logs`: a switch "Tell me when it is over" in the form of an alert, saved as `config.notify_on_end`. The form keeps the key already, and the server does the rest. Links to `/alerts?alert=` of such alerts go to your page now.
-- `insights`: the mock answers every `TrendsQuery` and `RetentionQuery`, also those of other features, and `testing/query.ts` refuses two answers. It should skip queries whose `tags.productKey` is set. Until then the mock of web analytics comes before it.
-- `insights`, `dashboards`: `AlertButton` and `SubscriptionButton` in the place of `MessagesMenu`, which can go once nobody uses it.
 
 ## API
 
@@ -90,17 +79,3 @@ After the merge `web/openapi.json` must be made again. The pages use `request()`
 - Webhooks of alerts get `$insight_alert_resolved` when one ends.
 - `subscriptions/`: `target_type` `teams`, `message`; list with `resource_type`, `created_by`, `order`; deliveries with `status`.
 - Migration `0061_messages.sql`.
-
-## Rows of `docs/differences.md`
-
-- Go: "Web analytics has no saved filters".
-- Change: "Alerts tell by … and not when one ends" (they do, if switched on). "Alerts on logs …": "No message when one ends" goes once `logs` has the switch. "Slack is the address of an incoming webhook": Teams too for subscriptions. "Subscriptions send tables and no pictures": now with bars and small charts of letters.
-- New: no "Customize channel types". Live page: filters on people, sessions and cohorts ask every 30 seconds. Web vitals: the cards look at the whole time.
-
-## Likely to break when compiled
-
-- Rust: queries are not checked against the database. Look at the `CASE $6 … ORDER BY` of the lists, the numbers of `bind`, and `insights::short_id`, which is public now. `crates/product/src/lib.rs` and `insights.rs` are also changed by `dashboards` and `insights`.
-- Types of links: `linkOptions` in `row-links.tsx` with the searches of `replay` and `errors`; `navigate` and `Link` with one of several addresses in `layout.tsx`.
-- `exactOptionalPropertyTypes` with props that are passed on (`LargeView`, `SingleTile`, `Combobox`).
-- Tests that look for names of buttons and tables. Those of the live page depend on timers of 1 and 5 seconds.
-- `mock.ts` of web analytics sets `queryAnswers(world).kinds`. A test of another feature that sets the same kind later is not affected.

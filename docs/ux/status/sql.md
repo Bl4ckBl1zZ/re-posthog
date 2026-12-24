@@ -1,7 +1,6 @@
 # Lane `sql`: SQL editor and variables
 
-Branch `ux/sql`, with `origin/filters-as` merged into it. **Nothing here was compiled, type-checked, linted or tested.** It was written
-and read only. The first run of the compiler and of the tests is that of the round.
+The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run showed is in the report of the round; what is not fully done stands in [LEFT.md](../LEFT.md), and differences that stay in [differences.md](../../differences.md).
 
 ## Entries
 
@@ -56,12 +55,6 @@ colour for each category ignore the settings of the axes. A pie puts more than e
 | Variables, list and page | Columns, search, pages of 25, insights that use it | - |
 | Name of an insight | Edited in place | Saved at once. PostHog waits for "Update insight" |
 
-## Wanted from others
-
-- **insights** (`charts/`): apply `sql-charts.patch`, see above.
-- **parts** and **shell**: this lane uses `SceneHeader` of `ux/parts`, and `app/star.tsx` and `app/scene-panel.tsx` of `ux/shell`. **Without these branches
-  and `ux/insights` the lane does not compile.**
-
 ## Changes of the API
 
 Not in PostHog; the web app asks with `request()`, as `openapi.json` and `schema.d.ts` come from the round.
@@ -69,21 +62,3 @@ Not in PostHog; the web app asks with `request()`, as `openapi.json` and `schema
 - `GET /api/projects/:id/insights/:id/versions/` (`insight:read`): `{ id, sql, created_at, user }`, the newest first.
 - `GET /api/projects/:id/insight_variables/:id/insights/` (`insight_variable:read` and `insight:read`): the insights that use a variable.
 - Migration `0058_insight_versions.sql`. The last 200 versions of each insight are kept. An insight from before gets its first one with its next change.
-
-## docs/differences.md
-
-- Table row "SQL insights: no heat map, scatter chart, box plot, bar of shares and number with its change": goes.
-- Row "SQL insights: some looks are not drawn": only what is missing of 95 stays: see "Missing of 95".
-- "Charts", point 6 of the list at the top: the sentence "For SQL no heat maps, …: these are shown as tables" goes.
-- New: "Back" in the browser does not undo a change of the text. The name of an SQL insight is saved at once.
-
-## What may break at the first compile
-
-- `SceneHeader` and `useRecent`, see above. `looks.ts` and `sql-chart.tsx` need `features/insights/sql-extras.ts` and the new charts of `ux/insights`. The tests need the fake server of `features/shell`.
-- `sql.test.tsx` and `e2e/sql.spec.ts` are almost all new, for the new names and layout. All pictures of the SQL page change.
-- `@base-ui/react`: `context-menu`, a menu without a trigger that opens at the pointer (`editor-menu.tsx`), and a menu inside a popover (`variables.tsx`).
-- `exactOptionalPropertyTypes` in `looks-editor.tsx`, `results.tsx` and `address.ts`.
-- `address.ts` builds on how the router (1.172.0, read, not run) writes what is behind the `#`: as it is given. When
-  the app is opened it writes its own form, which has the same meaning. After an update of the router, open a link to a query with several lines.
-- `versions.rs`: the `concat!` with `user_json!`, and the types of its parameters in SQL.
-- `insights.rs` is also changed by `ux/insights`: `change()` has the new lines of both.

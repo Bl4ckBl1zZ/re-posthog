@@ -1,7 +1,6 @@
 # Lane `errors`: surveys and error tracking
 
-Branch `ux/errors`. **Nothing here was compiled, type-checked, linted or tested.** It was written and read only. The first run of the
-compiler and of the tests is that of the round. The tests were written with the code and have never run either.
+The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run showed is in the report of the round; what is not fully done stands in [LEFT.md](../LEFT.md), and differences that stay in [differences.md](../../differences.md).
 
 ## Entries
 
@@ -68,7 +67,7 @@ exception (37 of `logs`). Issues have none of the first three, as PostHog has no
 
 ## Compared with PostHog's layout
 
-Compared by reading PostHog's code. Nobody has seen our pages in a browser yet.
+Compared by reading PostHog's code.
 
 | Page | The same | Still different |
 |---|---|---|
@@ -85,17 +84,6 @@ Compared by reading PostHog's code. Nobody has seen our pages in a browser yet.
 | Insights | Numbers on top, trends, releases | - |
 | Configuration | List at the left, same parts and order | Autocapture is a button. History of rules is here in addition |
 
-## Wanted from others
-
-- **`shell`**, `crates/product/src/search.rs`, entity `surveys`: add `AND deleted_at IS NULL`. Otherwise the search finds deleted surveys. Recents, stars and folders
-  have to leave out deleted ones too.
-- **`flags`**, `crates/flags/src/record.rs`, the list of surveys of a flag: add `AND s.deleted_at IS NULL`.
-- **`flags`**, `crates/flags/src/surveys.rs`, the page of an `external_survey`: add `AND s.deleted_at IS NULL`. Without it a deleted one shows as closed and not as missing.
-  SDKs never get a deleted one: deleting also ends it.
-- **`settings`**: names for the activity "restored" of a survey.
-- **`dashboards`**: `QuickFiltersDialog` could take the place it is used in, so that its text fits issues.
-- Whoever collects the round: write the new routes into `web/openapi.json` and `schema.d.ts`, and the rows below into `docs/differences.md`.
-
 ## Changes of the API
 
 Surveys:
@@ -110,38 +98,3 @@ Error tracking:
 - Issues: `exclude`, filters by function, groups with "or". Exceptions: `search`, `uuid`, `with_recording`.
 
 Migrations: `0069_error_spike_events.sql`, `0070_error_links_and_deleted_surveys.sql`. The second makes names of surveys unique only among those that are not deleted.
-
-## Likely to break at first
-
-Compiler:
-- Imports from other lanes that are not in this branch: `@/app/folders`, `@/app/star`, `alert-button`, `discussion`, `SceneHeader`, `ScenePanel`, `list-memory`, `search-text`, `shortcuts`,
-  the player of `replay`, the person of `people`. This branch cannot be built without them.
-- `errors/issue-page.tsx` and `errors/issues-page.tsx` import each other.
-
-Server and queries:
-- `migrate` checks columns, and `surveys.deleted_at` is new. `0070` drops `surveys_team_id_name_key`, the name PostgreSQL gives by itself to the unnamed `UNIQUE` of `0015`.
-- HogQL: `ILIKE` on properties, `person.properties.email`, names in backticks, `$session_id IN (…)` with `session_replay_events`, `UNION ALL` with a limit around it (timeline),
-  `uniqIf` with a tuple (releases), `{filters.dateRange.from}` with all time.
-- `getSurveyResponse` and `uniqueSurveySubmissionsFilter` in the SQL that the results show.
-- Filters by property on the results of a survey refuse above 50,000 events.
-- A survey does not come back if a cohort of its flag is gone.
-
-Pages:
-- The search boxes of issues, exceptions and surveys use `useSearchText` of `parts` (`ec14ddfe` or later), so box and address cannot differ any more, and nothing is
-  written when a page opens. The box of symbol sets keeps its text only on the page, so it stays as it was.
-- "View recordings" uses `<Dialog size="xl" fillHeight>`, also from there.
-- `<fieldset disabled>` does not reach the selects of Base UI.
-- Drag and drop has no test.
-
-Tests:
-- Names and roles that were written from reading: `More`, `Select this row`, `Show details`, items of menus. `<details>` and `matchMedia` in jsdom.
-
-## Rows of `docs/differences.md`
-
-- Goes: "Quick filters are on dashboards only", for errors. For logs, see `logs`.
-- Changes: "Issues have no links to tickets elsewhere and no summaries by AI" becomes "Tickets elsewhere are linked by their address, and not made from here; no summaries by AI".
-- Stays: no summaries of answers by AI; issues belong to people and not to roles.
-- New: "The timeline of an exception has no console messages", because they are only in recordings.
-- New: "Results of surveys are exported as CSV, not as Excel".
-- New: "The page of a survey shows the latest 500 responses"; the export has up to 50,000.
-- New: "Spikes are listed from the update on".

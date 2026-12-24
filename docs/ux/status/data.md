@@ -1,7 +1,6 @@
 # Lane `data`: cohorts, actions, data management
 
-Branch `ux/data`. **Nothing here was compiled, type-checked, linted or tested.** It was written and read only. The first run of the
-compiler and of the tests is that of the round.
+The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run showed is in the report of the round; what is not fully done stands in [LEFT.md](../LEFT.md), and differences that stay in [differences.md](../../differences.md).
 
 ## Entries of `4-people-replay.md`
 
@@ -76,14 +75,6 @@ Migration `postgres/0066_event_owners.sql`: `owner` and `primary_property` of `e
 - `GET cohorts/:id/used_in/`: `experiments`
 - `GET cohorts/:id/persons/`: `person_ids`
 
-## Wanted from others
-
-- **shell**: `app/kinds.ts` leads recents of `event_definition` and `property_definition` to the list with `?q=`. They have pages now:
-  `data-management/events/<id>` and `data-management/properties/<id>`.
-- **replay**: PostHog shows the value of the primary property beside the event in the list of a recording. It is `primary_property` of
-  `event_definitions/`; those of the libraries are in `features/definitions/primary-property.tsx` (`builtInPrimary`).
-- **nobody yet**: `GET /api/projects/:id/tags/`, which `TagEditor` asks for. Not made here, as it is about all kinds of things.
-
 ## Queries of an event in 30 days
 
 - `crates/query/src/engine.rs`, end of `run_for`: a query that ran, and did not come from the cache, is given to `Usage` (`usage.rs`). That happens after
@@ -100,37 +91,3 @@ Migration `postgres/0066_event_owners.sql`: `owner` and `primary_property` of `e
 
 Pages of a cohort, an action, an event and a property call `useRecent` and have `StarButton`. Cohorts and actions also have `FolderOf` and
 "Move to another folder" in the panel. Events and properties have none of the two, as they are in no folder, neither in PostHog nor in `kinds.ts`.
-
-## `docs/differences.md`
-
-- "New rules that drop events cannot be made in the app" changes: an event can be dropped when its definition is deleted. Other rules still cannot.
-- "`actionId`, `actionSteps` and `source` do not work in an `EventsQuery`" looks out of date: `crates/query/src/events_query.rs` reads `actionId`.
-
-## Likely to break in the round
-
-**Compiler**
-- Everything from other lanes: `components/scene`, `back-link`, `bulk-bar`, `filter-bar`, `tag-editor`, `lib/labels`, `lib/shortcuts`, `lib/list-memory`
-  (parts), `app/star`, `app/folders` (shell), `features/persons/person-card` (people), `features/discussion` (settings), `features/insights/links`
-  (insights), `event_filters` in the search of the replay list (replay). This branch does not compile without them.
-- `startEditing` of `SceneHeader` (parts, da7f85ab) and `FolderOf` (shell).
-- `ref` as a prop of `StarButton` and `MoveToFolder`: a text, while React has its own meaning for the name.
-- `exactOptionalPropertyTypes`, and the union of `PropertyFilter` in `features/actions/steps.ts`.
-
-**Server**
-- `usage.rs`: the patterns of `in_sql`, and the statement that deletes old days and adds new ones in one go.
-- Whoever writes a `QueryEngine` of its own for tests needs nothing: `save_usage` does nothing by default.
-- The strict jsonpath in `references.rs` and `cohorts/src/actions.rs`, and the new statement for experiments in `usage`.
-- `name ILIKE ALL($2)` with an empty list, which must find everything.
-
-**Tests**
-- The list of cohorts needs `features/persons/people-tabs`, and the page of a cohort `persons-table` and `search` (people). "Persons" and "Cohorts" are now
-  links in the tabs and in the sidebar.
-- `destinations/new?action=` and `?event=` need the lane `ai`; without it the types of the search do not fit.
-- New cohorts and actions have no form any more: the name is the box in the head, and Save takes over what is typed there.
-- Names of buttons in tables ("More", "Expand", boxes), headings that have a button inside, and dialogs in dialogs ("Discard the selection?").
-- Old tests elsewhere that look for "Upload a list", "Create cohort", "Create action", "Save changes" or "Group 1".
-
-**Pictures** of all pages of this lane have to be taken anew. New: `cohort-history`, `cohort-add-users`, `action-delete`, and those of `definitions.spec.ts`.
-
-**Load:** each matching list reads one day of events of one name or action. The preview of unsaved groups runs 0.8 s after the last change, with the
-limits it had before.

@@ -47,6 +47,7 @@ test('shows the numbers and the tiles', async () => {
   expect(await screen.findByRole('link', { name: '17 online now' })).toBeTruthy()
   const paths = await screen.findByRole('table', { name: 'Paths' })
   expect(within(paths).getByRole('row', { name: /^\/pricing/ })).toBeTruthy()
+  expect((await screen.findByRole('link', { name: 'Customize channel types' })).getAttribute('href')).toBe('/project/1/settings/web-analytics#channel-type')
   for (const name of ['Channels', 'Device types', 'Goals', 'Frustrating pages', 'Recordings', 'Errors']) {
     expect(await screen.findByRole('table', { name }), name).toBeTruthy()
   }

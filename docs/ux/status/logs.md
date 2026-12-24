@@ -1,6 +1,6 @@
 # Lane `logs`: Logs and Tracing
 
-Branch `ux/logs`. **Nothing here was compiled, type-checked or tested**, neither Rust nor web. The tests were written and not run.
+The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run showed is in the report of the round; what is not fully done stands in [LEFT.md](../LEFT.md), and differences that stay in [differences.md](../../differences.md).
 
 ## Entries
 
@@ -41,8 +41,8 @@ Branch `ux/logs`. **Nothing here was compiled, type-checked or tested**, neither
 | 33 | Full screen | done | |
 | 34 | Old addresses of logs | done | Filters, view, log, tab. A filter with OR is left out and the page says so |
 | 35 | Search by text | done | Stays as it was (better here); attributes keep their own button |
-| 36 | Logs of a person | partly | `EmbeddedLogs` is ready; the tab is in the folder of lane `people` |
-| 37 | From a recording or error to its trace | partly | The page takes `?trace=&span=&ts=` and `?session=`; the links are in folders of `replay` and `errors` |
+| 36 | Logs of a person | done | The tab "Logs" on the page of a person |
+| 37 | From a recording or error to its trace | done | "View traces" of a recording and "View trace" of an exception |
 | 38 | Single spans | done | Default; Traces and Operations beside it |
 | 39 | Operations | done | Table and page with spread, heatmap and samples |
 | 40 | Trace over the list | done | Drawer; the list stays. The page of a trace stays for links |
@@ -58,7 +58,7 @@ Branch `ux/logs`. **Nothing here was compiled, type-checked or tested**, neither
 | 50 | Find by name | done | Name of a span or id of a trace |
 | 51 | Only with errors | done | Button stays (better here), and a filter on the status |
 
-47 done, 3 partly (36, 37, 44), 1 not (32).
+49 done, 1 partly (44), 1 not (32).
 
 ## Pages compared, and what still differs
 
@@ -70,17 +70,6 @@ Branch `ux/logs`. **Nothing here was compiled, type-checked or tested**, neither
 - **Tracing**, **operation**, **trace**: same order and defaults. The drawer has one more button, "Open full page". The heatmap has no scale beside it.
 - Not seen side by side in a browser. Distances and heights are from the code of PostHog.
 
-## Wanted from others
-
-- `web` (alerts): nothing is left. The message at the end (`config.notify_on_end`) and the links from `/alerts` to our page are in `ux/web` (`be0f2cd3`), which must be merged for the
-  switch to have an effect.
-- `people`: tab "Logs" on the page of a person: `<EmbeddedLogs search={{ from: '-7d' }} scope={{ personId: distinctId }} />` from `@/features/logs/logs-viewer`, loaded lazily, in a
-  `flex` column with a height.
-- `replay`: "View traces" in the menu of the player: `/project/$teamId/traces?session=<id>&from=<start>&to=<end>`.
-- `errors`: "View trace" on an exception with `$trace_id`: `/project/$teamId/traces?trace=<id>&span=<$span_id>&ts=<time>`.
-- `insights`: insights made for alerts on logs have the description "Made for an alert on logs."; the list could hide them.
-- `parts`: `isBusy` of the shortcuts treats `[data-dialog]` only. The drawers here have none on purpose, so that keys work in them.
-
 ## Changes of the API
 
 All in `crates/logs`; `openapi.json` and `schema.d.ts` were not touched, `api.ts` uses `request()`.
@@ -91,19 +80,3 @@ All in `crates/logs`; `openapi.json` and `schema.d.ts` were not touched, `api.ts
 - `logs/alert_query`: `periods`, `everyMinutes`, `operator`, `threshold`.
 - Drop rules have `dropped_24h`. Migration `0071_logs_rule_drops.sql` adds the table for it.
 - Alerts keep the form in `config.logs = {filter, trigger}`, and `config.notify_on_end` of lane `web`. An alert saved without it shows the switch off, as it sends no such message. The server of alerts needs no change.
-
-## Rows of `docs/differences.md`
-
-- Goes: traces have no saved views on their page.
-- Changes: patterns can be compared; alerts on logs can ask for "x of y checks" and send a message at the end (still none for each service by itself).
-- New: an alert on logs makes an insight, which is deleted with it. A row of compared operations opens the operation.
-- `docs/logs.md` should say that sampling rules are now "Drop rules" below Configuration.
-
-## What is likely to break at the first compile
-
-- Parts of other lanes: `SceneHeader`, `BackLink`, `useShortcut`, `useListMemory`, `toast.undo`, `PersonName`, `RecordingButton`, and `expand` of `DataTable`. Without them nothing here compiles.
-- `routes.tsx`: typed `redirect` in `beforeLoad` can make the types of the routes refer to themselves. Then the `to` needs a cast.
-- `mock.ts`: the views are made with computed keys, whose type may need a cast to `MockHandlers`.
-- `exactOptionalPropertyTypes` at props that are passed on, and lint: effects without all dependencies are marked, `Date.now()` while drawing is not.
-- Rust: `ToSchema` of the new answers, and the SQL of heatmap, operations and `bad_checks`, which no ClickHouse has seen.
-- Unit tests of lists rely on a fake height; names of buttons in the facet rail and in `SceneHeader` may differ from what the tests look for.

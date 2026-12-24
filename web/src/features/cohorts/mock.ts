@@ -113,11 +113,12 @@ export const mock: MockFeature = (world) => {
       return add({ filters: {}, ...body, ...(csv !== undefined && imported(csv)) })
     },
     'GET /api/projects/:team/cohorts/:id/': ({ params }) => find(params.id),
-    'PATCH /api/projects/:team/cohorts/:id/': ({ params, body: { csv, ...body } }) => {
+    'PATCH /api/projects/:team/cohorts/:id/': ({ params, body: { csv, query, filters_override: _, ...body } }) => {
       const item = find(params.id)
       if (body.deleted === true && item.id === 11) {
         throw fail(400, 'invalid_input', "The cohort is used by cohorts 'Trial users'.", 'deleted')
       }
+      if (query && !item.is_static) throw fail(400, 'invalid_input', 'Persons can only be added to a static cohort.', 'query')
       return Object.assign(item, body, csv !== undefined && imported(csv))
     },
     'GET /api/projects/:team/cohorts/:id/persons/': ({ query }) => {

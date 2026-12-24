@@ -1,8 +1,6 @@
 # Lane `mcp`
 
-**Nothing here was compiled, type-checked, run or tested.** Rust was only parsed by `rustfmt`; the web files were not even
-parsed. Branch `ux/mcp`, based on master `2511ce5f`, code up to commit `f98c56ea` (after it only this file). The whole diff
-was read once more at the end, the OAuth part twice as an attacker.
+The lane is merged, and v0.2.0 was compiled and tested as a whole. Read twice as an attacker, the OAuth part above all.
 
 How it works: [ai.md](../../ai.md#mcp-server), [oauth.md](../../oauth.md). Every tool of PostHog: [compat/mcp.md](../../compat/mcp.md).
 
@@ -59,48 +57,7 @@ A personal API key as `Authorization: Bearer` goes on working everywhere that ta
 - Known limit: within 10 seconds, the second use of a refresh token is taken for a repeated request, and the app stays connected.
   A thief who is faster than the app by less than that is not noticed, unless the old token comes again later.
 
-## Same endpoint as another lane
-A translation steps in only where no endpoint answers (404 or 405), so the real one wins by itself. Afterwards the translation can go.
-
-| Lane | Endpoints |
-|---|---|
-| `flags` | `feature_flags/{id}/dependent_flags`, `bulk_delete`, `bulk_update_tags`. Their answers have to keep PostHog's fields |
-| `data` | `POST event_definitions` |
-| `dashboards` | `dashboard_templates/{id}`: theirs is PATCH, ours GET |
-| `errors` | rules by kind, `tags`, `releases/{id}`, `query/…` |
-| `replay` | `session_recording_playlists/…` goes to `session_recordings/playlists/…` |
-| `ai` | `destinations/{id}/metrics`: ours is `hog_functions/{id}/metrics` |
-| `settings` | `advanced_activity_logs`, `members/{user}/github_login` |
-
-A trial merge with each pushed `ux/*` branch gave two conflicts: `crates/query/src/lib.rs` (`people`: keep both `mod` lines) and
-`features/settings/routes.tsx` (`settings`: keep both routes).
-
-**Shared files touched:** `crates/api/src/{lib,server,web}.rs`, `accounts/{access,change,http,keys,limits,login,mod}.rs`, `crates/query/src/{http,lib}.rs`,
-`crates/deletion/src/tests.rs`, `tests/routes.rs`, `web/src/router.tsx`, `features/settings/{routes.tsx,sections.ts}`.
-
-## Wanted from others
-- **`ai`, `features/ai/mcp-page.tsx`:** the page says to make a key first. It should say: the address is enough and the assistant
-  opens a page to sign in; the steps for each client from above; `?project_id=<this one>`, `?readonly=true`, `?features=` and
-  `?tools=all`; a link to Settings, Connected apps; the key only as a second way, for programs without a browser.
-- **`settings`, `scopes.ts`:** also `alert`, `dashboard_template`, `insight_variable` and `subscription`, which keys can now have.
-- **Whoever owns `crates/migrate`:** `check/accounts.rs` has its own list of scope objects, without these four.
-- **`sql`:** the editor could know the tables `system.*`.
-- **`differences.md`:** the rows about `system.*`, about the MCP server and about signing in for apps change.
-- **Orchestrator:** make `web/openapi.json` and `schema.d.ts` again. In the round, run
-  `node tools/test/posthog-mcp.ts --url … --key phx_… --team 1`: it builds PostHog's server in Docker and calls every tool that reads.
-
-## Where the first compile can fail
-1. Borrows and `Send` around the async closures in `compat/query.rs` and `mcp/call.rs`, and the boxed call in `mcp.rs`.
-2. `from_fn_with_state(..).layer(router)` and `head.clone()` in `compat/mod.rs`.
-3. `caller_from!` with the query for apps in `access.rs`; the types of the two queries in `change.rs`.
-4. Clippy: size of error types, complex types, unused imports.
-5. SQL is only checked when it runs: each table of `system.rs`, and the ones in `accounts/oauth`.
-6. Tests that count things: routes without a login, tables without a team, tools of a key.
-7. Strict types in `features/oauth`.
-
 # Second part (`integrate/mcp`, from `integrate-0.2.0`)
-**Nothing here was compiled or tested yet.** Only `rustfmt` ran.
-
 - **From the review:** a confirmation counts once (`mcp_confirmations`, migration 0074); client documents never come from a private
   network, whatever the settings allow; no personal key without a second factor that is due; `asks_for_more_rights` fits the new scopes.
 - **New endpoints:** sums, context, impact, pattern differences and anomalies of logs; health, sums, attributes and trees of spans;
@@ -115,8 +72,3 @@ not here. Eleven that ask for MCP and marketing analytics counted as working bef
 
 **Differences that stay:** `mentions` of comments are UUIDs here and numbers at PostHog. The translations `bulk_delete`,
 `bulk_update_tags` and `dependent_flags` have real endpoints now and are never asked.
-
-**Where the first compile can fail:** the nested `concat!` in `accounts/comments.rs` and `compat/facts.rs`; async closures in
-`compat/facts.rs`; lifetimes of closures in `logs/src/api/{summaries,around,anomalies}.rs` and `compat/experiments.rs`.
-**Where the first run can:** SQL of ClickHouse in span trees and anomalies, HogQL with a CTE in `experiments/src/watching.rs`, HogQL of
-`compat/{facts,experiments}.rs`, SQL of Postgres in `trending` and `most_viewed`.

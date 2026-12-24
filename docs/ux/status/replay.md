@@ -1,7 +1,6 @@
 # Lane `replay`: session replay
 
-Branch `ux/replay`. **Nothing here was compiled, type-checked, linted or tested**, neither Rust nor web. The tests were written and not run.
-The branch does not compile alone: it uses parts of seven other lanes (see "Likely to break").
+The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run showed is in the report of the round; what is not fully done stands in [LEFT.md](../LEFT.md), and differences that stay in [differences.md](../../differences.md).
 
 45 entries: 39 done, 2 partly, 4 not.
 
@@ -66,33 +65,12 @@ The branch does not compile alone: it uses parts of seven other lanes (see "Like
 - **Kiosk**: the filters are in the address. PostHog has a form with the same fields.
 - **Shared recording**: the same player and inspector. No events, on purpose: they can hold personal data.
 
-## Rows of `docs/differences.md`
-
-- Line 103 (paths of funnels) and what it says of recordings behind numbers: lane `insights` decides.
-- Line 129 becomes shorter. Still left out: a choice ("or") inside of other filters, events that must *not* have happened, inactive time, both kinds of
-  length at once, comments other than "contains" and "is set", console messages other than "contains" and levels, people in an experiment. The page names each of them.
-- Line 130 (no editor for trigger groups) goes.
-- Line 131 becomes: no summaries by AI. Point 3 of the summary ("Recordings have no comments") goes, its second sentence stays.
-- Lines 132, 133, 134 and point 5 stay.
-- New: no clips, GIF and MP4 of recordings; two ready collections less. The filter by comments and the collection "Commented recordings" look at the
-  500 recordings with the newest comments.
-
 ## Last additions
 
 - Comments use `item_time`. The filter is answered by our own list and not with `commentedItemsQuery`: "match any", pages and the order work with it,
   and the browser does not send hundreds of ids in an address. The meaning of the text is the same as in `comments/items/`.
 - The search box of the collections uses `useSearchText`. It is the only one here whose text is in the address and remembered. The boxes in the
   table of saved filters, in the inspector, the network tab and the popover of collections keep their text to themselves.
-
-## Wanted from others
-
-- **data**: migration `0066` (`event_definitions.primary_property`) has to be merged before or with this branch, or the events of a recording fail.
-- **settings**: migration `0055` (`comments`) has to be merged before or with this branch, or the ready collections and the filter by comments fail. The names of settings in the search of all settings: "Record user sessions", "Log capture",
-  "Canvas capture", "Recording conditions", "Privacy and masking", "Network capture", "Network headers and payloads", "Authorized domains", "Data retention".
-- **shell**: things of the kind `session_recording_playlist` are called "Collection" on their pages now.
-- **people**: `<RecordingsFor filter={{ person: id }} />` from `@/features/replay/recordings-list` for the tab of a person, and `group: { type, key }` for a group.
-- **Whoever collects the round**: `crates/migrate/tests/forgotten/ledger.json` can ask for `recording_playlists.pinned` and `updated_at`, and for the table
-  `recording_views`. The move from PostHog is over, so they are ours alone ("own"). `openapi.json` and `schema.d.ts` have to be made anew.
 
 ## Changes of the API
 
@@ -109,13 +87,3 @@ All below `/api/projects/{team_id}/session_recordings`. Nothing was taken away.
 - `GET /built_in_playlists` and `/built_in_playlists/{history|commented|shared|expiring}/recordings`.
 - Sharing: `show_inspector`.
 - Migration `0062`: table `recording_views`; `recording_playlists.pinned` and `updated_at`. `0063` was not needed.
-
-## Likely to break on the first compile
-
-- **Imports of other lanes**: `parts` (scene, back-link, list-memory, shortcuts, `useSearchText`, taxonomic-picker, labels, `toast.undo`, `disabledReason`, `rowMenu`, `size` and
-  `withTime` of the date picker), `people` (`PersonName`, `PropertiesTable`), `settings` (`features/discussion` with `item_time`, migration 0055), `insights` (`newInsightLink`), `shell`
-  (`app/star`, `app/folders`), `logs` (search of the route `traces`), `data` (migration 0066). By a search in the text, each name is exported there; types were not checked.
-- **Types**: `exactOptionalPropertyTypes` where `undefined` is passed on, spread links in `LinkButton` and `Link`, `Select<Masking | 'own'>`.
-- **SQL that never ran**: the list with `match=any`, the primary property (`transform` for the key of `JSONType`), `recording_views`, `comments`, the ready lists, `properties`.
-- **Tests**: labels from `eventLabel`; lists that only draw what is seen have no height in happy-dom, so the test of the inspector looks at buttons, not at rows.
-- **Pictures** of the replay pages in the e2e run are all new. Tests of other lanes that look for "Playlists" or for the old table of recordings have to change.

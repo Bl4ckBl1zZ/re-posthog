@@ -46,6 +46,22 @@ test('deletes a cohort that nothing uses, and brings it back', async () => {
   expect(sent(world, 'PATCH', '/api/projects/1/cohorts/13/')).toEqual([{ deleted: true }, { deleted: false }])
 })
 
+test('adds a list of persons to a cohort that exists already', async () => {
+  const { user, world } = renderApp('/project/1/persons')
+  await user.click(await screen.findByRole('button', { name: 'Save as cohort' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Save as cohort' })
+  await user.click(within(dialog).getByRole('radio', { name: 'A cohort that exists already' }))
+  const add = within(dialog).getByRole('button', { name: 'Add to cohort' })
+  expect(add).toHaveProperty('disabled', true)
+  await user.click(within(dialog).getByRole('combobox', { name: 'Cohort' }))
+  await user.click(await screen.findByRole('option', { name: 'Beta testers' }))
+  expect(screen.queryByRole('option', { name: 'Trial users' })).toBeNull()
+  await user.click(add)
+  const done = await screen.findByRole('dialog', { name: 'Persons added' })
+  expect(within(done).getByRole('link', { name: 'Open cohort' }).getAttribute('href')).toBe('/project/1/cohorts/13')
+  expect(sent(world, 'PATCH', '/api/projects/1/cohorts/13/')).toEqual([{ query: expect.objectContaining({ kind: 'ActorsQuery' }) as unknown }])
+})
+
 test('filters the list by type', async () => {
   const { user } = renderApp('/project/1/cohorts')
   await screen.findByRole('link', { name: 'Trial users' })

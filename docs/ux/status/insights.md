@@ -1,7 +1,6 @@
 # Lane `insights`: insights, charts and the list
 
-Branch `ux/insights`. **Nothing here was compiled, type-checked, linted or tested.** It was written and read only. The first run of the
-compiler and of the tests is that of the round.
+The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run showed is in the report of the round; what is not fully done stands in [LEFT.md](../LEFT.md), and differences that stay in [differences.md](../../differences.md).
 
 ## Entries
 
@@ -79,7 +78,7 @@ compiler and of the tests is that of the round.
 | 78, pages | done | 30 each, in the address |
 | 79, keys | done | Ctrl+Alt+N, Ctrl+Alt+1 to 7, `e` to edit, save, refresh. The others are by `shell`, where SQL is `s q` and not `s q l` |
 | 91, edit an SQL insight | done | Leads to the full editor |
-| 95, looks of SQL charts | partly | The charts can draw them: borders of the axes, forms of dates, total row, total of a pie. The SQL page uses them only after [the patch](insights-sql-chart.patch) |
+| 95, looks of SQL charts | partly | The SQL page uses the looks of the charts. Goal lines and forms of dates do not work on horizontal bars |
 
 Of entries 1 to 79, 10 belong to `parts`. Of the other 69, all are done, 32 by `parts`. 91 is done, 95 is partly done.
 
@@ -97,16 +96,6 @@ Compared by reading code only. Fresh eyes on the running app are still needed.
 
 Actions for notebooks, endpoints, metrics and Terraform are not offered: these products do not exist here.
 
-## Wanted from others
-
-- **sql, after merging:** `git apply docs/ux/status/insights-sql-chart.patch`. It changes `features/sql/looks.ts` and `sql-chart.tsx`.
-- **logs:** keep the description "Made for an alert on logs." of such insights as it is, since the server finds them by it (`FOR_LOG_ALERT` in
-  `crates/product/src/insights.rs`). Somebody who changes the description brings the insight back into the list.
-- **shell:** `s q l` for SQL, if it should be exactly as in PostHog. This lane adds no key of its own for it.
-- **settings:** the fake server always has empty `test_account_filters`; a second environment with rules would make tests shorter.
-- **dashboards:** nothing. `noteSlot`, `onZoom`, `ChartExportsSlot` and `links` of `InsightResult` exist as they are used in `insight-tile.tsx`.
-- **web:** `messages-menu.tsx` has no user here any more.
-
 ## Changes of the API
 
 - `POST query/`: kind `InsightSqlQuery` gives an insight as SQL
@@ -114,30 +103,3 @@ Actions for notebooks, endpoints, metrics and Terraform are not offered: these p
 - `activity_log/` of insights: the values before and after a change, and not only the names of fields
 
 No migration. Number 0057 stays free.
-
-## `docs/differences.md`
-
-- Goes: "Charts: no choice of single days of the week", in both places
-- Goes: "The choice to leave out test users is not remembered from page to page", for insights. Check the other lists before it is removed
-- Goes: "Paths of funnels do not name recordings", if the round shows that the recordings appear there
-- Changes: "Other insights: some looks are not drawn". Only the colours of a single number by its direction are left
-- Changes: "SQL insights: some looks are not drawn" and "no heat map, scatter chart, ...". Compare with `lost-looks.json` once `sql` is merged and the patch applied
-
-## Likely to break in the round
-
-**Compiler**
-- **`crates/product` needs `ux/settings`:** `activity::changes` and `activity::only_name` in `crates/core/src/activity.rs` are written there. Alone, this branch
-  does not compile, neither the server nor the web app
-- Imports of parts that exist only on other branches: `scene`, `tag-editor`, `bulk-bar`, `filter-bar`, `taxonomic-picker`, `lib/labels`, `lib/list-memory`, `lib/search-text`,
-  `lib/shortcuts` (`parts`); `star`, `folders` (`shell`); `discussion` (`settings`); `alert-button`, `subscription-button`, `subscription-actions`, `destination-cell`,
-  `alert-form`, `status` (`web`); `chart-notes`, `note-dialog` (`dashboards`); `person-card` (`people`); `recording-dialog` (`replay`)
-- Optional props under `exactOptionalPropertyTypes`, and `navigate` with a computed address
-- `lost-looks.json` is also read by `crates/migrate`; it says that charts of `ux/sql` are drawn, so it is right only with that branch
-
-**Tests**
-- Labels of buttons and fields, as most tests look for them. Those of other lanes were read in their branches
-- Dragging on charts, menus within windows, and the clipboard in happy-dom
-- `stored.test.tsx` uses `renderInProject` of `parts`, since the editor has links now
-- `crates/migrate/tests/forgotten.rs` and `lost.rs`, if `ux/sql` is not merged first
-
-**Pictures:** all of insights and charts are different, and have to be taken anew.
