@@ -40,11 +40,12 @@ docker run -d "${own[@]}" --memory 100m --name "$name-ca" --network "$name" --ne
   ghcr.io/letsencrypt/pebble:2.8.0 -config /test/config/pebble-config.json > /dev/null
 docker cp "$name-ca:/test/certs/pebble.minica.pem" "$work/ca.pem" > /dev/null
 chmod a+rX "$work" "$work/ca.pem"
-# As Dokploy sets it up.
+# As Dokploy sets it up. Without a profile, this CA gives certificates for 90 days or for 6, by chance, and Traefik renews one
+# for 6 days when it starts.
 docker run -d "${own[@]}" --memory 1g --name "$name-traefik" --network "$name" -p "127.0.0.1:$port:443" -p "127.0.0.1:$plain_port:80" -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -v "$work/ca.pem:/ca.pem:ro" -e LEGO_CA_CERTIFICATES=/ca.pem mirror.gcr.io/library/traefik:v3.8.0 --providers.docker.exposedbydefault=false \
   --entrypoints.web.address=:80 --entrypoints.websecure.address=:443 --certificatesresolvers.letsencrypt.acme.caserver=https://pebble:14000/dir --certificatesresolvers.letsencrypt.acme.email=a@example.com \
-  --certificatesresolvers.letsencrypt.acme.storage=/acme.json --certificatesresolvers.letsencrypt.acme.tlschallenge=true > /dev/null
+  --certificatesresolvers.letsencrypt.acme.storage=/acme.json --certificatesresolvers.letsencrypt.acme.tlschallenge=true --certificatesresolvers.letsencrypt.acme.profile=default > /dev/null
 # The other product, with the domain as Dokploy writes it.
 # shellcheck disable=SC2016
 python "$name-old" --label traefik.enable=true --label 'traefik.http.routers.old.rule=Host(`old.test`)' --label traefik.http.routers.old.entrypoints=websecure \
@@ -61,6 +62,18 @@ for _ in {1..60}; do if [[ $(orders) == 1 ]]; then break; fi; sleep 0.5; done
 [[ $(orders) == 1 ]] || fail 'the test has no certificate'
 sleep 3
 certificate=$(client certificate)
+# What tells why a certificate is another one, without any key.
+about_certificate() {
+  echo "--- wanted $certificate, got:"
+  client certificate 2>&1 | tail -n 3 || true
+  timeout 5 openssl s_client -connect "127.0.0.1:$port" -servername old.test < /dev/null 2>&1 | grep -aE '^(subject|issuer)|error|refused|CONNECTED' || true
+  docker inspect -f 'Traefik: {{.State.Status}}, started {{.State.StartedAt}}, exit {{.State.ExitCode}}' "$name-traefik" || true
+  docker port "$name-traefik" || true
+  docker exec "$name-traefik" cat /acme.json 2>&1 | python3 -c 'import json, sys; print("stored:", [it["domain"] for it in json.load(sys.stdin)["letsencrypt"]["Certificates"] or []])' || true
+  echo "ordered: $(orders)"
+  docker logs --since "$1" "$name-traefik" 2>&1 | tail -n 40 || true
+  docker logs --since "$1" "$name-ca" 2>&1 | tail -n 15 || true
+}
 asks() { docker exec "$name-$1" python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/count/kinds').read().decode())"; }
 client kinds
 [[ $(asks old) == 3 && $(asks app-1) == 0 ]] || fail 'the other product does not have its address'
@@ -81,18 +94,22 @@ client kinds
 docker rm -f "$name-old" > /dev/null
 sleep 3
 [[ $(client certificate) == "$certificate" ]] || fail 'another certificate, after the other product is gone'
+restarted=$(date +%s)
 docker restart "$name-traefik" > /dev/null
 # While it starts, Traefik can show its own certificate for a moment: 0.25 s, longer on a busy machine.
 begin=$(date +%s%3N)
-until [[ $(client certificate 2> /dev/null) == "$certificate" ]]; do
-  (($(date +%s%3N) - begin < 30000)) || fail 'another certificate, 30 s after Traefik was started again'
+back=''
+while (($(date +%s%3N) - begin < 30000)); do
+  if [[ $(client certificate 2> /dev/null) == "$certificate" ]]; then back=$(($(date +%s%3N) - begin)); break; fi
   sleep 0.2
 done
-echo "  the certificate was back $(($(date +%s%3N) - begin)) ms after the restart of Traefik"
-sleep 5
-[[ $(client certificate) == "$certificate" ]] || fail 'another certificate, some time after Traefik was started again'
-[[ $(orders) == 1 ]] || fail "$(orders) certificates were ordered"
-check 'the address moves with its certificate, and none is ordered, also when the other product is gone and Traefik starts again'
+if [[ -n $back ]]; then
+  echo "  the certificate was back $back ms after the restart of Traefik"
+  sleep 5
+  [[ $(client certificate 2> /dev/null) == "$certificate" ]] || back=''
+fi
+if [[ -n $back && $(orders) == 1 ]]; then check 'the address moves with its certificate, and none is ordered, also when the other product is gone and Traefik starts again'
+else about_certificate "$restarted"; problem 'another certificate, or none, after Traefik was started again'; fi
 
 # TRAEFIK_HTTP_ENTRYPOINT and CLIENT_IP_HEADER.
 moved() { # who has to get three requests at plain.test
