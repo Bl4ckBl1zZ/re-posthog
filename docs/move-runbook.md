@@ -23,7 +23,7 @@ decision 2.** From there every event of your apps and every flag comes from the 
 | 10 Keep both | two weeks | Gets a copy of every event |
 
 **State of this page:** all its commands were run as they stand here on a test server, from the first to the last,
-with a few made-up events beside a stand-in for PostHog. Later came what is said about a Cloudflare Tunnel and about countries: **not run yet**. The switch of the address was tested apart from them, in a
+with a few made-up events beside a stand-in for PostHog. What is said about a Cloudflare Tunnel was tried in a Dokploy with a small nginx in the place of `cloudflared`, **not with a real tunnel**. The switch of the address was tested apart from them, in a
 Dokploy. Not yet run: the page beside a whole, real PostHog.
 
 Replace these names everywhere on this page:

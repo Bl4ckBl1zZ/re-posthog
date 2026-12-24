@@ -180,7 +180,8 @@ the tunnel, as for your other domains there.
 - Without the second line, all visitors have the address of `cloudflared`: no countries, and one limit for all of them together. **Read first
   [who can invent an address](operations.md#behind-a-cloudflare-tunnel)**, and close ports 80 and 443 of the server if only the tunnel needs them.
 
-**Not tried yet,** neither in a Dokploy nor with a real tunnel.
+**Tried on 2026-12-24** in a real Dokploy, with a small nginx in the place of `cloudflared`: events had the address of the visitor, and an address went
+to this product and back, with a restart and a new version, without a failed request. **Not tried: a real Cloudflare Tunnel.**
 
 ### An address that another product has
 So that the address of a PostHog in the same Dokploy goes to this app without a pause. Both run, and this app has a domain
