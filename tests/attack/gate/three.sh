@@ -6,7 +6,7 @@ set -euo pipefail
 here=$(dirname "$0")
 mkdir -p "$2"
 begin() { # job minutes lane
-  setsid nohup bash "$here/start.sh" "$commit" "$logs" "$1" "$2" "$3" > "$logs/start-$1.txt" 2>&1 < /dev/null &
+  nohup bash "$here/start.sh" "$commit" "$logs" "$1" "$2" "$3" > "$logs/start-$1.txt" 2>&1 < /dev/null &
 }
 commit=$1 logs=$(cd "$2" && pwd)
 begin repeated 25 aiy:29400
