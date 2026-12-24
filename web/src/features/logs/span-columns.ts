@@ -8,7 +8,7 @@ export const kindOf = ({ kind }: Pick<Span, 'kind'>) => KINDS[kind] ?? String(ki
 export const SPAN_FIELDS: Record<string, { label: string; width: number }> = {
   timestamp: { label: 'Timestamp', width: 190 },
   name: { label: 'Name', width: 320 },
-  service: { label: 'Service', width: 200 },
+  service: { label: 'Service', width: 150 },
   kind: { label: 'Kind', width: 90 },
   duration: { label: 'Duration', width: 90 },
   status: { label: 'Status', width: 80 },
