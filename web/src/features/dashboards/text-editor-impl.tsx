@@ -107,13 +107,14 @@ function applyTo(view: EditorView, change: (now: Selected) => Selected) {
   view.focus()
 }
 
-const goOn: Command = ({ state, dispatch }) => {
+const goOn: Command = (view) => {
+  const { state } = view
   const { head, empty } = state.selection.main
   const line = state.doc.lineAt(head)
   const next = empty && head === line.to ? nextItem(line.text) : null
   if (next === null) return false
-  if (next === 'end') dispatch(state.update({ changes: { from: line.from, to: line.to }, userEvent: 'delete' }))
-  else dispatch(state.update(state.replaceSelection(next.insert), { scrollIntoView: true, userEvent: 'input' }))
+  if (next === 'end') view.dispatch(state.update({ changes: { from: line.from, to: line.to }, userEvent: 'delete' }))
+  else view.dispatch(state.update(state.replaceSelection(next.insert), { scrollIntoView: true, userEvent: 'input' }))
   return true
 }
 
@@ -127,11 +128,13 @@ export default function TextEditorImpl(props: TextEditorProps) {
   useEffect(() => {
     if (!parent.current) return
     const { current } = latest
+    // The editor counts every line break as one sign, and old texts can have two.
+    const doc = current.value.replace(/\r\n?/g, '\n')
     const editor = new EditorView({
       parent: parent.current,
       state: EditorState.create({
-        doc: current.value,
-        selection: { anchor: current.value.length },
+        doc,
+        selection: { anchor: doc.length },
         extensions: [
           history(),
           drawSelection(),

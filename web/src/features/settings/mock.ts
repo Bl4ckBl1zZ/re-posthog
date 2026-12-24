@@ -223,7 +223,7 @@ export const mock: MockFeature = (world) => {
     },
     'GET /api/environments/:team/project_secret_api_keys/': ({ params }) => serverKeys.get(params.team) ?? [],
     'POST /api/environments/:team/project_secret_api_keys/': ({ params, body }) => {
-      const key = { ...createKey(body, 'phs'), created_by: { ...me(), picture: null }, last_rolled_at: null }
+      const key = { ...createKey(body, 'phs'), created_by: me(), last_rolled_at: null }
       serverKeys.set(params.team, [...(serverKeys.get(params.team) ?? []), stored(key)])
       return key
     },

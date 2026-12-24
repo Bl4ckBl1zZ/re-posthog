@@ -187,7 +187,7 @@ export const mock: MockFeature = (world) => {
       return { results: filterActivity(state.activity, query).slice(0, Number(query.get('limit') ?? 100)) }
     },
     'GET /api/projects/:project/activity_log/export/': ({ query }) =>
-      new Response(['Time,User,Activity,Name', ...filterActivity(state.activity, query).map((item) => `${item.created_at},${item.user?.name ?? ''},${item.activity},"${String(item.detail.name ?? '')}"`)].join('\n'), {
+      new Response(['Time,User,Activity,Name', ...filterActivity(state.activity, query).map((item) => `${item.created_at},${item.user?.name ?? ''},${item.activity},"${typeof item.detail.name === 'string' ? item.detail.name : ''}"`)].join('\n'), {
         headers: { 'Content-Type': 'text/csv' },
       }),
     'GET /api/projects/:project/activity_log/': ({ query }) => ({

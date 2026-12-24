@@ -134,7 +134,7 @@ test('keys of the project have few scopes, an end, and say who made them', async
   await pick(user, 'Expiration', '90 days')
   await user.click(dialog.getByRole('button', { name: 'Create key' }))
   await screen.findByText(/phs_example_value_shown_once/)
-  expect(sent(world, 'POST', '/api/environments/1/project_secret_api_keys/')).toEqual([{ label: 'Backend', scopes: ['feature_flag:read'], expires_at: expect.any(String) }])
+  expect(sent(world, 'POST', '/api/environments/1/project_secret_api_keys/')).toEqual([{ label: 'Backend', scopes: ['feature_flag:read'], expires_at: expect.any(String) as string }])
   await user.click(screen.getByRole('button', { name: 'I have copied it' }))
   const row = (await screen.findByRole('button', { name: 'Backend' })).closest('tr') as HTMLElement
   expect(within(row).getByText('Active')).toBeTruthy()

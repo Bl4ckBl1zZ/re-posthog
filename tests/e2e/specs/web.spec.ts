@@ -1,6 +1,7 @@
 // What people do in the web app, with the real answers of the server: paths, errors, the
 // content policy. The tests in web/e2e show the same pages on a fake one, with more cases.
 import { createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import { seedSession } from "../../../tools/test/lib/seed.ts";
 import { expect, test } from "../watched.ts";
@@ -117,9 +118,38 @@ test("keys for people and for servers", async ({ page, data, shot }) => {
   await page.getByRole("dialog").getByLabel("Label").fill("Backend");
   await page.getByRole("combobox", { name: "Preset" }).click();
   await page.getByRole("option", { name: "Local feature flag evaluation" }).click();
+  await page.getByRole("combobox", { name: "Expiration" }).click();
+  await page.getByRole("option", { name: "30 days" }).click();
   await page.getByRole("button", { name: "Create key" }).click();
-  await expect(page.getByText(/^phs_\w{20}/)).toBeVisible();
+  const value = page.getByText(/^phs_\w{20}/);
+  await expect(value).toBeVisible();
+  const first = await value.textContent();
   await page.getByRole("button", { name: "I have copied it" }).click();
+  const row = page.getByRole("row", { name: /Backend/ });
+  const ends = async () => (await data.sql(`SELECT round(extract(epoch FROM expires_at - now()) / 86400) FROM team_secret_keys WHERE team_id = ${data.team.id};`)).trim();
+  expect(await ends()).toBe("30");
+  await expect(row.getByText("Active")).toBeVisible();
+  const works = async (key: string | null) => (await fetch(`${data.api.url}/api/feature_flag/local_evaluation/?token=${data.team.token}`, { headers: { authorization: `Bearer ${key}` } })).status;
+  expect(await works(first)).toBe(200);
+
+  // A new value, that ends at another time.
+  await page.getByRole("button", { name: "Actions for Backend" }).click();
+  await page.getByRole("menuitem", { name: "Roll" }).click();
+  await page.getByRole("combobox", { name: "New key expires" }).click();
+  await page.getByRole("option", { name: "7 days" }).click();
+  await page.getByRole("button", { name: "Roll", exact: true }).click();
+  await expect(value).toBeVisible();
+  const second = await value.textContent();
+  await page.getByRole("button", { name: "I have copied it" }).click();
+  expect(await ends()).toBe("7");
+  expect([await works(first), await works(second)]).toEqual([401, 200]);
+
+  // Its time is over: it does nothing any more, and the page says so.
+  await data.sql(`UPDATE team_secret_keys SET expires_at = now() - interval '1 minute' WHERE team_id = ${data.team.id};`);
+  await expect.poll(() => works(second), { timeout: 30_000 }).toBe(401);
+  await page.reload();
+  await expect(row.getByText("Expired")).toBeVisible();
+  await shot("web-server-keys");
   await page.getByRole("button", { name: "Actions for Backend" }).click();
   await page.getByRole("menuitem", { name: "Delete" }).click();
   await page.getByRole("button", { name: "Delete key" }).click();
@@ -438,4 +468,23 @@ test("a person with everything that is linked", async ({ page, data, shot }) => 
     await expect(page.getByText(/went wrong|not found/i)).toHaveCount(0);
     await page.waitForLoadState("networkidle");
   }
+});
+
+test("the activity log is saved as an Excel file, with the filters of the page", async ({ page, data }) => {
+  const headers = { authorization: `Bearer ${data.accounts.apiKey}` };
+  for (const key of ["new-checkout", "old-banner"]) {
+    const made = await page.request.post(`/api/projects/${data.team.id}/feature_flags/`, { headers, data: { key, name: "Café & <bar>, \"quoted\"", filters: { groups: [] } } });
+    expect(made.status(), await made.text()).toBe(201);
+  }
+  await page.goto(`/project/${data.team.id}/settings/activity?scope=FeatureFlag`);
+  await expect(page.getByText("old-banner").first()).toBeVisible();
+  await page.getByRole("button", { name: "Export", exact: true }).click();
+  const [saved] = await Promise.all([page.waitForEvent("download"), page.getByRole("menuitem", { name: "XLSX" }).click()]);
+  expect(saved.suggestedFilename()).toMatch(/\.xlsx$/);
+  const file = readFileSync(await saved.path());
+  expect(file.subarray(0, 2).toString()).toBe("PK");
+  // Our files are not compressed.
+  const text = file.toString("utf8");
+  expect(text).toContain("new-checkout");
+  expect(text).toContain("old-banner");
 });

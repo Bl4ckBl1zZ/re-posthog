@@ -1,8 +1,9 @@
 import { render, screen } from '@testing-library/react'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import { ChartIcons, PieChart, RetentionTable } from '@/charts'
 import { breakdownIcons } from '@/features/insights/breakdown-icons'
+import { watchSight } from '@/testing/in-sight'
 
 import type { PropertyFilter } from './property-filter/filter'
 import { filterIcon } from './property-filter/filter-icon'
@@ -92,11 +93,17 @@ test('the legend of a breakdown has them', () => {
 })
 
 test('the groups of a retention table have them', () => {
+  // Nothing has a size here, and a table waits until it has one and is seen.
+  const sight = watchSight()
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600)
   const values = [{ count: 4, label: 'Day 0' }, { count: 2, label: 'Day 1' }]
   const group = (breakdown_value: string) => ({ date: '2026-01-01T00:00:00Z', label: 'Day 0', values, breakdown_value })
   const table = <RetentionTable title="Retention" results={[group('DE'), group('FI')]} interval="day" timezone="UTC" />
   const { container } = render(<ChartIcons value={breakdownIcons({ breakdown: '$geoip_country_code', breakdown_type: 'person' })}>{table}</ChartIcons>)
+  sight.reach()
   expect(container.querySelectorAll('tbody th [data-value-icon="country"]')).toHaveLength(2)
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 test('a condition has those of its values, unless they are too many or only a part of one', () => {

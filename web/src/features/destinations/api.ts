@@ -1,7 +1,10 @@
 import { queryOptions } from '@tanstack/react-query'
 
 import { projectPath, request } from '@/api/request'
+import type { components } from '@/api/schema'
 import type { PropertyFilter } from '@/components/property-filter'
+
+type Schemas = components['schemas']
 
 export interface TemplateInput {
   key: string
@@ -34,17 +37,11 @@ export interface DestinationFilters {
 }
 
 /** Sends less often than an event comes. */
-export interface Masking {
-  /** Once for all people, for each person, or for each person and name of an event. */
-  by: 'all' | 'person' | 'person_event'
-  /** `null`: once in a day in UTC. */
-  seconds: number | null
-  /** After so many events the next one is sent, also before the time is over. */
-  events?: number | null
-}
+export type Masking = Schemas['Masking']
 
 /** Another content for some of the events. The first that fits counts. */
-export interface Mapping {
+export interface Mapping extends Omit<Schemas['Mapping'], 'filters' | 'inputs'> {
+  // The document only calls these two objects.
   filters: DestinationFilters
   /** Those that are missing are the same as for all events. Never an address or a secret. */
   inputs: Inputs

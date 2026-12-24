@@ -58,7 +58,7 @@ test("a visit is recorded, played, found, shared and deleted @slow", async ({ pa
 
   const site = await shop(api, data.team.token);
   const visitor = await browser.newContext({ viewport: { width: 1000, height: 700 } });
-  await visitor.route("https://outside.example/**", (route) => route.fulfill({ status: 200, contentType: "image/svg+xml", body: "<svg xmlns='http://www.w3.org/2000/svg'/>" }));
+  await visitor.route("https://outside.example/**", (route) => route.fulfill({ status: 200, contentType: "image/svg+xml", body: "<svg xmlns='http://www.w3.org/2000/svg' width='30' height='30'/>" }));
   const first = await visitor.newPage();
   const now = () => first.evaluate(() => Date.now());
   await first.goto(site.url);
@@ -103,8 +103,10 @@ test("a visit is recorded, played, found, shared and deleted @slow", async ({ pa
   }).toPass({ timeout: 60_000 });
 
   const outside: string[] = [];
-  const watch = (one: typeof page) => one.context().route("https://outside.example/**", (route) => (outside.push(route.request().url()), route.fulfill({ status: 200, contentType: "image/svg+xml", body: "<svg xmlns='http://www.w3.org/2000/svg'/>" })));
+  const watch = (one: typeof page) => one.context().route("https://outside.example/**", (route) => (outside.push(route.request().url()), route.fulfill({ status: 200, contentType: "image/svg+xml", body: "<svg xmlns='http://www.w3.org/2000/svg' width='30' height='30'/>" })));
   await watch(page);
+  const policy: string[] = [];
+  page.on("console", (message) => /content security policy/i.test(message.text()) && policy.push(message.text()));
   // All that the inspector can show, and no recording that follows by itself.
   const choices = { isDev: true, autoplay: null, console: ["info", "warn", "error"], network: ["fetch", "doc", "js", "css", "img", "other"] };
   await page.addInitScript((text) => localStorage.setItem("replay preferences", text), JSON.stringify(choices));
@@ -124,6 +126,10 @@ test("a visit is recorded, played, found, shared and deleted @slow", async ({ pa
     await expect(recorded.getByText("Clicked 1")).toBeVisible({ timeout: 10_000 });
     await expect(recorded.locator("#name")).toHaveValue("***********");
     await expect(recorded.locator("#pin")).toHaveValue("********");
+    // The picture of another server is shown, under the content policy that the server really sends.
+    await expect.poll(() => recorded.getByAltText("Logo").evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(30);
+    expect((await page.request.get(`${replay}/${session}`)).headers()["content-security-policy"]).toContain("img-src");
+    expect(policy.filter((text) => text.includes("outside.example"))).toEqual([]);
     const canvas = recorded.locator("canvas > img");
     await expect(canvas).toBeVisible();
     expect(await canvas.evaluate((image: HTMLImageElement) => [image.offsetWidth, image.offsetHeight])).toEqual([200, 100]);

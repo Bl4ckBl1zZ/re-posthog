@@ -111,7 +111,7 @@ test('horizontal bars of several columns stand in groups, with lines and dates a
 test('a pie has all parts, in the order of the query', () => {
   const rows = Array.from({ length: 12 }, (_, index) => [`part ${index}`, index + 1])
   const { container } = show('ActionsPie', ['name', 'n'], ['String', 'Int64'], rows, { showLegend: true })
-  expect(container.querySelectorAll('svg path[stroke="var(--color-surface)"]')).toHaveLength(12)
+  expect(container.querySelectorAll('svg > path[stroke="var(--color-surface)"][stroke-width="2"]')).toHaveLength(12)
   expect(container.textContent).not.toContain('smaller values')
   expect(within(screen.getByRole('list', { name: 'Series' })).getAllByRole('button')[0]?.textContent).toBe('part 0')
 })

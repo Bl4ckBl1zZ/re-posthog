@@ -31,7 +31,7 @@ const EVENTS = [1000, 10_000, 100_000, 1_000_000]
 
 function kindOf(masking: Masking | null): Kind {
   if (!masking) return 'always'
-  if (masking.seconds !== null || masking.by === 'all') return masking.by
+  if (masking.seconds != null || masking.by === 'all') return masking.by
   return `${masking.by}_day`
 }
 

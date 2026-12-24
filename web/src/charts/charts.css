@@ -329,15 +329,23 @@
   display: flex;
   flex-direction: column;
   justify-content: center;
+  align-items: center;
   gap: 4px;
   height: 100%;
+  text-align: center;
+}
+
+/* One with its days below begins at the left, like them. */
+.chart-number[data-trend] {
+  align-items: flex-start;
+  text-align: start;
 }
 
 .chart .chart-number-value {
-  align-self: flex-start;
   max-width: 100%;
   padding: 0;
-  font-weight: 600;
+  font-weight: 700;
+  letter-spacing: -0.025em;
   line-height: 1.1;
 }
 

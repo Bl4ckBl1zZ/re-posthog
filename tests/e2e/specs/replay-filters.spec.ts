@@ -35,13 +35,15 @@ test("recordings are found by person, session and cohort, also with a filter of 
       { type: 4, timestamp: start, data: { href: "https://shop.example.test/", width: 800, height: 600 } },
       { type: 2, timestamp: start, data: { node: { type: 0, id: 1, childNodes: [] }, initialOffset: { left: 0, top: 0 } } },
       { type: 3, timestamp: start + 5000, data: { source: 2, type: 2, id: 1, x: 1, y: 1 } },
+      // Only ann moves the mouse a lot.
+      ...(name === "ann" ? [1, 2, 3, 4].map((step) => ({ type: 3, timestamp: start + 5000 + step * 100, data: { source: 1, positions: [{ x: step, y: step, id: 1, timeOffset: 0 }] } })) : []),
     ];
     const properties = { token: data.team.token, distinct_id: name, $session_id: session, $window_id: session, $lib: "web", $snapshot_data: items };
     const upload = await page.request.post("/s/", { data: [{ event: "$snapshot", properties }] });
     expect(upload.status()).toBe(200);
   }
   await expect(async () => {
-    for (const { session } of people) expect((await data.api.recording(data.team, session)).length).toBe(3);
+    for (const { name, session } of people) expect((await data.api.recording(data.team, session)).length).toBe(name === "ann" ? 7 : 3);
   }).toPass({ timeout: 60_000 });
   const plans = "SELECT uniq(distinct_id) FROM events WHERE person.properties.plan IS NOT NULL";
   await expect.poll(async () => Number((await data.api.query(data.team, plans))[0]?.[0]), { timeout: 30_000 }).toBe(3);
@@ -72,6 +74,23 @@ test("recordings are found by person, session and cohort, also with a filter of 
     await shot("replay-filter-form");
     await page.getByRole("switch", { name: "Leave out internal and test users" }).click();
     await shows(["ann"]);
+  });
+
+  await test.step("how much the mouse was used", async () => {
+    await open({});
+    await page.getByRole("button", { name: /^Filters/ }).click();
+    await page.getByRole("button", { name: "Add filter" }).click();
+    await expect(page.locator("input:focus")).toBeVisible();
+    await page.keyboard.type("mouse activity");
+    await page.getByRole("option", { name: "Mouse activity" }).first().click();
+    await expect(page.getByRole("group", { name: "Filters that are on" }).getByText("At least 1 mouse events")).toBeVisible();
+    await shows(["ann", "bob", "eve"]);
+    await open({ mouse: 5 });
+    await shows(["ann"]);
+    await open({ mouse: 6 });
+    await shows([]);
+    await open({ mouse: 5, match: "any", properties: [{ type: "person", key: "plan", operator: "exact", value: ["free"] }] });
+    await shows(["ann", "bob"]);
   });
 
   await test.step("properties of events and sessions, and a cohort", async () => {

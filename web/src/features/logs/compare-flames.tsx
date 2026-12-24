@@ -162,17 +162,19 @@ function Call({ box: { call, average, row, left, width }, samples, other, isBase
     `${formatNumber(Math.round(calls * 10) / 10)} ${calls === 1 ? 'call' : 'calls'}`,
     call.errors > 0 && plural(call.errors, 'error'),
   ].filter(Boolean)
+  const shown = said || formatNanos(Math.round(average))
   return (
     <li className="absolute" style={{ top: row * ROW, left: `${left * 100}%`, width: `${width * 100}%`, height: ROW - 2 }}>
       <button
         type="button"
         title={facts.join('\n')}
-        aria-label={facts.join(', ')}
+        // What can be seen comes first, so that it can be said to voice control.
+        aria-label={[`${call.name} ${shown}`, ...facts.slice(1), call.service].join(', ')}
         onClick={() => onFocus(call.key)}
         className={cx('flex size-full items-center gap-1 overflow-hidden rounded-xs border border-line px-1 text-left text-xs whitespace-nowrap hover:border-accent', tone, call.errors > 0 && 'text-danger')}
       >
         <span className="truncate font-medium">{call.name}</span>
-        <span className="ml-auto text-muted tabular-nums">{said || formatNanos(Math.round(average))}</span>
+        <span className="ml-auto text-muted tabular-nums">{shown}</span>
       </button>
     </li>
   )

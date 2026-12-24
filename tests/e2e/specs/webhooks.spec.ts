@@ -94,6 +94,58 @@ test("somebody tries a destination with an event of theirs before it runs", asyn
   await expect(row).toBeVisible();
 });
 
+test("a mapping gives some events another content, and one goes on after so many events", async ({ page, data, hook, shot }) => {
+  test.setTimeout(120_000);
+  await page.goto(`/project/${data.team.id}/destinations/new?template=webhook`);
+  await page.getByRole("textbox", { name: "Address" }).fill(`${hook.url}/mapped`);
+  await page.getByRole("button", { name: "Add mapping" }).click();
+  const mapping = page.getByRole("group", { name: "Mapping 1" });
+  await mapping.getByRole("button", { name: "Add event matcher" }).click();
+  await expect(page.locator("input:focus")).toBeVisible();
+  await page.keyboard.type("order completed");
+  await page.getByRole("option", { name: /order completed/ }).first().click();
+  await expect(mapping.getByRole("list", { name: "Events of Mapping 1" })).toContainText("order completed");
+  await mapping.getByRole("textbox", { name: /^Body/ }).fill('{"paid": "{event.properties.total}"}');
+  await page.getByRole("button", { name: "Create destination" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Webhook" })).toBeVisible();
+  // It is there after loading again, and the test uses it.
+  await page.reload();
+  await expect(mapping.getByRole("textbox", { name: /^Body/ })).toHaveValue(/"paid"/);
+  await shot("destination-mapping");
+  await expect(async () => {
+    await data.capture([{ event: "order completed", distinct_id: "ann", properties: { total: 12 } }, { event: "left", distinct_id: "ann" }]);
+    await expect.poll(async () => (await hook.received()).length, { timeout: 5000 }).toBeGreaterThan(1);
+  }).toPass({ timeout: 40_000 });
+  const bodies = (await hook.received()).map(({ body }) => JSON.parse(body));
+  expect(bodies.filter((body) => "paid" in body).map(({ paid }) => String(paid))).toContain("12");
+  expect(bodies.filter((body) => body.event).map(({ event }) => event.event)).toContain("left");
+  expect(bodies.some((body) => body.event?.event === "order completed"), "only the content of the mapping").toBe(false);
+
+  // Once an hour for each person, or after so many events. The page offers 1,000 and more, so a small number comes from the API.
+  await page.getByRole("combobox", { name: "Trigger options" }).click();
+  await page.getByRole("option", { name: "Run once per person per interval" }).click();
+  await page.getByRole("combobox", { name: "Or until" }).click();
+  await page.getByRole("option", { name: "1,000 events" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Changes saved")).toBeVisible();
+  const id = page.url().match(/destinations\/([\w-]{36})/)?.[1];
+  const headers = { authorization: `Bearer ${data.accounts.apiKey}` };
+  const address = `/api/projects/${data.team.id}/destinations/${id}`;
+  expect((await (await page.request.get(address, { headers })).json()).masking).toMatchObject({ by: "person", seconds: 1800, events: 1000 });
+  const changed = await page.request.patch(address, { headers, data: { masking: { by: "person", seconds: 3600, events: 3 } } });
+  expect(changed.status(), await changed.text()).toBe(200);
+  await page.reload();
+  await expect(page.getByRole("combobox", { name: "Or until" })).toContainText("3 events");
+  const sent = async () => (await hook.received()).filter(({ body }) => body.includes('"again"')).length;
+  // The ingestion hears of the change a moment later.
+  await page.waitForTimeout(5000);
+  for (let number = 0; number < 7; number++) await data.capture([{ event: "again", distinct_id: "zoe" }]);
+  // The 1st, the 4th and the 7th.
+  await expect.poll(sent, { timeout: 20_000 }).toBe(3);
+  await page.waitForTimeout(2000);
+  expect(await sent()).toBe(3);
+});
+
 test("an alert fires and tells a webhook", async ({ page, data, hook, shot }) => {
   test.setTimeout(90_000);
   const headers = { authorization: `Bearer ${data.accounts.apiKey}` };

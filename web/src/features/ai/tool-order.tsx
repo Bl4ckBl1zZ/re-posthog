@@ -9,8 +9,8 @@ import { formatNumber } from '@/lib/format'
 import { type ToolStep, useAiList } from './api'
 import type { AiState } from './state'
 
-function End({ tool, edge, chosen }: { tool: string | null; edge: string; chosen: string | undefined }) {
-  if (tool === null) return <span className="text-muted">{edge}</span>
+function End({ tool, edge, chosen }: { tool: string | null | undefined; edge: string; chosen: string | undefined }) {
+  if (tool == null) return <span className="text-muted">{edge}</span>
   return <span className={tool === chosen ? 'font-mono text-xs font-semibold wrap-anywhere' : 'font-mono text-xs wrap-anywhere'}>{tool}</span>
 }
 

@@ -47,10 +47,10 @@ export function SingleNumber({
       })}
     >
       {(width) => {
-        const size = Math.max(16, Math.min(56, height * 0.42, (12 * (width - 4)) / (textWidth(text) * 1.12)))
+        const size = Math.max(16, Math.min(64, height * 0.42, (12 * (width - 4)) / (textWidth(text) * 1.12)))
         const style = { fontSize: size }
         return (
-          <div className="chart-number">
+          <div className="chart-number" data-trend={trend ? true : undefined}>
             {onClick ? (
               <button type="button" className="chart-number-value" style={style} onClick={onClick} title="Show persons">
                 {text}

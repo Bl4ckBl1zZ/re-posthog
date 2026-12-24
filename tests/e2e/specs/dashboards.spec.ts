@@ -546,3 +546,59 @@ test("several dashboards are deleted from the list", async ({ page, data }) => {
   // Its insights came back too.
   await expect(heading(page, "Visitors", 2)).toBeVisible();
 });
+
+test("a text is written in one box that shows its form, and an old one stays as it was", async ({ page, data, shot }) => {
+  const failed = failuresOf(page);
+  await page.goto(`/project/${data.team.id}/home`);
+  await expect(heading(page, "Home")).toBeVisible();
+  const old = "# Old notes\r\n\r\n*  one\r\n*  two with **bold** and [a link](https://example.com)\r\n\r\n| a | b |\r\n|---|---|\r\n";
+  const dashboard = await send(page, data.team.id, "POST", "dashboards/", { name: "Notes", tiles: [{ text: { body: old }, layouts: { sm: { x: 0, y: 0, w: 6, h: 5 } } }] });
+  const bodies = async () => {
+    const { tiles } = await (await page.request.get(`/api/projects/${data.team.id}/dashboards/${dashboard.id}/?basic=true`)).json();
+    return tiles.map(({ text }: any) => text?.body);
+  };
+  await page.goto(`/project/${data.team.id}/dashboard/${dashboard.id}`);
+  await expect(heading(page, "Old notes", 2)).toBeVisible();
+
+  // Opened and saved without a change, not even the breaks between lines differ.
+  const edit = async () => {
+    await page.getByRole("button", { name: /^Options of/ }).first().click();
+    await page.getByRole("menuitem", { name: "Edit text" }).click();
+  };
+  const dialog = page.getByRole("dialog", { name: "Edit text" });
+  await edit();
+  const box = dialog.getByRole("textbox", { name: "Text" });
+  await expect(box).toContainText("two with");
+  await shot("text-tile-editor");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.reload();
+  await expect(heading(page, "Old notes", 2)).toBeVisible();
+  expect(await bodies()).toEqual([old]);
+
+  // A new one, typed and formatted with a button and with keys.
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Text" }).click();
+  const make = page.getByRole("dialog", { name: "Add text" });
+  await make.getByRole("textbox", { name: "Text" }).click();
+  await page.keyboard.type("Goals");
+  await make.getByRole("button", { name: "Heading 2" }).click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("- grow");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("keep ");
+  await page.keyboard.press("Control+b");
+  // The word that stands for the bold text is selected, and typing replaces it.
+  await page.keyboard.type("people");
+  // The signs of the heading are out of sight while the cursor is elsewhere.
+  await expect(make.locator(".cm-heading")).toHaveText("Goals");
+  await expect(make.locator(".cm-bold")).toContainText("people");
+  await make.getByRole("button", { name: "Add text" }).click();
+  await expect(make).toHaveCount(0);
+  await page.reload();
+  await expect(heading(page, "Goals", 2)).toBeVisible();
+  await expect(page.locator(".react-grid-item strong", { hasText: "people" })).toBeVisible();
+  expect((await bodies()).at(-1)).toBe("## Goals\n- grow\n- keep **people**");
+  expect(failed).toEqual([]);
+});

@@ -273,6 +273,8 @@ test('adds an insight and a text', async () => {
   // The box shows the form of the text, and what is stored has the signs.
   const box = await within(dialog).findByRole('textbox', { name: 'Text' })
   const view = EditorView.findFromDOM(box)
+  // The DOM here tells of a new selection while it is made, which no browser does.
+  act(() => box.blur())
   act(() => view?.dispatch({ changes: { from: 0, insert: '# Goals\n' }, selection: { anchor: 8 } }))
   expect(box.querySelector('.cm-heading-1')?.textContent).toBe('Goals')
   act(() => view?.dispatch({ changes: { from: 7, to: 8 } }))
@@ -581,7 +583,8 @@ test('the home page has the main dashboard and what was used last, and each pers
   const { user, world } = renderApp('/project/1/home')
   await heading('Home')
   await heading('Shop overview', 2)
-  expect(within(screen.getByRole('region', { name: 'Recents' })).getByRole('link', { name: /Sign-ups/ })).toBeTruthy()
+  expect(within(screen.getByRole('region', { name: 'Recents' })).getByRole('link', { name: 'Daily visitors' })).toBeTruthy()
+  expect(within(screen.getByRole('region', { name: 'Favourites' })).getByRole('link', { name: /Sign-ups/ })).toBeTruthy()
   expect(screen.getByText(/^Hello /)).toBeTruthy()
   expect(screen.getByRole('link', { name: /Where do people drop out/ }).getAttribute('href')).toBe('/project/1/insights/new?type=FUNNELS')
   await user.click(screen.getByRole('button', { name: 'Change dashboard' }))
@@ -781,4 +784,16 @@ test('rows of the list and their tags', () => {
   expect(changedTags(['a', 'b'], 'add', ['b', 'c'])).toEqual(['a', 'b', 'c'])
   expect(changedTags(['a', 'b'], 'remove', ['b'])).toEqual(['a'])
   expect(changedTags(['a', 'b'], 'set', ['c', 'c'])).toEqual(['c'])
+})
+
+test('an old text with other line breaks opens, and is saved as it was', async () => {
+  const old = '# One\r\n\r\n- two\r\n'
+  const { user, world } = renderApp('/project/1/dashboard/1/tiles/101', (start) => {
+    const text = dashboards(start).items[0]?.tiles.find(({ id }) => id === 101)?.text
+    if (text) text.body = old
+  })
+  const dialog = within(await screen.findByRole('dialog', { name: 'Edit text' }))
+  await dialog.findByRole('textbox', { name: 'Text' })
+  await user.click(dialog.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(JSON.stringify(sent(world, 'PATCH', PATCHED).at(-1))).toContain(JSON.stringify(old)))
 })

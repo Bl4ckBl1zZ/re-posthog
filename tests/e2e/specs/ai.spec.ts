@@ -187,3 +187,27 @@ test("an assistant connects with what the page shows", async ({ page, data, shot
   await expect(page.getByRole("link", { name: /by-assistant/ })).toBeVisible();
   await expect(page.getByRole("link", { name: /not-allowed/ })).toHaveCount(0);
 });
+
+test("which tool came after which, in every trace and around one tool", async ({ page, data, shot }) => {
+  const now = Date.now();
+  const call = (trace: string, minute: number, tools: string) => ({
+    event: "$ai_generation",
+    distinct_id: "ann",
+    timestamp: new Date(now - 600_000 + minute * 60_000),
+    properties: { $ai_trace_id: trace, $ai_model: "gpt-4o", $ai_provider: "openai", $ai_tools_called: tools },
+  });
+  await data.capture([call("one", 0, "search,read"), call("one", 1, "write"), call("two", 0, "search"), call("two", 1, "read")]);
+  await page.goto(`/project/${data.team.id}/ai?view=tools`);
+  await page.getByRole("button", { name: "Order of tools" }).click();
+  const rows = async (table: ReturnType<Page["getByRole"]>) => (await table.getByRole("row").allInnerTexts()).slice(1).map((row) => row.replace(/\s+/g, " ").trim()).sort();
+  const all = page.getByRole("dialog", { name: "Order of tools" }).getByRole("table");
+  await expect(all.getByRole("row")).toHaveCount(6);
+  expect(await rows(all)).toEqual(["Start of the trace search 2 2", "read End of the trace 1 1", "read write 1 1", "search read 2 2", "write End of the trace 1 1"]);
+  await shot("ai-tool-order");
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+  await page.getByRole("table", { name: "Tools" }).getByRole("row", { name: /write/ }).getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Show what comes before and after" }).click();
+  const one = page.getByRole("dialog", { name: "Before and after write" }).getByRole("table");
+  await expect(one.getByRole("row")).toHaveCount(3);
+  expect(await rows(one)).toEqual(["read write 1 1", "write End of the trace 1 1"]);
+});

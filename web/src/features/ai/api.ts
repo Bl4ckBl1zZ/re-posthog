@@ -4,6 +4,7 @@ import { useMemo } from 'react'
 import type { Pages } from '@/api/pages'
 import type { QueryNode } from '@/api/query'
 import { projectPath, request } from '@/api/request'
+import type { components } from '@/api/schema'
 
 /** Costs are US dollars, latencies seconds. */
 export interface Overview {
@@ -224,15 +225,8 @@ interface Lists {
   'tools/order': ToolStep
 }
 
-/** One tool right after another in a trace. */
-export interface ToolStep {
-  /** Null: the start of the trace. */
-  before: string | null
-  /** Null: the end of the trace. */
-  after: string | null
-  count: number
-  traces: number
-}
+/** One tool right after another in a trace. Without `before` it is the start of the trace, without `after` the end. */
+export type ToolStep = components['schemas']['AiToolStep']
 
 /** The server gives no more than this, so that nobody pages through millions. */
 const MOST = 10_000

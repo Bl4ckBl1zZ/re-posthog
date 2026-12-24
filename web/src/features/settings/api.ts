@@ -146,34 +146,14 @@ export const deletePicture = (of: PictureOf) => request<void>('DELETE', pictureP
 // --- Keys ----------------------------------------------------------------------------
 
 /** `value` is only in the answer that creates or renews the key. It is never shown again. The scope `*` is everything. */
-export interface ApiKey {
-  id: string
-  label: string
-  value?: string | null
-  mask_value: string
-  scopes: string[]
-  created_at: string
-  last_used_at?: string | null
-  expires_at?: string | null
-  /** The next two are only there for keys of a project. Null: made before this was kept, or by somebody who has left. */
-  created_by?: { uuid: string; name: string; email: string; picture: string | null } | null
-  last_rolled_at?: string | null
-  /** The rest is only there for personal keys. */
-  description?: string
-  /** Environments. Null: all that the person can open. */
-  scoped_teams?: number[] | null
-  scoped_organizations?: string[] | null
-}
+export type ApiKey = Omit<Schemas['SecretKey'], 'created_by' | 'last_rolled_at'> &
+  /** Only there for keys of a project. Without a maker: made before this was kept, or by somebody who has left. */
+  Partial<Pick<Schemas['SecretKey'], 'created_by' | 'last_rolled_at'>> &
+  /** Only there for personal keys. Environments that are null: all that the person can open. */
+  Partial<Pick<Schemas['PersonalKey'], 'description' | 'scoped_teams' | 'scoped_organizations'>>
 
 /** A limit that is null is taken away, and so is an expiry. */
-export interface KeyValues {
-  label: string
-  scopes: string[]
-  description?: string
-  expires_at?: string | null
-  scoped_teams?: number[] | null
-  scoped_organizations?: string[] | null
-}
+export type KeyValues = Schemas['CreatePersonalKey']
 
 const PERSONAL_KEYS = '/api/personal_api_keys/'
 
