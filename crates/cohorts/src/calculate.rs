@@ -571,8 +571,7 @@ impl JobHandler for Fill {
             cohort,
             team,
             query,
-        } = serde_json::from_value(payload)
-            .map_err(|_| JobError::Fatal("wrong payload".into()))?;
+        } = serde_json::from_value(payload).map_err(|_| JobError::Fatal("wrong payload".into()))?;
         let (id, team) = (cohort, TeamId(team));
         let Some(team) = context.teams.by_id(team).await.map_err(retry)? else {
             return Ok(());

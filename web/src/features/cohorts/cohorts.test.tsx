@@ -59,7 +59,7 @@ test('adds a list of persons to a cohort that exists already', async () => {
   await user.click(add)
   const done = await screen.findByRole('dialog', { name: 'Persons added' })
   expect(within(done).getByRole('link', { name: 'Open cohort' }).getAttribute('href')).toBe('/project/1/cohorts/13')
-  expect(sent(world, 'PATCH', '/api/projects/1/cohorts/13/')).toEqual([{ query: expect.objectContaining({ kind: 'ActorsQuery' }) as unknown }])
+  expect(sent(world, 'PATCH', '/api/projects/1/cohorts/13/')).toEqual([{ query: expect.objectContaining({ kind: 'HogQLQuery' }) as unknown }])
 })
 
 test('filters the list by type', async () => {

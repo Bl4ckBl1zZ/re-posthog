@@ -1249,7 +1249,9 @@ async fn a_query_adds_to_a_static_cohort() {
     assert_eq!(same["is_calculating"], false);
 
     // Two at once are both done.
-    let first = api.ok("PATCH", &path, json!({"query": buyers("-7d")})).await;
+    let first = api
+        .ok("PATCH", &path, json!({"query": buyers("-7d")}))
+        .await;
     assert_eq!(first["is_calculating"], true);
     let sql = "SELECT person_id FROM events WHERE event = 'buy'";
     let sql = json!({"kind": "HogQLQuery", "query": sql});
