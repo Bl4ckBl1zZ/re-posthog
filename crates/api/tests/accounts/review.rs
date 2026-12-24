@@ -606,3 +606,25 @@ async fn who_manages_the_instance() {
             .is_err()
     );
 }
+
+/// The translations of PostHog's addresses read the body themselves, before any handler does.
+#[tokio::test]
+async fn translated_addresses_have_the_same_guard() {
+    let server = Server::new(false).await;
+    let organization = server.organization().await;
+    let person = server.member(organization, 15).await;
+    let (_, teams) = server.project(organization, false, 1).await;
+    let base = format!("/api/projects/{}", teams[0]);
+    let path = format!("{base}/feature_flags/bulk_delete/");
+    // 3 MB of text, and far more than that once it is read.
+    let many = json!({ "ids": vec![0; 1_500_000] });
+    let reply = server.post(&person.cookie, &path, many).await.expect(400);
+    let detail = reply.body["detail"].as_str().unwrap();
+    assert!(detail.contains("too many values"), "{detail}");
+    let few = json!({ "ids": [] });
+    let reply = server.post(&person.cookie, &path, few).await.expect(400);
+    assert_eq!(reply.body["attr"], "ids");
+    // Postgres takes no NUL.
+    let path = format!("{base}/feature_flags/%00/status/");
+    server.get(&person.cookie, &path).await.expect(404);
+}

@@ -7,6 +7,7 @@
 
 use app_ai::mcp::missing;
 use app_core::context::Context;
+use app_core::http::{Held, check_room};
 use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::{Request, State};
 use axum::http::{Extensions, HeaderMap, Method, StatusCode, header};
@@ -84,6 +85,13 @@ async fn answer(State(shared): State<Shared>, request: Request, next: Next) -> R
     let is_missing = [StatusCode::NOT_FOUND, StatusCode::METHOD_NOT_ALLOWED];
     if !is_missing.contains(&first.status()) {
         return first;
+    }
+    // Small values take many times the memory of their text. Handlers weigh what they read, and
+    // so far none has.
+    if !body.is_empty()
+        && let Err(error) = check_room(head.extensions.get::<Held>(), &body)
+    {
+        return error.into_response();
     }
     let query = axum::extract::Query::<Vec<(String, String)>>::try_from_uri(&head.uri);
     let asked = Asked {

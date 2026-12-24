@@ -85,20 +85,32 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
 /// The whole server. Without a context it only has the health check and the web app.
 pub fn router(context: Option<Context>) -> Router {
     let auth = context.as_ref().map(|context| context.auth.clone());
-    let router = plain_router(context.clone());
+    let router = unguarded(context.clone());
     match (auth, context) {
         (Some(auth), Some(context)) => {
             let modules = modules().split_for_parts().0.with_state(context.clone());
+            // Inside the guard, since the translations read bodies too.
             let router = compat::with(router, modules, Some(context));
-            addresses::with_own_team(router, auth)
+            addresses::with_own_team(guarded(router), auth)
         }
-        _ => router,
+        _ => guarded(router),
     }
 }
 
-/// Without the step that names the caller's own team. A test reads its list of routes,
-/// which nobody sees from outside that step.
+/// Before anything reads a body: who sent it, how much there may be, and how long it may take.
+fn guarded(router: Router) -> Router {
+    router
+        .layer(axum::middleware::from_fn(accounts::check_large))
+        .layer(axum::middleware::from_fn(accounts::remember_peer))
+}
+
+/// Without the steps that name the caller's own team and translate addresses. A test reads its
+/// list of routes, which nobody sees from outside those.
 pub fn plain_router(context: Option<Context>) -> Router {
+    guarded(unguarded(context))
+}
+
+fn unguarded(context: Option<Context>) -> Router {
     let mut router = base().split_for_parts().0.fallback(web::serve);
     if let Some(context) = context {
         let setup = app_ai::mcp::Setup {
@@ -115,12 +127,8 @@ pub fn plain_router(context: Option<Context>) -> Router {
     // Once: it is large, and strangers can ask for it.
     let doc = axum::body::Bytes::from(openapi().to_json().unwrap_or_default());
     let kind = [(header::CONTENT_TYPE, "application/json")];
-    router
-        .route("/_health/", get(health))
-        .route(
-            "/api/openapi.json",
-            get(move || async move { (Extension(Shared), kind, doc) }),
-        )
-        .layer(axum::middleware::from_fn(accounts::check_large))
-        .layer(axum::middleware::from_fn(accounts::remember_peer))
+    router.route("/_health/", get(health)).route(
+        "/api/openapi.json",
+        get(move || async move { (Extension(Shared), kind, doc) }),
+    )
 }
