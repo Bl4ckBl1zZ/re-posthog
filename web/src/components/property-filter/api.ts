@@ -58,7 +58,19 @@ export function usePropertyDefinitions(
   })
 }
 
-const VALUE_PATHS = { event: 'events/values/', person: 'persons/values/', group: 'groups/property_values/' }
+const VALUE_PATHS: Partial<Record<FilterType, string>> = {
+  event: 'events/values/',
+  feature: 'events/values/',
+  event_metadata: 'events/values/',
+  element: 'events/values/',
+  person: 'persons/values/',
+  group: 'groups/property_values/',
+}
+/** The only part of a clicked element whose values the server can list, and its name there. */
+const ELEMENT_VALUES: Record<string, string> = { text: '$el_text' }
+/** Every event has another time, so a list of them helps nobody. */
+export const hasValues = (type: FilterType, key: string) =>
+  type === 'element' ? key in ELEMENT_VALUES : type === 'event_metadata' ? key === 'distinct_id' : type in VALUE_PATHS
 
 /** Values that were seen for a property, to pick from while typing. */
 export function usePropertyValues(
@@ -66,19 +78,31 @@ export function usePropertyValues(
   { type, key, groupTypeIndex }: { type: FilterType; key: string; groupTypeIndex: number | null },
   search: string,
   enabled: boolean,
+  /** Only values that these events had. */
+  eventNames: readonly string[] = [],
 ) {
+  const isOfEvent = type === 'event' || type === 'feature'
+  const events = type === 'element' ? ['$autocapture'] : isOfEvent ? eventNames : []
   return useQuery({
-    queryKey: ['property-values', teamId, type, groupTypeIndex, key, search],
+    queryKey: ['property-values', teamId, type, groupTypeIndex, key, search, events],
     queryFn: ({ signal }) =>
       request<{ results: { name: string | number | boolean | null }[] }>(
         'GET',
-        projectPath(teamId, VALUE_PATHS[type as keyof typeof VALUE_PATHS]),
-        { query: { key, value: search, group_type_index: groupTypeIndex }, signal },
+        projectPath(teamId, VALUE_PATHS[type]),
+        {
+          query: {
+            key: type === 'element' ? ELEMENT_VALUES[key] : key,
+            value: search,
+            group_type_index: groupTypeIndex,
+            event_names: events.length > 0 ? JSON.stringify(events) : null,
+          },
+          signal,
+        },
       ),
     select: ({ results }) => results.map(({ name }) => String(name)),
     placeholderData: keepPreviousData,
     staleTime: MINUTE,
-    enabled: enabled && type in VALUE_PATHS && key !== '',
+    enabled: enabled && hasValues(type, key) && key !== '',
   })
 }
 

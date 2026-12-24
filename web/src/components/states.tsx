@@ -13,6 +13,8 @@ interface EmptyStateProps {
   /** What would be here, and how to get it. */
   children?: ReactNode
   action?: ReactNode
+  /** In a dashed frame: for a list in which nothing was made yet, not for a search without results. */
+  boxed?: boolean
 }
 
 function Title({ isPage, children }: { isPage: boolean; children: string }) {
@@ -20,9 +22,14 @@ function Title({ isPage, children }: { isPage: boolean; children: string }) {
   return <Tag className="text-base font-semibold">{children}</Tag>
 }
 
-export function EmptyState({ icon, title, isPage = false, children, action }: EmptyStateProps) {
+export function EmptyState({ icon, title, isPage = false, children, action, boxed = false }: EmptyStateProps) {
   return (
-    <div className="flex flex-col items-center gap-2 px-6 py-14 text-center">
+    <div
+      className={cx(
+        'flex flex-col items-center gap-2 text-center',
+        boxed ? 'mt-2 mb-4 w-full rounded-md border-2 border-dashed border-line p-8' : 'px-6 py-14',
+      )}
+    >
       {icon && <div className="mb-1 text-muted">{icon}</div>}
       <Title isPage={isPage}>{title}</Title>
       {children && <div className="max-w-md text-muted">{children}</div>}

@@ -1,11 +1,13 @@
-import { ArrowDown, ArrowUp, Combine, Copy, Ellipsis, Filter, Pencil, Plus, Trash2, X } from 'lucide-react'
-import { type ReactNode, useRef, useState } from 'react'
+import { ArrowDown, ArrowUp, Combine, Copy, Ellipsis, Filter, GripVertical, Pencil, Plus, Trash2, X } from 'lucide-react'
+import { type DragEvent, type ReactNode, useRef, useState } from 'react'
+
+import { cx } from '@/lib/cx'
 
 import { Button, IconButton } from '../button'
 import { Combobox } from '../combobox'
 import { Input } from '../field'
 import { Menu, MenuItem, MenuSeparator } from '../menu'
-import { PropertyFilterEditor } from '../property-filter'
+import { INSIGHT_TYPES, PropertyFilterEditor } from '../property-filter'
 import { useGroupTypes } from '../property-filter/api'
 import type { PropertyFilter } from '../property-filter/filter'
 import { KeyPicker } from '../property-filter/key-picker'
@@ -13,6 +15,7 @@ import { type Entity, EventPicker } from './event-picker'
 import {
   type ActionsNode,
   combine,
+  eventNamesOf,
   type EventsNode,
   isEditableSeries,
   isEventGroup,
@@ -61,6 +64,7 @@ export function SeriesEditor({
   extra,
 }: SeriesEditorProps) {
   const [adding, setAdding] = useState(false)
+  const [dragged, setDragged] = useState<number | null>(null)
   // Rows have no id of their own. Without these, what is open would stay at its place when rows move.
   const nextKey = useRef(0)
   const [keys, setKeys] = useState<number[]>([])
@@ -100,6 +104,29 @@ export function SeriesEditor({
             }
             onUp={index > 0 ? () => move(index, index - 1) : undefined}
             onDown={index < series.length - 1 ? () => move(index, index + 1) : undefined}
+            isDragged={dragged === index}
+            drag={
+              series.length < 2
+                ? undefined
+                : {
+                    onDragStart: (event) => {
+                      event.dataTransfer.effectAllowed = 'move'
+                      event.dataTransfer.setData('text/plain', seriesName(node))
+                      const row = event.currentTarget.closest('li')
+                      if (row) event.dataTransfer.setDragImage(row, 0, 0)
+                      setDragged(index)
+                    },
+                    onDragEnd: () => setDragged(null),
+                  }
+            }
+            // The rows change places while one is over another, as they will stay when it is let go.
+            onDragOver={(event) => {
+              if (dragged === null) return
+              event.preventDefault()
+              if (dragged === index || !isPastMiddle(event, dragged < index)) return
+              move(dragged, index)
+              setDragged(index)
+            }}
           />
         ))}
       </ol>
@@ -109,6 +136,7 @@ export function SeriesEditor({
             teamId={teamId}
             value={null}
             defaultOpen
+            withShortcuts
             onChange={(entity) => {
               const node = withEntity({ kind: 'EventsNode', event: null }, entity)
               change([...series, math === 'stickiness' ? withMath(node, 'dau') : node], [...shown, newKey()])
@@ -127,8 +155,17 @@ export function SeriesEditor({
   )
 }
 
-/** Another event with the same measure and filters. */
-function withEntity(node: EventsNode | ActionsNode, entity: Entity): EventsNode | ActionsNode {
+/** Rows can have different heights. Changing places before the middle would change them back at once. */
+function isPastMiddle(event: DragEvent, isDown: boolean): boolean {
+  const { top, height } = event.currentTarget.getBoundingClientRect()
+  return isDown ? event.clientY > top + height / 2 : event.clientY < top + height / 2
+}
+
+/** Another event with the same measure and filters. A page or a clicked text brings the filter for it along. */
+function withEntity(before: EventsNode | ActionsNode, entity: Entity): EventsNode | ActionsNode {
+  const added = entity.type === 'event' ? (entity.properties ?? []) : []
+  const others = (before.properties ?? []).filter((filter) => !added.some((one) => one.type === filter.type && one.key === filter.key))
+  const node = added.length > 0 ? { ...before, properties: [...others, ...added] } : before
   const { kind: _kind, name: _name, ...rest } = node
   const { event: _event, id: _id, ...kept } = { event: undefined, id: undefined, ...rest }
   return entity.type === 'action'
@@ -148,9 +185,28 @@ interface SeriesRowProps {
   onRemove: (() => void) | undefined
   onUp: (() => void) | undefined
   onDown: (() => void) | undefined
+  isDragged: boolean
+  /** For the handle. Missing when there is nothing to change places with. */
+  drag: { onDragStart: (event: DragEvent) => void; onDragEnd: () => void } | undefined
+  onDragOver: (event: DragEvent) => void
 }
 
-function SeriesRow({ teamId, node, mark, math, canCombine, extra, onChange, onDuplicate, onRemove, onUp, onDown }: SeriesRowProps) {
+function SeriesRow({
+  teamId,
+  node,
+  mark,
+  math,
+  canCombine,
+  extra,
+  onChange,
+  onDuplicate,
+  onRemove,
+  onUp,
+  onDown,
+  isDragged,
+  drag,
+  onDragOver,
+}: SeriesRowProps) {
   const [naming, setNaming] = useState(false)
   const [filtering, setFiltering] = useState(false)
   const [combining, setCombining] = useState(false)
@@ -164,10 +220,19 @@ function SeriesRow({ teamId, node, mark, math, canCombine, extra, onChange, onDu
     onChange(text.trim() === '' ? rest : { ...rest, custom_name: text })
   }
   return (
-    <li aria-label={`${mark}: ${name}`} className="flex w-full flex-col gap-2 rounded-md border border-line p-2">
+    <li
+      aria-label={`${mark}: ${name}`}
+      onDragOver={onDragOver}
+      className={cx('flex w-full flex-col gap-2 rounded-md border border-line bg-surface p-2', isDragged && 'opacity-50')}
+    >
       <div className="flex items-start gap-2">
-        <span aria-hidden className="mt-1 flex size-6 shrink-0 items-center justify-center rounded-sm bg-sunken text-xs font-medium">
-          {mark}
+        <span
+          aria-hidden
+          {...(drag && { ...drag, draggable: true, title: 'Drag to change the order' })}
+          className={cx('group/mark mt-1 flex h-6 shrink-0 items-center text-xs font-medium', drag && 'cursor-grab')}
+        >
+          {drag && <GripVertical size={12} className="-ml-1 text-muted opacity-50 group-hover/mark:opacity-100" />}
+          <span className="flex size-6 items-center justify-center rounded-sm bg-sunken">{mark}</span>
         </span>
         {editable ? (
           <div className="flex min-w-0 flex-1 flex-col gap-1.5 sm:flex-row sm:flex-wrap">
@@ -176,7 +241,11 @@ function SeriesRow({ teamId, node, mark, math, canCombine, extra, onChange, onDu
                 teamId={teamId}
                 aria-label={`Event or action of ${mark}`}
                 value={toEntity(node)}
-                onChange={(entity) => onChange(withEntity(node, entity))}
+                withShortcuts
+                onChange={(entity) => {
+                  onChange(withEntity(node, entity))
+                  if (entity.type === 'event' && entity.properties) setFiltering(true)
+                }}
               />
             </div>
             {math !== 'none' && <Measure teamId={teamId} node={node} mark={mark} math={math} onChange={onChange} />}
@@ -284,7 +353,7 @@ function SeriesRow({ teamId, node, mark, math, canCombine, extra, onChange, onDu
       )}
       {(editable && filtering) || filters.length > 0 ? (
         <div className="sm:ml-8">
-          <PropertyFilterEditor teamId={teamId} filters={filters} onChange={setFilters} />
+          <PropertyFilterEditor teamId={teamId} types={INSIGHT_TYPES} eventNames={eventNamesOf(node)} filters={filters} onChange={setFilters} />
         </div>
       ) : null}
       {extra && <div className="ml-8">{extra}</div>}
@@ -332,7 +401,7 @@ function GroupMember({ teamId, node, mark, isFirst, onChange, onRemove }: GroupM
         <IconButton label={`Remove ${mark}`} icon={<X size={14} aria-hidden />} onClick={onRemove} />
       </div>
       {(filtering || filters.length > 0) && (
-        <PropertyFilterEditor teamId={teamId} filters={filters} onChange={(next) => onChange(withFilters(node, next))} />
+        <PropertyFilterEditor teamId={teamId} types={INSIGHT_TYPES} eventNames={eventNamesOf(node)} filters={filters} onChange={(next) => onChange(withFilters(node, next))} />
       )}
     </li>
   )
@@ -361,7 +430,7 @@ function Measure({ teamId, node, mark, math, onChange }: MeasureProps) {
   const options = mathOptions(math, groups)
   const value = mathValue(node)
   const chosen = options.find((option) => option.value === value)
-  const isPerson = node.math_property_type === 'person_properties'
+  const source = node.math_property_type === 'person_properties' ? 'person' : node.math_property_type === 'session_properties' ? 'session' : 'event'
   return (
     <>
       <div className="w-full min-w-0 sm:w-52">
@@ -376,20 +445,21 @@ function Measure({ teamId, node, mark, math, onChange }: MeasureProps) {
         <div className="w-full min-w-0 sm:w-56">
           <KeyPicker
             teamId={teamId}
-            types={['event', 'person']}
+            types={['event', 'person', 'session']}
             onlyNumbers
+            eventNames={eventNamesOf(node)}
             label={`Number for ${mark}`}
             placeholder="Property with a number"
             filter={
               node.math_property
-                ? { type: isPerson ? 'person' : 'event', key: node.math_property, operator: 'exact' }
+                ? { type: source, key: node.math_property, operator: 'exact' }
                 : null
             }
             onPick={({ type, key }) =>
               onChange(
                 withMeasure(node, {
                   math_property: key,
-                  math_property_type: type === 'person' ? 'person_properties' : 'numerical_event_properties',
+                  math_property_type: type === 'person' ? 'person_properties' : type === 'session' ? 'session_properties' : 'numerical_event_properties',
                 }),
               )
             }

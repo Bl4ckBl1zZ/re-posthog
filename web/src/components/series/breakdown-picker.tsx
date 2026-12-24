@@ -1,11 +1,14 @@
 import { Plus, Split, X } from 'lucide-react'
 import { useState } from 'react'
 
+import { propertyLabel } from '@/lib/labels'
+
 import { Button, IconButton } from '../button'
 import { Input } from '../field'
 import { useCohortChoices } from '../property-filter/api'
 import type { FilterType, PropertyFilter } from '../property-filter/filter'
 import { KeyPicker } from '../property-filter/key-picker'
+import type { TaxonomicItem } from '../taxonomic/groups'
 import {
   type Breakdown,
   type BreakdownFilter,
@@ -22,21 +25,28 @@ interface BreakdownPickerProps {
   onChange: (value: BreakdownFilter) => void
   /** Trends can have three, funnels one. */
   max?: 1 | 2 | 3
+  /** Properties that these events never had are left out, until someone asks for them. */
+  eventNames?: readonly string[]
 }
 
-const PICKABLE = ['event', 'person', 'group'] as const
-const isPickable = (item: Breakdown): item is Breakdown & { type: (typeof PICKABLE)[number] } =>
-  (PICKABLE as readonly string[]).includes(item.type)
+const PICKABLE = ['event', 'person', 'feature', 'event_metadata', 'group', 'element', 'session', 'hogql'] as const
+/** The server knows no selector of a click as a value. */
+const isPossible = ({ group, value }: TaxonomicItem) => group !== 'elements' || value !== 'selector'
+type Pickable = Exclude<(typeof PICKABLE)[number], 'feature'>
+const isPickable = (item: Breakdown): item is Breakdown & { type: Exclude<Pickable, 'hogql'> } =>
+  item.type !== 'hogql' && (PICKABLE as readonly string[]).includes(item.type)
 
-function toFilter(item: Breakdown & { type: (typeof PICKABLE)[number] }) {
+function toFilter(item: Breakdown & { type: Exclude<Pickable, 'hogql'> }) {
   const base = { key: item.property, operator: 'exact' } as const
+  // The value of a flag is a property of the event. Only the picker keeps the two apart.
+  if (item.type === 'event' && item.property.startsWith('$feature/')) return { ...base, type: 'feature' as const }
   return item.type === 'group'
     ? { ...base, type: 'group' as const, group_type_index: item.group_type_index ?? 0 }
     : { ...base, type: item.type }
 }
 
 /** Splits a result by up to three properties, or by cohorts. */
-export function BreakdownPicker({ teamId, value, onChange, max = 3 }: BreakdownPickerProps) {
+export function BreakdownPicker({ teamId, value, onChange, max = 3, eventNames }: BreakdownPickerProps) {
   const [adding, setAdding] = useState(false)
   const items = breakdownsOf(value)
   const cohorts = cohortsOf(value)
@@ -61,7 +71,7 @@ export function BreakdownPicker({ teamId, value, onChange, max = 3 }: BreakdownP
       {items.length > 0 && (
         <ul className="flex w-full flex-col gap-2">
           {items.map((item, index) => (
-            <li key={index} aria-label={`By ${item.property}`} className="flex w-full max-w-96 items-center gap-1.5">
+            <li key={index} aria-label={`By ${labelOf(item)}`} className="flex w-full max-w-96 items-center gap-1.5">
               <div className="min-w-0 flex-1">
                 {isPickable(item) ? (
                   <KeyPicker
@@ -70,6 +80,8 @@ export function BreakdownPicker({ teamId, value, onChange, max = 3 }: BreakdownP
                     label="Break down by"
                     placeholder="Property"
                     filter={toFilter(item)}
+                    accept={isPossible}
+                    {...(eventNames && { eventNames })}
                     onPick={(filter) => {
                       const next = fromFilter(filter)
                       if (next) setItems(items.with(index, next))
@@ -82,7 +94,7 @@ export function BreakdownPicker({ teamId, value, onChange, max = 3 }: BreakdownP
                 )}
               </div>
               <IconButton
-                label={`Remove breakdown by ${item.property}`}
+                label={`Remove breakdown by ${labelOf(item)}`}
                 icon={<X size={14} aria-hidden />}
                 onClick={() => setItems(items.toSpliced(index, 1))}
               />
@@ -118,6 +130,8 @@ export function BreakdownPicker({ teamId, value, onChange, max = 3 }: BreakdownP
             placeholder={types.includes('cohort') ? 'Property or cohort' : 'Property'}
             filter={null}
             defaultOpen
+            accept={isPossible}
+            {...(eventNames && { eventNames })}
             onPick={add}
           />
         </div>
@@ -138,11 +152,16 @@ export function BreakdownPicker({ teamId, value, onChange, max = 3 }: BreakdownP
   )
 }
 
+const labelOf = ({ property, type }: Breakdown) => (type === 'hogql' ? property : propertyLabel(property, type))
+
 const isSame = (a: Breakdown, b: Breakdown) =>
   a.property === b.property && a.type === b.type && a.group_type_index === b.group_type_index
 
 function fromFilter(filter: PropertyFilter): Breakdown | null {
-  if (filter.type === 'event' || filter.type === 'person') return { property: filter.key, type: filter.type }
+  if (filter.type === 'feature') return { property: filter.key, type: 'event' }
+  if (filter.type === 'event' || filter.type === 'person' || filter.type === 'session' || filter.type === 'event_metadata' || filter.type === 'element' || filter.type === 'hogql') {
+    return { property: filter.key, type: filter.type }
+  }
   if (filter.type === 'group') return { property: filter.key, type: 'group', group_type_index: filter.group_type_index }
   return null
 }

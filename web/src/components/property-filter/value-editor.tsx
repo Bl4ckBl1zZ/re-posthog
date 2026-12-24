@@ -5,17 +5,19 @@ import { useSettled } from '@/lib/use-settled'
 import { MultiCombobox } from '../combobox'
 import { Input } from '../field'
 import { Select } from '../select'
-import { usePropertyValues } from './api'
-import type { FilterValue, PropertyFilter } from './filter'
+import { hasValues, usePropertyValues } from './api'
+import type { CohortFilter, FilterValue, OtherFilter, PropertyFilter } from './filter'
 import { OPERATORS, type PropertyKind } from './operators'
 
-type ValueFilter = Extract<PropertyFilter, { type: 'event' | 'person' | 'session' | 'group' | 'flag' }>
+type ValueFilter = Exclude<PropertyFilter, OtherFilter | CohortFilter>
 
 interface ValueEditorProps {
   teamId: number
   filter: ValueFilter
   kind: PropertyKind | null
   onChange: (value: FilterValue) => void
+  /** Offers only values that these events had. */
+  eventNames?: readonly string[] | undefined
 }
 
 const BOOLEANS = [
@@ -26,7 +28,16 @@ const BOOLEANS = [
 const asText = (value: FilterValue | undefined) =>
   value === undefined || value === null || Array.isArray(value) ? '' : String(value)
 
-export function ValueEditor({ teamId, filter, kind, onChange }: ValueEditorProps) {
+/** Parts of a recording and of the console that have only a few values. */
+const CHOICES: Record<string, { value: string; label: string }[]> = {
+  'recording snapshot_source': [
+    { value: 'web', label: 'Web' },
+    { value: 'mobile', label: 'Mobile' },
+  ],
+  'log_entry level': ['info', 'warn', 'error'].map((value) => ({ value, label: value })),
+}
+
+export function ValueEditor({ teamId, filter, kind, onChange, eventNames }: ValueEditorProps) {
   const operator = OPERATORS[filter.operator]
   // "Contains" can be stored with several texts, of which one has to be there.
   const input = operator.input === 'text' && Array.isArray(filter.value) ? 'many' : operator.input
@@ -34,7 +45,12 @@ export function ValueEditor({ teamId, filter, kind, onChange }: ValueEditorProps
     case 'none':
     case 'cohort':
       return null
-    case 'many':
+    case 'many': {
+      const choices = CHOICES[`${filter.type} ${filter.key}`]
+      if (choices) {
+        const chosen = Array.isArray(filter.value) ? filter.value.map(String) : filter.value === undefined || filter.value === null ? [] : [String(filter.value)]
+        return <MultiCombobox aria-label="Values" placeholder="Value" options={choices} values={chosen} onChange={onChange} />
+      }
       if (kind === 'Boolean') {
         const current = Array.isArray(filter.value) ? asText(filter.value[0]) : asText(filter.value)
         return (
@@ -47,7 +63,8 @@ export function ValueEditor({ teamId, filter, kind, onChange }: ValueEditorProps
           />
         )
       }
-      return <ManyValues teamId={teamId} filter={filter} onChange={onChange} />
+      return <ManyValues teamId={teamId} filter={filter} onChange={onChange} eventNames={eventNames} />
+    }
     case 'number':
       return <NumberInput label="Value" value={asText(filter.value)} onChange={onChange} />
     case 'range': {
@@ -104,11 +121,11 @@ function NumberInput({ label, value, onChange }: { label: string; value: string;
   )
 }
 
-function ManyValues({ teamId, filter, onChange }: Omit<ValueEditorProps, 'kind'>) {
+function ManyValues({ teamId, filter, onChange, eventNames }: Omit<ValueEditorProps, 'kind'>) {
   const [search, setSearch] = useState('')
   const deferred = useSettled(search)
   const groupTypeIndex = filter.type === 'group' ? filter.group_type_index : null
-  const values = usePropertyValues(teamId, { type: filter.type, key: filter.key, groupTypeIndex }, deferred, true)
+  const values = usePropertyValues(teamId, { type: filter.type, key: filter.key, groupTypeIndex }, deferred, true, eventNames)
   const { value } = filter
   const stored = Array.isArray(value) ? value : value === undefined || value === null ? [] : [value]
   return (
@@ -121,7 +138,15 @@ function ManyValues({ teamId, filter, onChange }: Omit<ValueEditorProps, 'kind'>
       // Numbers and booleans that were there stay what they are.
       onChange={(next) => onChange(next.map((text) => stored.find((item) => String(item) === text) ?? text))}
       onSearch={setSearch}
-      loading={values.isPending}
+      loading={values.isLoading}
+      {...(hasValues(filter.type, filter.key) && {
+        refresh: {
+          title: filter.type === 'person' || filter.type === 'group' ? 'Suggested values' : 'Suggested values (last 7 days)',
+          label: 'Refresh values',
+          isRunning: values.isFetching,
+          run: () => void values.refetch(),
+        },
+      })}
     />
   )
 }

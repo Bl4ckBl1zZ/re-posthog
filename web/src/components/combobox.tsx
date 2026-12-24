@@ -1,9 +1,10 @@
 import { Combobox as Base } from '@base-ui/react/combobox'
-import { Check, ChevronsUpDown, X } from 'lucide-react'
+import { Check, ChevronsUpDown, RefreshCw, X } from 'lucide-react'
 import { type ReactNode, useMemo, useState } from 'react'
 
 import { cx } from '@/lib/cx'
 
+import { IconButton } from './button'
 import { CONTROL } from './field'
 import { POPUP, POPUP_GROUP_LABEL, POPUP_ITEM } from './popup'
 
@@ -170,6 +171,8 @@ interface MultiComboboxProps {
   loading?: boolean
   /** Lets people add text that is not in the list. */
   allowCustom?: boolean
+  /** Shows a line above the list, with a button that asks for the options again. */
+  refresh?: { title: string; label: string; isRunning: boolean; run: () => void }
   disabled?: boolean
 }
 
@@ -183,6 +186,7 @@ export function MultiCombobox({
   onSearch,
   loading = false,
   allowCustom = false,
+  refresh,
   disabled = false,
 }: MultiComboboxProps) {
   const [search, setSearch] = useState('')
@@ -253,6 +257,19 @@ export function MultiCombobox({
             aria-label={ariaLabel}
             className={cx(POPUP, 'w-[max(var(--anchor-width),14rem)] max-w-(--available-width) overflow-hidden')}
           >
+            {refresh && (
+              // The box keeps the focus, or the list would close.
+              <div onMouseDown={(event) => event.preventDefault()} className="flex items-center justify-between gap-4 border-b border-line py-0.5 pr-1 pl-3 text-xs text-muted">
+                {refresh.title}
+                <IconButton
+                  size="sm"
+                  label={refresh.label}
+                  icon={<RefreshCw size={12} aria-hidden />}
+                  loading={refresh.isRunning}
+                  onClick={refresh.run}
+                />
+              </div>
+            )}
             <Options empty={loading ? 'Loading…' : allowCustom ? 'Type a value.' : 'Nothing found.'} />
           </Base.Popup>
         </Base.Positioner>

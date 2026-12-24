@@ -1,8 +1,8 @@
 import { Checkbox as BaseCheckbox } from '@base-ui/react/checkbox'
 import { Field } from '@base-ui/react/field'
 import { Switch as BaseSwitch } from '@base-ui/react/switch'
-import { Check } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { Check, Minus } from 'lucide-react'
+import { type ReactNode, useRef } from 'react'
 
 import { cx } from '@/lib/cx'
 
@@ -55,7 +55,7 @@ export function Switch(props: ToggleProps) {
 }
 
 const BOX =
-  'flex size-4 shrink-0 items-center justify-center rounded-sm border border-muted bg-surface data-checked:border-accent data-checked:bg-accent data-disabled:opacity-50'
+  'flex size-4 shrink-0 items-center justify-center rounded-sm border border-muted bg-surface data-checked:border-accent data-checked:bg-accent data-indeterminate:border-accent data-indeterminate:bg-accent data-disabled:opacity-50'
 
 function Tick() {
   return (
@@ -65,11 +65,37 @@ function Tick() {
   )
 }
 
+interface PickBoxProps {
+  label: string
+  checked: boolean
+  /** `withShift` is for a range of rows, from the last one that was pressed. */
+  onChange: (checked: boolean, withShift: boolean) => void
+  /** Some of many are picked, but not all. */
+  some?: boolean
+}
+
 /** Picks a row of a list. `label` is for screen readers. In rows that are links, it lies above the link. */
-export function PickBox({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
+export function PickBox({ label, checked, onChange, some = false }: PickBoxProps) {
+  const withShift = useRef(false)
   return (
-    <BaseCheckbox.Root aria-label={label} checked={checked} onCheckedChange={(next) => onChange(next)} className={cx(BOX, 'relative z-1')}>
-      <Tick />
+    <BaseCheckbox.Root
+      aria-label={label}
+      checked={checked}
+      indeterminate={some && !checked}
+      // The change itself does not say which keys were held.
+      onClickCapture={(event) => {
+        withShift.current = event.shiftKey
+      }}
+      // Shift would also mark the text between two boxes.
+      onMouseDown={(event) => {
+        if (event.shiftKey) event.preventDefault()
+      }}
+      onCheckedChange={(next) => onChange(next, withShift.current)}
+      className={cx(BOX, 'relative z-1')}
+    >
+      <BaseCheckbox.Indicator className="text-surface">
+        {some && !checked ? <Minus size={12} strokeWidth={3} aria-hidden /> : <Check size={12} strokeWidth={3} aria-hidden />}
+      </BaseCheckbox.Indicator>
     </BaseCheckbox.Root>
   )
 }

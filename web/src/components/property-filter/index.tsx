@@ -2,25 +2,15 @@ import { Filter, Plus, X } from 'lucide-react'
 import { useState } from 'react'
 
 import { Button, IconButton } from '../button'
-import { Select } from '../select'
-import { usePropertyDefinitions } from './api'
-import {
-  type CohortFilter,
-  describeFilter,
-  type FilterType,
-  isEditable,
-  operatorOf,
-  type OtherFilter,
-  type PropertyFilter,
-  withOperator,
-} from './filter'
+import { describeFilter, type FilterType, type PropertyFilter } from './filter'
+import { canEdit, FilterRow, hasShortcuts } from './filter-row'
 import { KeyPicker } from './key-picker'
-import { OPERATORS, operatorsFor, type PropertyKind, type PropertyOperator } from './operators'
-import { ValueEditor } from './value-editor'
 
 export { describeFilter, type FilterType, isComplete, type PropertyFilter } from './filter'
 
 const DEFAULT_TYPES: readonly FilterType[] = ['event', 'person', 'group', 'cohort']
+/** Everything that filters of insights can use, in the order of the picker. */
+export const INSIGHT_TYPES: readonly FilterType[] = ['event', 'person', 'feature', 'event_metadata', 'group', 'cohort', 'element', 'session', 'hogql']
 
 interface PropertyFilterEditorProps {
   teamId: number
@@ -31,6 +21,8 @@ interface PropertyFilterEditorProps {
   addLabel?: string
   /** Whether all conditions must be true, or one of them. */
   join?: 'AND' | 'OR'
+  /** Properties that these events never had are left out, until someone asks for them. */
+  eventNames?: readonly string[]
 }
 
 /** Edits a list of conditions. Rows can be unfinished: see `isComplete`. */
@@ -41,6 +33,7 @@ export function PropertyFilterEditor({
   types = DEFAULT_TYPES,
   addLabel = 'Add filter',
   join = 'AND',
+  eventNames,
 }: PropertyFilterEditorProps) {
   const [adding, setAdding] = useState(false)
   const replace = (index: number, next: PropertyFilter) => onChange(filters.with(index, next))
@@ -57,8 +50,8 @@ export function PropertyFilterEditor({
               <span className="flex h-8 w-10 shrink-0 items-center text-xs text-muted">
                 {index === 0 ? 'Where' : join.toLowerCase()}
               </span>
-              {isEditable(filter) ? (
-                <FilterRow teamId={teamId} types={types} filter={filter} onChange={(next) => replace(index, next)} />
+              {canEdit(filter, types) ? (
+                <FilterRow teamId={teamId} types={types} filter={filter} onChange={(next) => replace(index, next)} eventNames={eventNames} />
               ) : (
                 <span className="flex min-h-8 min-w-0 flex-1 items-center rounded-md bg-sunken px-2.5 font-mono text-xs wrap-anywhere">
                   {describeFilter(filter)}
@@ -80,6 +73,8 @@ export function PropertyFilterEditor({
             types={types}
             filter={null}
             defaultOpen
+            withShortcuts={hasShortcuts(types)}
+            {...(eventNames && { eventNames })}
             onPick={(filter) => {
               onChange([...filters, filter])
               setAdding(false)
@@ -95,65 +90,6 @@ export function PropertyFilterEditor({
         >
           {addLabel}
         </Button>
-      )}
-    </div>
-  )
-}
-
-interface FilterRowProps {
-  teamId: number
-  types: readonly FilterType[]
-  filter: Exclude<PropertyFilter, OtherFilter>
-  onChange: (filter: PropertyFilter) => void
-}
-
-/** Finds the type of a property that is already picked, to offer fitting operators. */
-function useKind(teamId: number, filter: FilterRowProps['filter']): PropertyKind | null {
-  const type = filter.type === 'cohort' || filter.type === 'flag' ? null : filter.type
-  const group = filter.type === 'group' ? filter.group_type_index : null
-  const found = usePropertyDefinitions(teamId, type ?? 'event', filter.key, group, type !== null)
-  return found.data?.find((definition) => definition.name === filter.key)?.property_type ?? null
-}
-
-function FilterRow({ teamId, types, filter: stored, onChange }: FilterRowProps) {
-  const filter = { ...stored, operator: operatorOf(stored) } as typeof stored
-  const kind = useKind(teamId, filter)
-  let operators: readonly PropertyOperator[]
-  if (filter.type === 'cohort') operators = ['in', 'not_in']
-  else if (filter.type === 'flag') operators = ['flag_evaluates_to']
-  else operators = operatorsFor(kind, filter.key)
-  // A saved filter can have an operator that no longer fits the property. Keep it.
-  if (!operators.includes(filter.operator)) operators = [filter.operator, ...operators]
-  return (
-    // Wraps by itself: the same editor is as wide as a page, or in the narrow settings of an insight.
-    <div className="flex min-w-0 flex-1 flex-wrap gap-1.5">
-      <div className="max-w-56 min-w-0 flex-[1_1_8rem]">
-        <KeyPicker teamId={teamId} types={types} filter={filter} onPick={onChange} />
-      </div>
-      <Select
-        aria-label="Condition"
-        inline
-        options={operators.map((value) => ({ value, label: OPERATORS[value].label }))}
-        value={filter.operator}
-        onChange={(operator) =>
-          onChange(
-            filter.type === 'cohort'
-              ? { ...filter, operator: operator as CohortFilter['operator'] }
-              : withOperator(filter, operator),
-          )
-        }
-      />
-      {filter.type !== 'cohort' && (
-        <div className="max-w-96 min-w-0 flex-[2_1_8rem] empty:hidden">
-          <ValueEditor
-            // Boxes keep half-typed text. Another property or kind of value starts empty.
-            key={`${filter.type} ${filter.key} ${OPERATORS[filter.operator].input}`}
-            teamId={teamId}
-            filter={filter}
-            kind={kind}
-            onChange={(value) => onChange({ ...filter, value })}
-          />
-        </div>
       )}
     </div>
   )

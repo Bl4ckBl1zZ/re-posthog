@@ -4,7 +4,7 @@ import { expect, test, vi } from 'vitest'
 
 import { renderWithData } from '@/testing/render'
 
-import { describeFilter, type FilterType, isComplete, type PropertyFilter, PropertyFilterEditor } from '.'
+import { describeFilter, type FilterType, INSIGHT_TYPES, isComplete, type PropertyFilter, PropertyFilterEditor } from '.'
 import { withOperator } from './filter'
 import { OPERATORS, operatorsFor } from './operators'
 
@@ -30,7 +30,7 @@ const last = () => onChange.mock.lastCall?.[0]
 test('adds an event filter with values from a list and free text', async () => {
   const { user } = renderWithData(<Editor start={[]} />)
   await user.click(screen.getByRole('button', { name: 'Add filter' }))
-  await user.click(await screen.findByRole('option', { name: '$browser' }))
+  await user.click(await screen.findByRole('option', { name: 'Browser' }))
   expect(last()).toEqual([{ type: 'event', key: '$browser', operator: 'exact' }])
   const values = screen.getByRole('combobox', { name: 'Values' })
   await user.click(values)
@@ -84,7 +84,7 @@ test('typing asks the server once, not for every letter', async () => {
   await screen.findByRole('option', { name: 'industry' })
   world.requests = []
   await user.keyboard('current')
-  await screen.findByRole('option', { name: '$current_url' })
+  await screen.findByRole('option', { name: 'Current URL' })
   await new Promise((resolve) => setTimeout(resolve, 600))
   // One for each kind: event, person, company and cohort.
   expect(world.requests).toHaveLength(4)
@@ -93,12 +93,12 @@ test('typing asks the server once, not for every letter', async () => {
 test('another project has its own properties', async () => {
   const { user, rerender } = renderWithData(<PropertyFilterEditor teamId={1} filters={[]} onChange={onChange} />)
   await user.click(screen.getByRole('button', { name: 'Add filter' }))
-  await screen.findByRole('option', { name: '$browser' })
+  await screen.findByRole('option', { name: 'Browser' })
   await user.keyboard('{Escape}')
   rerender(<PropertyFilterEditor teamId={7} filters={[]} onChange={onChange} key="7" />)
   await user.click(screen.getByRole('button', { name: 'Add filter' }))
   await screen.findByRole('option', { name: 'only_in_7' })
-  expect(screen.queryByRole('option', { name: '$browser' })).toBeNull()
+  expect(screen.queryByRole('option', { name: 'Browser' })).toBeNull()
 })
 
 test('a filter says whose property it uses', () => {
@@ -204,4 +204,27 @@ test('Escape closes the list and keeps the values, also when it is closed alread
   await user.keyboard('{Escape}{Escape}{Escape}')
   expect(onChange).not.toHaveBeenCalled()
   expect(screen.getByRole('button', { name: 'Remove Firefox' })).toBeTruthy()
+})
+
+test('the list of values can be asked for again, and stays open', async () => {
+  const { user, world } = renderWithData(<Editor start={[{ type: 'event', key: '$browser', operator: 'exact' }]} />)
+  await user.click(screen.getByRole('combobox', { name: 'Values' }))
+  await screen.findByRole('option', { name: 'Firefox' })
+  const asked = () => world.requests.filter(({ path }) => path.endsWith('/events/values/')).length
+  const before = asked()
+  await user.click(screen.getByRole('button', { name: 'Refresh values' }))
+  await vi.waitFor(() => expect(asked()).toBe(before + 1))
+  expect(await screen.findByRole('option', { name: 'Firefox' })).toBeTruthy()
+})
+
+test('filters of insights take the address of a page or an email address at once', async () => {
+  const { user } = renderWithData(<Editor start={[]} types={INSIGHT_TYPES} />)
+  await user.click(screen.getByRole('button', { name: 'Add filter' }))
+  await user.keyboard('pricing')
+  await user.click(await screen.findByRole('option', { name: 'https://shop.example.com/pricing' }))
+  expect(last()).toEqual([{ type: 'event', key: '$current_url', operator: 'exact', value: ['https://shop.example.com/pricing'] }])
+  await user.click(screen.getByRole('button', { name: 'Add filter' }))
+  await user.keyboard('ada@')
+  await user.click(await screen.findByRole('option', { name: 'ada@example.com' }))
+  expect(last()?.[1]).toEqual({ type: 'person', key: 'email', operator: 'exact', value: ['ada@example.com'] })
 })

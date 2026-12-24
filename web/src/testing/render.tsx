@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { createMemoryHistory } from '@tanstack/react-router'
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router'
 import { render } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactElement } from 'react'
@@ -41,4 +41,30 @@ export function renderWithData(element: ReactElement) {
   )
   const { rerender } = render(wrap(element))
   return { world, user: userEvent.setup(), rerender: (next: ReactElement) => rerender(wrap(next)) }
+}
+
+/**
+ * Renders one component as a page of a project, for parts that ask for the project in the address or have links. Its router
+ * knows only this page, under every address below `/project/1/`.
+ */
+export function renderInProject(element: ReactElement, path = '/project/1/page') {
+  const world = startMock()
+  const client = createApp(createMemoryHistory()).queryClient
+  const root = createRootRoute({ component: Outlet })
+  const project = createRoute({
+    getParentRoute: () => root,
+    path: '/project/$teamId',
+    params: { parse: ({ teamId }: { teamId: string }) => ({ teamId: Number(teamId) }), stringify: ({ teamId }: { teamId: number }) => ({ teamId: String(teamId) }) },
+    component: Outlet,
+  })
+  const page = createRoute({ getParentRoute: () => project, path: '$', component: () => element })
+  const router = createRouter({ routeTree: root.addChildren([project.addChildren([page])]), history: createMemoryHistory({ initialEntries: [path] }) })
+  const { unmount } = render(
+    <QueryClientProvider client={client}>
+      <TooltipProvider>
+        <RouterProvider router={router as never} />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  )
+  return { world, router, unmount, user: userEvent.setup() }
 }

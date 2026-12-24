@@ -33,7 +33,15 @@ const VALUES: Record<string, string[]> = {
   $browser: ['Chrome', 'Firefox', 'Safari', 'Edge'],
   $os: ['Windows', 'macOS', 'Linux', 'iOS', 'Android'],
   plan: ['free', 'team', 'business'],
+  $current_url: ['https://shop.example.com/', 'https://shop.example.com/pricing', 'https://shop.example.com/cart'],
+  $screen_name: ['Home', 'Cart'],
+  $el_text: ['Add to cart', 'Pay now'],
+  email: ['ada@example.com', 'grace@example.com'],
 }
+/** Properties that only these events ever had. All others were seen with every event. */
+const ONLY_WITH: Record<string, string[]> = { app_version: ['order placed'] }
+const FLAG_VALUES: typeof EVENT = [['$feature/dark-mode', 'String']]
+const TAGS = ['Growth', 'marketing', 'core']
 const EVENTS = ['$pageview', '$autocapture', 'product viewed', 'added to cart', 'order placed', '$pageleave']
 const ACTIONS = [
   { id: 31, name: 'Checkout started' },
@@ -106,16 +114,23 @@ export const taxonomy: MockFeature = (world) => {
     'DELETE /api/projects/:team/event_definitions/:id/': remove,
     'PATCH /api/projects/:team/property_definitions/:id/': change,
     'DELETE /api/projects/:team/property_definitions/:id/': remove,
+    'GET /api/projects/:team/tags/': () => TAGS,
     'GET /api/projects/:team/actions/': ({ query }) => named(ACTIONS, query),
     'GET /api/projects/:team/groups_types/': () => GROUP_TYPES,
     'GET /api/projects/:team/property_definitions/': ({ query, params }) => {
       const type = query.get('type')
       const search = (query.get('search') ?? '').toLowerCase()
-      const known = type === 'person' ? PERSON : type === 'session' ? SESSION : type === 'group' ? GROUP : params.team === '7' ? EVENT_OF_7 : EVENT
+      const isOfEvent = type === 'event' || type === null
+      const chosen = JSON.parse(query.get('event_names') ?? '[]') as string[]
+      const only = JSON.parse(query.get('properties') ?? 'null') as string[] | null
+      const isSeen = (name: string) => !ONLY_WITH[name] || chosen.some((event) => ONLY_WITH[name]?.includes(event))
+      const known = isOfEvent && query.get('is_feature_flag') === 'true' ? FLAG_VALUES : type === 'person' ? PERSON : type === 'session' ? SESSION : type === 'group' ? GROUP : params.team === '7' ? EVENT_OF_7 : EVENT
       return page(
         define(
           known
-            .filter(([name]) => name.toLowerCase().includes(search))
+            .filter(([name]) => search.split(/\s+/).every((word) => name.toLowerCase().includes(word)))
+            .filter(([name]) => only === null || only.includes(name))
+            .filter(([name]) => !isOfEvent || chosen.length === 0 || query.get('filter_by_event_names') !== 'true' || isSeen(name))
             .map(([name, property_type]) => ({ id: `${type}-${name}`, name, property_type })),
           query,
         ),

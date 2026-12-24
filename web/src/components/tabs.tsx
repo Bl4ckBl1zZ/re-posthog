@@ -21,12 +21,12 @@ interface TabsProps<T extends string> {
 export function Tabs<T extends string>({ tabs, value, onChange, label }: TabsProps<T>) {
   return (
     <Base.Root value={value} onValueChange={(next: T) => onChange(next)}>
-      <Base.List aria-label={label} className="relative flex gap-4 overflow-x-auto border-b border-line">
+      <Base.List aria-label={label} className="relative flex gap-4 overflow-x-auto md:gap-8 border-b border-line">
         {tabs.map((tab) => (
           <Base.Tab
             key={tab.value}
             value={tab.value}
-            className="-mb-px h-9 shrink-0 border-b-2 border-transparent font-medium text-muted outline-offset-[-2px] hover:text-text data-active:border-accent data-active:text-text"
+            className="-mb-px h-10 shrink-0 border-b-2 border-transparent font-medium text-muted outline-offset-[-2px] hover:text-text data-active:border-accent data-active:text-accent"
           >
             {tab.label}
           </Base.Tab>

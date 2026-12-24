@@ -1,4 +1,4 @@
-export type BreakdownType = 'event' | 'person' | 'group' | 'session' | 'hogql' | 'cohort' | 'event_metadata'
+export type BreakdownType = 'event' | 'person' | 'group' | 'session' | 'hogql' | 'cohort' | 'event_metadata' | 'element'
 
 export interface Breakdown {
   property: string

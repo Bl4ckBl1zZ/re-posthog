@@ -19,9 +19,9 @@ const VARIANTS: Record<ButtonVariant, string> = {
 
 function buttonClass(variant: ButtonVariant, size: ButtonSize, square = false) {
   return cx(
-    'inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-colors select-none disabled:opacity-50',
-    size === 'sm' ? 'h-7 text-xs' : 'h-8 text-sm',
-    square ? (size === 'sm' ? 'w-7' : 'w-8') : size === 'sm' ? 'px-2' : 'px-3',
+    'inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-colors select-none disabled:opacity-50 aria-disabled:opacity-50',
+    size === 'sm' ? 'h-6.5 text-xs' : 'h-8 text-sm',
+    square ? (size === 'sm' ? 'w-6.5' : 'w-8') : size === 'sm' ? 'px-2' : 'px-3',
     VARIANTS[variant],
   )
 }
@@ -32,6 +32,8 @@ interface ButtonProps extends Omit<ComponentProps<'button'>, 'className'> {
   icon?: ReactNode
   /** Shows a spinner and blocks clicks. Focus stays on the button. */
   loading?: boolean
+  /** Turns the button off and says why, to the mouse, the keyboard and screen readers. */
+  disabledReason?: string | undefined
 }
 
 export function Button({
@@ -40,16 +42,18 @@ export function Button({
   icon,
   loading = false,
   disabled = false,
+  disabledReason,
   type = 'button',
   children,
   ...props
 }: ButtonProps) {
-  return (
+  const isOff = disabledReason !== undefined
+  const button = (
     <BaseButton
       {...props}
       type={type}
-      disabled={disabled || loading}
-      focusableWhenDisabled={loading}
+      disabled={disabled || loading || isOff}
+      focusableWhenDisabled={loading || isOff}
       aria-busy={loading || undefined}
       className={buttonClass(variant, size)}
     >
@@ -57,6 +61,7 @@ export function Button({
       {children}
     </BaseButton>
   )
+  return isOff ? <Tooltip content={disabledReason}>{button}</Tooltip> : button
 }
 
 interface IconButtonProps extends Omit<ButtonProps, 'icon' | 'children'> {
@@ -72,15 +77,18 @@ export function IconButton({
   size = 'md',
   loading = false,
   disabled = false,
+  disabledReason,
   type = 'button',
   ...props
 }: IconButtonProps) {
+  const isOff = disabledReason !== undefined
   return (
-    <Tooltip content={label}>
+    <Tooltip content={isOff ? `${label}: ${disabledReason}` : label}>
       <BaseButton
         {...props}
         type={type}
-        disabled={disabled || loading}
+        disabled={disabled || loading || isOff}
+        focusableWhenDisabled={isOff}
         aria-label={label}
         className={buttonClass(variant, size, true)}
       >

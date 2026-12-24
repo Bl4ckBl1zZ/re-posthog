@@ -15,6 +15,15 @@ export const toast = {
     }
     const id = manager.add({ title, type: 'success', timeout: 10_000, actionProps: { children: 'Undo', onClick } })
   },
+  /** The same for an action on the server: says so when it was taken back, or when that failed. */
+  undo: (message: string, undo: () => Promise<unknown>): void => {
+    toast.undoable(message, () => {
+      undo().then(
+        () => toast.success('Undone'),
+        (error: unknown) => toast.error('This could not be undone', error instanceof Error ? error.message : undefined),
+      )
+    })
+  },
   /**
    * Stays longer. Not `priority: 'high'`: that hides the toast from screen readers, while its button can
    * still get focus.

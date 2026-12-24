@@ -1,4 +1,4 @@
-import { act, screen, within } from '@testing-library/react'
+import { act, fireEvent, screen, within } from '@testing-library/react'
 import { useState } from 'react'
 import { expect, test, vi } from 'vitest'
 
@@ -67,7 +67,7 @@ test('the average asks for a number, and the sum keeps it', async () => {
   expect(last.value.every(isSeriesComplete)).toBe(false)
   await user.click(screen.getByRole('combobox', { name: 'Number for A' }))
   await screen.findByRole('option', { name: 'amount' })
-  expect(screen.queryByRole('option', { name: '$browser' })).toBeNull()
+  expect(screen.queryByRole('option', { name: 'Browser' })).toBeNull()
   await user.click(screen.getByRole('option', { name: 'amount' }))
   const property = { math_property: 'amount', math_property_type: 'numerical_event_properties' }
   expect(last.value).toEqual([{ ...view, math: 'avg', ...property }])
@@ -75,6 +75,49 @@ test('the average asks for a number, and the sum keeps it', async () => {
   expect(last.value).toEqual([{ ...view, math: 'sum', ...property }])
   await pick(user, 'Count of A', 'Unique persons')
   expect(last.value).toEqual([{ ...view, math: 'dau' }])
+})
+
+test('numbers of a session can be measured', async () => {
+  const { user, last } = editSeries([view])
+  await pick(user, 'Count of A', 'Average')
+  await pick(user, 'Number for A', 'Session duration')
+  expect(last.value).toEqual([{ ...view, math: 'avg', math_property: '$session_duration', math_property_type: 'session_properties' }])
+})
+
+test('a page brings the filter for its address along, and another page takes its place', async () => {
+  const { user, last } = editSeries([{ ...view, event: 'order placed', properties: [chrome] }])
+  const pickPage = async (name: string) => {
+    await user.click(screen.getByRole('combobox', { name: 'Event or action of A' }))
+    await user.keyboard(name)
+    await user.click(await screen.findByRole('option', { name: `https://shop.example.com/${name}` }))
+  }
+  const page = (name: string) => ({ type: 'event', key: '$current_url', operator: 'exact', value: [`https://shop.example.com/${name}`] })
+  await pickPage('pricing')
+  expect(last.value).toEqual([{ kind: 'EventsNode', event: '$pageview', properties: [chrome, page('pricing')] }])
+  await pickPage('cart')
+  expect(last.value).toEqual([{ kind: 'EventsNode', event: '$pageview', properties: [chrome, page('cart')] }])
+})
+
+test('a filter offers what the event of its row had, and the rest when asked', async () => {
+  const { user } = editSeries([view])
+  await user.click(screen.getByRole('button', { name: 'Filter A' }))
+  await user.click(screen.getByRole('button', { name: 'Add filter' }))
+  await screen.findByRole('option', { name: 'Browser' })
+  expect(screen.queryByRole('option', { name: 'app_version' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Category: All' }))
+  await user.click(await screen.findByRole('menuitemradio', { name: 'Event properties' }))
+  await user.click(await screen.findByRole('option', { name: /never seen with this event/ }))
+  expect(await screen.findByRole('option', { name: 'app_version' })).toBeTruthy()
+})
+
+test('rows are dragged to their new place', () => {
+  const { last } = editSeries([view, { ...view, event: 'order placed' }])
+  const [first, second] = screen.getAllByRole('listitem')
+  const dataTransfer = { setData: () => undefined, setDragImage: () => undefined }
+  fireEvent.dragStart(within(first as HTMLElement).getByTitle('Drag to change the order'), { dataTransfer })
+  // Every box is empty here, so anything below 0 is past the middle.
+  fireEvent.dragOver(second as HTMLElement, { clientY: 10, dataTransfer })
+  expect(last.value.map((node) => (node as EventsNode).event)).toEqual(['order placed', '$pageview'])
 })
 
 test('unique groups go by the kinds of group of the project', async () => {
@@ -121,7 +164,7 @@ test('kinds that cannot be edited are shown and kept', async () => {
   const { user, last } = editSeries([other])
   expect(screen.getByText('orders')).toBeTruthy()
   await user.click(screen.getByRole('button', { name: 'Add series' }))
-  await user.click(await screen.findByRole('option', { name: '$pageview' }))
+  await user.click(await screen.findByRole('option', { name: 'Pageview' }))
   expect(last.value).toEqual([other, view])
 })
 
@@ -129,7 +172,7 @@ test('names of events are those of this project', async () => {
   const { user } = editSeries([{ kind: 'EventsNode', event: null }], { teamId: 7 })
   await user.click(screen.getByRole('combobox', { name: 'Event or action of A' }))
   expect(await screen.findByRole('option', { name: 'only in 7' })).toBeTruthy()
-  expect(screen.queryByRole('option', { name: '$pageview' })).toBeNull()
+  expect(screen.queryByRole('option', { name: 'Pageview' })).toBeNull()
 })
 
 test('letters go on after Z, and only finished parts are sent', () => {
@@ -147,7 +190,7 @@ const editBreakdown = (value: BreakdownFilter, max: 1 | 3 = 3) =>
 
 test('up to three breakdowns, in the form that trends use', async () => {
   const { user, last } = editBreakdown({})
-  for (const name of ['$browser', 'plan', 'industry']) {
+  for (const name of ['Browser', 'plan', 'industry']) {
     await user.click(screen.getByRole('button', { name: 'Add breakdown' }))
     await user.click(await screen.findByRole('option', { name }))
   }
@@ -183,7 +226,7 @@ test('cohorts stand alone and can be several', async () => {
   expect(screen.getByText('Everyone')).toBeTruthy()
   await user.click(screen.getByRole('button', { name: 'Add cohort' }))
   await screen.findByRole('option', { name: 'Paying customers' })
-  expect(screen.queryByRole('option', { name: '$browser' })).toBeNull()
+  expect(screen.queryByRole('option', { name: 'Browser' })).toBeNull()
   await user.click(screen.getByRole('option', { name: 'Paying customers' }))
   expect(last.value).toEqual({ breakdown: ['all', 11], breakdown_type: 'cohort' })
 })
@@ -299,7 +342,7 @@ test('several events are one series, with one measure and filters of their own',
     },
   ])
   await user.click(screen.getByRole('button', { name: 'Or another event' }))
-  await user.click(await screen.findByRole('option', { name: '$pageleave' }))
+  await user.click(await screen.findByRole('option', { name: 'Pageleave' }))
   expect((last.value[0] as EventGroup).nodes).toHaveLength(3)
   await user.click(screen.getByRole('button', { name: 'Remove event 1 of A' }))
   await user.click(screen.getByRole('button', { name: 'Remove event 1 of A' }))
