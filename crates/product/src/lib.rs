@@ -6,6 +6,7 @@ mod home;
 mod http;
 mod insights;
 mod looks;
+mod media;
 mod results;
 mod search;
 mod sharing;
@@ -25,6 +26,7 @@ pub fn routes() -> OpenApiRouter<Context> {
         .merge(insights::routes())
         .merge(dashboards::routes())
         .merge(looks::routes())
+        .merge(media::routes())
         .merge(templates::routes())
         .merge(sharing::routes())
         .merge(variables::routes())

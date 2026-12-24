@@ -786,6 +786,7 @@ dependencies = [
  "app-migrate",
  "async-trait",
  "axum",
+ "base64 0.23.1",
  "bytes",
  "chrono",
  "form_urlencoded",

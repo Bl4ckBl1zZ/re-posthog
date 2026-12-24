@@ -22,7 +22,7 @@ const WRITE: Scope = Scope::write("dashboard_template");
 
 pub fn routes() -> OpenApiRouter<Context> {
     let router = add(OpenApiRouter::new(), routes!(list, create));
-    add(router, routes!(delete))
+    add(add(router, routes!(update, delete)), routes!(copy))
 }
 
 fn series(event: &str, math: &str) -> Value {
@@ -66,7 +66,8 @@ static OWN: LazyLock<Vec<Value>> = LazyLock::new(|| {
     let template = |name: &str, description: &str, variables: Value, tiles: Vec<Value>| {
         json!({"id": Uuid::new_v5(&Uuid::NAMESPACE_OID, name.as_bytes()), "template_name": name,
             "dashboard_description": description, "dashboard_filters": {}, "tags": [],
-            "variables": variables, "tiles": tiles, "scope": "global", "created_by": null})
+            "variables": variables, "tiles": tiles, "scope": "global", "created_by": null,
+            "is_own": false})
     };
     vec![
         template(
@@ -161,12 +162,37 @@ static OWN: LazyLock<Vec<Value>> = LazyLock::new(|| {
 const STORED: &str = concat!(
     "SELECT jsonb_build_object('id', t.id, 'template_name', t.name, ",
     "'dashboard_description', t.description, 'dashboard_filters', t.filters, 'tags', t.tags, ",
-    "'variables', t.variables, 'tiles', t.tiles, 'scope', 'team', 'customization', t.customization, 'created_at', t.created_at, ",
+    "'variables', t.variables, 'tiles', t.tiles, 'scope', t.scope, ",
+    // Only its own project can change it.
+    "'is_own', t.team_id = $1, 'customization', t.customization, 'created_at', t.created_at, ",
     "'created_by', ",
     user_json!("t.created_by"),
-    ") FROM dashboard_templates t WHERE t.team_id = $1 AND ($2::text IS NULL OR t.name = $2 ",
-    "OR t.id::text = $2) ORDER BY lower(t.name), t.id"
+    ") FROM dashboard_templates t WHERE (t.team_id = $1 OR t.scope = 'organization' ",
+    "AND t.team_id IN (SELECT other.id FROM teams other JOIN teams this ",
+    "ON this.organization_id = other.organization_id WHERE this.id = $1)) ",
+    "AND ($2::text IS NULL OR t.name = $2 OR t.id::text = $2) ",
+    "ORDER BY t.id::text <> $2, t.team_id <> $1, lower(t.name), t.id"
 );
+
+/// A name that is not empty.
+fn name_of(body: &Body) -> Result<Option<String>, ApiError> {
+    let name = body.text("template_name", 400)?;
+    match name.map(|name| name.trim().to_owned()) {
+        Some(name) if name.is_empty() => Err(ApiError::invalid(
+            "template_name",
+            "This field may not be blank.",
+        )),
+        name => Ok(name),
+    }
+}
+
+fn scope_of(body: &Body) -> Result<Option<String>, ApiError> {
+    let scope = body.text("scope", 20)?;
+    match scope.as_deref() {
+        None | Some("team" | "organization") => Ok(scope),
+        Some(_) => Err(ApiError::invalid("scope", "Not a valid choice.")),
+    }
+}
 
 /// By name or id. Those of the project come first.
 pub async fn find(postgres: &PgPool, access: &Access, name: &str) -> Result<Value, ApiError> {
@@ -247,14 +273,9 @@ async fn create(
     body: Body,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let access = access(&context, &headers, team, WRITE).await?;
-    let name = body.text("template_name", 400)?.unwrap_or_default();
-    let name = name.trim();
-    if name.is_empty() {
-        return Err(ApiError::invalid(
-            "template_name",
-            "This field is required.",
-        ));
-    }
+    let name = name_of(&body)?;
+    let name =
+        name.ok_or_else(|| ApiError::invalid("template_name", "This field is required."))?;
     let list = |key: &str| match body.0.get(key) {
         None | Some(Value::Null) => Ok(json!([])),
         Some(list @ Value::Array(items)) if items.len() <= 300 => Ok(list.clone()),
@@ -263,8 +284,8 @@ async fn create(
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO dashboard_templates
             (team_id, name, description, tags, filters, variables, tiles, created_by,
-             customization)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
+             customization, scope)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce($10, 'team')) RETURNING id",
     )
     .bind(access.owner)
     .bind(name)
@@ -278,10 +299,96 @@ async fn create(
     .bind(list("tiles")?)
     .bind(access.user)
     .bind(body.object("customization")?.unwrap_or(json!({})))
+    .bind(scope_of(&body)?)
     .fetch_one(&context.postgres)
     .await?;
     let template = find(&context.postgres, &access, &id.to_string()).await?;
     Ok((StatusCode::CREATED, Json(template)))
+}
+
+/// Changes the name, the description, the tags, the variables or who can use it: `scope` is
+/// `team` or `organization`. Only from the project that has the template.
+#[utoipa::path(patch, path = "/api/projects/{team_id}/dashboard_templates/{id}/",
+    operation_id = "updateDashboardTemplate", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = Uuid, Path)), request_body = Object,
+    responses((status = 200, body = Object), (status = 400, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+async fn update(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, Uuid)>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<Value>, ApiError> {
+    let access = access(&context, &headers, team, WRITE).await?;
+    let variables = match body.0.get("variables") {
+        None | Some(Value::Null) => None,
+        Some(list @ Value::Array(items)) if items.len() <= 300 => Some(list.clone()),
+        Some(_) => return Err(ApiError::invalid("variables", "A list is needed.")),
+    };
+    let done = sqlx::query(
+        "UPDATE dashboard_templates SET name = coalesce($3, name),
+            description = coalesce($4, description), tags = coalesce($5, tags),
+            scope = coalesce($6, scope), variables = coalesce($7, variables)
+         WHERE team_id = $1 AND id = $2",
+    )
+    .bind(access.owner)
+    .bind(id)
+    .bind(name_of(&body)?)
+    .bind(body.text("dashboard_description", 10_000)?)
+    .bind(body.tags()?)
+    .bind(scope_of(&body)?)
+    .bind(variables)
+    .execute(&context.postgres)
+    .await?;
+    match done.rows_affected() {
+        0 => Err(ApiError::NotFound),
+        _ => Ok(Json(
+            find(&context.postgres, &access, &id.to_string()).await?,
+        )),
+    }
+}
+
+/// Puts a copy into the project `to_project`, the id of an environment. The caller needs the
+/// right to write there too.
+#[utoipa::path(post, path = "/api/projects/{team_id}/dashboard_templates/{id}/copy/",
+    operation_id = "copyDashboardTemplate", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = Uuid, Path)), request_body = Object,
+    responses((status = 201, body = Object), (status = 400, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+async fn copy(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, Uuid)>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let from = access(&context, &headers, team, WRITE).await?;
+    let to = body.0.get("to_project").and_then(Value::as_i64);
+    let is_there: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM dashboard_templates WHERE team_id = $1 AND id = $2)",
+    )
+    .bind(from.owner)
+    .bind(id)
+    .fetch_one(&context.postgres)
+    .await?;
+    if !is_there {
+        return Err(ApiError::NotFound);
+    }
+    let to = to.ok_or_else(|| ApiError::invalid("to_project", "A project is needed."))?;
+    let to = access(&context, &headers, to, WRITE).await?;
+    let made: Uuid = sqlx::query_scalar(
+        "INSERT INTO dashboard_templates
+            (team_id, name, description, tags, filters, variables, tiles, customization,
+             created_by)
+         SELECT $2, name, description, tags, filters, variables, tiles, customization, $3
+         FROM dashboard_templates WHERE id = $1 RETURNING id",
+    )
+    .bind(id)
+    .bind(to.owner)
+    .bind(to.user)
+    .fetch_one(&context.postgres)
+    .await?;
+    let made = find(&context.postgres, &to, &made.to_string()).await?;
+    Ok((StatusCode::CREATED, Json(made)))
 }
 
 /// Deletes a template of this project. Dashboards made from it stay.

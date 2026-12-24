@@ -40,6 +40,8 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(one_history),
         routes!(move_tile),
         routes!(copy_tile),
+        routes!(duplicate_tile),
+        routes!(copy_to_project),
         routes!(add_insight),
         routes!(create_text_tile),
         routes!(update_text_tile),
@@ -123,7 +125,9 @@ async fn list(
         false => "d.deleted_at IS NULL",
     };
     let sql = format!(
-        "SELECT {}, count(*) OVER () FROM dashboards d
+        "SELECT {} || jsonb_build_object('last_viewed_at', (SELECT v.viewed_at
+                FROM dashboard_views v WHERE v.dashboard_id = d.id AND v.user_id = $7)),
+            count(*) OVER () FROM dashboards d
          WHERE d.team_id = $1 AND {shown}
             AND ($2::text IS NULL OR d.name ILIKE $2 OR d.description ILIKE $2
                 OR EXISTS (SELECT FROM unnest(d.tags) tag WHERE tag ILIKE $2))
@@ -144,6 +148,7 @@ async fn list(
         .bind(query.created_by)
         .bind(window.limit)
         .bind(window.offset)
+        .bind(access.user)
         .fetch_all(&context.postgres)
         .await?;
     let count = rows.first().map_or(window.offset, |(_, count)| *count);
@@ -293,6 +298,16 @@ async fn get(
         .bind(id)
         .execute(&context.postgres)
         .await?;
+    if let Some(user) = access.user {
+        sqlx::query(
+            "INSERT INTO dashboard_views (dashboard_id, user_id) VALUES ($1, $2)
+             ON CONFLICT (dashboard_id, user_id) DO UPDATE SET viewed_at = now()",
+        )
+        .bind(id)
+        .bind(user)
+        .execute(&context.postgres)
+        .await?;
+    }
     Ok(Json(dashboard))
 }
 
@@ -400,20 +415,8 @@ async fn duplicate(
     for tile in source["tiles"].as_array().into_iter().flatten() {
         let mut insight = tile["insight"]["id"].as_i64();
         if deep && insight.is_some() {
-            let of = &tile["insight"];
-            let text = |key: &str| of[key].as_str().unwrap_or_default();
-            let tags: Vec<String> = of["tags"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|tag| tag.as_str().map(str::to_owned))
-                .collect();
-            let texts = (text("name"), text("description"), &tags[..]);
-            let (copy, _) = insert(&mut transaction, access, texts, &of["query"]).await?;
-            if let Some(from) = insight {
-                keep_loss(&mut transaction, access.owner, (from, copy)).await?;
-            }
-            insight = Some(copy);
+            let name = tile["insight"]["name"].as_str().unwrap_or_default();
+            insight = Some(copy_insight(&mut transaction, access, &tile["insight"], name).await?);
         }
         copy_row(
             &mut transaction,
@@ -426,6 +429,25 @@ async fn duplicate(
     }
     transaction.commit().await?;
     Ok(id)
+}
+
+/// A copy of an insight with another name.
+async fn copy_insight(
+    connection: &mut PgConnection,
+    access: &Access,
+    of: &Value,
+    name: &str,
+) -> Result<i64, ApiError> {
+    let tags = of["tags"].as_array().into_iter().flatten();
+    let tags = tags.filter_map(|tag| tag.as_str().map(str::to_owned));
+    let tags: Vec<String> = tags.collect();
+    let description = of["description"].as_str().unwrap_or_default();
+    let texts = (name, description, &tags[..]);
+    let (copy, _) = insert(connection, access, texts, &of["query"]).await?;
+    if let Some(from) = of["id"].as_i64() {
+        keep_loss(connection, access.owner, (from, copy)).await?;
+    }
+    Ok(copy)
 }
 
 /// Copies a tile to a dashboard, maybe with another insight. Gives the id of the new one.
@@ -493,7 +515,14 @@ async fn build(
     let mut made = Vec::new();
     for tile in tiles.iter().take(MAX_TILES as usize) {
         let mut new = json!({});
-        for key in ["layouts", "color", "group_key", "transparent_background"] {
+        for key in [
+            "layouts",
+            "color",
+            "group_key",
+            "transparent_background",
+            "filters_overrides",
+            "show_description",
+        ] {
             new[key] = tile[key].clone();
         }
         if tile["type"] == "TEXT" {
@@ -591,7 +620,11 @@ async fn change_tiles(
         let has_color = tile.get("color").is_some();
         let color = tile["color"].as_str();
         let (layouts, overrides) = (object("layouts")?, object("filters_overrides")?);
-        let overrides = without_loss(overrides);
+        // A new one can be a tile that was removed and comes back as it was, with what it lost.
+        let overrides = match tile["id"].is_null() {
+            true => overrides,
+            false => without_loss(overrides),
+        };
         let show_description = tile["show_description"].as_bool();
         let is_transparent = tile["transparent_background"].as_bool();
         let badge = looks::badge(tile)?;
@@ -904,6 +937,140 @@ async fn copy_tile(
     let tile = number("tileId").or(number("tile_id"));
     transfer(&context, &access, (from, tile, id), false).await?;
     Ok(Json(find(&context.postgres, access.owner, id).await?))
+}
+
+/// Puts a copy of the tile `tile_id` below it. An insight is copied too, since a dashboard
+/// shows each only once.
+#[utoipa::path(post, path = "/api/projects/{team_id}/dashboards/{id}/duplicate_tile/",
+    operation_id = "duplicateDashboardTile", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = i64, Path)), request_body = Object,
+    responses((status = 200, body = Object), (status = 400, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+async fn duplicate_tile(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, i64)>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<Value>, ApiError> {
+    let access = access(&context, &headers, team, WRITE).await?;
+    let number = needed(&body, "tile_id")?;
+    let tile = one_tile(&context, &access, id, |tile| tile["id"] == number).await?;
+    let mut transaction = context.postgres.begin().await?;
+    lock(&mut transaction, access.owner, id, false).await?;
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM dashboard_tiles WHERE dashboard_id = $1")
+            .bind(id)
+            .fetch_one(&mut *transaction)
+            .await?;
+    if count >= MAX_TILES {
+        return Err(ApiError::invalid(
+            "tile_id",
+            "A dashboard can have 300 tiles.",
+        ));
+    }
+    let insight = match &tile["insight"] {
+        Value::Null => None,
+        of => {
+            let old = of["name"].as_str().unwrap_or_default();
+            // One without a name is called after what it counts.
+            let name = match old {
+                "" => String::new(),
+                old => format!("{} (copy)", old.chars().take(390).collect::<String>()),
+            };
+            Some(copy_insight(&mut transaction, &access, of, &name).await?)
+        }
+    };
+    let copy = copy_row(&mut transaction, access.owner, Some(number), id, insight).await?;
+    let copy = copy.ok_or(ApiError::NotFound)?;
+    let place = &tile["layouts"]["sm"];
+    if let (Some(y), Some(h)) = (place["y"].as_f64(), place["h"].as_f64()) {
+        // What is below makes room.
+        sqlx::query(
+            "UPDATE dashboard_tiles SET layouts = jsonb_set(layouts, '{sm,y}',
+                to_jsonb(CASE WHEN id = $2 THEN $3::float8
+                    ELSE (layouts -> 'sm' ->> 'y')::float8 + $4::float8 END))
+             WHERE dashboard_id = $1 AND jsonb_typeof(layouts -> 'sm' -> 'y') = 'number'
+                AND (id = $2 OR (layouts -> 'sm' ->> 'y')::float8 >= $3::float8)",
+        )
+        .bind(id)
+        .bind(copy)
+        .bind(y + h)
+        .bind(h)
+        .execute(&mut *transaction)
+        .await?;
+    }
+    log(
+        &mut transaction,
+        &access,
+        (SCOPE, id),
+        "updated",
+        "",
+        &["tiles"],
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(Json(find(&context.postgres, access.owner, id).await?))
+}
+
+/// Makes a copy of the dashboard and its insights in the project `to_project`, the id of an
+/// environment. The caller needs the right to write there too. What the insights use of this
+/// project, such as cohorts and actions, does not come along.
+#[utoipa::path(post, path = "/api/projects/{team_id}/dashboards/{id}/copy_to_project/",
+    operation_id = "copyDashboardToProject", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = i64, Path)), request_body = Object,
+    responses((status = 201, body = Object), (status = 400, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+async fn copy_to_project(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, i64)>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let from = access(&context, &headers, team, WRITE).await?;
+    let source = find(&context.postgres, from.owner, id).await?;
+    let to = needed(&body, "to_project")?;
+    let to = access(&context, &headers, to, WRITE).await?;
+    let tiles: Vec<Value> = source["tiles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|tile| {
+            let mut copy = json!({});
+            for key in [
+                "layouts",
+                "color",
+                "group_key",
+                "transparent_background",
+                "filters_overrides",
+                "show_description",
+                "button_tile",
+                "widget",
+            ] {
+                copy[key] = tile[key].clone();
+            }
+            let insight = &tile["insight"];
+            if insight.is_object() {
+                copy["type"] = "INSIGHT".into();
+                for key in ["name", "description", "query"] {
+                    copy[key] = insight[key].clone();
+                }
+            } else if tile["text"].is_object() {
+                copy["type"] = "TEXT".into();
+                copy["body"] = tile["text"]["body"].clone();
+            } else {
+                let is_button = tile["button_tile"].is_object();
+                copy["type"] = if is_button { "BUTTON" } else { "WIDGET" }.into();
+            }
+            copy
+        })
+        .collect();
+    let template = json!({"template_name": source["name"],
+        "dashboard_description": source["description"], "tags": source["tags"],
+        "dashboard_filters": source["filters"], "customization": source["customization"],
+        "variables": [], "tiles": tiles});
+    let made = build(&context, &to, &template, &Body(Map::new())).await?;
+    let made = find(&context.postgres, to.owner, made).await?;
+    Ok((StatusCode::CREATED, Json(made)))
 }
 
 /// A change to one tile, through the same path as all others. `tile` has its id, unless it

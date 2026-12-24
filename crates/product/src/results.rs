@@ -55,7 +55,44 @@ pub struct Question<'a> {
     pub room: &'a AtomicUsize,
 }
 
+/// The conditions in a list, or in a group that wants all of them.
+fn conditions(properties: &Value) -> Vec<Value> {
+    match properties {
+        Value::Null => Vec::new(),
+        Value::Array(items) => items.iter().flat_map(conditions).collect(),
+        group if group["values"].is_array() && group["type"] != "OR" => {
+            conditions(&group["values"])
+        }
+        one => vec![one.clone()],
+    }
+}
+
+/// Whether nothing can fit both: they want the same property to be different things.
+fn exclude_each_other(one: &Value, other: &Value) -> bool {
+    let values = |of: &Value| -> Option<Vec<String>> {
+        let is_exact = of["operator"].is_null() || of["operator"] == "exact";
+        let text = |value: &Value| value.as_str().map_or(value.to_string(), str::to_owned);
+        match &of["value"] {
+            _ if !is_exact || !of["key"].is_string() => None,
+            Value::Null => None,
+            Value::Array(all) if all.is_empty() => None,
+            Value::Array(all) => Some(all.iter().map(text).collect()),
+            value => Some(vec![text(value)]),
+        }
+    };
+    let is_same = ["key", "type", "group_type_index"]
+        .iter()
+        .all(|name| one[name] == other[name]);
+    match (values(one), values(other)) {
+        (Some(one), Some(other)) if is_same => !one.iter().any(|value| other.contains(value)),
+        _ => false,
+    }
+}
+
 /// The filters of a dashboard with those of one tile on top. `None` if there are none.
+/// Conditions of the tile come on top of those of the dashboard, and everything else takes
+/// the place of what the dashboard has. Dates count as one thing. As in PostHog. The web app
+/// has the same rule in `tileFilters`.
 pub fn tile_filters(dashboard: &Value, tile: &Value) -> Option<Value> {
     let empty = Map::new();
     let tile = tile.as_object().unwrap_or(&empty);
@@ -63,8 +100,21 @@ pub fn tile_filters(dashboard: &Value, tile: &Value) -> Option<Value> {
         Some(Value::Bool(true)) => Map::new(),
         _ => dashboard.as_object().cloned().unwrap_or_default(),
     };
+    let given = |key: &str| tile.get(key).is_some_and(|value| !value.is_null());
+    if given("date_from") || given("date_to") {
+        for key in ["date_from", "date_to", "explicitDate"] {
+            filters.remove(key);
+        }
+    }
+    let own = conditions(tile.get("properties").unwrap_or(&Value::Null));
+    if !own.is_empty() {
+        let mut all = conditions(filters.get("properties").unwrap_or(&Value::Null));
+        all.retain(|one| !own.iter().any(|other| exclude_each_other(one, other)));
+        all.extend(own);
+        filters.insert("properties".into(), all.into());
+    }
     for (key, value) in tile {
-        if !value.is_null() && key != "ignoreDashboardFilters" {
+        if !value.is_null() && !["ignoreDashboardFilters", "properties"].contains(&key.as_str()) {
             filters.insert(key.clone(), value.clone());
         }
     }
@@ -231,6 +281,29 @@ mod tests {
             Some(json!({"date_from": "-1d"}))
         );
         assert_eq!(tile_filters(&json!({}), &json!({})), None);
+        // The end of another range would make no sense.
+        let range = json!({"date_from": "2026-01-01", "date_to": "2026-02-01", "explicitDate": true});
+        assert_eq!(
+            tile_filters(&range, &json!({"date_from": "-1d"})),
+            Some(json!({"date_from": "-1d"}))
+        );
+    }
+
+    #[test]
+    fn conditions_of_a_tile_come_on_top() {
+        let is = |key: &str, value: Value| json!({"key": key, "type": "event", "value": value});
+        let dashboard = json!({"properties": [is("country", json!("DE")), is("plan", json!(["pro", "team"]))]});
+        let merged = |tile: Value| tile_filters(&dashboard, &tile).unwrap()["properties"].clone();
+        assert_eq!(
+            merged(json!({"properties": [is("browser", json!("Safari"))]})),
+            json!([is("country", json!("DE")), is("plan", json!(["pro", "team"])), is("browser", json!("Safari"))])
+        );
+        // Both together would never fit, so that of the tile counts.
+        assert_eq!(
+            merged(json!({"properties": {"type": "AND", "values": [is("country", json!("FR")), is("plan", json!("pro"))]}})),
+            json!([is("plan", json!(["pro", "team"])), is("country", json!("FR")), is("plan", json!("pro"))])
+        );
+        assert_eq!(merged(json!({"properties": []})), dashboard["properties"]);
     }
 
     #[test]

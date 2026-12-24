@@ -60,7 +60,7 @@ const HIDDEN: [&str; 10] = [
 
 /// For SDKs and shared pages. The token of a project, or a secret part of the address, is
 /// the permission. Without a right one there is an error, or nothing in the answer.
-const BY_TOKEN: [&str; 33] = [
+const BY_TOKEN: [&str; 34] = [
     "POST /v1/logs",
     "POST /v1/traces",
     "POST /i/v1/logs",
@@ -91,6 +91,8 @@ const BY_TOKEN: [&str; 33] = [
     "GET /api/shared/{token}",
     "POST /api/shared/{token}/unlock",
     "GET /api/shared/{token}/tiles/{tile}",
+    // Pictures of text tiles, also on public dashboards.
+    "GET /uploaded_media/{id}",
     // Whoever has the link of a survey can answer it.
     "GET /external_surveys/{id}",
     "GET /api/error_tracking/symbol_set_file",
@@ -189,6 +191,16 @@ fn body_for(route: &str) -> Option<Value> {
         "POST /api/projects/{team_id}/dashboard_templates/" => {
             json!({ "template_name": "A template", "tiles": [{ "type": "TEXT", "body": "Hi" }] })
         }
+        "POST /api/projects/{team_id}/dashboard_templates/{id}/copy/"
+        | "POST /api/projects/{team_id}/dashboards/{id}/copy_to_project/" => {
+            json!({ "to_project": 1 })
+        }
+        "POST /api/projects/{team_id}/dashboards/{id}/duplicate_tile/" => json!({ "tile_id": 1 }),
+        // The smallest GIF.
+        "POST /api/projects/{team_id}/uploaded_media/" => json!({
+            "name": "dot.gif",
+            "data": "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+        }),
         "POST /api/projects/{team_id}/data_color_themes/" => {
             json!({ "name": "A theme", "colors": ["#112233"] })
         }

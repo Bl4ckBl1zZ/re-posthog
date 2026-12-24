@@ -500,6 +500,116 @@ async fn dashboards_and_tiles() {
 }
 
 #[tokio::test]
+async fn tiles_are_duplicated_and_come_back() {
+    let api = Api::start().await;
+    let a = api.insight("A").await;
+    let over = json!({"date_from": "-1d", "import_loss": [{"path": "x"}]});
+    let made = api
+        .ok("POST", "dashboards/", json!({"name": "Main", "tiles": [
+            {"insight": a["id"], "color": "blue", "filters_overrides": over,
+                "layouts": {"sm": {"x": 6, "y": 0, "w": 6, "h": 3}}},
+            {"text": {"body": "Below"}, "layouts": {"sm": {"x": 0, "y": 3, "w": 12, "h": 1}}}]}))
+        .await;
+    let path = format!("dashboards/{}/", made["id"]);
+    let tile = made["tiles"][0].clone();
+    assert_eq!(tile["filters_overrides"], over, "as it was before it was removed");
+    let twice = api
+        .ok("POST", &format!("{path}duplicate_tile/"), json!({"tile_id": tile["id"]}))
+        .await;
+    let tiles = twice["tiles"].as_array().unwrap();
+    assert_eq!(tiles.len(), 3);
+    assert_eq!(tiles[1]["insight"]["name"], "A (copy)");
+    assert_ne!(tiles[1]["insight"]["id"], a["id"]);
+    assert_eq!(tiles[1]["color"], "blue");
+    assert_eq!(tiles[1]["layouts"]["sm"], json!({"x": 6, "y": 3, "w": 6, "h": 3}));
+    assert_eq!(tiles[2]["layouts"]["sm"]["y"], 6, "makes room");
+    let body = json!({"tile_id": tiles[2]["id"]});
+    let texts = api
+        .ok("POST", &format!("{path}duplicate_tile/"), body)
+        .await;
+    assert_eq!(texts["tiles"][3]["text"]["body"], "Below");
+    for wrong in [json!({"tile_id": 1}), json!({})] {
+        let (status, _) = api
+            .call("POST", &format!("{path}duplicate_tile/"), wrong)
+            .await;
+        assert!([400, 404].contains(&status));
+    }
+
+    // The list says when the caller has seen it.
+    let seen = |list: Value| list["results"][0]["last_viewed_at"].clone();
+    assert_eq!(seen(api.ok("GET", "dashboards/", Value::Null).await), Value::Null);
+    api.ok("GET", &format!("{path}?basic=true"), Value::Null)
+        .await;
+    assert!(seen(api.ok("GET", "dashboards/", Value::Null).await).is_string());
+
+    // Nobody gets anything into a project that is not theirs.
+    let body = json!({"to_project": api.foreign.id});
+    let (status, _) = api
+        .call("POST", &format!("{path}copy_to_project/"), body)
+        .await;
+    assert!([403, 404].contains(&status), "{status}");
+    let body = json!({"to_project": api.team.id});
+    let copy = api
+        .ok("POST", &format!("{path}copy_to_project/"), body)
+        .await;
+    assert_eq!((&copy["name"], copy["tiles"].as_array().unwrap().len()), (&json!("Main"), 4));
+    assert_ne!(copy["tiles"][0]["insight"]["id"], a["id"]);
+    assert_eq!(copy["tiles"][0]["color"], "blue");
+}
+
+#[tokio::test]
+async fn templates_are_changed_and_copied() {
+    let api = Api::start().await;
+    let body = json!({"template_name": "Ours", "tiles": [{"type": "TEXT", "body": "Hi"}]});
+    let made = api.ok("POST", "dashboard_templates/", body).await;
+    assert_eq!((&made["scope"], &made["is_own"]), (&json!("team"), &json!(true)));
+    let path = format!("dashboard_templates/{}/", made["id"].as_str().unwrap());
+    let change = json!({"template_name": " Theirs ", "tags": ["B"], "scope": "organization"});
+    let changed = api.ok("PATCH", &path, change).await;
+    assert_eq!(
+        (&changed["template_name"], &changed["tags"], &changed["scope"]),
+        (&json!("Theirs"), &json!(["b"]), &json!("organization"))
+    );
+    assert_eq!(changed["tiles"], made["tiles"], "the rest stays");
+    for wrong in [json!({"template_name": " "}), json!({"scope": "global"}), json!({"variables": {}})] {
+        assert_eq!(api.call("PATCH", &path, wrong).await.0, 400);
+    }
+    let copy = json!({"to_project": api.team.id});
+    let copy = api.ok("POST", &format!("{path}copy/"), copy).await;
+    assert_ne!(copy["id"], made["id"]);
+    assert_eq!((&copy["template_name"], &copy["scope"]), (&json!("Theirs"), &json!("team")));
+    let nowhere = "dashboard_templates/00000000-0000-0000-0000-000000000000/";
+    assert_eq!(api.call("PATCH", nowhere, json!({"tags": []})).await.0, 404);
+}
+
+#[tokio::test]
+async fn pictures_are_kept_and_shown() {
+    let api = Api::start().await;
+    let dot = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+    let made = api
+        .ok("POST", "uploaded_media/", json!({"name": "dot.gif", "data": dot}))
+        .await;
+    let path = made["image_location"].as_str().unwrap().to_owned();
+    let request = Request::builder().uri(&path).body(Body::empty()).unwrap();
+    let response = api.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["content-type"], "image/gif");
+    // An SVG could have scripts.
+    for wrong in ["PHN2Zz48L3N2Zz4=", "not base64", ""] {
+        let (status, _) = api
+            .call("POST", "uploaded_media/", json!({"data": wrong}))
+            .await;
+        assert_eq!(status, 400, "{wrong}");
+    }
+    for unknown in ["x", "00000000-0000-0000-0000-000000000000"] {
+        let (status, _) = api
+            .send(None, "GET", &format!("/uploaded_media/{unknown}"), Value::Null)
+            .await;
+        assert_eq!(status, 404);
+    }
+}
+
+#[tokio::test]
 async fn templates_and_variables() {
     let api = Api::start().await;
     let own = json!({"template_name": "Ours", "variables": [{"id": "E", "default": {"kind": "EventsNode", "event": "x"}}],
@@ -1138,6 +1248,30 @@ async fn search_and_home() {
     assert_eq!(home["recent_insights"][0]["id"], insight["id"]);
     assert_eq!(home["favorite_insights"][0]["id"], insight["id"]);
     assert_eq!(home["dashboards"][0]["name"], "Plans");
+    // Only for the caller. The project has a dashboard for all others.
+    assert_eq!(home["own_dashboard"], dashboard["id"]);
+    assert_eq!(home["project_dashboard"], Value::Null);
+    let general = api
+        .ok("POST", "dashboards/", json!({"name": "General"}))
+        .await;
+    let home = api
+        .ok("PATCH", "home/", json!({"project_dashboard": general["id"]}))
+        .await;
+    assert_eq!(home["primary_dashboard"], dashboard["id"]);
+    let home = api
+        .ok("PATCH", "home/", json!({"use_project": true}))
+        .await;
+    assert_eq!(home["primary_dashboard"], general["id"]);
+    let home = api
+        .ok("PATCH", "home/", json!({"primary_dashboard": null}))
+        .await;
+    assert_eq!(home["primary_dashboard"], Value::Null, "wants none");
+    for wrong in [json!(1), json!("x")] {
+        let body = json!({"primary_dashboard": wrong});
+        assert_eq!(api.call("PATCH", "home/", body).await.0, 400);
+    }
+    let own = json!({"primary_dashboard": dashboard["id"], "project_dashboard": null});
+    api.ok("PATCH", "home/", own).await;
     api.ok(
         "DELETE",
         &format!("dashboards/{}/", dashboard["id"]),
