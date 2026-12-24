@@ -15,6 +15,9 @@ CREATE INDEX destination_masks_until ON destination_masks (until);
 
 -- NULL for those that were made before this, and for events of the server itself.
 ALTER TABLE destination_deliveries ADD COLUMN distinct_id text;
+-- To find those of a person who is erased. Empty at first, so it is made at once.
+CREATE INDEX destination_deliveries_person ON destination_deliveries (distinct_id)
+    WHERE distinct_id IS NOT NULL;
 
 -- Deliveries are deleted after 7 days. Their numbers stay here, in hours of UTC. What is
 -- still in `destination_deliveries` is not in here.

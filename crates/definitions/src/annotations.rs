@@ -206,7 +206,7 @@ pub struct AnnotationChange {
     #[schema(value_type = Option<String>)]
     emoji: Option<Option<String>>,
     hidden_in_user_interface: Option<bool>,
-    /// True deletes the note. For a day, false brings it back.
+    /// True deletes the note. For 30 days, false brings it back.
     deleted: Option<bool>,
 }
 
@@ -403,14 +403,6 @@ async fn remove(db: &mut PgConnection, access: &TeamAccess, id: i64) -> Result<(
         .bind(access.team.organization_id)
         .execute(&mut *db)
         .await?;
-    // Those that nobody has wanted back.
-    sqlx::query(
-        "DELETE FROM annotations
-         WHERE organization_id = $1 AND deleted_at < now() - interval '1 day'",
-    )
-    .bind(access.team.organization_id)
-    .execute(&mut *db)
-    .await?;
     log(db, access, id, "deleted").await
 }
 

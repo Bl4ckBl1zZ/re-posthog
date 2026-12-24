@@ -788,8 +788,8 @@ pub async fn join_projects(
 }
 
 impl Accounts {
-    /// Tells the others who can see the new member, unless they turned these mails off. In the
-    /// background.
+    /// Tells the others who can see the new member and have switched these mails on for this
+    /// organization. In the background.
     pub fn tell_of_new_member(self: &Arc<Self>, organization: Uuid, user: i64) {
         if self.mailer.is_none() {
             return;
@@ -825,8 +825,7 @@ impl Accounts {
                  AND (m.level >= 8 OR o.members_can_see_org_members)
                  AND address_allowed(u.email, o.allowed_domains)
                  AND u.email_verified_at IS NOT NULL
-                 AND NOT coalesce(u.settings #> '{notifications,member_joined_off}', '[]')
-                     @> to_jsonb($1::text)
+                 AND u.settings #> '{notifications,member_joined}' @> to_jsonb($1::text)
              ORDER BY m.level DESC, m.joined_at LIMIT $3",
         )
         .bind(organization)

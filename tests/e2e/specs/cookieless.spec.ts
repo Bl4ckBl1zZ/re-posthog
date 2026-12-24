@@ -39,16 +39,16 @@ test("visitors without cookies are counted once somebody allows it", async ({ pa
     await visit(120, ["/before"]);
     await expect(async () => {
       await page.goto(`/project/${data.team.id}/data-management/ingestion-warnings`);
-      await expect(page.getByRole("article", { name: "Cookieless tracking is off" })).toBeVisible({ timeout: 2000 });
+      await expect(page.getByRole("row", { name: /Cookieless tracking is off/ })).toBeVisible({ timeout: 2000 });
     }).toPass({ timeout: 40_000 });
     expect(await data.api.events(data.team)).toEqual([]);
     await shot("cookieless-warning");
 
+    await page.getByRole("row", { name: /Cookieless tracking is off/ }).getByRole("button", { name: "Show details" }).click();
     await page.getByRole("link", { name: "Open the settings" }).click();
     const allow = page.getByRole("switch", { name: /Count visitors without cookies/ });
     await expect(allow).not.toBeChecked();
     await allow.click();
-    await page.getByRole("button", { name: "Save changes" }).last().click();
     await expect(page.getByText("Project settings saved")).toBeVisible();
     await shot("cookieless-setting");
     await page.reload();

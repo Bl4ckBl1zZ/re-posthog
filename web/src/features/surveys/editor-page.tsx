@@ -26,6 +26,13 @@ function useEditorChoice(search: EditorSearch): [Editor, (next: Editor) => void]
   return [search.editor ?? (isFull ? 'full' : 'guided'), (next) => setFull(next === 'full')]
 }
 
+/** Only for those who get this flag, or this variant of it. */
+const forFlag = (draft: Draft, flag: number, variant: string | undefined): Draft => ({
+  ...draft,
+  linked_flag_id: flag,
+  conditions: { ...draft.conditions, ...(variant !== undefined && { linkedFlagVariant: variant }) },
+})
+
 const newRoute = getRouteApi('/signed-in/project/$teamId/surveys/new')
 
 export function NewSurveyPage() {
@@ -44,13 +51,15 @@ export function NewSurveyPage() {
           rememberEditor(next)
           void navigate({ search: (before) => ({ ...before, editor: next }), replace: true })
         }}
-        onPick={(id) => void navigate({ search: { template: id, editor, step: undefined } })}
+        onPick={(id) => void navigate({ search: (before) => ({ ...before, template: id, editor, step: undefined }) })}
       />
     )
   }
   // The look of new surveys. Without an answer the usual one does it as well.
   if (settings.isPending || others.isPending) return <LoadingState />
-  const draft = draftOf(template, settings.data?.look)
+  const usual = draftOf(template, settings.data?.look)
+  // A hosted page is for everybody who has its address.
+  const draft = search.flag !== undefined && usual.type !== 'external_survey' ? forFlag(usual, search.flag, search.variant) : usual
   const name = freeName(draft.name, (others.data ?? []).map((survey) => survey.name))
   return (
     <SurveyEditor
@@ -64,7 +73,7 @@ export function NewSurveyPage() {
         void navigate({ search: (before) => ({ ...before, editor: next }), replace: true })
       }}
       onStep={(step) => void navigate({ search: (before) => ({ ...before, step }), replace: true })}
-      onBack={() => void navigate({ search: { template: undefined, editor, step: undefined } })}
+      onBack={() => void navigate({ search: (before) => ({ ...before, template: undefined, editor, step: undefined }) })}
     />
   )
 }

@@ -36,6 +36,9 @@ const pictures = (page: Page) =>
     });
   });
 
+/** Everything that the inspector can show, and no recording that follows by itself. */
+const CHOICES = JSON.stringify({ isDev: true, autoplay: null, console: ["info", "warn", "error"], network: ["fetch", "doc", "js", "css", "img", "other"] });
+
 test("recordings of phones are stored, found and played @slow", async ({ page, data, shot }) => {
   // Uploads wait up to 30 s for others, to share a file.
   test.setTimeout(150_000);
@@ -67,10 +70,15 @@ test("recordings of phones are stored, found and played @slow", async ({ page, d
   }).toPass({ timeout: 60_000 });
 
   const replay = `/project/${data.team.id}/replay`;
+  await page.addInitScript((choices) => localStorage.setItem("replay preferences", choices), CHOICES);
+  /** A recording plays by itself. This stops it at a moment. */
   const at = async (session: string, milliseconds: number) => {
-    await page.goto(`${replay}/${session}?at=${new Date(start + milliseconds).toISOString()}`);
+    await page.goto(`${replay}/${session}`);
     await expect(page.locator('iframe[title="Recorded page"]')).toBeVisible();
+    await page.getByRole("button", { name: "Pause (space)" }).click();
+    await page.getByRole("slider", { name: "Position" }).fill(String(milliseconds));
   };
+  const inspector = page.getByRole("complementary", { name: "Dev mode" });
   const shows = (wanted: string[]) => expect.poll(() => pictures(page), { timeout: 15_000 }).toEqual(wanted);
   const recorded = page.frameLocator('iframe[title="Recorded page"]');
   const phone = "0,0,360,800";
@@ -81,10 +89,8 @@ test("recordings of phones are stored, found and played @slow", async ({ page, d
     await at(android, 3000);
     await shows([`${BLUE} at ${phone}`]);
     await expect(recorded.getByText("Keyboard")).toBeVisible();
-    await page.getByRole("tab", { name: /Console/ }).click();
-    await expect(page.getByRole("button", { name: /Basket: The basket is broken/ })).toHaveCount(1);
-    await page.getByRole("tab", { name: /Network/ }).click();
-    await expect(page.getByRole("button", { name: /503.*\/basket/ })).toHaveCount(1);
+    await expect(inspector.getByRole("button", { name: /Basket: The basket is broken/ })).toHaveCount(1);
+    await expect(inspector.getByRole("button", { name: /503.*\/basket/ })).toHaveCount(1);
     // The window before is gone, not just covered.
     await at(android, 5000);
     await shows([`${GREEN} at ${phone}`]);
@@ -97,7 +103,7 @@ test("recordings of phones are stored, found and played @slow", async ({ page, d
   await test.step("a touch is shown while it plays", async () => {
     await at(android, 0);
     const touched = page.waitForFunction(() => document.querySelector(".replayer-mouse.touch-active") !== null, undefined, { polling: "raf", timeout: 15_000 });
-    await page.getByRole("button", { name: "Play", exact: true }).click();
+    await page.getByRole("button", { name: "Play (space)" }).click();
     await touched;
     // All the changes one after the other, not by a jump.
     await shows([`${GREEN} at ${phone}`, `dark at ${phone}`, `${BLUE} at 40,300,280,200`]);
@@ -113,16 +119,24 @@ test("recordings of phones are stored, found and played @slow", async ({ page, d
   await test.step("ios", async () => {
     await at(ios, 500);
     await shows([`${RED} at 0,0,390,844`]);
-    await page.getByRole("tab", { name: /Console/ }).click();
-    await expect(page.getByRole("button", { name: /The basket is broken/ })).toHaveCount(1);
+    await expect(inspector.getByRole("button", { name: /The basket is broken/ })).toHaveCount(1);
     await at(ios, 5000);
     await shows([`${GREEN} at 0,0,390,844`, `${BLUE} at 40,300,310,200`]);
     await shot("replay-ios");
   });
 
   await test.step("found by what the console says", async () => {
-    await page.goto(`${replay}?console=basket+is+broken`);
-    for (const session of [android, ios]) await expect(page.locator(`a[href*="${session}"]`).first()).toBeVisible();
-    await expect(page.locator(`a[href*="${flutter}"]`)).toHaveCount(0);
+    // Short visits are hidden if nobody says how long they have to be.
+    await page.goto(`${replay}?console=basket+is+broken&min=0`);
+    const rows = page.getByRole("region", { name: "Recordings: rows" }).getByRole("listitem");
+    await expect(rows).toHaveCount(2);
+    const opened = new Set<string | null>();
+    for (const row of await rows.all()) {
+      await row.getByRole("button").last().click();
+      await expect(row).toHaveAttribute("aria-current", "true");
+      await expect(page).toHaveURL(/sessionRecordingId=/);
+      opened.add(new URL(page.url()).searchParams.get("sessionRecordingId"));
+    }
+    expect(opened).toEqual(new Set([android, ios]));
   });
 });

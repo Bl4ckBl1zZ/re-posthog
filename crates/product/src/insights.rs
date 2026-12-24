@@ -119,7 +119,8 @@ struct ListQuery {
     order: Option<String>,
 }
 
-/// What the page of logs writes as the description of an insight that belongs to an alert there.
+/// How the description of an insight begins that was made for an alert on logs. The alert itself says it too, but it
+/// may be gone, and one that was moved from PostHog does not have it.
 const FOR_LOG_ALERT: &str = "Made for an alert on logs.";
 
 /// For parameters that are on by being there.
@@ -227,7 +228,8 @@ async fn list(
             AND ($11::bigint[] IS NULL OR NOT EXISTS (SELECT FROM unnest($11) wanted
                 WHERE NOT EXISTS (SELECT FROM dashboard_tiles t
                     WHERE t.dashboard_id = wanted AND t.insight_id = i.id)))
-            AND (NOT $14 OR i.description IS DISTINCT FROM $15)
+            AND (NOT $14 OR NOT (starts_with(i.description, $15) OR EXISTS (SELECT FROM alerts a
+                WHERE a.insight_id = i.id AND a.team_id = i.team_id AND a.config ? 'logs')))
          ORDER BY {order}, i.id DESC LIMIT $12 OFFSET $13",
         insight_json!()
     );

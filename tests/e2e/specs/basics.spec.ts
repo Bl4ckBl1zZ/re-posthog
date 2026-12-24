@@ -49,20 +49,24 @@ test("new events show in the live view", async ({ page, data, shot }) => {
 
 test("a key made in the settings works until it is deleted", async ({ page, data, playwright, baseURL }) => {
   await page.goto(`/project/${data.team.id}/settings/api-keys`);
-  await page.getByRole("button", { name: "New key" }).first().click();
+  await page.getByRole("button", { name: "Create personal API key" }).first().click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("Name").fill("Script");
-  await dialog.getByRole("button", { name: /create/i }).click();
+  await dialog.getByLabel("Label").fill("Script");
+  // A new key can do nothing until somebody chooses it.
+  await dialog.getByRole("combobox", { name: "Preset" }).click();
+  await page.getByRole("option", { name: "All access" }).click();
+  await dialog.getByRole("button", { name: "Create key" }).click();
   const key = (await page.getByRole("dialog").getByText(/phx_\w+/).first().textContent())?.match(/phx_\w+/)?.[0];
   expect(key).toBeTruthy();
   // Without the cookies of the page.
   const script = await playwright.request.newContext({ baseURL, extraHTTPHeaders: { authorization: `Bearer ${key}` } });
   expect((await script.get("/api/users/@me/")).status()).toBeLessThan(404);
-  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "I have copied it" }).click();
   await page.reload();
-  await page.getByRole("button", { name: "Delete Script" }).click();
+  await page.getByRole("button", { name: "Actions for Script" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
   await page.getByRole("dialog").or(page.getByRole("alertdialog")).getByRole("button", { name: /delete/i }).click();
-  await expect(page.getByText("Script", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Script", exact: true })).toHaveCount(0);
   expect((await script.get("/api/users/@me/")).status()).toBe(401);
   await script.dispose();
 });
@@ -73,7 +77,7 @@ test("settings are kept", async ({ page, data }) => {
   await expect(name).toHaveValue("Shop");
   await name.fill("Corner shop");
   await page.getByRole("button", { name: "Rename project" }).click();
-  await expect(page.getByRole("button", { name: /Change project/ })).toContainText("Corner shop");
+  await expect(page.getByRole("button", { name: /Corner shop/ }).first()).toBeVisible();
   await page.reload();
   await expect(name).toHaveValue("Corner shop");
 });

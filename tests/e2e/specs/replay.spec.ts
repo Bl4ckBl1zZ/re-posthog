@@ -105,10 +105,14 @@ test("a visit is recorded, played, found, shared and deleted @slow", async ({ pa
   const outside: string[] = [];
   const watch = (one: typeof page) => one.context().route("https://outside.example/**", (route) => (outside.push(route.request().url()), route.abort()));
   await watch(page);
+  // All that the inspector can show, and no recording that follows by itself.
+  const choices = { isDev: true, autoplay: null, console: ["info", "warn", "error"], network: ["fetch", "doc", "js", "css", "img", "other"] };
+  await page.addInitScript((text) => localStorage.setItem("replay preferences", text), JSON.stringify(choices));
   const replay = `/project/${data.team.id}/replay`;
   const recorded = page.frameLocator('iframe[title="Recorded page"]');
 
   await test.step("play", async () => {
+    // It plays by itself.
     await page.goto(`${replay}/${session}`);
     await expect(recorded.getByRole("heading", { name: "First tab" })).toBeVisible();
     // It is there for a second only, so every frame is looked at.
@@ -117,7 +121,6 @@ test("a visit is recorded, played, found, shared and deleted @slow", async ({ pa
       undefined,
       { timeout: 20_000 },
     );
-    await page.getByRole("button", { name: "Play", exact: true }).click();
     await expect(recorded.getByText("Clicked 1")).toBeVisible({ timeout: 10_000 });
     await expect(recorded.locator("#name")).toHaveValue("***********");
     await expect(recorded.locator("#pin")).toHaveValue("********");
@@ -128,32 +131,38 @@ test("a visit is recorded, played, found, shared and deleted @slow", async ({ pa
     await seen;
     await page.getByLabel("Speed").selectOption("4");
     await expect(recorded.getByText("Clicked 2")).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByRole("button", { name: "Play again" })).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole("button", { name: "Play again (space)" })).toBeVisible({ timeout: 15_000 });
     await shot("replay-real", { phone: false });
 
     await page.goto(`${replay}/${session}?at=${new Date(inSecond + 1000).toISOString()}`);
     await expect(recorded.getByRole("heading", { name: "Second tab" })).toBeVisible();
     await expect(recorded.getByText("Clicked 1")).toBeVisible();
+    await page.getByRole("button", { name: /^(Pause|Play again) \(space\)$/ }).click();
   });
 
   await test.step("events, console and network", async () => {
-    await expect(page.getByRole("button", { name: /Page view/ }).first()).toBeVisible();
-    await page.getByRole("tab", { name: /Console/ }).click();
-    await page.getByLabel("Search in console").fill("BASKET is broken 2");
-    const line = page.getByRole("button", { name: /The basket is broken 2/ });
+    const inspector = page.getByRole("complementary", { name: "Dev mode" });
+    const search = inspector.getByLabel("Search in what happened");
+    await search.fill("$pageview");
+    await expect(inspector.getByRole("button", { name: /Pageview/ }).first()).toBeVisible();
+    await search.fill("BASKET is broken 2");
+    const line = inspector.getByRole("button", { name: /The basket is broken 2/ });
     await expect(line).toHaveCount(1);
     await line.click();
     await expect(recorded.getByRole("heading", { name: "First tab" })).toBeVisible();
-    await page.getByRole("tab", { name: /Network/ }).click();
-    await expect(page.getByRole("button", { name: /503.*\/basket\?clicks=1/ }).first()).toBeVisible();
+    await search.fill("/basket?clicks=1");
+    await expect(inspector.getByRole("button", { name: /503.*\/basket\?clicks=1/ }).first()).toBeVisible();
   });
 
   await test.step("find", async () => {
-    await page.goto(`${replay}?console=basket+is+broken`);
-    await expect(page.locator(`a[href*="${session}"]`).first()).toBeVisible();
-    await page.goto(`${replay}?console=nothing+like+this`);
+    const rows = page.getByRole("region", { name: "Recordings: rows" }).getByRole("listitem");
+    await page.goto(`${replay}?console=basket+is+broken&min=0`);
+    await expect(rows).toHaveCount(1);
+    await rows.getByRole("button").last().click();
+    await expect(page).toHaveURL(new RegExp(`sessionRecordingId=${session}`));
+    await page.goto(`${replay}?console=nothing+like+this&min=0`);
     await expect(page.getByText("No recording fits")).toBeVisible();
-    await expect(page.locator(`a[href*="${session}"]`)).toHaveCount(0);
+    await expect(rows).toHaveCount(0);
   });
 
   const stranger = await browser.newContext({ baseURL: api });
@@ -162,8 +171,9 @@ test("a visit is recorded, played, found, shared and deleted @slow", async ({ pa
   await test.step("share", async () => {
     await page.goto(`${replay}/${session}`);
     await page.getByRole("button", { name: "Share", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Share public link" }).click();
     await page.getByRole("switch", { name: "Share with a link" }).click();
-    const text = await page.getByText(/\/shared\/\w+/).first().textContent();
+    const text = await page.getByTitle(/\/shared\/\w+/).first().getAttribute("title");
     await shared.goto(text?.match(/\/shared\/\w+/)?.[0] ?? "");
     await expect(shared.frameLocator('iframe[title="Recorded page"]').getByRole("heading", { name: "First tab" })).toBeVisible();
     await expect(shared.getByRole("button", { name: /The basket is broken 1/ }).first()).toBeVisible();
@@ -173,8 +183,9 @@ test("a visit is recorded, played, found, shared and deleted @slow", async ({ pa
 
   await test.step("delete", async () => {
     await page.goto(`${replay}/${session}`);
-    await page.getByRole("button", { name: "Delete", exact: true }).click();
-    await page.getByRole("button", { name: "Delete recording" }).click();
+    await page.getByRole("button", { name: "More actions" }).click();
+    await page.getByRole("menuitem", { name: "Delete recording" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Delete recording" }).click();
     await expect(page).toHaveURL(new RegExp(`${replay}(\\?|$)`));
     await page.goto(`${replay}/${session}`);
     await expect(page.getByRole("heading", { name: "This recording does not exist" })).toBeVisible();

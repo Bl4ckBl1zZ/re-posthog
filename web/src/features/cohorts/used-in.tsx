@@ -1,7 +1,7 @@
-import { type LinkProps, Link } from '@tanstack/react-router'
 import { ChevronRight } from 'lucide-react'
 
 import { useTeamId } from '@/app/session'
+import { AppLink } from '@/components/app-link'
 import { TEXT_LINK } from '@/features/auth/layout'
 import { plural } from '@/lib/format'
 
@@ -21,7 +21,7 @@ export function sectionsOf(usage: Usage): Section[] {
     { ...usage.insights, title: 'Insights', noun: 'insight', path: ({ id, short_id }, team) => `/project/${team}/insights/${short_id ?? id}` },
     { ...usage.cohorts, title: 'Cohorts', noun: 'cohort', path: ({ id }, team) => `/project/${team}/cohorts/${id}` },
     // Each environment has its own setting.
-    { ...usage.test_account_filters, title: 'Filter out internal and test users', noun: 'environment', path: ({ id }) => `/project/${id}/settings/filters` },
+    { ...usage.test_account_filters, title: 'Filter out internal and test users', noun: 'environment', path: ({ id }) => `/project/${id}/settings/project#internal-user-filtering` },
   ]
   return sections.filter(({ total }) => total > 0)
 }
@@ -39,9 +39,9 @@ export function UsedInList({ sections }: { sections: Section[] }) {
           <ul className="list-disc pl-4">
             {results.map((use) => (
               <li key={use.id} className="wrap-anywhere">
-                <Link {...({ to: path(use, teamId) } as unknown as LinkProps)} className={TEXT_LINK}>
+                <AppLink href={path(use, teamId)} className={TEXT_LINK}>
                   {use.name || 'Untitled'}
-                </Link>
+                </AppLink>
               </li>
             ))}
           </ul>

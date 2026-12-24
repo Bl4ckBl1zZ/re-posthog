@@ -42,6 +42,7 @@ impl TagsAction {
 
 /// Whatever is left out stays.
 #[derive(Debug, Deserialize, ToSchema)]
+#[schema(as = DefinitionsChange)]
 pub struct BulkChange {
     /// At most 500.
     ids: Vec<Uuid>,

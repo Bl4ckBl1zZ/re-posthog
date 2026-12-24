@@ -1,4 +1,4 @@
-import { createRoute, lazyRouteComponent, notFound } from '@tanstack/react-router'
+import { createRoute, lazyRouteComponent, notFound, redirect } from '@tanstack/react-router'
 
 import { projectRoute, rootRoute } from '@/app/routes'
 import { searchFlag, searchJson, searchNumber, searchOneOf, searchText } from '@/lib/search'
@@ -83,6 +83,15 @@ const list = createRoute({
   component: lazyRouteComponent(() => import('./dashboards-page'), 'DashboardsPage'),
 })
 
+/** An address of PostHog. In `redirects.ts` it would come after the page of one dashboard, which takes any name. */
+const templates = createRoute({
+  getParentRoute: () => projectRoute,
+  path: 'dashboard/templates',
+  beforeLoad: ({ params }) => {
+    throw redirect({ to: '/project/$teamId/dashboard', params, search: { templates: true }, replace: true })
+  },
+})
+
 const one = createRoute({
   getParentRoute: () => projectRoute,
   path: 'dashboard/$dashboardId',
@@ -111,7 +120,7 @@ const one = createRoute({
   component: lazyRouteComponent(() => import('./dashboard-page'), 'DashboardPage'),
 })
 
-export const routes = [home, list, one] as const
+export const routes = [home, list, templates, one] as const
 
 const sharedPage = lazyRouteComponent(() => import('./shared-page'), 'SharedPage')
 const shared = createRoute({ getParentRoute: () => rootRoute, path: '/shared/$token', component: sharedPage })

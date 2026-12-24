@@ -27,6 +27,22 @@ const trends = (event: string, more = {}) => ({
   source: { kind: "TrendsQuery", series: [{ kind: "EventsNode", event, name: event, math: "dau" }], interval: "day", dateRange: { date_from: "-30d" }, ...more },
 });
 
+/** The panel at the right has what is done less often. It stays open for the next page. */
+async function inPanel(page: Page, name: string) {
+  const open = page.getByRole("button", { name: "Open the panel with actions and details" });
+  const action = page.getByRole("button", { name, exact: true });
+  await expect(open.or(action).first()).toBeVisible();
+  if (await open.isVisible()) await open.click();
+  await action.click();
+}
+
+/** Makes a tile one row taller. That saves itself. */
+async function makeTaller(page: Page, name: string) {
+  await page.getByRole("button", { name: `Options of ${name}` }).click();
+  await page.getByRole("menuitem", { name: "Size and place" }).click();
+  await page.getByRole("menuitem", { name: "Taller" }).click();
+}
+
 async function make(page: Page, team: number | string) {
   await page.goto(`/project/${team}/home`);
   await expect(heading(page, "Home")).toBeVisible();
@@ -50,8 +66,7 @@ test("a dashboard from a template shows the events", async ({ page, data, shot }
   const failed = failuresOf(page);
   await page.goto(`/project/${data.team.id}/dashboard`);
   await page.getByRole("button", { name: "New dashboard" }).first().click();
-  await page.getByRole("radio", { name: "Website traffic" }).click();
-  await page.getByRole("button", { name: "Create dashboard" }).click();
+  await page.getByRole("dialog", { name: "Create a dashboard" }).getByRole("button", { name: "Website traffic" }).click();
   await expect(heading(page, "Website traffic")).toBeVisible();
   // 40 shoppers, each with visits in the last two weeks.
   await expect(heading(page, "Page views", 2)).toBeVisible();
@@ -78,8 +93,8 @@ test("filters, text, layout and people of a dashboard", async ({ page, data, sho
   // A filter for everybody: only the pro plan, which are the buyers.
   const filters = { properties: [{ key: "plan", type: "person", operator: "exact", value: ["pro"] }] };
   await page.goto(`/project/${data.team.id}/dashboard/${dashboard.id}?filters=${encodeURIComponent(JSON.stringify(filters))}`);
-  await page.getByRole("button", { name: "Save for everybody" }).click();
-  await expect(page.getByRole("button", { name: "Save for everybody" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Save filters" }).click();
+  await expect(page.getByRole("button", { name: "Save filters" })).toHaveCount(0);
   await page.reload();
   await expect(page.getByRole("button", { name: "Filters (1)" })).toBeVisible();
 
@@ -104,16 +119,12 @@ test("filters, text, layout and people of a dashboard", async ({ page, data, sho
 
   await page.getByRole("button", { name: "Add", exact: true }).click();
   await page.getByRole("menuitem", { name: "Text" }).click();
-  await page.getByLabel("Text", { exact: true }).fill("## Goals");
+  await page.getByRole("dialog", { name: "Add text" }).getByRole("textbox", { name: "Text" }).fill("## Goals");
   await page.getByRole("button", { name: "Add text" }).click();
   await expect(heading(page, "Goals", 2)).toBeVisible();
-  await page.getByRole("button", { name: "Arrange" }).click();
-  await page.getByRole("button", { name: "Options of Visitors" }).click();
-  await page.getByRole("menuitem", { name: "Taller" }).click();
-  await page.getByRole("button", { name: "Save layout" }).click();
-  await expect(page.getByRole("button", { name: "Arrange" })).toBeVisible();
-  const saved = await (await page.request.get(`/api/projects/${data.team.id}/dashboards/${dashboard.id}/?basic=true`)).json();
-  expect(saved.tiles.find((tile: any) => tile.insight?.name === "Visitors").layouts.sm.h).toBe(5);
+  await makeTaller(page, "Visitors");
+  const saved = async () => (await (await page.request.get(`/api/projects/${data.team.id}/dashboards/${dashboard.id}/?basic=true`)).json()).tiles;
+  await expect.poll(async () => (await saved()).find((tile: any) => tile.insight?.name === "Visitors").layouts.sm.h).toBe(5);
   await page.reload();
   await expect(heading(page, "Goals", 2)).toBeVisible();
   expect(failed).toEqual([]);
@@ -132,15 +143,15 @@ test("one breakdown for all insights of a dashboard", async ({ page, data, brows
   await page.getByRole("button", { name: "Add breakdown" }).click();
   await expect(page.locator("input:focus")).toBeVisible();
   await page.keyboard.type("$browser");
-  await page.getByRole("option", { name: "$browser", exact: true }).first().click(); // Of the event, not of the person.
+  await page.getByRole("option", { name: "Browser", exact: true }).first().click(); // Of the event, not of the person.
   await page.keyboard.press("Escape");
   for (const name of ["Chrome", "Firefox", "Safari"]) await expect(tile(page, "Visitors")).toContainText(name);
-  await page.getByRole("button", { name: "Save for everybody" }).click();
-  await expect(page.getByRole("button", { name: "Save for everybody" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Save filters" }).click();
+  await expect(page.getByRole("button", { name: "Save filters" })).toHaveCount(0);
   const saved = await (await page.request.get(`/api/projects/${team}/dashboards/${dashboard.id}/?basic=true`)).json();
   expect(saved.filters).toEqual({ breakdown_filter: { breakdown: "$browser", breakdown_type: "event" } });
   await page.reload();
-  await expect(page.getByRole("button", { name: "Breakdown by $browser" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Breakdown by Browser" })).toBeVisible();
   await expect(tile(page, "Visitors")).toContainText("Firefox");
   // One number cannot show all of them, and says so.
   await expect(tile(page, "Buyers")).toContainText(/Only (Chrome|Firefox|Safari), the first of 3 values/);
@@ -213,7 +224,7 @@ test("a shared link shows the dashboard and nothing else", async ({ page, data, 
 
   // Without its last password nobody gets in, until somebody lets everyone in.
   await page.reload();
-  await page.getByRole("button", { name: "Share", exact: true }).click();
+  await page.getByRole("button", { name: /^Sharing/ }).click();
   await page.getByRole("button", { name: /^Remove password/ }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Remove password" }).click();
   await expect(page.getByText(/Nobody can open the link now/)).toBeVisible();
@@ -251,14 +262,13 @@ test("quick filters and colours of a dashboard", async ({ page, data, browser, b
   await expect(visits).toContainText("Firefox");
 
   // A quick filter with one choice, made on the page.
-  await page.getByRole("button", { name: "More" }).click();
-  await page.getByRole("menuitem", { name: "Quick filters" }).click();
+  await inPanel(page, "Quick filters");
   await page.getByRole("button", { name: "New quick filter" }).click();
   await page.getByRole("textbox", { name: "Name", exact: true }).fill("Browser");
   await page.getByRole("combobox", { name: /^Property/ }).click();
   await expect(page.locator("input:focus")).toBeVisible();
   await page.keyboard.type("$browser");
-  await page.getByRole("option", { name: "$browser", exact: true }).click();
+  await page.getByRole("option", { name: "Browser", exact: true }).first().click();
   await page.getByRole("textbox", { name: "Name of choice 1" }).fill("Only Chrome");
   await page.getByRole("textbox", { name: "Value of choice 1" }).fill("Chrome");
   await page.getByRole("button", { name: "Save filter" }).click();
@@ -280,8 +290,7 @@ test("quick filters and colours of a dashboard", async ({ page, data, browser, b
   await expect(visits).toContainText("Firefox");
 
   // One colour for Chrome, on all tiles.
-  await page.getByRole("button", { name: "More" }).click();
-  await page.getByRole("menuitem", { name: "Colours" }).click();
+  await inPanel(page, "Customize colours");
   await page.getByRole("button", { name: "Colour of Chrome" }).click();
   await page.getByRole("menuitem", { name: "Red" }).click();
   await shot("dashboard-colours-dialog");
@@ -317,10 +326,9 @@ test("the home page and the search", async ({ page, data, shot }) => {
   const { dashboard } = await make(page, data.team.id);
   const failed = failuresOf(page);
   await page.goto(`/project/${data.team.id}/dashboard/${dashboard.id}`);
-  await page.getByRole("button", { name: "More" }).click();
-  await page.getByRole("menuitem", { name: "Show on the home page" }).click();
-  await expect(page.getByText("This dashboard is now on the home page")).toBeVisible();
-  await page.goto(`/project/${data.team.id}`);
+  await inPanel(page, "Set as homepage of the project");
+  await expect(page.getByRole("button", { name: "No longer the homepage of the project" })).toBeVisible();
+  await page.goto(`/project/${data.team.id}/home`);
   await expect(heading(page, "Shop today", 2)).toBeVisible();
   await expect(page.getByRole("cell", { name: "Firefox" })).toBeVisible();
   await shot("home");
@@ -358,17 +366,14 @@ test("groups, buttons and widgets of a dashboard", async ({ page, data, browser,
   await shot("dashboard-groups");
 
   // A tile that gets taller moves the groups below it.
-  await page.getByRole("button", { name: "Arrange" }).click();
-  await page.getByRole("button", { name: "Options of Visitors" }).click();
-  await page.getByRole("menuitem", { name: "Taller" }).click();
-  await page.getByRole("button", { name: "Save layout" }).click();
-  await expect(page.getByRole("button", { name: "Arrange" })).toBeVisible();
-  const saved = await (await page.request.get(`/api/projects/${team}/dashboards/${board.id}/?basic=true`)).json();
-  expect(saved.tiles.find((tile: any) => tile.insight?.name === "Buyers").layouts.sm.y).toBe(6);
+  await makeTaller(page, "Visitors");
+  const saved = async () => (await (await page.request.get(`/api/projects/${team}/dashboards/${board.id}/?basic=true`)).json()).tiles;
+  await expect.poll(async () => (await saved()).find((tile: any) => tile.insight?.name === "Buyers").layouts.sm.y).toBe(6);
 
-  await page.getByRole("button", { name: "More" }).click();
-  await page.getByRole("menuitem", { name: "Show groups as tabs" }).click();
-  await expect(page.getByRole("tab")).toHaveText(["Traffic", "Money", "Other tiles"]);
+  await page.getByRole("button", { name: "Customize" }).click();
+  await page.getByRole("radio", { name: "Tabs" }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("tablist", { name: "Groups of tiles" }).getByRole("tab")).toHaveText(["Traffic", "Money", "Other tiles"]);
   await page.getByRole("tab", { name: "Money" }).click();
   await expect(heading(page, "Buyers", 2)).toBeVisible();
   await expect(heading(page, "Visitors", 2)).toHaveCount(0);
@@ -474,14 +479,19 @@ test("widgets of a moved dashboard show their lists @slow", async ({ page, data,
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByRole("table", { name: "Newer" }).getByRole("link")).toHaveText([/watcher-2/, /watcher-3/, /watcher-1/]);
   await page.getByRole("button", { name: "Add", exact: true }).click();
-  await page.getByRole("menuitem", { name: "List of recordings, errors and more" }).click();
-  await page.getByRole("combobox", { name: "List", exact: true }).click();
-  await page.getByRole("option", { name: /^Top issues/ }).click();
+  await page.getByRole("menuitem", { name: "Widget" }).click();
+  await page.getByRole("dialog", { name: "Add widgets" }).getByRole("checkbox", { name: "Top issues" }).click();
+  await page.getByRole("button", { name: "Add widget", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Add widgets" })).toHaveCount(0);
+  // There is one with this name already. The new one is at the end.
+  await expect(page.getByRole("button", { name: "Options of Top issues" })).toHaveCount(2);
+  await page.getByRole("button", { name: "Options of Top issues" }).last().click();
+  await page.getByRole("menuitem", { name: "Edit settings" }).click();
   await page.getByRole("textbox", { name: "Name" }).fill("By severity");
   await page.getByRole("combobox", { name: "Sort by" }).click();
   await page.getByRole("option", { name: "Severity" }).click();
-  await page.getByRole("button", { name: "Add list" }).click();
-  // It is at the end, and gets its list once it is in sight.
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  // It gets its list once it is in sight.
   await heading(page, "By severity", 2).scrollIntoViewIfNeeded();
   await expect(page.getByRole("table", { name: "By severity" }).getByRole("link")).toHaveCount(2);
   expect(failed).toEqual([]);
@@ -508,9 +518,10 @@ test("several dashboards are deleted from the list", async ({ page, data }) => {
   await send(page, team, "POST", "dashboards/", { name: "Also visitors", tiles: [{ insight: insights[0]?.id }] });
   await send(page, team, "POST", "dashboards/", { name: "Stays", tiles: [{ insight: insights[1]?.id }] });
   await page.goto(`/project/${team}/dashboard`);
-  await page.getByRole("checkbox", { name: "Select Shop today" }).check();
-  await page.getByRole("checkbox", { name: "Select Also visitors" }).check();
-  await page.getByRole("group", { name: "Selected dashboards" }).getByRole("button", { name: "Delete" }).click();
+  for (const name of ["Shop today", "Also visitors"]) {
+    await page.getByRole("row").filter({ has: page.getByRole("link", { name, exact: true }) }).getByRole("checkbox", { name: "Select this row" }).click();
+  }
+  await page.getByRole("group", { name: "Selected rows" }).getByRole("button", { name: "Delete selected" }).click();
   const dialog = page.getByRole("alertdialog", { name: "Delete 2 dashboards?" });
   await dialog.getByRole("combobox", { name: "Insights on them" }).click();
   await page.getByRole("option", { name: "Delete insights that are on no other dashboard" }).click();

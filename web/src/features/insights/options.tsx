@@ -20,7 +20,6 @@ import {
   isTotal,
   type LifecycleFilter,
   movingAverageOf,
-  PIE_OPTIONS,
   type RetentionFilter,
   type StickinessFilter,
   type TrendsFilter,

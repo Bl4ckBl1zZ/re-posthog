@@ -1006,12 +1006,14 @@ async fn archived(
 }
 
 /// Brings back what was archived last under this name, with all its versions. Its labels are
-/// gone: programs must not get another text because somebody has restored something.
+/// gone: programs must not get another text because somebody has restored something. Refused if
+/// the newest version contains prompts that do not exist any more.
 #[utoipa::path(post, path = "/api/projects/{team_id}/llm_prompts/name/{name}/restore/",
     operation_id = "restoreAiPrompt",
     params(("team_id" = i64, Path), ("name" = String, Path)),
-    responses((status = 200, body = Prompt), (status = 401, body = ErrorBody),
-        (status = 404, body = ErrorBody), (status = 409, body = ErrorBody)))]
+    responses((status = 200, body = Prompt), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 404, body = ErrorBody),
+        (status = 409, body = ErrorBody)))]
 async fn restore(
     State(context): State<Context>,
     Path((team, name)): Path<(String, String)>,
@@ -1041,6 +1043,10 @@ async fn restore(
         return Err(ApiError::NotFound);
     }
     let prompt = select(&mut transaction, team, &name, Pick::Newest).await?;
+    let prompt = prompt.ok_or(ApiError::NotFound)?;
+    // What it contains can have been archived or changed meanwhile. Without this, programs would
+    // get an error for a prompt that looks fine.
+    references::check(&mut transaction, team, &name, &prompt.prompt).await?;
     transaction.commit().await?;
-    prompt.map(Json).ok_or(ApiError::NotFound)
+    Ok(Json(prompt))
 }

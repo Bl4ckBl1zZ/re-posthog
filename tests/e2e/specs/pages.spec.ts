@@ -62,7 +62,8 @@ const test = base.extend<{ look: (name: string, path: string) => Promise<void> }
 async function menu(page: Page) {
   const links = page.getByRole("navigation", { name: "Main" }).getByRole("link");
   await expect(links.first()).toBeVisible();
-  return links.evaluateAll((all) => all.map((one) => new URL((one as HTMLAnchorElement).href).pathname));
+  // What somebody has starred can stand there a second time.
+  return [...new Set(await links.evaluateAll((all) => all.map((one) => new URL((one as HTMLAnchorElement).href).pathname)))];
 }
 
 for (const filled of [true, false]) {
@@ -133,7 +134,7 @@ test("one of everything", async ({ page, data, look }) => {
   await look("flag", `${project}/feature_flags/${flag.id}`);
   await look("flag-edit", `${project}/feature_flags/${flag.id}/edit`);
   await page.goto(`${project}/cohorts/${cohort.id}`);
-  await expect(page.getByText(/^10 persons/)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("heading", { name: "Persons in this cohort (10)" })).toBeVisible({ timeout: 30_000 });
   await look("cohort", `${project}/cohorts/${cohort.id}`);
   await look("action", `${project}/actions/${action.id}`);
   for (const list of ["insights", "dashboard", "cohorts", "actions", "feature_flags", "annotations", "home"]) {

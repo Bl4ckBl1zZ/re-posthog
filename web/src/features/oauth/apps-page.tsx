@@ -6,11 +6,11 @@ import { useMutation } from '@/api/mutation'
 import { IconButton } from '@/components/button'
 import { CopyField } from '@/components/code-block'
 import { ConfirmDialog } from '@/components/dialog'
-import { PageHeader, Panel } from '@/components/page'
 import { EmptyState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
 import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
+import { Setting, SettingsPage } from '@/features/settings/setting'
 
 import { describeAccess } from './access'
 import { appsQuery, type ConnectedApp, disconnectApp } from './api'
@@ -80,35 +80,30 @@ export function ConnectedAppsPage() {
       id: 'actions',
       header: '',
       cell: (app) => (
-        <IconButton label={`Revoke ${app.name}`} onClick={() => setLeaving(app)}>
-          <Unplug size={14} aria-hidden />
-        </IconButton>
+        <IconButton label={`Revoke ${app.name}`} icon={<Unplug size={14} aria-hidden />} onClick={() => setLeaving(app)} />
       ),
     },
   ]
   return (
-    <>
-      <PageHeader title="Connected apps" description="Assistants and other apps that you let in by signing in." />
-      <div className="flex flex-col gap-5">
-        <Panel title="Your apps" flush>
-          <DataTable
-            label="Connected apps"
-            columns={columns}
-            rows={apps.data}
-            rowKey={(app) => app.id}
-            error={apps.error}
-            onRetry={() => void apps.refetch()}
-            empty={
-              <EmptyState icon={<Plug size={20} aria-hidden />} title="No apps yet">
-                Add the address below to an assistant. It then asks you here what it may do.
-              </EmptyState>
-            }
-          />
-        </Panel>
-        <Panel title="Connect an assistant" description="Claude, Claude Code, Cursor, Codex and ChatGPT need only this address.">
-          <CopyField value={`${window.location.origin}/mcp`} label="address" />
-        </Panel>
-      </div>
+    <SettingsPage title="Connected apps">
+      <Setting id="connected-apps" description="Assistants and other apps that you let in by signing in.">
+        <DataTable
+          label="Connected apps"
+          columns={columns}
+          rows={apps.data}
+          rowKey={(app) => app.id}
+          error={apps.error}
+          onRetry={() => void apps.refetch()}
+          empty={
+            <EmptyState icon={<Plug size={20} aria-hidden />} title="No apps yet">
+              Add the address below to an assistant. It then asks you here what it may do.
+            </EmptyState>
+          }
+        />
+        <h3 className="mt-6 font-semibold">Connect an assistant</h3>
+        <p className="mb-2 text-muted">Claude, Claude Code, Cursor, Codex and ChatGPT need only this address.</p>
+        <CopyField value={`${window.location.origin}/mcp`} label="address" />
+      </Setting>
       <ConfirmDialog
         open={leaving !== null}
         onOpenChange={(open) => !open && setLeaving(null)}
@@ -120,6 +115,6 @@ export function ConnectedAppsPage() {
       >
         It loses access at once. To use it again, connect it again.
       </ConfirmDialog>
-    </>
+    </SettingsPage>
   )
 }

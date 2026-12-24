@@ -354,6 +354,17 @@ async fn environment_settings() {
     for (name, value) in change.as_object().unwrap() {
         assert_eq!(stored[name], *value, "{name}");
     }
+    // The filters often hold addresses of people, and all members can read the log.
+    let logged: Value = sqlx::query_scalar(
+        "SELECT detail->'changes' FROM activity_log WHERE team_id = $1 AND action = 'updated'",
+    )
+    .bind(teams[0])
+    .fetch_one(&server.pool)
+    .await
+    .unwrap();
+    let logged = logged.as_array().unwrap();
+    assert!(logged.contains(&json!({ "field": "test_account_filters" })));
+    assert!(logged.contains(&json!({ "field": "name", "before": "Env", "after": "Live" })));
     let clear = json!({
         "drop_events_older_than_seconds": null, "event_retention_days": null,
         "settings": { "surveys_opt_in": null }

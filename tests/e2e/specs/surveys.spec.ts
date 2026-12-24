@@ -192,10 +192,10 @@ test("every type of question, branches, a survey that somebody leaves, and the r
   const tile = (name: string) => page.locator("dl > div").filter({ has: page.getByText(name, { exact: true }) }).locator("dd").first();
   await expect(tile("Shown")).toHaveText("3");
   await expect(tile("Responses")).toHaveText("2");
-  await expect(tile("Dismissed")).toHaveText("1");
-  await expect(tile("Promoters (9 to 10)")).toHaveText("1");
-  await expect(tile("Detractors (0 to 6)")).toHaveText("1");
-  await expect(tile("Net promoter score")).toHaveText("0");
+  await expect(tile("Dismissed")).toHaveText("1 (33.3%)");
+  await expect(tile("Promoters (9 to 10)")).toHaveText("1 (50.0%)");
+  await expect(tile("Detractors (0 to 6)")).toHaveText("1 (50.0%)");
+  await expect(page.locator("dl").filter({ hasText: /Net promoter score/ }).locator("dd")).toHaveText("0");
   await shot("survey-results");
   await page.getByRole("tab", { name: "Responses" }).click();
   const row = page.getByRole("row").filter({ hasText: "On a train" });
@@ -203,7 +203,7 @@ test("every type of question, branches, a survey that somebody leaves, and the r
   await expect(row).toContainText("4");
   await expect(page.getByRole("row").filter({ hasText: "Not finished" })).toHaveCount(1);
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Export CSV" }).click();
+  await page.getByRole("button", { name: "Export responses" }).click();
   expect((await download).suggestedFilename()).toBe(`survey-${survey.id}.csv`);
 });
 
@@ -388,6 +388,11 @@ test("a survey on a page of its own, for anybody with the link", async ({ browse
   await expect(visitor.getByText("This survey is not open")).toBeVisible();
   await context.close();
   await page.goto(`/project/${data.team.id}/surveys/${survey.id}`);
+  // Who opens it now would only see that it is not open, so the link is there again after a restart.
+  await expect(page.getByRole("button", { name: "Resume" })).toBeVisible();
+  await expect(page.getByText(`/external_surveys/${survey.id}`)).toHaveCount(0);
+  await shop.ask("PATCH", `projects/${data.team.id}/surveys/${survey.id}/`, { end_date: null });
+  await page.reload();
   await expect(page.getByText(`/external_surveys/${survey.id}`)).toBeVisible();
   await shot("survey-public-link");
 });

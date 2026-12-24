@@ -226,11 +226,27 @@ async fn insights_are_saved_found_and_changed() {
 #[tokio::test]
 async fn insights_of_alerts_on_logs_can_be_left_out() {
     let api = Api::start().await;
-    api.insight("Mine").await;
+    let mine = api.insight("Mine").await;
     let body = json!({"name": "Errors", "description": "Made for an alert on logs.", "query": trends()});
     api.ok("POST", "insights/", body).await;
+    // Someone wrote another description. The alert still says what it is for.
+    let body = json!({"name": "Warnings", "description": "Too many?", "query": trends()});
+    let other = api.ok("POST", "insights/", body).await;
+    for (insight, config) in [
+        (&other["id"], json!({"type": "HogQLAlertConfig", "logs": {"filter": {}, "trigger": {}}})),
+        // An alert of another kind does not hide its insight.
+        (&mine["id"], json!({"type": "TrendsAlertConfig", "series_index": 0})),
+    ] {
+        sqlx::query("INSERT INTO alerts (team_id, insight_id, name, config) VALUES ($1, $2, 'One', $3)")
+            .bind(api.team.id)
+            .bind(insight.as_i64())
+            .bind(config)
+            .execute(&api.context.postgres)
+            .await
+            .unwrap();
+    }
     let all = api.ok("GET", "insights/", Value::Null).await;
-    assert_eq!(all["count"], 2);
+    assert_eq!(all["count"], 3);
     let own = api
         .ok("GET", "insights/?hide_log_alerts=true", Value::Null)
         .await;
@@ -2075,6 +2091,26 @@ async fn starred_and_recent_things() {
     api.ok("PATCH", "starred/", order).await;
     let starred = api.ok("GET", "starred/", Value::Null).await;
     assert_eq!(names(&starred), ["Plans", "SQL", "Sign-ups"]);
+
+    // A key sees no names of kinds that it has no scope for.
+    let person = json!({"type": "person", "ref": "7", "name": "kim@example.com", "href": "x"});
+    api.ok("POST", "recent/", person).await;
+    let key = format!("Test {} only=project,insight", api.team.id);
+    for (list, expected) in [
+        ("starred", vec!["SQL", "Sign-ups"]),
+        ("recent", vec!["SQL", "Sign-ups"]),
+    ] {
+        let path = format!("/api/projects/{}/{list}/", api.team.id);
+        let (status, seen) = api.send(Some(&key), "GET", &path, Value::Null).await;
+        assert_eq!((status, names(&seen)), (200, expected));
+    }
+    let recent = api.ok("GET", "recent/", Value::Null).await;
+    assert_eq!(names(&recent)[0], "kim@example.com");
+    sqlx::query("DELETE FROM recent_items WHERE team_id = $1 AND type = 'person'")
+        .bind(api.team.id)
+        .execute(&api.context.postgres)
+        .await
+        .unwrap();
 
     // What is deleted is not shown any more.
     let path = format!("dashboards/{}/", dashboard["id"]);

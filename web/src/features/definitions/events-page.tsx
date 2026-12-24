@@ -32,7 +32,7 @@ import { Seen } from './seen'
 import { isVerified, StatusSelect } from './status-select'
 import { DefinitionTabs } from './tabs-nav'
 import { TagSelect } from './tag-select'
-import { useSearchText } from './use-search-text'
+import { useSearchText } from '@/lib/search-text'
 
 const route = getRouteApi('/signed-in/project/$teamId/data-management/events')
 const SEARCH = 'event-search'

@@ -154,7 +154,7 @@ async fn links_are_shown_again_and_mails_sent_again() {
 }
 
 #[tokio::test]
-async fn members_hear_of_a_new_one_unless_they_do_not_want_to() {
+async fn members_hear_of_a_new_one_only_if_they_want_to() {
     let server = Server::new(true).await;
     let organization = server.organization().await;
     // The first who would get one, but the mail server refuses the address.
@@ -167,14 +167,23 @@ async fn members_hear_of_a_new_one_unless_they_do_not_want_to() {
     let owner = server.member(organization, 15).await;
     let quiet = server.member(organization, 8).await;
     let unproven = server.member(organization, 8).await;
+    let other = server.member(organization, 8).await;
     sqlx::query("UPDATE users SET email_verified_at = now() WHERE id = ANY($1)")
-        .bind([broken.id, owner.id, quiet.id])
+        .bind([broken.id, owner.id, quiet.id, other.id])
         .execute(&server.pool)
         .await
         .unwrap();
-    let off = json!({ "settings": { "notifications": { "member_joined_off": [organization] } } });
-    let off = server.call(&quiet.cookie, "PATCH", "/api/users/@me/", off);
-    off.await.expect(200);
+    let elsewhere = server.organization().await;
+    for (who, wanted) in [
+        (&broken, organization),
+        (&owner, organization),
+        (&unproven, organization),
+        (&other, elsewhere),
+    ] {
+        let on = json!({ "settings": { "notifications": { "member_joined": [wanted] } } });
+        let on = server.call(&who.cookie, "PATCH", "/api/users/@me/", on);
+        on.await.expect(200);
+    }
     let path = format!("/api/organizations/{organization}/invites/");
     let email = format!("{}@example.com", random());
     let body = json!({ "target_email": email });
@@ -185,8 +194,8 @@ async fn members_hear_of_a_new_one_unless_they_do_not_want_to() {
     accept.await.expect(201);
     let mail = server.mail_to(&owner.email).await;
     assert_eq!(mail.subject, format!("Kim ({email}) joined Acme"));
-    for other in [&quiet, &unproven] {
-        assert!(server.mails_to(&other.email).is_empty());
+    for silent in [&quiet, &unproven, &other] {
+        assert!(server.mails_to(&silent.email).is_empty());
     }
 }
 

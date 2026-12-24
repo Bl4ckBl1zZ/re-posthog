@@ -618,8 +618,14 @@
     },
     "batch_exports": {
       "own": [
+        "compression",
         "deleted_at",
-        "disabled_reason"
+        "disabled_reason",
+        "encryption",
+        "ends_at",
+        "kms_key_id",
+        "start_day",
+        "start_hour"
       ]
     },
     "cohorts": {
@@ -641,14 +647,27 @@
         "paused_until"
       ]
     },
+    "early_access_features": {
+      "own": [
+        "assignee_id"
+      ]
+    },
     "error_issues": {
       "own": [
         "spiked_at"
       ]
     },
+    "event_definitions": {
+      "own": [
+        "owner",
+        "primary_property"
+      ]
+    },
     "experiments": {
       "own": [
-        "deleted_at"
+        "deleted_at",
+        "notify_user_ids",
+        "told_significant"
       ]
     },
     "feature_flags": {
@@ -669,9 +688,18 @@
         "updated_at"
       ]
     },
+    "organization_invites": {
+      "own": [
+        "message",
+        "name",
+        "sealed_token"
+      ]
+    },
     "organizations": {
       "own": [
-        "deletion_requested_at"
+        "deletion_requested_at",
+        "member_notice",
+        "picture"
       ]
     },
     "passkeys": {
@@ -679,9 +707,16 @@
         "last_used_at": "PostHog does not store it"
       }
     },
+    "personal_api_keys": {
+      "own": [
+        "description"
+      ]
+    },
     "projects": {
       "own": [
-        "deletion_requested_at"
+        "deletion_requested_at",
+        "picture",
+        "tags"
       ]
     },
     "recording_deletions": {
@@ -691,16 +726,19 @@
     },
     "recording_playlists": {
       "own": [
-        "deleted_at"
+        "deleted_at",
+        "updated_at"
       ]
     },
     "subscriptions": {
       "own": [
+        "message",
         "sealed_url"
       ]
     },
     "surveys": {
       "own": [
+        "deleted_at",
         "paused_until"
       ]
     },
@@ -720,7 +758,11 @@
     "users": {
       "elsewhere": {
         "settings": "see theme_mode and others of posthog_user"
-      }
+      },
+      "own": [
+        "last_login_at",
+        "picture"
+      ]
     }
   },
   "queries": {
@@ -794,19 +836,13 @@
       "conversations_enabled": "support conversations",
       "conversations_settings": "support conversations",
       "correlation_config": "what correlation leaves out",
-      "data_attributes": "attributes that name an element",
       "default_evaluation_contexts_enabled": "contexts for new flags",
-      "default_experiment_confidence_level": "confidence level of new experiments",
       "experiment_recalculation_time": "time at which experiments are calculated",
-      "feature_flag_confirmation_enabled": "a question before a flag is changed",
-      "feature_flag_confirmation_message": "text of that question",
       "inject_web_apps": "apps in the browser",
-      "live_events_columns": "columns of the list of events",
       "product_tours_opt_in": "product tours",
       "receive_org_level_activity_logs": "activity of the organisation as events",
       "require_evaluation_contexts": "flags must have a context",
-      "revenue_tracking_config": "which events are revenue",
-      "survey_config": "look of new surveys"
+      "revenue_tracking_config": "which events are revenue"
     },
     "own": [
       "opt_out_capture",

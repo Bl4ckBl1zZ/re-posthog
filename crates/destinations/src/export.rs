@@ -474,15 +474,16 @@ impl JobHandler for Run {
 
 async fn run(context: &Context, id: i64, stop: &CancellationToken) -> Result<(), JobError> {
     let postgres = &context.postgres;
-    let started: Option<(Uuid, DateTime<Utc>, DateTime<Utc>, i32)> = sqlx::query_as(
+    let started: Option<(Uuid, DateTime<Utc>, DateTime<Utc>, i32, bool)> = sqlx::query_as(
         "UPDATE batch_export_runs SET status = 'running', attempts = attempts + 1
-         WHERE id = $1 AND status NOT IN ('done', 'cancelled') RETURNING export_id, data_from, data_to, attempts",
+         WHERE id = $1 AND status NOT IN ('done', 'cancelled')
+         RETURNING export_id, data_from, data_to, attempts, file IS NULL",
     )
     .bind(id)
     .fetch_optional(postgres)
     .await
     .map_err(retry)?;
-    let Some((export, from, to, attempts)) = started else {
+    let Some((export, from, to, attempts, is_first)) = started else {
         return Ok(());
     };
     let sql = format!("SELECT {COLUMNS} FROM batch_exports WHERE id = $1 AND deleted_at IS NULL");
@@ -504,7 +505,8 @@ async fn run(context: &Context, id: i64, stop: &CancellationToken) -> Result<(),
         return Ok(());
     };
     let own = stop.child_token();
-    let work = write(context, &export, from, to, PART_ROWS, &own);
+    let mut finished = vec![];
+    let work = write(context, &export, (from, to), PART_ROWS, &own, &mut finished);
     let result = tokio::select! {
         result = work => result,
         // `write` has to take away what is half done, so it is told and not dropped.
@@ -539,6 +541,14 @@ async fn run(context: &Context, id: i64, stop: &CancellationToken) -> Result<(),
         .await
         .map_err(retry)?;
         return Err(retry("stopped"));
+    }
+    if own.is_cancelled() {
+        // Without those that are missing, the files of a time look complete and are not. If they
+        // were all there before this, they still are.
+        if is_first {
+            remove(context, &export, &finished).await;
+        }
+        return put_back(context, id, export.id).await;
     }
     COUNTERS.failed.fetch_add(1, Relaxed);
     let is_last = attempts >= MOST_ATTEMPTS;
@@ -577,18 +587,62 @@ async fn run(context: &Context, id: i64, stop: &CancellationToken) -> Result<(),
     Err(JobError::Fatal("the export failed too often".into()))
 }
 
-/// Tells the work of a run to stop when somebody has cancelled the run. Never ends itself, so
-/// that the work can clean up.
+/// After somebody has stopped a run. One that was cancelled stays as it is. If the export was
+/// deleted, the run waits until somebody restores it, see [`resume`].
+async fn put_back(context: &Context, id: i64, export: Uuid) -> Result<(), JobError> {
+    let waits = sqlx::query(
+        "UPDATE batch_export_runs SET status = 'waiting', attempts = attempts - 1
+         WHERE id = $1 AND status = 'running'",
+    )
+    .bind(id)
+    .execute(&context.postgres)
+    .await
+    .map_err(retry)?;
+    let is_back: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM batch_exports WHERE id = $1 AND deleted_at IS NULL)",
+    )
+    .bind(export)
+    .fetch_one(&context.postgres)
+    .await
+    .map_err(retry)?;
+    match waits.rows_affected() > 0 && is_back {
+        // It was restored before the run was among those that wait.
+        true => Err(retry("the export was restored")),
+        false => Ok(()),
+    }
+}
+
+/// Files of a run that was stopped. A key that may only write leaves them there.
+async fn remove(context: &Context, export: &Export, names: &[String]) {
+    let Ok(credentials) = Credentials::open(&context.secrets, export) else {
+        return;
+    };
+    let Ok(store) = store(context, export, &credentials) else {
+        return;
+    };
+    for path in names.iter().filter_map(|name| Path::parse(name).ok()) {
+        if !matches!(tokio::time::timeout(ABORT, store.delete(&path)).await, Ok(Ok(()))) {
+            tracing::warn!(export = %export.id, "a file of an export that was stopped stays");
+            return;
+        }
+    }
+}
+
+/// Tells the work of a run to stop when somebody has cancelled the run or deleted the export.
+/// Never ends itself, so that the work can clean up.
 async fn cancelled(context: &Context, id: i64, own: &CancellationToken) {
     loop {
         tokio::time::sleep(Duration::from_secs(3)).await;
-        let status = sqlx::query_scalar("SELECT status FROM batch_export_runs WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&context.postgres)
-            .await;
+        let is_over = sqlx::query_scalar(
+            "SELECT r.status = 'cancelled' OR e.deleted_at IS NOT NULL
+             FROM batch_export_runs r JOIN batch_exports e ON e.id = r.export_id WHERE r.id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&context.postgres)
+        .await;
         // A database that does not answer now says nothing about the run.
-        let status: Option<String> = status.unwrap_or_default();
-        if status.is_some_and(|status| status == "cancelled") {
+        let is_over: Option<bool> = is_over.unwrap_or_default();
+        if is_over == Some(true) {
             own.cancel();
             std::future::pending::<()>().await;
         }
@@ -726,14 +780,14 @@ fn stopped() -> String {
 }
 
 /// Parquet files cannot be joined, so each part becomes a file. The parts of a JSON file
-/// follow each other in one.
+/// follow each other in one. `finished` gets the names of the files that are whole.
 pub async fn write(
     context: &Context,
     export: &Export,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
+    (from, to): Span,
     part_rows: u64,
     stop: &CancellationToken,
+    finished: &mut Vec<String>,
 ) -> Result<Written, String> {
     let credentials = Credentials::open(&context.secrets, export)?;
     let store = store(context, export, &credentials)?;
@@ -757,12 +811,14 @@ pub async fn write(
                 _ => part_name(&name, index + 1),
             };
             bytes += write_file(context, export, chosen, &store, &name, &[*part], stop).await?;
+            finished.push(name);
         }
         if parts.len() > 1 {
             file = format!("{name} and {} more", parts.len() - 1);
         }
     } else {
         bytes = write_file(context, export, chosen, &store, &name, &parts, stop).await?;
+        finished.push(name);
     }
     Ok(Written { rows, bytes, file })
 }

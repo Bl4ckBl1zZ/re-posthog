@@ -5,7 +5,7 @@ React app that is built into the server binary. Never run `vite dev`: build it a
 | | |
 |---|---|
 | `src/router.tsx` | puts the routes of all features together |
-| `src/app/` | frame: parent routes, navigation, switcher, command palette, session, theme |
+| `src/app/` | frame: parent routes, navigation, account menu with the projects, command palette, session, theme |
 | `src/components/` | design system; one file per component, no index file |
 | `src/features/<name>/` | one folder per feature |
 | `src/api/` | `client.ts` for endpoints in the OpenAPI document, `request.ts` for the others, `mutation.ts`, `event-stream.ts` |
@@ -206,11 +206,11 @@ sends the Content-Security-Policy of the real one, so what it forbids fails the 
 ## Components
 | | |
 |---|---|
-| Actions | `Button`, `IconButton`, `LinkButton`, `Menu` with `MenuItem`, `MenuLink`, `MenuChoice` |
-| Input | `Form`, `Field`, `TextField`, `Input`, `TextArea`, `PasswordInput`, `Select`, `Combobox`, `MultiCombobox`, `Switch`, `Checkbox`, `RadioGroup` |
-| Analytics | `DateRangePicker`, `PropertyFilterEditor`, `FilterGroupsEditor`, `EventPicker`, `SeriesEditor`, `BreakdownPicker`, `QueryView`, `CodeEditor` (SQL, loads on first use; `complete`, `problem` and `ref` for the SQL page) |
-| Overlays | `SidePanel`, `Dialog`, `ConfirmDialog`, `Popover`, `Tooltip`, `toast` |
-| Content | `PageHeader`, `Panel`, `Tabs`, `DataTable`, `Badge`, `Banner`, `CodeBlock`, `CopyField`, `CopyButton`, `TimeAgo`, `Kbd` |
+| Actions | `Button`, `IconButton`, `LinkButton`, `AppLink` (an address that is only known as text), `BulkBar`, `Menu` with `MenuItem`, `MenuLink`, `MenuChoice` |
+| Input | `Form`, `Field`, `TextField`, `Input`, `TextArea`, `PasswordInput`, `Select`, `Combobox`, `MultiCombobox`, `Switch`, `Checkbox`, `RadioGroup`, `TagEditor`, `Calendar` |
+| Analytics | `DateRangePicker`, `FilterBar` with `FilterChip`, `TaxonomicPicker`, `PropertyFilterEditor`, `FilterGroupsEditor`, `EventPicker`, `SeriesEditor`, `BreakdownPicker`, `QueryView`, `CodeEditor` (SQL, loads on first use; `complete`, `problem` and `ref` for the SQL page) |
+| Overlays | `ShortcutHelp` (once, in the frame), `SidePanel`, `Dialog`, `ConfirmDialog`, `Popover`, `Tooltip`, `toast` |
+| Content | `PageHeader`, `SceneHeader` and `ScenePanel` for the page of one thing, `BackLink`, `Panel`, `Tabs`, `DataTable`, `AutoLoad`, `Badge`, `Banner`, `CodeBlock`, `CopyField`, `CopyButton`, `TimeAgo`, `Kbd` |
 | States | `EmptyState`, `ErrorState`, `LoadingState`, `Skeleton` |
 
 - `DataTable` sorts by itself, or lets the server sort with `sort` and `onSortChange`. With `height` it draws

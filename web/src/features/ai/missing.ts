@@ -78,13 +78,6 @@ export const MISSING: Readonly<Record<string, Missing>> = {
     instead: 'Change the event before you send it. The option `before_send` of the SDKs does that in one place.',
     addresses: ['data-management/transformations', 'pipeline/transformations', 'pipeline/new/transformation', 'data-pipelines/transformations'],
   },
-  'event-filtering': {
-    name: 'Event ingestion filtering',
-    what: 'Dropping events when they arrive.',
-    instead: 'Do not send them: the option `before_send` of the SDKs can drop an event.',
-    links: [{ label: 'Filters in the settings', to: 'settings/filters' }],
-    addresses: ['data-management/event-filtering'],
-  },
   'web-scripts': {
     name: 'Web scripts',
     what: 'Running a script or a banner on your site.',

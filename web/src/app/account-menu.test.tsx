@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { expect, test } from 'vitest'
 
+import { membership } from '@/features/settings/mock'
 import { shell } from '@/features/shell/mock'
 import { renderApp } from '@/testing/render'
 import { sent, setLevel, type World } from '@/testing/world'
@@ -95,7 +96,7 @@ test('a project is made private, and somebody is added', async () => {
   await user.click(await screen.findByRole('option', { name: /Alex Placeholder/ }))
   await waitFor(() => expect(sent(world, 'PUT', '/api/projects/1/members/u3/')).toEqual([{ is_admin: false }]))
   await user.click(await dialog.findByRole('button', { name: 'Remove Alex Placeholder' }))
-  await waitFor(() => expect(shell(world).members.get(1)).toEqual([]))
+  await waitFor(() => expect(membership(world).listed.filter(({ project_id }) => project_id === 1)).toEqual([]))
 })
 
 test('opening a private project to everybody asks first', async () => {

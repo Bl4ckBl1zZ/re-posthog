@@ -403,6 +403,7 @@ dependencies = [
  "sqlx",
  "tokio",
  "tower",
+ "tracing",
  "utoipa",
  "utoipa-axum",
  "uuid",

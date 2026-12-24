@@ -56,10 +56,10 @@ export interface MemberNotice {
 export interface NotificationSettings {
   /** Somebody mentions them in a discussion. Default: yes. */
   mentions?: boolean
-  /** Default: yes. */
+  /** Default: no. */
   issue_assigned?: boolean
-  /** A destination or batch export fails. Default: only those that they have made. */
-  pipeline_failed?: boolean
+  /** A destination or batch export fails. Default: none. */
+  pipeline_failed?: 'none' | 'own' | 'all'
   /** So many failures in a row before a mail. Default 5. */
   pipeline_failures?: number
   /** Default: no. */
@@ -68,8 +68,8 @@ export interface NotificationSettings {
   weekly_web?: boolean
   /** Environments without weekly mails. */
   muted_teams?: number[]
-  /** Organisations where they do not want to hear of new members. */
-  member_joined_off?: string[]
+  /** Organisations where they want to hear of new members. Default: none. */
+  member_joined?: string[]
 }
 
 export type Me = Pick<

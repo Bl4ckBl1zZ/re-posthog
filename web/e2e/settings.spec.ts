@@ -168,8 +168,8 @@ test('members and invites', async ({ page, checkPage }) => {
 
   await page.getByRole('button', { name: 'Invite team member' }).click()
   await page.getByRole('textbox', { name: 'E-mail address 1' }).fill('kim@example.com')
-  await page.getByRole('button', { name: 'Invite 1 team member' }).click()
-  await expect(page.getByText('This person is already a member.')).toBeVisible()
+  await expect(page.getByText('This person is already a member of the organisation')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Invite 1 team member' })).toBeDisabled()
   await page.getByRole('textbox', { name: 'E-mail address 1' }).fill('sam@example.com')
   await page.getByRole('button', { name: 'Add', exact: true }).click()
   await page.getByRole('textbox', { name: 'E-mail address 2' }).fill('lee@example.com')

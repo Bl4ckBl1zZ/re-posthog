@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
@@ -6,6 +6,8 @@ import { useCurrentProject } from '@/app/session'
 import { ConfirmDialog } from '@/components/dialog'
 import { RadioGroup } from '@/components/radio-group'
 import { toast } from '@/components/toast'
+import { tryEventFilter } from '@/features/settings/api'
+import { formatNumber } from '@/lib/format'
 
 import { deleteDefinition, type EventDefinition, type Kind, type PropertyDefinition, stopStoring } from './api'
 import { labelOf } from './definition-name'
@@ -28,6 +30,14 @@ export function DeleteDefinition({ kind, item, open, onClose, onDeleted }: Delet
   // Charts, recordings and other pages are made of the events of the libraries. The rules are a setting of admins.
   const canStop = kind === 'event_definitions' && !item.name.startsWith('$') && isProjectAdmin
   const stops = canStop && mode === 'stop'
+  // Without an answer, the question is the same but for the number.
+  const recent = useQuery({
+    queryKey: ['event-filter-trial', team.id, 'name', item.name],
+    queryFn: ({ signal }) => tryEventFilter(team.id, { type: 'condition', field: 'event_name', operator: 'exact', value: item.name }, signal),
+    enabled: open && stops,
+    staleTime: 60_000,
+    retry: false,
+  })
   const again = `The definition will be re-created if the ${noun} is seen again.`
   const remove = useMutation({
     mutationFn: async () => {
@@ -36,7 +46,7 @@ export function DeleteDefinition({ kind, item, open, onClose, onDeleted }: Delet
       await deleteDefinition(team.id, kind, item.id)
     },
     onSuccess: () => {
-      toast.success('Definition deleted', stops ? 'Its events are dropped. Settings → Filters can store them again.' : undefined)
+      toast.success('Definition deleted', stops ? 'Its events are dropped. Data management, Event ingestion filtering can store them again.' : undefined)
       onClose()
       onDeleted()
       void refreshDefinitions(client, team.id, kind)
@@ -71,6 +81,9 @@ export function DeleteDefinition({ kind, item, open, onClose, onDeleted }: Delet
           />
         ) : (
           <p>{again}</p>
+        )}
+        {stops && recent.data && (
+          <p role="status">In the last 24 hours, {recent.data.dropped === 1 ? '1 event' : `${formatNumber(recent.data.dropped)} events`} had this name.</p>
         )}
       </div>
     </ConfirmDialog>

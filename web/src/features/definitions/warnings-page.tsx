@@ -16,7 +16,7 @@ import { TimeAgo } from '@/components/time'
 import { TEXT_LINK } from '@/features/auth/layout'
 import { formatNumber } from '@/lib/format'
 
-import { useSearchText } from './use-search-text'
+import { useSearchText } from '@/lib/search-text'
 import { EFFECTS, explain, type IngestionWarning } from './warnings'
 
 const route = getRouteApi('/signed-in/project/$teamId/data-management/ingestion-warnings')

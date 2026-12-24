@@ -181,6 +181,100 @@ async fn events_of_deleted_persons() {
 }
 
 #[tokio::test]
+async fn destinations_forget_deleted_persons() {
+    let setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    let team = setup.team();
+    let changes = vec![
+        merge("p@example.com", 1, "anon", MergeKind::Safe),
+        change("other", 2, json!({})),
+    ];
+    setup.apply(changes).await;
+    let pool = &setup.context.postgres;
+    let destination: Uuid = sqlx::query_scalar(
+        "INSERT INTO destinations (team_id, name, template_id) VALUES ($1, 'x', 'webhook')
+         RETURNING id",
+    )
+    .bind(team)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let deliver = async |id: &str, at: DateTime<Utc>| {
+        sqlx::query(
+            "INSERT INTO destination_deliveries
+                 (destination_id, event_uuid, event, event_timestamp, distinct_id, status)
+             VALUES ($1, gen_random_uuid(), 'paid', $2, $3, 'sent')",
+        )
+        .bind(destination)
+        .bind(at)
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    };
+    let kept = async || -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT distinct_id FROM destination_deliveries
+             WHERE destination_id = $1 AND distinct_id IS NOT NULL ORDER BY distinct_id",
+        )
+        .bind(destination)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    };
+    let before = Utc::now() - TimeDelta::hours(1);
+    for id in ["p@example.com", "anon", "other"] {
+        deliver(id, before).await;
+    }
+    let person = person_uuid(team, "p@example.com");
+    let other = person_uuid(team, "other");
+    let keys = [
+        person.to_string(),
+        format!("{person} paid"),
+        "p@example.com".into(),
+        "anon paid".into(),
+        String::new(),
+        format!("{other} paid"),
+        "another paid".into(),
+    ];
+    sqlx::query(
+        "INSERT INTO destination_masks (destination_id, key, until)
+         SELECT $1, key, now() + interval '30 days' FROM unnest($2::text[]) AS key",
+    )
+    .bind(destination)
+    .bind(&keys[..])
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let chosen = Selection::DistinctIds(vec!["anon".into()]);
+    edit::delete(&setup.context, &setup.access(team), chosen, EVENTS)
+        .await
+        .unwrap();
+    assert_eq!(kept().await, ["other"]);
+    let left: Vec<String> = sqlx::query_scalar(
+        "SELECT key FROM destination_masks WHERE destination_id = $1 ORDER BY key COLLATE \"C\"",
+    )
+    .bind(destination)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let mut expected = keys[4..].to_vec();
+    expected.sort();
+    assert_eq!(left, expected);
+
+    // One that was read late, and one of somebody who came back.
+    deliver("anon", before).await;
+    deliver("p@example.com", Utc::now() + TimeDelta::hours(1)).await;
+    erase_all(&setup).await;
+    assert_eq!(kept().await, ["other", "p@example.com"]);
+    let all = "SELECT count(*) FROM destination_deliveries WHERE destination_id IN
+        (SELECT id FROM destinations WHERE team_id = $1)";
+    assert_eq!(setup.number(all).await, 5);
+    setup.finish().await;
+}
+
+#[tokio::test]
 async fn recordings_of_deleted_persons() {
     let setup = Setup::new().await;
     let _alone = setup.clickhouse_alone().await;
@@ -384,7 +478,7 @@ async fn one_project_that_fails_does_not_keep_the_others_waiting() {
     setup.finish().await;
 }
 
-const EVENTS: &str = "SELECT event, toString(person_id) AS person FROM events FINAL
+const OWNERS: &str = "SELECT event, toString(person_id) AS person FROM events FINAL
     WHERE team_id = {team:Int64} ORDER BY event";
 const OVERRIDES: &str = "SELECT distinct_id FROM person_overrides FINAL
     WHERE team_id = {team:Int64} ORDER BY distinct_id";
@@ -435,7 +529,7 @@ async fn overrides_become_part_of_the_events() {
         person("4", "a"),
         person("5", "gone"),
     ];
-    assert_eq!(rows(&setup, EVENTS).await, expected);
+    assert_eq!(rows(&setup, OWNERS).await, expected);
     assert_eq!(rows(&setup, OVERRIDES).await, [] as [Value; 0]);
 
     // The next merge goes on with a higher version.
@@ -450,7 +544,7 @@ async fn overrides_become_part_of_the_events() {
         .unwrap();
     assert_eq!(rows(&setup, OVERRIDES).await.len(), 3);
     fold_now(&setup).await.unwrap();
-    assert_eq!(rows(&setup, EVENTS).await[0], person("1", "z"));
+    assert_eq!(rows(&setup, OWNERS).await[0], person("1", "z"));
     setup.finish().await;
 }
 
@@ -477,7 +571,7 @@ async fn folding_waits_for_events_on_their_way() {
     let (folded, ()) = tokio::join!(fold_now(&setup), store);
     folded.unwrap();
     let expected = json!({"event": "late", "person": person_uuid(team, "a")});
-    assert_eq!(rows(&setup, EVENTS).await, [expected]);
+    assert_eq!(rows(&setup, OWNERS).await, [expected]);
     setup.finish().await;
 }
 
@@ -535,7 +629,7 @@ async fn no_folding_during_a_migration() {
     migration::open(pool).await.unwrap();
     fold_now(&setup).await.unwrap();
     let unchanged = [json!({"event": "1", "person": person})];
-    assert_eq!(rows(&setup, EVENTS).await, unchanged);
+    assert_eq!(rows(&setup, OWNERS).await, unchanged);
     assert_eq!(rows(&setup, OVERRIDES).await.len(), 1);
 
     // It begins while the fold waits for events that are on their way.
@@ -549,7 +643,7 @@ async fn no_folding_during_a_migration() {
     let (folded, ()) = tokio::join!(fold_now(&setup), begin);
     folded.unwrap();
     let folded = [json!({"event": "1", "person": person_uuid(setup.team(), "a")})];
-    assert_eq!(rows(&setup, EVENTS).await, folded, "that is no harm");
+    assert_eq!(rows(&setup, OWNERS).await, folded, "that is no harm");
     assert_eq!(
         rows(&setup, OVERRIDES).await.len(),
         1,
@@ -588,7 +682,7 @@ async fn folding_leaves_later_events() {
         json!({"event": "earlier", "person": uuid("a")}),
         json!({"event": "later", "person": uuid("c")}),
     ];
-    assert_eq!(rows(&setup, EVENTS).await, expected);
+    assert_eq!(rows(&setup, OWNERS).await, expected);
     setup.finish().await;
 }
 
@@ -622,7 +716,7 @@ async fn folding_after_a_run_that_was_cut_off() {
     run("SYSTEM START MERGES events".into()).await;
     fold_now(&setup).await.unwrap();
     let expected = [json!({"event": "1", "person": uuid("a")})];
-    assert_eq!(rows(&setup, EVENTS).await, expected);
+    assert_eq!(rows(&setup, OWNERS).await, expected);
     setup.finish().await;
 }
 

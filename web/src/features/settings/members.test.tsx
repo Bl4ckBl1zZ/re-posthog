@@ -26,6 +26,19 @@ test('administrators cannot make owners', async () => {
   expect(screen.queryByRole('menuitem', { name: /owner/ })).toBeNull()
 })
 
+test('administrators can only see the projects of an owner, and may leave themselves', async () => {
+  const { user } = renderApp(settings('members'), (world) => {
+    setLevel(world, 8)
+    membership(world).owners = ['u2']
+  })
+  await menuOf(user, 'Kim Sample')
+  expect(await screen.findByRole('menuitem', { name: 'Manage project access' })).toBeTruthy()
+  expect(screen.getAllByRole('menuitem')).toHaveLength(1)
+  await user.keyboard('{Escape}')
+  await menuOf(user, 'Robin Example')
+  expect(await screen.findByRole('menuitem', { name: 'Leave organisation' })).toBeTruthy()
+})
+
 test('the only owner cannot leave', async () => {
   const { user } = renderApp(settings('members'))
   await menuOf(user, 'Robin Example')

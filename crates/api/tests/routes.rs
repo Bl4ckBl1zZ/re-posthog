@@ -130,8 +130,8 @@ const OAUTH: [&str; 5] = [
     "GET /oauth/userinfo",
 ];
 
-/// Change nothing, so a key that may only read can use them.
-const READS: [&str; 26] = [
+/// Change nothing, or only what the caller has seen, so a key that may only read can use them.
+const READS: [&str; 47] = [
     "POST /api/projects/{team_id}/event_filter/try",
     "POST /api/projects/{team_id}/persons/batch_by_distinct_ids",
     "POST /api/projects/{team_id}/persons/batch_by_uuids",
@@ -141,15 +141,35 @@ const READS: [&str; 26] = [
     "POST /api/projects/{team_id}/logs/facet_values",
     "POST /api/projects/{team_id}/logs/alert_query",
     "POST /api/projects/{team_id}/logs/patterns",
+    "POST /api/projects/{team_id}/logs/group_by",
+    "POST /api/projects/{team_id}/logs/simulate_alert",
+    "POST /api/projects/{team_id}/logs/anomalies/scan",
+    "POST /api/projects/{team_id}/logs/anomalies/series_bands",
+    "POST /api/projects/{team_id}/logs/context",
+    "POST /api/projects/{team_id}/logs/count-ranges",
+    "POST /api/projects/{team_id}/logs/group-by",
+    "POST /api/projects/{team_id}/logs/impact",
+    "POST /api/projects/{team_id}/logs/patterns_diff",
+    "POST /api/projects/{team_id}/logs/services",
     "POST /api/projects/{team_id}/tracing/spans/query",
     "POST /api/projects/{team_id}/tracing/spans/trace/{trace_id}",
     "POST /api/projects/{team_id}/tracing/spans/sparkline",
     "POST /api/projects/{team_id}/tracing/spans/count",
     "POST /api/projects/{team_id}/tracing/spans/duration-histogram",
+    "POST /api/projects/{team_id}/tracing/spans/latency-heatmap",
+    "POST /api/projects/{team_id}/tracing/spans/operations",
+    "POST /api/projects/{team_id}/tracing/spans/aggregate",
+    "POST /api/projects/{team_id}/tracing/spans/attribute-breakdown",
+    "POST /api/projects/{team_id}/tracing/spans/tree",
+    "POST /api/projects/{team_id}/tracing/spans/service_health",
     "POST /api/projects/{project_id}/alerts/simulate/",
     "POST /api/projects/{team_id}/error_tracking/issues/query",
     "POST /api/projects/{team_id}/error_tracking/issues/{id}/events",
     "POST /api/projects/{team_id}/error_tracking/issues/{id}/numbers",
+    "POST /api/projects/{team_id}/error_tracking/issues/{id}/breakdown",
+    "POST /api/projects/{team_id}/error_tracking/rules/{kind}/test",
+    "POST /api/projects/{team_id}/session_recordings/batch_check_exists",
+    "POST /api/projects/{team_id}/session_recordings/viewed",
     "POST /api/projects/{team_id}/error_tracking/stack_frames/batch_get",
     "POST /api/environments/{team_id}/query/",
     "POST /api/environments/{team_id}/query/autocomplete/",
@@ -158,6 +178,7 @@ const READS: [&str; 26] = [
     "POST /api/projects/{team_id}/feature_flags/{id}/test_evaluation",
     "POST /api/projects/{team_id}/actions/preview",
     "POST /api/projects/{team_id}/experiments/calculate_running_time",
+    "POST /api/projects/{team_id}/experiments/{id}/session_event_deltas",
 ];
 
 /// About the caller, so that there is nobody else's to ask for.

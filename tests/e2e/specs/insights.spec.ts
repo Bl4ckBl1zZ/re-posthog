@@ -1,5 +1,5 @@
 // Insights that are built in the editor on the real server, from events whose numbers are known.
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import type { NewEvent } from "../fixtures.ts";
 import { expect, test } from "../watched.ts";
 
@@ -27,33 +27,36 @@ async function pick(page: Page, event: string, box?: string) {
   await page.getByRole("option", { name: event, exact: true }).click();
 }
 
-/**
- * The table of the numbers in the chart, with its column names first. A new chart shows no table, also
- * after a query that was not finished, so this opens it again. Use it only in `expect.poll`.
- */
-async function numbers(page: Page) {
-  const figure = page.getByRole("figure");
-  const closed = figure.getByRole("button", { name: "Table", exact: true, pressed: false });
-  // It may go away at the same moment.
-  if (await closed.isVisible()) await closed.click({ timeout: 1000 }).catch(() => undefined);
-  const rows = figure.getByRole("table").getByRole("row");
-  return rows.evaluateAll((rows) => rows.map((row) => [...row.children].map((cell) => cell.textContent?.trim() ?? "")));
-}
+const cellsOf = (rows: Locator) => rows.evaluateAll((rows) => rows.map((row) => [...row.children].map((cell) => cell.textContent?.trim() ?? "")));
 
-/** Each column that has one of the names, by row. */
+/** Every row of the table below the chart, without its head. Use it only in `expect.poll`. */
+const details = (page: Page) => cellsOf(page.getByRole("table", { name: /^Detailed results of/ }).locator("tbody > tr"));
+
+/** The last days of each series, below the chart. Today is the last one. */
+const days = async (page: Page, count = 8) => (await details(page)).map((row) => row.slice(-count));
+
+/** Each column of the table in the chart that has one of the names, by row. */
 async function columns(page: Page, ...names: string[]) {
-  const [head = [], ...rows] = await numbers(page);
+  const [head = [], ...rows] = await cellsOf(page.getByRole("figure").getByRole("table").getByRole("row"));
   const places = names.map((name) => head.indexOf(name));
   return rows.map((row) => places.map((place) => row[place]));
 }
 
+/** A new insight is called what it asks for, until somebody writes a name. */
 async function save(page: Page, name: string) {
+  await page.getByRole("heading", { level: 1 }).getByRole("button").click();
+  const box = page.getByRole("textbox", { name: "Name", exact: true });
+  await box.fill(name);
+  await box.press("Enter");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("Name").fill(name);
-  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  // Saved, it is there to look at.
+  await expect(page.getByRole("link", { name: "Edit", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible();
 }
+
+const edit = (page: Page) => page.getByRole("link", { name: "Edit", exact: true }).click();
+/** What a chart looks like. The button counts what is set. */
+const options = (page: Page) => page.getByRole("button", { name: /^Options/ }).click();
 
 test("a trend with several events as one series, and how it looks", async ({ page, data, shot }) => {
   await data.capture([
@@ -64,23 +67,24 @@ test("a trend with several events as one series, and how it looks", async ({ pag
   await build(page, data.team.id, "Trends");
   await pick(page, "search", "Event or action of A");
   // The last eight days, and today is the last one.
-  await expect.poll(() => columns(page, "search")).toEqual([0, 0, 0, 0, 3, 1, 0, 0].map((value) => [String(value)]));
+  await expect.poll(() => days(page)).toEqual([["0", "0", "0", "0", "3", "1", "0", "0"]]);
 
   await page.getByRole("button", { name: "More for A" }).click();
   await page.getByRole("menuitem", { name: "Combine with another event" }).click();
   await pick(page, "browse");
-  await expect.poll(async () => (await numbers(page)).slice(1).map((row) => row.at(-1))).toEqual(["0", "0", "0", "0", "3", "3", "1", "0"]);
+  await expect.poll(() => days(page)).toEqual([["0", "0", "0", "0", "3", "3", "1", "0"]]);
   await page.getByRole("combobox", { name: "Count of A", exact: true }).click();
   await page.getByRole("option", { name: "Unique persons", exact: true }).click();
-  await expect.poll(async () => (await numbers(page)).slice(1).map((row) => row.at(-1))).toEqual(["0", "0", "0", "0", "2", "2", "1", "0"]);
+  await expect.poll(() => days(page)).toEqual([["0", "0", "0", "0", "2", "2", "1", "0"]]);
 
-  await page.getByRole("button", { name: "Add series" }).click();
+  await page.getByRole("button", { name: "Add graph series" }).click();
   await pick(page, "pay");
   await page.getByRole("combobox", { name: "Count of B", exact: true }).click();
   await page.getByRole("option", { name: "Sum", exact: true }).click();
   await pick(page, "amount", "Number for B");
-  await expect.poll(async () => (await numbers(page)).slice(1).map((row) => row.at(-1))).toEqual(["0", "0", "0", "0", "0", "700", "100", "0"]);
+  await expect.poll(async () => (await days(page))[1]).toEqual(["0", "0", "0", "0", "0", "700", "100", "0"]);
 
+  await options(page);
   const looks = page.getByRole("group", { name: "Look of each result" });
   await looks.getByRole("textbox").nth(0).fill("Visitors");
   await looks.getByRole("textbox").nth(1).fill("Income");
@@ -88,16 +92,19 @@ test("a trend with several events as one series, and how it looks", async ({ pag
   await page.getByRole("menuitem", { name: "Green" }).click();
   await looks.getByRole("combobox", { name: "Axis of Income" }).click();
   await page.getByRole("option", { name: "Right", exact: true }).click();
-  await page.getByRole("switch", { name: "Show values on the chart" }).click();
-  await page.getByRole("button", { name: "More looks" }).click();
-  await page.getByRole("switch", { name: "Show trend lines" }).click();
-  await page.getByRole("textbox", { name: "Name of the vertical axis" }).fill("People");
+  await page.getByRole("switch", { name: "Show values on series" }).click();
+  await page.getByRole("switch", { name: "Show legend" }).click();
   await page.getByRole("combobox", { name: "Place of the legend" }).click();
   await page.getByRole("option", { name: "Right", exact: true }).click();
-  await page.getByRole("switch", { name: "Smooth lines" }).click();
+  await page.getByRole("tab", { name: "Axes" }).click();
+  await page.getByRole("textbox", { name: "Name of the vertical axis" }).fill("People");
+  await page.getByRole("tab", { name: "Lines" }).click();
+  await page.getByRole("switch", { name: "Show trend lines" }).click();
+  await page.getByRole("combobox", { name: "Style of the lines" }).click();
+  await page.getByRole("option", { name: "Smooth", exact: true }).click();
+  await page.keyboard.press("Escape");
   await save(page, "Search and pay");
   await page.reload();
-  await expect(page.getByRole("switch", { name: "Show values on the chart" })).toBeChecked();
   // Beside the drawing, or below it on a phone.
   const place = async () => {
     const [legend, chart] = await Promise.all([page.getByRole("list", { name: "Series" }).boundingBox(), page.getByRole("figure").locator("canvas").boundingBox()]);
@@ -111,10 +118,14 @@ test("a trend with several events as one series, and how it looks", async ({ pag
   await page.setViewportSize(screen);
   await expect.poll(place).toBe("beside");
   await shot("insight-trend");
-  await expect.poll(async () => (await columns(page, "Visitors", "Income")).slice(4)).toEqual([["2", "0"], ["2", "700"], ["1", "100"], ["0", "0"]]);
+  await expect.poll(async () => (await details(page)).map(([name, ...cells]) => [name, ...cells.slice(-4)])).toEqual([["Visitors", "2", "2", "1", "0"], ["Income", "0", "700", "100", "0"]]);
+  await edit(page);
+  await options(page);
+  await expect(page.getByRole("switch", { name: "Show values on series" })).toBeChecked();
+  await page.keyboard.press("Escape");
 
   // As PostHog stores it.
-  const id = page.url().split("/").at(-1)?.split("?")[0];
+  const id = new URL(page.url()).pathname.split("/")[4];
   const stored = await (await page.request.get(`/api/projects/${data.team.id}/insights/${id}/`)).json();
   expect(stored.query.source.series[0]).toMatchObject({ kind: "GroupNode", operator: "OR", math: "dau", nodes: [{ event: "search" }, { event: "browse" }] });
   expect(stored.query.source.trendsFilter).toMatchObject({
@@ -140,24 +151,23 @@ test("a funnel", async ({ page, data, shot }) => {
     at(3, "dan", "browse"), at(2, "dan", "search"),
     at(1, "eve", "pay"),
   ]);
-  await build(page, data.team.id, "Funnel");
+  await build(page, data.team.id, "Funnels");
   await pick(page, "search", "Event or action of 1");
   await page.getByRole("button", { name: "Add step" }).click();
   await pick(page, "browse");
   await page.getByRole("button", { name: "Add step" }).click();
   await pick(page, "pay");
   await expect(page.getByRole("figure")).toBeVisible();
-  const counts = async () => (await numbers(page)).slice(1).map((row) => row.slice(0, 4));
-  await expect.poll(counts).toEqual([
-    ["1. search", "4", "100%", "100%"],
-    ["2. browse", "2", "50%", "50%"],
-    ["3. pay", "1", "25%", "50%"],
-  ]);
+  // One row for everybody. After the total come two columns of the first step, and six of each other one:
+  // who went on, who did not, their share of all and of the step before, and two times.
+  const counts = async () => (await details(page)).map(([, total, ...cells]) => [total, cells.slice(0, 2), cells.slice(2, 6), cells.slice(8, 12)]);
+  const expected = [["25%", ["4", "100%"], ["2", "2", "50%", "50%"], ["1", "1", "25%", "50%"]]];
+  await expect.poll(counts).toEqual(expected);
   await save(page, "Search to pay");
   await page.reload();
   await expect(page.getByRole("figure")).toBeVisible();
   await shot("insight-funnel");
-  await expect.poll(async () => (await counts()).map((row) => row[1])).toEqual(["4", "2", "1"]);
+  await expect.poll(counts).toEqual(expected);
 });
 
 test("a retention", async ({ page, data, shot }) => {
@@ -189,17 +199,29 @@ test("paths", async ({ page, data, shot }) => {
     view("bob", "/home", 0), view("bob", "/pricing", 1),
     view("cid", "/home", 0),
   ]);
+  // The drawing has no table, so this looks at what it is drawn from: the last answer.
+  let links: { source: string; target: string; value: number }[] = [];
+  page.on("response", async (answer) => {
+    if (!answer.url().includes("/query/")) return;
+    const { results } = await answer.json().catch(() => ({}));
+    if (Array.isArray(results) && results[0]?.source && results[0].target) links = results;
+  });
+  const write = (step: string) => step.replace("_", ". ").replace("https://shop.example.test", "");
+  const steps = async () => links.map(({ source, target, value }) => [write(source), write(target), String(value)]).sort();
   await build(page, data.team.id, "Paths");
-  const steps = async () => (await numbers(page)).slice(1).map((row) => row.slice(0, 3).map((cell) => cell.replace("https://shop.example.test", ""))).sort();
   await expect.poll(steps).toEqual([["1. /home", "2. /pricing", "2"], ["2. /pricing", "3. /signup", "1"]]);
-  await page.getByRole("textbox", { name: "End at" }).fill("https://shop.example.test/signup");
+  await page.getByRole("button", { name: "Paths end at: anything" }).click();
+  await expect(page.locator("input:focus")).toBeVisible();
+  await page.keyboard.type("/signup");
+  await page.getByRole("option", { name: "https://shop.example.test/signup", exact: true }).first().click();
   await expect.poll(steps).toEqual([["1. /home", "2. /pricing", "1"], ["2. /pricing", "3. /signup", "1"]]);
   await save(page, "To the signup");
   await page.reload();
-  await expect(page.getByRole("textbox", { name: "End at" })).toHaveValue("https://shop.example.test/signup");
-  await expect(page.getByRole("figure")).toBeVisible();
+  await expect(page.getByRole("figure")).toContainText("/pricing");
   await shot("insight-paths");
   await expect.poll(steps).toEqual([["1. /home", "2. /pricing", "1"], ["2. /pricing", "3. /signup", "1"]]);
+  await edit(page);
+  await expect(page.getByRole("button", { name: "Paths end at: https://shop.example.test/signup" })).toBeVisible();
 });
 
 test("the limits of its alerts are lines in a trend, on its page and on a dashboard", async ({ page, data, shot }) => {
@@ -224,19 +246,24 @@ test("the limits of its alerts are lines in a trend, on its page and on a dashbo
     calculation_interval: "daily",
   });
   const chart = page.getByRole("figure").locator("canvas").first();
-  await page.goto(`/project/${data.team.id}/insights/${insight.short_id}`);
-  await expect(chart).toBeVisible();
-  const before = await chart.screenshot({ animations: "disabled" });
+  // The button for alerts may ask for them before the chart does.
   const asked = page.waitForResponse((answer) => answer.url().includes(`/alerts/?insight=${insight.id}`));
-  await page.getByRole("button", { name: "More looks" }).click();
-  await page.getByRole("switch", { name: "Show the limits of its alerts" }).click();
+  await page.goto(`/project/${data.team.id}/insights/${insight.short_id}/edit`);
+  await expect(chart).toBeVisible();
+  // It is drawn in one go.
+  await expect(page.getByRole("table", { name: /^Detailed results of/ })).toBeVisible();
+  const before = await chart.screenshot({ animations: "disabled" });
+  await options(page);
+  await page.getByRole("tab", { name: "Lines" }).click();
+  await page.getByRole("switch", { name: "Show alert threshold lines" }).click();
   expect((await (await asked).json()).results).toHaveLength(1);
   await expect.poll(async () => (await chart.screenshot({ animations: "disabled" })).equals(before)).toBe(false);
   const lines = await chart.screenshot({ animations: "disabled" });
-  await page.getByRole("switch", { name: "Show confidence bands" }).click();
+  await page.getByRole("switch", { name: "Show confidence intervals" }).click();
   await expect.poll(async () => (await chart.screenshot({ animations: "disabled" })).equals(lines)).toBe(false);
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await expect(page.getByRole("link", { name: "Edit", exact: true })).toBeVisible();
   await shot("insight-alert-lines");
 
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -276,7 +303,8 @@ test("annotations are on the charts of the insight and of its dashboard", async 
   await page.goto(`/project/${data.team.id}/insights/${insight.short_id}`);
   await expect(notes).toHaveAccessibleName(/: (Release; Of the dashboard|Of the dashboard; Release)$/);
   await shot("insight-annotations");
-  await page.getByRole("button", { name: "More looks" }).click();
+  await edit(page);
+  await options(page);
   await page.getByRole("switch", { name: "Show annotations" }).click();
   await expect(notes).toHaveCount(0);
 });

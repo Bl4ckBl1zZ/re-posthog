@@ -2,7 +2,7 @@ import { createRoute, lazyRouteComponent } from '@tanstack/react-router'
 
 import { projectRoute } from '@/app/routes'
 import type { PropertyFilter } from '@/components/property-filter'
-import { searchFlag, searchJson, searchOneOf, searchText } from '@/lib/search'
+import { searchFlag, searchJson, searchNumber, searchOneOf, searchText } from '@/lib/search'
 
 import type { AnswerFilter } from './api'
 import type { Status, SurveyType } from './model'
@@ -54,12 +54,20 @@ const editorSearch = (search: Record<string, unknown>): EditorSearch => ({
 export interface NewSearch extends EditorSearch {
   /** Id of a template. */
   template?: string | undefined
+  /** Id of the feature flag whose people it is for, and perhaps one of its variants. Links of flags have them. */
+  flag?: number | undefined
+  variant?: string | undefined
 }
 
 const create = createRoute({
   getParentRoute: () => projectRoute,
   path: 'surveys/new',
-  validateSearch: (search: Record<string, unknown>): NewSearch => ({ ...editorSearch(search), template: searchText(search.template) }),
+  validateSearch: (search: Record<string, unknown>): NewSearch => ({
+    ...editorSearch(search),
+    template: searchText(search.template),
+    flag: searchNumber(search.flag),
+    variant: searchText(search.variant),
+  }),
   component: lazyRouteComponent(() => import('./editor-page'), 'NewSurveyPage'),
 })
 

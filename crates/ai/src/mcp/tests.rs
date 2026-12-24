@@ -185,6 +185,18 @@ async fn tools_ask_the_api() {
         trends.ends_with(r#"{"query":{"kind":"TrendsQuery","series":[]}}"#),
         "{trends}"
     );
+    let done = asked("reminder-update", json!({"id": 3, "title": "Look"})).await;
+    assert_eq!(
+        done,
+        r#"PATCH /api/projects/1/reminders/3/ {"title":"Look"}"#
+    );
+    let count = asked("comment-count", json!({"scope": "Insight", "item_id": "a"})).await;
+    let (address, rest) = count.split_once('?').unwrap();
+    assert_eq!(address, "GET /api/projects/1/comments/count/");
+    assert!(
+        rest.contains("scope=Insight") && rest.contains("item_id=a"),
+        "{rest}"
+    );
     // An argument cannot leave its place.
     let odd = asked("insight-get", json!({"id": "../x?y=1"})).await;
     assert_eq!(odd, "GET /api/projects/1/insights/..%2Fx%3Fy%3D1/");

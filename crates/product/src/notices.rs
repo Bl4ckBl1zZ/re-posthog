@@ -19,7 +19,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use tokio_util::sync::CancellationToken;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -230,16 +230,43 @@ async fn remind(context: &Context) -> Result<(), ApiError> {
         write(context, notice).await?;
     }
     // After the mails: if this fails, their keys keep them from coming twice.
+    let mut db = context.postgres.acquire().await?;
+    advance(&mut db, now).await
+}
+
+/// Sets those that were due to their next time. It is counted from the time that was chosen and
+/// not from the last one: the 31st is the 28th in February and the 31st again in March. The hour
+/// stays the same in the time zone of the project.
+async fn advance(db: &mut PgConnection, now: DateTime<Utc>) -> Result<(), ApiError> {
     sqlx::query(
-        "UPDATE reminders SET next_at = CASE WHEN frequency <> 'once' THEN (
-             SELECT min(day) FROM generate_series(next_at, $1 + interval '2 months',
+        "UPDATE reminders r SET first_at = due.first_at,
+             next_at = CASE WHEN r.frequency <> 'once' THEN (
+                 SELECT min(moment) FROM generate_series(0, 3) more CROSS JOIN LATERAL (
+                     SELECT (due.first_at AT TIME ZONE due.zone + (due.passed + more) * due.step)
+                         AT TIME ZONE due.zone AS moment) one
+                 WHERE moment > $1) END
+         FROM (
+             SELECT chosen.id, first_at, zone,
                  CASE frequency WHEN 'daily' THEN interval '1 day'
-                     WHEN 'weekly' THEN interval '7 days' ELSE interval '1 month' END) day
-             WHERE day > $1) END
-         WHERE next_at <= $1",
+                     WHEN 'weekly' THEN interval '7 days' ELSE interval '1 month' END AS step,
+                 -- One less than have passed, as months and the clock are not even.
+                 greatest(0, CASE frequency
+                     WHEN 'daily' THEN extract(epoch FROM $1 - first_at) / 86400
+                     WHEN 'weekly' THEN extract(epoch FROM $1 - first_at) / 604800
+                     ELSE 12 * (extract(year FROM $1) - extract(year FROM first_at))
+                         + extract(month FROM $1) - extract(month FROM first_at)
+                     END::integer - 1) AS passed
+             FROM (
+                 SELECT o.id, o.frequency, coalesce(o.first_at, o.next_at) AS first_at,
+                     coalesce((SELECT name FROM pg_timezone_names
+                         WHERE name = t.timezone LIMIT 1), 'UTC') AS zone
+                 FROM reminders o JOIN teams t ON t.id = o.team_id WHERE o.next_at <= $1
+             ) chosen
+         ) due
+         WHERE r.id = due.id",
     )
     .bind(now)
-    .execute(&context.postgres)
+    .execute(db)
     .await?;
     Ok(())
 }
@@ -588,7 +615,9 @@ async fn update(
     let fields = read(&body)?;
     let changed: Option<Value> = sqlx::query_scalar(concat!(
         "UPDATE reminders SET title = coalesce($4, title), frequency = coalesce($5, frequency),
-             next_at = coalesce($6, next_at)
+             next_at = coalesce($6, next_at),
+             first_at = CASE WHEN coalesce($5, frequency) = frequency
+                 AND coalesce($6, next_at) IS NOT DISTINCT FROM next_at THEN first_at END
          WHERE id = $1 AND team_id = $2 AND user_id = $3 RETURNING ",
         reminder_json!()
     ))
@@ -753,5 +782,75 @@ mod tests {
                 .await
                 .unwrap();
         assert!(next > Utc::now() + chrono::Duration::days(6));
+    }
+
+    #[tokio::test]
+    async fn a_monthly_reminder_keeps_its_day_and_its_hour() {
+        let context = app_core::testing::context();
+        app_core::testing::seed(&context).await;
+        let team = app_core::testing::new_team(&context).await;
+        let user = reader(&context, json!({})).await;
+        // Never committed, so that the job of another test leaves it alone.
+        let mut db = context.postgres.begin().await.unwrap();
+        sqlx::query("UPDATE teams SET timezone = 'Europe/Berlin' WHERE id = $1")
+            .bind(team.id)
+            .execute(&mut *db)
+            .await
+            .unwrap();
+        let time = |text: &str| -> DateTime<Utc> { text.parse().unwrap() };
+        for (frequency, first, later) in [
+            (
+                "monthly",
+                "2023-01-31T08:00:00Z",
+                // In April the clock is one hour ahead.
+                ["2023-02-28T08:00:00Z", "2023-03-31T07:00:00Z", "2023-04-30T07:00:00Z"],
+            ),
+            (
+                "weekly",
+                "2023-03-16T08:00:00Z",
+                ["2023-03-23T08:00:00Z", "2023-03-30T07:00:00Z", "2023-04-06T07:00:00Z"],
+            ),
+            (
+                "daily",
+                "2023-03-24T08:00:00Z",
+                ["2023-03-25T08:00:00Z", "2023-03-26T07:00:00Z", "2023-03-27T07:00:00Z"],
+            ),
+        ] {
+            let id: i64 = sqlx::query_scalar(
+                "INSERT INTO reminders (team_id, user_id, title, frequency, next_at)
+                 VALUES ($1, $2, 'Look', $3, $4) RETURNING id",
+            )
+            .bind(team.id)
+            .bind(user)
+            .bind(frequency)
+            .bind(time(first))
+            .fetch_one(&mut *db)
+            .await
+            .unwrap();
+            let mut now = time(first);
+            for expected in later {
+                advance(&mut db, now).await.unwrap();
+                now = sqlx::query_scalar("SELECT next_at FROM reminders WHERE id = $1")
+                    .bind(id)
+                    .fetch_one(&mut *db)
+                    .await
+                    .unwrap();
+                assert_eq!(now, time(expected), "{frequency}");
+            }
+            // One that was missed for long comes once, on its next day.
+            advance(&mut db, time("2024-02-10T00:00:00Z")).await.unwrap();
+            let next: DateTime<Utc> =
+                sqlx::query_scalar("SELECT next_at FROM reminders WHERE id = $1")
+                    .bind(id)
+                    .fetch_one(&mut *db)
+                    .await
+                    .unwrap();
+            let next_day = match frequency {
+                "monthly" => "2024-02-29T08:00:00Z",
+                "weekly" => "2024-02-15T08:00:00Z",
+                _ => "2024-02-10T08:00:00Z",
+            };
+            assert_eq!(next, time(next_day), "{frequency}");
+        }
     }
 }

@@ -233,6 +233,14 @@ test('the guide goes from a template to a live survey', async () => {
   expect(body).not.toHaveProperty('targeting')
 }, 40_000)
 
+test('a survey that is made from a flag is for its people', async () => {
+  const { user, world } = renderApp('/project/1/surveys/new?flag=7&variant=test&editor=full')
+  await user.click(await screen.findByRole('button', { name: /^Customer satisfaction/ }))
+  await user.click(await screen.findByRole('button', { name: 'Save as draft' }))
+  await waitFor(() => expect(sent(world, 'POST', API)).toHaveLength(1))
+  expect(sent(world, 'POST', API)[0]).toMatchObject({ linked_flag_id: 7, conditions: { linkedFlagVariant: 'test' } })
+}, 40_000)
+
 test('the full editor sends only what was changed', async () => {
   const { user, world } = renderApp(`${DRAFT}/edit?editor=full`)
   await user.click(await screen.findByRole('button', { name: 'Completion conditions' }))
