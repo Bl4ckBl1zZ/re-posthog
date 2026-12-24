@@ -238,7 +238,8 @@ In Dokploy, also add `CLICKHOUSE_MEMORY=1536m` to the *Environment* of the new s
 - **Below about 7 GB it may pause often**, since the new instance, the command and the 3 GB together can need that much. How often was not measured. If
   it hardly gets on, enlarge the server: do not lower the 3 GB.
 - **AI events over 25 MB, with their texts and files, are put aside.** The command names each one, and they block the end of the move. Later, with more memory, take
-  `CLICKHOUSE_MEMORY` out in Dokploy, delete the line `MIGRATE_LARGEST_AI_EVENT_MB=25`, write `MIGRATE_MEMORY_MB=2560`, and run `./analytics migrate copy --events` and
+  `CLICKHOUSE_MEMORY` out in Dokploy, delete the line `MIGRATE_LARGEST_AI_EVENT_MB=25`, write `MIGRATE_MEMORY_MB=2560`, run
+  `cd "/etc/dokploy/compose/$NEW/code/deploy"` since *Deploy* has made that folder new, and then `./analytics migrate copy --events` and
   `./analytics migrate verify --events` again. **Do that within 30 days of the event:** then PostHog
   forgets its texts, if nobody has set another time there.
 - **Leave `MIGRATE_SOURCE_API_KEY` empty until a quiet hour.** With the key, `verify` makes PostHog calculate every insight.
@@ -265,6 +266,7 @@ END
 ## 4. Check
 
 ```bash
+cd "/etc/dokploy/compose/$NEW/code/deploy"
 ./analytics migrate check
 ```
 

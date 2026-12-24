@@ -242,8 +242,9 @@ small_data() {
   for name in 'old test event:5b1 5b2 5b3 5b3' 'load test finished:5c1 5c2'; do
     ids=${name#*:}
     ch "INSERT INTO $database.sharded_events (uuid, event, properties, timestamp, team_id, distinct_id, created_at, person_id, person_mode, _timestamp, inserted_at)
-      SELECT concat('00000000-0000-7000-8000-000000000', arrayJoin(splitByChar(' ', '$ids'))), '${name%:*}', '{}', $row, now(), $person" || fail 'no events to leave out'
+      SETTINGS optimize_on_insert = 0 SELECT concat('00000000-0000-7000-8000-000000000', arrayJoin(splitByChar(' ', '$ids'))), '${name%:*}', '{}', $row, now(), $person" || fail 'no events to leave out'
   done
+  is 'rows of the first name at the old instance' 4 "$(ch "SELECT count() FROM $database.sharded_events WHERE event = 'old test event'")"
 }
 # What the last command said about the events that are left out.
 left_out() { # file
@@ -268,10 +269,14 @@ small_settings() {
   small_data
 }
 small_check() {
-  local id
+  local id swap
   id=$(docker ps -aq --filter "label=analytics.migrate=$new" | head -1)
-  is 'memory, with swap, and first to end' "$((1024 << 20)) $((1024 << 20)) 1000" "$(docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.OomScoreAdj}}' "$id")"
-  expect "left out on the user's order"
+  swap=$((1024 << 20))
+  # A kernel without this limit: Docker leaves it out.
+  if [[ $(docker info -f '{{.SwapLimit}}') == false ]]; then swap=-1; fi
+  is 'memory, with swap, and first to end' "$((1024 << 20)) $swap 1000" "$(docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.OomScoreAdj}}' "$id")"
+  # It counts rows, the double one too.
+  expect "rows that are left out on the user's order: 6"
   expect 'Events that are left out: insights that use them'
   if grep -F 'is a name in MIGRATE_LEAVE_OUT_EVENTS that no event has' "$work/out"; then fail 'it does not find the names'; fi
 }
@@ -292,6 +297,11 @@ small_new() {
     sleep 2
   done
   is 'the new event at the old instance' 1 "$sent"
+  # The mirror does not wait for our ClickHouse.
+  for _ in {1..30}; do
+    if [[ $(copied) == '1 0 1 0 0' ]]; then break; fi
+    sleep 2
+  done
   is 'with the new event' '1 0 1 0 0' "$(copied)"
 }
 small_end() {
@@ -306,6 +316,8 @@ small_end() {
   limits=()
   deploy "PUBLIC_URL=http://127.0.0.1:$port/" "MIRROR_URL=http://$address:18080" MIRROR_MARKER=move-2026 "$geoip"
   sed -i '/^MIGRATE_LARGEST_AI_EVENT_MB=/d; s/^MIGRATE_MEMORY_MB=.*/MIGRATE_MEMORY_MB=2560/' "$stack/migrate.env"
+  # The deployment has made the folder new.
+  cd "$stack/code/deploy" || fail 'no folder'
   for file in copy verify; do echo "./analytics migrate $file --events" > "$work/small-$file"; done
   again "$work/small-copy" 'the later copy of events'
   if grep -F 'put aside' "$work/said"; then fail 'it is still put aside'; fi
