@@ -14,7 +14,7 @@ const BACKDROP =
   'fixed inset-0 z-40 bg-black/40 transition-opacity data-ending-style:opacity-0 data-starting-style:opacity-0'
 const PANEL =
   // Near the top, so that it does not jump when its content grows. News at the bottom keep some room.
-  'fixed top-4 left-1/2 z-40 flex max-h-[calc(100dvh-5.75rem)] w-[calc(100vw-2rem)] -translate-x-1/2 flex-col rounded-lg border border-line bg-raised shadow-popup outline-none transition-[opacity,scale] data-ending-style:scale-85 data-ending-style:opacity-0 data-starting-style:scale-85 data-starting-style:opacity-0'
+  'fixed top-4 left-1/2 z-40 flex w-[calc(100vw-2rem)] -translate-x-1/2 flex-col rounded-lg border border-line bg-raised shadow-popup outline-none transition-[opacity,scale] data-ending-style:scale-85 data-ending-style:opacity-0 data-starting-style:scale-85 data-starting-style:opacity-0'
 
 interface DialogProps {
   open: boolean
@@ -22,14 +22,22 @@ interface DialogProps {
   title: string
   description?: ReactNode
   children: ReactNode
-  size?: 'sm' | 'md' | 'lg'
+  /** `xl` takes nearly the whole window, for one thing with everything in it. */
+  size?: 'sm' | 'md' | 'lg' | 'xl'
+  /** As high as the window allows, whatever is in it. For content that fills its height, such as a player. */
+  fillHeight?: boolean
   /** Escape, clicks outside and the Back button do nothing, for content that is shown once. */
   sticky?: boolean
   /** False while it must not be closed at all, for example until a new key has arrived. */
   closable?: boolean
 }
 
-const SIZES = { sm: 'max-w-md', md: 'max-w-lg', lg: 'max-w-3xl' }
+const SIZES = {
+  sm: 'max-h-[calc(100dvh-5.75rem)] max-w-md',
+  md: 'max-h-[calc(100dvh-5.75rem)] max-w-lg',
+  lg: 'max-h-[calc(100dvh-5.75rem)] max-w-3xl',
+  xl: 'max-h-[calc(100dvh-2rem)] max-w-[100rem]',
+}
 
 /** Is a dialog open that asks for an answer first? Shortcuts of the app wait for it. */
 export const isDialogOpen = () => document.querySelector('[data-dialog]') !== null
@@ -47,6 +55,7 @@ export function Dialog({
   description,
   children,
   size = 'md',
+  fillHeight = false,
   sticky = false,
   closable = true,
 }: DialogProps) {
@@ -60,16 +69,16 @@ export function Dialog({
     >
       <Base.Portal>
         <Base.Backdrop className={BACKDROP} />
-        <Base.Popup data-dialog className={cx(PANEL, SIZES[size])}>
+        <Base.Popup data-dialog className={cx(PANEL, SIZES[size], fillHeight && 'h-dvh')}>
           {open && sticky && <StayHere />}
-          <div className="mx-4 mt-4 flex items-start gap-4 border-b border-line pb-4">
+          <div className={cx('mx-4 flex items-start gap-4 border-b border-line', size === 'xl' ? 'mt-2 pb-2' : 'mt-4 pb-4')}>
             <div className="min-w-0 flex-1">
               <Base.Title className="text-lg font-semibold">{title}</Base.Title>
               {description && <Base.Description className="mt-1 text-muted">{description}</Base.Description>}
             </div>
             {closable && <Base.Close render={<IconButton label="Close" icon={<X size={16} aria-hidden />} />} />}
           </div>
-          <div className="min-h-0 overflow-y-auto overscroll-contain p-4">{children}</div>
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">{children}</div>
         </Base.Popup>
       </Base.Portal>
     </Base.Root>

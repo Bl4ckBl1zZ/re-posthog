@@ -19,11 +19,11 @@ interface SidePanelProps {
   children: ReactNode
   /** Changes with what is shown, so that nothing of the last one stays. */
   contentKey?: string | number
-  /** Its width at the start. The left edge can be dragged, which is remembered for each size. */
-  size?: 'md' | 'lg'
+  /** Its width at the start. The left edge can be dragged, which is remembered for each size. `xl` has room for two columns. */
+  size?: 'md' | 'lg' | 'xl'
 }
 
-const WIDTHS = { md: 448, lg: 672 }
+const WIDTHS = { md: 448, lg: 672, xl: 1120 }
 const NARROWEST = 320
 const isWidth = (value: unknown) => (typeof value === 'number' && value >= NARROWEST ? value : undefined)
 
