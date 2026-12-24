@@ -3,15 +3,12 @@ import { useQuery } from '@tanstack/react-query'
 import { CirclePlay, X } from 'lucide-react'
 import { lazy, type ReactNode, Suspense, useState } from 'react'
 
-import { useMutation } from '@/api/mutation'
-import { useCurrentProject, useTeamId } from '@/app/session'
+import { useTeamId } from '@/app/session'
 import { Button, IconButton } from '@/components/button'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { LoadingState } from '@/components/states'
-import { toast } from '@/components/toast'
 import { Tooltip } from '@/components/tooltip'
 
-import { listRecordings } from './api'
 import { recordingExistsQuery } from './exists'
 
 /** The player is large, and most pages with a button never open it. */
@@ -122,45 +119,6 @@ export function RecordingButton({ sessionId, at, label = 'View recording' }: Rec
           </span>
         </Tooltip>
       )}
-      <RecordingDialog recording={playing} onClose={() => setPlaying(null)} />
-    </>
-  )
-}
-
-interface PersonRecordingButtonProps {
-  person: { id?: string; distinctId?: string }
-  /** The time that the number in the insight counts, as times or in the form of the date picker. */
-  from?: string | undefined
-  to?: string | undefined
-  /** What was counted. */
-  event?: string | undefined
-  label?: string
-}
-
-/**
- * For the people behind a number of an insight: finds the recording in which the person did it, once
- * someone asks for it.
- */
-export function PersonRecordingButton({ person, from = 'all', to, event, label = 'View recording' }: PersonRecordingButtonProps) {
-  const { team } = useCurrentProject()
-  const [playing, setPlaying] = useState<PlayedRecording | null>(null)
-  const find = useMutation({
-    mutationFn: () => {
-      const who = person.id === undefined ? { distinct_id: person.distinctId } : { person: person.id }
-      const filters = { ...who, from, to, ...(event !== undefined && { events: [event] }), min: 0 }
-      return listRecordings(team.id, { filters, limit: 1 }, team.timezone, null, new AbortController().signal)
-    },
-    onSuccess: ({ results: [found] }) => {
-      if (found) setPlaying({ sessionId: found.id })
-      else toast.error('No recording fits', 'The person was not recorded at that time, or the recording has expired.')
-    },
-    onError: (error) => toast.error('Could not look for the recording', error.message),
-  })
-  return (
-    <>
-      <Button size="sm" icon={<CirclePlay size={14} aria-hidden />} loading={find.isPending} onClick={() => find.mutate()}>
-        {label}
-      </Button>
       <RecordingDialog recording={playing} onClose={() => setPlaying(null)} />
     </>
   )

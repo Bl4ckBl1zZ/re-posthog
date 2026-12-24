@@ -70,6 +70,8 @@ export function Watch({ filters, onFilters, savedId, selected, onSelect, at, t, 
     initialPageParam: null as string | null,
     getNextPageParam: ({ next }) => next,
     placeholderData: keepPreviousData,
+    // What was just watched can be hidden, and would go from under whoever watches it.
+    refetchOnWindowFocus: false,
   })
   const rows = useMemo(() => {
     const all = list.data?.pages.flatMap(({ results }) => results)

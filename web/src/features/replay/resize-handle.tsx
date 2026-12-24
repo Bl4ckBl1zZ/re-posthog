@@ -13,7 +13,7 @@ interface ResizeHandleProps {
   onClose?: () => void
 }
 
-/** The edge between two parts of a page. It is dragged, or moved with the arrow keys.. */
+/** The edge between two parts of a page. It is dragged, or moved with the arrow keys. */
 export function ResizeHandle({ label, direction, size, min, max, onChange, closesBelow = 0, onClose }: ResizeHandleProps) {
   const isVertical = direction === 'up'
   const set = (next: number) => onChange(Math.round(Math.min(Math.max(next, min), Math.max(min, max()))))

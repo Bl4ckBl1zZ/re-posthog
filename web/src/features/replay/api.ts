@@ -423,6 +423,8 @@ export const builtInRecordingsQuery = (teamId: number, kind: BuiltIn) =>
       request<{ results: Recording[] }>('GET', path(teamId, `/built_in_playlists/${kind}/recordings`), { signal }).then(
         (page) => page.results,
       ),
+    // The history puts what plays now to the top, and the next one would be the one before.
+    refetchOnWindowFocus: false,
   })
 
 export const playlistQuery = (teamId: number, id: string) =>
