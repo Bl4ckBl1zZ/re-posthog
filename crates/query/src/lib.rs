@@ -22,6 +22,7 @@ mod live;
 mod newest;
 mod queue;
 mod selector;
+mod system;
 mod traces;
 mod web;
 mod work;

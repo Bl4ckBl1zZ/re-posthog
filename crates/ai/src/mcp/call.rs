@@ -132,6 +132,13 @@ impl Key {
         self.id.starts_with("oauth:")
     }
 
+    /// Its scopes and one more, as they stand in a request for them.
+    pub fn with(&self, scope: &str) -> String {
+        let mut all: Vec<_> = self.scopes.iter().map(String::as_str).collect();
+        all.push(scope);
+        all.join(" ")
+    }
+
     /// `write` includes `read`.
     pub fn allows(&self, scope: &str) -> bool {
         let object = scope.split(':').next().unwrap_or_default();

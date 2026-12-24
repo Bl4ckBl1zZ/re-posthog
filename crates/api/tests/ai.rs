@@ -354,6 +354,312 @@ async fn the_error_tools(ann: &Person, key: &str) {
     }
 }
 
+/// Messages of version 2026-07-28, each of which stands for itself.
+async fn the_newest_protocol(ann: &Person, key: &str) {
+    const VERSION: &str = "2026-07-28";
+    let send = async |address: &str, method: &str, params: Value, name: Option<&str>| {
+        let mut params = params;
+        params["_meta"] = json!({"io.modelcontextprotocol/protocolVersion": VERSION,
+            "io.modelcontextprotocol/clientCapabilities": {"elicitation": {}}});
+        let message = json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params});
+        let mut request = ann
+            .http
+            .post(format!("{}{address}", ann.url))
+            .json(&message);
+        request = request
+            .header("mcp-protocol-version", VERSION)
+            .header("mcp-method", method);
+        if let Some(name) = name {
+            request = request.header("mcp-name", name);
+        }
+        let request = request.header("accept", "application/json, text/event-stream");
+        let answer = request.bearer_auth(key).send().await.unwrap();
+        assert!(answer.headers().get("mcp-session-id").is_none());
+        let status = answer.status().as_u16();
+        (status, answer.json::<Value>().await.unwrap_or_default())
+    };
+    let (status, about) = send("/mcp", "server/discover", json!({}), None).await;
+    assert_eq!(status, 200, "{about}");
+    let versions = about["result"]["supportedVersions"].as_array().unwrap();
+    assert!(versions.contains(&json!(VERSION)) && versions.contains(&json!("2025-06-18")));
+    assert_eq!(about["result"]["resultType"], "complete");
+
+    let names = async |address: &str| {
+        let list = send(address, "tools/list", json!({}), None).await.1;
+        let list = list["result"]["tools"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{list}"));
+        let list = list
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned());
+        list.collect::<Vec<_>>()
+    };
+    let usual = names("/mcp").await;
+    assert!(
+        usual.len() < 40 && usual.contains(&"exec".to_owned()),
+        "{usual:?}"
+    );
+    assert_eq!(usual, names("/mcp").await);
+    assert!(names("/mcp?tools=all").await.len() > 150);
+    let reads = names("/mcp?readonly=true&tools=all").await;
+    assert!(
+        !reads
+            .iter()
+            .any(|name| name.contains("delete") || name.contains("create"))
+    );
+
+    // The headers must say what the body does.
+    let params = json!({"name": "projects-get", "arguments": {}});
+    let wrong = send("/mcp", "tools/call", params.clone(), Some("persons-list")).await;
+    assert_eq!(
+        (wrong.0, &wrong.1["error"]["code"]),
+        (400, &json!(-32020)),
+        "{}",
+        wrong.1
+    );
+    let right = send("/mcp", "tools/call", params, Some("projects-get")).await;
+    assert_eq!(right.0, 200, "{}", right.1);
+    let gone = send("/mcp", "sampling/createMessage", json!({}), None).await;
+    assert_eq!((gone.0, &gone.1["error"]["code"]), (404, &json!(-32601)));
+
+    // Deleting asks the user first, and the answer counts only for the same thing.
+    let made = ann.tool(
+        key,
+        "annotation-create",
+        json!({"content": "Old",
+        "date_marker": "2026-01-01T00:00:00Z"}),
+    );
+    let made: Value = serde_json::from_str(&made.await.0).unwrap();
+    let delete = json!({"name": "annotation-delete", "arguments": {"id": made["id"]}});
+    let ask = send(
+        "/mcp",
+        "tools/call",
+        delete.clone(),
+        Some("annotation-delete"),
+    )
+    .await
+    .1;
+    assert_eq!(ask["result"]["resultType"], "input_required", "{ask}");
+    let question = ask["result"]["inputRequests"].as_object().unwrap();
+    let (id, _) = question.iter().next().unwrap();
+    let mut yes = delete;
+    yes["requestState"] = ask["result"]["requestState"].clone();
+    yes["inputResponses"] = json!({id: {"action": "accept", "content": {"confirm": true}}});
+    let mut other = yes.clone();
+    other["arguments"]["id"] = json!(made["id"].as_i64().unwrap() + 1);
+    let other = send("/mcp", "tools/call", other, Some("annotation-delete"))
+        .await
+        .1;
+    assert_eq!(other["result"]["resultType"], "input_required", "{other}");
+    let done = send("/mcp", "tools/call", yes, Some("annotation-delete"))
+        .await
+        .1;
+    assert_eq!(done["result"]["isError"], false, "{done}");
+}
+
+/// The addresses that PostHog's own MCP server has, which are not those of our API.
+async fn what_posthogs_server_asks(ann: &Person, key: &str) {
+    let ask = async |method: &str, path: &str, body: Value| {
+        let path = format!("{}/api/environments/{}/{path}", ann.url, ann.project);
+        let request = ann
+            .http
+            .request(method.parse().unwrap(), path)
+            .bearer_auth(key);
+        let request = if body.is_null() {
+            request
+        } else {
+            request.json(&body)
+        };
+        let answer = request.send().await.unwrap();
+        (
+            answer.status().as_u16(),
+            answer.json::<Value>().await.unwrap_or_default(),
+        )
+    };
+    let sql = json!({"args": {"query": "SELECT 1 AS one, 'a' AS two", "truncate": true}});
+    let (status, answer) = ask("POST", "mcp_tools/execute_sql/", sql).await;
+    assert_eq!(
+        (status, &answer["success"]),
+        (200, &json!(true)),
+        "{answer}"
+    );
+    assert!(
+        answer["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("one|two\n1|a"),
+        "{answer}"
+    );
+    let sql = json!({"args": {"query": "SELEC 1"}});
+    let (status, answer) = ask("POST", "mcp_tools/execute_sql/", sql).await;
+    assert_eq!(
+        (status, &answer["success"]),
+        (200, &json!(false)),
+        "{answer}"
+    );
+    let events = json!({"args": {"query": {"kind": "events"}}});
+    let (_, answer) = ask("POST", "mcp_tools/read_taxonomy/", events).await;
+    assert!(
+        answer["content"].to_string().contains("$ai_generation"),
+        "{answer}"
+    );
+
+    let flag = json!({"key": "for-compat", "active": false,
+        "filters": {"groups": [{"properties": [], "rollout_percentage": 10}]}});
+    let (status, flag) = ask("POST", "feature_flags/", flag).await;
+    assert_eq!(status, 201, "{flag}");
+    let flag = format!("feature_flags/{}", flag["id"]);
+    let (status, answer) = ask("POST", &format!("{flag}/enable/"), json!({})).await;
+    assert_eq!((status, &answer["active"]), (200, &json!(true)), "{answer}");
+    for path in [
+        "hog_functions/",
+        "hog_function_templates/",
+        "session_recording_playlists/",
+        "error_tracking/grouping_rules/",
+        "elements/stats/",
+        "advanced_activity_logs/",
+    ] {
+        let (status, answer) = ask("GET", path, Value::Null).await;
+        assert_eq!(status, 200, "{path}: {answer}");
+        assert!(answer["results"].is_array(), "{path}: {answer}");
+    }
+    let (status, answer) = ask("GET", "notebooks/", Value::Null).await;
+    assert_eq!(
+        (status, &answer["code"]),
+        (404, &json!("product_not_available"))
+    );
+}
+
+/// What people made, by SQL, and only their own.
+async fn the_system_tables(ann: &Person, eve: &Person) {
+    let key = ann
+        .key(&["query:read", "feature_flag:read", "project:read"])
+        .await;
+    let sql = async |person: &Person, key: &str, text: &str| {
+        let (text, failed) = person
+            .tool(key, "execute-sql", json!({"query": text}))
+            .await;
+        (
+            serde_json::from_str::<Value>(&text).unwrap_or_else(|_| Value::from(text)),
+            failed,
+        )
+    };
+    let names = "SELECT key, active FROM system.feature_flags WHERE key = 'from-mcp'";
+    let (rows, failed) = sql(ann, &key, names).await;
+    assert!(!failed, "{rows}");
+    assert_eq!(rows["results"], json!([["from-mcp", false]]));
+    let join = "SELECT count() FROM system.feature_flags AS f \
+        JOIN system.feature_flags AS g ON f.id = g.id WHERE f.created_at > '2020-01-01'";
+    let (rows, failed) = sql(ann, &key, join).await;
+    assert!(
+        !failed && rows["results"][0][0].as_i64() > Some(0),
+        "{rows}"
+    );
+    let all = "SELECT * FROM system.information_schema.tables";
+    let (rows, _) = sql(ann, &key, all).await;
+    assert!(rows.to_string().contains("system.insights"), "{rows}");
+    let (rows, failed) = sql(ann, &key, "SELECT id FROM system.insights").await;
+    assert!(
+        failed && rows.to_string().contains("insight:read"),
+        "{rows}"
+    );
+    let foreign = eve.key(&["*"]).await;
+    assert_eq!(sql(eve, &foreign, names).await.0["results"], json!([]));
+
+    // Each table, with all of its columns.
+    let all = ann.key(&["*"]).await;
+    let columns = "SELECT DISTINCT table_name FROM system.information_schema.columns \
+        WHERE table_name LIKE 'system.%'";
+    let (tables, _) = sql(ann, &all, columns).await;
+    let tables = tables["results"].as_array().unwrap();
+    assert!(tables.len() > 20, "{tables:?}");
+    for table in tables {
+        let text = format!("SELECT * FROM {} LIMIT 1", table[0].as_str().unwrap());
+        let (rows, failed) = sql(ann, &all, &text).await;
+        assert!(!failed, "{text}: {rows}");
+    }
+}
+
+/// From nothing but the address to a tool, as an assistant does it.
+async fn a_connected_app(ann: &Person) {
+    let http = &ann.http;
+    let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+    let answer = http
+        .post(format!("{}/mcp", ann.url))
+        .json(&hello)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 401);
+    let how = answer.headers()["www-authenticate"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let place = how.split("resource_metadata=\"").nth(1).unwrap();
+    let place = place.split('"').next().unwrap();
+    let resource: Value = http.get(place).send().await.unwrap().json().await.unwrap();
+    assert_eq!(resource["resource"], format!("{}/mcp", ann.url));
+    let issuer = resource["authorization_servers"][0].as_str().unwrap();
+    let server = format!("{issuer}/.well-known/oauth-authorization-server");
+    let server: Value = http.get(server).send().await.unwrap().json().await.unwrap();
+    assert_eq!(server["issuer"], issuer);
+    let endpoint = |name: &str| server[name].as_str().unwrap().to_owned();
+
+    let back = "http://127.0.0.1:9/callback";
+    let client = json!({"client_name": "Test", "redirect_uris": [back],
+        "token_endpoint_auth_method": "none", "application_type": "native"});
+    let client = http.post(endpoint("registration_endpoint")).json(&client);
+    let client: Value = client.send().await.unwrap().json().await.unwrap();
+    let client = client["client_id"].as_str().unwrap();
+    // From RFC 7636, appendix B.
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+    let decision = json!({"allow": true, "scopes": ["feature_flag:read"],
+        "default_team": ann.project, "request": {"client_id": client, "redirect_uri": back,
+            "response_type": "code", "code_challenge": challenge,
+            "code_challenge_method": "S256", "resource": resource["resource"]}});
+    let url = format!("{}/api/oauth/authorize/", ann.url);
+    let decision = http.post(url).json(&decision).header("origin", &ann.url);
+    let decided = decision.header("cookie", &ann.cookie).send().await.unwrap();
+    let decided: Value = decided.json().await.unwrap();
+    let url: reqwest::Url = decided["url"].as_str().unwrap().parse().unwrap();
+    let code = url
+        .query_pairs()
+        .find(|(name, _)| name == "code")
+        .unwrap()
+        .1
+        .into_owned();
+    let form = format!(
+        "grant_type=authorization_code&client_id={client}&code={code}&code_verifier={verifier}"
+    );
+    let token = http
+        .post(endpoint("token_endpoint"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(form);
+    let token: Value = token.send().await.unwrap().json().await.unwrap();
+    let token = token["access_token"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{token}"));
+
+    // The project was chosen on the page.
+    let (flags, failed) = ann.tool(token, "feature-flag-get-all", json!({})).await;
+    assert!(!failed && flags.contains("from-mcp"), "{flags}");
+    // For more it has to ask again.
+    let more = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "persons-list", "arguments": {}}});
+    let more = http
+        .post(format!("{}/mcp", ann.url))
+        .json(&more)
+        .bearer_auth(token);
+    let more = more.send().await.unwrap();
+    assert_eq!(more.status(), 403);
+    let how = more.headers()["www-authenticate"].to_str().unwrap();
+    assert!(
+        how.contains("insufficient_scope") && how.contains("person:read"),
+        "{how}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn from_the_sdk_to_the_assistant() {
     let data = tempfile::tempdir().unwrap();
@@ -445,6 +751,10 @@ async fn from_the_sdk_to_the_assistant() {
 
     the_tools(&ann, &all, trace).await;
     the_error_tools(&ann, &all).await;
+    the_newest_protocol(&ann, &all).await;
+    what_posthogs_server_asks(&ann, &all).await;
+    the_system_tables(&ann, &eve).await;
+    a_connected_app(&ann).await;
 
     // A refused event is not silent.
     let nobody = json!({"api_key": ann.token, "batch": [{"event": "$ai_generation"}]});
@@ -471,7 +781,8 @@ async fn from_the_sdk_to_the_assistant() {
     let flags = ann.key(&["feature_flag:read"]).await;
     let (_, list) = ann.mcp(&flags, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 4, "{tools:?}");
+    // Two of the usual ones, and the one that finds the others.
+    assert_eq!(tools.len(), 3, "{tools:?}");
     let own = json!({"project_id": ann.project});
     let (text, failed) = ann.tool(&flags, "feature-flag-get-all", own.clone()).await;
     assert!(!failed && text.contains("from-mcp"), "{text}");

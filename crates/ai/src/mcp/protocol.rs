@@ -249,10 +249,11 @@ impl Door {
         (StatusCode::UNAUTHORIZED, head, body).into_response()
     }
 
-    /// The client can ask its user for more, and then try again.
-    pub fn needs_scope(&self, id: &Value, scope: &str) -> Response {
+    /// The client can ask its user for more, and then try again. `all`: also what it has, or
+    /// it would lose that with the new token.
+    pub fn needs_scope(&self, id: &Value, scope: &str, all: &str) -> Response {
         let more = ", error=\"insufficient_scope\"";
-        let head = self.challenge(more, scope);
+        let head = self.challenge(more, all);
         let text = format!("The connection has no scope {scope}.");
         (
             StatusCode::FORBIDDEN,

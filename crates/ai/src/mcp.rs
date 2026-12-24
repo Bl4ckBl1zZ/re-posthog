@@ -340,7 +340,10 @@ impl Call {
         };
         // Its person can allow more. Whoever has a key has to make another one.
         if self.key.is_app() && !self.key.allows(scope) {
-            return self.server.door.needs_scope(&self.id, scope);
+            return self
+                .server
+                .door
+                .needs_scope(&self.id, scope, &self.key.with(scope));
         }
         let accepts = headers.get_all(header::ACCEPT).iter();
         let mut accepts = accepts.filter_map(|value| value.to_str().ok());
