@@ -70,7 +70,10 @@ export function ScenePanelSlot() {
         <ResizeHandle label="Width of the panel" side="left" width={size} min={MIN} max={MAX} onResize={width.set} onClose={close} />
         <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line pr-1 pl-3">
           <h2 className="text-xs font-semibold text-muted">About this page</h2>
-          <IconButton label="Close panel" size="sm" icon={<X size={14} aria-hidden />} onClick={close} />
+          {/* On large screens the button at the title of the page closes it. Here it lies below the panel. */}
+          <span className="lg:hidden">
+            <IconButton label="Close panel" size="sm" icon={<X size={14} aria-hidden />} onClick={close} />
+          </span>
         </div>
         <div id="scene-panel" ref={setHost} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3" />
       </aside>

@@ -117,10 +117,13 @@ test('the project switcher finds projects by name', async () => {
   })
   // One is in the bar for phones, which styles hide.
   await user.click((await screen.findAllByRole('button', { name: /Change project/ }))[0]!)
+  await user.click(await screen.findByRole('menuitem', { name: 'Web shop' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'All 62 projects' }))
+  await screen.findByRole('combobox', { name: 'Search projects' })
   await user.keyboard('number 142')
   await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
   await user.keyboard('{Enter}')
-  await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/project\/142\//))
+  await waitFor(() => expect(router.state.location.pathname).toBe('/project/142/insights'))
 })
 
 test('someone without a project in one organisation can go to another', async () => {

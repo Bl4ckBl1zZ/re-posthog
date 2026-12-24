@@ -1647,6 +1647,39 @@ fn thing(kind: &str, id: &Value) -> Value {
 }
 
 #[tokio::test]
+async fn all_tags_of_a_project() {
+    let api = Api::start().await;
+    assert_eq!(api.ok("GET", "tags/", Value::Null).await, json!([]));
+    let insight = json!({"name": "a", "query": trends(), "tags": ["growth", "web"]});
+    api.ok("POST", "insights/", insight).await;
+    let dashboard = json!({"name": "b", "tags": ["growth", "board"]});
+    api.ok("POST", "dashboards/", dashboard).await;
+    let gone = json!({"name": "c", "tags": ["gone"]});
+    let gone = api.ok("POST", "dashboards/", gone).await;
+    api.ok("DELETE", &format!("dashboards/{}/", gone["id"]), Value::Null)
+        .await;
+    for (tag, project) in [
+        ("Signup", api.team.project_id),
+        ("elsewhere", api.foreign.project_id),
+    ] {
+        sqlx::query("INSERT INTO event_definitions (project_id, name, tags) VALUES ($1, 'x', $2)")
+            .bind(project)
+            .bind(vec![tag])
+            .execute(&api.context.postgres)
+            .await
+            .unwrap();
+    }
+    let tags = api.ok("GET", "tags/", Value::Null).await;
+    assert_eq!(tags, json!(["board", "growth", "Signup", "web"]));
+
+    let path = format!("/api/projects/{}/tags/", api.team.id);
+    assert_eq!(api.send(None, "GET", &path, Value::Null).await.0, 401);
+    let stranger = format!("Test {}", api.foreign.id);
+    let refused = api.send(Some(&stranger), "GET", &path, Value::Null).await.0;
+    assert!([403, 404].contains(&refused), "{refused}");
+}
+
+#[tokio::test]
 async fn starred_and_recent_things() {
     let api = Api::start().await;
     let insight = api.insight("Sign-ups").await;

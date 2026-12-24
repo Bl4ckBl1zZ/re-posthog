@@ -1,0 +1,58 @@
+import { screen, waitFor, within } from '@testing-library/react'
+import { expect, test } from 'vitest'
+
+import { renderApp } from '@/testing/render'
+import { sent } from '@/testing/world'
+
+import { readNotifications } from './api'
+import { shell } from './mock'
+
+const PAGE = '/project/1/settings/notifications'
+const heading = () => screen.findByRole('heading', { level: 1, name: 'Notifications' })
+
+test('without a choice, somebody gets what is about them', () => {
+  expect(readNotifications({})).toEqual({
+    issue_assigned: true,
+    pipeline_failed: undefined,
+    pipeline_failures: 5,
+    weekly_digest: false,
+    weekly_errors: false,
+    weekly_web: false,
+    muted_teams: [],
+  })
+})
+
+test('mails are chosen one by one', async () => {
+  const { user, world } = renderApp(PAGE)
+  await heading()
+  expect(screen.getByRole('navigation', { name: 'Settings' })).toBeTruthy()
+  await user.click(screen.getByRole('switch', { name: 'Weekly digest' }))
+  const last = () => sent(world, 'PATCH', '/api/users/@me/').at(-1)
+  await waitFor(() => expect(last()).toMatchObject({ settings: { notifications: { weekly_digest: true, issue_assigned: true } } }))
+  // Nothing was chosen for destinations, so nothing is stored.
+  expect((last()?.settings as { notifications: object }).notifications).not.toHaveProperty('pipeline_failed')
+  await user.click(screen.getByRole('checkbox', { name: 'Mobile app' }))
+  await waitFor(() => expect(last()).toMatchObject({ settings: { notifications: { weekly_digest: true, muted_teams: [2] } } }))
+})
+
+test('a reminder is made and taken away', async () => {
+  const { user, world } = renderApp(PAGE)
+  await heading()
+  await user.click(await screen.findByRole('button', { name: 'New reminder' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'New reminder' }))
+  await user.type(dialog.getByLabelText('Remind me of'), 'Look at the test')
+  await user.click(dialog.getByRole('button', { name: 'Save' }))
+  await screen.findByText('Look at the test')
+  const [made] = sent(world, 'POST', '/api/projects/1/reminders/')
+  expect(made).toMatchObject({ title: 'Look at the test', frequency: 'once' })
+  // Nine by the clock of the project, which is in Berlin.
+  expect(new Intl.DateTimeFormat('de', { timeZone: 'Europe/Berlin', timeStyle: 'short' }).format(new Date(String(made?.next_at)))).toBe('09:00')
+  await user.click(screen.getByRole('button', { name: 'Delete Look at the test' }))
+  await waitFor(() => expect(shell(world).reminders).toEqual([]))
+})
+
+test('the address of PostHog leads here', async () => {
+  const { router } = renderApp('/project/1/settings/user-notifications')
+  await heading()
+  expect(router.state.location.pathname).toBe(PAGE)
+})

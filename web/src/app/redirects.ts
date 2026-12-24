@@ -1,13 +1,16 @@
 /**
  * An address of PostHog and the page that has its place here, both below `/project/<id>/`:
- * `['insights/:id/edit', 'insights/:id']`. `*` at the end stands for anything. The first that fits
- * wins, and pages that exist come before all of these.
+ * `['insights/:id/edit', 'insights/:id']`. `*` at the end stands for anything. One that is
+ * written out wins, then the first that fits. Pages that exist come before all of these.
  */
 export type Redirect = readonly [from: string, to: string]
 
 /** The `redirects.ts` of every feature folder that has one. */
 const found = import.meta.glob<{ redirects: readonly Redirect[] }>('../features/*/redirects.ts', { eager: true })
-const ALL = Object.values(found).flatMap(({ redirects }) => redirects)
+const isOpen = ([from]: Redirect) => from.endsWith('*')
+const ALL = Object.values(found)
+  .flatMap(({ redirects }) => redirects)
+  .sort((a, b) => Number(isOpen(a)) - Number(isOpen(b)))
 
 export function findRedirect(path: string, table = ALL): string | undefined {
   const parts = path.replace(/\/$/, '').split('/')

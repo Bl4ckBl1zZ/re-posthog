@@ -86,8 +86,11 @@ export const foldersQuery = (teamId: number) =>
 export const entriesQuery = (teamId: number, filter: FolderFilter) =>
   queryOptions({
     queryKey: [...foldersKey(teamId), 'entries', filter],
-    queryFn: ({ signal }) =>
-      request<Page<FolderEntry> & { more: boolean }>('GET', projectPath(teamId, 'folders/entries/'), { query: { ...filter }, signal }),
+    queryFn: ({ signal }) => {
+      // An empty value would not be sent, and would mean everything. This is the outermost place.
+      const query = { ...filter, folder: filter.folder === '' ? '/' : filter.folder }
+      return request<Page<FolderEntry> & { more: boolean }>('GET', projectPath(teamId, 'folders/entries/'), { query, signal })
+    },
     staleTime: 10_000,
   })
 
@@ -108,9 +111,15 @@ export interface Moved extends Thing {
   /** The folder before. */
   from: string
 }
+/** All that is needed to bring a folder back. */
+export interface Deleted {
+  folders: string[]
+  moved: Moved[]
+  shortcuts: (Thing & { folder: string })[]
+}
 /** What was in it goes to the folder around it. */
 export const deleteFolder = (teamId: number, path: string) =>
-  request<{ folders: string[]; moved: Moved[] }>('POST', projectPath(teamId, 'folders/delete/'), { body: { path } })
+  request<Deleted>('POST', projectPath(teamId, 'folders/delete/'), { body: { path } })
 
 export const moveThings = (teamId: number, items: Thing[], folder: string) =>
   request<{ moved: Moved[] }>('POST', projectPath(teamId, 'folders/move/'), {
@@ -130,6 +139,25 @@ export async function moveBack(teamId: number, moved: Moved[]) {
   for (const [folder, items] of places) await moveThings(teamId, items, folder)
 }
 
+/** The folder again, with all that was in it. */
+export async function bringBack(teamId: number, { folders, moved, shortcuts }: Deleted) {
+  // One by one: each needs those above it, which come first.
+  for (const path of folders.toSorted()) await createFolder(teamId, path)
+  await moveBack(teamId, moved)
+  for (const { folder, ...thing } of shortcuts) await addShortcut(teamId, thing, folder)
+}
+
+// --- Invites to this person ----------------------------------------------------------
+
+/** To an organisation that this person is not in yet. */
+export interface OwnInvite {
+  id: string
+  organization_id: string
+  organization_name: string
+  invited_by: string | null
+  created_at: string
+}
+
 // --- Search --------------------------------------------------------------------------
 
 export interface SearchHit {
@@ -141,6 +169,7 @@ export interface SearchHit {
 
 export interface SearchFilter {
   q: string
+  not_q?: string | undefined
   /** Kinds, with commas. */
   entities?: string | undefined
   not_entities?: string | undefined

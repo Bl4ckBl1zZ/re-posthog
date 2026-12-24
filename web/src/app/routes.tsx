@@ -3,8 +3,11 @@ import { createRootRouteWithContext, createRoute, lazyRouteComponent, notFound, 
 
 import { ApiError } from '@/api/request'
 import { type Me, meQuery, preflightQuery, setCurrentTeam } from '@/features/auth/api'
+import { homeQuery } from '@/features/dashboards/api'
 import { environmentQuery } from '@/features/settings/api'
 
+import { inProject } from './place'
+import { homePath, readPrefs } from './prefs'
 import { findRedirect } from './redirects'
 import { NotFound, NotFoundPage, RootLayout } from './root'
 import { adoptTheme } from './theme'
@@ -101,9 +104,13 @@ export const projectStartRoute = createRoute({
   beforeLoad: async ({ context: { queryClient }, params }) => {
     // The dashboards open as well if this cannot be read.
     const environment = await queryClient.fetchQuery(environmentQuery(Number(params.teamId))).catch(() => undefined)
-    throw environment?.ingested_event === false
-      ? redirect({ to: '/project/$teamId/settings/install', params })
-      : redirect({ to: '/project/$teamId/home', params })
+    if (environment?.ingested_event === false) throw redirect({ to: '/project/$teamId/settings/install', params })
+    // Each person can choose another page for "Home".
+    const teamId = Number(params.teamId)
+    const prefs = readPrefs(queryClient.getQueryData(meQuery.queryKey))
+    const isShared = prefs.home === 'dashboard' && prefs.dashboards[teamId] === undefined
+    const home = isShared ? await queryClient.fetchQuery(homeQuery(teamId)).catch(() => undefined) : undefined
+    throw redirect({ href: inProject(teamId, homePath(prefs, teamId, home?.primary_dashboard)), replace: true })
   },
 })
 

@@ -152,7 +152,8 @@ test('someone who signs out and stays for their edits still sees the page', asyn
   const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => undefined)
   const { user } = renderApp('/project/1/settings/account')
   await screen.findByLabelText('Name')
-  await user.click(screen.getByRole('button', { name: /Account/ }))
+  // One in the sidebar and one in the bar of phones.
+  await user.click(screen.getAllByRole('button', { name: /Account/ })[0]!)
   await user.click(await screen.findByRole('menuitem', { name: 'Sign out' }))
   await waitFor(() => expect(assign).toHaveBeenCalledWith('/login'))
   expect(document.body.hidden).toBe(false)

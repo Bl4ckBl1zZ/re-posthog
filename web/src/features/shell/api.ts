@@ -1,0 +1,58 @@
+import { queryOptions } from '@tanstack/react-query'
+
+import { projectPath, request } from '@/api/request'
+import type { Me } from '@/features/auth/api'
+
+export type Frequency = 'once' | 'daily' | 'weekly' | 'monthly'
+
+export interface Reminder {
+  id: number
+  title: string
+  frequency: Frequency
+  /** Null for one that was sent and does not repeat. */
+  next_at: string | null
+  created_at: string
+}
+
+/** Those of the caller in this project. Nobody else sees them. */
+export const remindersQuery = (teamId: number) =>
+  queryOptions({
+    queryKey: ['reminders', teamId],
+    queryFn: ({ signal }) =>
+      request<{ results: Reminder[] }>('GET', projectPath(teamId, 'reminders/'), { signal }).then(({ results }) => results),
+  })
+
+export type NewReminder = Pick<Reminder, 'title' | 'frequency'> & { next_at: string }
+export const createReminder = (teamId: number, body: NewReminder) =>
+  request<Reminder>('POST', projectPath(teamId, 'reminders/'), { body })
+export const updateReminder = (teamId: number, id: number, body: Partial<NewReminder>) =>
+  request<Reminder>('PATCH', projectPath(teamId, `reminders/${id}/`), { body })
+export const deleteReminder = (teamId: number, id: number) => request<void>('DELETE', projectPath(teamId, `reminders/${id}/`))
+
+/** Which mails somebody gets. The names are those that the server reads, in `crates/product/src/notices.rs`. */
+export interface Notifications {
+  issue_assigned: boolean
+  /** Without a choice only about destinations that this person has made. */
+  pipeline_failed: boolean | undefined
+  /** Failures in a row from which a mail is sent. */
+  pipeline_failures: number
+  weekly_digest: boolean
+  weekly_errors: boolean
+  weekly_web: boolean
+  /** Environments that send nothing. */
+  muted_teams: number[]
+}
+
+export function readNotifications(me: Pick<Me, 'settings'>): Notifications {
+  const stored = (me.settings as { notifications?: Partial<Record<keyof Notifications, unknown>> } | undefined)?.notifications ?? {}
+  const failures = Number(stored.pipeline_failures)
+  return {
+    issue_assigned: stored.issue_assigned !== false,
+    pipeline_failed: typeof stored.pipeline_failed === 'boolean' ? stored.pipeline_failed : undefined,
+    pipeline_failures: Number.isInteger(failures) && failures > 0 ? failures : 5,
+    weekly_digest: stored.weekly_digest === true,
+    weekly_errors: stored.weekly_errors === true,
+    weekly_web: stored.weekly_web === true,
+    muted_teams: Array.isArray(stored.muted_teams) ? stored.muted_teams.filter((id) => typeof id === 'number') : [],
+  }
+}
