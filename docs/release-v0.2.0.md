@@ -7,8 +7,10 @@ This page says what is new since [v0.1.1](release-v0.1.1.md), what changes for p
 
 ## Is it ready?
 
-**No. Do not install it anywhere before the round has passed.** After that, a [backup](operations.md) right before the update is a must: v0.2.0 has 20 new migrations, and v0.1.1 does not start
-on a database that has them. The way back is a restore of that backup with the version that made it.
+**It is installed since 24 December 2026, 20:05 UTC**, from commit 384f107f, on the order of the owner. Two tests in a browser on a real server had
+not passed yet: many flags at once (a mistake in the test), and a real visit that is recorded and played (a slow machine is likely, not proven).
+During the switch, all 120 requests to both addresses were answered, and the 11,886,893 events of the days before were all there. A backup was made
+right before. The way back is a restore of it with v0.1.1, see [below](#the-way-back-to-v011).
 
 ## In short
 
