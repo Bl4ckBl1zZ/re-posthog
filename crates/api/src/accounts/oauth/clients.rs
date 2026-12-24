@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use app_core::error::ApiError;
-use app_core::network::Redirects;
+use app_core::network::{Network, Redirects};
 use axum::Json;
 use axum::extract::Request;
 use axum::http::{StatusCode, header};
@@ -241,7 +241,7 @@ impl Accounts {
             None if !is_document => Err(unknown()),
             None => {
                 self.limits.documents.check(user)?;
-                let text = self.fetch_document(id).await;
+                let text = Self::fetch_document(id).await;
                 let client = text.and_then(|text| from_document(id, &text));
                 let client = client.map_err(|detail| ApiError::invalid("client_id", detail))?;
                 sqlx::query(
@@ -261,10 +261,11 @@ impl Accounts {
         }
     }
 
-    /// No private addresses, no redirects, not long and not much.
-    async fn fetch_document(&self, id: &str) -> Result<Vec<u8>, &'static str> {
+    /// No redirects, not long and not much. No private addresses either, also not those that
+    /// the operator allows for webhooks: anyone can write the address of a document.
+    async fn fetch_document(id: &str) -> Result<Vec<u8>, &'static str> {
         let failed = "The document of the app could not be read.";
-        let client = self.network.client(TIMEOUT, Redirects::Refused);
+        let client = Network::default().client(TIMEOUT, Redirects::Refused);
         let client = client.map_err(|_| failed)?;
         let (client, url) = client.to(id).map_err(|_| failed)?;
         let request = client.get(url).header(header::ACCEPT, "application/json");

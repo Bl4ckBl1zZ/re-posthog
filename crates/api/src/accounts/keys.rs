@@ -250,6 +250,12 @@ pub async fn create_personal(
     Body(input): Body<CreatePersonalKey>,
 ) -> Result<(StatusCode, Json<PersonalKey>), ApiError> {
     let mut caller = accounts.signed_in(&headers, true).await?;
+    // Their session gets in nowhere, and a key would: see `Rules::check`.
+    if caller.second_factor_due && !caller.has_2fa {
+        return Err(ApiError::Refused(
+            "Set up a second factor first. Then make the key.",
+        ));
+    }
     let label = clean_name("label", &input.label)?;
     let description = clean_description(&input.description)?;
     let scopes = check_scopes(input.scopes, is_personal_scope)?;

@@ -20,6 +20,8 @@ pub(super) enum Plan {
     Delete(String),
     Logs(String),
     Metrics(String),
+    /// Sends an event for a try, or only says what would be sent.
+    Try(String),
     /// Versions, drafts and the like, which go with the code.
     Code,
 }
@@ -36,6 +38,7 @@ pub(super) fn plan(method: &Method, rest: &[&str]) -> Option<Plan> {
         ("DELETE", ["hog_functions", id]) => Plan::Delete((*id).into()),
         ("GET", ["hog_functions", id, "logs"]) => Plan::Logs((*id).into()),
         ("GET", ["hog_functions", id, "metrics"]) => Plan::Metrics((*id).into()),
+        ("POST", ["hog_functions", id, "invocations"]) => Plan::Try((*id).into()),
         (_, ["hog_functions", _, ..]) => Plan::Code,
         _ => return None,
     })
@@ -110,6 +113,11 @@ pub(super) async fn run(asked: &Asked, team: &str, plan: Plan) -> Answer {
                     "pending": day["pending"]},
             }))
         }
+        Plan::Try(id) => {
+            let saved = asked.get(&format!("{all}/{id}")).await?;
+            let result = asked.post(&format!("{all}/test"), a_try(&saved, &asked.body));
+            Ok(tried(&result.await?))
+        }
         Plan::Code => {
             // Whoever may not see destinations learns nothing.
             asked.get(&all).await?;
@@ -155,6 +163,75 @@ fn function(mut one: Value) -> Value {
 }
 
 /// The other way round. A plain value is taken as well.
+/// What our own test takes. Without an event it takes the newest that fits.
+fn a_try(saved: &Value, body: &Value) -> Value {
+    let mut test = Value::from(only(saved, &["id", "template_id", "inputs", "filters"]));
+    let changed = given(&body["configuration"]);
+    for name in ["inputs", "filters"] {
+        if changed[name].is_object() {
+            test[name] = changed[name].clone();
+        }
+    }
+    let globals = &body["globals"];
+    let event = match globals["event"].is_object() {
+        true => &globals["event"],
+        false => &body["clickhouse_event"],
+    };
+    if event["event"].is_string() {
+        let mut event = only(
+            event,
+            &["uuid", "event", "distinct_id", "timestamp", "properties"],
+        );
+        // Rows of ClickHouse have them as text.
+        if let Some(Value::String(text)) = event.get("properties") {
+            let properties = serde_json::from_str(text).unwrap_or_else(|_| json!({}));
+            event.insert("properties".into(), properties);
+        }
+        event.retain(|_, value| !value.is_null());
+        let person = only(&globals["person"], &["id", "properties"]);
+        event.insert("person".into(), person.into());
+        test["event"] = event.into();
+    }
+    // As in PostHog: nothing leaves the server unless somebody says so.
+    test["pretend"] = (body["mock_async_functions"] != false).into();
+    test
+}
+
+fn tried(result: &Value) -> Value {
+    let status = if result["is_skipped"] == true {
+        "skipped"
+    } else if result["ok"] == true {
+        "success"
+    } else {
+        "error"
+    };
+    let mut told = vec![];
+    if result["is_example"] == true {
+        told.push("No event of the last 7 days fits the filters, so one was made up.".to_owned());
+    }
+    if let Some(to) = result["request"]["to"].as_str() {
+        let verb = if result["is_pretended"] == true {
+            "Would send"
+        } else {
+            "Sent"
+        };
+        told.push(format!("{verb} to {to}: {}", result["request"]["body"]));
+    }
+    if let Some(code) = result["status_code"].as_u64() {
+        told.push(format!("The answer was {code}: {}", result["answer"]));
+    }
+    let errors: Vec<_> = result["error"].as_str().into_iter().collect();
+    let logs = told
+        .into_iter()
+        .map(|message| json!({"level": "info", "message": message}));
+    json!({
+        "status": status,
+        "logs": logs.collect::<Vec<_>>(),
+        "errors": errors,
+        "result": result,
+    })
+}
+
 fn given(body: &Value) -> Value {
     let fields = ["name", "description", "template_id", "filters", "enabled"];
     let mut out = only(body, &fields);

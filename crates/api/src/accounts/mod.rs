@@ -13,7 +13,6 @@ use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
 use app_core::jobs::{JobError, JobHandler};
-use app_core::network::Network;
 use app_core::secrets::Secrets;
 use app_core::teams::{Team, TeamDirectory};
 use async_trait::async_trait;
@@ -74,8 +73,6 @@ pub struct Accounts {
     /// Without one, links are shown to an admin.
     mailer: Option<Arc<dyn Mailer>>,
     secrets: Secrets,
-    /// For documents of apps.
-    network: Network,
     hasher: Hasher,
     /// For old API keys, so that they do not hold up logins.
     key_hasher: Hasher,
@@ -127,7 +124,6 @@ impl Accounts {
                 .build(),
             pool,
             secrets,
-            network: config.network(),
             mailer,
         })
     }
@@ -175,6 +171,7 @@ impl JobHandler for DeleteExpired {
             "DELETE FROM sessions WHERE expires_at < now()",
             "DELETE FROM one_time_tokens WHERE expires_at < now()",
             "DELETE FROM organization_invites WHERE expires_at < now() - interval '30 days'",
+            "DELETE FROM mcp_confirmations WHERE expires_at < now()",
             "DELETE FROM oauth_tokens WHERE expires_at < now()",
             "DELETE FROM oauth_grants g WHERE created_at < now() - interval '1 day'
                  AND NOT EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.grant_id = g.id)",
@@ -325,7 +322,7 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(comments::list, comments::create),
         routes!(comments::count),
         routes!(comments::items),
-        routes!(comments::update),
+        routes!(comments::read, comments::update),
         routes!(comments::complete),
         routes!(comments::reopen),
         routes!(comments::react),

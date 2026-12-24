@@ -20,7 +20,7 @@ use crate::erase::{check, clickhouse_tables, erase, postgres_tables};
 use crate::request::{Deletion, State, What, request};
 
 /// Tables of the whole installation, or that the job empties in another way.
-const WITHOUT_TEAM: [&str; 21] = [
+const WITHOUT_TEAM: [&str; 22] = [
     "_sqlx_migrations",
     "cookieless_salts",
     "data_deletions",
@@ -30,6 +30,8 @@ const WITHOUT_TEAM: [&str; 21] = [
     "person_outbox",
     // Hashes of uploads, for some hours.
     "logs_uploads",
+    // Numbers of answered questions, for some minutes.
+    "mcp_confirmations",
     "migration_acceptances",
     "migration_copied",
     "migration_finding_parts",

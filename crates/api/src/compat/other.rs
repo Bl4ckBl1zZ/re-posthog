@@ -1,12 +1,11 @@
 //! Lists of recordings, parts of other lists, and what stands at an organisation in PostHog.
 
 use app_core::auth::Scope;
-use app_core::ids::TeamId;
 use axum::http::Method;
-use axum::response::IntoResponse as _;
+use axum::response::Response;
 use serde_json::{Value, json};
 
-use super::{Answer, Asked, encoded, invalid, not_found, page, refuse, rows};
+use super::{Answer, Asked, encoded, invalid, not_found, page, refuse, refused, rows};
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Plan {
@@ -26,6 +25,9 @@ pub(super) enum Shared {
     /// We never know it.
     GithubLogin(String),
     CopyFlags,
+    /// What copying a flag would do to those that it depends on.
+    NeededFlags,
+    DeleteFlags,
 }
 
 pub(super) fn plan(method: &Method, rest: &[&str]) -> Option<Plan> {
@@ -58,6 +60,8 @@ pub(super) fn shared(method: &Method, rest: &[&str]) -> Option<Shared> {
         ("GET", ["domains"]) => Shared::Domains,
         ("GET", ["members", user, "github_login"]) => Shared::GithubLogin((*user).into()),
         ("POST", ["feature_flags", "copy_flags"]) => Shared::CopyFlags,
+        ("POST", ["feature_flags", "copy_flags", "dependency_requirements"]) => Shared::NeededFlags,
+        ("POST", ["feature_flags", "delete_in_projects"]) => Shared::DeleteFlags,
         _ => return None,
     })
 }
@@ -112,14 +116,8 @@ pub(super) async fn run(asked: &Asked, team: &str, plan: Plan) -> Answer {
 /// Events get their row with the first one that arrives. Someone who plans one can describe
 /// it before.
 async fn describe_event(asked: &Asked, team: &str) -> Answer {
-    let Some(context) = &asked.context else {
-        return Err(not_found());
-    };
-    let refused = |error: app_core::error::ApiError| Box::new(error.into_response());
-    let team: i64 = team.parse().map_err(|_| not_found())?;
     let scope = Scope::write("event_definition");
-    let access = context.auth.team(&asked.headers, TeamId(team), scope).await;
-    let access = access.map_err(refused)?;
+    let (context, access) = asked.access(team, scope).await?;
     let name = asked.body["name"].as_str().unwrap_or_default().trim();
     if name.is_empty() || name.len() > 400 || name.contains('\0') {
         return Err(invalid("name", "The name has 1 to 400 letters."));
@@ -179,21 +177,166 @@ pub(super) async fn run_shared(asked: &Asked, id: &str, plan: Shared) -> Answer 
             Ok(json!({"github_login": null}))
         }
         Shared::CopyFlags => {
-            let from = asked.body["from_project"].as_i64();
-            let from = from.ok_or_else(|| invalid("from_project", "from_project is needed."))?;
-            let key = asked.body["feature_flag_key"].as_str();
-            let key =
-                key.ok_or_else(|| invalid("feature_flag_key", "feature_flag_key is needed."))?;
+            let (from, flag) = source(asked).await?;
             let flags = format!("/api/projects/{from}/feature_flags");
-            let found = asked.get(&format!("{flags}?key={}", encoded(key))).await?;
-            let found = rows(found);
-            let flag = found.iter().find(|flag| flag["key"] == *key);
-            let flag = flag.ok_or_else(not_found)?;
-            let fields = ["target_project_ids", "copy_schedule", "disable_copied_flag"];
+            let fields = [
+                "target_project_ids",
+                "copy_schedule",
+                "disable_copied_flag",
+                "copy_dependencies",
+            ];
             let copy = super::only(&asked.body, &fields);
             asked
                 .post(&format!("{flags}/{}/copy", flag["id"]), copy.into())
                 .await
         }
+        Shared::NeededFlags => needed_flags(asked).await,
+        Shared::DeleteFlags => {
+            let key = flag_key(asked)?;
+            let (mut deleted, mut failed) = (vec![], vec![]);
+            for project in projects(asked, "project_ids")? {
+                let done = async {
+                    let flag = flag_by_key(asked, project, key).await?;
+                    let path = format!("/api/projects/{project}/feature_flags/{}", flag["id"]);
+                    asked.patch(&path, json!({"deleted": true})).await
+                };
+                match done.await {
+                    Ok(flag) => deleted.push(json!({"project_id": project, "flag_id": flag["id"]})),
+                    Err(why) => {
+                        let why = super::query::detail(*why).await;
+                        failed.push(json!({"project_id": project, "error_message": why}));
+                    }
+                }
+            }
+            Ok(json!({"deleted": deleted, "failed": failed}))
+        }
+    }
+}
+
+/// Of one request, as in PostHog.
+const MOST_PROJECTS: usize = 50;
+
+fn projects(asked: &Asked, name: &str) -> Result<Vec<i64>, Box<Response>> {
+    let ids = asked.body[name].as_array().into_iter().flatten();
+    let mut ids: Vec<_> = ids.filter_map(Value::as_i64).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    match ids.len() {
+        1..=MOST_PROJECTS => Ok(ids),
+        _ => Err(invalid(name, "Give the ids of 1 to 50 projects.")),
+    }
+}
+
+fn flag_key(asked: &Asked) -> Result<&str, Box<Response>> {
+    let key = asked.body["feature_flag_key"].as_str();
+    key.ok_or_else(|| invalid("feature_flag_key", "feature_flag_key is needed."))
+}
+
+async fn flag_by_key(asked: &Asked, project: i64, key: &str) -> Answer {
+    let path = format!("/api/projects/{project}/feature_flags?key={}", encoded(key));
+    let mut found = rows(asked.get(&path).await?).into_iter();
+    found.find(|flag| flag["key"] == *key).ok_or_else(not_found)
+}
+
+/// The flag that is to be copied, and its project.
+async fn source(asked: &Asked) -> Result<(i64, Value), Box<Response>> {
+    let from = asked.body["from_project"].as_i64();
+    let from = from.ok_or_else(|| invalid("from_project", "from_project is needed."))?;
+    Ok((from, flag_by_key(asked, from, flag_key(asked)?).await?))
+}
+
+async fn needed_flags(asked: &Asked) -> Answer {
+    let (from, flag) = source(asked).await?;
+    let targets = projects(asked, "target_project_ids")?;
+    let all = asked
+        .all(&format!("/api/projects/{from}/feature_flags"))
+        .await?;
+    let needed = needs(&flag, &all);
+    let keys: Vec<_> = needed
+        .iter()
+        .filter_map(|flag| flag["key"].as_str())
+        .collect();
+    let (mut copied, mut warnings) = (vec![], vec![]);
+    for target in targets {
+        let there = asked
+            .all(&format!("/api/projects/{target}/feature_flags"))
+            .await?;
+        for key in &keys {
+            match there.iter().find(|flag| flag["key"] == **key) {
+                None if !copied.contains(key) => copied.push(*key),
+                Some(flag) if flag["active"] == false => {
+                    warnings.push(format!("{key} is disabled in project {target}."));
+                }
+                _ => {}
+            }
+        }
+    }
+    let reused: Vec<_> = keys.iter().filter(|key| !copied.contains(key)).collect();
+    let reason = match (keys.is_empty(), copied.is_empty()) {
+        (true, _) => "This feature flag doesn't have dependencies to copy.",
+        (_, true) => "All projects have flags with the keys of its dependencies.",
+        _ => "Dependencies can be copied together with the flag.",
+    };
+    Ok(json!({
+        "can_copy_dependencies": !keys.is_empty(),
+        "dependency_count": keys.len(),
+        "copied_dependency_keys": copied,
+        "reused_dependency_keys": reused,
+        "warnings": warnings,
+        "reason": reason,
+    }))
+}
+
+/// The flags that the conditions of a flag name, and those that these need.
+fn needs<'a>(flag: &Value, all: &'a [Value]) -> Vec<&'a Value> {
+    let mut needed: Vec<&Value> = vec![];
+    let mut open = named(&flag["filters"]);
+    while let Some(id) = open.pop() {
+        let is_new = flag["id"] != id && !needed.iter().any(|known| known["id"] == id);
+        if is_new && let Some(found) = all.iter().find(|one| one["id"] == id) {
+            open.extend(named(&found["filters"]));
+            needed.push(found);
+        }
+    }
+    needed
+}
+
+/// The ids of flags in conditions, which are texts there.
+fn named(filters: &Value) -> Vec<i64> {
+    let groups = filters["groups"].as_array().into_iter().flatten();
+    let conditions = groups.flat_map(|group| group["properties"].as_array().into_iter().flatten());
+    let flags = conditions.filter(|one| one["type"] == "flag");
+    let ids = flags.filter_map(|one| match &one["key"] {
+        Value::String(id) => id.parse().ok(),
+        id => id.as_i64(),
+    });
+    ids.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_flags_that_others_need() {
+        let flag = |id: i64, needs: &[i64]| {
+            let on = needs
+                .iter()
+                .map(|id| json!({"type": "flag", "key": id.to_string()}));
+            json!({"id": id, "filters": {"groups": [{"properties": on.collect::<Vec<_>>()}]}})
+        };
+        // One names itself over another, which must not go round for ever.
+        let all = [
+            flag(1, &[2, 9]),
+            flag(2, &[3]),
+            flag(3, &[1, 2]),
+            flag(4, &[]),
+        ];
+        let ids: Vec<_> = needs(&all[0], &all)
+            .iter()
+            .map(|flag| flag["id"].clone())
+            .collect();
+        assert_eq!(ids, [2, 3]);
+        assert!(needs(&all[3], &all).is_empty());
     }
 }

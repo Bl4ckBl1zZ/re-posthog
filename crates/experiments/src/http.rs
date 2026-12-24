@@ -48,6 +48,7 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(timeseries_results),
         routes!(recalculate_timeseries),
         routes!(health),
+        routes!(session_event_deltas),
         routes!(ship_variant),
         routes!(archive),
         routes!(unarchive),
@@ -740,6 +741,26 @@ async fn health(
     let access = access(&context, &headers, team, false).await?;
     let subject = Subject::load(&context, &access.team, id).await?;
     crate::health::settings(&context, &subject).await.map(Json)
+}
+
+/// Which recordings are worth a look: what the people of one variant did more than the others.
+/// Needs access to recordings as well.
+#[utoipa::path(post, path = "/api/projects/{team_id}/experiments/{id}/session_event_deltas",
+    operation_id = "compareExperimentSessions", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = i64, Path)),
+    responses((status = 200, body = Object)))]
+async fn session_event_deltas(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, i64)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let access = access(&context, &headers, team, false).await?;
+    let replay = Scope::read("session_recording");
+    context.auth.team(&headers, access.team.id, replay).await?;
+    let mut subject = Subject::load(&context, &access.team, id).await?;
+    crate::watching::deltas(&context, &mut subject)
+        .await
+        .map(Json)
 }
 
 /// Gives everybody one variant, and ends the experiment.

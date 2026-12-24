@@ -67,10 +67,23 @@ the one chosen when the app was connected, the only one there is. Otherwise the 
 Names and arguments are PostHog's where it has the same tool; [compat/mcp.md](compat/mcp.md) has all of them. Most
 arguments come from the description of the API when the server starts (`mcp/catalogue.rs`), so a new field of an
 endpoint is there by itself. What PostHog calls by another address is translated in `crates/api/src/compat`, which
-steps in only where no endpoint answers.
+steps in only where no endpoint answers. Some of these answers are not quite PostHog's:
+
+| Tools | Here |
+|---|---|
+| `logs-alerts-…` | An alert on an insight that counts logs, the same as on the page of logs. Filters must all fit, without OR. Slack only by an incoming webhook, no PagerDuty |
+| `reminder-…` | Once, daily, weekly or monthly, without an end or a cron expression |
+| `experiment-metrics-recalculation-…` | Metrics are calculated when somebody asks, so every run is over at once, and an old run shows today's results |
+| `experiment-create-from-prompt` | Cost and latency, no rate of passed evaluations |
+| `experiment-setup-context` | Earlier experiments come without their results |
+| `insight-trust-check` | Counts all events of the time of the insight instead of a sample. It does not look for mail addresses of the team |
+| `events-retention-…` | Days in the database, and old events go every day instead of every month |
+| `cdp-functions-invocations-create` | Says what would be sent. `mock_async_functions: false` sends it |
+| `file-system-…` | The id of a thing is its type and its own id: `insight~AbC123` |
 
 - **Dangerous tools** are marked as such. Of a client that can ask its user, the server wants a confirmation first
-  (`input_required`). The sealed note in it counts for the same person, tool, project and arguments, for 10 minutes.
+  (`input_required`). The sealed note in it counts for the same person, tool, project and arguments, for 10
+  minutes and once: the number of an answered one is kept in `mcp_confirmations` until then.
 - **A slow call** becomes a stream after 2 seconds, with progress. Closing it stops the query in ClickHouse. A change
   that has begun is finished.
 - Roots, sampling, logging and HTTP+SSE are not there: they are deprecated.

@@ -19,6 +19,7 @@ mod record;
 mod results;
 mod shared_metrics;
 pub mod statistics;
+mod watching;
 
 use std::sync::Arc;
 

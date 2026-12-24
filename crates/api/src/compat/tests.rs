@@ -50,6 +50,29 @@ fn finds_every_kind() {
         ("GET", "/api/projects/5/feature_flags/7/status/"),
         ("GET", "/api/organizations/@current/projects/5/"),
         ("POST", "/api/organizations/5/feature_flags/copy_flags/"),
+        (
+            "POST",
+            "/api/organizations/5/feature_flags/copy_flags/dependency_requirements/",
+        ),
+        (
+            "POST",
+            "/api/organizations/5/feature_flags/delete_in_projects/",
+        ),
+        (
+            "POST",
+            "/api/projects/5/feature_flags/7/versions/2/restore/",
+        ),
+        ("GET", "/api/projects/5/logs/alerts/a/events/"),
+        ("POST", "/api/projects/5/hog_functions/a/invocations/"),
+        ("PATCH", "/api/projects/5/error_tracking/issues/a/tag/"),
+        (
+            "GET",
+            "/api/projects/5/experiments/7/metrics_recalculation/latest/",
+        ),
+        ("POST", "/api/projects/5/insights/data_checks/"),
+        ("GET", "/api/projects/5/file_system/most_viewed/"),
+        ("GET", "/api/user_home_settings/@me/"),
+        ("DELETE", "/api/reminders/5/"),
     ] {
         assert!(knows(method, path), "{method} {path}");
     }
