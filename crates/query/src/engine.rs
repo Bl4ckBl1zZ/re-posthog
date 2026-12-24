@@ -1312,7 +1312,7 @@ impl Engine {
         let has_more = rows.len() > plan.limit as usize;
         rows.truncate(plan.limit as usize);
         let later = plan
-            .from_events(&rows)
+            .query_later(&rows)
             .map_err(|error| author(error.into()))?;
         let (mut found, mut found_types) = (vec![], vec![]);
         if let Some(query) = later {

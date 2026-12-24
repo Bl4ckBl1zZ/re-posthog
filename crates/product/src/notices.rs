@@ -25,7 +25,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::http::{Access, Body, Params, access, add};
-use crate::search::ENTITIES;
+use crate::search::{ENTITIES, Entity};
 
 const TAG: &str = "reminders";
 const SEND: &str = "notices.send";
@@ -371,7 +371,10 @@ fn section(title: &str, count: i64, names: &[String]) -> Option<String> {
 /// What was made in the week.
 async fn made(context: &Context, reader: &Reader) -> Result<Vec<String>, ApiError> {
     let mut parts = Vec::new();
-    for entity in ENTITIES.iter().filter(|entity| entity.folder.is_some()) {
+    for entity in ENTITIES
+        .iter()
+        .filter(|entity: &&Entity| entity.folder.is_some())
+    {
         let sql = format!(
             "SELECT coalesce(nullif(item.title, ''), 'Untitled'), count(*) OVER ()
              FROM {} item WHERE item.made_at > now() - interval '7 days'

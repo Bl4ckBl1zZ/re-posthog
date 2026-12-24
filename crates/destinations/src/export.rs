@@ -472,9 +472,12 @@ impl JobHandler for Run {
     }
 }
 
+/// The export, the time it covers, the number of attempts, and if it has no file yet.
+type Started = (Uuid, DateTime<Utc>, DateTime<Utc>, i32, bool);
+
 async fn run(context: &Context, id: i64, stop: &CancellationToken) -> Result<(), JobError> {
     let postgres = &context.postgres;
-    let started: Option<(Uuid, DateTime<Utc>, DateTime<Utc>, i32, bool)> = sqlx::query_as(
+    let started: Option<Started> = sqlx::query_as(
         "UPDATE batch_export_runs SET status = 'running', attempts = attempts + 1
          WHERE id = $1 AND status NOT IN ('done', 'cancelled')
          RETURNING export_id, data_from, data_to, attempts, file IS NULL",

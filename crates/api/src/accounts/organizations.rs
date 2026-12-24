@@ -1478,8 +1478,9 @@ pub async fn resend_invite(
     if let Err(error) = &sent {
         tracing::error!(%error, "an invite was not sent");
     }
-    let found = accounts.invites(&access, Some(&[invite]), None, true);
-    let invite = found.await?.pop().ok_or(ApiError::NotFound)?;
+    let wanted = [invite];
+    let found = accounts.invites(&access, Some(&wanted), None, true).await;
+    let invite = found?.pop().ok_or(ApiError::NotFound)?;
     Ok(Json(NewInvite {
         invite,
         emailing_attempt_made: sent.is_ok(),

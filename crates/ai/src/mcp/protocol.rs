@@ -67,10 +67,9 @@ impl Refused {
 pub(super) fn client(headers: &HeaderMap, message: &Value) -> Result<Client, Refused> {
     let method = message["method"].as_str().unwrap_or_default();
     let parameters = &message["params"];
-    let in_header = match headers.get("mcp-protocol-version") {
-        Some(value) => Some(value.to_str().unwrap_or("?").trim()),
-        None => None,
-    };
+    let in_header = headers
+        .get("mcp-protocol-version")
+        .map(|value| value.to_str().unwrap_or("?").trim());
     let in_body = parameters["_meta"][VERSION].as_str();
     let is_old = |version: &str| LEGACY.contains(&version);
     if method == "initialize" || (in_body.is_none_or(is_old) && in_header.is_none_or(is_old)) {

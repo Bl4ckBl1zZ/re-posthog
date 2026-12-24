@@ -78,7 +78,7 @@ pub(super) async fn run(asked: &Asked, team: &str, plan: Plan) -> Answer {
             let mut flags = asked.all(&all).await?;
             flags.retain(|flag| depends_on(&flag["filters"], &id));
             let flags = flags.iter();
-            let flags = flags.map(|flag| only(flag, &["id", "key", "name", "active"]).into());
+            let flags = flags.map(|flag| only(flag, &["id", "key", "name", "active"]));
             Ok(flags.collect())
         }
         Plan::Version(id, version) => {

@@ -136,12 +136,11 @@ async fn list_templates(
     Ok(Json(templates::all()))
 }
 
+/// From when and to when, where given.
+pub type Times = (Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+
 /// What the page sends for a time: `-24h`, `-7d`, a date, or a time with its zone.
-pub fn times(
-    team: &Team,
-    from: Option<&str>,
-    to: Option<&str>,
-) -> Result<(Option<DateTime<Utc>>, Option<DateTime<Utc>>), ApiError> {
+pub fn times(team: &Team, from: Option<&str>, to: Option<&str>) -> Result<Times, ApiError> {
     let clock = Clock {
         now: Utc::now(),
         timezone: team.timezone.parse().unwrap_or(chrono_tz::UTC),

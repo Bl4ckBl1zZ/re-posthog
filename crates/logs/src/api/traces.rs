@@ -541,7 +541,7 @@ pub(crate) async fn operations(
         limit + 1,
     );
     let mut results: Vec<Operation> = rows(&context, sql, filter.params).await?;
-    results.sort_by(|a, b| b.total_duration_nano.cmp(&a.total_duration_nano));
+    results.sort_by_key(|one| std::cmp::Reverse(one.total_duration_nano));
     let has_more = results.len() as u64 > limit;
     results.truncate(limit as usize);
     Ok(Json(Operations {

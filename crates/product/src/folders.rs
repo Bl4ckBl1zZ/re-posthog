@@ -359,9 +359,12 @@ async fn entries(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let kind = query.r#type.as_deref().filter(|kind| !kind.is_empty());
-    let kinds = ENTITIES
-        .iter()
-        .filter(|entity| entity.folder.is_some() && kind.is_none_or(|kind| kind == entity.name));
+    // In a list, since a filter that is kept while something else runs is not `Send`.
+    let kinds = in_folders().into_iter();
+    let kinds: Vec<_> = kinds
+        .filter(|entity| kind.is_none_or(|kind| kind == entity.name))
+        .collect();
+    let kinds = kinds.into_iter();
     let (access, kinds) = allowed(&context, &headers, team, kinds, false).await?;
     let given = [("folder", &query.folder), ("search", &query.search)];
     for (key, text) in given {
@@ -453,6 +456,12 @@ async fn find(
     Ok(found)
 }
 
+/// What can lie in a folder.
+fn in_folders() -> Vec<&'static Entity> {
+    let all = ENTITIES.iter();
+    all.filter(|entity| entity.folder.is_some()).collect()
+}
+
 fn kind_of(name: &str) -> Option<&'static Entity> {
     let mut all = ENTITIES.iter();
     all.find(|entity| entity.name == name && entity.folder.is_some())
@@ -519,7 +528,7 @@ async fn move_things(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<Value>, ApiError> {
-    let kinds = ENTITIES.iter().filter(|entity| entity.folder.is_some());
+    let kinds = in_folders().into_iter();
     let (access, kinds) = allowed(&context, &headers, team, kinds, true).await?;
     let items = things(&body)?;
     let folder = clean("folder", &body.text("folder", 5000)?.unwrap_or_default())?;

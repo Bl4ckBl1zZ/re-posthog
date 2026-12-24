@@ -110,7 +110,7 @@ impl SessionsQuery {
             filters.push(unplaced(filter)?);
         }
         let mut of_events = vec![];
-        let test_accounts = Some(test_accounts).filter(|_| self.filter_test_accounts == Some(true));
+        let test_accounts = (self.filter_test_accounts == Some(true)).then_some(test_accounts);
         let all = [self.properties.as_ref(), self.fixed_properties.as_ref()];
         for filter in all.into_iter().chain([test_accounts]).flatten() {
             let (sessions, events) = sorted(filter);
@@ -219,7 +219,7 @@ impl SessionsQuery {
 
 impl Plan {
     /// Reads what comes later for these rows. `None` if there is nothing.
-    pub(crate) fn from_events(&self, rows: &[Vec<Value>]) -> Result<Option<Query>> {
+    pub(crate) fn query_later(&self, rows: &[Vec<Value>]) -> Result<Option<Query>> {
         if self.later.is_empty() || rows.is_empty() {
             return Ok(None);
         }
