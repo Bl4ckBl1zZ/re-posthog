@@ -14,7 +14,7 @@ program sends nothing anywhere.
 |---|---|
 | Runs as | One container, which is removed when it ends. No service, no volume, no open port, no route in Dokploy |
 | Uses at most | 512 MB of memory and half a processor, and in ClickHouse one thread and 512 MB for a query |
-| Gives way | It pauses while the load of the server is above 1 for each processor or less than 1 GB is free, and gives up after 15 minutes of that |
+| Gives way | It pauses while the load of the server is above 1 for each processor or less than 3 GB are free, and gives up after 15 minutes of that |
 | Longest query | 120 seconds in ClickHouse, 60 in Postgres. Postgres allows it three connections |
 | Takes | 10 seconds were measured with 13,000 events. More events take longer, probably some minutes. No larger check was measured |
 | Needs no database of its own | It keeps its results in memory. If it is interrupted, start it again |
@@ -113,7 +113,6 @@ MIGRATE_SOURCE_CLICKHOUSE_USER=precheck
 MIGRATE_SOURCE_CLICKHOUSE_PASSWORD=$CH_PASSWORD
 MIGRATE_MAX_THREADS=1
 MIGRATE_MAX_MEMORY_MB=512
-MIGRATE_MIN_FREE_MEMORY_MB=1024
 END
 ```
 

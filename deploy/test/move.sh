@@ -299,7 +299,7 @@ early() {
   follow 'cat > settings'
   echo "MIGRATE_SOURCE_CLICKHOUSE_DATABASE=$database" >> settings
   # So much memory is never free, so it pauses until it is interrupted.
-  sed -i 's/^MIGRATE_MIN_FREE_MEMORY_MB=.*/MIGRATE_MIN_FREE_MEMORY_MB=99999999/' settings
+  echo MIGRATE_MIN_FREE_MEMORY_MB=99999999 >> settings
   # shellcheck disable=SC1090
   (source "$(block 'migrate check --format json')" 2> /dev/null) &
   for _ in {1..50}; do if [[ -n $(docker ps -q --filter name=^precheck$) ]]; then break; fi; sleep 0.1; done

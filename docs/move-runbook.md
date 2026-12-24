@@ -80,7 +80,7 @@ free -h
 | Available | What to do |
 |---|---|
 | 8 GB or more | Nothing |
-| 5 to 8 GB | [Small mode](#only-with-5-to-8-gb-small-mode), in step 3. The copy is slower and can pause |
+| 5 to 8 GB | [Small mode](#only-with-5-to-8-gb-small-mode), in step 3. The copy is slower. Below about 7 GB it may pause often, and can stop after 15 minutes |
 | Less than 5 GB | Do not start: enlarge the server for the time of the move |
 
 The 3 GB that stay free keep PostHog alive. Do not lower them.
@@ -235,6 +235,8 @@ In Dokploy, also add `CLICKHOUSE_MEMORY=1536m` to the *Environment* of the new s
 
 - **The copy of events is about three times slower.** It pauses while less than 3 GB are free. After 15 minutes of that it stops cleanly, and
   the same command goes on where it was.
+- **Below about 7 GB it may pause often**, since the new instance, the command and the 3 GB together can need that much. How often was not measured. If
+  it hardly gets on, enlarge the server: do not lower the 3 GB.
 - **AI events over 25 MB, with their texts and files, are put aside.** The command names each one, and they block the end of the move. Later, with more memory, delete
   the line `MIGRATE_LARGEST_AI_EVENT_MB=25` and run `./analytics migrate copy --events` again. **Do that within 30 days of the event:** then PostHog
   forgets its texts, if nobody has set another time there.
