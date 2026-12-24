@@ -393,7 +393,8 @@ More in [operations.md](operations.md#memory-and-cpu).
   their answer, larger events of others waited up to 13.5 s. The app did not end. What helps: [Large and slow
   requests](operations.md#large-and-slow-requests).
 - **A large join in SQL** by somebody who is signed in is stopped after 60 s, with an error. Other queries go on.
-- **Many events that each set a long property on one person** hold up the events of all others: for one minute after one such upload, and four and a half after four at once. Nothing is lost.
+- **Many events that each set a long property on one person** hold up the events of all others: for one minute after one such upload, and four and a half after four at once. Nothing is lost. For v0.1.1 this is changed on `master` (`f542c19f`): as reported,
+  others then waited 3 to 9 s. The price is that some events of very large persons show only a part of the person's properties, see [differences.md](differences.md).
 - How v0.1.0 behaves under a load above what it can take was not tested. On `1107cf16` nothing was lost.
 
 **Speed with much data**, with 2 CPUs and 2 GB for ClickHouse and 90 million events in 180 days. The first four rows are from `1107cf16`. The dashboards were
@@ -452,7 +453,8 @@ v0.1.0 has a faster version (`ecdc3914`, `7aa2a68f`), which should also no longe
 **Changes to persons can be slow while many events come in.** Measured on v0.1.0 with a million persons, a million events and 500
 new events a second: setting a property took up to 2.3 s, deleting one person up to 3.1 s, and deleting 1,000 at once up to 7.2 s. The first two were tried 8 times each, with a median
 under 0.1 s, the last one twice. They may wait while a batch of new events
-reads its persons from the disk, or the machine was slow: others took 30 % of its CPU time. Neither is proven. In this test no event was lost or refused. An improvement is planned for v0.1.1.
+reads its persons from the disk, or the machine was slow: others took 30 % of its CPU time. Neither is proven. In this test no event was lost or refused. Reading the code found
+no slow part, and v0.1.1 changes nothing here so far.
 
 **An exception without its issue.** In one server test, 2 of 2 times on one machine, an exception was stored but belonged to no issue.
 It passed 13 of 13 times on another machine. The cause is not found.
