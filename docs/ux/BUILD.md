@@ -37,6 +37,7 @@ elsewhere, it writes it into its status file under "Wanted from others".
 | `errors` | 5-flags-errors: surveys, errors | `features/surveys`, `errors` | 0069, 0070 |
 | `logs` | 6-logs-ai-rest: logs, traces | `features/logs` | 0071 |
 | `ai` | 6-logs-ai-rest: AI, destinations, exports, old addresses, missing products | `features/ai`, `destinations` | 0072 |
+| `mcp` | PostHog's MCP server and connectors work against ours, our `/mcp` has the same tools, sign-in by OAuth | `features/oauth` (new) | 0073, 0074 |
 
 Every lane also changes the server crates that belong to its product, with tests. A migration only adds, works while the old version still runs,
 and is quick on a table with 13 million events. Unused numbers stay free. After a change of the API: write the entry in `web/openapi.json` and `schema.d.ts` **not** by
