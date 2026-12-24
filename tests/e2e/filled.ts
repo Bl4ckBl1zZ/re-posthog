@@ -236,7 +236,7 @@ export async function fill(data: Data): Promise<Filled> {
   const playlist = await post("session_recordings/playlists/", { name: "To watch" });
   const rule = await post("logs/sampling_rules/", { name: "No mail logs", enabled: false, rule_type: "severity_sampling", scope_service: "mailer", scope_path_pattern: null, scope_attribute_filters: [], config: { actions: { INFO: { type: "drop" } } } });
   await post("llm_prompts/", { name: "support", prompt: "You help the customers of a shop." });
-  await post("error_tracking/rules/suppression/", { filters: { type: "AND", values: [{ type: "event", key: "$exception_types", operator: "exact", value: ["Ignored"] }] } });
+  await post("error_tracking/rules/suppression_rules/", { filters: { type: "AND", values: [{ type: "event", key: "$exception_types", operator: "exact", value: ["Ignored"] }] } });
 
   // Issues, recordings and persons come a moment after their events.
   let issue: Made | undefined;

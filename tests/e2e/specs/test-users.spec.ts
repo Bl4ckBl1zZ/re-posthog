@@ -63,7 +63,7 @@ test("what is new leaves out internal and test users, once the project says so",
   await inWeb.click();
   await expect(page.getByRole("region", { name: "Summary" }).getByRole("button", { name: /^Visitors 2/ })).toBeVisible();
 
-  await page.goto(`${project}/ai?view=generations`);
+  await page.goto(`${project}/ai?view=generations&from=-24h`);
   const inAi = page.getByRole("switch", { name: LEAVE_OUT });
   await expect(inAi).toBeChecked();
   const calls = page.getByRole("cell", { name: "small-model" });
