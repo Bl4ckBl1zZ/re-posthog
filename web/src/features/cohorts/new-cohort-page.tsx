@@ -102,9 +102,9 @@ export function NewCohortPage() {
       <SceneHeader
         name={name}
         startEditing
-        onRename={async (next) => setName(next)}
+        onRename={(next) => Promise.resolve(setName(next))}
         description={description}
-        onDescribe={async (next) => setDescription(next)}
+        onDescribe={(next) => Promise.resolve(setDescription(next))}
         icon={<Boxes size={20} aria-hidden />}
         back={
           <BackLink to="/project/$teamId/cohorts" memoryKey="cohorts">

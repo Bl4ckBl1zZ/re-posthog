@@ -11,7 +11,7 @@ import { Switch } from '@/components/switch'
 import { toast } from '@/components/toast'
 import { UnsavedGuard } from '@/components/unsaved-guard'
 
-import { createDestination, type Destination, destinationKeys, destinationQuery, type DestinationFilters, type Masking, type Template, updateDestination } from './api'
+import { createDestination, type Destination, destinationKeys, destinationQuery, type DestinationFilters, type Template, updateDestination } from './api'
 import { completeFilters, FiltersEditor, isOnlyIssues } from './filters'
 import { findMistakes, InputFields, swapDefaults, toInputs, toTexts } from './inputs'
 import { TestPanel } from './test-panel'
@@ -24,7 +24,7 @@ const draftOf = (template: Template, saved: Destination | null, filters: Destina
     // A new one about errors starts with the texts for them.
     texts: !saved && isOnlyIssues(filters) ? swapDefaults(template.inputs, texts, true) : texts,
     filters: saved?.filters ?? filters,
-    masking: (saved?.masking ?? null) as Masking | null,
+    masking: saved?.masking ?? null,
   }
 }
 type Draft = ReturnType<typeof draftOf>

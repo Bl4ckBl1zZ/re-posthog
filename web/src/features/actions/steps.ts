@@ -35,7 +35,7 @@ export function withScreen(step: ActionStep, names: readonly string[], matching:
   const given = names.filter((name) => name !== '')
   if (given.length === 0) return { ...step, properties: others }
   const value = matching === 'exact' ? given : (given[0] ?? '')
-  return { ...step, properties: [...others, { type: 'event', key: SCREEN_NAME, operator: matching, value } as PropertyFilter] }
+  return { ...step, properties: [...others, { type: 'event', key: SCREEN_NAME, operator: matching, value }] }
 }
 
 /** All filters that have no field of their own. */

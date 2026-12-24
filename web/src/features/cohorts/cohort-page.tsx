@@ -150,9 +150,9 @@ function Details({ cohort }: { cohort: Cohort }) {
     <>
       <SceneHeader
         name={values.name}
-        onRename={async (name) => edit({ name })}
+        onRename={(name) => Promise.resolve(edit({ name }))}
         description={values.description}
-        onDescribe={async (description) => edit({ description })}
+        onDescribe={(description) => Promise.resolve(edit({ description }))}
         icon={<Boxes size={20} aria-hidden />}
         back={<Back />}
         suffix={

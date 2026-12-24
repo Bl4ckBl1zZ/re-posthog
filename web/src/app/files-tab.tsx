@@ -27,6 +27,7 @@ import { Skeleton } from '@/components/states'
 import { PickBox } from '@/components/switch'
 import { toast } from '@/components/toast'
 import { cx } from '@/lib/cx'
+import { textIn } from '@/lib/forms'
 import { useSettled } from '@/lib/use-settled'
 
 import {
@@ -619,7 +620,7 @@ function NameBox({ label, value, depth, onSave, onCancel }: { label: string; val
         className="min-w-0 flex-1"
         onSubmit={(event) => {
           event.preventDefault()
-          const name = String(new FormData(event.currentTarget).get('name') ?? '').trim()
+          const name = textIn(event.currentTarget, 'name')
           if (name === '') onCancel()
           else onSave(name)
         }}

@@ -24,7 +24,7 @@ export const resetLink = mockState((world) => ({
 /** The new address of the person, until they open the link. */
 export const pendingEmail = mockState(() => ({ address: null as string | null }))
 /** What the app keeps for the person: theme, notifications, sidebar. */
-export const ownSettings = mockState(() => ({ value: {} as Record<string, unknown>, picture: null as number | null }))
+export const ownSettings = mockState((): { value: Record<string, unknown>; picture: number | null } => ({ value: {}, picture: null }))
 /** Links to confirm an address. */
 export const verifyLink = mockState(() => ({ usedUp: false }))
 

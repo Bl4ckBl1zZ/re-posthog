@@ -115,7 +115,7 @@ function KindOfChart({ query, onChange }: Pick<EditorProps, 'query' | 'onChange'
   switch (query.kind) {
     case 'TrendsQuery': {
       const display = displayOf(query)
-      const known = DISPLAYS.map(({ value, label, hint }) => ({ value: value as string, label: label as string, description: hint as string }))
+      const known = DISPLAYS.map(({ value, label, hint }) => ({ value, label, description: hint }))
       // `ActionsStackedBar` and the like are drawn, but not offered twice.
       const options = known.some(({ value }) => value === display) ? known : [...known, { value: display, label: display, description: '' }]
       return <Select inline aria-label="Chart type" options={options} value={display} onChange={(next) => onChange(withDisplay(query, next))} />

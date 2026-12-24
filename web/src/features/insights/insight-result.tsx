@@ -205,13 +205,15 @@ function Chart(props: PartProps) {
       const { display, retentionReference, meanRetentionCalculation, goalLines, cohortLabelStartIndex, selectedInterval, showMeanLine, showTrendLines } =
         query.retentionFilter ?? {}
       const list = results as RetentionResult[]
+      const mean: 'weighted' | 'none' | 'simple' =
+        meanRetentionCalculation === 'weighted' || meanRetentionCalculation === 'none' ? meanRetentionCalculation : 'simple'
       const shared = {
         ...chart,
         ...time,
         interval,
         results: list,
         reference: retentionReference === 'previous' ? ('previous' as const) : ('total' as const),
-        mean: meanRetentionCalculation === 'weighted' || meanRetentionCalculation === 'none' ? (meanRetentionCalculation as 'weighted' | 'none') : ('simple' as const),
+        mean,
         start: cohortLabelStartIndex ?? 0,
         ...(sumsProperty(query.retentionFilter) && { format: { kind: 'numeric' } as const }),
         ...pick(retentionActors(list)),
@@ -299,7 +301,7 @@ function Stickiness({ query, results, title, height, toolbar = true, onPick, leg
       {...(series ?? own)}
       {...drawnLike(filter)}
       legend={legend ?? filter.showLegend === true}
-      interval={periodOf(query) as Interval}
+      interval={periodOf(query)}
       results={list}
       cumulative={filter.computedAs === 'cumulative'}
       display={display.includes('Bar') ? 'bar' : display === 'ActionsAreaGraph' ? 'area' : 'line'}

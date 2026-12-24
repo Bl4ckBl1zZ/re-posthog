@@ -10,6 +10,7 @@ import { Menu, MenuItem } from '@/components/menu'
 import { ErrorState, Skeleton } from '@/components/states'
 import { toast } from '@/components/toast'
 import { cx } from '@/lib/cx'
+import { textIn } from '@/lib/forms'
 
 import { addShortcut, createFolder, folderOfQuery, foldersQuery, moveBack, type Moved, moveThings, type Thing } from './api'
 import { typeOf } from './kinds'
@@ -128,7 +129,7 @@ function FolderPicker({ value, onChange }: { value: string; onChange: (path: str
           onSubmit={(event) => {
             event.preventDefault()
             event.stopPropagation()
-            const name = String(new FormData(event.currentTarget).get('name') ?? '').trim()
+            const name = textIn(event.currentTarget, 'name')
             if (name !== '') create.mutate(value === '' ? name : `${value}/${name}`)
           }}
         >

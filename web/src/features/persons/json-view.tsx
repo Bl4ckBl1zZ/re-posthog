@@ -23,7 +23,7 @@ export function JsonView({ value, name, open: startsOpen = false }: { value: unk
       </div>
     )
   }
-  const entries = Object.entries(value)
+  const entries = Object.entries(value) as [string, unknown][]
   const count = Array.isArray(value) ? `[ ${plural(entries.length, 'item')} ]` : `{ ${plural(entries.length, 'key')} }`
   const Icon = open ? ChevronDown : ChevronRight
   return (

@@ -76,7 +76,7 @@ test('a thread has every message once, although each call repeats those before i
 
 test('a timeline starts each bar when the step began', () => {
   const at = (uuid: string, seconds: number, latency: number | null) =>
-    ({ depth: 0, event: { ...event(uuid, uuid, ''), started_at: `2026-12-22T12:00:0${seconds}.000Z`, latency } as TraceEvent })
+    ({ depth: 0, event: { ...event(uuid, uuid, ''), started_at: `2026-12-22T12:00:0${seconds}.000Z`, latency } })
   const { bars, length } = toTimeline([at('a', 0, 4), at('b', 1, 1), at('c', 2, null)])
   expect(length).toBe(4000)
   expect(bars.map(({ left, width }) => [left, width])).toEqual([[0, 1], [0.25, 0.25], [0.5, null]])

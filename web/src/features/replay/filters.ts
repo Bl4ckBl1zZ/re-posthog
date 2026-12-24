@@ -187,7 +187,7 @@ export const cleared = ({ order, direction }: Filters): Filters => ({ order, dir
 
 /** Without what is not set, so that two of them can be compared. */
 export const plain = (filters: Filters): Filters =>
-  Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== undefined)) as Filters
+  Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== undefined))
 
 /** Also equal if the keys are in another order. */
 export function sameFilters(a: Filters, b: Filters): boolean {

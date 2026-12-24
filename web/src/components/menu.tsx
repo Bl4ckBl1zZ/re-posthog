@@ -93,7 +93,7 @@ export function MenuItems({ items }: { items: readonly MenuEntry[] }) {
   return items.map((item, index) => {
     if (!item) return null
     if (isValidElement(item)) return <Fragment key={index}>{item}</Fragment>
-    const entry = item as MenuItem
+    const entry = item
     return (
       <Fragment key={index}>
         {entry.separator && index > 0 && <MenuSeparator />}

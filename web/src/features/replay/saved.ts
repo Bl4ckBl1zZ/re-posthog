@@ -93,7 +93,7 @@ function partOf(leaf: Fields): Part | null {
   }
   if (type === 'log_entry') {
     if (key === 'message' && operator === 'icontains' && text !== undefined) return { search: { console: text } }
-    const levels = LEVELS.filter((level) => values.includes(level)) as Level[]
+    const levels = LEVELS.filter((level): level is Level => values.includes(level))
     if (key === 'level' && operator === 'exact' && levels.length > 0) return { search: { levels } }
     return null
   }

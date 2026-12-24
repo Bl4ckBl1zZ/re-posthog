@@ -16,6 +16,7 @@ import { DataTable } from '@/components/table'
 import { PersonName } from '@/features/persons/person-card'
 import type { DateRange } from '@/lib/date-range'
 import { formatDateTime, formatNumber } from '@/lib/format'
+import { plainText } from '@/lib/plain-text'
 
 import type { FeatureFlag } from './api'
 
@@ -188,7 +189,7 @@ function Calls({ flagKey, range }: { flagKey: string; range: DateRange }) {
               )}
               columns={[
                 { id: 'person', header: 'Person', cell: ([, , distinctId]) => <PersonName person={{ distinctId }} /> },
-                { id: 'response', header: 'Response', cell: ([, , , response]) => nameOf(String(response ?? 'none')) },
+                { id: 'response', header: 'Response', cell: ([, , , response]) => nameOf(plainText(response ?? 'none')) },
                 { id: 'url', header: 'URL / Screen', belowOnPhone: true, cell: ([, , , , url]) => <span className="wrap-anywhere">{url}</span> },
                 { id: 'library', header: 'Library', belowOnPhone: true, cell: ([, , , , , library]) => library },
                 {

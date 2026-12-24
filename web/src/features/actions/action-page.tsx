@@ -108,9 +108,9 @@ function NewAction({ start, tags: startTags, isCopy = false }: { start: Values; 
       <SceneHeader
         name={values.name}
         startEditing
-        onRename={async (name) => edit({ name })}
+        onRename={(name) => Promise.resolve(edit({ name }))}
         description={values.description}
-        onDescribe={async (description) => edit({ description })}
+        onDescribe={(description) => Promise.resolve(edit({ description }))}
         icon={<MousePointerClick size={20} aria-hidden />}
         back={<Back />}
         actions={
@@ -195,9 +195,9 @@ function EditAction({ action }: { action: Action }) {
     <>
       <SceneHeader
         name={values.name}
-        onRename={async (next) => edit({ name: next })}
+        onRename={(next) => Promise.resolve(edit({ name: next }))}
         description={values.description}
-        onDescribe={async (next) => edit({ description: next })}
+        onDescribe={(next) => Promise.resolve(edit({ description: next }))}
         canEdit={!action.deleted}
         icon={<MousePointerClick size={20} aria-hidden />}
         back={<Back />}

@@ -12,16 +12,16 @@ const HOUR = 3_600_000
 const ago = (hours: number) => new Date(Date.now() - hours * HOUR).toISOString()
 
 /** Tests change these. */
-export const membership = mockState(() => ({
+export const membership = mockState((): { listed: Listed[]; belongings: Belongings; owners: string[] } => ({
   /** Who is listed in which project. */
-  listed: [] as Listed[],
-  belongings: { shared: [], subscriptions: [], api_keys: [] } as Belongings,
+  listed: [],
+  belongings: { shared: [], subscriptions: [], api_keys: [] },
   /** The uuids of others who are owners from the start. */
-  owners: [] as string[],
+  owners: [],
 }))
 
 /** What each environment has at the start. Tests change it before the app asks. */
-export const starting = mockState(() => ({ environment: {} as Partial<EnvironmentSettings> }))
+export const starting = mockState((): { environment: Partial<EnvironmentSettings> } => ({ environment: {} }))
 
 export const mock: MockFeature = (world) => {
   const me = () => ({ uuid: world.user.uuid, name: world.user.name, email: world.user.email, picture: ownSettings(world).picture })

@@ -98,7 +98,7 @@ const MODES = [
 function PropertiesMode({ saved }: { saved: boolean }) {
   return (
     <SettingForm
-      saved={{ mode: saved ? ('current' as const) : ('event' as 'current' | 'event') }}
+      saved={{ mode: saved ? ('current' as const) : ('event' as const) }}
       toChange={({ mode }) => (mode === undefined ? {} : { person_properties_current: mode === 'current' })}
     >
       {({ mode }, edit, isOff) => (
@@ -135,7 +135,7 @@ function Themes({ disabled }: { disabled: boolean }) {
   const [deleting, setDeleting] = useState<ColorTheme | null>(null)
   const refresh = () => client.invalidateQueries({ queryKey })
   const usual = themes.data?.default_data_theme ?? null
-  const choose = (id: number | null) => save.mutate({ settings: { default_data_theme: id } }, { onSuccess: refresh })
+  const choose = (id: number | null) => save.mutate({ settings: { default_data_theme: id } }, { onSuccess: () => void refresh() })
   const remove = useMutation({
     mutationFn: async ({ id }: ColorTheme) => {
       if (id === usual) await updateEnvironment(team.id, { settings: { default_data_theme: null } })

@@ -96,7 +96,6 @@ function toZip(files: readonly (readonly [name: string, text: string])[]): Uint8
 }
 
 /** Characters that XML cannot have at all are left out. */
-// eslint-disable-next-line no-control-regex
 const escapeXml = (text: string) => text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 
 const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'

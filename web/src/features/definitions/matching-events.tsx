@@ -13,6 +13,7 @@ import { TEXT_LINK } from '@/features/auth/layout'
 import { EventDetails } from '@/features/events/event-details'
 import { PersonName } from '@/features/persons/person-card'
 import { eventLabel } from '@/lib/labels'
+import { plainText } from '@/lib/plain-text'
 
 import { TableBox } from './section'
 
@@ -102,9 +103,7 @@ const PAGE = 50
 const SELECT = ['uuid', 'timestamp', 'event', 'distinct_id', 'person_id', 'coalesce(properties.$current_url, properties.$screen_name)', 'properties.$lib']
 
 const toShown = (values: unknown[]): ShownEvent => {
-  const [uuid = '', timestamp = '', event = '', distinctId = '', personId = '', place = '', library = ''] = values.map((value) =>
-    value === null || value === undefined ? '' : String(value),
-  )
+  const [uuid = '', timestamp = '', event = '', distinctId = '', personId = '', place = '', library = ''] = values.map(plainText)
   return { uuid, timestamp, event, distinctId, personId: personId || null, place, library }
 }
 

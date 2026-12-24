@@ -1,5 +1,6 @@
 import type { QueryAnswer } from '@/api/query'
 import type { FunnelStep, TrendResult } from '@/charts'
+import { plainText } from '@/lib/plain-text'
 
 import type { InsightFacts } from './insight-facts'
 import { type AlertValues, boundsOf, canCheckOngoing, isRelative } from './values'
@@ -88,7 +89,7 @@ function tableLines(answer: QueryAnswer, values: AlertValues): PreviewLine[] {
   const column = all.indexOf(values.column || (numbers.length === 1 ? numbers[0]! : ''))
   if (column < 0) return []
   const label = values.labelColumn === '' ? -1 : all.indexOf(values.labelColumn)
-  const nameOf = (row: unknown[] | undefined, index: number) => (label < 0 || !row ? `Row ${index + 1}` : String(row[label] ?? ''))
+  const nameOf = (row: unknown[] | undefined, index: number) => (label < 0 || !row ? `Row ${index + 1}` : plainText(row[label]))
   if (values.rows === 'any_row') return rows.map((row, index) => ({ label: nameOf(row, index), days: [''], values: [numberOf(row[column])] }))
   const ordered = values.rows === 'first_row' ? rows.toReversed() : rows
   return [

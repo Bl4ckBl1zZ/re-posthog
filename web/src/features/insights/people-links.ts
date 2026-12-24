@@ -3,6 +3,7 @@ import type { PropertyFilter } from '@/components/property-filter'
 import { completeGroups, isGroup, toGroups } from '@/components/property-filter/groups'
 import { breakdownsOf } from '@/components/series/breakdown'
 import { isEditableSeries } from '@/components/series/series'
+import { plainText } from '@/lib/plain-text'
 
 import { type InsightQuery, isInsightQuery } from './query'
 
@@ -63,7 +64,7 @@ export function eventsBehind(source: QueryNode): EventsSearch | null {
     const type = part?.type ?? 'event'
     if (!part || (type !== 'event' && type !== 'person') || (typeof value === 'string' && MARKS.test(value) && !value.includes('_null_'))) return null
     const isNone = value === null || value === '' || (typeof value === 'string' && MARKS.test(value))
-    filters.push({ type, key: String(part.property), operator: isNone ? 'is_not_set' : 'exact', ...(!isNone && { value: [String(value)] }) } as PropertyFilter)
+    filters.push({ type, key: String(part.property), operator: isNone ? 'is_not_set' : 'exact', ...(!isNone && { value: [plainText(value)] }) })
   }
   const { day } = source
   const interval = query.interval ?? 'day'

@@ -31,10 +31,10 @@ const condition = (type: Source, key: string, value: unknown): PropertyFilter =>
 
 /** The server shows addresses without what is behind `?` and `#`, so the pattern allows both. */
 const address = (type: Source, key: string, value: unknown): PropertyFilter =>
-  ({ type, key, operator: 'regex', value: `^${toText(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|\\?|#)` }) as PropertyFilter
+  ({ type, key, operator: 'regex', value: `^${toText(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|\\?|#)` })
 
 const path = (type: Source, key: string, value: unknown, clean: boolean): PropertyFilter =>
-  clean ? ({ type, key, operator: 'is_cleaned_path_exact', value: toText(value) } as PropertyFilter) : condition(type, key, value)
+  clean ? { type, key, operator: 'is_cleaned_path_exact', value: toText(value) } : condition(type, key, value)
 
 const plain = (type: Source, key: string): Pick<Breakdown, 'drill' | 'property'> => ({
   property: { type, key },
@@ -202,7 +202,7 @@ export const PLACES: Breakdown[] = [
       filters: [
         value === null
           ? condition('event', '$browser_language', null)
-          : ({ type: 'event', key: '$browser_language', operator: 'regex', value: `^${toText(value).split('-')[0]}(-|$)` } as PropertyFilter),
+          : { type: 'event', key: '$browser_language', operator: 'regex', value: `^${toText(value).split('-')[0]}(-|$)` },
       ],
     }),
   },

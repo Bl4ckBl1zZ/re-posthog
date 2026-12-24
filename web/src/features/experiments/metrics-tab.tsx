@@ -349,12 +349,12 @@ function Section({ role, experiment, onAdd }: { role: Role; experiment: Experime
 
 /** The server gives it an id of its own. */
 function copyOf({ uuid: _uuid, ...metric }: Metric): Metric {
-  return { ...metric, name: `${metricName(metric as Metric)} (copy)` } as Metric
+  return { ...metric, name: `${metricName(metric)} (copy)` }
 }
 
 function withBreakdowns(metric: Metric, breakdowns: Breakdown[]): Metric {
   const { breakdownFilter: before, ...rest } = metric
-  return (breakdowns.length === 0 ? rest : { ...rest, breakdownFilter: { ...before, breakdowns } }) as Metric
+  return breakdowns.length === 0 ? rest : { ...rest, breakdownFilter: { ...before, breakdowns } }
 }
 
 interface BreakdownDialogProps {
@@ -379,7 +379,7 @@ function BreakdownDialog({ experiment, placed, metric, definition, onSaved, onCl
     if ('own' in placed.from) own.mutate(withMetric(experiment, placed.role, next, placed.from.own), { onSuccess: onSaved })
     else if (definition) {
       const { name: _name, ...query } = next
-      common.mutate({ query: query as Metric }, { onSuccess: onSaved })
+      common.mutate({ query }, { onSuccess: onSaved })
     }
   }
   const add = (breakdown: Breakdown) => setBreakdowns([...breakdowns, breakdown])

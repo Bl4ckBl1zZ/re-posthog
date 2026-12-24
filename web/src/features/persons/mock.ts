@@ -1,3 +1,4 @@
+import { plainText } from '@/lib/plain-text'
 import { cursorPage, fail, type MockFeature, type MockRequest } from '@/testing/mock'
 import { answerQueries } from '@/testing/query'
 import { mockState } from '@/testing/state'
@@ -46,7 +47,7 @@ function inOrder<Row>(rows: Row[], order: string | null, read: (row: Row, key: s
   return rows.toSorted((a, b) => {
     const [x, y] = [read(a, key), read(b, key)]
     if (x === undefined || y === undefined) return Number(x === undefined) - Number(y === undefined)
-    return sign * String(x).localeCompare(String(y), 'en', { numeric: true })
+    return sign * plainText(x).localeCompare(plainText(y), 'en', { numeric: true })
   })
 }
 

@@ -109,9 +109,9 @@ function Detail({ experiment }: { experiment: Experiment }) {
           <ScenePanelSection key={index}>
             {group.map(({ label, icon, onSelect, href: to, danger, disabledReason }) => (
               <ScenePanelAction
-                key={String(label)}
+                key={label}
                 icon={icon}
-                label={String(label)}
+                label={label}
                 {...(to !== undefined ? { href: to } : onSelect && { onClick: onSelect })}
                 {...(danger && { danger })}
                 {...(disabledReason !== undefined && { disabledReason })}

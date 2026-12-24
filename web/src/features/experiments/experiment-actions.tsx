@@ -76,6 +76,9 @@ export function useChange(experiment: Experiment) {
   })
 }
 
+/** An entry whose name is text, as the panel of the page shows it too. */
+type Entry = MenuItem & { label: string }
+
 const DONE: Record<Action['action'], string> = {
   launch: 'Experiment launched',
   pause: 'Experiment paused',
@@ -165,13 +168,13 @@ export function useExperimentActions({ onDeleted }: { onDeleted?: () => void } =
     act.mutate({ id: experiment.id, action }, { onError: failed('That did not work') })
 
   /** Three groups: what it makes, what changes how it runs, and how it goes away. */
-  const sections = (experiment: Experiment): MenuItem[][] => {
+  const sections = (experiment: Experiment): Entry[][] => {
     const isLaunched = experiment.status !== 'draft'
     const isPaused = experiment.status === 'paused'
     const isFrozen = experiment.status === 'exposure_frozen'
     const runs = isLive(experiment)
     const old = [...experiment.metrics, ...experiment.metrics_secondary].some(isOld)
-    const entries: (MenuItem | false)[][] = [
+    const entries: (Entry | false)[][] = [
       [
         { label: 'Duplicate', icon: <Copy size={14} aria-hidden />, onSelect: () => ask('duplicate', experiment) },
         others.length > 0 && {
@@ -232,7 +235,7 @@ export function useExperimentActions({ onDeleted }: { onDeleted?: () => void } =
   const rowMenu = (experiment: Experiment): MenuItem[] => {
     const wanted = ['Duplicate', 'Copy to project', 'Archive experiment', 'Unarchive experiment', 'Delete experiment']
     const all = sections(experiment).flat()
-    const [copies, ends] = [wanted.slice(0, 2), wanted.slice(2, 4)].map((names) => all.filter(({ label }) => names.includes(String(label))))
+    const [copies, ends] = [wanted.slice(0, 2), wanted.slice(2, 4)].map((names) => all.filter(({ label }) => names.includes(label)))
     return [
       {
         label: 'View',

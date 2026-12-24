@@ -58,7 +58,7 @@ function NewMetric({ source }: { source: SharedMetric | undefined }) {
     if (isOld(source.query)) return remake(source.query)
     // It is another metric, which sorts and counts by itself.
     const { uuid: _uuid, ...rest } = source.query
-    return rest as Metric
+    return rest
   })
   const problem = name.trim() === '' ? 'You must give your metric a name' : (metricProblem(metric) ?? undefined)
   const save = () =>

@@ -21,6 +21,7 @@ import { AskDialog } from '@/features/flags/ask-dialog'
 import { ConditionsEditor, useAudience } from '@/features/flags/conditions'
 import { useFlagChange } from '@/features/flags/flag-actions'
 import { findProblems, summarizeCondition, toChange, toForm } from '@/features/flags/model'
+import { toBase64 } from '@/lib/forms'
 
 import { baselineOf, type Experiment, holdoutsQuery, type Parameters, type Variant, variantsOf } from './api'
 import { useChange, useChanged } from './experiment-actions'
@@ -94,14 +95,14 @@ function ConditionsDialog({ experiment, flag, onClose }: { experiment: Experimen
     change.mutate(
       { id: flag.id, change: toChange(form, flag) },
       {
-        onSuccess: async ({ filters }) => {
-          await changed({
+        onSuccess: ({ filters }) =>
+          void changed({
             ...experiment,
             feature_flag: { ...experiment.feature_flag, filters: { ...experiment.feature_flag.filters, groups: filters?.groups ?? [] } },
-          })
-          toast.success('Release conditions saved')
-          onClose()
-        },
+          }).then(() => {
+            toast.success('Release conditions saved')
+            onClose()
+          }),
       },
     )
   return (
@@ -294,14 +295,6 @@ function picturesOf({ variant_screenshot_media_ids: all }: Parameters, variant: 
   const found = all?.[variant]
   return found === undefined ? [] : Array.isArray(found) ? found : [found]
 }
-
-const toBase64 = (file: File) =>
-  new Promise<string>((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result).replace(/^[^,]*,/, ''))
-    reader.onerror = () => reject(new Error('This file could not be read.'))
-    reader.readAsDataURL(file)
-  })
 
 /** How the variant looks. */
 function Pictures({ experiment, variant }: { experiment: Experiment; variant: string }): ReactNode {

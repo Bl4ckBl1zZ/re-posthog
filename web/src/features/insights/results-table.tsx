@@ -242,9 +242,9 @@ export function ResultsTable({ query, onChange, results, title, series, onPick }
                 </Menu>
               ),
             }),
-            value: ({ result }: Row) => sumOf(result as TrendResult, sum, isWhole),
+            value: ({ result }: Row) => sumOf(result, sum, isWhole),
             cell: (row: Row) => {
-              const text = write(sumOf(row.result as TrendResult, sum, isWhole))
+              const text = write(sumOf(row.result, sum, isWhole))
               return (
                 <NumberButton onClick={isWhole && onPick ? () => pick(row, null) : undefined} label={`${names.labels[row.index]!}: ${text}. Show the people`}>
                   {text}

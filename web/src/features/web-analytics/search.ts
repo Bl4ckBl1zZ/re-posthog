@@ -129,7 +129,7 @@ export function savedFilters(search: WebSearch): SavedFilters {
     const value = search[key]
     return value === undefined || (Array.isArray(value) && value.length === 0) ? [] : [[key, value] as const]
   })
-  return Object.fromEntries(set) as SavedFilters
+  return Object.fromEntries(set)
 }
 
 /** The database puts the keys of objects in an order of its own. */

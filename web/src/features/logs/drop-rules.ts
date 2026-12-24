@@ -1,3 +1,5 @@
+import { plainText } from '@/lib/plain-text'
+
 import type { AttributeFilter, NewRule, SamplingRule } from './api'
 import { describe } from './filter-list'
 
@@ -73,7 +75,7 @@ export function toRuleDraft({ name, enabled, rule_type, scope_service, scope_pat
   if (rule_type === 'path_drop') return { ...shared, action: 'drop' }
   if (rule_type === 'rate_limit') {
     const isSize = typeof config.kb_per_second === 'number'
-    return { ...shared, action: 'limit', unit: isSize ? 'kb' : 'logs', limit: String((isSize ? config.kb_per_second : config.logs_per_second) ?? '') }
+    return { ...shared, action: 'limit', unit: isSize ? 'kb' : 'logs', limit: plainText(isSize ? config.kb_per_second : config.logs_per_second) }
   }
   const actions = isObject(config.actions) ? config.actions : {}
   const keep = { ...NEW_RULE.keep }

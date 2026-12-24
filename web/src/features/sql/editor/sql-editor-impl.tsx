@@ -141,11 +141,12 @@ const tab: Command = (view) => {
 }
 
 /** The word at the cursor, and then each time one more place that has the same text. */
-const selectNext: Command = ({ state, dispatch }) => {
+const selectNext: Command = (view) => {
+  const { state } = view
   const { main, ranges } = state.selection
   if (main.empty) {
     const word = state.wordAt(main.head)
-    if (word) dispatch(state.update({ selection: { anchor: word.from, head: word.to } }))
+    if (word) view.dispatch(state.update({ selection: { anchor: word.from, head: word.to } }))
     return true
   }
   const [text, wanted] = [state.doc.toString(), state.sliceDoc(main.from, main.to)]
@@ -153,7 +154,7 @@ const selectNext: Command = ({ state, dispatch }) => {
   let at = text.indexOf(wanted, main.to)
   if (at < 0) at = text.indexOf(wanted)
   while (at >= 0 && at < main.from && isTaken(at)) at = text.indexOf(wanted, at + wanted.length)
-  if (at >= 0 && !isTaken(at)) dispatch(state.update({ selection: state.selection.addRange(EditorSelection.range(at, at + wanted.length)), scrollIntoView: true }))
+  if (at >= 0 && !isTaken(at)) view.dispatch(state.update({ selection: state.selection.addRange(EditorSelection.range(at, at + wanted.length)), scrollIntoView: true }))
   return true
 }
 

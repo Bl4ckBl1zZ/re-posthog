@@ -23,6 +23,7 @@ import { copyText } from '@/lib/clipboard'
 import { cx } from '@/lib/cx'
 import { download } from '@/lib/download'
 import { formatNumber, plural } from '@/lib/format'
+import { plainText } from '@/lib/plain-text'
 import { useSettled } from '@/lib/use-settled'
 
 import type { ActorChoice, Actors } from './actors'
@@ -190,7 +191,7 @@ function People({ teamId, actors, overrides }: PartProps) {
               key={key}
               aria-label={label}
               // A value that the server does not list still says that something is chosen.
-              options={[...options.map((option, index) => ({ value: String(index), label: option.label })), ...(at < 0 ? [{ value: '-1', label: now === undefined ? `Any ${label.toLowerCase()}` : String(now) }] : [])]}
+              options={[...options.map((option, index) => ({ value: String(index), label: option.label })), ...(at < 0 ? [{ value: '-1', label: now === undefined ? `Any ${label.toLowerCase()}` : plainText(now) }] : [])]}
               value={String(at)}
               onChange={(next) => {
                 const chosen = options[Number(next)]

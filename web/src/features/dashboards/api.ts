@@ -121,8 +121,7 @@ export interface TileGroup {
   color?: string | null
 }
 
-const SPACINGS = ['tight', 'condensed', 'standard', 'relaxed', 'wide'] as const
-export type Spacing = (typeof SPACINGS)[number]
+export type Spacing = 'tight' | 'condensed' | 'standard' | 'relaxed' | 'wide'
 /** What happens to the other tiles when one is moved: they close gaps to the top or the left, or stay. */
 export type Compaction = 'vertical' | 'horizontal' | 'stable'
 
@@ -574,7 +573,7 @@ export function conditionParts(properties: unknown): unknown[] {
   if (typeof properties !== 'object' || properties === null) return []
   const { type, values } = properties as { type?: unknown; values?: unknown }
   if (!Array.isArray(values)) return []
-  return type === 'OR' ? [properties] : values.flatMap((value) => (typeof value === 'object' && value !== null && 'values' in value ? conditionParts(value) : [value]))
+  return type === 'OR' ? [properties] : (values as unknown[]).flatMap((value) => (typeof value === 'object' && value !== null && 'values' in value ? conditionParts(value) : [value]))
 }
 
 /**

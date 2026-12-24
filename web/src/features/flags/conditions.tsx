@@ -15,6 +15,7 @@ import { Tooltip } from '@/components/tooltip'
 import { PersonName } from '@/features/persons/person-card'
 import { cx } from '@/lib/cx'
 import { formatNumber } from '@/lib/format'
+import { plainText } from '@/lib/plain-text'
 import { useSettled } from '@/lib/use-settled'
 
 import { type Condition, flagsKey, listReached, useReach } from './api'
@@ -126,7 +127,7 @@ function Matching({ teamId, condition, groupType, audience, count, onClose }: Ma
             id: 'name',
             header: groupType === null ? 'Person' : 'Group',
             cell: ({ id, distinct_id: distinctId, properties }) =>
-              groupType === null ? <PersonName person={{ id, distinctId, properties }} /> : String(properties.name ?? distinctId),
+              groupType === null ? <PersonName person={{ id, distinctId, properties }} /> : plainText(properties.name ?? distinctId),
           },
           { id: 'id', header: groupType === null ? 'Distinct ID' : 'Key', cell: (row) => <code className="font-mono text-xs wrap-anywhere">{row.distinct_id}</code> },
         ]}

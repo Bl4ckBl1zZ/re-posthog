@@ -1,4 +1,5 @@
 import { LEVELS } from '@/features/auth/api'
+import { plainText } from '@/lib/plain-text'
 import { fail, type MockFeature } from '@/testing/mock'
 import { mockState } from '@/testing/state'
 import type { World } from '@/testing/world'
@@ -137,7 +138,7 @@ export const mock: MockFeature = (world) => {
       return { results, has_more: false }
     },
     'POST /api/projects/:team/comments/': ({ body }) => {
-      if (String(body.content ?? '').trim() === '') throw fail(400, 'required', 'Write something.', 'content')
+      if (plainText(body.content).trim() === '') throw fail(400, 'required', 'Write something.', 'content')
       const item = comment({
         id: `c${state.nextId++}`,
         scope: String(body.scope),

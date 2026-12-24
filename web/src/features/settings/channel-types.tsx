@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { Button, IconButton } from '@/components/button'
 import { Combobox, MultiCombobox } from '@/components/combobox'
 import { Select } from '@/components/select'
+import { plainText } from '@/lib/plain-text'
 
 import { SettingForm } from './environment-page'
 
@@ -75,12 +76,12 @@ export function rulesIn(modifiers: unknown): ChannelRule[] {
   if (!Array.isArray(saved)) return []
   return saved.filter(isObject).map((rule, index) => ({
     id: typeof rule.id === 'string' ? rule.id : `rule ${index}`,
-    channel_type: String(rule.channel_type ?? ''),
+    channel_type: plainText(rule.channel_type),
     combiner: rule.combiner === 'OR' ? 'OR' : 'AND',
     items: (Array.isArray(rule.items) ? rule.items.filter(isObject) : []).map((item, place) => ({
       id: typeof item.id === 'string' ? item.id : `condition ${index} ${place}`,
-      key: String(item.key ?? 'utm_source'),
-      op: String(item.op ?? 'exact'),
+      key: plainText(item.key ?? 'utm_source'),
+      op: plainText(item.op ?? 'exact'),
       ...(item.value !== undefined && item.value !== null && { value: item.value as string | string[] }),
     })),
   }))

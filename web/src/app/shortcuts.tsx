@@ -46,7 +46,7 @@ export function FrameKeys() {
   useShortcut('mod+k', 'Search and commands', () => openInFrame('palette'), EVERYWHERE)
   useShortcut('mod+b', 'Close or open the sidebar', () => isCollapsed.set(!isCollapsed.get()), EVERYWHERE)
   useShortcut('[', 'Close or open the sidebar', () => isCollapsed.set(!isCollapsed.get()), EVERYWHERE)
-  useShortcut(']', 'Close or open the panel of a page', panel.toggle, EVERYWHERE)
+  useShortcut(']', 'Close or open the panel of a page', () => panel.toggle(), EVERYWHERE)
   useShortcut('g then p', 'Change project', () => openInFrame('projects'), EVERYWHERE)
   useShortcut('g then o', 'Change organisation', () => openInFrame('organisations'), EVERYWHERE)
   useShortcut('g then a', 'Account and project menu', openAccountMenu, EVERYWHERE)

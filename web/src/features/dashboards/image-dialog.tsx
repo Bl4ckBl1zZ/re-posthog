@@ -10,19 +10,11 @@ import { TextField } from '@/components/field'
 import { RadioGroup } from '@/components/radio-group'
 import { Switch } from '@/components/switch'
 import { cx } from '@/lib/cx'
+import { toBase64 } from '@/lib/forms'
 
 import { MOST_BYTES, PICTURE_TYPES, uploadPicture } from './api'
 import { PictureView } from './markdown'
 import { type PictureTile, writePicture } from './picture'
-
-/** The bytes of a file as text, without the head of a data address. */
-const toBase64 = (file: File): Promise<string> =>
-  new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result).replace(/^[^,]*,/, ''))
-    reader.onerror = () => reject(new Error('This file could not be read.'))
-    reader.readAsDataURL(file)
-  })
 
 interface ImageDialogProps {
   /** `null` for a new one. */

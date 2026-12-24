@@ -11,7 +11,7 @@ import type { PropertyFilter } from '@/components/property-filter'
 import { breakdownsOf } from '@/components/series/breakdown'
 import type { Actors } from '@/features/insights/actors'
 import { newInsightLink } from '@/features/insights/links'
-import { type InsightQuery, isInsightQuery, sourceOf } from '@/features/insights/query'
+import { isInsightQuery, sourceOf } from '@/features/insights/query'
 import { cx } from '@/lib/cx'
 import { stringifySearch } from '@/lib/search'
 
@@ -50,7 +50,7 @@ function recordingsSearch({ source }: Actors, filters: DashboardFilters | undefi
   const node = typeof source.series === 'number' ? series[source.series] : typeof source.funnelStep === 'number' ? series[Math.abs(source.funnelStep) - 1] : series[0]
   const event = node?.kind === 'EventsNode' && typeof node.event === 'string' ? node.event : undefined
   const day = typeof source.day === 'string' ? source.day.slice(0, 10) : undefined
-  const range = filters?.date_from ? filters : (query as InsightQuery).dateRange
+  const range = filters?.date_from ? filters : query.dateRange
   const properties = [...conditionsOf(query.properties), ...conditionsOf(filters?.properties), ...propertiesOf({ title: '', source })]
   return {
     ...(event !== undefined && { events: [event] }),

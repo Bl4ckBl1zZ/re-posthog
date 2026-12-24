@@ -15,7 +15,7 @@ export function presetQuery(display: string | undefined, withoutTests: boolean, 
   const breakdownFilter = breakdowns[display]
   return {
     ...query,
-    series: (query.series ?? []).map((node) => ({ ...node, math: 'dau' })) as NonNullable<InsightQuery['series']>,
+    series: (query.series ?? []).map((node) => ({ ...node, math: 'dau' })),
     trendsFilter: { display },
     ...(breakdownFilter && { breakdownFilter }),
   }

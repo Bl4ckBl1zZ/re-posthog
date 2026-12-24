@@ -129,9 +129,9 @@ export const flags = mockState(() => ({
   ] as EarlyAccessFeature[],
   earlyDeleted: [] as EarlyAccessFeature[],
   /** What other projects have, by project. */
-  elsewhere: { 2: ['dark-mode'] } as Record<number, string[]>,
+  elsewhere: new Map([[2, ['dark-mode']]]),
   /** Insights about a flag, by its id. */
-  insights: { 22: [{ short_id: 'dark0001', name: 'Who uses dark mode', description: '' }] } as Record<number, { short_id: string; name: string; description: string }[]>,
+  insights: new Map([[22, [{ short_id: 'dark0001', name: 'Who uses dark mode', description: '' }]]]),
 }))
 
 export const mock: MockFeature = (world) => {
@@ -245,7 +245,7 @@ export const mock: MockFeature = (world) => {
       const there = teams
         .filter(({ id }) => id !== own)
         .flatMap(({ id: team_id }) =>
-          (state.elsewhere[team_id] ?? []).filter((key) => keys.includes(key)).map((key, index) => ({ ...flag(team_id * 100 + index, key, {}), team_id })),
+          (state.elsewhere.get(team_id) ?? []).filter((key) => keys.includes(key)).map((key, index) => ({ ...flag(team_id * 100 + index, key, {}), team_id })),
         )
       return {
         projects: teams.toSorted((a, b) => Number(b.id === own) - Number(a.id === own)).map(({ id, name }) => ({ id, name })),
@@ -285,7 +285,7 @@ export const mock: MockFeature = (world) => {
     'GET /api/projects/:team/feature_flags/:id/dependent_flags/': ({ params }) =>
       dependents(find(params.id)).map(({ id, key, name, active }) => ({ id, key, name, active })),
     'GET /api/projects/:team/feature_flags/:id/related_insights/': ({ params }) =>
-      (state.insights[find(params.id).id] ?? []).map((insight) => ({ ...insight, created_at: '2026-12-01T09:00:00Z', updated_at: '2026-12-02T09:00:00Z' })),
+      (state.insights.get(find(params.id).id) ?? []).map((insight) => ({ ...insight, created_at: '2026-12-01T09:00:00Z', updated_at: '2026-12-02T09:00:00Z' })),
     'POST /api/projects/:team/feature_flags/:id/restore_version/': ({ params }) => {
       const target = find(params.id)
       change(target, { filters: { groups: [{ properties: [], rollout_percentage: 10, variant: null }] } })

@@ -14,7 +14,7 @@ const logs = createRoute({
   path: 'logs',
   validateSearch: readLogsSearch,
   beforeLoad: ({ location, params }) => {
-    const old = fromOldLogs(location.search as Raw)
+    const old = fromOldLogs(location.search)
     if (old === null) return
     if (old.page === 'logs') throw redirect({ to: '/project/$teamId/logs', params, search: old.search, replace: true })
     if (old.page === 'alerts') {
@@ -62,7 +62,7 @@ const traces = createRoute({
   path: 'traces',
   validateSearch: readTracesSearch,
   beforeLoad: ({ location, params }) => {
-    const search = fromOldTraces(location.search as Raw)
+    const search = fromOldTraces(location.search)
     if (search !== null) throw redirect({ to: '/project/$teamId/traces', params, search, replace: true })
   },
   component: lazyRouteComponent(() => import('./traces-page'), 'TracesPage'),

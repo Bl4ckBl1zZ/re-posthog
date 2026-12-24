@@ -377,7 +377,7 @@ const POSITIONS = [
   { value: '-1', label: 'last' },
 ]
 const DATE = 'date'
-const MONTH_DAYS = [...WEEKDAYS.map((day) => ({ value: day as string, label: capital(day) })), { value: 'day', label: 'day' }, { value: 'weekday', label: 'weekday' }]
+const MONTH_DAYS = [...WEEKDAYS.map((day) => ({ value: day, label: capital(day) })), { value: 'day', label: 'day' }, { value: 'weekday', label: 'weekday' }]
 const TIMES = Array.from({ length: 48 }, (_, index) => `${String(Math.floor(index / 2)).padStart(2, '0')}:${index % 2 === 0 ? '00' : '30'}`)
 const INTERVALS = Array.from({ length: 12 }, (_, index) => String(index + 1))
 

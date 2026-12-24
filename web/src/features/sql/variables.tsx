@@ -212,7 +212,7 @@ function Used({ code, variable, value, isUsed, onChange, onInsert, onRemove, onE
               variant="ghost"
               icon={<Copy size={14} aria-hidden />}
               onClick={() =>
-                copyText(referenceTo(code)).then(
+                void copyText(referenceTo(code)).then(
                   () => toast.success('Copied variable code'),
                   () => toast.error('Could not copy'),
                 )

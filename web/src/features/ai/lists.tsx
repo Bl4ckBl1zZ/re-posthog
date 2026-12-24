@@ -12,7 +12,7 @@ import type { MenuEntry } from '@/components/menu'
 import { Popover } from '@/components/popover'
 import { EmptyState, Skeleton } from '@/components/states'
 import { Switch } from '@/components/switch'
-import { type Column, DataTable, type Sort } from '@/components/table'
+import { type Column, DataTable } from '@/components/table'
 import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
 import { newInsightLink } from '@/features/insights/links'
@@ -161,7 +161,7 @@ function List<Row>({ ai, label, columns, list, rowKey, empty = <NoEvents />, ...
         autoLoad
         empty={empty}
         sort={ai.sort}
-        onSortChange={ai.onSort as (sort: Sort) => void}
+        onSortChange={ai.onSort}
         {...props}
       />
     </div>

@@ -43,7 +43,7 @@ test('a note on one insight stays there, and its time keeps the seconds', async 
 test('a link opens one note, and the address of PostHog leads there too', async () => {
   const { router } = renderApp('/project/1/data-management/annotations/2')
   const dialog = await screen.findByRole('dialog', { name: 'Edit annotation' })
-  expect((within(dialog).getByLabelText('Content') as HTMLTextAreaElement).value).toBe('Winter sale')
+  expect(within(dialog).getByLabelText<HTMLTextAreaElement>('Content').value).toBe('Winter sale')
   expect(router.state.location.pathname).toBe('/project/1/annotations')
   expect(router.state.location.search).toMatchObject({ note: 2 })
 })

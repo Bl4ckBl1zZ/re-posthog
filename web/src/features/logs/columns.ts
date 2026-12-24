@@ -1,4 +1,5 @@
 import { saveCsv } from '@/charts/core/save-rows'
+import { plainText } from '@/lib/plain-text'
 
 import { type Log, type LogsFilter, logsPage } from './api'
 import { isSet, personOf, sessionOf } from './format'
@@ -49,8 +50,7 @@ function inBody(body: string, path: string): string {
       if (typeof value !== 'object' || value === null) return ''
       value = (value as Record<string, unknown>)[part]
     }
-    if (value === undefined || value === null) return ''
-    return typeof value === 'object' ? JSON.stringify(value) : String(value as string | number | boolean)
+    return plainText(value)
   } catch {
     return ''
   }

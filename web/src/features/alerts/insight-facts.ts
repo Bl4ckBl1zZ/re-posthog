@@ -1,5 +1,6 @@
 import { type SeriesNode, seriesLetter } from '@/components/series/series'
 import { eventLabel } from '@/lib/labels'
+import { plainText } from '@/lib/plain-text'
 
 import type { Source } from './api'
 
@@ -76,7 +77,7 @@ export function factsOf(query: Query): InsightFacts {
   const filter = fields(inner.trendsFilter)
   const display = typeof filter.display === 'string' ? filter.display : ''
   const formulas = [
-    ...list(filter.formulaNodes).map((node) => ({ formula: String(fields(node).formula ?? ''), name: fields(node).custom_name })),
+    ...list(filter.formulaNodes).map((node) => ({ formula: plainText(fields(node).formula), name: fields(node).custom_name })),
     ...list(filter.formulas).map((formula) => ({ formula: String(formula), name: undefined })),
     ...(typeof filter.formula === 'string' && filter.formula !== '' ? [{ formula: filter.formula, name: undefined }] : []),
   ]

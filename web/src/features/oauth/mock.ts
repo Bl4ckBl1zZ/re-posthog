@@ -4,7 +4,7 @@ import { mockState } from '@/testing/state'
 import type { Authorization, ConnectedApp } from './api'
 
 /** Tests can change what an app asks for: `oauth(world).authorization`. */
-export const oauth = mockState(() => ({
+export const oauth = mockState((): { authorization: Authorization; apps: ConnectedApp[] } => ({
   authorization: {
     app: { name: 'Claude', uri: null, host: 'claude.ai' },
     redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
@@ -19,7 +19,7 @@ export const oauth = mockState(() => ({
     ],
     current_team: 1,
     problem: null,
-  } as Authorization,
+  },
   apps: [
     {
       id: '0193a5a0-0000-7000-8000-000000000001',
@@ -34,7 +34,7 @@ export const oauth = mockState(() => ({
       created_at: '2026-12-20T10:00:00Z',
       last_used_at: '2026-12-22T10:00:00Z',
     },
-  ] as ConnectedApp[],
+  ],
 }))
 
 export const mock: MockFeature = (world) => {

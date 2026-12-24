@@ -192,7 +192,7 @@ test('the menu of a row has what can be done with it, and says why something can
       rowKey={(row) => row.id}
       onRowClick={onRowClick}
       rowMenu={(row) =>
-        row.size === null ? [] : [{ label: 'Copy', onSelect: () => onCopy(row.id) }, false, { label: 'Delete', danger: true, separator: true, disabledReason: 'It is in use' }]
+        row.size === null ? [] : [{ label: 'Copy', onSelect: () => void onCopy(row.id) }, false, { label: 'Delete', danger: true, separator: true, disabledReason: 'It is in use' }]
       }
     />,
   )

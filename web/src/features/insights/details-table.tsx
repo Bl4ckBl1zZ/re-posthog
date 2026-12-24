@@ -80,6 +80,8 @@ export function DetailsTable<Row>({ label, columns: given, rows, rowKey, ribbon,
   const columns = [...(first ? [first] : []), ...others.filter(({ id }) => pinned.includes(id)), ...others.filter(({ id }) => !pinned.includes(id))]
   const fixed = 1 + columns.filter(({ id }) => pinned.includes(id)).length
   // Pinned columns stand beside each other, so each has to know how wide those before it are.
+  // Widths change with every text, so it looks after each render, and draws again only when one is different.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
     let edge = 0
     const next = [...(head.current?.children ?? [])].slice(0, fixed).map((cell) => {

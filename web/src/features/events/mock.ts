@@ -195,7 +195,7 @@ export const mock: MockFeature = (world) => {
     'POST /api/projects/:team/saved_views/': ({ body }) => {
       const { views } = savedViews(world)
       if (views.some(({ name, context }) => name === body.name && context === body.context)) throw fail(400, 'invalid_input', 'There is already a view with this name.', 'name')
-      const view = makeView(`view-${views.length + 1}`, body as Partial<SavedView>)
+      const view = makeView(`view-${views.length + 1}`, body)
       views.push(view)
       return Response.json(view, { status: 201 })
     },

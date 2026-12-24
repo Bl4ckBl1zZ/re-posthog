@@ -116,7 +116,7 @@ test('uses an existing flag as it is', async () => {
   expect(await screen.findByText(/this step is read-only/)).toBeTruthy()
   await user.click(screen.getByRole('button', { name: 'Save as draft' }))
   await vi.waitFor(() => expect(sent(world, 'POST', API)).toHaveLength(1))
-  const [body] = sent(world, 'POST', API) as Record<string, unknown>[]
+  const [body] = sent(world, 'POST', API)
   expect(body).toMatchObject({ name: 'Checkout', feature_flag_key: 'new-checkout' })
   expect(body).not.toHaveProperty('feature_flag')
 })

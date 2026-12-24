@@ -228,7 +228,7 @@ const MOST = 10_000
 
 const loadPage = <What extends keyof Lists>(teamId: number, what: What, filters: ListFilters, offset: number, limit = PAGE, signal?: AbortSignal) =>
   request<Rows<Lists[What]>>('GET', projectPath(teamId, `ai/${what}/`), {
-    query: { ...filters, limit, offset } as Record<string, string | number | boolean | null | undefined>,
+    query: { ...filters, limit, offset },
     ...(signal && { signal }),
   })
 
