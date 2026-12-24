@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use chrono::{DateTime, Utc};
 use regex::{Captures, Regex};
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -139,6 +140,59 @@ pub struct Pattern {
     pub examples: Vec<Value>,
     /// Finds these logs as a filter on the message. Null if there is none.
     pub match_regex: Option<String>,
+    /// How many were looked at in each part of the time, the earliest first.
+    pub trend: Vec<u64>,
+    /// In the whole other time, if two are compared.
+    pub baseline_count: Option<u64>,
+}
+
+/// Parts of the time in a trend.
+const PARTS: usize = 24;
+
+/// In which part of the time a log was written.
+fn part_of(timestamp: &str, (from, to): (DateTime<Utc>, DateTime<Utc>)) -> Option<usize> {
+    let time = DateTime::parse_from_rfc3339(timestamp).ok()?.to_utc();
+    let length = (to - from).num_milliseconds().max(1);
+    let after = (time - from).num_milliseconds().clamp(0, length - 1);
+    // Both are at least 0, and this is below `PARTS`.
+    usize::try_from(after * i64::try_from(PARTS).ok()? / length).ok()
+}
+
+/// Puts the counts of another time next to those of this one. What there was only then comes
+/// too, without a count of its own. The largest first.
+pub fn compare(now: Vec<Pattern>, before: Vec<Pattern>, limit: usize) -> Vec<Pattern> {
+    let mut before: HashMap<String, Pattern> = before
+        .into_iter()
+        .map(|one| (one.pattern.clone(), one))
+        .collect();
+    let mut all: Vec<Pattern> = now
+        .into_iter()
+        .map(|one| {
+            let old = before.remove(&one.pattern);
+            Pattern {
+                baseline_count: Some(old.map_or(0, |old| old.estimated_count)),
+                ..one
+            }
+        })
+        .collect();
+    all.extend(before.into_values().map(|old| Pattern {
+        baseline_count: Some(old.estimated_count),
+        count: 0,
+        estimated_count: 0,
+        volume_share_pct: 0.0,
+        error_count: 0,
+        estimated_error_count: 0,
+        trend: vec![0; PARTS],
+        ..old
+    }));
+    let size = |one: &Pattern| one.estimated_count.max(one.baseline_count.unwrap_or(0));
+    all.sort_by(|a, b| {
+        size(b)
+            .cmp(&size(a))
+            .then_with(|| a.pattern.cmp(&b.pattern))
+    });
+    all.truncate(limit);
+    all
 }
 
 #[derive(Default)]
@@ -153,7 +207,12 @@ struct Group {
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )]
-pub fn find(lines: Vec<Line>, total: u64, limit: usize) -> Vec<Pattern> {
+pub fn find(
+    lines: Vec<Line>,
+    total: u64,
+    limit: usize,
+    range: (DateTime<Utc>, DateTime<Utc>),
+) -> Vec<Pattern> {
     let scanned = lines.len().max(1) as f64;
     let scale = |count: u64| (count as f64 / scanned * total as f64).round() as u64;
     let mut groups: HashMap<String, Group> = HashMap::new();
@@ -161,6 +220,10 @@ pub fn find(lines: Vec<Line>, total: u64, limit: usize) -> Vec<Pattern> {
         let group = groups.entry(mask(&message(&line.body))).or_default();
         let pattern = &mut group.pattern;
         pattern.count += 1;
+        pattern.trend.resize(PARTS, 0);
+        if let Some(part) = part_of(&line.timestamp, range) {
+            pattern.trend[part] += 1;
+        }
         if matches!(line.severity_text.as_str(), "error" | "fatal") {
             pattern.error_count += 1;
         }
@@ -254,14 +317,42 @@ mod tests {
             timestamp: time.into(),
         };
         let lines = vec![
-            line("n 1", "error", "2"),
-            line("n 2", "info", "1"),
-            line("other", "info", "3"),
+            line("n 1", "error", "2026-01-01T23:59:59Z"),
+            line("n 2", "info", "2026-01-01T00:30:00Z"),
+            line("other", "info", "2026-01-01T03:00:00Z"),
         ];
-        let found = find(lines, 30, 10);
+        let time = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
+        let range = (time("2026-01-01T00:00:00Z"), time("2026-01-02T00:00:00Z"));
+        let found = find(lines, 30, 10, range);
         assert_eq!((found[0].count, found[0].estimated_count), (2, 20));
-        assert_eq!((&*found[0].first_seen, &*found[0].last_seen), ("1", "2"));
+        assert_eq!(
+            (&*found[0].first_seen, &*found[0].last_seen),
+            ("2026-01-01T00:30:00Z", "2026-01-01T23:59:59Z")
+        );
         assert_eq!(found[0].estimated_error_count, 10);
         assert_eq!(found.len(), 2);
+        assert_eq!((found[0].trend[0], found[0].trend[23]), (1, 1));
+        assert_eq!(found[1].trend[3], 1);
+    }
+
+    #[test]
+    fn two_times_are_compared() {
+        let one = |pattern: &str, count: u64| Pattern {
+            pattern: pattern.into(),
+            count,
+            estimated_count: count,
+            ..Pattern::default()
+        };
+        let now = vec![one("both", 5), one("new", 3)];
+        let before = vec![one("both", 2), one("gone", 9)];
+        let found = compare(now, before, 10);
+        let found: Vec<_> = found
+            .iter()
+            .map(|one| (&*one.pattern, one.estimated_count, one.baseline_count))
+            .collect();
+        assert_eq!(
+            found,
+            [("gone", 0, Some(9)), ("both", 5, Some(2)), ("new", 3, Some(0))]
+        );
     }
 }

@@ -170,6 +170,13 @@ impl Filter {
                     let found = filter.contains("body", text);
                     filter.push(found);
                 }
+                // A link to one log, together with a short time around it.
+                if let Some(id) = query["logId"].as_str() {
+                    let id = uuid::Uuid::parse_str(id)
+                        .map_err(|_| ApiError::invalid("logId", "This is not the id of a log."))?;
+                    let id = filter.params.uuid(id);
+                    filter.push(format!("uuid = {id}"));
+                }
                 if let Some(id) = query["resourceFingerprint"].as_str() {
                     filter.one_of("toString(resource_fingerprint)", vec![id.to_owned()]);
                 }
@@ -181,6 +188,15 @@ impl Filter {
                 }
                 if let Some(id) = query["traceId"].as_str() {
                     filter.one_of("trace_id", vec![hex(id)]);
+                }
+                if let Some(text) = query["searchTerm"].as_str().filter(|text| !text.is_empty()) {
+                    let id = hex(text);
+                    if id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                        filter.one_of("trace_id", vec![id]);
+                    } else {
+                        let found = filter.contains("name", text);
+                        filter.push(found);
+                    }
                 }
             }
         }

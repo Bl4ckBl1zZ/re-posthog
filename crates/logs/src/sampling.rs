@@ -92,9 +92,50 @@ struct Rule {
 #[derive(Debug, Default)]
 pub struct Rules(Vec<Rule>);
 
-/// What is left of each limit, and when that was.
 #[derive(Debug, Clone, Default)]
-pub struct Buckets(HashMap<Uuid, (f64, DateTime<Utc>)>);
+pub struct Buckets {
+    /// What is left of each limit, and when that was.
+    left: HashMap<Uuid, (f64, DateTime<Utc>)>,
+    /// How many each rule has left out since [`Buckets::take_dropped`].
+    dropped: HashMap<Uuid, i64>,
+}
+
+impl Buckets {
+    fn drop_for(&mut self, rule: &Rule) -> bool {
+        *self.dropped.entry(rule.id).or_default() += 1;
+        false
+    }
+
+    pub fn take_dropped(&mut self) -> HashMap<Uuid, i64> {
+        std::mem::take(&mut self.dropped)
+    }
+}
+
+/// Adds to the numbers that the list of rules shows. They are kept for two days.
+pub async fn count_dropped(postgres: &PgPool, dropped: HashMap<Uuid, i64>) -> sqlx::Result<()> {
+    if dropped.is_empty() {
+        return Ok(());
+    }
+    let (rules, counts): (Vec<Uuid>, Vec<i64>) = dropped.into_iter().unzip();
+    sqlx::query(
+        "INSERT INTO logs_rule_drops (team_id, rule_id, hour, count) \
+         SELECT rule.team_id, rule.id, date_trunc('hour', now()), one.count \
+         FROM unnest($1::uuid[], $2::bigint[]) AS one (id, count) \
+         JOIN logs_sampling_rules rule ON rule.id = one.id \
+         ON CONFLICT (rule_id, hour) DO UPDATE SET count = logs_rule_drops.count + EXCLUDED.count",
+    )
+    .bind(&rules)
+    .bind(&counts)
+    .execute(postgres)
+    .await?;
+    sqlx::query(
+        "DELETE FROM logs_rule_drops WHERE rule_id = ANY($1) AND hour < now() - interval '2 days'",
+    )
+    .bind(&rules)
+    .execute(postgres)
+    .await?;
+    Ok(())
+}
 
 /// The rules of a project that are on.
 #[derive(Debug, Default)]
@@ -378,8 +419,8 @@ impl Rules {
                 Kind::Severity(actions) => {
                     return match actions[subject.severity()] {
                         Action::Keep => true,
-                        Action::Drop => false,
-                        Action::Sample(rate) => subject.hash() < rate,
+                        Action::Drop => buckets.drop_for(rule),
+                        Action::Sample(rate) => subject.hash() < rate || buckets.drop_for(rule),
                     };
                 }
                 Kind::Drop {
@@ -395,7 +436,7 @@ impl Rules {
                     if patterns.iter().any(|pattern| pattern.is_match(text))
                         || filter.as_ref().is_some_and(fits)
                     {
-                        return false;
+                        return buckets.drop_for(rule);
                     }
                 }
                 Kind::Limit { filter, .. } => {
@@ -419,7 +460,7 @@ impl Rules {
         };
         #[allow(clippy::cast_precision_loss)]
         let cost = if by_bytes { subject.bytes as f64 } else { 1.0 };
-        let (left, since) = buckets.0.entry(rule.id).or_insert((burst, now));
+        let (left, since) = buckets.left.entry(rule.id).or_insert((burst, now));
         #[allow(clippy::cast_precision_loss)]
         let passed = (now - *since).num_milliseconds().max(0) as f64 / 1000.0;
         *left = (*left + passed * per_second).min(burst);
@@ -428,7 +469,7 @@ impl Rules {
         if fits {
             *left -= cost;
         }
-        fits
+        fits || buckets.drop_for(rule)
     }
 }
 
@@ -664,6 +705,9 @@ mod tests {
         assert_eq!(kept(now), 3);
         assert_eq!(kept(now + TimeDelta::seconds(1)), 2);
         assert_eq!(kept(now), 0);
+        let dropped = buckets.take_dropped();
+        assert_eq!(dropped.into_values().collect::<Vec<_>>(), [7 + 8 + 10]);
+        assert!(buckets.take_dropped().is_empty());
     }
 
     #[test]
