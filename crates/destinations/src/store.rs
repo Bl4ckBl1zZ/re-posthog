@@ -58,9 +58,12 @@ pub struct Mapping {
     pub inputs: Map<String, Value>,
 }
 
-/// Those in the column of a destination.
-pub fn mappings(stored: &Value) -> Vec<Mapping> {
-    serde_json::from_value(stored.clone()).unwrap_or_default()
+/// Those in the column of a destination. The error is for people: without them, events would be
+/// sent with the content that is for others.
+pub fn mappings(stored: &Value) -> Result<Vec<Mapping>, String> {
+    serde_json::from_value(stored.clone()).map_err(|error| {
+        format!("The contents for some of the events cannot be read. Save them again. {error}")
+    })
 }
 
 fn purpose(id: Uuid) -> String {

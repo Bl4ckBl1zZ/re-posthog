@@ -238,7 +238,8 @@ fn view(context: &Context, row: Destination, last_day: DeliveryCounts) -> Destin
         masking: row
             .masking
             .and_then(|masking| serde_json::from_value(masking).ok()),
-        mappings: mappings(&row.mappings),
+        // Unreadable ones have to be entered again, and stop the deliveries.
+        mappings: mappings(&row.mappings).unwrap_or_default(),
         enabled: row.enabled,
         disabled_reason: row.disabled_reason,
         moved_note: row.moved_note,

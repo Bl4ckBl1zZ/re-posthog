@@ -1412,6 +1412,29 @@ async fn some_events_have_another_content() {
     }
     let many = json!({"mappings": vec![json!({"inputs": {}}); 21]});
     assert_eq!(world.call(&who, "PATCH", &path, many).await.0, 400);
+    // One that cannot be read stops everything, and nothing goes out with another content.
+    let before = server.received_requests().await.unwrap().len();
+    sqlx::query("UPDATE destinations SET mappings = '[{\"text\": 1}]' WHERE id = $1::text::uuid")
+        .bind(made["id"].as_str().unwrap())
+        .execute(&world.context.postgres)
+        .await
+        .unwrap();
+    world.send(&["left"], true).await;
+    world.ingested().await;
+    reader.step(false).await.unwrap();
+    world.deliver(&made["id"]).await;
+    let after = server.received_requests().await.unwrap().len();
+    assert_eq!(after, before);
+    let off = world.ok("GET", &path, Value::Null).await;
+    assert_eq!(off["enabled"], false);
+    let why = off["disabled_reason"].as_str().unwrap();
+    assert!(why.contains("cannot be read"), "{why}");
+    assert!(
+        world
+            .statuses(&made["id"])
+            .await
+            .contains(&"pending".into())
+    );
     let without = world.ok("PATCH", &path, json!({"mappings": []})).await;
     assert_eq!(without["mappings"], json!([]));
 }

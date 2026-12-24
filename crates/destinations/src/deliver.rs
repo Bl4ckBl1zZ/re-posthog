@@ -274,7 +274,11 @@ async fn deliver(context: &Context, id: Uuid, stop: &CancellationToken) -> Resul
         Ok(inputs) => inputs,
         Err(why) => return switch_off(postgres, id, &why).await,
     };
-    let contents = match contents(context, &team, mappings(&destination.mappings)).await {
+    let mappings = match mappings(&destination.mappings) {
+        Ok(mappings) => mappings,
+        Err(why) => return switch_off(postgres, id, &why).await,
+    };
+    let contents = match contents(context, &team, mappings).await {
         Ok(contents) => contents,
         Err(FilterError::Wrong(why)) => {
             let why = format!("The filters of a content do not work any more. {why}");
