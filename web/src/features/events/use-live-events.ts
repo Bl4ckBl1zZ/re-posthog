@@ -45,12 +45,12 @@ function reduce(state: State, action: Action): State {
 }
 
 /** Newest first. While paused it stays connected to nothing and keeps what is on screen. */
-export function useLiveEvents(teamId: number, filter: { event: string; person: string }, paused: boolean) {
+export function useLiveEvents(teamId: number, filter: { event: string; person: string; properties: string }, paused: boolean) {
   const [state, dispatch] = useReducer(reduce, EMPTY)
   const [attempt, setAttempt] = useState(0)
-  const { event, person } = filter
+  const { event, person, properties } = filter
 
-  useEffect(() => dispatch({ type: 'reset' }), [teamId, event, person])
+  useEffect(() => dispatch({ type: 'reset' }), [teamId, event, person, properties])
 
   useEffect(() => {
     if (paused) return
@@ -63,7 +63,7 @@ export function useLiveEvents(teamId: number, filter: { event: string; person: s
     }, FLUSH_MS)
     void followStream(
       liveEventsPath(teamId),
-      { query: { event, distinct_id: person }, signal: controller.signal },
+      { query: { event, distinct_id: person, properties }, signal: controller.signal },
       {
         onMessage: (data) => {
           const next = parseLiveEvent(data)
@@ -76,7 +76,7 @@ export function useLiveEvents(teamId: number, filter: { event: string; person: s
       controller.abort()
       clearInterval(flush)
     }
-  }, [teamId, event, person, paused, attempt])
+  }, [teamId, event, person, properties, paused, attempt])
 
   return { ...state, clear: () => dispatch({ type: 'reset' }), retry: () => setAttempt(attempt + 1) }
 }
