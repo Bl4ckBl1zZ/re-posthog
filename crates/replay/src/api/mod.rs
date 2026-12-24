@@ -26,6 +26,8 @@ pub use views::forget as forget_views;
 
 const READ: Scope = Scope::read("session_recording");
 const WRITE: Scope = Scope::write("session_recording");
+/// For what comments say about recordings.
+const READ_COMMENT: Scope = Scope::read("comment");
 const READ_PLAYLIST: Scope = Scope::read("session_recording_playlist");
 const WRITE_PLAYLIST: Scope = Scope::write("session_recording_playlist");
 

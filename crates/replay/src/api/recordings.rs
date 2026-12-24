@@ -16,7 +16,10 @@ use sqlx::types::Json as Jsonb;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use super::{READ, READ_PLAYLIST, WRITE, check_id, check_not_deleted, query_failed, record, views};
+use super::{
+    READ, READ_COMMENT, READ_PLAYLIST, WRITE, check_id, check_not_deleted, query_failed, record,
+    views,
+};
 use crate::jobs::{Delete, lock_playlists};
 use crate::store::{self, IDS_PER_QUERY, Sessions};
 
@@ -165,7 +168,7 @@ pub struct Filters {
     active_seconds_max: Option<f64>,
     /// `any`: one of these is enough: `url`, `console_errors_min`, `console_levels`,
     /// `console_text`, `click_count_min`, `keypress_count_min`, `snapshot_source`, `events`,
-    /// `event_filters` and `properties`. All others always count.
+    /// `event_filters`, `commented`, `comment_text` and `properties`. All others always count.
     #[serde(rename = "match")]
     #[param(inline)]
     matches: Match,
@@ -187,6 +190,11 @@ pub struct Filters {
     hide_viewed: Option<HideViewed>,
     /// Text in a console message, in any case.
     console_text: Option<String>,
+    /// `true`: somebody has commented on it. Looks at the 500 recordings with the newest
+    /// comments.
+    commented: Option<bool>,
+    /// Text in a comment on it, in any case. The same limit counts.
+    comment_text: Option<String>,
     /// JSON list of event names. The session has all of them.
     events: Option<String>,
     /// JSON list of objects with `event` or the id of an `action`, or neither for any event,
@@ -644,6 +652,21 @@ async fn read_filters(
         );
         sql.filter(matches, sessions);
     }
+    let commented = filters.commented.unwrap_or_default().then_some("");
+    let comments = [
+        ("commented", commented),
+        ("comment_text", filters.comment_text.as_deref()),
+    ];
+    for (name, text) in comments {
+        let Some(text) = text else { continue };
+        // Postgres takes no text with it.
+        if text.contains('\0') {
+            return Err(ApiError::invalid(name, "This has invalid text."));
+        }
+        sql.list(name, views::commented(context, team, text).await?);
+        let sessions = format!("session_id IN {{{name}:Array(String)}}");
+        sql.filter(matches, sessions);
+    }
     let mut names = match &filters.events {
         Some(events) => read_list("events", events, MAX_EVENTS)?,
         None => vec![],
@@ -904,6 +927,9 @@ pub async fn list(
     }
     if filters.playlist.is_some() {
         context.auth.team(&headers, team, READ_PLAYLIST).await?;
+    }
+    if filters.commented == Some(true) || filters.comment_text.is_some() {
+        context.auth.team(&headers, team, READ_COMMENT).await?;
     }
     let conditions = Conditions::read(&filters, &access.team.test_account_filters)?;
     let base = read_filters(&context, team, &filters, &conditions).await?;

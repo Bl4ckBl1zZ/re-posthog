@@ -1,6 +1,6 @@
 //! Lists of recordings that people keep. What is in one does not expire.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use app_core::auth::TeamAccess;
 use app_core::context::Context;
@@ -18,8 +18,8 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use super::recordings::{HideViewed, Recording, check_exists, recordings_by_id};
-use super::views::{add_viewers, playable, read_ids, viewed};
-use super::{READ, READ_PLAYLIST, WRITE_PLAYLIST, check_id, record};
+use super::views::{add_viewers, commented, playable, read_ids, viewed};
+use super::{READ, READ_COMMENT, READ_PLAYLIST, WRITE_PLAYLIST, check_id, record};
 use crate::jobs::{hold_expiry, lock_playlists};
 use crate::store::IDS_PER_QUERY;
 
@@ -574,13 +574,20 @@ pub async fn remove_many(
 pub enum BuiltIn {
     /// What the caller has watched, the last one first.
     History,
+    /// Recordings with comments, the one with the newest comment first.
+    Commented,
     /// Recordings with a link for people without an account.
     Shared,
     /// Recordings that are deleted within 10 days, the next one first.
     Expiring,
 }
 
-const BUILT_IN: [BuiltIn; 3] = [BuiltIn::History, BuiltIn::Shared, BuiltIn::Expiring];
+const BUILT_IN: [BuiltIn; 4] = [
+    BuiltIn::History,
+    BuiltIn::Commented,
+    BuiltIn::Shared,
+    BuiltIn::Expiring,
+];
 /// Recordings of such a list that are shown.
 const MAX_BUILT_IN: usize = 100;
 
@@ -615,6 +622,14 @@ async fn built_in_ids(
         .bind(limit)
         .fetch_all(&context.postgres)
         .await?),
+        BuiltIn::Commented => {
+            let mut ids = commented(context, team, "").await?;
+            // Comments stay when their recording is gone, and must not take the places of others.
+            let left: HashSet<String> = playable(context, team, &ids).await?.into_iter().collect();
+            ids.retain(|id| left.contains(id));
+            ids.truncate(MAX_BUILT_IN);
+            Ok(ids)
+        }
         BuiltIn::Shared => Ok(sqlx::query_scalar(
             "SELECT recording_session_id FROM shared_links \
              WHERE team_id = $1 AND recording_session_id IS NOT NULL AND enabled \
@@ -654,7 +669,8 @@ async fn built_in_ids(
     }
 }
 
-/// Lists that are always there: what the caller has watched, what is shared, what expires soon.
+/// Lists that are always there: what the caller has watched, what has comments, what is shared,
+/// what expires soon. That of comments is missing for a key that may not read comments.
 #[utoipa::path(get, path = "/api/projects/{team_id}/session_recordings/built_in_playlists",
     operation_id = "listBuiltInRecordingPlaylists", tag = "session_recordings",
     params(("team_id" = i64, Path)),
@@ -670,6 +686,13 @@ pub async fn built_in(
     let (team, user) = (access.team.id, access.user_id);
     let mut results = vec![];
     for kind in BUILT_IN {
+        if kind == BuiltIn::Commented {
+            match context.auth.team(&headers, team, READ_COMMENT).await {
+                Ok(_) => {}
+                Err(ApiError::Forbidden) => continue,
+                Err(error) => return Err(error),
+            }
+        }
         let ids = built_in_ids(&context, (team, user), kind).await?;
         let ids = playable(&context, team, &ids).await?;
         let all: Vec<&str> = ids.iter().map(String::as_str).collect();
@@ -698,6 +721,9 @@ pub async fn built_in_recordings(
     context.auth.team(&headers, team, READ_PLAYLIST).await?;
     let access = context.auth.team(&headers, team, READ).await?;
     let kind: BuiltIn = serde_json::from_value(kind.into()).map_err(|_| ApiError::NotFound)?;
+    if kind == BuiltIn::Commented {
+        context.auth.team(&headers, team, READ_COMMENT).await?;
+    }
     let (team, user) = (access.team.id, access.user_id);
     let ids = built_in_ids(&context, (team, user), kind).await?;
     let mut results = recordings_by_id(&context, team, &ids).await?;

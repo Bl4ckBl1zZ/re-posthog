@@ -108,6 +108,63 @@ async fn live_ones_are_counted() {
     ])
     .await;
     assert_eq!(s.get("/live").await, json!({"count": 1}));
+    // As while its browser still sends: the note is there before its blocks are gone.
+    sqlx::query("INSERT INTO recording_deletions (team_id, session_id) VALUES ($1, 'now')")
+        .bind(s.team.id)
+        .execute(&s.context.postgres)
+        .await
+        .unwrap();
+    assert_eq!(s.get("/live").await, json!({"count": 0}));
+}
+
+#[tokio::test]
+async fn recordings_with_comments() {
+    let s = three().await;
+    let add = async |team: &Team, scope: &str, item: &str, text: &str, age: i32| {
+        sqlx::query(
+            "INSERT INTO comments (team_id, scope, item_id, content, created_at) \
+             VALUES ($1, $2, $3, $4, now() - make_interval(mins => $5))",
+        )
+        .bind(team.id)
+        .bind(scope)
+        .bind(item)
+        .bind(text)
+        .bind(age)
+        .execute(&s.context.postgres)
+        .await
+        .unwrap();
+    };
+    add(&s.team, "Replay", "a", "The Button is broken", 1).await;
+    add(&s.team, "Replay", "b", "Looks fine", 2).await;
+    add(&s.team, "Replay", "gone", "The button", 0).await;
+    add(&s.team, "Insight", "c", "The button", 0).await;
+    add(&s.other, "Replay", "c", "The button", 0).await;
+    assert_eq!(s.listed("commented=true").await, ["b", "a"]);
+    assert_eq!(s.listed("commented=false").await, ["c", "b", "a"]);
+    assert_eq!(s.listed("comment_text=button").await, ["a"]);
+    assert!(s.listed("comment_text=%25").await.is_empty());
+    let either = "match=any&comment_text=fine&url=nowhere";
+    assert_eq!(s.listed(either).await, ["b"]);
+    let wrong = s.call(Method::GET, "?comment_text=%00", None).await;
+    assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+
+    // The newest comment comes first there, whatever recording is the newest.
+    let list = s.get("/built_in_playlists/commented/recordings").await;
+    let ids = [&list["results"][0]["id"], &list["results"][1]["id"]];
+    assert_eq!(ids, [&json!("a"), &json!("b")]);
+
+    // A deleted comment takes its answers along.
+    sqlx::query(
+        "WITH answer AS (INSERT INTO comments (team_id, scope, item_id, content, source_comment) \
+             SELECT team_id, scope, item_id, 'Yes', id FROM comments \
+             WHERE team_id = $1 AND item_id = 'a') \
+         UPDATE comments SET deleted_at = now() WHERE team_id = $1 AND item_id = 'a'",
+    )
+    .bind(s.team.id)
+    .execute(&s.context.postgres)
+    .await
+    .unwrap();
+    assert_eq!(s.listed("commented=true").await, ["b"]);
 }
 
 #[tokio::test]

@@ -82,6 +82,30 @@ pub async fn add_viewers(
     Ok(())
 }
 
+/// The recordings with a comment that has this text, the one with the newest comment first.
+/// Every comment has the empty text.
+pub async fn commented(
+    context: &Context,
+    team: TeamId,
+    text: &str,
+) -> Result<Vec<String>, ApiError> {
+    // An answer to a deleted comment is shown nowhere.
+    let ids = sqlx::query_scalar(
+        "SELECT said.item_id FROM comments said \
+         LEFT JOIN comments thread ON thread.id = said.source_comment \
+         WHERE said.team_id = $1 AND said.scope = 'Replay' \
+         AND said.deleted_at IS NULL AND thread.deleted_at IS NULL \
+         AND strpos(lower(said.content), lower($2)) > 0 \
+         GROUP BY said.item_id ORDER BY max(said.created_at) DESC, said.item_id LIMIT $3",
+    )
+    .bind(team)
+    .bind(text)
+    .bind(IDS_PER_QUERY as i64)
+    .fetch_all(&context.postgres)
+    .await?;
+    Ok(ids)
+}
+
 /// For recordings that are gone.
 pub async fn forget(
     transaction: &mut PgConnection,
@@ -224,7 +248,7 @@ pub struct LiveRecordings {
     count: u64,
 }
 
-/// Counts the recordings that go on now.
+/// Counts the recordings that go on now, without those that were deleted.
 #[utoipa::path(get, path = "/api/projects/{team_id}/session_recordings/live",
     operation_id = "countLiveRecordings", tag = "session_recordings",
     params(("team_id" = i64, Path)),
@@ -237,21 +261,24 @@ pub async fn live(
 ) -> Result<Json<LiveRecordings>, ApiError> {
     #[derive(Deserialize)]
     struct Row {
-        sessions: u64,
+        session_id: String,
     }
     let team = context.auth.team(&headers, team, READ).await?.team.id;
     // The table is found by the start of its blocks, and a block holds minutes at most.
     let query = context.clickhouse_read.statement(
-        "SELECT uniqExact(session_id) AS sessions FROM replay_blocks \
+        "SELECT DISTINCT session_id FROM replay_blocks \
          WHERE team_id = {team:Int64} AND first_timestamp >= now() - INTERVAL 1 HOUR \
          AND last_timestamp >= now() - INTERVAL 5 MINUTE",
     );
-    let query = query
-        .param("team", team)
-        .setting("output_format_json_quote_64bit_integers", 0);
-    let rows: Vec<Row> = super::rows(query).await?;
-    let count = rows.first().map_or(0, |row| row.sessions);
-    Ok(Json(LiveRecordings { count }))
+    let rows: Vec<Row> = super::rows(query.param("team", team)).await?;
+    let live: BTreeSet<String> = rows.into_iter().map(|row| row.session_id).collect();
+    let all = live.len();
+    // A browser goes on sending what was deleted, until it is told.
+    let deleted = store::deleted(&context, &Sessions::from([(team, live)])).await?;
+    let deleted = deleted.get(&team).map_or(0, BTreeSet::len);
+    Ok(Json(LiveRecordings {
+        count: all.saturating_sub(deleted) as u64,
+    }))
 }
 
 /// What a session was made with. All of it is on each event that a browser or an app sends.

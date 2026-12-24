@@ -314,6 +314,7 @@ async fn lists_that_are_always_there() {
     let all = s.get("/built_in_playlists").await;
     let expected = json!([
         {"kind": "history", "recording_count": 2, "watched_count": 2},
+        {"kind": "commented", "recording_count": 0, "watched_count": 0},
         {"kind": "shared", "recording_count": 1, "watched_count": 0},
         {"kind": "expiring", "recording_count": 0, "watched_count": 0},
     ]);
