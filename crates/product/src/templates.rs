@@ -168,7 +168,8 @@ const STORED: &str = concat!(
     "'created_by', ",
     user_json!("t.created_by"),
     ") FROM dashboard_templates t WHERE (t.team_id = $1 OR t.scope = 'organization' ",
-    "AND t.team_id IN (SELECT other.id FROM teams other JOIN teams this ",
+    // Not those of a project that was deleted.
+    "AND t.team_id IN (SELECT other.id FROM live_teams other JOIN live_teams this ",
     "ON this.organization_id = other.organization_id WHERE this.id = $1)) ",
     "AND ($2::text IS NULL OR t.name = $2 OR t.id::text = $2) ",
     "ORDER BY t.id::text <> $2, t.team_id <> $1, lower(t.name), t.id"

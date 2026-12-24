@@ -586,6 +586,46 @@ async fn templates_are_changed_and_copied() {
 }
 
 #[tokio::test]
+async fn templates_are_shared_inside_of_an_organization() {
+    let api = Api::start().await;
+    let postgres = &api.context.postgres;
+    let organization = testing::own_organization(&api.context, &api.team).await;
+    let body = json!({"template_name": "Shared", "scope": "organization"});
+    let made = api.ok("POST", "dashboard_templates/", body).await;
+    let hidden = json!({"template_name": "Hidden"});
+    api.ok("POST", "dashboard_templates/", hidden).await;
+
+    let auth = format!("Test {}", api.foreign.id);
+    let base = format!("/api/projects/{}/dashboard_templates/", api.foreign.id);
+    // Those that others share in the organisation of all tests can be there too.
+    let seen = async || {
+        let (status, list) = api.send(Some(&auth), "GET", &base, Value::Null).await;
+        assert_eq!(status, 200, "{list}");
+        let list = list["results"].as_array().unwrap().clone();
+        assert!(list.iter().all(|one| one["template_name"] != "Hidden"));
+        list.into_iter().find(|one| one["id"] == made["id"])
+    };
+    assert_eq!(seen().await, None, "another organisation");
+    sqlx::query("UPDATE projects SET organization_id = $2 WHERE id = $1")
+        .bind(api.foreign.project_id)
+        .bind(organization)
+        .execute(postgres)
+        .await
+        .unwrap();
+    assert_eq!(seen().await.unwrap()["is_own"], false);
+    let path = format!("{base}{}/", made["id"].as_str().unwrap());
+    let change = json!({"template_name": "Mine now"});
+    assert_eq!(api.send(Some(&auth), "PATCH", &path, change).await.0, 404);
+    assert_eq!(api.send(Some(&auth), "DELETE", &path, Value::Null).await.0, 404);
+    sqlx::query("UPDATE projects SET deletion_requested_at = now() WHERE id = $1")
+        .bind(api.team.project_id)
+        .execute(postgres)
+        .await
+        .unwrap();
+    assert_eq!(seen().await, None, "its project was deleted");
+}
+
+#[tokio::test]
 async fn pictures_are_kept_and_shown() {
     let api = Api::start().await;
     let made = api
