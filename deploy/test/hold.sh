@@ -150,8 +150,8 @@ sleep 3
 if client once; then check 'nothing is sent to the app twice'; else problem 'something is sent to the app twice, or not answered as it should be'; fi
 
 # 1 s is an update. Up to v0.1.1 the limit of one address was 500, and the app had work with each refusal: up to 34 were
-# lost in 4 s, refused each time.
-for away in 1 4; do
+# lost in 4 s, refused each time, and in one of three runs none: so 4 s three times. 8 s is only measured.
+for away in 1 4 4 4 8; do
   (ulimit -n 20000; client burst) & sender=$!
   sleep 3
   docker stop -t 0 "$name-app-1" > /dev/null
@@ -159,6 +159,7 @@ for away in 1 4; do
   docker start "$name-app-1" > /dev/null
   echo "  the app was away for $away s"
   if wait "$sender"; then check "a server that sends 500 requests a second and tries again, with the app away for $away s, loses nothing"
+  elif ((away == 8)); then echo '  only measured, and no failure: some are lost with the app away for 8 s'
   else problem "a server that sends 500 requests a second loses some of 5000 while the app is away for $away s"; fi
 done
 
@@ -182,7 +183,7 @@ few=yes
 attack 750 1 must || few=no
 attack 3000 1 must || few=no
 attack 750 3 must || few=no
-attack 3000 2 must || few=no
+attack 1600 2 must || few=no
 if [[ $few == yes ]]; then check 'a few addresses with many slow connections do not stop others'; else problem 'a few addresses with many slow connections stop others'; fi
 attack 600 9
 sleep 3

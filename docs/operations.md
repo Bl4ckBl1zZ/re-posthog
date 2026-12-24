@@ -90,10 +90,11 @@ port 8000 of the app, and Postgres stays in its own network. It works while Post
 too. The domain in Dokploy must stay. It needs Traefik 3.8, as in Dokploy 0.31.
 
 Traefik serves your other sites too, so at most 4,000 requests go this way at a time, 1,500 of them from one
-address, so it takes at least three addresses to use them up. More get a 503, never a 429, since posthog-js drops events after that. **A server of yours that sends 500 requests
+address, so it takes at least three addresses to use them up, where it took eight up to v0.1.1. More get a 503, never a 429, since posthog-js drops events after that. **A server of yours that sends 500 requests
 a second fills the 1,500 in 3 s.** The rest is refused and has to come again, which SDKs do a few times. By calculation that is enough until the app is away for about 9 s. **It was
 not measured yet.** Up to v0.1.1 the limit was 500, and each refusal was work for the app: of 5,000 requests in 10 s, each tried 4 times as posthog-node does, 0, 1 and 34 were lost in
-three runs with the app away for 4 s, and none with 1 s. A request that waits takes about 0.1 MB
+three runs with the app away for 4 s, and none with 1 s. **Over IPv6, each address counts for itself,** and one machine often has very many: it can use up the 4,000 alone.
+This was so before too. The firewall of the provider can close IPv6 if you do not need it. A request that waits takes about 0.1 MB
 of Traefik's memory, and none waits longer than 10 s. Large bodies stay with the sender. A request is only tried again
 while no connection to the app was made, so nothing arrives twice. Do not add `retry.status` to the labels: Traefik
 then takes the memory for the largest body for every request, also a small one.
