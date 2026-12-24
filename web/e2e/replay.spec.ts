@@ -58,6 +58,8 @@ test.describe(() => {
     await expect(frame.getByText('Order now')).toBeVisible()
     await expect.poll(async () => Number(await position.inputValue())).toBeLessThan(40_000)
     await expect(page.getByRole('button', { name: /POST \/api\/orders/ })).toBeVisible()
+    // The value that says most about the event.
+    await expect(page.getByText('€ 24.00')).toBeVisible()
     await page.keyboard.press('Space')
     await checkPage('replay-player')
     await page.getByRole('tab', { name: 'Network' }).click()

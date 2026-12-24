@@ -258,6 +258,8 @@ export interface SessionEvent {
   url: string
   /** What was pressed, or the message of an error. */
   text: string
+  /** Of the property that says most about events of this name. Empty without one. */
+  primary?: string
 }
 
 const hogql = async <Row>(teamId: number, query: string, values: Record<string, unknown>, signal: AbortSignal) => {

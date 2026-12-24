@@ -88,9 +88,12 @@ test('events, console, requests and pauses are one list in the order of time', (
     tabs: tabEntries([item(5, 8, { tag: 'window hidden' }), item(5, 8, { tag: 'other' })]),
     pauses: pauseEntries([{ windowId: 'a', start: 10, end: 9000, isActive: false }, { windowId: 'a', start: 9000, end: 9100, isActive: false }]),
   }
+  sources.events[1]!.primary = '€ 24.00'
   const choice = { events: ['pageview', 'custom'], console: ['error'], network: ['fetch'], comments: true } as const
   expect(toEntries(sources, choice, '').map(({ id }) => id)).toEqual(['event-1', 'network-3', 'console-0', 'tab-0', 'event-2', 'pause-10'])
   expect(toEntries(sources, { ...choice, events: [] }, 'oops').map(({ id }) => id)).toEqual(['console-0'])
+  // The value that says most about an event is found as well.
+  expect(toEntries(sources, choice, '24.00').map(({ id }) => id)).toEqual(['event-2'])
 })
 
 test('kinds of events and requests', () => {

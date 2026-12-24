@@ -365,13 +365,13 @@ const isFailed = ({ status }: NetworkRequest) => status !== null && status >= 40
 
 function Text({ entry }: { entry: Entry }) {
   if (entry.kind === 'event') {
-    const { event, text, url } = entry.event
+    const { event, primary, text, url } = entry.event
     return (
       <>
         <span className={cx('max-w-[60%] shrink-0 truncate font-medium', event === '$exception' && 'text-danger')} title={event}>
           {eventLabel(event)}
         </span>
-        <span className="min-w-0 truncate text-xs text-muted">{text || shortUrl(url)}</span>
+        <span className="min-w-0 truncate text-xs text-muted">{primary || text || shortUrl(url)}</span>
       </>
     )
   }

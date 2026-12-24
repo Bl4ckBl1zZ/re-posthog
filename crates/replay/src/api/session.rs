@@ -60,6 +60,58 @@ pub struct SessionEvent {
     url: String,
     /// The text of what was pressed, or the message of an error.
     text: String,
+    /// The value of the property that sums up this event best. The project chooses it with the
+    /// definition of the event. Empty without one.
+    primary: String,
+}
+
+/// Events of the libraries, whose main property is known. The same as in the pages of
+/// definitions, but without `$exception`: its message, which is in `text`, says more.
+const PRIMARY: [(&str, &str); 15] = [
+    ("$pageview", "$pathname"),
+    ("$pageleave", "$pathname"),
+    ("$screen", "$screen_name"),
+    ("$feature_flag_called", "$feature_flag"),
+    ("$experiment_exposure", "$feature_flag"),
+    ("$ai_generation", "$ai_model"),
+    ("$ai_evaluation", "$ai_evaluation_name"),
+    ("$ai_metric", "$ai_metric_name"),
+    ("$ai_trace", "$ai_span_name"),
+    ("$ai_span", "$ai_span_name"),
+    ("$csp_violation", "$csp_violated_directive"),
+    ("Deep link opened", "url"),
+    ("$mcp_tool_call", "$mcp_tool_name"),
+    ("$mcp_resource_read", "$mcp_resource_name"),
+    ("$mcp_prompt_get", "$mcp_resource_name"),
+];
+/// They go along in the address of the query.
+const MAX_CHOSEN: i64 = 500;
+
+/// Names of events and their main properties, as two lists in the same order.
+async fn primary_properties(
+    context: &Context,
+    team: TeamId,
+) -> Result<(Vec<String>, Vec<String>), ApiError> {
+    let known = PRIMARY.iter();
+    let known = known.map(|(event, property)| ((*event).to_owned(), (*property).to_owned()));
+    let (mut names, mut properties): (Vec<String>, Vec<String>) = known.unzip();
+    // Those of the libraries cannot be changed.
+    let chosen: Vec<(String, String)> = sqlx::query_as(
+        "SELECT d.name, d.primary_property FROM event_definitions d \
+         JOIN teams t ON t.project_id = d.project_id \
+         WHERE t.id = $1 AND d.primary_property <> '' AND d.name <> ALL ($2) \
+         ORDER BY d.last_seen_at DESC NULLS LAST LIMIT $3",
+    )
+    .bind(team)
+    .bind(&names)
+    .bind(MAX_CHOSEN)
+    .fetch_all(&context.postgres)
+    .await?;
+    for (name, property) in chosen {
+        names.push(name);
+        properties.push(property);
+    }
+    Ok((names, properties))
 }
 
 #[derive(Serialize, ToSchema)]
@@ -101,6 +153,7 @@ pub async fn events(
         distinct: String,
         url: String,
         text: String,
+        main: String,
     }
     let team = context.auth.team(&headers, team, READ).await?.team.id;
     let page = query(page)?;
@@ -127,13 +180,25 @@ pub async fn events(
     };
     let url = first("$current_url", "$screen_name");
     let text = first("$el_text", "$exception_message");
+    let (names, properties) = primary_properties(&context, team).await?;
+    let key = "transform(toString(event), {primary_events:Array(String)}, \
+               {primary_keys:Array(String)}, '')";
+    // A list or a number is shown as it is written.
+    let main = format!(
+        "multiIf(JSONType(properties, {key}) = 'String', JSONExtractString(properties, {key}), \
+         JSONType(properties, {key}) = 'Null', '', JSONExtractRaw(properties, {key}))"
+    );
+    let main = format!(
+        "any(if(lengthUTF8({main}) > {SHOWN}, \
+         concat(substringUTF8({main}, 1, {SHOWN}), ' …'), {main}))"
+    );
     let mut limit = limit;
     let mut rows: Vec<Row> = loop {
         // The same event can be in the table more than once.
         let statement = context.clickhouse_read.statement(format!(
             "SELECT uuid AS id, toUnixTimestamp64Milli(any(timestamp)) AS time_ms, \
              any(toString(event)) AS name, any(distinct_id) AS distinct, \
-             {url} AS url, {text} AS text \
+             {url} AS url, {text} AS text, {main} AS main \
              FROM events WHERE team_id = {{team:Int64}} AND session_id = {{session:String}} \
              AND timestamp >= fromUnixTimestamp64Milli({{from:Int64}}, 'UTC') \
              AND timestamp <= fromUnixTimestamp64Milli({{to:Int64}}, 'UTC') \
@@ -146,6 +211,9 @@ pub async fn events(
             .param("from", from)
             .param("to", to)
             .setting("output_format_json_quote_64bit_integers", 0);
+        statement = statement
+            .param_array("primary_events", &names)
+            .param_array("primary_keys", &properties);
         if let Some((time, id)) = after {
             statement = statement.param("after", time).param("after_id", id);
         }
@@ -168,6 +236,7 @@ pub async fn events(
         distinct_id: row.distinct,
         url: row.url,
         text: row.text,
+        primary: row.main,
     });
     let results = results.collect();
     Ok(Json(SessionEventList { results, next }))

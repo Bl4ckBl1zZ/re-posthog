@@ -390,14 +390,14 @@ export const mock: MockFeature = (world) => {
       const { start_time, distinct_id } = find(params.id)
       const url = 'https://shop.example.com/checkout?step=2'
       const rows = [
-        ['e1', '$pageview', 0.2, ''],
-        ['e2', '$autocapture', 6, 'Email'],
-        ['e3', 'order placed', 47, ''],
-        ['e4', '$exception', 49, 'Order failed'],
+        ['e1', '$pageview', 0.2, '', '/checkout'],
+        ['e2', '$autocapture', 6, 'Email', ''],
+        ['e3', 'order placed', 47, '', '€ 24.00'],
+        ['e4', '$exception', 49, 'Order failed', ''],
       ] as const
-      const results = rows.map(([uuid, event, seconds, text]) => {
+      const results = rows.map(([uuid, event, seconds, text, primary]) => {
         const timestamp = new Date(Date.parse(start_time) + seconds * SECOND).toISOString()
-        return { uuid, event, timestamp, distinct_id, url, text }
+        return { uuid, event, timestamp, distinct_id, url, text, primary }
       })
       return { results, next: null }
     },

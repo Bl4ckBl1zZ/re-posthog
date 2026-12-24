@@ -80,7 +80,7 @@ export interface Choice {
 export function textOf(entry: Entry): string {
   switch (entry.kind) {
     case 'event':
-      return `${entry.event.event} ${entry.event.text} ${entry.event.url}`
+      return `${entry.event.event} ${entry.event.primary ?? ''} ${entry.event.text} ${entry.event.url}`
     case 'console':
       return entry.line.text
     case 'network':
