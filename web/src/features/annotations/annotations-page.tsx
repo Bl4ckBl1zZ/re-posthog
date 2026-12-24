@@ -1,44 +1,31 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
 import { MessageSquareText, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
-import { useMutation } from '@/api/mutation'
 import { useCurrentProject } from '@/app/session'
+import { Badge } from '@/components/badge'
 import { Button, IconButton } from '@/components/button'
-import { ConfirmDialog, Dialog, DialogActions } from '@/components/dialog'
-import { Field, Input, TextArea, TextField } from '@/components/field'
-import { Form } from '@/components/form'
-import { PageHeader } from '@/components/page'
+import { Input } from '@/components/field'
+import { SceneHeader } from '@/components/scene'
 import { Select } from '@/components/select'
 import { EmptyState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
-import { toast } from '@/components/toast'
+import { TimeAgo } from '@/components/time'
+import { sortedBy } from '@/features/dashboards/sorting'
 import { formatDateTime } from '@/lib/format'
 import { useSettled } from '@/lib/use-settled'
-import { fromLocalInput, toLocalInput } from '@/lib/zoned'
 
-import {
-  type Annotation,
-  type AnnotationDraft,
-  annotationsKey,
-  type AnnotationScope,
-  deleteAnnotation,
-  saveAnnotation,
-  useAnnotations,
-} from './api'
+import { type Annotation, annotationQuery, type AnnotationScope, useAnnotations } from './api'
+import { SCOPE_NAMES } from './chart-notes'
+import { NoteDialog, useDeleteNote } from './note-dialog'
+import { COLUMNS } from './routes'
 
 const route = getRouteApi('/signed-in/project/$teamId/annotations')
 
-const SCOPE_LABELS: Record<AnnotationScope, string> = {
-  project: 'This project',
-  organization: 'All projects',
-  dashboard: 'One dashboard',
-  dashboard_item: 'One insight',
-}
 const SCOPE_FILTERS = [
-  { value: 'any', label: 'Shown anywhere' },
-  ...(Object.keys(SCOPE_LABELS) as AnnotationScope[]).map((value) => ({ value, label: SCOPE_LABELS[value] })),
+  { value: 'any', label: 'Any scope' },
+  ...(Object.keys(SCOPE_NAMES) as AnnotationScope[]).map((value) => ({ value, label: SCOPE_NAMES[value] })),
 ] as const
 
 /** Where a note is shown, with a link if that is one place. */
@@ -50,61 +37,64 @@ function Place({ note }: { note: Annotation }) {
       : note.scope === 'dashboard' && note.dashboard_id !== null
         ? { path: `dashboard/${note.dashboard_id}`, name: note.dashboard_name ?? 'Unnamed dashboard' }
         : null
-  if (!link) return SCOPE_LABELS[note.scope]
   return (
-    <a href={`/project/${team.id}/${link.path}`} className="text-accent hover:underline">
-      {link.name}
-    </a>
+    <span className="flex flex-wrap items-center gap-1.5">
+      <Badge>{SCOPE_NAMES[note.scope]}</Badge>
+      {link && (
+        <a href={`/project/${team.id}/${link.path}`} className="text-accent hover:underline">
+          {link.name}
+        </a>
+      )}
+    </span>
   )
 }
 
 export function AnnotationsPage() {
   const { team } = useCurrentProject()
-  const client = useQueryClient()
-  const { q: first, scope } = route.useSearch()
+  const { q: first, scope, note: openId, sort = 'date', ascending = false } = route.useSearch()
   const navigate = route.useNavigate()
   const [text, setText] = useState(first ?? '')
   const q = useSettled(text.trim())
-  /** `null` is a new note. */
-  const [editing, setEditing] = useState<Annotation | null | undefined>(undefined)
-  const [removing, setRemoving] = useState<Annotation | null>(null)
+  const [isNew, setNew] = useState(false)
   useEffect(() => {
     void navigate({ search: (search) => ({ ...search, q: q || undefined }), replace: true })
   }, [navigate, q])
   const notes = useAnnotations(team.id, q, scope ?? null)
-  const refresh = () => client.invalidateQueries({ queryKey: annotationsKey(team.id) })
-  const remove = useMutation({
-    mutationFn: (id: number) => deleteAnnotation(team.id, id),
-    onSuccess: async () => {
-      setRemoving(null)
-      toast.success('Annotation deleted')
-      await refresh()
-    },
-  })
+  const known = notes.rows?.find(({ id }) => id === openId)
+  // A link can point to one that is not on the first page.
+  const single = useQuery({ ...annotationQuery(team.id, openId ?? 0), enabled: openId !== undefined && known === undefined && notes.rows !== undefined })
+  const open = known ?? single.data
+  const show = (id: number | undefined) => void navigate({ search: (search) => ({ ...search, note: id }) })
+  const remove = useDeleteNote()
+  const order = { column: sort, descending: !ascending }
   const columns: Column<Annotation>[] = [
     {
       id: 'content',
       header: 'Annotation',
-      cell: ({ emoji, content }) => (
-        <span className="line-clamp-3 font-medium wrap-anywhere">
+      sortValue: ({ content }) => content,
+      cell: ({ id, emoji, content }) => (
+        <button type="button" onClick={() => show(id)} className="line-clamp-3 rounded-sm text-left font-semibold wrap-anywhere hover:text-accent hover:underline">
           {emoji && `${emoji} `}
           {content}
-        </span>
+        </button>
       ),
     },
     {
       id: 'date',
-      header: `Time (${team.timezone})`,
+      header: `Date and time (${team.timezone})`,
       belowOnPhone: true,
+      sortValue: ({ date_marker }) => new Date(date_marker).getTime(),
       cell: (note) => <span className="whitespace-nowrap tabular-nums">{formatDateTime(note.date_marker, team.timezone).slice(0, 16)}</span>,
     },
-    { id: 'scope', header: 'Shown on', belowOnPhone: true, cell: (note) => <Place note={note} /> },
+    { id: 'scope', header: 'Scope', belowOnPhone: true, sortValue: ({ scope: of }) => SCOPE_NAMES[of], cell: (note) => <Place note={note} /> },
     {
       id: 'by',
-      header: 'By',
+      header: 'Created by',
       belowOnPhone: true,
-      cell: ({ created_by: by }) => (by?.first_name ? by.first_name : by?.email),
+      sortValue: ({ created_by: by }) => by?.first_name || by?.email,
+      cell: ({ created_by: by }) => by?.first_name || by?.email,
     },
+    { id: 'created', header: 'Created', belowOnPhone: true, sortValue: ({ created_at }) => created_at, cell: ({ created_at }) => <TimeAgo value={created_at} /> },
     {
       id: 'actions',
       header: 'Actions',
@@ -113,141 +103,71 @@ export function AnnotationsPage() {
       width: '5rem',
       cell: (note) => (
         <span className="inline-flex">
-          <IconButton size="sm" label={`Change ${note.content}`} icon={<Pencil size={14} aria-hidden />} onClick={() => setEditing(note)} />
-          <IconButton size="sm" label={`Delete ${note.content}`} icon={<Trash2 size={14} aria-hidden />} onClick={() => setRemoving(note)} />
+          <IconButton size="sm" label={`Edit ${note.content}`} icon={<Pencil size={14} aria-hidden />} onClick={() => show(note.id)} />
+          <IconButton size="sm" label={`Delete ${note.content}`} icon={<Trash2 size={14} aria-hidden />} disabled={remove.isPending} onClick={() => remove.mutate(note)} />
         </span>
       ),
     },
   ]
   return (
     <>
-      <PageHeader
-        title="Annotations"
-        description="Notes on your charts, such as a release or a campaign, that explain why a line moved."
+      <SceneHeader
+        name="Annotations"
+        icon={<MessageSquareText size={18} aria-hidden />}
+        canEdit={false}
+        description="Notes on your charts, such as a release or a campaign, that say why a line moved."
         actions={
-          <Button variant="primary" icon={<Plus size={14} aria-hidden />} onClick={() => setEditing(null)}>
+          <Button variant="primary" icon={<Plus size={14} aria-hidden />} onClick={() => setNew(true)}>
             New annotation
           </Button>
         }
       />
-      <div className="mb-3 flex flex-wrap gap-2">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="w-full sm:w-72">
           <Input type="search" aria-label="Search annotations" placeholder="Search annotations" value={text} onValueChange={setText} />
         </div>
-        <Select
-          inline
-          aria-label="Shown on"
-          options={SCOPE_FILTERS}
-          value={scope ?? 'any'}
-          onChange={(next) =>
-            void navigate({ search: (search) => ({ ...search, scope: next === 'any' ? undefined : next }), replace: true })
-          }
-        />
+        <span className="inline-flex items-center gap-2">
+          <span>Scope:</span>
+          <Select
+            inline
+            aria-label="Scope"
+            options={SCOPE_FILTERS}
+            value={scope ?? 'any'}
+            onChange={(next) => void navigate({ search: (search) => ({ ...search, scope: next === 'any' ? undefined : next }) })}
+          />
+        </span>
       </div>
       <div className="rounded-lg border border-line bg-surface">
         <DataTable
           label="Annotations"
           columns={columns}
-          rows={notes.rows}
+          rows={sortedBy(notes.rows, columns, order)}
           rowKey={(note) => note.id}
           error={notes.error}
           onRetry={notes.refetch}
           more={notes.more}
+          // Only the rows that are here. The server gives the newest first.
+          sort={order}
+          onSortChange={({ column, descending }) =>
+            void navigate({ search: (search) => ({ ...search, sort: COLUMNS.find((name) => name === column), ascending: descending ? undefined : true }), replace: true })
+          }
           empty={
             q || scope ? (
               <EmptyState title="Nothing found" />
             ) : (
-              <EmptyState icon={<MessageSquareText size={20} aria-hidden />} title="No annotations yet">Write down what happened and when, and it appears on your charts.</EmptyState>
+              <EmptyState
+                icon={<MessageSquareText size={20} aria-hidden />}
+                title="No annotations yet"
+                action={<Button onClick={() => setNew(true)}>New annotation</Button>}
+              >
+                Write down what happened and when, and it appears on your charts.
+              </EmptyState>
             )
           }
         />
       </div>
-      <Dialog
-        open={editing !== undefined}
-        onOpenChange={(open) => !open && setEditing(undefined)}
-        title={editing === null ? 'New annotation' : 'Change annotation'}
-      >
-        <NoteForm
-          key={editing?.id ?? 'new'}
-          note={editing ?? null}
-          onDone={async () => {
-            setEditing(undefined)
-            await refresh()
-          }}
-          onCancel={() => setEditing(undefined)}
-        />
-      </Dialog>
-      <ConfirmDialog
-        open={removing !== null}
-        onOpenChange={(open) => !open && setRemoving(null)}
-        title="Delete this annotation?"
-        confirmLabel="Delete annotation"
-        onConfirm={() => removing && remove.mutate(removing.id)}
-        pending={remove.isPending}
-        error={remove.error}
-      >
-        {removing?.scope === 'organization'
-          ? 'It disappears from the charts of all projects in your organization.'
-          : 'It disappears from the charts for everyone.'}
-      </ConfirmDialog>
+      {isNew && <NoteDialog note={null} onClose={() => setNew(false)} />}
+      {open && <NoteDialog key={open.id} note={open} onClose={() => show(undefined)} />}
     </>
-  )
-}
-
-interface NoteFormProps {
-  note: Annotation | null
-  onDone: () => Promise<void>
-  onCancel: () => void
-}
-
-function NoteForm({ note, onDone, onCancel }: NoteFormProps) {
-  const { team } = useCurrentProject()
-  const [content, setContent] = useState(note?.content ?? '')
-  const [scope, setScope] = useState<'project' | 'organization'>(note?.scope === 'organization' ? 'organization' : 'project')
-  const [start] = useState(() => toLocalInput(note?.date_marker ?? new Date(), team.timezone))
-  const isOnOnePlace = note?.scope === 'dashboard' || note?.scope === 'dashboard_item'
-  const save = useMutation({
-    mutationFn: (draft: AnnotationDraft) => saveAnnotation(team.id, note?.id ?? null, draft),
-    onSuccess: async () => {
-      toast.success('Saved')
-      await onDone()
-    },
-  })
-  return (
-    <Form<{ date_marker: string }>
-      error={save.error}
-      onSubmit={({ date_marker: time }) =>
-        save.mutate({
-          content: content.trim(),
-          // Seconds are not in the box, so an unchanged time is sent as it was.
-          date_marker:
-            note && time === start ? note.date_marker : fromLocalInput(time, team.timezone).toISOString(),
-          ...(!isOnOnePlace && { scope }),
-        })
-      }
-    >
-      <Field label="Text" name="content">
-        <TextArea value={content} onChange={(event) => setContent(event.target.value)} required maxLength={8192} rows={3} />
-      </Field>
-      <TextField label={`Time (${team.timezone})`} name="date_marker" type="datetime-local" defaultValue={start} required />
-      {!isOnOnePlace && (
-        <Field label="Shown on">
-          <Select
-            options={[
-              { value: 'project', label: 'All charts of this project' },
-              { value: 'organization', label: 'All charts of all projects' },
-            ]}
-            value={scope}
-            onChange={setScope}
-          />
-        </Field>
-      )}
-      <DialogActions>
-        <Button onClick={onCancel}>Cancel</Button>
-        <Button type="submit" variant="primary" loading={save.isPending}>
-          Save
-        </Button>
-      </DialogActions>
-    </Form>
   )
 }
