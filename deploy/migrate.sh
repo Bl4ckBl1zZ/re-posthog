@@ -91,8 +91,10 @@ migrate() {
   fi
   share_files "$files"
   for old in $(migration -a); do forget_migration "$old"; done
+  # No swap, and if this server has no memory left the system ends this command before all others:
+  # the old instance is in use, and the same command goes on where it was.
   id=$(docker run -d --label "analytics.migrate=$PROJECT" "${HELPER_OPTIONS[@]}" "${networks[@]}" \
-    --memory "${memory}m" --pids-limit 512 --ulimit nofile=65536 --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --memory "${memory}m" --memory-swap "${memory}m" --oom-score-adj 1000 --pids-limit 512 --ulimit nofile=65536 --read-only --cap-drop ALL --security-opt no-new-privileges:true \
     --tmpfs /tmp:size=64m,mode=1777 --log-opt max-size=50m --log-opt max-file=2 --stop-timeout 120 \
     --volumes-from "$app" -v "$files:/migration" -w /migration \
     --env-file <(migrate_environment "$app" "$settings") "$(inspect "$app" '{{.Config.Image}}')" migrate "$@")

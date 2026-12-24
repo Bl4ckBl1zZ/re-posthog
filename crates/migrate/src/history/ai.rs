@@ -12,7 +12,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures::{StreamExt as _, stream};
 use serde::Deserialize;
-use serde::de::IgnoredAny;
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::value::RawValue;
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
@@ -77,6 +77,13 @@ const TOO_LONG: Reason = (
     "AI events that would have more than 128 MB with their pictures or other files. Their texts \
      were copied with the address of the file in its place",
 );
+/// The day is copied again by the next run.
+pub const ASIDE: Reason = (
+    Severity::Blocker,
+    "AI events larger than MIGRATE_LARGEST_AI_EVENT_MB with their texts and files. They were put \
+     aside and are not here: the output of the command names each one. Set a higher value, or \
+     none, give the command enough memory, and run it again",
+);
 const DIFFER: Reason = (
     Severity::Blocker,
     "AI events whose prompts, answers or files are not here as they are at the source",
@@ -92,6 +99,15 @@ const POINTER: &str = "phaiblob:";
 /// What is missing after [`Source::fill`].
 type Lacks = Vec<(Reason, Uuid)>;
 
+/// What [`Source::fill`] has done.
+pub struct Filled {
+    /// So many events.
+    pub done: usize,
+    pub lacks: Lacks,
+    /// Those of them that must not be stored now.
+    pub aside: Vec<Uuid>,
+}
+
 pub struct Source<'a> {
     history: &'a History<'a>,
     table: Option<&'a ChTable>,
@@ -100,6 +116,10 @@ pub struct Source<'a> {
     bucket: String,
     prefix: String,
     files: Mutex<Files>,
+    /// Of one event with its files.
+    longest: usize,
+    /// Whether longer ones wait for a later copy. Else they come without their files.
+    puts_aside: bool,
 }
 
 /// Files in base64, by environment and hash.
@@ -154,30 +174,136 @@ fn split(raw: &str) -> Vec<Result<&str, (&str, Pointer)>> {
 }
 
 /// Hashes of the files whose type stands next to them, so that the text had only the
-/// base64. Elsewhere it had a `data:` address.
-fn bare(value: &serde_json::Value, parent: &str, found: &mut BTreeSet<String>) {
-    match value {
-        serde_json::Value::Array(items) => {
-            for item in items {
-                bare(item, parent, found);
+/// base64. Elsewhere it had a `data:` address. Nothing if the text is not JSON.
+///
+/// Never as a tree of values: with many small ones that is a hundred times the text.
+fn bare(text: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let mut json = serde_json::Deserializer::from_str(text);
+    let all = Bare {
+        parent: "",
+        found: &mut found,
+    };
+    if all.deserialize(&mut json).is_err() || json.end().is_err() {
+        return BTreeSet::new();
+    }
+    found
+}
+
+/// Looks through one value.
+struct Bare<'a> {
+    /// The name that the value has, or the list that it is in.
+    parent: &'a str,
+    found: &'a mut BTreeSet<String>,
+}
+
+/// What an object has to know about its values.
+enum Seen {
+    Other,
+    Text {
+        is_base64: bool,
+        file: Option<Pointer>,
+    },
+}
+
+impl<'de> DeserializeSeed<'de> for Bare<'_> {
+    type Value = Seen;
+
+    fn deserialize<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Seen, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Bare<'_> {
+    type Value = Seen;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a value")
+    }
+
+    fn visit_bool<E>(self, _: bool) -> std::result::Result<Seen, E> {
+        Ok(Seen::Other)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> std::result::Result<Seen, E> {
+        Ok(Seen::Other)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> std::result::Result<Seen, E> {
+        Ok(Seen::Other)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> std::result::Result<Seen, E> {
+        Ok(Seen::Other)
+    }
+
+    fn visit_unit<E>(self) -> std::result::Result<Seen, E> {
+        Ok(Seen::Other)
+    }
+
+    fn visit_str<E>(self, text: &str) -> std::result::Result<Seen, E> {
+        Ok(Seen::Text {
+            is_base64: text == "base64",
+            file: text
+                .starts_with(POINTER)
+                .then(|| Pointer::parse(text))
+                .flatten(),
+        })
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> std::result::Result<Seen, A::Error> {
+        let Self { parent, found } = self;
+        while items
+            .next_element_seed(Bare {
+                parent,
+                found: &mut *found,
+            })?
+            .is_some()
+        {}
+        Ok(Seen::Other)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Seen, A::Error> {
+        let Self { parent, found } = self;
+        let (mut is_base64, mut has_media, mut has_mime, mut has_format) =
+            (false, false, false, false);
+        let mut data = None;
+        while let Some(name) = map.next_key::<String>()? {
+            let seen = map.next_value_seed(Bare {
+                parent: &name,
+                found: &mut *found,
+            })?;
+            let is_text = matches!(seen, Seen::Text { .. });
+            match name.as_str() {
+                "type" => {
+                    is_base64 = matches!(
+                        seen,
+                        Seen::Text {
+                            is_base64: true,
+                            ..
+                        }
+                    );
+                }
+                "media_type" => has_media = is_text,
+                "mimeType" | "mime_type" => has_mime |= is_text,
+                "format" => has_format = is_text,
+                "data" => {
+                    data = match seen {
+                        Seen::Text { file, .. } => file,
+                        Seen::Other => None,
+                    };
+                }
+                _ => {}
             }
         }
-        serde_json::Value::Object(map) => {
-            let is_text = |name: &str| map.get(name).is_some_and(serde_json::Value::is_string);
-            let has_type = map.get("type").is_some_and(|kind| kind == "base64")
-                && is_text("media_type")
-                || is_text("mimeType")
-                || is_text("mime_type")
-                || parent == "input_audio" && is_text("format");
-            let data = map.get("data").and_then(serde_json::Value::as_str);
-            if let Some(pointer) = data.filter(|_| has_type).and_then(Pointer::parse) {
-                found.insert(pointer.hash);
-            }
-            for (name, item) in map {
-                bare(item, name, found);
-            }
+        let has_type = is_base64 && has_media || has_mime || parent == "input_audio" && has_format;
+        if let Some(pointer) = data.filter(|_| has_type) {
+            found.insert(pointer.hash);
         }
-        _ => {}
+        Ok(Seen::Other)
     }
 }
 
@@ -217,6 +343,10 @@ fn add(properties: &mut String, texts: &Texts) {
         }
     }
     properties.push('}');
+}
+
+fn length(texts: &Texts) -> usize {
+    texts.iter().flatten().map(String::len).sum()
 }
 
 fn has_pointer(texts: &Texts) -> bool {
@@ -278,6 +408,7 @@ impl<'a> Source<'a> {
             let value = history.config.posthog_setting(name);
             value.unwrap_or(default).to_owned()
         };
+        let largest = history.config.limits.largest_ai_event;
         Ok(Self {
             history,
             table,
@@ -285,6 +416,8 @@ impl<'a> Source<'a> {
             bucket: setting("AI_BLOB_S3_BUCKET", "ai-blobs"),
             prefix: setting("AI_BLOB_S3_PREFIX", "aio/"),
             files: Mutex::default(),
+            longest: largest.map_or(LONGEST, |largest| largest.min(LONGEST)),
+            puts_aside: largest.is_some(),
         })
     }
 
@@ -293,7 +426,7 @@ impl<'a> Source<'a> {
         self.table.is_some() && is_ai(&event.event) && texts(&event.properties).is_none()
     }
 
-    /// Puts the texts into the next events, and returns how many events are done. Their
+    /// Puts the texts into the next events, and says how many events are done. Their
     /// texts fit into memory. `size` is the number to try, and is adapted.
     pub async fn fill(
         &self,
@@ -301,7 +434,7 @@ impl<'a> Source<'a> {
         day: &str,
         events: &mut [SourceEvent],
         size: &mut usize,
-    ) -> Result<(usize, Lacks)> {
+    ) -> Result<Filled> {
         let (count, mut found) = loop {
             let count = events.len().min((*size).max(1));
             let limit = if count == 1 {
@@ -313,6 +446,17 @@ impl<'a> Source<'a> {
                 Err(super::HistoryError::Source(error)) if error.is_limit() && count > 1 => {
                     *size = (count / 4).max(1);
                 }
+                // Not even this one alone.
+                Err(super::HistoryError::Source(error))
+                    if error.is_limit() && self.puts_aside && count == 1 =>
+                {
+                    let aside = vec![events[0].uuid];
+                    return Ok(Filled {
+                        done: 1,
+                        lacks: vec![(ASIDE, events[0].uuid)],
+                        aside,
+                    });
+                }
                 result => break (count, result?),
             }
         };
@@ -321,6 +465,7 @@ impl<'a> Source<'a> {
             *size = (*size * 2).min(AT_ONCE);
         }
         let mut lacks = Vec::new();
+        let mut aside: Vec<(usize, Uuid)> = Vec::new();
         // Files can make the texts much longer, so stop when there is enough.
         let (mut done, mut bytes) = (0, 0);
         for (at, event) in events[..count].iter().enumerate() {
@@ -333,12 +478,24 @@ impl<'a> Source<'a> {
                 lacks.push((at, EXPIRED, event.uuid));
                 continue;
             };
-            if has_pointer(texts)
-                && let Some(reason) = self.put_files(team, texts).await?
-            {
+            let own = event.properties.len();
+            let mut reason = None;
+            if own + length(texts) <= self.longest || !self.puts_aside {
+                if has_pointer(texts) {
+                    reason = self.put_files(team, texts).await?;
+                }
+            } else {
+                reason = Some(TOO_LONG);
+            }
+            if self.puts_aside && (reason == Some(TOO_LONG) || own + length(texts) > self.longest) {
+                aside.push((at, event.uuid));
+                found.remove(&event.uuid);
+                continue;
+            }
+            if let Some(reason) = reason {
                 lacks.push((at, reason, event.uuid));
             }
-            bytes += texts.iter().flatten().map(String::len).sum::<usize>();
+            bytes += length(texts);
         }
         // An earlier copy may have what is gone by now, and has it with the files. Events
         // without room for that are left for the next call.
@@ -360,11 +517,15 @@ impl<'a> Source<'a> {
                 add(&mut event.properties, texts);
             }
         }
-        let lacks = lacks.into_iter();
-        Ok((
+        let aside = aside.into_iter().filter(|(at, _)| *at < done);
+        let aside: Vec<Uuid> = aside.map(|(_, uuid)| uuid).collect();
+        let lacks = lacks.into_iter().map(|(_, reason, uuid)| (reason, uuid));
+        let lacks = lacks.chain(aside.iter().map(|uuid| (ASIDE, *uuid)));
+        Ok(Filled {
             done,
-            lacks.map(|(_, reason, uuid)| (reason, uuid)).collect(),
-        ))
+            lacks: lacks.collect(),
+            aside,
+        })
     }
 
     async fn read(
@@ -491,7 +652,7 @@ impl<'a> Source<'a> {
     async fn put_files(&self, team: i64, texts: &mut Texts) -> Result<Option<Reason>> {
         let mut problem = None;
         // The same file can stand in a text any number of times.
-        let mut size: usize = texts.iter().flatten().map(String::len).sum();
+        let mut size = length(texts);
         for text in texts.iter_mut().flatten() {
             let parts = split(text);
             let hashes: BTreeSet<&str> = parts
@@ -510,7 +671,7 @@ impl<'a> Source<'a> {
                 let file = file?;
                 held += file.as_ref().map_or(0, |file| file.len());
                 files.insert(hash, file);
-                if held > LONGEST {
+                if held > self.longest {
                     break;
                 }
             }
@@ -518,7 +679,13 @@ impl<'a> Source<'a> {
             for hash in &hashes {
                 files.entry(hash).or_insert(Err(TOO_LONG));
             }
-            let whole = with_files(text, &parts, &files, (&mut size, LONGEST), &mut problem);
+            let whole = with_files(
+                text,
+                &parts,
+                &files,
+                (&mut size, self.longest),
+                &mut problem,
+            );
             *text = whole;
         }
         Ok(problem)
@@ -540,9 +707,11 @@ impl<'a> Source<'a> {
         for store in &self.history.source.stores {
             let read = async {
                 match store.size(&self.bucket, &key).await? {
-                    Some(size) if size > (LONGEST / 4 * 3) as u64 => Err(SourceError::TooLarge {
-                        server: store.name().to_owned(),
-                    }),
+                    Some(size) if size > (self.longest / 4 * 3) as u64 => {
+                        Err(SourceError::TooLarge {
+                            server: store.name().to_owned(),
+                        })
+                    }
                     Some(size) => store.read(&self.bucket, &key, 0..size).await.map(Some),
                     None => Ok(None),
                 }
@@ -584,10 +753,7 @@ fn with_files(
     (size, most): (&mut usize, usize),
     problem: &mut Option<Reason>,
 ) -> String {
-    let mut bare_ones = BTreeSet::new();
-    if let Ok(value) = serde_json::from_str(text) {
-        bare(&value, "", &mut bare_ones);
-    }
+    let bare_ones = bare(text);
     let mut whole = String::with_capacity(text.len());
     for part in parts {
         match part {
@@ -987,6 +1153,8 @@ impl Source<'_> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     const HASH: &str = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae";
@@ -1077,12 +1245,54 @@ mod tests {
         assert!(is_same(&there, &there));
         assert!(!is_same(&there, &here("data:image/png;base64,YmFy")));
 
-        let mut found = BTreeSet::new();
-        bare(&serde_json::from_str(&raw).unwrap(), "", &mut found);
-        assert!(found.is_empty());
-        let source = serde_json::json!([{"source":
-            {"type": "base64", "media_type": "image/png", "data": address}}]);
-        bare(&source, "", &mut found);
-        assert_eq!(found, BTreeSet::from([HASH.to_owned()]));
+        assert!(bare(&raw).is_empty());
+        let one = BTreeSet::from([HASH.to_owned()]);
+        for (value, is_bare) in [
+            (
+                json!({"type": "base64", "media_type": "image/png", "data": address}),
+                true,
+            ),
+            (
+                json!({"type": "url", "media_type": "image/png", "data": address}),
+                false,
+            ),
+            (
+                json!({"type": "base64", "media_type": 1, "data": address}),
+                false,
+            ),
+            (json!({"data": address, "mimeType": "image/png"}), true),
+            (
+                json!({"mime_type": "image/png", "mimeType": 1, "data": address}),
+                true,
+            ),
+            (
+                json!({"input_audio": {"data": address, "format": "wav"}}),
+                true,
+            ),
+            (
+                json!({"input_audio": [{"data": address, "format": "wav"}]}),
+                true,
+            ),
+            (json!({"other": {"data": address, "format": "wav"}}), false),
+            (
+                json!({"mimeType": "image/png", "data": {"data": address}}),
+                false,
+            ),
+        ] {
+            let text = json!([{"source": value}, null, 1.5, -1, true]).to_string();
+            assert_eq!(
+                bare(&text),
+                if is_bare {
+                    one.clone()
+                } else {
+                    BTreeSet::new()
+                },
+                "{text}"
+            );
+            assert!(bare(&text[..text.len() - 1]).is_empty(), "cut: {text}");
+            assert!(bare(&format!("{text} x")).is_empty(), "more: {text}");
+            let escaped = text.replace('/', "\\/");
+            assert_eq!(bare(&escaped), bare(&text), "{escaped}");
+        }
     }
 }

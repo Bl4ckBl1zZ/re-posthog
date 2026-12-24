@@ -657,8 +657,20 @@ pub async fn volumes(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
     }
     let title = format!("Time to copy at {} per second", bytes(rate));
     section.table(&title, &["what", "size", "time"], rows);
-    let need = events + person + ids + recordings.unwrap_or(0);
+    // Texts of AI events come into the events here.
+    let texts = clickhouse("ai_events");
+    let is_log = |name: &str| {
+        ["logs", "trace_spans"]
+            .iter()
+            .any(|prefix| name == *prefix || numbered(name, prefix))
+    };
+    let logs = ctx.schema.clickhouse.tables.iter();
+    let logs = logs.filter(|table| table.stores_rows() && is_log(&table.name));
+    let logs: u64 = logs.filter_map(|table| table.bytes).sum();
+    let need = events + texts + logs + person + ids + recordings.unwrap_or(0);
     section.fact("events, compressed", bytes(events));
+    section.fact("texts of AI events, compressed", bytes(texts));
+    section.fact("logs and spans, compressed", bytes(logs));
     section.fact("disk space needed, about", bytes(need));
     let Some(target) = &ctx.config.target else {
         section.fact(

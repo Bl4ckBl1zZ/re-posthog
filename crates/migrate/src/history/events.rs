@@ -493,7 +493,7 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
         let cursor = unit.cursor.clone();
         let cursor = cursor.and_then(|cursor| serde_json::from_value::<DayCursor>(cursor).ok());
         let is_open = cursor.is_some_and(|cursor| {
-            let reasons = [LOST_HERE.1, ai::UNREAD.1];
+            let reasons = [LOST_HERE.1, ai::UNREAD.1, ai::ASIDE.1];
             reasons.iter().any(|why| cursor.tally.0.contains_key(*why))
         });
         if is_open {
@@ -700,11 +700,20 @@ async fn store_page(
     store(history, (team, here), wanted, pass, &mut cursor.tally).await?;
     let mut size = ai::AT_ONCE;
     while !split.is_empty() {
-        let (count, lacks) = texts.fill((team, here), day, &mut split, &mut size).await?;
-        for (reason, uuid) in lacks {
+        let filled = texts.fill((team, here), day, &mut split, &mut size).await?;
+        for (reason, uuid) in filled.lacks {
             cursor.tally.add(reason, uuid);
         }
-        let rest = split.split_off(count);
+        let rest = split.split_off(filled.done);
+        for uuid in &filled.aside {
+            history.say(&format!(
+                "environment {team}, {day}: the AI event {uuid} is put aside, since it is larger \
+                 than MIGRATE_LARGEST_AI_EVENT_MB"
+            ));
+            unit.written -= 1;
+            unit.skipped += 1;
+        }
+        split.retain(|event| !filled.aside.contains(&event.uuid));
         store(history, (team, here), split, pass, &mut cursor.tally).await?;
         split = rest;
     }

@@ -1458,6 +1458,65 @@ async fn large_events_that_come_together_are_stored_in_several_inserts() {
     history.end().await;
 }
 
+/// On a server with little memory a large one must not stop the copy at the same place again.
+#[tokio::test]
+async fn large_ai_events_are_put_aside_and_come_later() {
+    let mut history = History::new("history_aside").await;
+    // Many small objects: as a tree of values they would need more than a gigabyte.
+    let many = "'[' || repeat('{\"\":1},', 1500000) || '\"phaiblob://v1/sha256/' || \
+                repeat('0', 64) || '?mime=image%2Fpng&size=3\"]'";
+    for (id, input) in [("a01", "'\"small\"'"), ("a02", many), ("a03", "'\"last\"'")] {
+        history.source(&format!(
+            "INSERT INTO sharded_events (uuid, event, properties, timestamp, team_id, distinct_id, \
+             created_at, person_id, person_mode, _timestamp, inserted_at) SELECT \
+             '00000000-0000-7000-8000-000000000{id}', '$ai_generation', \
+             '{{\"$ai_trace_id\":\"t\"}}', '2026-03-02 19:30:00', 1, 'alice', now(), \
+             '00000000-0000-4000-8000-000000000401', 'full', now(), now(); \
+             INSERT INTO sharded_ai_events (uuid, event, timestamp, team_id, distinct_id, \
+             properties, trace_id, input, _timestamp) SELECT \
+             '00000000-0000-7000-8000-000000000{id}', '$ai_generation', '2026-03-02 19:30:00', 1, \
+             'alice', '{{}}', 't', {input}, now();"
+        ));
+    }
+    #[derive(Deserialize, Debug, PartialEq)]
+    struct Row {
+        id: String,
+        is_large: u8,
+    }
+    let all = async |history: &History| {
+        let sql = format!(
+            "SELECT right(toString(uuid), 3) AS id, toUInt8(length(properties) > 10000000) AS is_large \
+             FROM events FINAL WHERE team_id = {ONE} AND event = '$ai_generation' AND startsWith(id, 'a0') ORDER BY id"
+        );
+        let rows = history.rows::<Row>(&sql).await.into_iter();
+        rows.map(|row| (row.id, row.is_large)).collect::<Vec<_>>()
+    };
+    let one = |id: &str, is_large| (id.to_owned(), is_large);
+    history.fixture.set("MIGRATE_LARGEST_AI_EVENT_MB", "5");
+    let aside = "blocker events [environment 1] AI events larger than MIGRATE_LARGEST_AI_EVENT_MB";
+    // It stays aside in a second run, and is named again.
+    for _ in 0..2 {
+        let run = history.fixture.run(&["copy", "--events"]).await;
+        let name = "the AI event 00000000-0000-7000-8000-000000000a02 is put aside";
+        assert!(run.said.contains(name), "{}", run.said);
+        assert_eq!(all(&history).await, [one("a01", 0), one("a03", 0)]);
+    }
+    let (code, report) = history.report(&["copy", "--events"]).await;
+    assert_eq!(code, 4, "{:#?}", findings(&report));
+    assert!(has(&report, aside), "{:#?}", findings(&report));
+    let (code, report) = history.report(&["verify", "--events"]).await;
+    assert_eq!(code, 4, "{:#?}", findings(&report));
+
+    history.fixture.unset("MIGRATE_LARGEST_AI_EVENT_MB");
+    let (code, report) = history.report(&["copy", "--events"]).await;
+    assert!(!has(&report, aside), "{code}: {:#?}", findings(&report));
+    let want = [one("a01", 0), one("a02", 1), one("a03", 0)];
+    assert_eq!(all(&history).await, want);
+    let (code, report) = history.report(&["verify", "--events"]).await;
+    assert!([0, 3].contains(&code), "{:#?}", findings(&report));
+    history.end().await;
+}
+
 /// How long a day with many large events takes, and what it needs. Not a normal test:
 /// `LARGE_EVENTS=2000 cargo nextest run -p app-migrate --run-ignored only -E 'test(many_large)'`.
 #[tokio::test]

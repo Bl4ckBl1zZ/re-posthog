@@ -54,6 +54,10 @@ Settings, from the environment or a file given with --config (the environment wi
                                       server needs to store its own part, that part would be
                                       here twice
   MIGRATE_COPY_MB_PER_SECOND [15]     speed limit for reading
+  MIGRATE_LARGEST_AI_EVENT_MB [none]  for a server with little memory: AI events that are larger
+                                      with their texts and files are put aside. Each is named and
+                                      blocks the end, until a copy with a higher value, or
+                                      without one, brings them
 
 Logins that can read everything and write nothing:
   Postgres, in each database:
@@ -132,6 +136,8 @@ pub struct Limits {
     /// How long our own part of a recording may take until it is stored.
     pub recent: Duration,
     pub bytes_per_second: u64,
+    /// AI events that are larger are left for a later copy.
+    pub largest_ai_event: Option<usize>,
 }
 
 impl Default for Limits {
@@ -150,6 +156,7 @@ impl Default for Limits {
             wait: Duration::from_secs(120),
             recent: Duration::from_secs(15 * 60),
             bytes_per_second: 15 << 20,
+            largest_ai_event: None,
         }
     }
 }
@@ -461,6 +468,10 @@ impl Config {
                 60 * settings.number("MIGRATE_RECENT_MINUTES", default.recent.as_secs() / 60)?,
             ),
             bytes_per_second: megabytes("MIGRATE_COPY_MB_PER_SECOND", default.bytes_per_second)?,
+            // 0 is the same as none.
+            largest_ai_event: Some(settings.number("MIGRATE_LARGEST_AI_EVENT_MB", 0_usize)?)
+                .filter(|size| *size > 0)
+                .map(|size| size.saturating_mul(1 << 20)),
         };
         let api = |prefix: &str, default: Option<String>| -> Result<Option<Api>, ConfigError> {
             let name = format!("{prefix}_URL");
