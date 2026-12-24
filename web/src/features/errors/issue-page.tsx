@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
 import { ArrowLeft, CirclePlay, Ellipsis, Link2, Video } from 'lucide-react'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { ApiError } from '@/api/request'
@@ -11,6 +11,7 @@ import { BackLink } from '@/components/back-link'
 import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
 import { DateRangePicker } from '@/components/date-range-picker'
+import { Dialog } from '@/components/dialog'
 import { Input } from '@/components/field'
 import { Menu, MenuItem } from '@/components/menu'
 import type { PropertyFilter } from '@/components/property-filter'
@@ -26,7 +27,7 @@ import { copyText } from '@/lib/clipboard'
 import { cx } from '@/lib/cx'
 import { describeDateRange } from '@/lib/date-range'
 import { stringifySearch } from '@/lib/search'
-import { useSettled } from '@/lib/use-settled'
+import { useSearchText } from '@/lib/search-text'
 
 import {
   changeIssues,
@@ -51,7 +52,6 @@ import { DEFAULT_FROM, rangeOf, ScopeFilters, scopeOf } from './scope-bar'
 import { SplitPane } from './split-pane'
 import { readExceptions } from './stack'
 import { SuppressDialog } from './suppress-dialog'
-import { WideDialog } from './wide-dialog'
 
 const route = getRouteApi('/signed-in/project/$teamId/error_tracking/$issueId')
 
@@ -279,9 +279,9 @@ function Header({ issue, onSuppressed }: { issue: IssueDetail; onSuppressed: () 
           <Banner tone="warning">New exceptions of this issue are dropped and not stored.</Banner>
         </div>
       )}
-      <WideDialog open={watching} onClose={() => setWatching(false)} title={`Recordings with ${name}`}>
+      <Dialog open={watching} onOpenChange={setWatching} size="xl" fillHeight title={`Recordings with ${name}`}>
         <RecordingsFor filter={{ issue: issue.id }} />
-      </WideDialog>
+      </Dialog>
     </>
   )
 }
@@ -310,14 +310,8 @@ const longerThan = (from: string, to: string | undefined) =>
 
 /** The lower part of the left side: the filters, and every exception that they leave. */
 function Exceptions({ search, onChange, rows, selected, events, onPick }: ExceptionsProps) {
-  const [text, setText] = useState(search.search ?? '')
-  const settled = useSettled(text.trim(), 400)
+  const [text, setText] = useSearchText(search.search, (next) => onChange({ search: next }), 400)
   const [playing, setPlaying] = useState<PlayedRecording | null>(null)
-  const change = useRef(onChange)
-  useEffect(() => {
-    change.current = onChange
-  })
-  useEffect(() => change.current({ search: settled || undefined }), [settled])
 
   const longer = longerThan(search.date_from ?? DEFAULT_FROM, search.date_to)
   const hasFilters = [search.search, search.filters, search.external, search.recorded].some((one) => one !== undefined)
@@ -369,10 +363,7 @@ function Exceptions({ search, onChange, rows, selected, events, onPick }: Except
                 )}
                 {hasFilters && (
                   <Button
-                    onClick={() => {
-                      setText('')
-                      onChange({ search: undefined, filters: undefined, any: undefined, external: undefined, recorded: undefined })
-                    }}
+                    onClick={() => onChange({ search: undefined, filters: undefined, any: undefined, external: undefined, recorded: undefined })}
                   >
                     Remove filters
                   </Button>

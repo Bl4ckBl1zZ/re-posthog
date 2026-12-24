@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
 import { ArrowDownWideNarrow, ArrowUpNarrowWide, Bug, ExternalLink, EyeOff, GitMerge, RefreshCw, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { useCurrentProject } from '@/app/session'
@@ -24,8 +24,8 @@ import { quickProperties, readChoices, writeChoices } from '@/features/dashboard
 import { formatCompact, formatDateTime, formatNumber, plural } from '@/lib/format'
 import { useListMemory } from '@/lib/list-memory'
 import { stringifySearch } from '@/lib/search'
+import { useSearchText } from '@/lib/search-text'
 import { useShortcut } from '@/lib/shortcuts'
-import { useSettled } from '@/lib/use-settled'
 
 import {
   changeIssues,
@@ -88,8 +88,6 @@ export function IssuesPage() {
   const search = route.useSearch()
   const navigate = route.useNavigate()
   const { options } = useAssignees()
-  const [text, setText] = useState(search.search ?? '')
-  const settled = useSettled(text.trim(), 400)
   const [picked, setPicked] = useState<Set<string>>(() => new Set())
   const tags = useQuery(tagsQuery(team.id)).data ?? []
   const quick = useQuery(quickFiltersQuery(team.id)).data ?? []
@@ -98,6 +96,7 @@ export function IssuesPage() {
     setPicked(new Set())
     void navigate({ search: (before) => ({ ...before, ...next }), replace: true })
   }
+  const [text, setText] = useSearchText(search.search, (next) => change({ search: next }), 400)
   useListMemory({
     key: 'errors',
     search,
@@ -105,10 +104,6 @@ export function IssuesPage() {
     keep: KEPT,
   })
   useWayBack(WAY_BACK, search)
-
-  useEffect(() => {
-    void navigate({ search: (before) => ({ ...before, search: settled || undefined }), replace: true })
-  }, [navigate, settled])
 
   const status = search.status ?? DEFAULT_STATUS
   const order = search.order ?? 'last_seen'

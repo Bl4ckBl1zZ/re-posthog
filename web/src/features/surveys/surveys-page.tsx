@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, linkOptions } from '@tanstack/react-router'
 import { MessageCircleQuestion, Plus } from 'lucide-react'
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useRef } from 'react'
 
 import { useCurrentProject } from '@/app/session'
 import { LinkButton } from '@/components/button'
@@ -18,8 +18,8 @@ import { useAssignees } from '@/features/errors/parts'
 import { useWayBack } from '@/features/errors/way-back'
 import { formatNumber } from '@/lib/format'
 import { useListMemory } from '@/lib/list-memory'
+import { useSearchText } from '@/lib/search-text'
 import { useShortcut } from '@/lib/shortcuts'
-import { useSettled } from '@/lib/use-settled'
 
 import { countsQuery, filteredSurveysQuery } from './api'
 import { QUESTION_TYPES, statusOf, type Survey, type SurveyType, TYPES } from './model'
@@ -106,19 +106,15 @@ function SurveyTable({ archived }: { archived: boolean }) {
   const search = route.useSearch()
   const navigate = route.useNavigate()
   const { options } = useAssignees()
-  const [text, setText] = useState(search.search ?? '')
-  const settled = useSettled(text.trim())
   const frame = useRef<HTMLDivElement>(null)
   const { ask, dialogs } = useSurveyQuestions()
   const rowMenu = useRowMenu(ask)
   const change = (next: ListSearch) => void navigate({ search: (now) => ({ ...now, ...next }), replace: true })
-  useEffect(() => {
-    void navigate({ search: (now) => ({ ...now, search: settled || undefined }), replace: true })
-  }, [navigate, settled])
+  const [text, setText] = useSearchText(search.search, (next) => change({ search: next }))
   useShortcut('mod+f', 'Search surveys', () => frame.current?.querySelector('input')?.focus(), { group: 'Surveys' })
 
   const surveys = useQuery(
-    filteredSurveysQuery(team.id, { search: settled, archived, type: search.type, status: search.status, created_by: search.created_by }),
+    filteredSurveysQuery(team.id, { search: search.search ?? '', archived, type: search.type, status: search.status, created_by: search.created_by }),
   )
   const counts = useQuery(countsQuery(team.id))
   const columns: Column<Survey>[] = [

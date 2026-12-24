@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { expect, test } from 'vitest'
 
 import { fail } from '@/testing/mock'
@@ -93,6 +93,18 @@ test('the way back from an issue has the filters of the list', async () => {
   await user.click(await screen.findByRole('link', { name: 'Issues' }))
   await waitFor(() => expect(router.state.location.pathname).toBe(LIST))
   expect(router.state.location.search).toMatchObject({ severity: 'high' })
+})
+
+test('the search box and the address hold the same text', async () => {
+  const { user, router } = renderApp(`${LIST}?search=TypeError`)
+  await screen.findByRole('link', { name: 'TypeError' })
+  const box = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search issues' })
+  expect(box.value).toBe('TypeError')
+  await user.clear(box)
+  await user.type(box, 'Timeout')
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ search: 'Timeout' }))
+  await act(() => router.navigate({ to: LIST, search: { search: 'Type' } } as never))
+  await waitFor(() => expect(box.value).toBe('Type'))
 })
 
 test('finds issues by severity and by tag', async () => {

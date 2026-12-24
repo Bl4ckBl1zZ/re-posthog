@@ -94,7 +94,6 @@ Compared by reading PostHog's code. Nobody has seen our pages in a browser yet.
   SDKs never get a deleted one: deleting also ends it.
 - **`settings`**: names for the activity "restored" of a survey.
 - **`dashboards`**: `QuickFiltersDialog` could take the place it is used in, so that its text fits issues.
-- **`parts`**: a size of `Dialog` for wide content. Until then there is `errors/wide-dialog.tsx`.
 - Whoever collects the round: write the new routes into `web/openapi.json` and `schema.d.ts`, and the rows below into `docs/differences.md`.
 
 ## Changes of the API
@@ -115,7 +114,7 @@ Migrations: `0069_error_spike_events.sql`, `0070_error_links_and_deleted_surveys
 ## Likely to break at first
 
 Compiler:
-- Imports from other lanes that are not in this branch: `@/app/folders`, `@/app/star`, `alert-button`, `discussion`, `SceneHeader`, `ScenePanel`, `list-memory`, `shortcuts`,
+- Imports from other lanes that are not in this branch: `@/app/folders`, `@/app/star`, `alert-button`, `discussion`, `SceneHeader`, `ScenePanel`, `list-memory`, `search-text`, `shortcuts`,
   the player of `replay`, the person of `people`. This branch cannot be built without them.
 - `errors/issue-page.tsx` and `errors/issues-page.tsx` import each other.
 
@@ -128,7 +127,9 @@ Server and queries:
 - A survey does not come back if a cohort of its flag is gone.
 
 Pages:
-- `useListMemory` and the search field both navigate when a list opens; one could undo the other.
+- The search boxes of issues, exceptions and surveys use `useSearchText` of `parts` (`ec14ddfe` or later), so box and address cannot differ any more, and nothing is
+  written when a page opens. The box of symbol sets keeps its text only on the page, so it stays as it was.
+- "View recordings" uses `<Dialog size="xl" fillHeight>`, also from there.
 - `<fieldset disabled>` does not reach the selects of Base UI.
 - Drag and drop has no test.
 
