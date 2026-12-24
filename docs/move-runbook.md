@@ -215,7 +215,13 @@ nano "/etc/dokploy/compose/$NEW/migrate.env"
 An older PostHog stored recordings in a container named `minio`. If that is still there, add it as
 `MIGRATE_SOURCE_STORE_2_…` with the same five settings.
 
-The next two parts are only for those who need them. Both were run with a few made-up events, never with a large copy. They need v0.1.1.
+The next two parts are only for those who need them, and need v0.1.1. Both were run once on 2026-12-24, together, with made-up data and a small stand-in for
+PostHog: about 50 events and one AI event of 27.5 MB.
+
+- **Shown:** the events with the two names were counted and not copied, and a new one was taken in after the switch. The large AI event was named, kept the
+  move from its end, and came with the later copy.
+- **Not shown:** a real PostHog, how fast a long copy is, and a pause for lack of memory: it never paused. The early check and the
+  [way back](#going-back) were not part of this run. They were run without these two parts.
 
 ### Only with 5 to 9 GB: small mode
 
