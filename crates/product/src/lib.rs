@@ -12,6 +12,7 @@ mod sharing;
 mod templates;
 mod tiles;
 mod variables;
+mod versions;
 
 use std::sync::Arc;
 
@@ -23,6 +24,7 @@ use utoipa_axum::router::OpenApiRouter;
 pub fn routes() -> OpenApiRouter<Context> {
     OpenApiRouter::new()
         .merge(insights::routes())
+        .merge(versions::routes())
         .merge(dashboards::routes())
         .merge(looks::routes())
         .merge(templates::routes())

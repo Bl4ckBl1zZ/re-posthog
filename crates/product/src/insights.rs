@@ -23,6 +23,7 @@ use crate::http::{
     Access, Body, HistoryQuery, Params, QueryOf, Window, access, add, contains, history, log,
 };
 use crate::results::{ALONE, Question, Refresh, answer, tile_filters};
+use crate::versions::{keep, keep_first, sql_of};
 
 const TAG: &str = "insights";
 const READ: Scope = Scope::read("insight");
@@ -577,6 +578,9 @@ async fn create(
     if let Some(dashboards) = &change.dashboards {
         place(&mut transaction, access.owner, id, dashboards).await?;
     }
+    if let Some(sql) = sql_of(query) {
+        keep(&mut transaction, id, access.user, sql).await?;
+    }
     log(
         &mut transaction,
         &access,
@@ -599,8 +603,8 @@ async fn change(
 ) -> Result<Value, ApiError> {
     let mut transaction = context.postgres.begin().await?;
     // Only one that is to come back may be a deleted one.
-    let found: Option<(i64, String, bool)> = sqlx::query_as(
-        "SELECT id, name, deleted_at IS NOT NULL FROM insights
+    let found: Option<(i64, String, bool, Value)> = sqlx::query_as(
+        "SELECT id, name, deleted_at IS NOT NULL, coalesce(query, '{}') FROM insights
          WHERE team_id = $1 AND (short_id = $2 OR id = $3) AND ($4 OR deleted_at IS NULL)
          ORDER BY short_id <> $2 LIMIT 1 FOR UPDATE",
     )
@@ -610,7 +614,10 @@ async fn change(
     .bind(change.deleted == Some(false))
     .fetch_optional(&mut *transaction)
     .await?;
-    let (id, name, was_deleted) = found.ok_or(ApiError::NotFound)?;
+    let (id, name, was_deleted, before) = found.ok_or(ApiError::NotFound)?;
+    if change.query.is_some() {
+        keep_first(&mut transaction, id, &before).await?;
+    }
     // A favourite is no change of the insight.
     let is_content = change.fields().iter().any(|field| *field != "favorited");
     sqlx::query(
@@ -641,6 +648,9 @@ async fn change(
     .await?;
     if let Some(dashboards) = &change.dashboards {
         place(&mut transaction, access.owner, id, dashboards).await?;
+    }
+    if let Some(sql) = change.query.as_ref().and_then(sql_of) {
+        keep(&mut transaction, id, access.user, sql).await?;
     }
     let action = match (was_deleted, change.deleted) {
         (false, Some(true)) => "deleted",
