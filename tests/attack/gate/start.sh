@@ -47,9 +47,24 @@ trap 'git worktree remove --force "$source"' EXIT
 ) < /dev/null
 say "the files are there and checked, asking for VMs"
 
+# In a session of its own inside the distribution, so that it goes on if this script or its window ends.
+run_there='log=$(wslpath -u "$1") name=$2 lane=$3 source=$4 minutes=$5 inner=$6
+  rm -f "$log.exit"
+  setsid nohup bash -c "$inner" "$log" "$name" "$lane" "$source" "$minutes" > "$log" 2>&1 < /dev/null &
+  sleep 1'
+inner='code=0; dev boat-run --size default "$2" "$3" -- timeout "$(($4 + 3))m" bash "tests/attack/gate/$1.sh" "$4" || code=$?; echo "$code" > "$0.exit"'
 job() { # name lane:port
-  local code=0
-  MSYS_NO_PATHCONV=1 wsl -d rewrite -e dev boat-run --size default "$2" "$(cygpath -m "$source")" -- timeout "$((minutes + 3))m" bash "tests/attack/gate/$1.sh" "$minutes" < /dev/null > "$logs/$1.txt" 2>&1 || code=$?
+  local code log
+  log=$(cygpath -m "$logs/$1.txt")
+  MSYS_NO_PATHCONV=1 wsl -d rewrite -e bash -c "$run_there" start "$log" "$1" "$2" "$(cygpath -m "$source")" "$minutes" "$inner" < /dev/null
+  until [[ -s $logs/$1.txt.exit ]]; do
+    sleep 5
+    if ! MSYS_NO_PATHCONV=1 wsl -d rewrite -e pgrep -f "gate/$1.sh" > /dev/null < /dev/null; then
+      sleep 5
+      if [[ ! -s $logs/$1.txt.exit ]]; then say "$1 HAS VANISHED without an exit code"; return 1; fi
+    fi
+  done
+  code=$(< "$logs/$1.txt.exit")
   say "$1 has ended with $code, see $logs/$1.txt"
   return "$code"
 }
