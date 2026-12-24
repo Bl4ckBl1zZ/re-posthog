@@ -18,7 +18,7 @@ What it costs: 8 bytes for each page view, click and screen, which hardly compre
 
 ## Known limits
 
-- An event that is sent again with another URL leaves both URLs in the set until the daily check of the last 3 days.
+- An event that is sent again with another URL leaves both URLs in the set until the daily check, which looks at the last 3 days. If the event is older than that, both stay. The same for one that is sent again with another session: the old session keeps it.
 - Sorted by a count or the length and with filters on events and persons together, all events of the range are still read.
 - A session with very many events has a large set, as it already has a large list of pages.
 
