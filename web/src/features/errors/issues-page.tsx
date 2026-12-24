@@ -55,12 +55,13 @@ import {
 import { QuickFilters, quickFiltersQuery } from './quick-filters'
 import type { ListSearch } from './routes'
 import { rangeOf, ScopeFilters, scopeOf } from './scope-bar'
+import { useWayBack } from './way-back'
 
 const route = getRouteApi('/signed-in/project/$teamId/error_tracking')
 
-/** Key under which the browser keeps how the list was left. */
-export const LIST_MEMORY = 'errors'
-/** As in PostHog. The time and what was searched for belong to one visit, but the way back has them too. */
+/** Under it, the browser keeps what the list showed last, for the way back from an issue. */
+export const WAY_BACK = 'errors-last'
+/** As in PostHog, these also stay for the next visit. */
 const KEPT: (keyof ListSearch)[] = ['status', 'severity', 'tag', 'assignee', 'order', 'ascending']
 
 const STATUS_OPTIONS = [
@@ -97,11 +98,12 @@ export function IssuesPage() {
     void navigate({ search: (before) => ({ ...before, ...next }), replace: true })
   }
   useListMemory({
-    key: LIST_MEMORY,
+    key: 'errors',
     search,
     navigate: (next) => void navigate({ search: next, replace: true }),
     keep: KEPT,
   })
+  useWayBack(WAY_BACK, search)
 
   useEffect(() => {
     void navigate({ search: (before) => ({ ...before, search: settled || undefined }), replace: true })

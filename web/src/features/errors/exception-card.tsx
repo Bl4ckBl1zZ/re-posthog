@@ -1,6 +1,7 @@
-import { Bot, ChevronDown, ClipboardCopy } from 'lucide-react'
+import { Bot, ChevronDown, ClipboardCopy, Waypoints } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 
+import { AppLink } from '@/components/app-link'
 import { Badge } from '@/components/badge'
 import { Button } from '@/components/button'
 import { CopyButton } from '@/components/code-block'
@@ -17,6 +18,7 @@ import { copyText } from '@/lib/clipboard'
 import { cx } from '@/lib/cx'
 import { formatDateTime } from '@/lib/format'
 import { propertyLabel } from '@/lib/labels'
+import { stringifySearch } from '@/lib/search'
 
 import type { Exception, IssueEvent } from './api'
 import { explainPrompt, fixPrompt } from './prompts'
@@ -71,6 +73,7 @@ export function ExceptionCard({ event, tab, onTab, place, back, onOnlyRecorded }
             </button>
           ))}
         </div>
+        <TraceLink event={event} />
         {tab === 'stack' && exceptions.length > 0 && <PromptMenu exceptions={exceptions} />}
       </div>
       <div role="tabpanel" aria-label={LABELS[tab]} className={cx('min-h-0 flex-1', tab === 'recording' ? 'flex flex-col' : 'overflow-y-auto')}>
@@ -124,6 +127,29 @@ export function ExceptionCard({ event, tab, onTab, place, back, onOnlyRecorded }
         </span>
       </footer>
     </section>
+  )
+}
+
+/** An id as it is stored: whole bytes of hex. All zeros mean that there was none. */
+export function traceIdOf(value: unknown): string | undefined {
+  const id = typeof value === 'string' ? value.toLowerCase() : ''
+  return /^([\da-f]{2})+$/.test(id) && !/^0+$/.test(id) ? id : undefined
+}
+
+/** To the request in which it happened. Only for exceptions that were sent with a trace. */
+function TraceLink({ event }: { event: IssueEvent }) {
+  const { team } = useCurrentProject()
+  const trace = traceIdOf(event.properties.$trace_id)
+  if (trace === undefined) return null
+  const span = traceIdOf(event.properties.$span_id)
+  return (
+    <AppLink
+      href={`/project/${team.id}/traces${stringifySearch({ trace, span, ts: event.timestamp })}`}
+      className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted hover:bg-sunken hover:text-text"
+    >
+      <Waypoints size={14} aria-hidden />
+      View trace
+    </AppLink>
   )
 }
 

@@ -5,6 +5,7 @@ import { fail } from '@/testing/mock'
 import { renderApp } from '@/testing/render'
 import { sent } from '@/testing/world'
 
+import { traceIdOf } from './exception-card'
 import { intervalOf } from './insights-page'
 import { ticketName } from './issue-panel'
 import { commitUrl } from './releases'
@@ -376,4 +377,9 @@ test('names tickets and commits by their address', () => {
   expect(commitUrl('https://user:secret@gitlab.com/a/b/c.git', '0123456')).toBe('https://gitlab.com/a/b/c/-/commit/0123456')
   expect(commitUrl('git@example.com:a/b.git', '0123456')).toBeUndefined()
   expect(commitUrl('https://github.com/a/b', 'main')).toBeUndefined()
+})
+
+test('only whole ids lead to a trace', () => {
+  expect(traceIdOf('4BF92F3577B34DA6A3CE929D0E0E4736')).toBe('4bf92f3577b34da6a3ce929d0e0e4736')
+  expect(['0'.repeat(32), 'abc', '', 7, undefined].map(traceIdOf)).toEqual([undefined, undefined, undefined, undefined, undefined])
 })

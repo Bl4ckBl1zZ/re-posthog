@@ -43,7 +43,7 @@ import {
 } from './api'
 import { ExceptionCard } from './exception-card'
 import { IssuePanel } from './issue-panel'
-import { LIST_MEMORY, ReloadButton } from './issues-page'
+import { ReloadButton, WAY_BACK } from './issues-page'
 import { AssigneeMenu, RuntimeIcon, SeverityMenu, StatusMenu } from './parts'
 import { Preview } from './preview'
 import type { IssueSearch } from './routes'
@@ -251,7 +251,7 @@ function Header({ issue, onSuppressed }: { issue: IssueDetail; onSuppressed: () 
         description={issue.description}
         onDescribe={(description) => rename({ description })}
         back={
-          <BackLink to="/project/$teamId/error_tracking" memoryKey={LIST_MEMORY}>
+          <BackLink to="/project/$teamId/error_tracking" memoryKey={WAY_BACK}>
             Issues
           </BackLink>
         }
