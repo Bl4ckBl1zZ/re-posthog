@@ -173,7 +173,7 @@ function Call({ box: { call, average, row, left, width }, samples, other, isBase
         onClick={() => onFocus(call.key)}
         className={cx('flex size-full items-center gap-1 overflow-hidden rounded-xs border border-line px-1 text-left text-xs whitespace-nowrap hover:border-accent', tone, call.errors > 0 && 'text-danger')}
       >
-        <span className="truncate font-medium">{call.name}</span>
+        <span className="truncate font-medium">{call.name}</span>{' '}
         <span className="ml-auto text-muted tabular-nums">{shown}</span>
       </button>
     </li>
