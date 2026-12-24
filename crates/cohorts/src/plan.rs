@@ -42,19 +42,28 @@ impl Definition {
 
 impl Known {
     pub async fn load(postgres: &sqlx::PgPool, project: ProjectId) -> Result<Self, ApiError> {
+        Self::load_in(&mut *postgres.acquire().await?, project).await
+    }
+
+    /// The same in a transaction, which must not wait for another connection.
+    pub async fn load_in(
+        db: &mut sqlx::PgConnection,
+        project: ProjectId,
+    ) -> Result<Self, ApiError> {
         // One that cannot be read must only stop the cohorts that use it.
-        let cohorts = sqlx::query_as::<_, (i64, String, bool, String)>(
+        let cohorts: Vec<(i64, String, bool, String)> = sqlx::query_as(
             "SELECT id, name, is_static, filters::text FROM cohorts
              WHERE project_id = $1 AND deleted_at IS NULL",
         )
         .bind(project)
-        .fetch_all(postgres);
-        let actions = sqlx::query_as::<_, (i64, String)>(
+        .fetch_all(&mut *db)
+        .await?;
+        let actions: Vec<(i64, String)> = sqlx::query_as(
             "SELECT id, steps::text FROM actions WHERE project_id = $1 AND deleted_at IS NULL",
         )
         .bind(project)
-        .fetch_all(postgres);
-        let (cohorts, actions) = tokio::try_join!(cohorts, actions)?;
+        .fetch_all(db)
+        .await?;
         let cohorts = cohorts.into_iter().map(|(id, name, is_static, filters)| {
             let definition = Definition {
                 name,

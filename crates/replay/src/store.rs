@@ -18,6 +18,7 @@ use app_core::ids::TeamId;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use tokio::sync::{Semaphore, SemaphorePermit};
 use uuid::Uuid;
 use zstd::zstd_safe::CParameter;
 
@@ -571,9 +572,12 @@ pub async fn note(context: &Context, mut parts: Vec<Part>) -> sqlx::Result<()> {
 
 /// Until the transaction ends, nobody else removes rows, so none are between their note
 /// and their deletion.
-pub async fn lock_removal(
-    context: &Context,
-) -> sqlx::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+///
+/// Whoever has it needs another connection for the notes, which must be stored before the rows
+/// go. So only one of this process waits with a connection. Many could take all of them.
+pub async fn lock_removal(context: &Context) -> sqlx::Result<Alone> {
+    static TURNS: Semaphore = Semaphore::const_new(1);
+    let turn = TURNS.acquire().await.map_err(|_| sqlx::Error::PoolClosed)?;
     let mut transaction = context.postgres.begin().await?;
     // Tests do not share files, so each process has its own lock. With one for all they
     // take minutes.
@@ -582,7 +586,16 @@ pub async fn lock_removal(
         .bind(i64::from(owner))
         .execute(&mut *transaction)
         .await?;
-    Ok(transaction)
+    Ok(Alone {
+        transaction,
+        _turn: turn,
+    })
+}
+
+/// See [`lock_removal`].
+pub struct Alone {
+    transaction: sqlx::Transaction<'static, sqlx::Postgres>,
+    _turn: SemaphorePermit<'static>,
 }
 
 /// Removes all rows of recordings, or only those that have expired at a time. Can be
@@ -674,7 +687,7 @@ pub async fn remove_rows(
                 delete.await?;
             }
         }
-        alone.commit().await?;
+        alone.transaction.commit().await?;
     }
     Ok(())
 }

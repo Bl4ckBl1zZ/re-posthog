@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::types::Json;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::model::{self, Flag};
@@ -172,7 +172,7 @@ pub struct FeatureFlag {
 }
 
 impl Record {
-    pub async fn find(postgres: &PgPool, team: TeamId, id: i64) -> Result<Self, ApiError> {
+    pub async fn find(db: impl PgExecutor<'_>, team: TeamId, id: i64) -> Result<Self, ApiError> {
         const FIND: &str = concat!(
             "SELECT ",
             columns!(),
@@ -181,7 +181,7 @@ impl Record {
         let found = sqlx::query_as(FIND)
             .bind(team)
             .bind(id)
-            .fetch_optional(postgres)
+            .fetch_optional(db)
             .await?;
         found.ok_or(ApiError::NotFound)
     }

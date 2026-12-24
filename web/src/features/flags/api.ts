@@ -128,12 +128,15 @@ export interface ManyChanged {
   changed: { id: number; key: string }[]
   failed: { id: number; key: string | null; reason: string }[]
 }
-export const tagFlags = (teamId: number, body: { ids: number[]; action: 'add' | 'remove' | 'set'; tags: string[] }) =>
-  request<ManyChanged>('POST', flagsPath(teamId, 'bulk_update_tags/'), { body })
+// Two of the answers have the names of PostHog.
+type Tagged = { updated: ManyChanged['changed']; skipped: ManyChanged['failed'] }
+type Deleted = { deleted: ManyChanged['changed']; errors: ManyChanged['failed'] }
+export const tagFlags = (teamId: number, body: { ids: number[]; action: 'add' | 'remove' | 'set'; tags: string[] }): Promise<ManyChanged> =>
+  request<Tagged>('POST', flagsPath(teamId, 'bulk_update_tags/'), { body }).then(({ updated, skipped }) => ({ changed: updated, failed: skipped }))
 export const archiveFlags = (teamId: number, ids: number[]) =>
   request<ManyChanged>('POST', flagsPath(teamId, 'bulk_archive/'), { body: { ids } })
-export const deleteFlags = (teamId: number, ids: number[]) =>
-  request<ManyChanged>('POST', flagsPath(teamId, 'bulk_delete/'), { body: { ids } })
+export const deleteFlags = (teamId: number, ids: number[]): Promise<ManyChanged> =>
+  request<Deleted>('POST', flagsPath(teamId, 'bulk_delete/'), { body: { ids } }).then(({ deleted, errors }) => ({ changed: deleted, failed: errors }))
 
 /** The flag with this key, if there is one. Capitals do not count. */
 export function useFlagWithKey(teamId: number, key: string) {

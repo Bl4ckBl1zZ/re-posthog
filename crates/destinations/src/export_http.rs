@@ -628,6 +628,17 @@ async fn update(
         .team(&headers, team, Scope::write(SCOPE))
         .await?;
     let input: ExportInput = read(body)?;
+    // Before the transaction, because it needs connections of its own.
+    let mut checked = None;
+    if input.filters.is_some() {
+        let old = find(&context.postgres, team, id).await?;
+        let mut new = old.clone();
+        new.filters = Value::from(input.filters.clone().unwrap_or_default());
+        if new.filters != old.filters {
+            check_filters(&context, &access.team, &new).await?;
+            checked = Some(new.filters);
+        }
+    }
     let mut transaction = context.postgres.begin().await?;
     sqlx::query("SELECT FROM batch_exports WHERE id = $1 AND team_id = $2 FOR UPDATE")
         .bind(id)
@@ -639,8 +650,9 @@ async fn update(
     if let Some(credentials) = credentials {
         export.credentials = credentials.seal(&context.secrets, id)?;
     }
-    if export.filters != old.filters {
-        check_filters(&context, &access.team, &export).await?;
+    if export.filters != old.filters && checked.as_ref() != Some(&export.filters) {
+        let detail = "The filters were just changed by somebody else. Try again.";
+        return Err(ApiError::Conflict(detail.into()));
     }
     let time = |export: &Export| {
         let Export {

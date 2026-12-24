@@ -12,7 +12,7 @@ use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
@@ -431,7 +431,6 @@ fn apply(alert: &mut Alert, input: &AlertInput) -> Result<bool, ApiError> {
 /// Who gets e-mails. All of them must be able to see the project.
 async fn subscribe(
     db: &mut PgConnection,
-    pool: &PgPool,
     team: TeamId,
     alert: Uuid,
     users: &[UserRef],
@@ -472,7 +471,7 @@ async fn subscribe(
         .copied()
         .filter(|id| !current.contains(id))
         .collect();
-    if is_missing || shared::members(pool, team, &new).await?.len() != new.len() {
+    if is_missing || shared::members(&mut *db, team, &new).await?.len() != new.len() {
         let detail = "User does not belong to the same organization as the alert's team.";
         return Err(ApiError::invalid("subscribed_users", detail));
     }
@@ -492,8 +491,12 @@ async fn subscribe(
     Ok(())
 }
 
-async fn plan(context: &Context, access: &TeamAccess, alert: &Alert) -> Result<Insight, ApiError> {
-    let insight = shared::insight(&context.postgres, &access.team, alert.insight_id).await?;
+async fn plan(
+    db: impl PgExecutor<'_>,
+    access: &TeamAccess,
+    alert: &Alert,
+) -> Result<Insight, ApiError> {
+    let insight = shared::insight(db, &access.team, alert.insight_id).await?;
     let missing = || ApiError::invalid("insight", "This insight does not exist.");
     let insight = insight.ok_or_else(missing)?;
     Plan::new(&alert.settings(&insight.query)).map_err(problem)?;
@@ -682,7 +685,7 @@ pub async fn create(
     if let Some(Some(until)) = &input.snoozed_until {
         snooze(&mut alert, Some(until))?;
     }
-    plan(&context, &access, &alert).await?;
+    plan(&context.postgres, &access, &alert).await?;
     // Someone who chose a time does not want a first check before it.
     if alert.schedule_start_time.is_some() {
         alert.next_check_at = alert.schedule(&access.team).next(now, now);
@@ -706,7 +709,7 @@ pub async fn create(
         .execute(&mut *db)
         .await?;
     store(&mut db, &alert).await?;
-    subscribe(&mut db, pool, access.team.id, alert.id, users).await?;
+    subscribe(&mut db, access.team.id, alert.id, users).await?;
     for new in input.destinations.iter().flatten() {
         destinations::add(&mut db, &context, &access, alert.id, new).await?;
     }
@@ -785,7 +788,7 @@ pub async fn update(
     let is_enabled_now = alert.enabled && !was_enabled;
     if is_other || is_enabled_now {
         // An alert that broke can still be renamed, snoozed or turned off.
-        plan(&context, &access, &alert).await?;
+        plan(&mut *db, &access, &alert).await?;
     }
     let now = Utc::now();
     if is_other || is_enabled_now {
@@ -815,7 +818,7 @@ pub async fn update(
             .await?;
     }
     if let Some(users) = &input.subscribed_users {
-        subscribe(&mut db, pool, access.team.id, id, users).await?;
+        subscribe(&mut db, access.team.id, id, users).await?;
     }
     if alert.enabled && alert.next_check_at == now {
         context.jobs.enqueue_in(&mut db, check::job(id)).await?;

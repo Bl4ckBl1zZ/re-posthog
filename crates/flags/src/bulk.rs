@@ -28,6 +28,8 @@ pub struct ManyFlags {
 pub struct Changed {
     id: i64,
     key: String,
+    #[serde(skip)]
+    tags: Vec<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -43,6 +45,28 @@ pub struct NotChanged {
 pub struct ManyChanged {
     changed: Vec<Changed>,
     failed: Vec<NotChanged>,
+}
+
+/// As in PostHog.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct FlagsDeleted {
+    deleted: Vec<Changed>,
+    errors: Vec<NotChanged>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TaggedFlag {
+    id: i64,
+    key: String,
+    /// All that it has now.
+    tags: Vec<String>,
+}
+
+/// As in PostHog.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct FlagsTagged {
+    updated: Vec<TaggedFlag>,
+    skipped: Vec<NotChanged>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
@@ -95,12 +119,15 @@ async fn each(
         };
         let key = flag.key.clone();
         let done = match change(&flag) {
-            Ok(None) => Ok(()),
+            Ok(None) => Ok(flag.tags),
             Ok(Some(change)) => {
                 let user = access.user_id;
                 let done = edit::update(&mut transaction, context, team, user, id, change).await;
                 match done {
-                    Ok(_) => Ok(transaction.commit().await?),
+                    Ok(flag) => {
+                        transaction.commit().await?;
+                        Ok(flag.tags)
+                    }
                     Err(error @ (ApiError::Invalid { .. } | ApiError::Conflict(_))) => {
                         Err(error.to_string())
                     }
@@ -110,7 +137,7 @@ async fn each(
             Err(reason) => Err(reason),
         };
         match done {
-            Ok(()) => result.changed.push(Changed { id, key }),
+            Ok(tags) => result.changed.push(Changed { id, key, tags }),
             Err(reason) => {
                 let key = Some(key);
                 result.failed.push(NotChanged { id, key, reason });
@@ -124,13 +151,13 @@ async fn each(
 /// Changes the tags of many flags.
 #[utoipa::path(post, path = "/api/projects/{team_id}/feature_flags/bulk_update_tags",
     operation_id = "bulkUpdateFeatureFlagTags", tag = TAG, params(("team_id" = i64, Path)),
-    request_body = ManyFlagTags, responses((status = 200, body = ManyChanged)))]
+    request_body = ManyFlagTags, responses((status = 200, body = FlagsTagged)))]
 pub async fn update_tags(
     State(context): State<Context>,
     Params(team): Params<i64>,
     headers: HeaderMap,
     Input(request): Input<ManyFlagTags>,
-) -> Result<Json<ManyChanged>, ApiError> {
+) -> Result<Json<FlagsTagged>, ApiError> {
     let access = access(&context, &headers, team, true).await?;
     let given = request.tags.iter().map(|tag| tag.trim().to_lowercase());
     let given: Vec<String> = given.filter(|tag| !tag.is_empty()).collect();
@@ -155,7 +182,13 @@ pub async fn update_tags(
             ..FlagChange::default()
         }))
     };
-    each(&context, &access, request.ids, change).await.map(Json)
+    let done = each(&context, &access, request.ids, change).await?;
+    let updated = done.changed.into_iter();
+    let updated = updated.map(|Changed { id, key, tags }| TaggedFlag { id, key, tags });
+    Ok(Json(FlagsTagged {
+        updated: updated.collect(),
+        skipped: done.failed,
+    }))
 }
 
 /// Archives many flags. Those that are enabled are disabled with it.
@@ -185,13 +218,13 @@ pub async fn archive(
 /// Deletes many flags. They can be restored one by one.
 #[utoipa::path(post, path = "/api/projects/{team_id}/feature_flags/bulk_delete",
     operation_id = "bulkDeleteFeatureFlags", tag = TAG, params(("team_id" = i64, Path)),
-    request_body = ManyFlags, responses((status = 200, body = ManyChanged)))]
+    request_body = ManyFlags, responses((status = 200, body = FlagsDeleted)))]
 pub async fn delete(
     State(context): State<Context>,
     Params(team): Params<i64>,
     headers: HeaderMap,
     Input(request): Input<ManyFlags>,
-) -> Result<Json<ManyChanged>, ApiError> {
+) -> Result<Json<FlagsDeleted>, ApiError> {
     let access = access(&context, &headers, team, true).await?;
     let change = |flag: &Record| {
         if !flag.surveys.is_empty() {
@@ -204,5 +237,9 @@ pub async fn delete(
             ..FlagChange::default()
         }))
     };
-    each(&context, &access, request.ids, change).await.map(Json)
+    let done = each(&context, &access, request.ids, change).await?;
+    Ok(Json(FlagsDeleted {
+        deleted: done.changed,
+        errors: done.failed,
+    }))
 }

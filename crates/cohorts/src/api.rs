@@ -13,7 +13,7 @@ use app_core::json::Document;
 use app_core::query::{Freshness, QueryRequest};
 use app_core::teams::name_of;
 use app_core::user_json;
-use app_query::engine::load_target;
+use app_query::engine::{Target, load_target};
 use app_query::hogql::{Options, compile};
 use axum::Json;
 use axum::extract::{FromRequest, Multipart, OriginalUri, Request, State};
@@ -288,10 +288,14 @@ fn check_name(name: Option<&str>) -> Result<(), ApiError> {
     }
 }
 
+async fn target_of(context: &Context, access: &TeamAccess) -> Result<Target, ApiError> {
+    load_target(&context.postgres, &*context.persons, access.team.clone()).await
+}
+
 /// Makes the query from the filters, so that only what can be calculated is stored.
 async fn check_filters(
     context: &Context,
-    access: &TeamAccess,
+    target: &Target,
     known: &mut Known,
     id: i64,
     name: &str,
@@ -305,8 +309,7 @@ async fn check_filters(
     }
     criteria::read(filters).map_err(wrong)?;
     known.replace(id, name, filters);
-    let target = load_target(&context.postgres, &*context.persons, access.team.clone()).await?;
-    let made = plan::members(&target, known, id);
+    let made = plan::members(target, known, id);
     let (query, missing) = made.map_err(|error| wrong(error.describe("")))?;
     // Those that were there before must not stand in the way of other changes.
     if let Some(missing) = missing.difference(already_missing).next() {
@@ -470,7 +473,8 @@ async fn make(
         let filters = filters.filter(|filters| !has_others && has_criteria(&filters["properties"]));
         if let Some(filters) = &filters {
             let missing = BTreeSet::new();
-            check_filters(context, access, &mut known, 0, name, filters, &missing).await?;
+            let target = target_of(context, access).await?;
+            check_filters(context, &target, &mut known, 0, name, filters, &missing).await?;
         }
         (filters.unwrap_or_else(|| json!({})), query)
     } else {
@@ -481,7 +485,8 @@ async fn make(
         let filters =
             filters.ok_or_else(|| ApiError::invalid("filters", "This field is required."))?;
         let missing = BTreeSet::new();
-        check_filters(context, access, &mut known, 0, name, &filters, &missing).await?;
+        let target = target_of(context, access).await?;
+        check_filters(context, &target, &mut known, 0, name, &filters, &missing).await?;
         (filters, None)
     };
     let mut transaction = context.postgres.begin().await?;
@@ -579,10 +584,14 @@ async fn modify(
 ) -> Result<Cohort, ApiError> {
     check_name(change.name.as_deref())?;
     let project = access.team.project_id;
-    // Whoever waits for the lock below holds a connection, and whoever has it needs more of
-    // them. Without a limit, many changes at once wait for each other.
+    // Whoever waits for the lock below holds a connection. Many must not take those of others.
     static CHANGES: Semaphore = Semaphore::const_new(4);
     let _turn = CHANGES.acquire().await.map_err(ApiError::internal)?;
+    // Needs connections of its own, so it comes before the transaction.
+    let target = match matches!(change.filters, Some(Some(_))) || change.deleted == Some(false) {
+        true => Some(target_of(context, access).await?),
+        false => None,
+    };
     let mut transaction = context.postgres.begin().await?;
     // Two changes at the same time could make a circle.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('cohorts:' || $1::text, 0))")
@@ -602,16 +611,16 @@ async fn modify(
         let detail = "Persons can only be added to a static cohort.";
         return Err(ApiError::invalid("csv", detail));
     }
-    let mut known = Known::load(&context.postgres, project).await?;
+    let mut known = Known::load_in(&mut transaction, project).await?;
     let filters = change.filters.flatten().map(criteria::clean);
     // Whoever changes only the name may send the filters back.
     let filters = filters.filter(|filters| !old.is_static && *filters != old.filters);
     let name = change.name.as_deref().map_or(&*old.name, str::trim);
     let returns = old.deleted && !deleted && !old.is_static;
-    if filters.is_some() || returns {
+    if let Some(target) = target.filter(|_| filters.is_some() || returns) {
         let filters = filters.as_ref().unwrap_or(&old.filters);
         let missing = known.missing(&old.filters);
-        check_filters(context, access, &mut known, id, name, filters, &missing).await?;
+        check_filters(context, &target, &mut known, id, name, filters, &missing).await?;
         if known.is_behavioural(id) {
             check_flags(&mut transaction, project, &known, id).await?;
         }

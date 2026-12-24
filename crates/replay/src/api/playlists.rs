@@ -17,7 +17,7 @@ use sqlx::PgConnection;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use super::recordings::{HideViewed, Recording, check_exists, recordings_by_id};
+use super::recordings::{HideViewed, Recording, recordings_by_id};
 use super::views::{add_viewers, commented, playable, playable_in, read_ids, viewed};
 use super::{READ, READ_COMMENT, READ_PLAYLIST, WRITE_PLAYLIST, check_id, record};
 use crate::jobs::{hold_expiry, lock_playlists};
@@ -765,7 +765,13 @@ pub async fn add(
     // Locked, so that two requests cannot both take the last place.
     let playlist = lock(&mut transaction, team, &short_id).await?;
     // After the locks: from here on, neither expiry nor a deletion can remove it.
-    check_exists(&context, team, &session_id).await?;
+    let ids = std::slice::from_ref(&session_id);
+    if playable_in(&context, &mut transaction, team, ids)
+        .await?
+        .is_empty()
+    {
+        return Err(ApiError::NotFound);
+    }
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM recording_playlist_items WHERE playlist_id = $1 AND session_id <> $2",
     )

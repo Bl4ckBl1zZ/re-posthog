@@ -13,7 +13,7 @@ use futures::FutureExt as _;
 use super::*;
 
 /// Would take the rights of the caller away.
-const LEFT_OUT: [&str; 1] = ["POST /api/logout/"];
+pub const LEFT_OUT: [&str; 1] = ["POST /api/logout/"];
 /// A request with little data is done by then.
 const PATIENCE: Duration = Duration::from_secs(15);
 /// Places in one body.
@@ -70,7 +70,7 @@ const ODD_TEXTS: [&str; 13] = [
 ];
 
 /// The names of the fields of a body, also of those that can be left out.
-fn fields(doc: &Value, schema: &Value) -> BTreeMap<String, Value> {
+pub fn fields(doc: &Value, schema: &Value) -> BTreeMap<String, Value> {
     if let Some(name) = schema["$ref"].as_str() {
         return fields(doc, doc.pointer(name.trim_start_matches('#')).unwrap());
     }
@@ -230,12 +230,12 @@ fn sdk_body(path: &str) -> Value {
     }
 }
 
-struct Tester {
+pub struct Tester {
     /// Of the project, if the routes are those of SDKs.
     token: Option<String>,
-    world: World,
-    doc: Value,
-    routes: Vec<Route>,
+    pub world: World,
+    pub doc: Value,
+    pub routes: Vec<Route>,
     /// Also those of the other parts.
     every: Vec<Route>,
     made: std::cell::Cell<u32>,
@@ -244,6 +244,20 @@ struct Tester {
 }
 
 impl Tester {
+    pub fn new(world: World, routes: Vec<Route>) -> Self {
+        let mut every = self::routes();
+        every.extend(hidden());
+        Self {
+            every,
+            token: world.ids.get("token").cloned(),
+            world,
+            doc: serde_json::to_value(app_api::openapi()).unwrap(),
+            routes,
+            made: Default::default(),
+            refused: Default::default(),
+        }
+    }
+
     /// Fine, or what is wrong.
     async fn send(&self, route: &Route, ask: &Ask) -> Option<&'static str> {
         let mut request = Request::builder()
@@ -281,7 +295,7 @@ impl Tester {
     }
 
     /// Makes a thing that this route is about, if there is a `POST` for its list.
-    async fn thing(&self, route: &Route) -> Option<(String, String)> {
+    pub async fn thing(&self, route: &Route) -> Option<(String, String)> {
         let (list, rest) = self.every.iter().find_map(|create| {
             let list = create.path.trim_end_matches('/');
             let rest = route.path.strip_prefix(list)?.strip_prefix("/{")?;
@@ -423,7 +437,7 @@ impl std::io::Write for Log {
 
 /// Fuller bodies than those that are enough for the other tests: what comes after the first
 /// checks of a route is only reached with them.
-fn full_body(route: &str) -> Option<Value> {
+pub fn full_body(route: &str) -> Option<Value> {
     let uuid = Uuid::from_u128(7);
     let pro = json!({ "key": "plan", "value": ["pro"], "operator": "exact", "type": "person" });
     let (method, path) = route.split_once(' ').unwrap();
@@ -553,6 +567,22 @@ async fn bad_input_of_sdks_is_no_server_error() {
     attack(routes.collect(), true).await;
 }
 
+/// Persons and queries out of the databases, and not those that tests have.
+pub fn use_databases(server: &mut Server) {
+    let context = &mut server.context;
+    let persons = Arc::new(app_persons::PgPersons::new(context.postgres.clone()));
+    context.persons = persons.clone();
+    context.query = Arc::new(Engine::new(
+        context.postgres.clone(),
+        Database::of(context),
+        context.teams.clone(),
+        persons,
+        1 << 20,
+    ));
+    let accounts = axum::Extension(server.accounts.clone());
+    server.router = app_api::router(Some(context.clone())).layer(accounts);
+}
+
 async fn attack(mut routes: Vec<Route>, is_sdk: bool) {
     let log = Log::default();
     let writer = log.clone();
@@ -569,18 +599,7 @@ async fn attack(mut routes: Vec<Route>, is_sdk: bool) {
         panics.0.lock().unwrap().extend(text.as_bytes());
     }));
     let mut world = world().await;
-    let context = &mut world.server.context;
-    let persons = Arc::new(app_persons::PgPersons::new(context.postgres.clone()));
-    context.persons = persons.clone();
-    context.query = Arc::new(Engine::new(
-        context.postgres.clone(),
-        Database::of(context),
-        context.teams.clone(),
-        persons,
-        1 << 20,
-    ));
-    let accounts = axum::Extension(world.server.accounts.clone());
-    world.server.router = app_api::router(Some(context.clone())).layer(accounts);
+    use_databases(&mut world.server);
     if is_sdk {
         let token = "SELECT api_token FROM teams WHERE id = $1::bigint";
         let token = sqlx::query_scalar(token).bind(world.ids["team_id"].parse::<i64>().unwrap());
@@ -594,17 +613,7 @@ async fn attack(mut routes: Vec<Route>, is_sdk: bool) {
         }
         world.ids.insert("token", token);
     }
-    let mut every = self::routes();
-    every.extend(hidden());
-    let tester = Tester {
-        every,
-        token: world.ids.get("token").cloned(),
-        world,
-        doc: serde_json::to_value(app_api::openapi()).unwrap(),
-        routes,
-        made: Default::default(),
-        refused: Default::default(),
-    };
+    let tester = Tester::new(world, routes);
     let only = std::env::var("ONLY_ROUTE").unwrap_or_default();
     let (mut faults, mut count) = (Vec::new(), 0);
     for route in &tester.routes {

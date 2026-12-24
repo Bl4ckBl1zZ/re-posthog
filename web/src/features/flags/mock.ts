@@ -254,7 +254,7 @@ export const mock: MockFeature = (world) => {
     },
     'POST /api/projects/:team/feature_flags/bulk_update_tags/': ({ body }) => {
       const tags = body.tags as string[]
-      return many(body, (item) => {
+      const { changed: updated, failed: skipped } = many(body, (item) => {
         item.tags =
           body.action === 'set'
             ? tags
@@ -262,9 +262,13 @@ export const mock: MockFeature = (world) => {
               ? item.tags.filter((tag) => !tags.includes(tag))
               : [...new Set([...item.tags, ...tags])]
       })
+      return { updated, skipped }
     },
     'POST /api/projects/:team/feature_flags/bulk_archive/': ({ body }) => many(body, (item) => change(item, { active: false, archived: true })),
-    'POST /api/projects/:team/feature_flags/bulk_delete/': ({ body }) => many(body, (item) => change(item, { deleted: true })),
+    'POST /api/projects/:team/feature_flags/bulk_delete/': ({ body }) => {
+      const { changed: deleted, failed: errors } = many(body, (item) => change(item, { deleted: true }))
+      return { deleted, errors }
+    },
     'POST /api/projects/:team/feature_flags/': ({ body }) => {
       checkKey(body.key)
       const created = flag(Math.max(...state.flags.map(({ id }) => id)) + 1, '', {}, body)
