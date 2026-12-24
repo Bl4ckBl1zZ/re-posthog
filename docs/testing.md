@@ -56,6 +56,13 @@ the address and at each place of the body, and wants no 500. New routes of the A
 `ONLY_ROUTE=surveys` takes only those with that in their name. With `--success-output final` it lists the routes that also
 refuse the request without odd values: behind their first checks nothing is tested until `full_body` has a better one.
 
+**The web app on the real server** is `e2e`. Three of its files go through everything: `routes.spec.ts` fills a project with one of
+everything (`tests/e2e/filled.ts`: events, persons, groups, a recording, exceptions, logs, traces, AI calls, flags, experiments, surveys and the
+rest) and opens every route of the app, wide and on a phone. A failed request, an error in the console, a crash or something wider than the
+screen fails it, and it prints each page that says it has nothing to show, for somebody to look at. It also fails when a `routes.tsx` has a path that it does not
+know: add it there. `flows.spec.ts` has what people do from start to end where no other file has it, and `pages.spec.ts` takes pictures in both themes. The tests in
+`web/e2e` show the same pages on a fake server. What differs between the two is a mistake of the fake one (`web/src/features/*/mock.ts`): correct it as well.
+
 ## What each suite proves
 **Every acknowledged event is visible exactly once.** The generator gives each event a number and a uuid and writes down
 what was acknowledged. The checker compares this with the query API. An event without an acknowledgement may be there

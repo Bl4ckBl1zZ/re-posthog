@@ -1,6 +1,6 @@
 # What is still not fully done
 
-Of the 516 flows of [README.md](README.md) that differed from PostHog, 463 are done. Each of the 53 others has one line here, with the number of the file of its area.
+Of the 516 flows of [README.md](README.md) that differed from PostHog, 466 are done. Each of the 50 others has one line here, with the number of the file of its area.
 **Owner**: it needs a whole product or a decision first. **Limit**: a reason in the server or outside of the app. **Choice**: other than PostHog on purpose.
 **Small**: nothing stands in the way, it was only not built. Checked against the code on 2026-12-24.
 
