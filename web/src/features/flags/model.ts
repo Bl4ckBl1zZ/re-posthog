@@ -171,8 +171,7 @@ export function findProblems(form: FlagForm): Problems {
     if (!properties.every(isComplete)) problems.conditions[index] = 'A filter is not finished.'
     else if (properties.some((one) => one.type === 'group' && one.group_type_index !== group)) {
       problems.conditions[index] = 'A filter is about another kind of group than the one that this set targets.'
-    }
-    else if (share !== null && !(share >= 0 && share <= 100)) problems.conditions[index] = 'The rollout must be from 0 to 100%.'
+    } else if (share !== null && !(share >= 0 && share <= 100)) problems.conditions[index] = 'The rollout must be from 0 to 100%.'
   }
   const wrongJson = 'This is not JSON. Text needs quotes: "like this".'
   if (form.kind === 'variants') {
@@ -184,7 +183,9 @@ export function findProblems(form: FlagForm): Problems {
       else if (payload.trim() !== '' && !isJson(payload)) problems.variants[index] = wrongJson
     }
     const sum = form.variants.reduce((total, variant) => total + variant.rollout_percentage, 0)
-    if (Math.abs(sum - 100) > 0.01) problems.variantSum = `The shares must add up to 100%. They are ${Number(sum.toFixed(2))}% now.`
+    // Not a number while a field is empty.
+    if (Number.isNaN(sum)) problems.variantSum = 'Every variant needs a share.'
+    else if (Math.abs(sum - 100) > 0.01) problems.variantSum = `The shares must add up to 100%. They are ${Number(sum.toFixed(2))}% now.`
   } else if (form.payload.trim() !== '' && !isJson(form.payload)) problems.payload = wrongJson
   else if (form.kind === 'config' && form.payload.trim() === '') problems.payload = 'A remote config flag needs a payload.'
   return problems

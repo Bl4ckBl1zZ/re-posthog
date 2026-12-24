@@ -8,6 +8,7 @@ import { Banner } from '@/components/banner'
 import { BulkBar } from '@/components/bulk-bar'
 import { Button } from '@/components/button'
 import { MultiCombobox } from '@/components/combobox'
+import { ConfirmDialog } from '@/components/dialog'
 import { Field } from '@/components/field'
 import { RadioGroup } from '@/components/radio-group'
 import { Checkbox } from '@/components/switch'
@@ -106,7 +107,6 @@ export function FlagBulkBar({ selected, onSelect, keyOf, query, count, pageSize,
     setDoing(what)
   }
   const tooMany = ids.length > MOST ? `Up to ${MOST} flags at once.` : undefined
-  const cancel = <Button onClick={() => setDoing(null)}>Cancel</Button>
   return (
     <>
       <BulkBar count={ids.length} onClear={() => onSelect(new Set())}>
@@ -162,7 +162,7 @@ export function FlagBulkBar({ selected, onSelect, keyOf, query, count, pageSize,
         error={archive.error}
         actions={
           <>
-            {cancel}
+            <Button onClick={() => setDoing(null)}>Cancel</Button>
             <Button variant="primary" loading={archive.isPending} onClick={() => archive.mutate()}>
               Archive
             </Button>
@@ -171,25 +171,18 @@ export function FlagBulkBar({ selected, onSelect, keyOf, query, count, pageSize,
       >
         <p>Flags that are enabled are disabled first, so nobody gets them any more. Archived flags are hidden from the list, and you can bring them back.</p>
       </AskDialog>
-      <AskDialog
+      <ConfirmDialog
         open={doing === 'delete'}
-        onClose={() => setDoing(null)}
+        onOpenChange={(isOpen) => !isOpen && setDoing(null)}
         title={`Delete ${plural(ids.length, 'feature flag')}?`}
+        confirmLabel="Delete"
+        pending={remove.isPending}
         error={remove.error}
-        actions={
-          <>
-            {cancel}
-            <Button variant="danger" loading={remove.isPending} onClick={() => remove.mutate()}>
-              Delete
-            </Button>
-          </>
-        }
+        onConfirm={() => remove.mutate()}
       >
-        <p>
-          Are you sure you want to delete {plural(ids.length, 'feature flag')}? Flags that something else needs are left out, and you
-          can restore the others.
-        </p>
-      </AskDialog>
+        Are you sure you want to delete {plural(ids.length, 'feature flag')}? Flags that something else needs are left out, and you can
+        restore the others.
+      </ConfirmDialog>
       {result && (
         <ResultDialog
           {...result}

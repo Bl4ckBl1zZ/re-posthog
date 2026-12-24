@@ -243,6 +243,8 @@ test('finds what is wrong before it is sent', () => {
   const variants = findProblems({ ...form, kind: 'variants', variants: [variant, variant] })
   expect(variants.variants[1]).toContain('Another variant')
   expect(findProblems({ ...form, kind: 'variants', variants: [variant] }).variantSum).toContain('50%')
+  const empty = { ...variant, rollout_percentage: NaN }
+  expect(findProblems({ ...form, kind: 'variants', variants: [empty] }).variantSum).toBeTruthy()
   expect(evenShares(3)).toEqual([34, 33, 33])
 })
 

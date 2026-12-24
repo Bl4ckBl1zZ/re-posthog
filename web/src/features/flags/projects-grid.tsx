@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { useQueries, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { FolderInput, FolderTree } from 'lucide-react'
 import { useState } from 'react'
@@ -18,7 +18,7 @@ import { toast } from '@/components/toast'
 import { useMutation } from '@/api/mutation'
 import { useSettled } from '@/lib/use-settled'
 
-import { type FeatureFlag, flagsKey, flagsPath, type FlagThere, updateFlag, useAcross } from './api'
+import { acrossQuery, type FeatureFlag, flagsKey, flagsPath, type FlagThere, updateFlag } from './api'
 import { CopyManyDialog } from './bulk'
 import { describeRollout } from './model'
 import { PickMany } from './pick-many'
@@ -84,14 +84,16 @@ export function ProjectsGrid() {
   const search = useSettled(text.trim())
   const query = { search, limit: KEYS }
   const flags = usePages<FeatureFlag>([...flagsKey(teamId), 'grid', query], flagsPath(teamId), query)
-  // One request for each page of flags. The parts are the same lists as long as the pages are.
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [picked, setPicked] = useState<number[] | null>(null)
   const [copying, setCopying] = useState(false)
   const keys = (flags.rows ?? []).map(({ key }) => key)
-  const across = useAcross(teamId, keys.slice(-KEYS))
-  const known = useKnown(across.data?.flags)
-  const projects = across.data?.projects ?? []
+  // One request for each page of flags, and all of them stay up to date.
+  const parts = Array.from({ length: Math.ceil(keys.length / KEYS) }, (_, index) => keys.slice(index * KEYS, (index + 1) * KEYS))
+  const across = useQueries({ queries: parts.map((part) => acrossQuery(teamId, part)) })
+  const known = new Map(across.flatMap(({ data }) => data?.flags ?? []).map((flag) => [`${flag.team_id} ${flag.key}`, flag]))
+  const projects = across.find(({ data }) => data)?.data?.projects ?? []
+  const failed = across.find(({ error }) => error)
   const others = projects.filter(({ id }) => id !== teamId)
   const shown = projects.filter(({ id }, index) => id === teamId || (picked === null ? index < COLUMNS : picked.includes(id)))
   const columns: Column<FeatureFlag>[] = [
@@ -117,7 +119,7 @@ export function ProjectsGrid() {
         belowOnPhone: true,
         cell: (flag) => {
           const there = known.get(`${id} ${flag.key}`)
-          if (!there) return across.isFetching ? <Skeleton className="h-4 w-24" /> : <Badge>Not in this project</Badge>
+          if (!there) return across.some(({ isPending }) => isPending) ? <Skeleton className="h-4 w-24" /> : <Badge>Not in this project</Badge>
           return (
             <span className="flex flex-col items-start gap-0.5">
               <ProjectSwitch flag={there} project={name} />
@@ -143,7 +145,17 @@ export function ProjectsGrid() {
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="w-full max-w-80">
-          <Input type="search" aria-label="Search flags by name or key" placeholder="Search flags by name or key" value={text} onValueChange={setText} />
+          <Input
+            type="search"
+            aria-label="Search flags by name or key"
+            placeholder="Search flags by name or key"
+            value={text}
+            onValueChange={(next) => {
+              setText(next)
+              // What is ticked must be in the list, or it could not be copied.
+              setSelected(new Set())
+            }}
+          />
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <BulkBar count={selected.size} onClear={() => setSelected(new Set())}>
@@ -166,8 +178,8 @@ export function ProjectsGrid() {
           />
         </div>
       </div>
-      {across.error ? (
-        <ErrorState error={across.error} onRetry={() => void across.refetch()} />
+      {failed?.error ? (
+        <ErrorState error={failed.error} onRetry={() => void failed.refetch()} />
       ) : (
         <Panel flush>
           <DataTable
@@ -196,14 +208,4 @@ export function ProjectsGrid() {
       )}
     </section>
   )
-}
-
-/** Everything that came so far. Each page of flags asks for its own keys. */
-function useKnown(flags: FlagThere[] | undefined): Map<string, FlagThere> {
-  const [state, setState] = useState<{ last: FlagThere[] | undefined; map: Map<string, FlagThere> }>({ last: undefined, map: new Map() })
-  if (flags === undefined || flags === state.last) return state.map
-  const map = new Map(state.map)
-  for (const flag of flags) map.set(`${flag.team_id} ${flag.key}`, flag)
-  setState({ last: flags, map })
-  return map
 }

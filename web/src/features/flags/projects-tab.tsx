@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useState } from 'react'
 
@@ -15,7 +15,7 @@ import { DataTable } from '@/components/table'
 import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
 
-import { copyFlag, type FeatureFlag, type FlagThere, useAcross } from './api'
+import { acrossQuery, copyFlag, type FeatureFlag, type FlagThere } from './api'
 import { useOtherProjects } from './bulk'
 import { describeRollout } from './model'
 import { ProjectSwitch } from './projects-grid'
@@ -23,7 +23,7 @@ import { ProjectSwitch } from './projects-grid'
 /** The flag with the same key in the other projects of the organisation, and the way to bring it there. */
 export function FlagProjects({ flag }: { flag: FeatureFlag }) {
   const teamId = useTeamId()
-  const across = useAcross(teamId, [flag.key])
+  const across = useQuery(acrossQuery(teamId, [flag.key]))
   const { others } = useOtherProjects()
   const nameOf = (id: number) => across.data?.projects.find((project) => project.id === id)?.name ?? `Project ${id}`
   if (across.error) return <ErrorState error={across.error} onRetry={() => void across.refetch()} />

@@ -130,7 +130,7 @@ Migrations: `0067_flag_versions.sql`, `0068_experiment_messages.sql`. Both only 
 ## Risks for the first compile
 
 - Rust: the error type of closures (`refused`) in `bulk.rs` and `early.rs`; `#[sqlx(flatten)]` in `across.rs`; lifetimes of `explain` in
-  `versions.rs`; `MatchingIds` is the name of a schema in two crates; the SQL with `jsonb_populate_record` for restoring early access features never ran.
+  `evaluate.rs`; `MatchingIds` is the name of a schema in two crates; the SQL with `jsonb_populate_record` for restoring early access features never ran.
 - Web: parts of other lanes (`star`, `folders`, `scene`, `discussion`, `recordings-list`, `list-memory`, `zoned`) are there only after the merge.
 - Web: `useQueries` with `skipToken` in `answers.ts`; copies of metrics without `uuid`, a rest over a union.
 - `MetricsTable` and its neighbours need the table of results inside a `<td>`; labels in the tests are read from the code, not seen.

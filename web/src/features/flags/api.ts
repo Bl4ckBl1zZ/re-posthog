@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { queryOptions, useQuery } from '@tanstack/react-query'
 
 import { type Page, projectPath, request } from '@/api/request'
 import type { PropertyFilter } from '@/components/property-filter'
@@ -189,14 +189,13 @@ export interface Across {
   flags: FlagThere[]
 }
 /** Flags with these keys in all projects that this person may see. */
-export function useAcross(teamId: number, keys: string[]) {
-  return useQuery({
+export const acrossQuery = (teamId: number, keys: string[]) =>
+  queryOptions({
     queryKey: [...flagsKey(teamId), 'across', keys],
     queryFn: ({ signal }) =>
       request<Across>('GET', flagsPath(teamId, 'across_projects/'), { query: { keys: JSON.stringify(keys) }, signal }),
     enabled: keys.length > 0,
   })
-}
 
 export const createFlag = (teamId: number, body: FlagChange) =>
   request<FeatureFlag>('POST', flagsPath(teamId), { body })
