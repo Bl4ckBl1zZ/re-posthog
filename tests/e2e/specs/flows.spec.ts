@@ -177,6 +177,49 @@ test("a flag is changed, and its history says how", async ({ page, data, shot })
   expect(after.filters.groups[0].rollout_percentage).toBe(60);
 });
 
+test("many flags are tagged, archived and deleted at once, and the page says which were left out", async ({ page, data }) => {
+  test.setTimeout(60_000);
+  const made: Record<string, number> = {};
+  const all = { groups: [{ properties: [], rollout_percentage: 100 }] };
+  for (const key of ["one", "two", "three"]) made[key] = (await ask(data, "POST", "feature_flags/", { key, name: key, active: true, filters: all })).id;
+  await ask(data, "POST", "experiments/", { name: "Runs", feature_flag_key: "in-use", start_date: new Date().toISOString() });
+  const row = (key: string) => page.getByRole("row").filter({ has: page.getByRole("link", { name: key, exact: true }) });
+  const pick = async (...keys: string[]) => {
+    for (const key of keys) await row(key).getByRole("checkbox", { name: "Select this row" }).click();
+  };
+  const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
+  await page.goto(`/project/${data.team.id}/feature_flags`);
+
+  await pick("one", "two");
+  await press("Update tags");
+  const tags = page.getByRole("dialog", { name: "Update tags of 2 flags" });
+  await tags.getByRole("combobox", { name: "Tags" }).fill("spring");
+  await page.keyboard.press("Enter");
+  await tags.getByRole("button", { name: "Update tags" }).click();
+  await expect(page.getByText("Tags of 2 flags updated")).toBeVisible();
+  await expect(tags).toHaveCount(0);
+  for (const key of ["one", "two"]) expect((await ask(data, "GET", `feature_flags/${made[key]}/`)).tags).toEqual(["spring"]);
+  expect((await ask(data, "GET", `feature_flags/${made.three}/`)).tags).toEqual([]);
+
+  await pick("three");
+  await press("Archive selected");
+  await page.getByRole("dialog", { name: "Archive 1 flag?" }).getByRole("button", { name: "Archive", exact: true }).click();
+  await expect(page.getByText("1 flag archived")).toBeVisible();
+  await expect(row("three")).toHaveCount(0);
+  expect(await ask(data, "GET", `feature_flags/${made.three}/`)).toMatchObject({ active: false, archived: true });
+
+  // An experiment that runs needs one of them.
+  await pick("one", "two", "in-use");
+  await press("Delete selected");
+  await page.getByRole("alertdialog", { name: "Delete 3 feature flags?" }).getByRole("button", { name: "Delete", exact: true }).click();
+  const result = page.getByRole("dialog", { name: "2 flags deleted" });
+  await expect(result.getByText("1 flag not changed")).toBeVisible();
+  await expect(result.getByRole("listitem")).toHaveText(/^in-use .*running experiment/);
+  await result.getByRole("button", { name: "Undo" }).click();
+  await expect(result).toHaveCount(0);
+  for (const key of ["one", "two", "in-use"]) await expect(row(key)).toBeVisible();
+});
+
 test("the persons of a list join a cohort that exists", async ({ page, data }) => {
   test.setTimeout(90_000);
   await data.shop(12);
