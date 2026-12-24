@@ -2,8 +2,9 @@ import { screen, waitFor } from '@testing-library/react'
 import { expect, test } from 'vitest'
 
 import { safeNext } from '@/features/auth/routes'
+import { starting } from '@/features/settings/mock'
 import { renderApp } from '@/testing/render'
-import { TEST_PASSWORD } from '@/testing/world'
+import { setLevel, TEST_PASSWORD } from '@/testing/world'
 
 const heading = (name: string) => screen.findByRole('heading', { level: 1, name })
 
@@ -13,10 +14,29 @@ test('opens the project used last', async () => {
   expect(router.state.location.pathname).toBe('/project/1/home')
 })
 
-test('a project without events starts with how to send them', async () => {
+test('a project without events starts with the first steps, on the whole screen', async () => {
   const { router } = renderApp('/project/2')
-  await heading('Install and token')
+  await heading('Which products would you like to use?')
+  expect(router.state.location.pathname).toBe('/project/2/onboarding')
+  expect(screen.queryByRole('navigation', { name: 'Main' })).toBeNull()
+  // There is a way to another project.
+  expect(screen.getAllByRole('button', { name: /Change project/ })).toHaveLength(1)
+})
+
+test('members, who cannot take the first steps, see how to send events', async () => {
+  const { router } = renderApp('/project/2', (world) => setLevel(world, 1))
+  await heading('Settings - General')
   expect(router.state.location.pathname).toBe('/project/2/settings/install')
+})
+
+test('first steps that were skipped do not come again', async () => {
+  const { router } = renderApp('/project/2', (world) => {
+    starting(world).environment = { settings: { onboarding_done: true } }
+  })
+  await heading('Home')
+  expect(router.state.location.pathname).toBe('/project/2/home')
+  // What is left is in the sidebar.
+  expect(await screen.findByRole('button', { name: /^Quick start/ })).toBeTruthy()
 })
 
 test('a server without accounts asks to be set up', async () => {

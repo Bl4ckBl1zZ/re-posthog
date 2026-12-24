@@ -2,10 +2,13 @@ import type { QueryClient } from '@tanstack/react-query'
 import { createRootRouteWithContext, createRoute, lazyRouteComponent, notFound, redirect } from '@tanstack/react-router'
 
 import { ApiError } from '@/api/request'
-import { type Me, meQuery, preflightQuery, setCurrentTeam } from '@/features/auth/api'
+import { LEVELS, type Me, meQuery, preflightQuery, setCurrentTeam } from '@/features/auth/api'
+import { homeQuery } from '@/features/dashboards/api'
 import { environmentQuery } from '@/features/settings/api'
 
-import { findRedirect } from './redirects'
+import { inProject } from './place'
+import { homePath, readPrefs } from './prefs'
+import { findRedirect, withOldSearch } from './redirects'
 import { NotFound, NotFoundPage, RootLayout } from './root'
 import { adoptTheme } from './theme'
 
@@ -94,16 +97,24 @@ function currentTeam(me: Me) {
   return (me.team && findTeam(me, me.team.id)) ?? me.organization?.teams[0]
 }
 
-/** The first page of a project: how to send events, until the first one has arrived. */
+/** The first page of a project: the first steps, until somebody has done or skipped them or an event has arrived. */
 export const projectStartRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: '/',
-  beforeLoad: async ({ context: { queryClient }, params }) => {
+  beforeLoad: async ({ context: { queryClient, organization }, params }) => {
     // The dashboards open as well if this cannot be read.
     const environment = await queryClient.fetchQuery(environmentQuery(Number(params.teamId))).catch(() => undefined)
-    throw environment?.ingested_event === false
-      ? redirect({ to: '/project/$teamId/settings/install', params })
-      : redirect({ to: '/project/$teamId/home', params })
+    const teamId = Number(params.teamId)
+    if (environment?.ingested_event === false && environment.settings.onboarding_done !== true) {
+      const project = organization.projects.find(({ environments }) => environments.some(({ id }) => id === teamId))
+      // Only administrators can take the steps. The others see how to send events.
+      const mayTake = (project?.effective_membership_level ?? 0) >= LEVELS.admin
+      throw redirect({ to: mayTake ? '/project/$teamId/onboarding' : '/project/$teamId/settings/install', params })
+    }
+    // Each person can choose another page for "Home".
+    const prefs = readPrefs(queryClient.getQueryData(meQuery.queryKey))
+    const home = prefs.home === 'dashboard' ? await queryClient.fetchQuery(homeQuery(teamId)).catch(() => undefined) : undefined
+    throw redirect({ href: inProject(teamId, homePath(prefs, home?.primary_dashboard)), replace: true })
   },
 })
 
@@ -113,7 +124,7 @@ export const unknownPageRoute = createRoute({
   path: '/$',
   beforeLoad: ({ params: { teamId, _splat = '' }, location }) => {
     const target = findRedirect(_splat)
-    if (target !== undefined) throw redirect({ href: `/project/${teamId}/${target}${location.searchStr}`, replace: true })
+    if (target !== undefined) throw redirect({ href: `/project/${teamId}/${withOldSearch(target, location.searchStr, location.hash)}`, replace: true })
   },
   component: NotFound,
 })

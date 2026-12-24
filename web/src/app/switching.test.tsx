@@ -8,7 +8,7 @@ import { sent } from '@/testing/world'
 
 type App = ReturnType<typeof renderApp>
 
-const open = ({ router }: App, teamId: number, section: 'organization' | 'project' | 'server-keys') =>
+const open = ({ router }: App, teamId: number, section: 'organization' | 'web-analytics' | 'server-keys') =>
   act(() => router.navigate({ to: `/project/$teamId/settings/${section}`, params: { teamId } }))
 const nameBox = () => screen.findByLabelText<HTMLInputElement>('Name')
 
@@ -31,19 +31,22 @@ test('going back in history shows and saves the settings of the other organisati
 })
 
 test('what one environment knows is not shown for another', async () => {
-  const app = renderApp('/project/1/settings/project')
-  const urls = () => screen.findByLabelText<HTMLTextAreaElement>('Web addresses of your app')
-  expect((await urls()).value).toBe('https://shop.example.com')
-  await open(app, 3, 'project')
-  await waitFor(async () => expect((await urls()).value).toBe('https://app3.example.com'))
+  const app = renderApp('/project/1/settings/web-analytics')
+  const urls = () => screen.findByRole('list', { name: 'Web addresses of your app' })
+  expect((await urls()).textContent).toContain('https://shop.example.com')
+  await open(app, 3, 'web-analytics')
+  await waitFor(async () => expect((await urls()).textContent).toContain('https://app3.example.com'))
 
   await open(app, 1, 'server-keys')
-  await app.user.click(await screen.findByRole('button', { name: 'New key' }))
-  await app.user.type(await screen.findByLabelText('Name'), 'Checkout{Enter}')
+  await app.user.click(await screen.findByRole('button', { name: 'Create project secret API key' }))
+  await app.user.type(await screen.findByLabelText('Label'), 'Checkout')
+  await app.user.click(screen.getByRole('combobox', { name: 'Preset' }))
+  await app.user.click(await screen.findByRole('option', { name: 'Local feature flag evaluation' }))
+  await app.user.click(screen.getByRole('button', { name: 'Create key' }))
   await app.user.click(await screen.findByRole('button', { name: 'I have copied it' }))
   expect(await screen.findByText('Checkout')).toBeTruthy()
   await open(app, 3, 'server-keys')
-  expect(await screen.findByText('No keys yet')).toBeTruthy()
+  expect(await screen.findByText(/^No .*keys yet$/)).toBeTruthy()
 })
 
 test('what was typed on a page does not follow into another project', async () => {
@@ -117,10 +120,13 @@ test('the project switcher finds projects by name', async () => {
   })
   // One is in the bar for phones, which styles hide.
   await user.click((await screen.findAllByRole('button', { name: /Change project/ }))[0]!)
+  await user.click(await screen.findByRole('menuitem', { name: 'Web shop' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'All 62 projects' }))
+  await screen.findByRole('combobox', { name: 'Search projects' })
   await user.keyboard('number 142')
   await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
   await user.keyboard('{Enter}')
-  await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/project\/142\//))
+  await waitFor(() => expect(router.state.location.pathname).toBe('/project/142/insights'))
 })
 
 test('someone without a project in one organisation can go to another', async () => {

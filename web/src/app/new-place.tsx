@@ -16,14 +16,14 @@ interface NewPlaceProps {
   onOpenChange: (open: boolean) => void
 }
 
-/** To the page with the token of the new environment. */
+/** To the first steps of the new environment. */
 function useOpenNew() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const router = useRouter()
   return async (teamId: number) => {
     await queryClient.fetchQuery({ ...meQuery, staleTime: 0 })
-    await navigate({ to: '/project/$teamId/settings/install', params: { teamId } })
+    await navigate({ to: '/project/$teamId/onboarding', params: { teamId } })
     await router.invalidate()
   }
 }

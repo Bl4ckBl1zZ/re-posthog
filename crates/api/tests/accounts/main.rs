@@ -6,6 +6,7 @@ mod access;
 mod deletion;
 mod endpoints;
 mod faults;
+mod invites;
 mod keys;
 mod login;
 mod organizations;

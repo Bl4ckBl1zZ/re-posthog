@@ -31,6 +31,7 @@ mod change;
 pub mod clock;
 mod crypto;
 mod http;
+mod invites;
 mod keys;
 mod limits;
 mod login;
@@ -253,6 +254,8 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(login::check_reset),
         routes!(login::complete_reset),
         routes!(me::get_me, me::update_me, me::delete_me),
+        routes!(invites::list),
+        routes!(invites::accept, invites::decline),
         routes!(me::request_email_verification),
         routes!(me::verify_email),
         routes!(me::change_email),

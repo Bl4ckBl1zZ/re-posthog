@@ -83,7 +83,7 @@ async fn check_self(accounts: &Accounts, caller: &Caller, id: &str) -> Result<()
     same.map(|_| ()).ok_or(ApiError::NotFound)
 }
 
-async fn session_of(
+pub async fn session_of(
     accounts: &Accounts,
     headers: &HeaderMap,
     id: &str,

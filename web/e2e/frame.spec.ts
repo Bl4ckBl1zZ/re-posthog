@@ -26,7 +26,8 @@ test('go to another page and see where you are', async ({ page, checkPage }) => 
   await page.goto('/')
   await expect(heading(page, 'Home')).toBeVisible()
   await openNavigation(page)
-  const link = page.getByRole('link', { name: 'Persons' })
+  // The page of persons has tabs with this name too.
+  const link = page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Persons', exact: true })
   await expect(link).toBeVisible()
   await checkPage('navigation')
   await link.click()
@@ -38,24 +39,97 @@ test('go to another page and see where you are', async ({ page, checkPage }) => 
 
 test('change environment, project and organisation', async ({ page, checkPage }) => {
   await page.goto('/project/1/insights')
-  const switcher = page.getByRole('button', { name: /Change project/ })
-  await switcher.click()
+  const menu = page.getByRole('button', { name: /Change project/ })
+  const choose = async (group: string, name: string) => {
+    await menu.click()
+    await page.getByRole('menuitem', { name: group, exact: true }).click()
+    await page.getByRole('menuitem', { name, exact: true }).click()
+  }
+  await menu.click()
   await checkPage('switcher')
-  await page.getByRole('option', { name: 'Staging' }).click()
-  await expect(page).toHaveURL(/\/project\/3\//)
-  await expect(switcher).toContainText('Staging')
+  await page.keyboard.press('Escape')
+  // The page stays the same.
+  await choose('Production', 'Staging')
+  await expect(page).toHaveURL(/\/project\/3\/insights$/)
+  await expect(menu).toContainText('Staging')
+  await choose('Web shop', 'Mobile app')
+  await expect(page).toHaveURL(/\/project\/2\/insights$/)
+  await expect(menu).toContainText('Mobile app')
 
-  await switcher.click()
-  await page.getByRole('option', { name: 'Mobile app' }).click()
-  await expect(page).toHaveURL(/\/project\/2\/settings\/install$/)
-
-  await switcher.click()
+  await menu.click()
   // This project has one environment, so there is nothing to choose.
-  await expect(page.getByRole('option', { name: 'Side project' })).toBeVisible()
-  await expect(page.getByText('Environment', { exact: true })).toHaveCount(0)
-  await page.getByRole('option', { name: 'Side project' }).click()
+  await expect(page.getByRole('menuitem', { name: 'Default', exact: true })).toHaveCount(0)
+  await page.getByRole('menuitem', { name: 'Northwind', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Side project' }).click()
   await expect(page).toHaveURL(/\/project\/7\//)
-  await expect(switcher).toContainText('Weather bot')
+  await expect(menu).toContainText('Weather bot')
+})
+
+test('the sidebar can be closed, made wider and arranged', async ({ page, checkPage }) => {
+  test.skip(isNarrow(page), 'It is a drawer on small screens.')
+  await page.goto('/project/1/annotations')
+  const sidebar = page.getByRole('complementary', { name: 'Sidebar' })
+  const width = async () => (await sidebar.boundingBox())?.width ?? 0
+  const edge = page.getByRole('separator', { name: 'Width of the sidebar' })
+  await edge.hover()
+  await page.mouse.down()
+  await page.mouse.move(300, 300)
+  await page.mouse.up()
+  expect(await width()).toBeCloseTo(300, -1)
+
+  for (const name of ['Cohorts', 'SQL', 'Persons']) {
+    await page.getByRole('link', { name, exact: true }).hover()
+    await page.getByRole('button', { name: `Add ${name} to starred` }).click()
+  }
+  const starred = page.getByRole('list', { name: 'Starred' }).getByRole('link')
+  await expect(starred).toHaveText(['Cohorts', 'SQL', 'Persons'])
+  await starred.nth(2).dragTo(starred.nth(0))
+  await expect(starred).toHaveText(['Persons', 'Cohorts', 'SQL'])
+  await checkPage('sidebar-starred')
+
+  await page.keyboard.press('ControlOrMeta+b')
+  expect(await width()).toBeLessThan(60)
+  await checkPage('sidebar-closed')
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Open the sidebar' })).toBeVisible()
+  await page.getByRole('button', { name: 'Apps' }).click()
+  await expect(page.getByRole('group', { name: 'Contents of the sidebar' })).toBeVisible()
+  await page.locator('main').click()
+  await expect(page.getByRole('group', { name: 'Contents of the sidebar' })).toHaveCount(0)
+})
+
+test('files are dragged into folders', async ({ page, checkPage }) => {
+  await page.goto('/project/1/annotations')
+  await openNavigation(page)
+  await page.getByRole('button', { name: 'Files', exact: true }).first().click()
+  const files = page.getByRole('list', { name: 'Files' })
+  await files.getByRole('button', { name: 'Growth', exact: true }).click()
+  await expect(files.getByRole('link', { name: 'Shop overview' })).toBeVisible()
+  await checkPage('files')
+  if (isNarrow(page)) return
+  await files.getByRole('link', { name: 'Shop overview' }).dragTo(files.getByRole('button', { name: 'Launch', exact: true }))
+  await expect(page.getByText('1 item moved to Launch')).toBeVisible()
+  await expect(files.getByRole('link', { name: 'Shop overview' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Undo' }).click()
+  await expect(files.getByRole('link', { name: 'Shop overview' })).toBeVisible()
+  await files.getByRole('button', { name: 'Growth', exact: true }).click({ button: 'right' })
+  await expect(page.getByRole('menuitem', { name: 'Rename' })).toBeVisible()
+  await checkPage('files-menu')
+})
+
+test('customise the sidebar and choose the home page', async ({ page, checkPage }) => {
+  await page.goto('/project/1/annotations')
+  await openNavigation(page)
+  await page.getByRole('link', { name: 'Home' }).hover()
+  await page.getByRole('button', { name: 'Customise sidebar' }).click()
+  await expect(page.getByRole('dialog', { name: 'Customise sidebar' })).toBeVisible()
+  await checkPage('customise-sidebar')
+})
+
+test('notifications', async ({ page, checkPage }) => {
+  await page.goto('/project/1/settings/notifications')
+  await expect(heading(page, 'Notifications')).toBeVisible()
+  await checkPage('settings-notifications')
 })
 
 test('a link into another organisation works', async ({ page }) => {
@@ -88,11 +162,10 @@ test('command palette', async ({ page, checkPage }) => {
   await page.keyboard.press('ControlOrMeta+k')
   await expect(page.getByRole('option', { name: 'Persons' })).toBeVisible()
   await checkPage('palette')
-  await page.keyboard.type('two factor')
-  await expect(page.getByRole('option')).toHaveCount(2)
-  await page.keyboard.press('ArrowDown')
-  await page.keyboard.press('Enter')
-  await expect(heading(page, 'Sign-in and sessions')).toBeVisible()
+  await page.keyboard.type('web sessions')
+  await page.getByRole('option', { name: /^Web sessions/ }).click()
+  await expect(page).toHaveURL(/\/settings\/account#login-sessions$/)
+  await expect(heading(page, 'Settings - Profile')).toBeVisible()
   await page.keyboard.press('ControlOrMeta+k')
   await expect(page.getByRole('combobox')).toBeFocused()
   await page.keyboard.type('zzz')
@@ -106,6 +179,7 @@ test('theme is kept', async ({ page, checkPage }, { project }) => {
   await page.goto('/project/1/dashboard')
   await openNavigation(page)
   await page.getByRole('button', { name: /Account/ }).click()
+  await page.getByRole('menuitem', { name: 'Theme' }).click()
   await checkPage('account-menu')
   await page.getByRole('menuitemradio', { name: other }).click()
   const scheme = () => page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)
@@ -126,8 +200,10 @@ test('sign out', async ({ page }) => {
 
 test('a session that ends in the middle asks over the page, also over a dialog', async ({ page, world, checkPage }) => {
   await page.goto('/project/1/settings/api-keys')
-  await page.getByRole('button', { name: 'New key' }).click()
-  await page.getByLabel('Name').fill('Nightly import')
+  await page.getByRole('button', { name: 'Create personal API key' }).click()
+  await page.getByLabel('Label', { exact: true }).fill('Nightly import')
+  await page.getByRole('combobox', { name: 'Preset' }).click()
+  await page.getByRole('option', { name: 'Performing analytics queries' }).click()
   world.signedIn = false
   await page.getByRole('button', { name: 'Create key' }).click()
   const again = page.getByRole('dialog', { name: 'Sign in again' })
@@ -139,7 +215,7 @@ test('a session that ends in the middle asks over the page, also over a dialog',
   await expect(again).toHaveCount(0)
   await expect(page.getByText(/value_shown_once/)).toBeVisible()
   await page.getByRole('button', { name: 'I have copied it' }).click()
-  await expect(page.getByRole('cell', { name: 'Nightly import', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Nightly import', exact: true })).toBeVisible()
 })
 
 test('pointing at links writes nothing', async ({ page, world }) => {
@@ -154,7 +230,7 @@ test('pointing at links writes nothing', async ({ page, world }) => {
   await known
   await openNavigation(page)
   world.requests = []
-  for (const name of ['Persons', 'Cohorts', 'Settings']) await page.getByRole('link', { name }).hover()
+  for (const name of ['Persons', 'Cohorts', 'Settings']) await page.getByRole('link', { name, exact: true }).hover()
   await page.clock.runFor(1000)
   await page.waitForTimeout(300)
   expect(world.requests.filter(({ method }) => method !== 'GET')).toEqual([])
@@ -170,12 +246,14 @@ test('many projects with long names', async ({ page, world, checkPage }) => {
   }
   await page.goto('/project/1/insights')
   await page.getByRole('button', { name: /Change project/ }).click()
+  await page.getByRole('menuitem', { name: 'Web shop' }).click()
+  await page.getByRole('menuitem', { name: 'All 62 projects' }).click()
   await expect(page.getByRole('combobox', { name: 'Search projects' })).toBeFocused()
   await checkPage('switcher-many')
   await page.keyboard.type('number 142')
   await expect(page.getByRole('option')).toHaveCount(1)
   await page.keyboard.press('Enter')
-  await expect(page).toHaveURL(/\/project\/142\//)
+  await expect(page).toHaveURL(/\/project\/142\/insights$/)
 })
 
 test('the keyboard can skip the navigation', async ({ page }) => {

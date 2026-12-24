@@ -1640,3 +1640,305 @@ async fn looks_of_dashboards() {
     let answer = api.send(Some(&auth), "DELETE", &foreign, Value::Null).await;
     assert_eq!(answer.0, 404);
 }
+
+fn thing(kind: &str, id: &Value) -> Value {
+    let id = id.as_str().map_or_else(|| id.to_string(), str::to_owned);
+    json!({"type": kind, "ref": id, "name": "Old name", "href": format!("{kind}/{id}")})
+}
+
+#[tokio::test]
+async fn all_tags_of_a_project() {
+    let api = Api::start().await;
+    assert_eq!(api.ok("GET", "tags/", Value::Null).await, json!([]));
+    let insight = json!({"name": "a", "query": trends(), "tags": ["growth", "web"]});
+    api.ok("POST", "insights/", insight).await;
+    let dashboard = json!({"name": "b", "tags": ["growth", "board"]});
+    api.ok("POST", "dashboards/", dashboard).await;
+    let gone = json!({"name": "c", "tags": ["gone"]});
+    let gone = api.ok("POST", "dashboards/", gone).await;
+    api.ok("DELETE", &format!("dashboards/{}/", gone["id"]), Value::Null)
+        .await;
+    for (tag, project) in [
+        ("Signup", api.team.project_id),
+        ("elsewhere", api.foreign.project_id),
+    ] {
+        sqlx::query("INSERT INTO event_definitions (project_id, name, tags) VALUES ($1, 'x', $2)")
+            .bind(project)
+            .bind(vec![tag])
+            .execute(&api.context.postgres)
+            .await
+            .unwrap();
+    }
+    let tags = api.ok("GET", "tags/", Value::Null).await;
+    assert_eq!(tags, json!(["board", "growth", "Signup", "web"]));
+
+    let path = format!("/api/projects/{}/tags/", api.team.id);
+    assert_eq!(api.send(None, "GET", &path, Value::Null).await.0, 401);
+    let stranger = format!("Test {}", api.foreign.id);
+    let refused = api.send(Some(&stranger), "GET", &path, Value::Null).await.0;
+    assert!([403, 404].contains(&refused), "{refused}");
+}
+
+#[tokio::test]
+async fn starred_and_recent_things() {
+    let api = Api::start().await;
+    let insight = api.insight("Sign-ups").await;
+    let dashboard = api.ok("POST", "dashboards/", json!({"name": "Plans"})).await;
+    let page = json!({"type": "page", "ref": "sql", "name": "SQL", "href": "sql"});
+    let things = [
+        page.clone(),
+        thing("insight", &insight["short_id"]),
+        thing("dashboard", &dashboard["id"]),
+    ];
+    let mut ids = Vec::new();
+    for thing in &things {
+        ids.push(api.ok("POST", "starred/", thing.clone()).await["id"].clone());
+        // Again changes nothing.
+        let again = api.ok("POST", "starred/", thing.clone()).await;
+        assert_eq!(&again["id"], ids.last().unwrap());
+        api.ok("POST", "recent/", thing.clone()).await;
+    }
+    let starred = api.ok("GET", "starred/", Value::Null).await;
+    assert_eq!(names(&starred), ["SQL", "Sign-ups", "Plans"], "names of now");
+    let recent = api.ok("GET", "recent/", Value::Null).await;
+    assert_eq!(names(&recent), ["Plans", "Sign-ups", "SQL"]);
+    api.ok("POST", "recent/", page).await;
+    let recent = api.ok("GET", "recent/", Value::Null).await;
+    assert_eq!(names(&recent), ["SQL", "Plans", "Sign-ups"]);
+
+    let order = json!({"order": [ids[2], ids[0]]});
+    api.ok("PATCH", "starred/", order).await;
+    let starred = api.ok("GET", "starred/", Value::Null).await;
+    assert_eq!(names(&starred), ["Plans", "SQL", "Sign-ups"]);
+
+    // What is deleted is not shown any more.
+    let path = format!("dashboards/{}/", dashboard["id"]);
+    api.ok("DELETE", &path, Value::Null).await;
+    api.ok("DELETE", &format!("starred/{}/", ids[0]), Value::Null).await;
+    let starred = api.ok("GET", "starred/", Value::Null).await;
+    assert_eq!(names(&starred), ["Sign-ups"]);
+    let recent = api.ok("GET", "recent/", Value::Null).await;
+    assert_eq!(names(&recent), ["SQL", "Sign-ups"]);
+
+    for bad in [
+        json!({"type": "page", "name": "x", "href": "x"}),
+        json!({"type": "page", "ref": "x", "name": "x", "href": "https://example.com"}),
+        json!({"type": "page", "ref": "x", "name": "x", "href": "//example.com"}),
+    ] {
+        assert_eq!(api.call("POST", "starred/", bad).await.0, 400);
+    }
+    let auth = format!("Test {}", api.foreign.id);
+    let path = format!("/api/projects/{}/starred/{}/", api.foreign.id, ids[1]);
+    let foreign = api.send(Some(&auth), "DELETE", &path, Value::Null).await;
+    assert_eq!(foreign.0, 404);
+}
+
+#[tokio::test]
+async fn deleted_surveys_and_exports_are_nowhere() {
+    let api = Api::start().await;
+    let mut kept = Vec::new();
+    for (kind, sql) in [
+        (
+            "survey",
+            "INSERT INTO surveys (id, team_id, name)
+             VALUES (gen_random_uuid(), $1, $2) RETURNING id::text",
+        ),
+        (
+            "batch_export",
+            "INSERT INTO batch_exports
+                 (team_id, name, interval, format, bucket, region, credentials, exported_until)
+             VALUES ($1, $2, 'day', 'parquet', 'b', 'r', '', now()) RETURNING id::text",
+        ),
+    ] {
+        for name in ["Why cart", "Old cart"] {
+            let id: String = sqlx::query_scalar(sql)
+                .bind(api.team.id)
+                .bind(name)
+                .fetch_one(&api.context.postgres)
+                .await
+                .unwrap();
+            let thing = thing(kind, &json!(id));
+            api.ok("POST", "starred/", thing.clone()).await;
+            api.ok("POST", "recent/", thing).await;
+            kept.push((kind, id));
+        }
+    }
+    let shown = async |path: &str| {
+        let list = api.ok("GET", path, Value::Null).await;
+        let rows = list["results"].as_array().unwrap().iter();
+        // The search has the name among other fields.
+        let name = |row: &Value| {
+            let name = row["name"].as_str();
+            name.or(row["extra_fields"]["name"].as_str()).map(str::to_owned)
+        };
+        let mut rows: Vec<String> = rows.filter_map(name).collect();
+        rows.sort();
+        rows
+    };
+    let folder = "folders/entries/?folder=Unfiled/Surveys";
+    for path in ["search/?q=cart", "starred/", "recent/"] {
+        let all = ["Old cart", "Old cart", "Why cart", "Why cart"];
+        assert_eq!(shown(path).await, all, "{path}");
+    }
+    // Exports are in no folder.
+    assert_eq!(shown(folder).await, ["Old cart", "Why cart"]);
+
+    for table in ["surveys", "batch_exports"] {
+        let sql = format!(
+            "UPDATE {table} SET deleted_at = now() WHERE team_id = $1 AND name = 'Old cart'"
+        );
+        let gone = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(api.team.id);
+        assert_eq!(gone.execute(&api.context.postgres).await.unwrap().rows_affected(), 1);
+    }
+    for path in ["search/?q=cart", "starred/", "recent/"] {
+        assert_eq!(shown(path).await, ["Why cart", "Why cart"], "{path}");
+    }
+    assert_eq!(shown(folder).await, ["Why cart"]);
+    // Nor can one be moved.
+    let (kind, id) = &kept[1];
+    let body = json!({"items": [{"type": kind, "ref": id}], "folder": "Growth"});
+    let moved = api.ok("POST", "folders/move/", body).await;
+    assert_eq!(moved["moved"], json!([]));
+}
+
+#[tokio::test]
+async fn folders_hold_things() {
+    let api = Api::start().await;
+    let insight = api.insight("Sign-ups").await;
+    let other = api.insight("Orders").await;
+    let dashboard = api.ok("POST", "dashboards/", json!({"name": "Plans"})).await;
+    let short = insight["short_id"].clone();
+    let entries = async |query: &str| {
+        let path = format!("folders/entries/?{query}");
+        api.ok("GET", &path, Value::Null).await
+    };
+    let unfiled = entries("folder=Unfiled/Insights").await;
+    assert_eq!(names(&unfiled), ["Orders", "Sign-ups"]);
+
+    api.ok("POST", "folders/", json!({"path": " Growth / Launch "})).await;
+    let twice = api.call("POST", "folders/", json!({"path": "Growth"})).await;
+    assert_eq!(twice.0, 400, "a folder brings those above it");
+    // By the number too, which pages of insights know.
+    let items = json!([
+        {"type": "insight", "ref": insight["id"].to_string()},
+        {"type": "dashboard", "ref": dashboard["id"].to_string()},
+    ]);
+    let moved = json!({"items": items, "folder": "Growth/Launch"});
+    let moved = api.ok("POST", "folders/move/", moved).await;
+    let expected = json!({"type": "insight", "ref": short, "from": "Unfiled/Insights"});
+    assert!(moved["moved"].as_array().unwrap().contains(&expected), "{moved}");
+    let inside = entries("folder=Growth/Launch").await;
+    assert_eq!(names(&inside), ["Plans", "Sign-ups"]);
+    assert_eq!(names(&entries("folder=Growth").await), [""; 0]);
+    let place = format!("folders/of/?type=insight&ref={}", short.as_str().unwrap());
+    let place = api.ok("GET", &place, Value::Null).await;
+    assert_eq!(place["folder"], "Growth/Launch");
+
+    // A star of a folder goes with it.
+    let star = json!({"type": "folder", "ref": "Growth/Launch", "name": "Launch", "href": ""});
+    api.ok("POST", "starred/", star).await;
+    let rename = json!({"path": "Growth", "to": "Marketing"});
+    api.ok("PATCH", "folders/", rename).await;
+    let all = api.ok("GET", "folders/", Value::Null).await;
+    let all = all["results"].as_array().unwrap();
+    assert_eq!(all[..2], [json!("Marketing"), json!("Marketing/Launch")]);
+    let starred = api.ok("GET", "starred/", Value::Null).await;
+    assert_eq!(starred["results"][0]["ref"], "Marketing/Launch");
+    let place = json!({"path": "Marketing", "to": "Marketing/Launch/Deep"});
+    assert_eq!(api.call("PATCH", "folders/", place).await.0, 400);
+    let place = json!({"path": "Unfiled/Insights", "to": "Mine"});
+    assert_eq!(api.call("PATCH", "folders/", place).await.0, 400);
+
+    let link = json!({"type": "insight", "ref": other["short_id"], "folder": "Marketing"});
+    let link = api.ok("POST", "folders/shortcuts/", link).await;
+    let inside = entries("folder=Marketing").await;
+    assert_eq!(names(&inside), ["Orders"]);
+    assert_eq!(inside["results"][0]["shortcut"], link["id"]);
+    let found = entries("search=orders").await;
+    assert_eq!(names(&found), ["Orders", "Orders"], "itself and the shortcut");
+    assert_eq!(names(&entries("type=dashboard&mine=true").await), ["Plans"]);
+
+    // The search knows folders too.
+    let found = api.ok("GET", "search/?folder=launch", Value::Null).await;
+    assert_eq!(found["results"].as_array().unwrap().len(), 2, "{found}");
+
+    let gone = json!({"path": "Marketing/Launch"});
+    let gone = api.ok("POST", "folders/delete/", gone).await;
+    assert_eq!(gone["folders"], json!(["Marketing/Launch"]));
+    assert_eq!(gone["moved"].as_array().unwrap().len(), 2);
+    let inside = entries("folder=Marketing").await;
+    assert_eq!(names(&inside), ["Orders", "Plans", "Sign-ups"]);
+    let path = format!("folders/shortcuts/{}/", link["id"]);
+    api.ok("DELETE", &path, Value::Null).await;
+
+    let auth = format!("Test {}", api.foreign.id);
+    let path = format!("/api/projects/{}/folders/", api.foreign.id);
+    let (_, foreign) = api.send(Some(&auth), "GET", &path, Value::Null).await;
+    assert_eq!(foreign["results"][0], "Unfiled");
+    let path = format!("/api/projects/{}/folders/move/", api.foreign.id);
+    let body = json!({"items": [{"type": "insight", "ref": short}], "folder": "Theirs"});
+    let (_, moved) = api.send(Some(&auth), "POST", &path, body).await;
+    assert_eq!(moved["moved"], json!([]));
+}
+
+#[tokio::test]
+async fn the_search_has_filters() {
+    let api = Api::start().await;
+    api.insight("Weekly revenue").await;
+    api.insight("Weekly revenue, old").await;
+    let plan = json!({"name": "Revenue", "description": "weekly"});
+    api.ok("POST", "dashboards/", plan).await;
+    sqlx::query("INSERT INTO cohorts (project_id, name) VALUES ($1, 'Weekly revenue people')")
+        .bind(api.team.project_id)
+        .execute(&api.context.postgres)
+        .await
+        .unwrap();
+    let found = async |query: &str| {
+        let found = api.ok("GET", &format!("search/?{query}"), Value::Null).await;
+        let results = found["results"].as_array().unwrap().iter();
+        let names = results.map(|hit| hit["extra_fields"]["name"].as_str().unwrap().to_owned());
+        let mut names: Vec<_> = names.collect();
+        names.sort();
+        names
+    };
+    let all = ["Revenue", "Weekly revenue", "Weekly revenue people", "Weekly revenue, old"];
+    assert_eq!(found("q=revenue+weekly").await, all, "words in any order");
+    assert_eq!(found("q=revenue&not_q=old").await, all[..3]);
+    assert_eq!(found("q=revenue&entities=insight").await, [all[1], all[3]]);
+    assert_eq!(found("q=revenue&not_entities=insight").await, [all[0], all[2]]);
+    // User 1 has made all but the cohort.
+    assert_eq!(found("created_by=me").await, [all[0], all[1], all[3]]);
+    assert_eq!(found("created_by=user1@").await, [all[0], all[1], all[3]]);
+    assert_eq!(found("q=revenue&not_created_by=me").await, [all[2]]);
+    assert_eq!(found("name=weekly&not_name=old").await, all[1..3]);
+    assert_eq!(found("folder=Dashboards").await, [all[0]]);
+    assert_eq!(found("q=revenue&not_folder=Unfiled").await, [""; 0]);
+    assert_eq!(found("q=revenue&entities=insight&limit=1").await.len(), 1);
+}
+
+#[tokio::test]
+async fn reminders_are_those_of_the_person() {
+    let api = Api::start().await;
+    let time = "2036-01-04T09:00:00Z";
+    let body = json!({"title": " Look at churn ", "next_at": time, "frequency": "weekly"});
+    let made = api.ok("POST", "reminders/", body).await;
+    assert_eq!((&made["title"], &made["frequency"]), (&json!("Look at churn"), &json!("weekly")));
+    let path = format!("reminders/{}/", made["id"]);
+    let changed = api.ok("PATCH", &path, json!({"frequency": "once"})).await;
+    assert_eq!((&changed["title"], &changed["frequency"]), (&made["title"], &json!("once")));
+    for bad in [
+        json!({"title": "x"}),
+        json!({"next_at": time}),
+        json!({"title": "x", "next_at": "2020-01-01T00:00:00Z"}),
+        json!({"title": "x", "next_at": time, "frequency": "hourly"}),
+    ] {
+        assert_eq!(api.call("POST", "reminders/", bad).await.0, 400);
+    }
+    let auth = format!("Test {}", api.foreign.id);
+    let foreign = format!("/api/projects/{}/{path}", api.foreign.id);
+    let foreign = api.send(Some(&auth), "DELETE", &foreign, Value::Null).await;
+    assert_eq!(foreign.0, 404);
+    api.ok("DELETE", &path, Value::Null).await;
+    let left = api.ok("GET", "reminders/", Value::Null).await;
+    assert_eq!(left["results"], json!([]));
+}

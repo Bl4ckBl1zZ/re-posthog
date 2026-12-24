@@ -19,7 +19,7 @@ test('two quick clicks make one project', async () => {
     button.click()
     button.click()
   })
-  await screen.findByRole('heading', { level: 1, name: 'Install and token' })
+  await screen.findByRole('heading', { level: 1, name: 'Which products would you like to use?' })
   expect(world.requests.filter(({ method, path }) => method === 'POST' && path.endsWith('/projects/'))).toHaveLength(1)
 })
 
@@ -39,7 +39,7 @@ test('a form can be sent again after an error', async () => {
 
 test('the same values can be sent again after an error', async () => {
   const { user, world } = renderApp('/project/1/settings/account')
-  await screen.findByLabelText('Name')
+  await user.type(await screen.findByLabelText('Name'), ' Jr')
   world.intercept = ({ method }) => (method === 'PATCH' ? fail(500, 'error', 'It went wrong.') : undefined)
   await user.click(screen.getByRole('button', { name: 'Save changes' }))
   await screen.findByText('It went wrong.')
@@ -50,7 +50,7 @@ test('the same values can be sent again after an error', async () => {
 
 test('a button that is busy cannot be clicked', async () => {
   const { user, world } = renderApp('/project/1/settings/account')
-  await screen.findByLabelText('Name')
+  await user.type(await screen.findByLabelText('Name'), ' Jr')
   world.intercept = () => new Promise<Response>(() => undefined)
   await user.click(screen.getByRole('button', { name: 'Save changes' }))
   const button = screen.getByRole('button', { name: 'Save changes' })
@@ -83,8 +83,11 @@ test('without a connection it says so, and nothing is sent later', async () => {
   await screen.findByText('Nightly export')
   act(() => onlineManager.setOnline(false))
   vi.stubGlobal('fetch', () => Promise.reject(new TypeError('Failed to fetch')))
-  await user.click(screen.getByRole('button', { name: 'New key' }))
-  await user.type(await screen.findByLabelText('Name'), 'Offline{Enter}')
+  await user.click(screen.getByRole('button', { name: 'Create personal API key' }))
+  await user.type(await screen.findByLabelText('Label'), 'Offline')
+  await user.click(screen.getByRole('combobox', { name: 'Preset' }))
+  await user.click(await screen.findByRole('option', { name: 'Performing analytics queries' }))
+  await user.click(screen.getByRole('button', { name: 'Create key' }))
   expect(await screen.findByText(/cannot be reached/)).toBeTruthy()
   expect(sent(world, 'POST', KEYS)).toEqual([])
 })
