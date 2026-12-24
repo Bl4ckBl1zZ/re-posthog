@@ -47,16 +47,35 @@ leaves the tag, and so does the endpoint of the editor. A prompt that is contain
 and neither it nor its label can go away as long as the newest version of a prompt, or one with a label, needs it.
 
 ## MCP server
-`/mcp`, streamable HTTP without sessions, with a personal API key as `Authorization: Bearer`. A tool is a request to
-our own API with that key (`mcp.rs`), so rights and scopes are those of the endpoint. The list of tools has only
-those that the key has a scope for. Cookies do not count.
+`/mcp` is all that an assistant needs: it signs in with OAuth ([oauth.md](oauth.md)), or sends a personal API key as
+`Authorization: Bearer`. A tool is a request to our own API with that token (`mcp/call.rs`), so rights and scopes are
+those of the endpoint. Cookies do not count.
 
-Names and arguments are those of PostHog's own server where it has the same tool, so `query-trends` takes the fields
-of a `TrendsQuery` as its arguments, and `event-definition-update` the name of the event. There are no sessions, so
-there is no `switch-project`: each tool has a `project_id`, which can be left out if the key sees one project only.
-Tools of ours: `query-run`, `query-llm-event`, `event-definitions-list`, `properties-list`.
+It speaks MCP 2026-07-28, where each message stands for itself (`mcp/protocol.rs`), and to clients that begin with
+`initialize` 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05. **Nothing is kept between two messages**, for neither.
+So there is no `switch-project`. The project of a call is the first of these: its `project_id`, the one of the address,
+the one chosen when the app was connected, the only one there is. Otherwise the error lists them.
 
-To add a tool, add it to `TOOLS` in `mcp/tools.rs`: name, scope, method, path, description and arguments.
+| Address | |
+|---|---|
+| `/mcp` | About 30 tools that are used most, and `exec`, which finds, explains and calls all others |
+| `?tools=all` | Every tool by its own name. Many assistants cannot take so many |
+| `?tools=a,b` or `?features=flags,surveys` | Only these |
+| `?readonly=true` | None that changes anything |
+| `?project_id=1` | The project to use if a call names none |
+
+Names and arguments are PostHog's where it has the same tool; [compat/mcp.md](compat/mcp.md) has all of them. Most
+arguments come from the description of the API when the server starts (`mcp/catalogue.rs`), so a new field of an
+endpoint is there by itself. What PostHog calls by another address is translated in `crates/api/src/compat`, which
+steps in only where no endpoint answers.
+
+- **Dangerous tools** are marked as such. Of a client that can ask its user, the server wants a confirmation first
+  (`input_required`). The sealed note in it counts for the same person, tool, project and arguments, for 10 minutes.
+- **A slow call** becomes a stream after 2 seconds, with progress. Closing it stops the query in ClickHouse. A change
+  that has begun is finished.
+- Roots, sampling, logging and HTTP+SSE are not there: they are deprecated.
+
+To add a tool, add it to `MORE` in `mcp/more.rs`, or to `TOOLS` in `mcp/tools.rs` if it needs arguments of its own.
 
 ## Not there
 - Evaluations: judging answers by rules or by a model, and the pages for their results

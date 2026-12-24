@@ -151,7 +151,11 @@ All of these give an error that says so, with its position:
   so a query on `events` is faster if a time is enough.
 - `person` and `person_id` of a recording are whose distinct id it has, found in the events from 3 days before to
   3 days after the range. Filter by time.
-- These tables do not exist: `log_entries`, `heatmaps`, `query_log`, `system.*`, and those of the data warehouse.
+- These tables do not exist: `log_entries`, `heatmaps`, `query_log`, and those of the data warehouse.
+- `system.insights`, `system.feature_flags` and 23 more (`crates/query/src/system.rs`) have what people made in the
+  project, and `system.information_schema.tables` and `.columns` all names. They are in Postgres: their rows are read
+  first and sent along. So they work only at `/query/`, not in saved insights or in the check of the editor, need the
+  scope of the thing itself, leave out what is deleted, and fail if the named columns are more than about 40 kB.
 - The revenue columns of sessions do not exist.
 - The property filter `element` has `text`, `href`, `tag_name` and `selector`. Selectors can have tags,
   classes, ids, attributes, `:nth-child(2)`, `:nth-of-type(2)`, `>`, spaces and commas.
@@ -199,7 +203,7 @@ them, and so do we.
 | Made-up columns or tables in a test of PostHog's web app | 18 | An error that says what to write |
 | SQL for ClickHouse itself, or half a query | 9 | An error with the place |
 | Needed something that is there now: `issue_id`, `$virt_...` as columns, `posthog.ai_events`, `argMinMerge` and `person` of a recording, `raw_cohort_people`, `last_seen_at` of persons | 11 | |
-| `system.*`: tables of PostHog's own database, such as flags, issues and accounts | 7 | An error: the API has them |
+| `system.*`: tables of PostHog's own database, such as flags, issues and accounts | 7 | Some work at `/query/`, see above. A saved insight gets an error |
 
 What people save is in `crates/query/tests/saved_insights.txt`, which a test runs.
 
