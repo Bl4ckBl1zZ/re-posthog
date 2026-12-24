@@ -1,16 +1,21 @@
 import { Plus, X } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { type ReactNode, useState } from 'react'
 
 import { Button, IconButton } from '@/components/button'
 import { Input } from '@/components/field'
 import { Menu, MenuItem } from '@/components/menu'
 import { Select } from '@/components/select'
 import { Switch } from '@/components/switch'
-import { Drawing, Goals, NumberBox, Setting } from '@/features/insights/parts'
+import { Tabs } from '@/components/tabs'
+import { Drawing, Goals, NumberBox } from '@/features/insights/parts'
 
 import { type Choice, isNumeric, isTime, type Rows, toLabel } from './chart-data'
+import { BOX_PARTS, boxColumns, type BoxPart, GRADIENTS, heatColumns, pointColumns, settingOf } from './charts/data'
+import { DECREASE, INCREASE } from './charts/MetricChart'
+import { typeName } from './grid'
 import {
   type AxisSettings,
+  type BoxSettings,
   bytecodeOf,
   type ChartLook,
   colorLook,
@@ -18,10 +23,14 @@ import {
   type Condition,
   CONDITIONS,
   type Formatting,
+  type HeatSettings,
+  type MetricSettings,
   PALETTE,
+  type PieSettings,
   record,
   records,
   type Rule,
+  type ScatterSettings,
   settingsOf,
   type StoredGoal,
   type TableLook,
@@ -29,27 +38,27 @@ import {
   type ValueLook,
   valueKey,
 } from './looks'
-import type { Display, StoredLooks } from './node'
+import type { ChartSettings, Display, StoredLooks } from './node'
 
 const COLORS = ['Blue', 'Orange', 'Teal', 'Yellow', 'Pink', 'Green', 'Purple', 'Red']
 /** Soft ones, behind text. */
 const CELL_COLORS = { Red: '#ffadad', Orange: '#ffd6a5', Yellow: '#fdffb6', Green: '#c1fba4', Blue: '#a0c4ff', Purple: '#bdb2ff' }
 
 const KINDS = [
-  { value: 'auto', label: 'As the chart' },
+  { value: 'auto', label: 'Auto' },
   { value: 'line', label: 'Line' },
+  { value: 'bar', label: 'Bar' },
   { value: 'area', label: 'Area' },
-  { value: 'bar', label: 'Bars' },
 ] as const
 const SIDES = [
-  { value: 'left', label: 'Left axis' },
-  { value: 'right', label: 'Right axis' },
+  { value: 'left', label: 'Left' },
+  { value: 'right', label: 'Right' },
 ] as const
 const STYLES = [
-  { value: 'none', label: 'As it is' },
-  { value: 'number', label: '12,345.6' },
-  { value: 'short', label: '12.3K' },
-  { value: 'percent', label: '0.5 as 50%' },
+  { value: 'none', label: 'None' },
+  { value: 'number', label: 'Number' },
+  { value: 'short', label: 'Short Number' },
+  { value: 'percent', label: 'Percentage' },
 ] as const
 
 const dot = (color: string) => <span aria-hidden className="size-3.5 shrink-0 rounded-full" style={{ background: color }} />
@@ -102,188 +111,520 @@ function Format({ name, value, onChange }: { name: string; value: Formatting; on
   const change = (next: Partial<Formatting>) => onChange({ ...value, ...next })
   return (
     <>
-      <Select inline aria-label={`Format of ${name}`} options={STYLES} value={value.style ?? 'none'} onChange={(style) => change({ style: style === 'none' ? undefined : style })} />
-      <div className="w-20">
-        <Input aria-label={`Text before ${name}`} placeholder="Before" value={value.prefix ?? ''} onValueChange={(prefix) => change({ prefix: prefix || undefined })} />
-      </div>
-      <div className="w-20">
-        <Input aria-label={`Text after ${name}`} placeholder="After" value={value.suffix ?? ''} onValueChange={(suffix) => change({ suffix: suffix || undefined })} />
-      </div>
-      <NumberBox label={`Decimals of ${name}`} optional min={0} max={10} placeholder="Decimals" value={value.decimalPlaces} onChange={(decimalPlaces) => change({ decimalPlaces })} />
+      <Row label="Style">
+        <Select aria-label={`Style of ${name}`} options={STYLES} value={value.style ?? 'none'} onChange={(style) => change({ style: style === 'none' ? undefined : style })} />
+      </Row>
+      <Row label="Prefix">
+        <Input aria-label={`Prefix of ${name}`} placeholder="$" value={value.prefix ?? ''} onValueChange={(prefix) => change({ prefix: prefix || undefined })} />
+      </Row>
+      <Row label="Suffix">
+        <Input aria-label={`Suffix of ${name}`} placeholder="USD" value={value.suffix ?? ''} onValueChange={(suffix) => change({ suffix: suffix || undefined })} />
+      </Row>
+      <Row label="Decimal places">
+        <NumberBox label={`Decimal places of ${name}`} optional min={0} max={10} value={value.decimalPlaces} onChange={(decimalPlaces) => change({ decimalPlaces })} />
+      </Row>
     </>
   )
 }
 
-function Part({ title, children }: { title: string; children: ReactNode }) {
+/** A name with its control below it. */
+function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div role="group" aria-label={title} className="flex flex-col gap-2">
-      <span className="font-medium">{title}</span>
+    <div className="flex flex-col gap-1">
+      <span aria-hidden className="font-medium">
+        {label}
+      </span>
       {children}
     </div>
   )
 }
 
-/** The settings are many and seldom needed. */
-function Folded({ title, children }: { title: string; children: ReactNode }) {
+/** Settings of one column, which are seldom needed. */
+function Folded({ title, tag, children, isOpen = false }: { title: ReactNode; tag?: string | undefined; children: ReactNode; isOpen?: boolean }) {
   return (
-    <details className="mb-4 rounded-md border border-line">
-      <summary className="cursor-pointer px-3 py-2 font-medium">{title}</summary>
-      <div className="flex flex-col gap-5 border-t border-line p-3">{children}</div>
+    <details open={isOpen} className="rounded-md border border-line">
+      <summary className="flex cursor-pointer items-center gap-2 px-2.5 py-1.5 font-medium">
+        <span className="min-w-0 flex-1 truncate">{title}</span>
+        {tag && <span className="shrink-0 rounded-sm bg-sunken px-1 text-xs font-normal text-muted">{tag}</span>}
+      </summary>
+      <div className="flex flex-col gap-3 border-t border-line p-2.5">{children}</div>
     </details>
   )
 }
 
-interface ChartLooksProps {
+type Drawn = Exclude<Display, 'Auto'>
+
+interface SettingsBarProps {
   data: Rows
   choice: Choice
-  display: Exclude<Display, 'ActionsTable' | 'Auto'>
+  display: Drawn
+  chart: ChartSettings
   looks: StoredLooks
-  onChange: (looks: Partial<StoredLooks>) => void
+  onChange: (chart: ChartSettings) => void
+  wrap: boolean
+  onWrap: (wrap: boolean) => void
+}
+
+const NONE = ''
+
+/** What can be chosen for the visualization, beside it. */
+export function SettingsBar(props: SettingsBarProps) {
+  const { display } = props
+  const [tab, setTab] = useState<'series' | 'rules' | 'display'>('series')
+  const isTable = display === 'ActionsTable'
+  const hasDisplay = !isTable && display !== 'BoldNumber' && display !== 'TwoDimensionalHeatmap'
+  const tabs = [
+    { value: 'series' as const, label: 'Series', content: <SeriesTab {...props} /> },
+    ...(isTable ? [{ value: 'rules' as const, label: 'Conditional formatting', content: <RulesTab {...props} /> }] : []),
+    ...(hasDisplay ? [{ value: 'display' as const, label: 'Display', content: <DisplayTab {...props} /> }] : []),
+  ]
+  return (
+    <aside aria-label="Visualization settings" className="flex w-72 shrink-0 flex-col overflow-y-auto border-r border-line px-3 pb-4 max-md:h-72 max-md:w-full max-md:border-r-0 max-md:border-b">
+      <Tabs label="Visualization settings" tabs={tabs} value={tabs.some(({ value }) => value === tab) ? tab : 'series'} onChange={setTab} />
+    </aside>
+  )
+}
+
+interface ColumnSelectProps {
+  label: string
+  data: Rows
+  value: string | null
+  onChange: (name: string | null) => void
+  numbersOnly?: boolean
+  optional?: boolean
+}
+
+function ColumnSelect({ label, data, value, onChange, numbersOnly = false, optional = false }: ColumnSelectProps) {
+  const names = [...new Set(data.columns)].filter((name) => !numbersOnly || isNumeric(data.types[data.columns.indexOf(name)]))
+  const options = names.map((name) => ({ value: name, label: name, description: typeName(data.types[data.columns.indexOf(name)] ?? '') }))
+  return (
+    <Row label={label}>
+      <Select
+        aria-label={label}
+        placeholder={numbersOnly ? 'Select a numeric column' : 'Select a column'}
+        options={[...(optional ? [{ value: NONE, label: 'None' }] : []), ...options]}
+        {...((value !== null || optional) && { value: value ?? NONE })}
+        onChange={(next) => onChange(next === NONE ? null : next)}
+      />
+    </Row>
+  )
+}
+
+/** Which columns are drawn. */
+function SeriesTab(props: SettingsBarProps) {
+  const { data, choice, display, chart, looks, onChange, wrap, onWrap } = props
+  const change = (next: Partial<ChartLook>) => onChange({ ...chart, look: tidy({ ...looks.look, ...next }) ?? {} })
+  if (display === 'ActionsTable') {
+    const { table } = looks
+    const setTable = (next: TableLook) => onChange({ ...chart, table: next })
+    return (
+      <div className="flex flex-col gap-3">
+        <Switch label="Transpose results" hint="Rotate the table so rows become columns and columns become rows." checked={table.transpose === true} onChange={(on) => setTable({ ...table, transpose: on || undefined })} />
+        <Switch label="Wrap text" hint="Wrap long text onto several lines. This setting isn't saved." checked={wrap} onChange={onWrap} />
+        <Row label="Columns">
+          <TableColumns data={data} look={table} onChange={setTable} />
+        </Row>
+      </div>
+    )
+  }
+  if (display === 'TwoDimensionalHeatmap') return <HeatTab data={data} settings={settingOf<HeatSettings>(looks.look, 'heatmap')} onChange={(heatmap) => change({ heatmap })} />
+  if (display === 'BoxPlot') {
+    const settings = settingOf<BoxSettings>(looks.look, 'boxPlot')
+    const picked = boxColumns(data, settings)
+    // `null` is kept: it says that there is none, also where a column has the usual name.
+    const set = (next: BoxSettings) => change({ boxPlot: { ...settings, ...next } })
+    return (
+      <div className="flex flex-col gap-3">
+        <ColumnSelect label="X-axis" data={data} optional value={picked.x} onChange={(xAxisColumn) => set({ xAxisColumn })} />
+        <ColumnSelect label="Series" data={data} optional value={picked.series} onChange={(seriesColumn) => set({ seriesColumn })} />
+        {BOX_PARTS.map((part) => (
+          <ColumnSelect key={part} label={BOX_NAMES[part]} data={data} numbersOnly value={picked[part]} onChange={(name) => set({ [`${part}Column`]: name })} />
+        ))}
+      </div>
+    )
+  }
+  const isPart = PARTS.includes(display)
+  const isPoints = display === 'ScatterPlot'
+  const isSingle = display === 'BoldNumber' || display === 'Metric'
+  const { x, y, breakdown } = isPoints ? pointColumns(data, choice) : choice
+  const setY = (next: string[]) => onChange({ ...chart, y: next })
+  const numbers = [...new Set(data.columns)].filter((name) => isNumeric(data.types[data.columns.indexOf(name)]))
+  const free = numbers.filter((name) => !y.includes(name) && name !== x)
+  const others = data.columns.filter((name) => name !== x && !y.includes(name))
+  const canSplit = !isPart && !isPoints && !isSingle && display !== 'ActionsBarValue' && x !== null && others.length > 0
+  return (
+    <div className="flex flex-col gap-4">
+      {display !== 'BoldNumber' && !(isPart && y.length > 1) && (
+        <ColumnSelect label={isPart ? 'Label' : 'X-axis'} data={data} numbersOnly={isPoints} value={x} onChange={(name) => name !== null && onChange({ ...chart, x: name })} />
+      )}
+      {canSplit &&
+        (breakdown === null ? (
+          <Button size="sm" variant="ghost" icon={<Plus size={14} aria-hidden />} onClick={() => onChange({ ...chart, breakdown: others[0]! })}>
+            Add series breakdown
+          </Button>
+        ) : (
+          <div className="flex flex-col gap-2">
+            <div className="flex items-end gap-1">
+              <div className="min-w-0 flex-1">
+                <ColumnSelect label="Series breakdown" data={{ ...data, columns: others, types: others.map((name) => data.types[data.columns.indexOf(name)] ?? '') }} value={breakdown} onChange={(name) => name !== null && onChange({ ...chart, breakdown: name })} />
+              </div>
+              <IconButton label="Delete series breakdown" icon={<X size={14} aria-hidden />} onClick={() => onChange({ ...chart, breakdown: null })} />
+            </div>
+            <BreakdownValues {...props} />
+          </div>
+        ))}
+      <Row label={isPart ? (y.length > 1 ? 'Values' : 'Value') : 'Y-axis'}>
+        {(isSingle ? y.slice(0, 1) : y).map((name, index) => (
+          <div key={name} className="flex flex-col gap-1">
+            <div className="flex items-center gap-1">
+              <div className="min-w-0 flex-1">
+                <Select aria-label={`Y-series ${index + 1}`} options={[name, ...free].map((one) => ({ value: one, label: one }))} value={name} onChange={(next) => setY(y.with(index, next))} />
+              </div>
+              {!isSingle && y.length > 1 && <IconButton label={`Delete Y-series ${name}`} icon={<X size={14} aria-hidden />} onClick={() => setY(y.toSpliced(index, 1))} />}
+            </div>
+            <ColumnLooks {...props} name={name} index={index} count={y.length} />
+          </div>
+        ))}
+        {!isSingle && free.length > 0 && (
+          <Button size="sm" variant="ghost" icon={<Plus size={14} aria-hidden />} onClick={() => setY([...y, free[0]!])}>
+            {isPart ? 'Add value' : 'Add Y-series'}
+          </Button>
+        )}
+      </Row>
+    </div>
+  )
+}
+
+const PARTS: Drawn[] = ['ActionsPie', 'ActionsDonut', 'ActionsProportionBar']
+const BOX_NAMES: Record<BoxPart, string> = { min: 'Min', p25: '25th percentile', median: 'Median', mean: 'Mean', p75: '75th percentile', max: 'Max' }
+const AXES: Drawn[] = ['ActionsLineGraph', 'ActionsAreaGraph', 'ActionsBar', 'ActionsStackedBar']
+
+/** How one column of numbers is written and drawn. */
+function ColumnLooks({ choice, display, chart, looks, onChange, name, index, count }: SettingsBarProps & { name: string; index: number; count: number }) {
+  const settings = record<ColumnSettings>(looks.columns[name])
+  const own = record<NonNullable<ColumnSettings['display']>>(settings.display)
+  const set = (next: ColumnSettings) => onChange({ ...chart, columns: { ...looks.columns, [name]: tidy(next) } })
+  const setDisplay = (next: Partial<typeof own>) => set({ ...settings, display: { ...own, ...next } })
+  const hasAxes = AXES.includes(display)
+  const isOnePart = PARTS.includes(display) && count === 1
+  return (
+    <Folded title="Format and display">
+      <Format name={name} value={record<Formatting>(settings.formatting)} onChange={(formatting) => set({ ...settings, formatting })} />
+      {display !== 'BoldNumber' && display !== 'Metric' && !isOnePart && (
+        <>
+          {choice.breakdown === null && (
+            <Row label="Color">
+              <ColorMenu
+                label={`Color of ${name}`}
+                value={typeof own.color === 'string' ? own.color : undefined}
+                automatic={`var(--chart-${(index % COLORS.length) + 1})`}
+                colors={SERIES_COLORS}
+                onChange={(color) => setDisplay({ color })}
+              />
+            </Row>
+          )}
+          <Row label="Label">
+            <Input aria-label={`Label of ${name}`} placeholder={name} value={own.label ?? ''} onValueChange={(label) => setDisplay({ label: label || undefined })} />
+          </Row>
+        </>
+      )}
+      {hasAxes && (
+        <>
+          {choice.breakdown === null && <Switch label="Trend line" checked={own.trendLine === true} onChange={(on) => setDisplay({ trendLine: on || undefined })} />}
+          <Row label="Y-axis position">
+            <Select aria-label={`Y-axis position of ${name}`} options={SIDES} value={own.yAxisPosition ?? 'left'} onChange={(side) => setDisplay({ yAxisPosition: side === 'left' ? undefined : side })} />
+          </Row>
+          <Row label="Display type">
+            <Select aria-label={`Display type of ${name}`} options={KINDS} value={own.displayType ?? 'auto'} onChange={(kind) => setDisplay({ displayType: kind === 'auto' ? undefined : kind })} />
+          </Row>
+          {choice.breakdown === null && (
+            <Row label="Values on series">
+              <Select
+                aria-label={`Values on series of ${name}`}
+                options={[{ value: 'auto', label: 'Auto' }, { value: 'show', label: 'Show' }, { value: 'hide', label: 'Hide' }]}
+                value={own.valueLabels ?? 'auto'}
+                onChange={(valueLabels) => setDisplay({ valueLabels: valueLabels === 'auto' ? undefined : valueLabels })}
+              />
+            </Row>
+          )}
+        </>
+      )}
+    </Folded>
+  )
 }
 
 /** More values than this are found with a filter, and not in a list. */
 const MOST = 25
 
-/** Colours, names, numbers and axes of a chart. */
-export function ChartLooks({ data, choice, display, looks, onChange }: ChartLooksProps) {
-  const { look, columns } = looks
-  const isNumber = display === 'BoldNumber'
-  const isPie = display === 'ActionsPie' || display === 'ActionsDonut'
-  const isFlat = display === 'ActionsBarValue'
-  const hasAxes = !isNumber && !isPie && !isFlat
-  const y = isNumber ? choice.y.slice(0, 1) : choice.y
-  const change = (next: Partial<ChartLook>) => onChange({ look: tidy({ ...look, ...next }) ?? {} })
-  const changeColumn = (name: string, settings: ColumnSettings) => onChange({ columns: { ...columns, [name]: tidy(settings) } })
-  const values = choice.breakdown === null ? [] : [...new Map(data.rows.map((row) => row[data.columns.indexOf(choice.breakdown!)]).map((value) => [valueKey(value), toLabel(value)]))]
-  const byValue = record<Record<string, ValueLook>>(look.resultCustomizations)
-  const changeValue = (key: string, next: Partial<ValueLook>) => {
+/** Colours and names of the values that split the numbers. */
+function BreakdownValues({ data, choice, chart, looks, onChange }: SettingsBarProps) {
+  const { breakdown } = choice
+  if (breakdown === null) return null
+  const at = data.columns.indexOf(breakdown)
+  const values = [...new Map(data.rows.map((row) => [valueKey(row[at]), toLabel(row[at])]))]
+  const byValue = record<Record<string, ValueLook>>(looks.look.resultCustomizations)
+  const set = (key: string, next: Partial<ValueLook>) => {
     const { assignmentBy: _by, ...one } = { ...byValue[key], ...next }
     const kept = tidy(one)
-    change({ resultCustomizations: { ...byValue, [key]: kept && { assignmentBy: 'value', ...kept } } })
+    onChange({ ...chart, look: tidy({ ...looks.look, resultCustomizations: { ...byValue, [key]: kept && { assignmentBy: 'value', ...kept } } }) ?? {} })
   }
+  return (
+    <Folded title="Colors and names" tag={String(values.length)}>
+      {values.slice(0, MOST).map(([key, label], index) => (
+        <div key={key} className="flex items-center gap-1">
+          <ColorMenu
+            label={`Color of ${label}`}
+            value={byValue[key]?.customColor ?? byValue[key]?.color}
+            automatic={`var(--chart-${(index % COLORS.length) + 1})`}
+            colors={SERIES_COLORS}
+            onChange={(customColor) => set(key, { customColor, color: undefined })}
+          />
+          <Input aria-label={`Label of ${label}`} placeholder={label} value={byValue[key]?.label ?? ''} onValueChange={(text) => set(key, { label: text || undefined })} />
+        </div>
+      ))}
+      {values.length > MOST && <p className="text-xs text-muted">Only the first {MOST} values can be changed here.</p>}
+    </Folded>
+  )
+}
+
+const titleOf = (name: string) => `${name[0]!.toUpperCase()}${name.slice(1)}`
+
+function HeatTab({ data, settings, onChange }: { data: Rows; settings: HeatSettings; onChange: (settings: HeatSettings) => void }) {
+  const picked = heatColumns(data, settings)
+  const change = (next: HeatSettings) => onChange({ ...settings, ...next })
+  const text = (label: string, key: 'xAxisLabel' | 'yAxisLabel' | 'nullLabel' | 'nullValue', placeholder: string) => (
+    <Row label={label}>
+      <Input aria-label={label} placeholder={placeholder} value={settings[key] ?? ''} onValueChange={(value) => change({ [key]: value || undefined })} />
+    </Row>
+  )
+  const stops = (settings.gradient ?? []).toSorted((a, b) => a.value - b.value)
+  const setStops = (gradient: typeof stops) => change({ gradient: gradient.length > 0 ? gradient : undefined, gradientPreset: undefined })
+  const at = picked.value === null ? -1 : data.columns.indexOf(picked.value)
+  const numbers = data.rows.map((row) => Number(row[at])).filter(Number.isFinite)
+  const [least, most] = [numbers.reduce((a, b) => Math.min(a, b), Infinity), numbers.reduce((a, b) => Math.max(a, b), -Infinity)]
+  return (
+    <div className="flex flex-col gap-3">
+      <ColumnSelect label="X-axis" data={data} value={picked.x} onChange={(name) => change({ xAxisColumn: name ?? undefined })} />
+      <Row label="X-axis order">
+        <Select
+          aria-label="X-axis order"
+          options={[{ value: 'query', label: 'Query order' }, { value: 'asc', label: 'Ascending' }, { value: 'desc', label: 'Descending' }]}
+          value={settings.xAxisSortOrder ?? 'query'}
+          onChange={(order) => change({ xAxisSortOrder: order === 'asc' || order === 'desc' ? order : undefined })}
+        />
+      </Row>
+      {text('X-axis label', 'xAxisLabel', picked.x ?? 'X-axis label')}
+      <ColumnSelect label="Y-axis" data={data} value={picked.y} onChange={(name) => change({ yAxisColumn: name ?? undefined })} />
+      {text('Y-axis label', 'yAxisLabel', picked.y ?? 'Y-axis label')}
+      <ColumnSelect label="Value" data={data} numbersOnly value={picked.value} onChange={(name) => change({ valueColumn: name ?? undefined })} />
+      {text('Label for null', 'nullLabel', 'null')}
+      {text('Value for null', 'nullValue', 'Blank')}
+      <Row label="Gradient preset">
+        <Select
+          aria-label="Gradient preset"
+          options={[{ value: 'custom', label: 'Custom' }, ...Object.keys(GRADIENTS).map((name) => ({ value: name, label: titleOf(name) }))]}
+          value={settings.gradientPreset && Object.hasOwn(GRADIENTS, settings.gradientPreset) ? settings.gradientPreset : 'custom'}
+          onChange={(name) => {
+            const colors = GRADIENTS[name]
+            if (!colors) change({ gradientPreset: undefined })
+            else if (Number.isFinite(least)) change({ gradientPreset: name, gradient: colors.map((color, index) => ({ color, value: least + (index / (colors.length - 1)) * (most - least) })) })
+          }}
+        />
+      </Row>
+      <Switch label="Scale gradient to data range" checked={settings.gradientScaleMode === 'relative'} onChange={(on) => change({ gradientScaleMode: on ? 'relative' : undefined })} />
+      <Row label="Gradient">
+        {stops.map((stop, index) => (
+          <div key={index} className="flex items-center gap-1">
+            <ColorInput label={`Color of stop ${index + 1}`} value={stop.color} onChange={(color) => setStops(stops.with(index, { ...stop, color }))} />
+            <NumberBox label={`Value of stop ${index + 1}`} whole={false} value={stop.value} onChange={(value) => value !== undefined && setStops(stops.with(index, { ...stop, value }))} />
+            <IconButton label={`Remove gradient stop ${index + 1}`} icon={<X size={14} aria-hidden />} onClick={() => setStops(stops.toSpliced(index, 1))} />
+          </div>
+        ))}
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={<Plus size={14} aria-hidden />}
+          onClick={() => {
+            const last = stops.at(-1)
+            if (last) setStops([...stops, { value: last.value + 1, color: last.color }])
+            else setStops([{ value: Number.isFinite(least) ? least : 0, color: '#E2E8F0' }, { value: Number.isFinite(most) ? most : 1, color: '#2563EB' }])
+          }}
+        >
+          Add stop
+        </Button>
+      </Row>
+    </div>
+  )
+}
+
+function ColorInput({ label, value, onChange }: { label: string; value: string; onChange: (color: string) => void }) {
+  return <input type="color" aria-label={label} className="h-7 w-9 shrink-0 cursor-pointer rounded-sm border border-line bg-surface p-0.5" value={/^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : '#808080'} onChange={({ currentTarget }) => onChange(currentTarget.value)} />
+}
+
+/** Legend, axes and lines of a chart. */
+function DisplayTab({ data, choice, display, chart, looks, onChange }: SettingsBarProps) {
+  const { look, columns } = looks
+  const change = (next: Partial<ChartLook>) => onChange({ ...chart, look: tidy({ ...look, ...next }) ?? {} })
+  const isPart = PARTS.includes(display)
+  const hasAxes = AXES.includes(display)
+  const y = choice.y
+  if (display === 'Metric') return <MetricTab settings={settingOf<MetricSettings>(look, 'metric')} onChange={(metric) => change({ metric })} />
   const isRight = (name: string) => columns[name]?.display?.yAxisPosition === 'right'
   const sides = [
-    ...(y.every(isRight) ? [] : [{ key: 'leftYAxisSettings' as const, title: 'Left axis' }]),
-    ...(y.some(isRight) ? [{ key: 'rightYAxisSettings' as const, title: 'Right axis' }] : []),
+    ...(y.length > 0 && y.every(isRight) ? [] : [{ key: 'leftYAxisSettings' as const, title: y.some(isRight) ? 'Left Y-axis' : 'Y-axis' }]),
+    ...(y.some(isRight) ? [{ key: 'rightYAxisSettings' as const, title: 'Right Y-axis' }] : []),
   ]
+  const pie = settingOf<PieSettings>(look, 'pie')
+  const scatter = settingOf<ScatterSettings>(look, 'scatter')
+  const box = settingOf<BoxSettings>(look, 'boxPlot')
+  // Some charts have a legend only when somebody asks for it.
+  const legendIsOff = display === 'ScatterPlot'
   return (
-    <Folded title="Colours, names and axes">
-      <Part title={isNumber ? 'Number' : 'Columns'}>
-        {y.map((name, index) => {
-          const settings = record<ColumnSettings>(columns[name])
-          const display = record<NonNullable<ColumnSettings['display']>>(settings.display)
-          const changeDisplay = (next: Partial<typeof display>) => changeColumn(name, { ...settings, display: { ...display, ...next } })
-          return (
-            <div key={name} className="flex flex-wrap items-center gap-2">
-              <span className="min-w-28 truncate text-muted">{name}</span>
-              {!isNumber && (
-                <>
-                  {choice.breakdown === null && !(isPie && y.length === 1) && (
-                    <ColorMenu
-                      label={`Colour of ${name}`}
-                      value={typeof display.color === 'string' ? display.color : undefined}
-                      automatic={`var(--chart-${(index % COLORS.length) + 1})`}
-                      colors={SERIES_COLORS}
-                      onChange={(color) => changeDisplay({ color })}
-                    />
-                  )}
-                  <div className="w-36">
-                    <Input aria-label={`Name of ${name}`} placeholder={name} value={display.label ?? ''} onValueChange={(label) => changeDisplay({ label: label || undefined })} />
-                  </div>
-                </>
-              )}
-              <Format name={name} value={record<Formatting>(settings.formatting)} onChange={(formatting) => changeColumn(name, { ...settings, formatting })} />
-              {hasAxes && (
-                <>
-                  <Select inline aria-label={`Drawing of ${name}`} options={KINDS} value={display.displayType ?? 'auto'} onChange={(kind) => changeDisplay({ displayType: kind === 'auto' ? undefined : kind })} />
-                  <Select inline aria-label={`Axis of ${name}`} options={SIDES} value={display.yAxisPosition ?? 'left'} onChange={(side) => changeDisplay({ yAxisPosition: side === 'left' ? undefined : side })} />
-                  {choice.breakdown === null && (
-                    <Switch label="Trend line" checked={display.trendLine === true} onChange={(on) => changeDisplay({ trendLine: on || undefined })} />
-                  )}
-                </>
-              )}
-            </div>
-          )
-        })}
-      </Part>
-      {values.length > 0 && hasAxes && (
-        <Part title={`Values of ${choice.breakdown}`}>
-          {values.slice(0, MOST).map(([key, label], index) => (
-            <div key={key} className="flex flex-wrap items-center gap-2">
-              <span className="min-w-28 truncate text-muted">{label}</span>
-              <ColorMenu
-                label={`Colour of ${label}`}
-                value={byValue[key]?.customColor ?? byValue[key]?.color}
-                automatic={`var(--chart-${(index % COLORS.length) + 1})`}
-                colors={SERIES_COLORS}
-                onChange={(customColor) => changeValue(key, { customColor, color: undefined })}
-              />
-              <div className="w-36">
-                <Input aria-label={`Name of ${label}`} placeholder={label} value={byValue[key]?.label ?? ''} onValueChange={(text) => changeValue(key, { label: text || undefined })} />
-              </div>
-            </div>
-          ))}
-          {values.length > MOST && <p className="text-muted">Only the first {MOST} values can be changed here.</p>}
-        </Part>
+    <div className="flex flex-col gap-3">
+      <Folded title="Legend" isOpen>
+        <Switch
+          label="Show legend"
+          checked={legendIsOff ? look.showLegend === true : look.showLegend !== false}
+          onChange={(on) => change({ showLegend: legendIsOff ? on || undefined : on ? undefined : false })}
+        />
+        {(legendIsOff ? look.showLegend === true : look.showLegend !== false) && (
+          <Drawing filter={{ ...look, showLegend: true }} hasLines={display === 'ActionsLineGraph' || display === 'ActionsAreaGraph'} onChange={change} />
+        )}
+      </Folded>
+      {display === 'ActionsProportionBar' && (
+        <Folded title="Values" isOpen>
+          <Switch label="Show values" checked={pie.sliceContent !== 'none'} onChange={(on) => change({ pie: { ...pie, sliceContent: on ? undefined : 'none' } })} />
+          <Row label="Value display">
+            <Select
+              aria-label="Value display"
+              options={[{ value: 'absolute', label: 'Absolute' }, { value: 'percent', label: 'Percent' }]}
+              value={pie.valueDisplay ?? 'absolute'}
+              onChange={(valueDisplay) => change({ pie: { ...pie, valueDisplay } })}
+            />
+          </Row>
+          <Switch label="Show total" checked={(pie.showTotal ?? look.showPieTotal) !== false} onChange={(showTotal) => change({ pie: { ...pie, showTotal } })} />
+        </Folded>
       )}
-      {hasAxes &&
-        sides.map(({ key, title }) => {
-          const axis = record<AxisSettings>(look[key])
-          const changeAxis = (next: Partial<AxisSettings>) => change({ [key]: { ...axis, ...next } })
-          const side = title.toLowerCase()
-          return (
-            <Part key={key} title={title}>
-              <div className="flex flex-wrap items-center gap-4">
-                <div className="w-44">
-                  <Input aria-label={`Name of the ${side}`} placeholder="Name beside it" value={axis.label ?? ''} onValueChange={(label) => changeAxis({ label: label || undefined })} />
-                </div>
-                <Switch label="Logarithmic" checked={axis.scale === 'logarithmic'} onChange={(on) => changeAxis({ scale: on ? 'logarithmic' : undefined })} />
-                <Switch label="Start at zero" checked={(axis.startAtZero ?? look.yAxisAtZero) !== false} onChange={(startAtZero) => changeAxis({ startAtZero })} />
-                {key === 'leftYAxisSettings' && (
-                  <Switch label="Lines across" checked={axis.showGridLines !== false} onChange={(on) => changeAxis({ showGridLines: on ? undefined : false })} />
-                )}
-                <Switch label="Numbers" checked={axis.showTicks !== false} onChange={(on) => changeAxis({ showTicks: on ? undefined : false })} />
-              </div>
-            </Part>
-          )
-        })}
-      {!isNumber && (
-        <Part title="Chart">
-          <div className="flex flex-wrap items-center gap-4">
-            <Switch label="Legend" checked={look.showLegend !== false} onChange={(on) => change({ showLegend: on ? undefined : false })} />
-            {hasAxes && (
-              <>
-                <Switch label="Values on the chart" checked={look.showValuesOnSeries === true} onChange={(on) => change({ showValuesOnSeries: on || undefined })} />
-                <Switch label="Missing values as 0" checked={look.showNullsAsZero === true} onChange={(on) => change({ showNullsAsZero: on || undefined })} />
-                {display === 'ActionsStackedBar' && (
-                  <Switch label="Shares of 100%" checked={look.stackBars100 === true} onChange={(on) => change({ stackBars100: on || undefined })} />
-                )}
-                <Switch label="Moving average" checked={look.showMovingAverage === true} onChange={(on) => change({ showMovingAverage: on || undefined })} />
-                {look.showMovingAverage === true && (
-                  <NumberBox label="Periods of the moving average" min={2} max={100} value={look.movingAverageIntervals ?? 3} onChange={(movingAverageIntervals) => change({ movingAverageIntervals })} />
-                )}
-              </>
-            )}
-            {(isFlat || display === 'ActionsBar') && y.length === 1 && choice.breakdown === null && !isOverTime(data, choice) && (
-              <Switch label="A colour for each bar" checked={look.colorBarsByCategory === true} onChange={(on) => change({ colorBarsByCategory: on || undefined })} />
-            )}
-          </div>
-          {look.showLegend !== false && (
-            <Drawing filter={{ ...look, showLegend: true }} hasLines={display === 'ActionsLineGraph' || display === 'ActionsAreaGraph'} onChange={change} />
-          )}
-          {hasAxes && (
+      {display === 'BoxPlot' && (
+        <Folded title="Box plot" isOpen>
+          <Switch label="Exclude outliers" checked={box.excludeOutliers !== false} onChange={(on) => change({ boxPlot: { ...box, excludeOutliers: on ? undefined : false } })} />
+        </Folded>
+      )}
+      {(hasAxes || display === 'ScatterPlot') && (
+        <Folded title="X-axis" isOpen>
+          <Row label="Label">
+            <Input aria-label="Label of the X-axis" placeholder={choice.x ?? ''} value={look.xAxisLabel ?? ''} onValueChange={(xAxisLabel) => change({ xAxisLabel: xAxisLabel || undefined })} />
+          </Row>
+          {display === 'ScatterPlot' && (
             <>
-              <Setting label="Name below">
-                <div className="w-44">
-                  <Input aria-label="Name of the X axis" value={look.xAxisLabel ?? ''} onValueChange={(xAxisLabel) => change({ xAxisLabel: xAxisLabel || undefined })} />
-                </div>
-              </Setting>
-              <GoalLines goals={records<StoredGoal>(look.goalLines)} onChange={(goalLines) => change({ goalLines: goalLines.length > 0 ? goalLines : undefined })} />
+              <Row label="Scale">
+                <Select
+                  aria-label="Scale of the X-axis"
+                  options={SCALES}
+                  value={scatter.xScale ?? 'linear'}
+                  onChange={(xScale) => change({ scatter: { ...scatter, xScale: xScale === 'linear' ? undefined : xScale } })}
+                />
+              </Row>
+              <Switch label="Begin X-axis at zero" checked={scatter.xStartAtZero === true} onChange={(on) => change({ scatter: { ...scatter, xStartAtZero: on || undefined } })} />
             </>
           )}
-        </Part>
+        </Folded>
       )}
-    </Folded>
+      {(hasAxes ? sides : display === 'ScatterPlot' ? sides.slice(0, 1) : []).map(({ key, title }) => {
+        const axis = record<AxisSettings>(look[key])
+        const set = (next: Partial<AxisSettings>) => change({ [key]: { ...axis, ...next } })
+        return (
+          <Folded key={key} title={title} isOpen>
+            <Row label="Label">
+              <Input aria-label={`Label of the ${title}`} value={axis.label ?? ''} onValueChange={(label) => set({ label: label || undefined })} />
+            </Row>
+            <Row label="Scale">
+              <Select aria-label={`Scale of the ${title}`} options={SCALES} value={axis.scale ?? 'linear'} onChange={(scale) => set({ scale: scale === 'linear' ? undefined : scale })} />
+            </Row>
+            {hasAxes ? (
+              <>
+                <Switch label="Begin Y-axis at zero" checked={(axis.startAtZero ?? look.yAxisAtZero) !== false} onChange={(startAtZero) => set({ startAtZero })} />
+                {key === 'leftYAxisSettings' && <Switch label="Show grid lines" checked={axis.showGridLines !== false} onChange={(on) => set({ showGridLines: on ? undefined : false })} />}
+                <Switch label="Show ticks" checked={axis.showTicks !== false} onChange={(on) => set({ showTicks: on ? undefined : false })} />
+              </>
+            ) : (
+              <Switch label="Begin Y-axis at zero" checked={axis.startAtZero === true} onChange={(on) => set({ startAtZero: on || undefined })} />
+            )}
+          </Folded>
+        )
+      })}
+      {display === 'ScatterPlot' && (
+        <Folded title="Points" isOpen>
+          <Switch label="Show line of best fit" checked={scatter.showBestFit === true} onChange={(on) => change({ scatter: { ...scatter, showBestFit: on || undefined } })} />
+        </Folded>
+      )}
+      {!isPart && display !== 'ScatterPlot' && display !== 'BoxPlot' && (
+        <Folded title="Series" isOpen>
+          {hasAxes && (
+            <>
+              <Switch label="Show values on series" checked={look.showValuesOnSeries === true} onChange={(on) => change({ showValuesOnSeries: on || undefined })} />
+              <Switch label="Show nulls as zero" checked={look.showNullsAsZero === true} onChange={(on) => change({ showNullsAsZero: on || undefined })} />
+              {display === 'ActionsStackedBar' && <Switch label="Stack bars 100%" checked={look.stackBars100 === true} onChange={(on) => change({ stackBars100: on || undefined })} />}
+              <Switch label="Show moving average" checked={look.showMovingAverage === true} onChange={(on) => change({ showMovingAverage: on || undefined })} />
+              {look.showMovingAverage === true && (
+                <Row label="Intervals">
+                  <NumberBox label="Intervals of the moving average" min={2} max={100} value={look.movingAverageIntervals ?? 3} onChange={(movingAverageIntervals) => change({ movingAverageIntervals })} />
+                </Row>
+              )}
+            </>
+          )}
+          {(display === 'ActionsBarValue' || display === 'ActionsBar') && y.length === 1 && choice.breakdown === null && !isOverTime(data, choice) && (
+            <Switch label="Color bars by category" checked={look.colorBarsByCategory === true} onChange={(on) => change({ colorBarsByCategory: on || undefined })} />
+          )}
+        </Folded>
+      )}
+      {hasAxes && (
+        <Folded title="Goals" isOpen={(look.goalLines?.length ?? 0) > 0}>
+          <GoalLines goals={records<StoredGoal>(look.goalLines)} onChange={(goalLines) => change({ goalLines: goalLines.length > 0 ? goalLines : undefined })} />
+        </Folded>
+      )}
+    </div>
+  )
+}
+
+const SCALES = [
+  { value: 'linear', label: 'Linear' },
+  { value: 'logarithmic', label: 'Logarithmic' },
+] as const
+
+function MetricTab({ settings, onChange }: { settings: MetricSettings; onChange: (settings: MetricSettings) => void }) {
+  const change = (next: MetricSettings) => onChange({ ...settings, ...next })
+  const color = (label: string, key: 'changeIncreaseColor' | 'changeDecreaseColor' | 'lineIncreaseColor' | 'lineDecreaseColor', usual: string) => (
+    <div className="flex items-center justify-between gap-2">
+      <span aria-hidden>{label}</span>
+      <ColorInput label={label} value={settings[key] ?? usual} onChange={(value) => change({ [key]: value })} />
+    </div>
+  )
+  return (
+    <div className="flex flex-col gap-3">
+      <Row label="Summary">
+        <Select
+          aria-label="Summary"
+          options={[{ value: 'total', label: 'Total' }, { value: 'average', label: 'Average' }, { value: 'latest', label: 'Latest' }]}
+          value={settings.summary ?? 'latest'}
+          onChange={(summary) => change({ summary })}
+        />
+      </Row>
+      <Switch label="Show change" checked={settings.showChange !== false} onChange={(on) => change({ showChange: on ? undefined : false })} />
+      {settings.showChange !== false && (
+        <>
+          {color('Increase color', 'changeIncreaseColor', INCREASE)}
+          {color('Decrease color', 'changeDecreaseColor', DECREASE)}
+        </>
+      )}
+      <Switch label="Color line by direction" checked={settings.colorByDirection === true} onChange={(on) => change({ colorByDirection: on || undefined })} />
+      {settings.colorByDirection === true && (
+        <>
+          {color('Line color when up', 'lineIncreaseColor', INCREASE)}
+          {color('Line color when down', 'lineDecreaseColor', DECREASE)}
+        </>
+      )}
+    </div>
   )
 }
 
@@ -308,17 +649,35 @@ function GoalLines({ goals, onChange }: { goals: StoredGoal[]; onChange: (goals:
   )
 }
 
-/** Names, numbers and colours by value of a table. */
-export function TableLooks({ data, look, onChange }: { data: Rows; look: TableLook; onChange: (look: TableLook) => void }) {
+/** Names and numbers of the columns of a table. */
+function TableColumns({ data, look, onChange }: { data: Rows; look: TableLook; onChange: (look: TableLook) => void }) {
   const names = [...new Set(data.columns)]
   const typeOf = (name: string) => data.types[data.columns.indexOf(name)] ?? ''
-  const rules = records<Rule>(look.conditionalFormatting)
-  const setRules = (next: Rule[]) => onChange({ ...look, conditionalFormatting: next })
   const setColumn = (name: string, settings: ColumnSettings) => {
     const others = records<{ column: string; settings?: ColumnSettings }>(look.columns).filter((one) => one.column !== name)
     const kept = tidy(settings)
     onChange({ ...look, columns: kept ? [...others, { column: name, settings: kept }] : others })
   }
+  return names.map((name) => {
+    const settings = record<ColumnSettings>(settingsOf(look, name))
+    const label = settings.display?.label
+    return (
+      <Folded key={name} title={name} tag={typeName(typeOf(name))}>
+        <Row label="Label">
+          <Input aria-label={`Label of ${name}`} placeholder={name} value={typeof label === 'string' ? label : ''} onValueChange={(text) => setColumn(name, { ...settings, display: { ...settings.display, label: text || undefined } })} />
+        </Row>
+        {isNumeric(typeOf(name)) && <Format name={name} value={record<Formatting>(settings.formatting)} onChange={(formatting) => setColumn(name, { ...settings, formatting })} />}
+      </Folded>
+    )
+  })
+}
+
+/** Colours of cells by their values. */
+function RulesTab({ data, chart, looks: { table: look }, onChange: onChart }: SettingsBarProps) {
+  const names = [...new Set(data.columns)]
+  const typeOf = (name: string) => data.types[data.columns.indexOf(name)] ?? ''
+  const rules = records<Rule>(look.conditionalFormatting)
+  const setRules = (next: Rule[]) => onChart({ ...chart, table: { ...look, conditionalFormatting: next } })
   const add = () => {
     const columnName = names.find((name) => isNumeric(typeOf(name))) ?? names[0] ?? ''
     const templateId = isNumeric(typeOf(columnName)) ? 'greater_than' : 'equals'
@@ -326,71 +685,56 @@ export function TableLooks({ data, look, onChange }: { data: Rows; look: TableLo
     setRules([...rules, { id, templateId, columnName, input: '', color: CELL_COLORS.Green, colorMode: 'light', bytecode: bytecodeOf(templateId) }])
   }
   return (
-    <Folded title="Names, numbers and colours of cells">
-      <Part title="Columns">
-        {names.map((name) => {
-          const settings = record<ColumnSettings>(settingsOf(look, name))
-          const label = settings.display?.label
-          return (
-            <div key={name} className="flex flex-wrap items-center gap-2">
-              <span className="min-w-28 truncate text-muted">{name}</span>
-              <div className="w-36">
-                <Input aria-label={`Name of ${name}`} placeholder={name} value={typeof label === 'string' ? label : ''} onValueChange={(text) => setColumn(name, { ...settings, display: { ...settings.display, label: text || undefined } })} />
-              </div>
-              {isNumeric(typeOf(name)) && <Format name={name} value={record<Formatting>(settings.formatting)} onChange={(formatting) => setColumn(name, { ...settings, formatting })} />}
+    <div className="flex flex-col gap-3">
+      <p className="text-xs text-muted">The first rule that fits a value gives its cell the colour.</p>
+      {rules.map((rule, index) => {
+        const change = (next: Partial<Rule>) => setRules(rules.with(index, { ...rule, ...next }))
+        const type = typeOf(rule.columnName)
+        const hasOrder = isNumeric(type) || isTime(type)
+        const number = index + 1
+        const condition = CONDITIONS.find(({ value }) => value === rule.templateId)
+        const setCondition = (templateId: Condition) => ({ templateId, bytecode: bytecodeOf(templateId), ...(CONDITIONS.find(({ value }) => value === templateId)?.noInput && { input: '' }) })
+        return (
+          <div key={rule.id} role="group" aria-label={`Rule ${number}`} className="flex flex-col gap-2 rounded-md border border-line p-2.5">
+            <div className="flex items-center gap-2">
+              {dot(rule.color)}
+              <span className="min-w-0 flex-1 truncate font-medium">
+                {rule.columnName} {condition?.sign} {condition?.noInput ? '' : rule.input}
+              </span>
+              <IconButton size="sm" label={`Delete rule ${number}`} icon={<X size={14} aria-hidden />} onClick={() => setRules(rules.toSpliced(index, 1))} />
             </div>
-          )
-        })}
-      </Part>
-      <Part title="Colours of cells">
-        <p className="text-muted">The first rule that fits a value gives its cell the colour.</p>
-        {rules.map((rule, index) => {
-          const change = (next: Partial<Rule>) => setRules(rules.with(index, { ...rule, ...next }))
-          const type = typeOf(rule.columnName)
-          const hasOrder = isNumeric(type) || isTime(type)
-          const number = index + 1
-          const { noInput = false } = CONDITIONS.find(({ value }) => value === rule.templateId) ?? {}
-          const setCondition = (templateId: Condition) => ({ templateId, bytecode: bytecodeOf(templateId), ...(CONDITIONS.find(({ value }) => value === templateId)?.noInput && { input: '' }) })
-          return (
-            <div key={rule.id} className="flex flex-wrap items-center gap-2">
+            <Select
+              aria-label={`Column of rule ${number}`}
+              options={names.map((name) => ({ value: name, label: name, description: typeName(typeOf(name)) }))}
+              value={rule.columnName}
+              onChange={(columnName) => {
+                const fits = isNumeric(typeOf(columnName)) || isTime(typeOf(columnName)) || !condition?.numbersOnly
+                change({ columnName, ...(!fits && setCondition('equals')) })
+              }}
+            />
+            <Select
+              aria-label={`Condition of rule ${number}`}
+              options={CONDITIONS.filter(({ numbersOnly }) => hasOrder || !numbersOnly).map(({ value, label }) => ({ value, label }))}
+              value={rule.templateId}
+              onChange={(templateId) => change(setCondition(templateId))}
+            />
+            <div className="flex items-center gap-1">
               <ColorMenu
                 label={`Colour of rule ${number}`}
                 value={rule.color}
                 colors={Object.entries(CELL_COLORS)}
                 onChange={(color) => color !== undefined && change({ color, colorMode: 'light' })}
               />
-              <Select
-                inline
-                aria-label={`Column of rule ${number}`}
-                options={names.map((name) => ({ value: name, label: name }))}
-                value={rule.columnName}
-                onChange={(columnName) => {
-                  const fits = isNumeric(typeOf(columnName)) || isTime(typeOf(columnName)) || !CONDITIONS.find(({ value }) => value === rule.templateId)?.numbersOnly
-                  change({ columnName, ...(!fits && setCondition('equals')) })
-                }}
-              />
-              <Select
-                inline
-                aria-label={`Condition of rule ${number}`}
-                options={CONDITIONS.filter(({ numbersOnly }) => hasOrder || !numbersOnly).map(({ value, label }) => ({ value, label }))}
-                value={rule.templateId}
-                onChange={(templateId) => change(setCondition(templateId))}
-              />
-              {!noInput && (
-                <div className="w-36">
-                  <Input aria-label={`Value of rule ${number}`} placeholder="Value" value={rule.input ?? ''} onValueChange={(input) => change({ input })} />
-                </div>
-              )}
-              <IconButton label={`Remove rule ${number}`} icon={<X size={14} aria-hidden />} onClick={() => setRules(rules.toSpliced(index, 1))} />
+              {!condition?.noInput && <Input aria-label={`Value of rule ${number}`} placeholder="value" value={rule.input ?? ''} onValueChange={(input) => change({ input })} />}
             </div>
-          )
-        })}
-        <div>
-          <Button size="sm" variant="ghost" icon={<Plus size={14} aria-hidden />} onClick={add}>
-            Add rule
-          </Button>
-        </div>
-      </Part>
-    </Folded>
+          </div>
+        )
+      })}
+      <div>
+        <Button size="sm" variant="ghost" icon={<Plus size={14} aria-hidden />} onClick={add}>
+          Add rule
+        </Button>
+      </div>
+    </div>
   )
 }

@@ -51,7 +51,7 @@ export function choose({ columns, types, rows }: Rows, settings: ChartSettings):
   return { x, y, breakdown }
 }
 
-const toNumber = (value: unknown): number | null => {
+export const toNumber = (value: unknown): number | null => {
   if (value === null || value === undefined || value === '') return null
   const number = Number(value)
   return Number.isFinite(number) ? number : null

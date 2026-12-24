@@ -5,27 +5,26 @@ import type { HogQlFilters, HogQlNode, QueryVariables, Variable } from './api'
 
 /** PostHog's names, as they are stored in insights. */
 export const DISPLAYS = [
-  { value: 'ActionsTable', label: 'Table' },
-  { value: 'Auto', label: 'Automatic' },
-  { value: 'ActionsLineGraph', label: 'Line chart' },
-  { value: 'ActionsAreaGraph', label: 'Area chart' },
-  { value: 'ActionsBar', label: 'Bar chart' },
-  { value: 'ActionsStackedBar', label: 'Stacked bars' },
-  { value: 'ActionsBarValue', label: 'Horizontal bars' },
-  { value: 'ActionsPie', label: 'Pie chart' },
-  { value: 'ActionsDonut', label: 'Ring chart' },
-  { value: 'BoldNumber', label: 'Number' },
+  { value: 'Auto', label: 'Auto', group: 'Auto' },
+  { value: 'ActionsTable', label: 'Table', group: 'Table' },
+  { value: 'BoldNumber', label: 'Big number', group: 'Table' },
+  { value: 'ActionsLineGraph', label: 'Line chart', group: 'Charts' },
+  { value: 'Metric', label: 'Metric', group: 'Charts' },
+  { value: 'ActionsBar', label: 'Bar chart', group: 'Charts' },
+  { value: 'ActionsBarValue', label: 'Horizontal bar chart', group: 'Charts' },
+  { value: 'ActionsStackedBar', label: 'Stacked bar chart', group: 'Charts' },
+  { value: 'ActionsAreaGraph', label: 'Area chart', group: 'Charts' },
+  { value: 'ActionsPie', label: 'Pie chart', group: 'Charts' },
+  { value: 'ActionsDonut', label: 'Donut chart', group: 'Charts' },
+  { value: 'ActionsProportionBar', label: 'Proportion bar', group: 'Charts' },
+  { value: 'ScatterPlot', label: 'Scatter plot', group: 'Charts' },
+  { value: 'BoxPlot', label: 'Box plot', group: 'Charts' },
+  { value: 'TwoDimensionalHeatmap', label: '2d heatmap', group: 'Charts' },
 ] as const
 export type Display = (typeof DISPLAYS)[number]['value']
 
-/** Ways of PostHog to draw SQL that do not exist here. They are shown as a table and kept. */
-export const NOT_DRAWN: Record<string, string> = {
-  ActionsProportionBar: 'a bar of shares',
-  BoxPlot: 'a box plot',
-  Metric: 'a number with its change',
-  ScatterPlot: 'a scatter chart',
-  TwoDimensionalHeatmap: 'a heat map',
-}
+/** A stored way to draw that does not exist here. It is shown as a table and kept. */
+export const isUnknown = (display: unknown): display is string => typeof display === 'string' && !DISPLAYS.some(({ value }) => value === display)
 
 /** Names of columns. What is missing is chosen from the result. */
 export interface ChartSettings {
@@ -146,12 +145,12 @@ export function toInsight(draft: Draft, variables: readonly Variable[]): QueryNo
   }
   if (chart.breakdown !== undefined) chartSettings.seriesBreakdownColumn = chart.breakdown
   // A way to draw that does not exist here stays until somebody chooses another one.
-  const isKept = display === 'ActionsTable' && typeof base?.display === 'string' && Object.hasOwn(NOT_DRAWN, base.display)
+  const isKept = display === 'ActionsTable' && isUnknown(base?.display)
   return {
     ...base,
     kind: 'DataVisualizationNode',
     source: toQuery(draft, variables),
-    display: isKept ? base.display : display,
+    display: isKept ? base?.display : display,
     chartSettings,
     ...(chart.table && { tableSettings: chart.table }),
   }
