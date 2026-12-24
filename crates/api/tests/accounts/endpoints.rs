@@ -276,6 +276,7 @@ fn cases() -> Vec<Case> {
             json!({ "email": "x", "current_password": PASSWORD }),
             json!({ "email": "x@example.com", "current_password": "wrong" }),
         ]),
+        case("POST", "/api/users/{user}/change_email/cancel/", empty(), 200),
         case("GET", "/api/users/{user}/login_sessions/", empty(), 200),
         case(
             "DELETE",
@@ -784,6 +785,7 @@ async fn keys_at_every_endpoint() {
                 (case.method, case.path),
                 ("PATCH", "/api/users/{user}/")
                     | ("POST", "/api/users/{user}/change_email/")
+                    | ("POST", "/api/users/{user}/change_email/cancel/")
                     | ("POST", "/api/organizations/")
                     | ("DELETE", "/api/organizations/{organization}/")
                     | ("POST", "/api/organizations/{organization}/invites/")

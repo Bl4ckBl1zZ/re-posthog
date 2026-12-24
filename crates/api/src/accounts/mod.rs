@@ -259,6 +259,7 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(me::request_email_verification),
         routes!(me::verify_email),
         routes!(me::change_email),
+        routes!(me::cancel_email_change),
         routes!(me::two_factor_status),
         routes!(me::two_factor_start),
         routes!(me::two_factor_validate),

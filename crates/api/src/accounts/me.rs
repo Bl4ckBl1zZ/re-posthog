@@ -535,6 +535,28 @@ pub async fn change_email(
     Ok(Json(EmailChange { is_pending }))
 }
 
+/// The link that was sent to the new address stops working.
+#[utoipa::path(post, path = "/api/users/{user}/change_email/cancel/",
+    operation_id = "cancelEmailChange", tag = "users",
+    params(("user" = String, Path, description = "`@me`")),
+    responses((status = 200, body = Success), (status = "4XX", body = ErrorBody)))]
+pub async fn cancel_email_change(
+    Service(accounts): Service,
+    Ids(id): Ids<String>,
+    headers: HeaderMap,
+) -> Result<Json<Success>, ApiError> {
+    let (mut caller, _) = session_of(&accounts, &headers, &id, true).await?;
+    let user = caller.user_id;
+    let mut own = accounts.change_own(&mut caller, None).await?;
+    sqlx::query("DELETE FROM one_time_tokens WHERE user_id = $1 AND purpose = $2")
+        .bind(user)
+        .bind(CHANGE_EMAIL.name)
+        .execute(&mut *own.db)
+        .await?;
+    own.db.commit().await?;
+    Ok(SUCCESS)
+}
+
 /// Removes what names a user and does not go with the row of the account. The log of
 /// activities has the name in what happened to the membership. An address that nobody has
 /// confirmed can be that of somebody else, so it only counts in the user's own organisations.

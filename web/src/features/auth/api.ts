@@ -1,6 +1,7 @@
 import { queryOptions } from '@tanstack/react-query'
 
 import { api, unwrap } from '@/api/client'
+import { request } from '@/api/request'
 import type { components } from '@/api/schema'
 
 // The parts of the server's types that the app uses, so tests do not have to make up the rest.
@@ -16,6 +17,9 @@ export type TeamSummary = Pick<Schemas['EnvironmentBasic'], 'id' | 'project_id' 
 /** The level is admin for project admins as well, who may be plain members of the organisation. */
 export type ProjectSummary = Pick<Schemas['Project'], 'id' | 'name' | 'is_private' | 'effective_membership_level'> & {
   environments: TeamSummary[]
+  /** Counts up with each new logo. Null without one. */
+  picture?: number | null
+  tags?: string[]
 }
 
 export type OrganizationSummary = Pick<Schemas['OrganizationBasic'], 'id' | 'name' | 'membership_level'>
@@ -33,7 +37,40 @@ export type Organization = OrganizationSummary &
     | 'default_anonymize_ips'
     | 'allowed_domains'
     | 'created_at'
-  > & { projects: ProjectSummary[]; teams: TeamSummary[] }
+  > & {
+    projects: ProjectSummary[]
+    teams: TeamSummary[]
+    /** Counts up with each new logo. Null without one. */
+    picture?: number | null
+    member_notice?: MemberNotice | null
+    member_count?: number
+  }
+
+/** Stands above every page, for all members. */
+export interface MemberNotice {
+  message: string
+  action: { label: string; url: string } | null
+}
+
+/** Which mails a person gets. What is not set has its default. */
+export interface NotificationSettings {
+  /** Somebody mentions them in a discussion. Default: yes. */
+  mentions?: boolean
+  /** Default: yes. */
+  issue_assigned?: boolean
+  /** A destination or batch export fails. Default: only those that they have made. */
+  pipeline_failed?: boolean
+  /** So many failures in a row before a mail. Default 5. */
+  pipeline_failures?: number
+  /** Default: no. */
+  weekly_digest?: boolean
+  weekly_errors?: boolean
+  weekly_web?: boolean
+  /** Environments without weekly mails. */
+  muted_teams?: number[]
+  /** Organisations where they do not want to hear of new members. */
+  member_joined_off?: string[]
+}
 
 export type Me = Pick<
   Schemas['User'],
@@ -53,7 +90,9 @@ export type Me = Pick<
   /** Becomes the address when the link that was sent there is opened. */
   pending_email?: string | null
   /** What this app keeps for the person. */
-  settings?: { theme?: string }
+  settings?: { theme?: string; notifications?: NotificationSettings }
+  /** Counts up with each new picture. Null without one. */
+  picture?: number | null
   /** The environment used last. */
   team?: TeamSummary | null
 }
@@ -138,6 +177,9 @@ export const createOrganization = (body: Schemas['CreateOrganization']): Promise
 /** `is_pending`: a link was sent to the new address, which counts once it is opened. */
 export const changeEmail = (body: Schemas['ChangeEmail']) =>
   unwrap(api.POST('/api/users/{user}/change_email/', { params: ME, body }))
+
+/** The link that was sent to the new address stops working. */
+export const cancelEmailChange = () => request<{ success: boolean }>('POST', '/api/users/@me/change_email/cancel/')
 
 export const deleteAccount = (body: Schemas['ConfirmPassword']) =>
   unwrap(api.DELETE('/api/users/{user}/', { params: ME, body }))

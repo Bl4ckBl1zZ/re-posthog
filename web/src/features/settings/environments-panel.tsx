@@ -11,7 +11,6 @@ import { Button, IconButton } from '@/components/button'
 import { ConfirmDialog, Dialog, DialogActions } from '@/components/dialog'
 import { TextField } from '@/components/field'
 import { Form } from '@/components/form'
-import { Panel } from '@/components/page'
 import { toast } from '@/components/toast'
 import { meQuery, type TeamSummary } from '@/features/auth/api'
 
@@ -47,18 +46,8 @@ export function EnvironmentsPanel({ disabled }: { disabled: boolean }) {
     },
   })
   return (
-    <Panel
-      title="Environments"
-      description="Each has its own token, events, people and flags. Dashboards and insights are shared."
-      actions={
-        !disabled && (
-          <Button icon={<Plus size={14} aria-hidden />} onClick={() => setCreating(true)}>
-            New environment
-          </Button>
-        )
-      }
-    >
-      <ul aria-label="Environments" className="flex max-w-lg flex-col divide-y divide-line">
+    <div className="flex flex-col gap-3">
+      <ul aria-label="Environments" className="flex max-w-lg flex-col divide-y divide-line rounded-md border border-line bg-surface px-3">
         {teams.map((item) => (
           <li key={item.id} className="flex min-h-10 items-center gap-2 py-1">
             <span className="flex min-w-0 flex-1 items-center gap-2">
@@ -96,6 +85,13 @@ export function EnvironmentsPanel({ disabled }: { disabled: boolean }) {
           </li>
         ))}
       </ul>
+      {!disabled && (
+        <div>
+          <Button icon={<Plus size={14} aria-hidden />} onClick={() => setCreating(true)}>
+            New environment
+          </Button>
+        </div>
+      )}
       <NewEnvironmentDialog open={isCreating} onOpenChange={setCreating} />
       <Dialog open={renaming !== null} onOpenChange={() => setRenaming(null)} title="Rename environment">
         <Form<{ name: string }>
@@ -131,6 +127,6 @@ export function EnvironmentsPanel({ disabled }: { disabled: boolean }) {
         Its events, people, recordings and flags are gone at once, and events sent to it are lost. The data is deleted after
         24 hours. Until then an administrator of the installation can bring it back.
       </ConfirmDialog>
-    </Panel>
+    </div>
   )
 }

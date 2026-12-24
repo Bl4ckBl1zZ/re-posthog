@@ -116,6 +116,10 @@ export interface ActivityFilters {
   /** Several are separated by commas, as in `FeatureFlag,Insight`. */
   scope?: string | undefined
   item_id?: string | undefined
+  /** Several, separated by commas. */
+  item_ids?: string | undefined
+  /** Only what the server did by itself, or only what people did. */
+  is_system?: boolean | undefined
   user?: string | undefined
   activity?: string | undefined
   /** Name of a field that was changed. */
