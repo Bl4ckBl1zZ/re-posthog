@@ -459,11 +459,12 @@ export function CopyToProjectDialog({ dashboard, onClose }: { dashboard: Pick<Da
 
 interface PickDashboardDialogProps extends OpenProps {
   title: string
-  without: number
+  /** One that cannot be chosen. */
+  without: number | null
   action: string
   pending: boolean
   error: Error | null
-  onPick: (id: number) => void
+  onPick: (dashboard: { id: number; name: string }) => void
 }
 
 /** For moving or copying a tile. */
@@ -475,7 +476,10 @@ export function PickDashboardDialog({ title, without, action, pending, error, on
     .map(({ id, name }) => ({ value: String(id), label: name || 'Untitled' }))
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()} title={title} size="sm">
-      <Form error={error ?? dashboards.error} onSubmit={() => chosen !== null && onPick(Number(chosen))}>
+      <Form error={error ?? dashboards.error} onSubmit={() => {
+        const picked = dashboards.data?.results.find(({ id }) => String(id) === chosen)
+        if (picked) onPick({ id: picked.id, name: picked.name })
+      }}>
         <Field label="Dashboard">
           <Combobox options={options} value={chosen} onChange={setChosen} />
         </Field>

@@ -51,11 +51,10 @@ function Place({ note }: { note: Annotation }) {
 
 export function AnnotationsPage() {
   const { team } = useCurrentProject()
-  const { q: first, scope, note: openId, sort = 'date', ascending = false } = route.useSearch()
+  const { q: first, scope, note: openId, sort = 'date', ascending = false, new: isNew } = route.useSearch()
   const navigate = route.useNavigate()
   const [text, setText] = useState(first ?? '')
   const q = useSettled(text.trim())
-  const [isNew, setNew] = useState(false)
   useEffect(() => {
     void navigate({ search: (search) => ({ ...search, q: q || undefined }), replace: true })
   }, [navigate, q])
@@ -65,6 +64,7 @@ export function AnnotationsPage() {
   const single = useQuery({ ...annotationQuery(team.id, openId ?? 0), enabled: openId !== undefined && known === undefined && notes.rows !== undefined })
   const open = known ?? single.data
   const show = (id: number | undefined) => void navigate({ search: (search) => ({ ...search, note: id }) })
+  const setNew = (next: boolean) => void navigate({ search: (search) => ({ ...search, new: next || undefined }), replace: true })
   const remove = useDeleteNote()
   const order = { column: sort, descending: !ascending }
   const columns: Column<Annotation>[] = [

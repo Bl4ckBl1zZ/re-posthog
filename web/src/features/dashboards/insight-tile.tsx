@@ -25,7 +25,8 @@ import { type DashboardFilters, type InsightAnswer, type Tile, toInsightAnswer }
 import { hidesLegend } from './display-options'
 import { InsightInfo } from './insight-info'
 import { drawnQuery, innerQuery, insightName } from './names'
-import { ResultMenu, type ResultFilter } from './result-menu'
+import type { ResultFilter } from './result-filter'
+import { ResultMenu } from './result-menu'
 import { TileFrame, useWasSeen } from './tile'
 import { tableOf, type TileTools } from './tile-tools'
 import { widgetsKey } from './widgets/key'
@@ -173,7 +174,7 @@ export function InsightTile({ tile, spec, dashboard, isStoredFor, actions, movab
               timezone={team.timezone}
               onPick={pick}
               onZoom={zoom}
-              annotationSlot={(at) => (
+              noteSlot={(at) => (
                 <NotesMark place={at} onNew={(day) => setWriting({ note: null, start: { ...place, day } })} onEdit={(note) => setWriting({ note, start: place })} />
               )}
             />
@@ -218,19 +219,16 @@ interface TileResultProps {
   detailed?: boolean | undefined
   onZoom?: ((from: string, to: string) => void) | undefined
   /** Draws the marks of annotations, with what can be done with them. */
-  annotationSlot?: ((place: NotePlace) => ReactNode) | undefined
+  noteSlot?: ((place: NotePlace) => ReactNode) | undefined
 }
 
-export function TileResult({ answer, error, isStopped = false, onRetry, insight, name, height, timezone, lines = NO_LINES, notes, onPick, legend, detailed, onZoom, annotationSlot }: TileResultProps) {
-  // The charts take these. `InsightResult` hands them on.
-  const extra: object = { onZoom, annotationSlot }
+export function TileResult({ answer, error, isStopped = false, onRetry, insight, name, height, timezone, lines = NO_LINES, notes, onPick, legend, detailed, onZoom, noteSlot }: TileResultProps) {
   const problem = error && explainQueryError(error)
   if (answer) {
     return (
       <div className="dashboard-tile-result px-2 pb-1">
         {problem && <Banner tone="warning">Could not refresh: {problem.detail}</Banner>}
         <InsightResult
-          {...extra}
           query={insight.query}
           results={answer.result}
           columns={answer.columns}
@@ -246,6 +244,8 @@ export function TileResult({ answer, error, isStopped = false, onRetry, insight,
           legend={legend ?? (hidesLegend(insight.query) ? false : undefined)}
           detailed={detailed}
           onPick={onPick}
+          onZoom={onZoom}
+          noteSlot={noteSlot}
         />
       </div>
     )

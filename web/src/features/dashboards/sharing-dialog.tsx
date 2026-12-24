@@ -76,11 +76,7 @@ function Settings({ of, sharing }: { of: Shareable; sharing: Sharing }) {
           <section className="flex flex-col gap-2">
             <h3 className="font-medium">Link</h3>
             <CopyField label="link" value={`${origin}/shared/${token}`} />
-            <h3 className="font-medium">Embed in a page</h3>
-            <CopyField
-              label="embed code"
-              value={`<iframe src="${origin}/embedded/${token}" width="100%" height="600" frameborder="0" allowfullscreen></iframe>`}
-            />
+            <Embed key={token} address={`${origin}/embedded/${token}`} />
             <div>
               <Button size="sm" onClick={() => setAsking(true)}>
                 Make a new link
@@ -103,6 +99,42 @@ function Settings({ of, sharing }: { of: Shareable; sharing: Sharing }) {
         The link from before stops working at once, also where it is embedded. The passwords stay.
       </ConfirmDialog>
     </div>
+  )
+}
+
+/** What the width and the height of a frame can be: pixels, or a part of the page around it. */
+const SIZE = /^\d{1,4}(px|%)?$/
+
+/** The code for another page, in the size that somebody wants, and what it looks like there. */
+function Embed({ address }: { address: string }) {
+  const [width, setWidth] = useState('100%')
+  const [height, setHeight] = useState('600')
+  const [shows, setShows] = useState(false)
+  const size = { width: SIZE.test(width) ? width : '100%', height: SIZE.test(height) ? height : '600' }
+  return (
+    <>
+      <h3 className="font-medium">Embed in a page</h3>
+      <div className="flex flex-wrap gap-3">
+        <div className="w-28">
+          <TextField label="Width" value={width} onValueChange={(next) => setWidth(next.trim())} />
+        </div>
+        <div className="w-28">
+          <TextField label="Height" value={height} onValueChange={(next) => setHeight(next.trim())} />
+        </div>
+      </div>
+      {(size.width !== width || size.height !== height) && <p className="text-xs text-danger">A size is a number of pixels, such as 600, or a part, such as 100%.</p>}
+      <CopyField label="embed code" value={`<iframe src="${address}" width="${size.width}" height="${size.height}" frameborder="0" allowfullscreen></iframe>`} />
+      <div>
+        <Button size="sm" aria-expanded={shows} onClick={() => setShows(!shows)}>
+          {shows ? 'Hide preview' : 'Show preview'}
+        </Button>
+      </div>
+      {shows && (
+        <div className="overflow-auto rounded-md border border-line">
+          <iframe title="Preview of the embed" src={address} width={size.width} height={size.height} className="block border-0" />
+        </div>
+      )}
+    </>
   )
 }
 

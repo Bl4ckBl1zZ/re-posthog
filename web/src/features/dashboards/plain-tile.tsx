@@ -20,20 +20,21 @@ interface PlainTileProps {
   tile: Tile
   actions?: ReactNode
   movable?: boolean
+  marked?: boolean
   /** Pages of the app that can be linked to. Not on public pages. */
   teamId?: number
 }
 
 /** Every tile without an insight: a text, a button or a widget. */
-export function PlainTile({ tile, actions, movable = false, teamId }: PlainTileProps) {
+export function PlainTile({ tile, actions, movable = false, marked = false, teamId }: PlainTileProps) {
   const { button_tile: button, widget, text, color } = tile
-  const frame = { color, movable, badge: tile.badge, ...(actions !== undefined && { actions }) }
+  const frame = { color, movable, marked, badge: tile.badge, ...(actions !== undefined && { actions }) }
   if (button) {
     const isOutside = !button.url.startsWith('/')
     return (
       <TileFrame {...frame} transparent={tile.transparent_background}>
         {() => (
-          <div className={cx('flex h-full min-h-14 items-center px-3', button.placement === 'right' && 'justify-end', actions !== undefined && !movable && 'pr-10')}>
+          <div className={cx('flex h-full min-h-14 items-center px-3', button.placement === 'right' && 'justify-end', actions !== undefined && 'pr-18')}>
             <ButtonAnchor
               href={hrefOf(button.url)}
               variant={button.style === 'secondary' ? 'secondary' : 'primary'}

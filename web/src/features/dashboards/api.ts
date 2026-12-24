@@ -583,12 +583,12 @@ function excludes(tile: Condition, dashboard: Condition): boolean {
 }
 
 /** The conditions of a list or a group. A group with "or" stays one part, as it means something else in pieces. */
-function conditionsOf(properties: unknown): unknown[] {
+export function conditionParts(properties: unknown): unknown[] {
   if (Array.isArray(properties)) return properties
   if (typeof properties !== 'object' || properties === null) return []
   const { type, values } = properties as { type?: unknown; values?: unknown }
   if (!Array.isArray(values)) return []
-  return type === 'OR' ? [properties] : values.flatMap((value) => (typeof value === 'object' && value !== null && 'values' in value ? conditionsOf(value) : [value]))
+  return type === 'OR' ? [properties] : values.flatMap((value) => (typeof value === 'object' && value !== null && 'values' in value ? conditionParts(value) : [value]))
 }
 
 /**
@@ -600,9 +600,9 @@ export function tileFilters(dashboard: DashboardFilters, tile: DashboardFilters 
   const all: DashboardFilters = ignoreDashboardFilters ? {} : { ...dashboard }
   if (!isEmpty(rest.date_from) || !isEmpty(rest.date_to)) for (const key of DATES) delete all[key]
   for (const [key, value] of Object.entries(rest)) if (!isEmpty(value)) all[key] = value
-  const added = conditionsOf(own)
+  const added = conditionParts(own)
   if (added.length > 0) {
-    const before = conditionsOf(all.properties).filter((condition) => !added.some((item) => excludes(item as Condition, condition as Condition)))
+    const before = conditionParts(all.properties).filter((condition) => !added.some((item) => excludes(item as Condition, condition as Condition)))
     all.properties = [...before, ...added] as PropertyFilter[]
   }
   return Object.fromEntries(Object.entries(all).filter(([, value]) => !isEmpty(value)))

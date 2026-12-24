@@ -57,12 +57,42 @@ export async function exportTile({ name, element, table }: TileTools, as: TileEx
   }
 }
 
-/** All tiles in one picture. Those that are open, as they stand on the page. */
-export async function exportDashboard(element: HTMLElement | null, name: string): Promise<void> {
+/** All tiles in one picture, or on paper: the browser saves what it prints as a PDF. */
+export async function exportDashboard(element: HTMLElement | null, name: string, as: 'png' | 'pdf'): Promise<void> {
   if (!element) return
   try {
-    download(await toPng(element, name), name, 'png')
+    const picture = await toPng(element, name)
+    if (as === 'png') download(picture, name, 'png')
+    else printPicture(picture, name)
   } catch (error) {
     toast.error('This could not be exported', error instanceof Error ? error.message : undefined)
   }
+}
+
+/** Prints only the picture, from a frame of its own. The page around it would be cut at the height of the window. */
+function printPicture(picture: Blob, name: string): void {
+  const url = URL.createObjectURL(picture)
+  const frame = document.createElement('iframe')
+  frame.title = name
+  frame.style.cssText = 'position:fixed;width:0;height:0;border:0;visibility:hidden'
+  const end = () => {
+    URL.revokeObjectURL(url)
+    frame.remove()
+  }
+  document.body.append(frame)
+  const page = frame.contentDocument
+  const view = frame.contentWindow
+  if (!page || !view) return end()
+  page.title = name
+  const image = page.createElement('img')
+  image.style.width = '100%'
+  image.onload = () => {
+    view.addEventListener('afterprint', () => setTimeout(end))
+    view.focus()
+    view.print()
+  }
+  image.onerror = end
+  image.src = url
+  page.body.style.margin = '0'
+  page.body.append(image)
 }

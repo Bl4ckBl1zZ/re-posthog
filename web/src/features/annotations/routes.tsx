@@ -15,6 +15,8 @@ export interface AnnotationsSearch {
   note?: number | undefined
   sort?: (typeof COLUMNS)[number] | undefined
   ascending?: boolean | undefined
+  /** The window for a new one is open. */
+  new?: boolean | undefined
 }
 
 const list = createRoute({
@@ -26,6 +28,7 @@ const list = createRoute({
     note: searchNumber(search.note),
     sort: searchOneOf(search.sort, COLUMNS),
     ascending: searchFlag(search.ascending),
+    new: searchFlag(search.new),
   }),
   component: lazyRouteComponent(() => import('./annotations-page'), 'AnnotationsPage'),
 })

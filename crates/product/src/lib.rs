@@ -6,12 +6,12 @@ mod home;
 mod http;
 mod insights;
 mod looks;
-mod media;
 mod results;
 mod search;
 mod sharing;
 mod templates;
 mod tiles;
+mod uploads;
 mod variables;
 
 use std::sync::Arc;
@@ -26,8 +26,8 @@ pub fn routes() -> OpenApiRouter<Context> {
         .merge(insights::routes())
         .merge(dashboards::routes())
         .merge(looks::routes())
-        .merge(media::routes())
         .merge(templates::routes())
+        .merge(uploads::routes())
         .merge(sharing::routes())
         .merge(variables::routes())
         .merge(search::routes())
