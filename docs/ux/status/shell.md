@@ -20,8 +20,11 @@ compiler and of the tests is that of the round.
 | 11, menus in the sidebar | done | Dashboards: new, pinned. Replay: collections. Insights: new by type. Folders: "New…". All: open in new tab, copy link |
 | 12, one menu | done | Project, organisation and account at the top left |
 | 13, invites to you | done | Dot at the menu; join or decline there |
-| 14, notifications | partly | Mails for errors assigned to you, failing destinations with a threshold, three weekly summaries, projects that send nothing, reminders. **All are off until a person switches them on.** Not: mentions (comments are new in `settings`), and exposed keys (nothing here looks for them) |
-| 15, help | partly | Install, keys, warnings, live events, instance, version. PostHog's documentation, status and changelog are its own; there is no page of exports |
+| 14, notifications | partly | Mails for errors assigned to you, failing destinations with a threshold, three weekly summaries, projects that send nothing, reminders: all off until a person switches them on. Switches for the two mails of `settings`, mentions and new members, which are **on** from the start. Not: exposed keys (nothing here looks for them) |
+| 15, help | partly | SDK setup, keys, warnings, live events, instance, version. PostHog's documentation, status and changelog are its own; there is no page of exports |
+| 26, first steps | done | The page is that of `settings`. Here: the whole screen, with only the menu of project and account; new projects, environments and organisations start there, and so does a project without events until the steps are done or skipped. Plain members, who cannot take them, see the SDK setup. "Quick start" is in the sidebar above the settings |
+| 27, new project | done | Dialog of `settings`, from the menu and the list of projects. `/new-project` stays for people without a project |
+| 31, small settings | done | In the frame: logos of projects and of the organisation, projects grouped by tag, the notice for members above each page. "Invite members" opens the dialog |
 | 16, persons and groups | done | By name, address or id |
 | 17, filters | done | `is:`, `createdBy:`, `in:`, `name:`, `-`, quotes, suggestions, "See all", "View all" |
 | 18, new tab | done | Ctrl+Enter, Ctrl+click, middle button; also for projects |
@@ -31,7 +34,7 @@ compiler and of the tests is that of the round.
 | 43, Undo after deleting | partly | `toast.undo` of `parts` is all that a page needs. The lanes of the pages use it. Surveys stay in the database now (`errors`), and are left out here in search, recents, stars and folders. Early access features are really deleted by the server |
 | 46, private projects | done | "Who has access" in the menu: open to all or only to chosen people, with roles. `ProjectAccessPanel` is the same for the page of the settings |
 
-Of 24 entries 17 are done, 4 partly (7, 14, 15, 43), and 3 needed nothing here (10, 21, 22).
+Of 27 entries 20 are done, 4 partly (7, 14, 15, 43), and 3 needed nothing here (10, 21, 22). 26, 27 and 31 are for their part in the frame.
 
 Added on request: `ShortcutHelp` is mounted, `setProjectCalendar` is called, no second button for the panel on large screens, `GET tags/`,
 and "SQL variables" in the sidebar below the definitions (PostHog has it in its group "Schema").
@@ -40,6 +43,19 @@ Added at last, collected from all lanes: `s q l`; recent events and properties o
 stars; pictures for `group`, `session` and `session_recording`; "Collections" instead of "Playlists", also as the folder `Unfiled/Collections` (`is:playlist` still
 works); early access features open their own pages; an old address keeps its search when it leads to a new one (`withOldSearch`); deleted surveys are nowhere;
 `reopen` before the palette and the keys go to a list.
+
+From `settings`: an invite that is accepted in the app gives the projects that come with it, tells the other members, and has the name in the log, as the link
+in the mail does. What stands behind `#` in an old address is kept.
+
+**Quick start is not shown in projects that were there before.** The button of `settings` alone would show in every project ("Create your first insight"), so everybody
+would see it after the update. The sidebar shows it only when somebody has chosen products or has done or skipped the first steps (`QuickStart` in `app/sidebar.tsx`).
+
+## To decide
+
+- **Mails about new members are on for everybody**, by the server of `settings` (`mail_new_member` in `login.rs`; PostHog does the same). They did not exist before, so
+  people notice them after the update, although the owner wants no such mails without a choice. To turn that round: the SQL there, and the default in
+  `readNotifications` here. Mentions need somebody to write a comment, which is new as well.
+- PostHog opens the quick start with `g s`. Here `g s` leads to the settings.
 
 ## Keys that clash
 
@@ -75,8 +91,8 @@ All `ux/*` branches were searched for keys that begin `g …` or `s …`, in `us
 - The palette takes all settings from `ALL_SETTINGS` of `sections.ts`, and `section.to` with the id as the address. A new or renamed setting needs no change here. Please keep that export.
 - `Notifications` is a page of `features/shell`, in your menu and your layout already.
 - `mock.ts`, `PATCH /api/projects/:project/`: it set the name to nothing when only `is_private` was sent. Please look once more.
-- `auth/mock.ts`, `PATCH /api/users/@me/`: keep `settings`, and give them back.
-- Tests in `app/` that go through your pages were changed to fit your branch as of `36406f10`: `app`, `requests`, `session`, `switching`, `palette`, and `e2e/frame.spec.ts`. If you change
+- `auth/api.ts`, `NotificationSettings`: `issue_assigned` is off without a choice, and `pipeline_failed` is `none`, `own` or `all`. The comments and the type there still say what it was before.
+- Tests in `app/` that go through your pages were changed to fit your branch as of `505f81dd`: `app`, `requests`, `session`, `switching`, `palette`, and `e2e/frame.spec.ts`. If you change
   labels of keys, the profile or the web addresses after that, look there.
 
 **dashboards**
@@ -107,16 +123,17 @@ All below `/api/projects/{id}/` unless written out:
 ## `docs/differences.md`
 
 - Goes: "sidebar folders" in the row with managed proxies and billing.
-- New: deleting a folder keeps what is in it. No mails for mentions and exposed keys. The palette also changes the project.
+- New: deleting a folder keeps what is in it. No mails for exposed keys. Mails about new members come unless they are switched off. The palette also changes the project.
 - New: mails about assigned errors and failing destinations are off until somebody switches them on. PostHog sends them without asking. So nobody notices a change after the update.
 
 ## Likely to break in the round
 
 **Compiler**
 - `app/` imports `app-link`, `shortcut-help`, `lib/shortcuts`, `setProjectCalendar`, `toast.undo` and `MenuItems`/`MenuMore` from `ux/parts`; `reopen` too; `own_dashboard` and `project_dashboard` from
-  `ux/dashboards`; `ALL_SETTINGS` from `ux/settings`; and `features/shell/nav.ts` needs the route of `ux/sql`. Without these branches it does not compile.
+  `ux/dashboards`; `ALL_SETTINGS`, `Logo`, `MemberNoticeBar`, `QuickStartButton`, `NewProjectDialog`, `InviteDialog` and the route `onboarding` from `ux/settings`; and `features/shell/nav.ts` needs the route of `ux/sql`. Without these branches it does not compile.
 - `app/scene-panel.tsx` is used by `components/scene.tsx`, which other files of `app/` load again. Only inside of functions.
 - `SideLink` casts a text to `LinkProps`; the generics of Base UI in `search-box.tsx`; `exactOptionalPropertyTypes` in `side-row.tsx`.
+- `accounts/invites.rs` needs `projects_of_invite`, `join_projects`, `tell_of_new_member` (`login.rs`) and `person_name` (`organizations.rs`) of `ux/settings`. `may_join` there has to stay `pub`.
 - `search.rs` needs `surveys.deleted_at` of migration 0070 (`ux/errors`). Without it, search, recents, stars, folders and the weekly digest all fail.
 - The SQL of `folders.rs`, `notices.rs`, `sidebar.rs`, `search.rs` and `tags.rs` has never run.
 

@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 
 /** The dialogs that the whole frame shares. One at a time. */
-export type Opened = 'palette' | 'projects' | 'organisations' | 'customize' | 'access' | 'new-environment' | 'new-organisation'
+export type Opened = 'palette' | 'projects' | 'organisations' | 'customize' | 'access' | 'invite' | 'new-project' | 'new-environment' | 'new-organisation'
 
 let opened: Opened | null = null
 const listeners = new Set<() => void>()

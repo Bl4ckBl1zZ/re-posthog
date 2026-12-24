@@ -54,6 +54,53 @@ async fn an_invite_is_seen_and_accepted_in_the_app() {
     assert_eq!(server.get(&guest.cookie, MINE).await.body, json!([]));
 }
 
+/// As with the link in the mail: the projects of the invite come with it, and others hear of it.
+#[tokio::test]
+async fn an_invite_that_is_accepted_in_the_app_gives_its_projects() {
+    let server = Server::new(true).await;
+    let organization = server.organization().await;
+    let host = server.member(organization, 15).await;
+    let guest = server.member(server.organization().await, 15).await;
+    confirm(&server, &host).await;
+    confirm(&server, &guest).await;
+    let (run, _) = server.project(organization, true, 1).await;
+    let (read, _) = server.project(organization, true, 1).await;
+    let (hidden, _) = server.project(organization, true, 1).await;
+    let body = json!({
+        "target_email": guest.email,
+        "projects": [{ "id": run, "is_admin": true }, { "id": read }],
+    });
+    let path = format!("/api/organizations/{organization}/invites/");
+    let made = server.post(&host.cookie, &path, body).await.expect(201);
+    let path = format!("{MINE}{}/", made.body["id"].as_str().unwrap());
+    server.post(&guest.cookie, &path, Value::Null).await.expect(200);
+
+    let theirs: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT project_id, is_admin FROM project_members
+         WHERE organization_id = $1 AND user_id = $2 ORDER BY project_id",
+    )
+    .bind(organization)
+    .bind(guest.id)
+    .fetch_all(&server.pool)
+    .await
+    .unwrap();
+    assert_eq!(theirs, [(run, true), (read, false)]);
+    for (project, status) in [(run, 200), (read, 200), (hidden, 404)] {
+        let path = format!("/api/projects/{project}/");
+        server.get(&guest.cookie, &path).await.expect(status);
+    }
+    let detail: Value = sqlx::query_scalar(
+        "SELECT detail FROM activity_log WHERE organization_id = $1 AND action = 'joined'",
+    )
+    .bind(organization)
+    .fetch_one(&server.pool)
+    .await
+    .unwrap();
+    assert_eq!(detail, json!({ "name": "Somebody", "level": 1 }));
+    let mail = server.mail_to(&host.email).await;
+    assert_eq!(mail.subject, format!("Somebody ({}) joined Acme", guest.email));
+}
+
 #[tokio::test]
 async fn an_invite_can_be_declined_and_ends() {
     let server = Server::new(false).await;

@@ -41,6 +41,34 @@ test('an invite is shown and accepted here', async () => {
   await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/project\/50\//))
 })
 
+test('projects with the same tag stand together, with their logos', async () => {
+  const { user } = await open('/project/1/cohorts', ({ organizations: [first] }) => {
+    if (first?.projects[1]) Object.assign(first.projects[1], { tags: ['apps'], picture: 3 })
+  })
+  await user.click(screen.getByRole('menuitem', { name: 'Web shop' }))
+  const mobile = await screen.findByRole('menuitem', { name: 'Mobile app' })
+  expect(mobile.querySelector('img')?.getAttribute('src')).toBe('/api/projects/2/picture/?v=3')
+  const list = mobile.closest('[role=menu]')?.textContent ?? ''
+  const places = ['apps', 'Mobile app', 'no tag', 'Web shop'].map((text) => list.indexOf(text))
+  expect(places).not.toContain(-1)
+  expect(places).toEqual(places.toSorted((a, b) => a - b))
+})
+
+test('a new project and invites are dialogs over the page', async () => {
+  const { user, router } = await open('/project/1/cohorts')
+  await user.click(screen.getByRole('menuitem', { name: 'Invite members' }))
+  expect(await screen.findByRole('dialog', { name: /invite/i })).toBeTruthy()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  await user.click(screen.getAllByRole('button', { name: /Account\. Change project/ })[0]!)
+  await user.click(await screen.findByRole('menuitem', { name: 'Web shop' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'New project' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Create a project within Northwind' }))
+  expect(router.state.location.pathname).toBe('/project/1/cohorts')
+  await user.type(dialog.getByLabelText('Name'), 'Docs{Enter}')
+  await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/project\/\d+\/onboarding$/))
+})
+
 test('plain members see no "Invite members"', async () => {
   await open('/project/1/cohorts', (world) => setLevel(world, 1))
   expect(screen.queryByRole('menuitem', { name: 'Invite members' })).toBeNull()

@@ -15,7 +15,9 @@ use uuid::Uuid;
 use super::activity::record_in_organization;
 use super::change::{Hold, hold_caller, lock_organization};
 use super::http::{Ids, SUCCESS, Service, Success};
+use super::login::{join_projects, projects_of_invite};
 use super::me::session_of;
+use super::organizations::person_name;
 
 #[derive(Serialize, ToSchema, sqlx::FromRow)]
 pub struct OwnInvite {
@@ -106,6 +108,8 @@ pub async fn accept(
             "This organization only lets in people with an address of its own domains.",
         ));
     }
+    // They go with the invite.
+    let projects = projects_of_invite(&mut db, invite).await?;
     // The second of two requests waits here and then finds nothing. With the level that it has
     // now: somebody can have sent another one instead.
     let used = sqlx::query("DELETE FROM organization_invites WHERE id = $1 AND level = $2")
@@ -128,15 +132,17 @@ pub async fn accept(
     if joined.rows_affected() == 0 {
         return Err(ApiError::Conflict("You are already a member.".into()));
     }
+    join_projects(&mut db, organization_id, caller.user_id, projects).await?;
     sqlx::query("UPDATE users SET last_organization_id = $1, last_team_id = NULL WHERE id = $2")
         .bind(organization_id)
         .bind(caller.user_id)
         .execute(&mut *db)
         .await?;
     let (user, kind) = (caller.user_id, "OrganizationMembership");
-    let detail = json!({ "level": level });
+    let detail = json!({ "name": person_name(&mut db, user).await?, "level": level });
     record_in_organization(&mut db, organization_id, user, kind, user, "joined", detail).await?;
     db.commit().await?;
+    accounts.tell_of_new_member(organization_id, user);
     Ok(SUCCESS)
 }
 

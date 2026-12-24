@@ -15,8 +15,9 @@ const ALL = Object.values(found)
 /**
  * The new address with the search of the old one. What the new address says itself wins:
  * `dashboard/1?tile=new` and `?tile=3&a=1` make `dashboard/1?tile=new&a=1`.
+ * What stands behind `#` is kept too, unless the new address has its own.
  */
-export function withOldSearch(target: string, old: string): string {
+export function withOldSearch(target: string, old: string, oldHash = ''): string {
   const [, path = '', search = '', hash = ''] = /^([^?#]*)\??([^#]*)(.*)$/s.exec(target) ?? []
   const own = new URLSearchParams(search)
   // The rest stays as it was written, as pages read numbers and texts apart by it.
@@ -25,7 +26,7 @@ export function withOldSearch(target: string, old: string): string {
     .split('&')
     .filter((part) => part !== '' && ![...new URLSearchParams(part).keys()].some((key) => own.has(key)))
   const all = [search, ...kept].filter((part) => part !== '').join('&')
-  return `${path}${all === '' ? '' : `?${all}`}${hash}`
+  return `${path}${all === '' ? '' : `?${all}`}${hash || (oldHash && `#${oldHash}`)}`
 }
 
 export function findRedirect(path: string, table = ALL): string | undefined {

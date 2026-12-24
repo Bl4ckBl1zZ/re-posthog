@@ -27,6 +27,7 @@ import {
   readNotifications,
   type Reminder,
   remindersQuery,
+  storedNotifications,
   updateReminder,
 } from './api'
 
@@ -47,12 +48,13 @@ export function NotificationsPage() {
 }
 
 function useNotifications() {
-  const current = readNotifications(useMe())
+  const me = useMe()
+  const current = readNotifications(me)
   const save = useSaveSettings()
   return {
     current,
     // An error is shown already, and the switch goes back.
-    change: (part: Partial<Notifications>) => void save('notifications', { ...current, ...part }).catch(() => undefined),
+    change: (part: Partial<Notifications>) => void save('notifications', { ...storedNotifications(me), ...current, ...part }).catch(() => undefined),
   }
 }
 
@@ -66,8 +68,14 @@ function Mails() {
   const { current, change } = useNotifications()
   const [failures, setFailures] = useState(String(current.pipeline_failures))
   return (
-    <Panel title="Mails" description="None of them come until you switch them on here. Then they come from all projects that you can open, unless one is switched off below.">
+    <Panel title="Mails" description="From all projects that you can open, unless one is switched off below. Only those about mentions and new members come before you switch them on.">
       <div className="flex flex-col gap-4">
+        <Switch
+          label="Mentions"
+          hint="When somebody writes @ and your name in a discussion."
+          checked={current.mentions}
+          onChange={(mentions) => change({ mentions })}
+        />
         <Switch
           label="Errors assigned to you"
           hint="When somebody makes you responsible for an error."
@@ -116,8 +124,30 @@ function Mails() {
           checked={current.weekly_web}
           onChange={(weekly_web) => change({ weekly_web })}
         />
+        <NewMembers />
       </div>
     </Panel>
+  )
+}
+
+/** Each organisation by itself: somebody can look after one and only visit another. */
+function NewMembers() {
+  const { organizations } = useMe()
+  const { current, change } = useNotifications()
+  const off = current.member_joined_off
+  return (
+    <fieldset className="flex flex-col gap-2">
+      <legend className="mb-2 font-medium">New members</legend>
+      <p className="text-xs text-muted">When somebody has accepted an invite to one of these organisations.</p>
+      {organizations.map(({ id, name }) => (
+        <Checkbox
+          key={id}
+          label={name}
+          checked={!off.includes(id)}
+          onChange={(isOn) => change({ member_joined_off: isOn ? off.filter((other) => other !== id) : [...off, id] })}
+        />
+      ))}
+    </fieldset>
   )
 }
 

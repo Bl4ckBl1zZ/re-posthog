@@ -1,9 +1,12 @@
+import { useQuery } from '@tanstack/react-query'
 import { useRouterState } from '@tanstack/react-router'
 import { CircleQuestionMark, Folder, House, LayoutGrid, type LucideIcon, Search, Settings2, Star } from 'lucide-react'
 import { type ReactNode, useEffect, useRef } from 'react'
 
 import { IconButton } from '@/components/button'
 import { Tooltip } from '@/components/tooltip'
+import { environmentQuery } from '@/features/settings/api'
+import { QuickStartButton } from '@/features/settings/quick-start'
 import { cx } from '@/lib/cx'
 
 import { AccountMenu } from './account-menu'
@@ -190,10 +193,22 @@ function PageRow({ item, canStar = false }: { item: NavItem; canStar?: boolean }
   )
 }
 
+/** What is left of the first steps. Projects that were there before the steps existed never see it. */
+function QuickStart() {
+  const settings = useQuery(environmentQuery(useTeamId())).data?.settings
+  if (settings?.onboarding_done !== true && !Array.isArray(settings?.onboarding_products)) return null
+  return (
+    <li className="px-2 pb-1.5 empty:hidden">
+      <QuickStartButton />
+    </li>
+  )
+}
+
 function Footer() {
   const { is_staff: isInstanceAdmin = false } = useMe()
   return (
     <ul className="flex flex-col gap-px border-t border-line pt-2">
+      <QuickStart />
       {itemsOf(NAV_FOOTER, isInstanceAdmin).map((item) => (
         <PageRow key={item.to} item={item} />
       ))}

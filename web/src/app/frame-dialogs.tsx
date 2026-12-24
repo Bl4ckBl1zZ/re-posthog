@@ -2,10 +2,13 @@ import { Dialog } from '@base-ui/react/dialog'
 import { Plus } from 'lucide-react'
 import { lazy, Suspense, useEffect } from 'react'
 
+import { InviteDialog } from '@/features/settings/invite-dialog'
+import { NewProjectDialog } from '@/features/settings/new-project-dialog'
+
 import { CustomizeDialog } from './customize'
 import { NewEnvironmentDialog, NewOrganizationDialog } from './new-place'
 import { openInFrame, useOpened } from './open'
-import { useOrganizations, usePlaces } from './places'
+import { byTag, useOrganizations, usePlaces } from './places'
 import { ProjectAccessDialog } from './project-access'
 import { type BoxGroup, SearchBoxOf } from './search-box'
 import { useCurrentProject, useMe } from './session'
@@ -29,6 +32,8 @@ export function FrameDialogs() {
       {opened === 'organisations' && <SwitchOrganization />}
       {opened === 'customize' && <CustomizeDialog onClose={close} />}
       {opened === 'access' && <ProjectAccessDialog onClose={close} />}
+      {opened === 'invite' && <InviteDialog onClose={close} />}
+      <NewProjectDialog open={opened === 'new-project'} onOpenChange={(open) => !open && close()} />
       <NewEnvironmentDialog open={opened === 'new-environment'} onOpenChange={(open) => !open && close()} />
       <NewOrganizationDialog open={opened === 'new-organisation'} onOpenChange={(open) => !open && close()} />
     </>
@@ -59,12 +64,15 @@ function SwitchProject() {
       groups={[
         // The environment first: it is what people change most.
         { value: 'Environment', items: environments.map(({ id, name, href, current }) => ({ value: `environment ${id}`, label: name, href, current })) },
-        { value: 'Project', items: projects.map(({ id, name, href, current }) => ({ value: `project ${id}`, label: name, href, current, keywords: String(id) })) },
+        ...byTag(projects).map(({ tag, places }) => ({
+          value: tag === undefined ? 'Project' : `Projects, ${tag}`,
+          items: places.map(({ id, name, href, current, tags }) => ({ value: `project ${id}`, label: name, href, current, keywords: [id, ...tags].join(' ') })),
+        })),
         {
           value: 'New',
           items: [
-            ...(canCreateProjects ? [{ value: 'new', label: 'New project', icon: Plus, href: '/new-project' }] : []),
             // After this box has closed, or it would close the next one too.
+            ...(canCreateProjects ? [{ value: 'new', label: 'New project', icon: Plus, run: () => setTimeout(() => openInFrame('new-project')) }] : []),
             ...(isProjectAdmin
               ? [{ value: 'new environment', label: 'New environment', icon: Plus, run: () => setTimeout(() => openInFrame('new-environment')) }]
               : []),

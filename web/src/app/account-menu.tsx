@@ -1,9 +1,7 @@
 import { queryOptions, useQuery } from '@tanstack/react-query'
 import {
-  Building2,
   Check,
   ChevronsUpDown,
-  FolderOpen,
   KeyRound,
   LayoutGrid,
   LogOut,
@@ -25,11 +23,12 @@ import { PlacesCredit } from '@/charts/ui/PlacesCredit'
 import { Menu, MenuChoice, type MenuEntry, MenuItems, MenuMore, MenuSeparator } from '@/components/menu'
 import { toast } from '@/components/toast'
 import { displayName, signOut } from '@/features/auth/api'
+import { Logo } from '@/features/settings/picture'
 import { cx } from '@/lib/cx'
 
 import { keepNext } from './next'
 import { openInFrame } from './open'
-import { type Place, useOrganizations, usePlaces } from './places'
+import { byTag, type Place, useOrganizations, usePlaces } from './places'
 import { useCurrentProject, useMe } from './session'
 import { setTheme, type Theme, useTheme } from './theme'
 
@@ -69,12 +68,6 @@ export function Version() {
   )
 }
 
-/** Two capital letters, to tell projects apart at a glance. */
-function initials(name: string) {
-  const words = name.split(/[\s_-]+/).filter(Boolean)
-  return ((words[0]?.[0] ?? '?') + (words[1]?.[0] ?? words[0]?.[1] ?? '')).toUpperCase()
-}
-
 /** More are found faster by typing. */
 const MOST_SHOWN = 12
 const tick = (current: boolean) =>
@@ -85,6 +78,29 @@ const placeEntry = ({ name, href, current }: Place): MenuEntry => ({
   icon: tick(current),
   href,
 })
+
+/** With its logo, to find it at a glance. */
+const projectEntry = (place: Place): MenuEntry => ({
+  label: <span className="min-w-0 truncate">{place.name}</span>,
+  icon: (
+    <>
+      {tick(place.current)}
+      <Logo kind="project" id={place.id} name={place.name} picture={place.picture} size="sm" />
+    </>
+  ),
+  href: place.href,
+})
+
+/** The first of them, below the names of their tags if there are any. */
+function projectEntries(projects: readonly Place[]): MenuEntry[] {
+  let left = MOST_SHOWN
+  return byTag(projects).flatMap(({ tag, places }): MenuEntry[] => {
+    const shown = places.slice(0, left)
+    left -= shown.length
+    if (shown.length === 0) return []
+    return [tag !== undefined && <GroupLabel>{tag}</GroupLabel>, ...shown.map(projectEntry)]
+  })
+}
 
 function GroupLabel({ children }: { children: string }) {
   return <p className="px-2 pt-2 pb-1 text-xs font-medium text-muted">{children}</p>
@@ -119,12 +135,7 @@ export function AccountMenu({ isSmall = false }: { isSmall?: boolean }) {
             isSmall ? 'w-8 justify-center' : 'w-full px-1.5',
           )}
         >
-          <span
-            aria-hidden
-            className="flex size-7 shrink-0 items-center justify-center rounded-md bg-accent-soft text-xs font-semibold text-accent"
-          >
-            {initials(project.name)}
-          </span>
+          <Logo kind="project" id={project.id} name={project.name} picture={project.picture} />
           <span className={isSmall ? 'sr-only' : 'flex min-w-0 flex-1 flex-col leading-tight'}>
             <span className="truncate font-semibold">{project.name}</span>
             <span className="truncate text-xs text-muted">{environments.length > 0 ? team.name : organization.name}</span>
@@ -151,17 +162,17 @@ export function AccountMenu({ isSmall = false }: { isSmall?: boolean }) {
           />
         </MenuMore>
       )}
-      <MenuMore label={name(project.name)} icon={<FolderOpen size={14} aria-hidden />}>
+      <MenuMore label={name(project.name)} icon={<Logo kind="project" id={project.id} name={project.name} picture={project.picture} size="sm" />}>
         <MenuItems
           items={[
-            ...projects.slice(0, MOST_SHOWN).map(placeEntry),
+            ...projectEntries(projects),
             projects.length > MOST_SHOWN && {
               label: `All ${projects.length} projects`,
               icon: <Search size={14} aria-hidden />,
               separator: true,
               onSelect: () => openInFrame('projects'),
             },
-            canCreateProjects && { label: 'New project', icon: <Plus size={14} aria-hidden />, separator: true, href: '/new-project' },
+            canCreateProjects && { label: 'New project', icon: <Plus size={14} aria-hidden />, separator: true, onSelect: () => openInFrame('new-project') },
             isProjectAdmin &&
               environments.length === 0 && {
                 label: 'New environment',
@@ -186,7 +197,7 @@ export function AccountMenu({ isSmall = false }: { isSmall?: boolean }) {
             {invites.length > 0 && <span role="img" aria-label="with an invite" className="size-2 shrink-0 rounded-full bg-danger" />}
           </>
         }
-        icon={<Building2 size={14} aria-hidden />}
+        icon={<Logo kind="organization" id={organization.id} name={organization.name} picture={organization.picture} size="sm" />}
       >
         <MenuItems
           items={[
@@ -225,7 +236,7 @@ export function AccountMenu({ isSmall = false }: { isSmall?: boolean }) {
       </MenuMore>
       <MenuItems
         items={[
-          canInvite && { label: 'Invite members', icon: <UserPlus size={14} aria-hidden />, href: page('settings/members') },
+          canInvite && { label: 'Invite members', icon: <UserPlus size={14} aria-hidden />, onSelect: () => openInFrame('invite') },
           { label: 'Organisation settings', icon: <Settings size={14} aria-hidden />, href: page('settings/organization') },
           me.is_staff && { label: 'Instance', icon: <Server size={14} aria-hidden />, href: page('instance') },
         ]}

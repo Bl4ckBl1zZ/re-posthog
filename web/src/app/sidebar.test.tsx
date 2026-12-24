@@ -44,6 +44,17 @@ test('a star that cannot be saved goes away again', async () => {
   await waitFor(async () => expect((await main()).queryByRole('list', { name: 'Starred' })).toBeNull())
 })
 
+test('the notice of the organisation stands above each page, and the quick start is not forced on old projects', async () => {
+  renderApp(PAGE, ({ organizations: [first] }) => {
+    if (first) first.member_notice = { message: 'Read our rules', action: { label: 'Open', url: 'https://example.com/rules' } }
+  })
+  const notice = within(await screen.findByRole('complementary', { name: 'Notice of the organisation' }))
+  expect(notice.getByText('Read our rules')).toBeTruthy()
+  expect(notice.getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('https://example.com/rules')
+  expect(await (await main()).findByRole('link', { name: 'Cohorts' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /^Quick start/ })).toBeNull()
+})
+
 test('activity and persons have one entry each', async () => {
   renderApp('/project/1/persons')
   await screen.findByRole('heading', { level: 1, name: 'Persons' })

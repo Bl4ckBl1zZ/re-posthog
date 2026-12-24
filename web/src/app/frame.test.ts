@@ -6,6 +6,7 @@ import { showFolder, openFolders, sidebarTab } from './files-state'
 import { FOLDER_KINDS, iconOf, kindOf, KINDS } from './kinds'
 import { local } from './local'
 import { belowProject, inProject, pageInOther } from './place'
+import { byTag } from './places'
 import { homePath, readPrefs } from './prefs'
 import { productOf } from './products'
 import { findRedirect, withOldSearch } from './redirects'
@@ -29,6 +30,7 @@ test('something kept without its project opens in the open one', () => {
 
 test.each([
   ['/project/1', false, '/project/2'],
+  ['/project/1/onboarding?step=install', false, '/project/2'],
   ['/project/1/feature_flags', false, '/project/2/feature_flags'],
   ['/project/1/feature_flags/12', false, '/project/2/feature_flags'],
   ['/project/1/settings/organization', false, '/project/2/settings/organization'],
@@ -172,6 +174,18 @@ test.each([
   ['settings/notifications?b=2#reminders', '?a=1', 'settings/notifications?b=2&a=1#reminders'],
 ])('%s takes over the search "%s"', (target, old, expected) => {
   expect(withOldSearch(target, old)).toBe(expected)
+})
+
+test('an old address keeps what stands behind #', () => {
+  expect(withOldSearch('settings/install', '?a=1', 'variables')).toBe('settings/install?a=1#variables')
+  expect(withOldSearch('settings/notifications#reminders', '', 'variables')).toBe('settings/notifications#reminders')
+})
+
+test('projects are grouped by their first tag', () => {
+  const place = (id: number, ...tags: string[]) => ({ id, name: `P${id}`, href: '', current: false, picture: null, tags })
+  const groups = (...places: ReturnType<typeof place>[]) => byTag(places).map(({ tag, places: inside }) => [tag, ...inside.map(({ id }) => id)])
+  expect(groups(place(1), place(2))).toEqual([[undefined, 1, 2]])
+  expect(groups(place(1), place(2, 'web', 'a'), place(3, 'apps'), place(4, 'web'))).toEqual([['apps', 3], ['web', 2, 4], ['no tag', 1]])
 })
 
 test('the address of a setting', () => {

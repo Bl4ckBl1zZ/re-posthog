@@ -22,7 +22,8 @@ export function pageInOther(path: string, teamId: number, isSameProject: boolean
   const [page = ''] = belowProject(path).split(/[?#]/)
   const parts = page.split('/').filter(Boolean)
   const [first] = parts
-  if (first === undefined) return `/project/${teamId}`
+  // The first steps are those of one project. Its start page knows whether another one needs them too.
+  if (first === undefined || first === 'onboarding') return `/project/${teamId}`
   const go = (rest: string) => `/project/${teamId}/${rest}`
   if (parts.length === 1 || first === 'settings' || first === 'instance') return go(parts.join('/'))
   // Insights, dashboards, cohorts and actions belong to the project. All others to one environment.

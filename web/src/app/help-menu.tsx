@@ -20,7 +20,7 @@ export function HelpMenu({ trigger }: { trigger: ReactElement }) {
     <Menu side="top" trigger={trigger}>
       <MenuItems
         items={[
-          { label: 'Install and token', icon: <BookOpen size={14} aria-hidden />, href: at('settings/install') },
+          { label: 'SDK setup and token', icon: <BookOpen size={14} aria-hidden />, href: at('settings/install') },
           {
             label: 'Keyboard shortcuts',
             icon: <Keyboard size={14} aria-hidden />,

@@ -21,6 +21,8 @@ export const anchorOf = (title: string) =>
 
 /** The page of notifications by the words that stand at each switch. One that is renamed there has to be renamed here too. */
 const NOTIFICATIONS: [title: string, keywords: string][] = [
+  ['Mentions', 'comment discussion mail email notification'],
+  ['New members', 'joined invite organisation mail email notification'],
   ['Errors assigned to you', 'issue mail email notification'],
   ['Failing destinations', 'pipeline threshold mail email notification'],
   ['Weekly digest', 'summary report mail email notification'],

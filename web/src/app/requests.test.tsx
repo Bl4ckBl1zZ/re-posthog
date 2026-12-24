@@ -19,7 +19,7 @@ test('two quick clicks make one project', async () => {
     button.click()
     button.click()
   })
-  await screen.findByRole('heading', { level: 1, name: 'Settings - General' })
+  await screen.findByRole('heading', { level: 1, name: 'Which products would you like to use?' })
   expect(world.requests.filter(({ method, path }) => method === 'POST' && path.endsWith('/projects/'))).toHaveLength(1)
 })
 

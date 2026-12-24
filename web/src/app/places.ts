@@ -16,6 +16,25 @@ export interface Place {
   /** The same page there. */
   href: string
   current: boolean
+  /** Counts up with each new logo. Null without one. */
+  picture: number | null
+  tags: string[]
+}
+
+/**
+ * Projects with the same tag stand together, and those without one come last. One with several tags stands at the first
+ * of them. Without any tags there is one group, which has no name.
+ */
+export function byTag(projects: readonly Place[]): { tag: string | undefined; places: Place[] }[] {
+  const groups = new Map<string, Place[]>()
+  for (const place of projects) {
+    const tag = place.tags[0] ?? ''
+    groups.set(tag, [...(groups.get(tag) ?? []), place])
+  }
+  if (groups.size === 1 && groups.has('')) return [{ tag: undefined, places: [...projects] }]
+  return [...groups]
+    .sort(([a], [b]) => Number(a === '') - Number(b === '') || a.localeCompare(b))
+    .map(([tag, places]) => ({ tag: tag === '' ? 'no tag' : tag, places }))
 }
 
 /** Environments and projects to go to. The page stays the same where there is one like it. */
@@ -23,12 +42,12 @@ export function usePlaces(): { environments: Place[]; projects: Place[]; others:
   const path = useRouterState({ select: (state) => state.location.pathname })
   const { organization, project, team } = useCurrentProject()
   const own = organization.teams.filter((item) => item.project_id === project.id)
-  const environments = own.map(({ id, name }): Place => ({ id, name, href: pageInOther(path, id, true), current: id === team.id }))
-  const projects = organization.projects.flatMap(({ id, name }): Place[] => {
+  const environments = own.map(({ id, name }): Place => ({ id, name, href: pageInOther(path, id, true), current: id === team.id, picture: null, tags: [] }))
+  const projects = organization.projects.flatMap(({ id, name, picture = null, tags = [] }): Place[] => {
     const first = organization.teams.find((item) => item.project_id === id)
     if (!first) return []
     const current = id === project.id
-    return [{ id, name, href: current ? path : pageInOther(path, first.id, false), current }]
+    return [{ id, name, href: current ? path : pageInOther(path, first.id, false), current, picture, tags }]
   })
   /** Every environment but this one, for the palette. */
   const others = organization.teams
@@ -41,6 +60,8 @@ export function usePlaces(): { environments: Place[]; projects: Place[]; others:
         name: isOneOfMany ? `${name}, ${other.name}` : name,
         href: pageInOther(path, other.id, other.project_id === project.id),
         current: false,
+        picture: null,
+        tags: [],
       }
     })
   return { environments: environments.length > 1 ? environments : [], projects, others }

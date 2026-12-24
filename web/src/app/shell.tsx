@@ -6,6 +6,8 @@ import { Suspense, useEffect, useRef, useState } from 'react'
 import { IconButton } from '@/components/button'
 import { ConfirmEmailNotice, useMustConfirmEmail } from '@/features/auth/confirm-email'
 import { ProjectColors } from '@/features/insights/themes'
+import { MemberNoticeBar } from '@/features/settings/member-notice'
+import { cx } from '@/lib/cx'
 
 import { AccountMenu } from './account-menu'
 import { isCollapsed, onReveal, sidebarTab, sidebarWidth } from './files-state'
@@ -14,19 +16,23 @@ import { openInFrame } from './open'
 import { ResizeHandle } from './resize-handle'
 import { InFrame } from './root'
 import { ScenePanelSlot } from './scene-panel'
-import { useTeamId } from './session'
+import { useCurrentProject, useTeamId } from './session'
 import { FrameKeys } from './shortcuts'
 import { Rail, Sidebar, useAutoStar } from './sidebar'
 
 const NARROWEST = 180
 const WIDEST = 480
+/** The first steps of a new project take the whole screen. */
+const FULL_SCREEN = /^\/project\/\d+\/onboarding\/?$/
 
 /** Sidebar, content and panel of every page in a project. */
 export function Shell() {
   const teamId = useTeamId()
+  const { member_notice: notice } = useCurrentProject().organization
   const mustConfirm = useMustConfirmEmail()
   const [drawer, setDrawer] = useState(false)
   const path = useRouterState({ select: (state) => state.location.pathname })
+  const isFull = FULL_SCREEN.test(path)
   useAutoStar()
 
   // Going to another page closes the drawer, and so does anything that opens over it.
@@ -49,7 +55,7 @@ export function Shell() {
   )
 
   return (
-    <div className="flex min-h-dvh flex-col md:flex-row">
+    <div className={cx('flex min-h-dvh flex-col', !isFull && 'md:flex-row')}>
       <a
         href="#content"
         className="sr-only z-50 rounded-md bg-solid px-3 py-2 text-on-solid focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
@@ -57,32 +63,48 @@ export function Shell() {
         Skip to content
       </a>
 
-      <SideColumn />
+      {!isFull && <SideColumn />}
+      {isFull && (
+        // The way to another project, and to sign out.
+        <header className="flex h-14 items-center px-4">
+          <div className="w-60 max-w-full">
+            <AccountMenu />
+          </div>
+        </header>
+      )}
 
-      <header className="sticky top-0 z-20 flex h-12 items-center gap-2 border-b border-line bg-page px-2 md:hidden">
-        <Dialog.Root open={drawer} onOpenChange={setDrawer}>
-          <Dialog.Trigger render={<IconButton label="Open navigation" icon={<MenuIcon size={18} aria-hidden />} />} />
-          <Dialog.Portal>
-            <Dialog.Backdrop className="fixed inset-0 z-30 bg-black/40 transition-opacity data-ending-style:opacity-0 data-starting-style:opacity-0" />
-            <Dialog.Popup className="fixed inset-y-0 left-0 z-30 flex w-72 max-w-[85vw] bg-page shadow-popup transition-transform outline-none data-ending-style:-translate-x-full data-starting-style:-translate-x-full">
-              <Dialog.Title className="sr-only">Navigation</Dialog.Title>
-              <Sidebar hasClose />
-              <div className="absolute top-3 right-2">
-                <Dialog.Close render={<IconButton label="Close navigation" icon={<X size={16} aria-hidden />} />} />
-              </div>
-            </Dialog.Popup>
-          </Dialog.Portal>
-        </Dialog.Root>
-        <div className="min-w-0 flex-1">
-          <AccountMenu />
-        </div>
-        <IconButton label="Search" icon={<Search size={16} aria-hidden />} onClick={() => openInFrame('palette')} />
-      </header>
+      {!isFull && (
+        <header className="sticky top-0 z-20 flex h-12 items-center gap-2 border-b border-line bg-page px-2 md:hidden">
+          <Dialog.Root open={drawer} onOpenChange={setDrawer}>
+            <Dialog.Trigger render={<IconButton label="Open navigation" icon={<MenuIcon size={18} aria-hidden />} />} />
+            <Dialog.Portal>
+              <Dialog.Backdrop className="fixed inset-0 z-30 bg-black/40 transition-opacity data-ending-style:opacity-0 data-starting-style:opacity-0" />
+              <Dialog.Popup className="fixed inset-y-0 left-0 z-30 flex w-72 max-w-[85vw] bg-page shadow-popup transition-transform outline-none data-ending-style:-translate-x-full data-starting-style:-translate-x-full">
+                <Dialog.Title className="sr-only">Navigation</Dialog.Title>
+                <Sidebar hasClose />
+                <div className="absolute top-3 right-2">
+                  <Dialog.Close render={<IconButton label="Close navigation" icon={<X size={16} aria-hidden />} />} />
+                </div>
+              </Dialog.Popup>
+            </Dialog.Portal>
+          </Dialog.Root>
+          <div className="min-w-0 flex-1">
+            <AccountMenu />
+          </div>
+          <IconButton label="Search" icon={<Search size={16} aria-hidden />} onClick={() => openInFrame('palette')} />
+        </header>
+      )}
 
       <main id="content" tabIndex={-1} className="min-w-0 flex-1 px-4 py-4 outline-none md:px-6 md:py-5">
         {mustConfirm && (
           <div className="mb-4">
             <ConfirmEmailNotice />
+          </div>
+        )}
+        {/* What an organisation says to all is not in the way of the first steps. */}
+        {notice && !isFull && (
+          <div className="mb-4">
+            <MemberNoticeBar notice={notice} />
           </div>
         )}
         <Suspense>
@@ -94,7 +116,7 @@ export function Shell() {
           </InFrame>
         </Suspense>
       </main>
-      <ScenePanelSlot />
+      {!isFull && <ScenePanelSlot />}
 
       <FrameKeys />
       <FrameDialogs />
