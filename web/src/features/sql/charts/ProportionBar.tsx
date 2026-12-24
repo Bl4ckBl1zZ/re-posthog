@@ -24,7 +24,7 @@ export function ProportionBar({ parts, settings, format, legend, ...chart }: Cha
   const shown = all.filter(({ key }) => !hidden.has(key))
   const total = shown.reduce((sum, { count }) => sum + count, 0)
   const hasTotal = settings.showTotal !== false
-  const text = (count: number) => (settings.valueDisplay === 'percent' ? formatShare(count / total) : formatValue(count, format))
+  const text = (count: number) => (settings.valueDisplay === 'percentage' ? formatShare(count / total) : formatValue(count, format))
   return (
     <Frame
       chart={{ ...chart, legendPosition: chart.legendPosition ?? 'bottom', height: Math.min(chart.height ?? 120, 120) }}
@@ -60,7 +60,7 @@ export function ProportionBar({ parts, settings, format, legend, ...chart }: Cha
                 return (
                   <g key={part.key} data-part>
                     <rect x={x} y={top} width={Math.max(1, wide - (shown.length > 1 ? 1.5 : 0))} height={THICK} fill={colorOf(part)} />
-                    {settings.sliceContent !== 'none' && textWidth(label) + 10 < wide && (
+                    {textWidth(label) + 10 < wide && (
                       <text x={x + wide / 2} y={top + THICK / 2} textAnchor="middle" dominantBaseline="central" style={{ fill: '#fff', paintOrder: 'stroke', stroke: 'rgb(0 0 0 / 0.45)', strokeWidth: 2.5 }}>
                         {label}
                       </text>

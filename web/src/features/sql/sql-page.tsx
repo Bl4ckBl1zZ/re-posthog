@@ -5,15 +5,14 @@ import { type PointerEvent, type ReactNode, useEffect, useMemo, useRef, useState
 
 import { useMutation } from '@/api/mutation'
 import { type QuerySpec, useQueryRun } from '@/api/query'
-import { FolderOf } from '@/app/folders'
 import { useCurrentProject } from '@/app/session'
-import { StarButton, useRecent } from '@/app/star'
+import { useRecent } from '@/app/star'
 import { Button, IconButton } from '@/components/button'
 import { Dialog, DialogActions } from '@/components/dialog'
 import { Menu, MenuItem } from '@/components/menu'
 import { Kbd } from '@/components/page'
 import { isComplete } from '@/components/property-filter'
-import { SceneHeader, ScenePanel, ScenePanelSection } from '@/components/scene'
+import { SceneHeader } from '@/components/scene'
 import { toast } from '@/components/toast'
 import { insightQuery } from '@/features/insights/api'
 import { LOSS_TEXT, LossBanner } from '@/features/insights/loss'
@@ -42,6 +41,7 @@ import { Versions } from './versions'
 
 const route = getRouteApi('/signed-in/project/$teamId/sql')
 const NO_VARIABLES: Variable[] = []
+const NO_DASHBOARDS: number[] = []
 /** Of the tree at the left, in pixels. Dragged to less than `CLOSES`, it goes away. */
 const TREE = { usual: 300, least: 200, most: 600, closes: 60 }
 const EDITOR = { usual: 300, least: 100 }
@@ -124,7 +124,6 @@ function Editor({ teamId, timezone }: { teamId: number; timezone: string }) {
   useRecent('insight', shortId ?? '', insight?.name ?? '')
   const saved = useQuery({ ...insightQuery(teamId, shortId ?? ''), enabled: shortId !== undefined }).data
   const loss = shortId === undefined ? null : saved?.import_loss
-  const hrefOf = (id: string) => `/project/${teamId}/insights/${id}`
   const refreshInsights = () => client.invalidateQueries({ queryKey: ['insights', teamId] })
   const save = useMutation({
     mutationFn: (tab: SqlTab) => updateInsight(teamId, tab.insight?.short_id ?? '', { query: toInsight({ ...tab.draft, sql: withoutEnd(tab.draft.sql) }, variables) }),
@@ -212,7 +211,6 @@ function Editor({ teamId, timezone }: { teamId: number; timezone: string }) {
           actions={
             insight ? (
               <>
-                <StarButton type="insight" ref={insight.short_id} name={insight.name} href={hrefOf(insight.short_id)} />
                 {isEdited && <span className="rounded-sm bg-warning-soft px-1.5 text-xs text-warning">Edited</span>}
                 <Button size="sm" icon={<HistoryIcon size={14} aria-hidden />} onClick={() => setDialog({ kind: 'versions' })}>
                   History
@@ -233,13 +231,6 @@ function Editor({ teamId, timezone }: { teamId: number; timezone: string }) {
             )
           }
         />
-        {insight && (
-          <ScenePanel>
-            <ScenePanelSection title="Project">
-              <FolderOf type="insight" ref={insight.short_id} name={insight.name} href={hrefOf(insight.short_id)} />
-            </ScenePanelSection>
-          </ScenePanel>
-        )}
         <LossBanner loss={loss} />
         <TabBar tabs={tabs} active={active.id} onSelect={select} onClose={remove} />
       </div>
@@ -340,6 +331,7 @@ function Editor({ teamId, timezone }: { teamId: number; timezone: string }) {
             display={draft.display}
             chart={draft.chart}
             base={draft.base}
+            place={{ insight: saved?.id ?? null, dashboards: saved?.dashboards ?? NO_DASHBOARDS }}
             tab={output}
             onTab={(tab) => change(active.id, (now) => ({ ...now, output: tab }))}
             onDisplay={(display) => changeDraft(active.id, { display })}

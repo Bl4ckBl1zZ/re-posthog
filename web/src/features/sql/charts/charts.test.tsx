@@ -47,7 +47,7 @@ test('points, boxes, shares and a number with its change are drawn', () => {
   expect(boxes.container.querySelectorAll('[data-box]')).toHaveLength(1)
   boxes.unmount()
 
-  const shares = show('ActionsProportionBar', ['name', 'n'], ['String', 'Int64'], [['a', 30], ['b', 10], ['c', -5]], { pie: { valueDisplay: 'percent' } })
+  const shares = show('ActionsProportionBar', ['name', 'n'], ['String', 'Int64'], [['a', 30], ['b', 10], ['c', -5]], { pie: { valueDisplay: 'percentage' } })
   expect(shares.container.querySelectorAll('[data-part]')).toHaveLength(2)
   expect(shares.container.textContent).toContain('75%')
   shares.unmount()

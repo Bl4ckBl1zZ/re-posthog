@@ -4,6 +4,7 @@ import type { QueryNode } from '@/api/query'
 import { type Annotation, BarChart, CategoryChart, type GoalLine, type LegendPosition, PieChart, SingleNumber, TimeSeriesChart } from '@/charts'
 import { EmptyState } from '@/components/states'
 import { LEGEND_PLACES } from '@/features/insights/query'
+import { axisExtras, pieExtras } from '@/features/insights/sql-extras'
 
 import { byName, byRow, type Choice, choose, isNumeric, isTime, type Looks, overTime, parts, type Rows, toLabel, typesOf } from './chart-data'
 import { BoxChart } from './charts/BoxChart'
@@ -101,7 +102,7 @@ export function SqlChart({ data, choice, display, looks, title, timezone, comput
   }
   if (display === 'ActionsPie' || display === 'ActionsDonut') {
     const format = formatOf(looks.columns[first]?.formatting)
-    return <PieChart {...common} results={parts(data, choice, { ...looks, kind: 'bar' })} donut={display === 'ActionsDonut'} format={format} />
+    return <PieChart {...common} {...pieExtras(look)} results={parts(data, choice, { ...looks, kind: 'bar' })} donut={display === 'ActionsDonut'} format={format} />
   }
   return <Axes {...{ data, choice, display, looks, timezone, computedAt, lines, notes, common }} />
 }
@@ -112,6 +113,9 @@ type AxesProps = Pick<SqlChartProps, 'data' | 'choice' | 'looks' | 'timezone' | 
   notes: readonly Annotation[]
   common: { title: string; height: number; toolbar?: boolean; legend?: boolean; legendPosition: LegendPosition | undefined }
 }
+
+/** Settings that the simple bars do not know. */
+const AXES = ['xAxisTickRotation', 'showXAxisTicks', 'showXAxisBorder', 'showYAxisBorder', 'barGap', 'showTotalRow'] as const
 
 /** Lines, areas and bars. */
 function Axes({ data, choice, display, looks, timezone, computedAt, lines, notes, common }: AxesProps) {
@@ -134,7 +138,7 @@ function Axes({ data, choice, display, looks, timezone, computedAt, lines, notes
   const [only] = choice.y
   // Bars of one column have room for long names, and each can have a colour of its own.
   const isSimple = choice.y.length === 1 && choice.breakdown === null && results[0]?.look?.display === 'bar'
-  const hasExtras = lines.length + (look.goalLines?.length ?? 0) > 0 || look.showNullsAsZero === true || axes[0]?.log === true || !!axes[0]?.name || !!look.xAxisLabel || results[0]?.look?.trend === true
+  const hasExtras = lines.length + (look.goalLines?.length ?? 0) > 0 || look.showNullsAsZero === true || AXES.some((key) => look[key] !== undefined) || axes[0]?.log === true || !!axes[0]?.name || !!look.xAxisLabel || results[0]?.look?.trend === true
   if (isFlat || (labels && isSimple && !hasExtras && !stacked)) {
     const bars = isFlat ? made : byRow(data, choice, { look, columns, kind })
     return (
@@ -145,6 +149,7 @@ function Axes({ data, choice, display, looks, timezone, computedAt, lines, notes
     )
   }
   const extras = {
+    ...axisExtras(look),
     stacked,
     percent,
     display: kind,

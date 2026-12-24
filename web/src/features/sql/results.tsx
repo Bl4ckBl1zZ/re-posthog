@@ -12,6 +12,7 @@ import { Kbd } from '@/components/page'
 import { EmptyState, ErrorState, Skeleton } from '@/components/states'
 import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
+import { type Place, useNotes } from '@/features/annotations/on-charts'
 import { hasPersons, SaveAsCohort } from '@/features/cohorts/save-as-cohort'
 import { copyText } from '@/lib/clipboard'
 import { cx } from '@/lib/cx'
@@ -45,6 +46,8 @@ interface ResultsProps {
   onDisplay: (display: Display) => void
   onChart: (chart: ChartSettings) => void
   onShare: () => void
+  /** Whose annotations are drawn. */
+  place: Place
   /** A doubt about the numbers, for exports. */
   caution: string | null
 }
@@ -323,9 +326,12 @@ interface VisualizationProps extends ResultsProps {
 /** Room for the buttons, the legend and the notes around a drawing. */
 const AROUND = 96
 
-function Visualization({ data, title, timezone, display, chart, base, looks, onChart, caution, computedAt, hasSettings, wrap, onWrap }: VisualizationProps) {
+function Visualization({ teamId, place: where, data, title, timezone, display, chart, base, looks, onChart, caution, computedAt, hasSettings, wrap, onWrap }: VisualizationProps) {
   const choice = useMemo(() => choose(data, chart), [data, chart])
   const drawn = drawnAs(display, data)
+  // Annotations go by the settings as they are now, also those that are not saved.
+  const node = useMemo((): QueryNode => ({ kind: 'DataVisualizationNode', source: { kind: 'HogQLQuery' }, chartSettings: looks.look }), [looks.look])
+  const notes = useNotes(teamId, node, where)
   const place = useRef<HTMLDivElement>(null)
   const height = useHeight(place)
   return (
@@ -341,7 +347,7 @@ function Visualization({ data, title, timezone, display, chart, base, looks, onC
           </>
         ) : (
           <ChartCaution value={caution}>
-            <SqlChart data={data} choice={choice} display={drawn} looks={looks} title={title} timezone={timezone} computedAt={computedAt} height={Math.max(160, height - AROUND)} />
+            <SqlChart data={data} choice={choice} display={drawn} looks={looks} notes={notes} title={title} timezone={timezone} computedAt={computedAt} height={Math.max(160, height - AROUND)} />
           </ChartCaution>
         )}
       </div>

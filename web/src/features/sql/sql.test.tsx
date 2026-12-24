@@ -283,16 +283,14 @@ test('changes of an insight are saved after a question, or thrown away', async (
   await waitFor(() => expect(screen.queryByText('Edited')).toBeNull())
 })
 
-test('a saved insight is among the recent things, and can be starred', async () => {
-  const { user, world } = renderApp('/project/1/sql?insight=abc', (world) => {
+test('a saved insight is among the recent things', async () => {
+  const { world } = renderApp('/project/1/sql?insight=abc', (world) => {
     sqlData(world).insights.push(makeInsight(50, 'Top', TOP, { short_id: 'abc' }))
   })
-  await user.click(await screen.findByRole('button', { name: 'Add to starred' }))
   const thing = { type: 'insight', ref: 'abc', name: 'Top', href: 'insights/abc' }
-  await waitFor(() => expect(sent(world, 'POST', '/api/projects/1/starred/')).toEqual([thing]))
   await waitFor(() => expect(sent(world, 'POST', '/api/projects/1/recent/')).toEqual([thing]))
-  await user.click(screen.getByRole('button', { name: 'Stop editing insight' }))
-  await waitFor(() => expect(screen.queryByRole('button', { name: /starred$/ })).toBeNull())
+  // PostHog's editor has no star and no folder.
+  expect(screen.queryByRole('button', { name: 'Add to starred' })).toBeNull()
 })
 
 test('an older version is compared and brought back', async () => {
@@ -329,6 +327,30 @@ test('rows and chart are beside each other', async () => {
   expect(screen.getByRole('table', { name: 'Rows' })).toBeTruthy()
   await user.click(screen.getByRole('combobox', { name: 'Show as' }))
   expect((await screen.findByRole('option', { name: /^Scatter plot/ })).getAttribute('aria-disabled')).toBe('true')
+})
+
+test('settings of the axes and goal lines are stored in the words of PostHog', async () => {
+  const { user, world } = renderApp('/project/1/sql?insight=abc', (world) => {
+    const chart = { ...TOP, display: 'ActionsBar' }
+    sqlData(world).insights.push(makeInsight(50, 'Top', chart, { short_id: 'abc' }))
+  })
+  await screen.findByRole('button', { name: 'Update insight' })
+  await run(user)
+  await user.click(await screen.findByRole('tab', { name: 'Visualization' }))
+  await user.click(await screen.findByRole('tab', { name: 'Display' }))
+  await user.click(screen.getByRole('switch', { name: 'Show total row' }))
+  await user.click(screen.getByText('X-axis'))
+  // Both sides have one, and so has the bottom: the first is that of the X-axis.
+  await user.click(screen.getAllByRole('switch', { name: 'Show border', hidden: true })[0]!)
+  await user.click(screen.getByText('Goal lines'))
+  await user.click(screen.getByRole('button', { name: 'Add goal line' }))
+  await user.click(screen.getByRole('button', { name: 'Settings of goal line 1' }))
+  await user.click(await screen.findByRole('switch', { name: 'Show label' }))
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: 'Update insight' }))
+  await waitFor(() =>
+    expect(sqlData(world).insights.at(-1)?.query).toMatchObject({ chartSettings: { showTotalRow: true, showXAxisBorder: false, goalLines: [{ label: 'Q4 Goal', value: 2035, displayLabel: false }] } }),
+  )
 })
 
 test('the rows are copied', async () => {

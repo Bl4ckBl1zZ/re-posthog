@@ -5,7 +5,7 @@ and read only. The first run of the compiler and of the tests is that of the rou
 
 ## Entries
 
-10 done, 3 partly, 1 not, and 2 that stay as they are because ours is better.
+11 done, 2 partly, 1 not, and 2 that stay as they are because ours is better.
 
 | Entry | State | What |
 |---|---|---|
@@ -20,20 +20,20 @@ and read only. The first run of the compiler and of the tests is that of the rou
 | 88, variables | done | Menu with search, values, insert, change, delete, and the page `/data-management/variables` with one page for each |
 | 89, filters | done | Always there, warns if they do nothing, and a change runs the query again if it has run before |
 | 90, saving | done | Name, result in the dialog, then the page of the insight, or the dashboard it was made for |
-| 91, editing a saved one | partly | The editor is ready: `/project/N/sql?insight=<short_id>`. The page of the insight still has its small editor; see "Wanted from others" |
+| 91, editing a saved one | done | `/project/N/sql?insight=<short_id>`, and "Edit" on the page of an insight leads there since `ux/insights` |
 | 92, address | done | Text, insight, tab and filters are behind the `#`, as in PostHog. It replaces the entry in the history of the browser, so "back" leaves the page and does not undo a change |
 | 93, links never run, mistakes can be clicked | - | "Better here". Kept |
 | 94, views, sources, endpoints | not | A product of its own that waits for the owner. No buttons that lead nowhere |
-| 95, looks | partly | New: heat map, scatter, box plot, proportion bar, metric, swapped rows and columns, pinned columns. Missing: see below |
+| 95, looks | partly | All kinds of charts, swapped rows and columns, pinned columns, and with the charts of `insights` the looks of axes, values, bars, goal lines, totals and pies, and annotations. Little is missing, see below |
 
-Added on request of `shell`: a saved insight that is open here is among the recent things, has the star at the top, and its folder in the panel at the
-right, with "Move to another folder" in the menu of `FolderOf`. `MoveToFolder` is not used by itself, or that would be there twice. PostHog's SQL
-editor has none of these; they are where its page of an insight has them, except the star, which it has only in the menu of the folder.
-`sql?new=true` opens an empty tab, and `data-management/variables?new=true` the dialog for a new variable. "New variable" on that page still leads to
-the page for one, as in PostHog.
+Added on request of `shell`: a saved insight that is open here is among the recent things. `sql?new=true` opens an empty tab, and
+`data-management/variables?new=true` the dialog for a new variable. "New variable" on that page still leads to the page for one, as in PostHog. The editor has
+no star and no folder, as PostHog's has none.
 
-Missing of 95: turned labels and borders of axes, form of dates, gaps between bars, row with totals, looks of values and goal lines, value and total
-in a pie, an unfinished last point, and the switch for annotations. The settings are kept.
+`insights-sql-chart.patch` of `insights` is applied. The tab "Display" has its settings now, in PostHog's order and words: General, X-axis, Left and Right Y-axis, Lines,
+Goal lines, with only the first one open.
+
+Missing of 95: the axes of horizontal bars and of box plots have no settings, and grid lines come only from the first axis.
 
 ## Compared with PostHog's layout
 
@@ -41,17 +41,15 @@ in a pie, an unfinished last point, and the switch for annotations. The settings
 |---|---|---|
 | SQL editor | Name and description at the top with the buttons at the right; tree at the left; bar with Run, variables and filters; text; results below; all edges can be dragged | Our tabs above the text. "Past runs" beside the tables. A line below the text with the mistakes. "Save as" offers only an insight |
 | Results | Tabs, split view, copy, export, share, row details, status line with time and number of rows | A note about the `LIMIT` |
-| Settings of a chart | At the left of the chart, tabs "Series", "Conditional formatting", "Display" | Only settings that are drawn |
+| Settings of a chart | At the left of the chart, tabs "Series", "Conditional formatting", "Display" with the same groups | Only settings that are drawn. What nobody chose can look different: lines are straight, a pie has names with shares, values have no box behind them |
 | Variables, list and page | Columns, search, pages of 25, insights that use it | - |
 | Name of an insight | Edited in place | Saved at once. PostHog waits for "Update insight" |
 
 ## Wanted from others
 
-- **insights**: "Edit" of an SQL insight goes to `/project/$teamId/sql` with `search={{ insight: short_id }}`, and the small `SqlEditor` in
-  `insight-page.tsx` goes away. That closes 91.
-- **insights** (`charts/`): what is missing of 95 needs settings of `PieChart`, `TimeSeriesChart` and `CategoryChart`.
-- **parts** and **shell**: this lane uses `SceneHeader` and `ScenePanel` of `ux/parts`, and `app/star.tsx`, `app/folders.tsx` and `app/scene-panel.tsx` of `ux/shell`. **Without both branches `sql-page.tsx`
-  does not compile.**
+- **insights** (`charts/`): settings of the axes for `BarChart` (horizontal bars), if the last part of 95 is wanted.
+- **parts** and **shell**: this lane uses `SceneHeader` of `ux/parts`, and `app/star.tsx` and `app/scene-panel.tsx` of `ux/shell`. **Without these branches
+  and `ux/insights` the lane does not compile.**
 
 ## Changes of the API
 
@@ -64,13 +62,13 @@ Not in PostHog; the web app asks with `request()`, as `openapi.json` and `schema
 ## docs/differences.md
 
 - Table row "SQL insights: no heat map, scatter chart, box plot, bar of shares and number with its change": goes.
-- Row "SQL insights: some looks are not drawn": only what is missing of 95 stays. Pinned and swapped columns are drawn now.
+- Row "SQL insights: some looks are not drawn": only what is missing of 95 stays: axes of horizontal bars and box plots.
 - "Charts", point 6 of the list at the top: the sentence "For SQL no heat maps, …: these are shown as tables" goes.
 - New: "Back" in the browser does not undo a change of the text. The name of an SQL insight is saved at once.
 
 ## What may break at the first compile
 
-- `SceneHeader`, `StarButton`, `useRecent` and `FolderOf`, see above. The tests need the fake server of `features/shell`.
+- `SceneHeader` and `useRecent`, see above. `looks.ts` and `sql-chart.tsx` need `features/insights/sql-extras.ts` and the new charts of `ux/insights`. The tests need the fake server of `features/shell`.
 - `sql.test.tsx` and `e2e/sql.spec.ts` are almost all new, for the new names and layout. All pictures of the SQL page change.
 - `@base-ui/react`: `context-menu`, a menu without a trigger that opens at the pointer (`editor-menu.tsx`), and a menu inside a popover (`variables.tsx`).
 - `exactOptionalPropertyTypes` in `looks-editor.tsx`, `results.tsx` and `address.ts`.

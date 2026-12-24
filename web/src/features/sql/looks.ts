@@ -1,6 +1,7 @@
 /** The looks of SQL insights: PostHog's `chartSettings` and `tableSettings`, as they are stored. */
 import { type AxisLook, BREAKDOWN_NULL, type GoalLine, type ResultLook, type TrendResult, type ValueFormat } from '@/charts'
 import { slotOf } from '@/features/insights/looks'
+import { goalExtras, isLeftOut } from '@/features/insights/sql-extras'
 
 export interface Formatting {
   style?: 'none' | 'number' | 'short' | 'percent' | undefined
@@ -20,6 +21,8 @@ export interface ColumnSettings {
         yAxisPosition?: 'left' | 'right' | undefined
         trendLine?: boolean | undefined
         valueLabels?: 'auto' | 'show' | 'hide' | undefined
+        /** Does not count in the row with the total. */
+        excludeFromTotal?: boolean | undefined
         [key: string]: unknown
       }
     | undefined
@@ -39,6 +42,10 @@ export interface StoredGoal {
   calculation?: 'fixed' | 'mean' | 'median' | 'min' | 'max' | undefined
   scope?: 'all' | 'series' | undefined
   displayIfCrossed?: boolean | undefined
+  borderColor?: string | undefined
+  /** Without it, the label is there. */
+  displayLabel?: boolean | undefined
+  position?: 'start' | 'end' | undefined
 }
 
 /** `chartSettings` without the columns. What is not here is kept and not drawn. */
@@ -60,6 +67,26 @@ export interface ChartLook {
   showMovingAverage?: boolean | undefined
   movingAverageIntervals?: number | undefined
   colorBarsByCategory?: boolean | undefined
+  xAxisDateFormat?: string | undefined
+  /** In degrees. */
+  xAxisTickRotation?: number | undefined
+  showXAxisTicks?: boolean | undefined
+  showXAxisBorder?: boolean | undefined
+  showYAxisBorder?: boolean | undefined
+  valueLabelPosition?: 'end' | 'center' | undefined
+  valueLabelBackground?: boolean | undefined
+  valueLabelColor?: string | undefined
+  valueLabelBackgroundColor?: string | undefined
+  valueLabelFontSize?: number | undefined
+  valueLabelRotation?: number | undefined
+  /** The part between bars that stays empty, from 0 to 1. */
+  barGap?: number | undefined
+  showTotalRow?: boolean | undefined
+  showLastPointAsIncomplete?: boolean | undefined
+  /** Without it, there are none. */
+  showAnnotations?: boolean | undefined
+  /** Only those of one level. */
+  annotationsScope?: string | undefined
   heatmap?: HeatSettings | undefined
   scatter?: ScatterSettings | undefined
   boxPlot?: BoxSettings | undefined
@@ -117,8 +144,8 @@ export interface MetricSettings {
 }
 
 export interface PieSettings {
-  sliceContent?: string | undefined
-  valueDisplay?: 'absolute' | 'percent' | undefined
+  sliceContent?: 'labels' | 'values' | 'none' | undefined
+  valueDisplay?: 'absolute' | 'percentage' | undefined
   showTotal?: boolean | undefined
 }
 
@@ -259,6 +286,7 @@ export function seriesLook(settings: ColumnSettings | undefined, base: SeriesKin
     ...(!split && display.trendLine === true && { trend: true }),
     ...(!split && display.valueLabels === 'show' && { showValues: true }),
     ...(!split && display.valueLabels === 'hide' && { showValues: false }),
+    ...(isLeftOut(display) && { leftOutOfTotal: true }),
   }
 }
 
@@ -300,8 +328,9 @@ export function goalsOf({ goalLines }: ChartLook, results: readonly TrendResult[
   const left = results.filter((one) => !one.look?.axis)
   // PostHog multiplies percentages before it draws them, so its fixed lines are 100 times as high.
   const factor = !isPercent && left[0]?.look?.format?.kind === 'percentage_scaled' ? 0.01 : 1
-  return records<StoredGoal>(goalLines).flatMap(({ label, value, calculation, scope, displayIfCrossed }): GoalLine[] => {
-    const more = { ...(displayIfCrossed === true && { displayIfCrossed }) }
+  return records<StoredGoal>(goalLines).flatMap((stored): GoalLine[] => {
+    const { label, value, calculation, scope, displayIfCrossed } = stored
+    const more = { ...goalExtras(stored), ...(displayIfCrossed === true && { displayIfCrossed }) }
     const name = text(label) ?? 'Goal'
     const calculate = calculation && CALCULATIONS[calculation]
     if (!calculate) return typeof value === 'number' && Number.isFinite(value) ? [{ label: name, value: value * factor, ...more }] : []

@@ -59,7 +59,17 @@ test('goal lines can follow from the values', () => {
   const results = [one(0, [1, 2, null, 6]), one(1, [1000])]
   const goal = (calculation: 'mean' | 'median' | 'min' | 'max') => goalsOf({ goalLines: [{ label: 'x', value: 0, calculation }] }, results)[0]?.value
   expect([goal('mean'), goal('median'), goal('min'), goal('max')]).toEqual([3, 2, 1, 6])
-  expect(goalsOf({ goalLines: [{ label: 'x', value: 50 }] }, [one(0, [0.4], formatOf({ style: 'percent' }))])).toEqual([{ label: 'x', value: 0.5 }])
+  expect(goalsOf({ goalLines: [{ label: 'x', value: 50 }] }, [one(0, [0.4], formatOf({ style: 'percent' }))])).toMatchObject([{ label: 'x', value: 0.5 }])
+})
+
+test('a goal line has the looks that are stored, and a column can be left out of the total', () => {
+  const stored = { label: 'x', value: 5, borderColor: '#123456', displayLabel: false, position: 'start' as const }
+  expect(goalsOf({ goalLines: [stored, { label: 'y', value: 6 }] }, [one(0, [1])])).toMatchObject([
+    { color: '#123456', hidesLabel: true, labelAt: 'start' },
+    { label: 'y', hidesLabel: false },
+  ])
+  expect(seriesLook({ display: { excludeFromTotal: true } }, 'bar')).toMatchObject({ leftOutOfTotal: true })
+  expect(seriesLook({}, 'bar')).not.toHaveProperty('leftOutOfTotal')
 })
 
 test('rules compare as the type of the column says', () => {

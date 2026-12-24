@@ -1,15 +1,16 @@
-import { Plus, X } from 'lucide-react'
+import { Plus, Settings, Trash2, X } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 
 import { Button, IconButton } from '@/components/button'
 import { Input } from '@/components/field'
 import { Menu, MenuItem } from '@/components/menu'
+import { Popover } from '@/components/popover'
 import { Select } from '@/components/select'
 import { Switch } from '@/components/switch'
 import { Tabs } from '@/components/tabs'
-import { Drawing, Goals, NumberBox } from '@/features/insights/parts'
+import { Drawing, NumberBox } from '@/features/insights/parts'
 
-import { type Choice, isNumeric, isTime, type Rows, toLabel } from './chart-data'
+import { type Choice, isNumeric, isTime, type Rows, toLabel, toNumber } from './chart-data'
 import { BOX_PARTS, boxColumns, type BoxPart, GRADIENTS, heatColumns, pointColumns, settingOf } from './charts/data'
 import { DECREASE, INCREASE } from './charts/MetricChart'
 import { typeName } from './grid'
@@ -331,6 +332,13 @@ function ColumnLooks({ choice, display, chart, looks, onChange, name, index, cou
       {hasAxes && (
         <>
           {choice.breakdown === null && <Switch label="Trend line" checked={own.trendLine === true} onChange={(on) => setDisplay({ trendLine: on || undefined })} />}
+          <Switch
+            label="Exclude from total row"
+            {...(looks.look.showTotalRow === false ? { hint: 'Turn on "Show total row" to use this' } : display === 'ActionsStackedBar' ? { hint: 'A bar still stacks with the other bars. Set the display type to line to draw it over the stack.' } : {})}
+            disabled={looks.look.showTotalRow === false}
+            checked={own.excludeFromTotal === true}
+            onChange={(on) => setDisplay({ excludeFromTotal: on || undefined })}
+          />
           <Row label="Y-axis position">
             <Select aria-label={`Y-axis position of ${name}`} options={SIDES} value={own.yAxisPosition ?? 'left'} onChange={(side) => setDisplay({ yAxisPosition: side === 'left' ? undefined : side })} />
           </Row>
@@ -469,102 +477,160 @@ function DisplayTab({ data, choice, display, chart, looks, onChange }: SettingsB
   const hasAxes = AXES.includes(display)
   const y = choice.y
   if (display === 'Metric') return <MetricTab settings={settingOf<MetricSettings>(look, 'metric')} onChange={(metric) => change({ metric })} />
-  const isRight = (name: string) => columns[name]?.display?.yAxisPosition === 'right'
-  const sides = [
-    ...(y.length > 0 && y.every(isRight) ? [] : [{ key: 'leftYAxisSettings' as const, title: y.some(isRight) ? 'Left Y-axis' : 'Y-axis' }]),
-    ...(y.some(isRight) ? [{ key: 'rightYAxisSettings' as const, title: 'Right Y-axis' }] : []),
-  ]
+  const isPie = display === 'ActionsPie' || display === 'ActionsDonut'
+  const isPoints = display === 'ScatterPlot'
+  const isFlat = display === 'ActionsBarValue'
+  const isLine = display === 'ActionsLineGraph' || display === 'ActionsAreaGraph'
+  const isBar = display === 'ActionsBar' || display === 'ActionsStackedBar'
+  const hasTimes = isOverTime(data, choice)
   const pie = settingOf<PieSettings>(look, 'pie')
   const scatter = settingOf<ScatterSettings>(look, 'scatter')
   const box = settingOf<BoxSettings>(look, 'boxPlot')
+  const allOnRight = y.length > 0 && y.every((name) => columns[name]?.display?.yAxisPosition === 'right')
+  const sides = hasAxes
+    ? [{ key: 'leftYAxisSettings' as const, title: 'Left Y-axis' }, { key: 'rightYAxisSettings' as const, title: 'Right Y-axis' }]
+    : isPoints
+      ? [{ key: 'leftYAxisSettings' as const, title: 'Y-axis' }]
+      : []
   // Some charts have a legend only when somebody asks for it.
-  const legendIsOff = display === 'ScatterPlot'
+  const hasLegend = isPoints ? look.showLegend === true : look.showLegend !== false
+  const hasValues = hasAxes && look.showValuesOnSeries === true
+  const goals = records<StoredGoal>(look.goalLines)
   return (
     <div className="flex flex-col gap-3">
-      <Folded title="Legend" isOpen>
-        <Switch
-          label="Show legend"
-          checked={legendIsOff ? look.showLegend === true : look.showLegend !== false}
-          onChange={(on) => change({ showLegend: legendIsOff ? on || undefined : on ? undefined : false })}
-        />
-        {(legendIsOff ? look.showLegend === true : look.showLegend !== false) && (
-          <Drawing filter={{ ...look, showLegend: true }} hasLines={display === 'ActionsLineGraph' || display === 'ActionsAreaGraph'} onChange={change} />
+      <Folded title="General" isOpen>
+        {hasAxes && <Switch label="Show values on series" checked={hasValues} onChange={(on) => change({ showValuesOnSeries: on || undefined })} />}
+        {hasValues && (
+          <>
+            {!isLine && (
+              <Choices label="Value position" options={[{ value: 'end', label: 'At the end' }, { value: 'center', label: 'Inside' }]} value={look.valueLabelPosition ?? 'end'} onChange={(valueLabelPosition) => change({ valueLabelPosition })} />
+            )}
+            <Row label="Value text color">
+              <ColorMenu label="Value text color" value={look.valueLabelColor} automatic="var(--color-text)" colors={SERIES_COLORS} onChange={(valueLabelColor) => change({ valueLabelColor })} />
+            </Row>
+            {look.valueLabelBackground === true && (
+              <Row label="Value background color">
+                <ColorMenu label="Value background color" value={look.valueLabelBackgroundColor} automatic="var(--chart-1)" colors={SERIES_COLORS} onChange={(valueLabelBackgroundColor) => change({ valueLabelBackgroundColor })} />
+              </Row>
+            )}
+            <Switch label="Value background" checked={look.valueLabelBackground === true} onChange={(valueLabelBackground) => change({ valueLabelBackground })} />
+            <NumberChoices label="Value font size" options={SIZES} value={look.valueLabelFontSize ?? 12} onChange={(valueLabelFontSize) => change({ valueLabelFontSize })} />
+            <NumberChoices label="Value rotation" options={ROTATIONS} value={look.valueLabelRotation ?? 0} onChange={(valueLabelRotation) => change({ valueLabelRotation })} />
+          </>
+        )}
+        {(isFlat || display === 'ActionsBar') && y.length === 1 && choice.breakdown === null && !hasTimes && (
+          <Switch label="Color bars by category" checked={look.colorBarsByCategory === true} onChange={(on) => change({ colorBarsByCategory: on || undefined })} />
+        )}
+        {display === 'ActionsStackedBar' && <Switch label="Show as % of total" checked={look.stackBars100 === true} onChange={(on) => change({ stackBars100: on || undefined })} />}
+        {isPie && (
+          <>
+            <Row label="Show on slices">
+              <Select
+                aria-label="Show on slices"
+                placeholder="Automatic"
+                options={[{ value: 'labels', label: 'Labels' }, { value: 'values', label: 'Values' }, { value: 'none', label: 'Nothing' }]}
+                {...(pie.sliceContent !== undefined && { value: pie.sliceContent })}
+                onChange={(sliceContent) => change({ pie: { ...pie, sliceContent } })}
+              />
+            </Row>
+            <Choices label="Show values as" options={[{ value: 'absolute', label: 'Absolute' }, { value: 'percentage', label: 'Percentage' }]} value={pie.valueDisplay ?? 'percentage'} onChange={(valueDisplay) => change({ pie: { ...pie, valueDisplay } })} />
+          </>
+        )}
+        {isPart && <Switch label="Show total" checked={pie.showTotal ?? look.showPieTotal ?? display !== 'ActionsPie'} onChange={(showTotal) => change({ pie: { ...pie, showTotal } })} />}
+        {hasAxes && (
+          <>
+            <Switch label="Show total row" checked={look.showTotalRow ?? display === 'ActionsStackedBar'} onChange={(showTotalRow) => change({ showTotalRow })} />
+            <Switch label="Show nulls as zero" checked={look.showNullsAsZero === true} onChange={(on) => change({ showNullsAsZero: on || undefined })} />
+          </>
+        )}
+        {isBar && <NumberChoices label="Bar spacing" options={GAPS} value={look.barGap ?? 0.2} onChange={(barGap) => change({ barGap })} />}
+        <Switch label="Show legend" checked={hasLegend} onChange={(on) => change({ showLegend: isPoints ? on || undefined : on ? undefined : false })} />
+        {hasLegend && <Drawing filter={{ ...look, showLegend: true }} hasLines={false} onChange={change} />}
+        {display === 'BoxPlot' && (
+          <Switch
+            label="Exclude outliers"
+            hint="When on, whiskers stop at 1.5 times the interquartile range. When off, the Y-axis stretches to show every value."
+            checked={box.excludeOutliers !== false}
+            onChange={(on) => change({ boxPlot: { ...box, excludeOutliers: on ? undefined : false } })}
+          />
+        )}
+        {hasAxes && (
+          <Row label="Annotations">
+            <Select
+              aria-label="Annotations"
+              options={LEVELS}
+              disabled={!hasTimes}
+              value={hasTimes && look.showAnnotations === true ? (LEVELS.find(({ value }) => value === look.annotationsScope)?.value ?? 'all') : 'none'}
+              onChange={(level) => change({ showAnnotations: level !== 'none' || undefined, annotationsScope: level === 'all' || level === 'none' ? undefined : level })}
+            />
+            {!hasTimes && <span className="text-xs text-muted">Annotations need a Date or DateTime column on the X-axis</span>}
+          </Row>
         )}
       </Folded>
-      {display === 'ActionsProportionBar' && (
-        <Folded title="Values" isOpen>
-          <Switch label="Show values" checked={pie.sliceContent !== 'none'} onChange={(on) => change({ pie: { ...pie, sliceContent: on ? undefined : 'none' } })} />
-          <Row label="Value display">
-            <Select
-              aria-label="Value display"
-              options={[{ value: 'absolute', label: 'Absolute' }, { value: 'percent', label: 'Percent' }]}
-              value={pie.valueDisplay ?? 'absolute'}
-              onChange={(valueDisplay) => change({ pie: { ...pie, valueDisplay } })}
-            />
-          </Row>
-          <Switch label="Show total" checked={(pie.showTotal ?? look.showPieTotal) !== false} onChange={(showTotal) => change({ pie: { ...pie, showTotal } })} />
-        </Folded>
-      )}
-      {display === 'BoxPlot' && (
-        <Folded title="Box plot" isOpen>
-          <Switch label="Exclude outliers" checked={box.excludeOutliers !== false} onChange={(on) => change({ boxPlot: { ...box, excludeOutliers: on ? undefined : false } })} />
-        </Folded>
-      )}
-      {(hasAxes || display === 'ScatterPlot') && (
-        <Folded title="X-axis" isOpen>
+      {(hasAxes || isPoints) && (
+        <Folded title="X-axis">
           <Row label="Label">
-            <Input aria-label="Label of the X-axis" placeholder={choice.x ?? ''} value={look.xAxisLabel ?? ''} onValueChange={(xAxisLabel) => change({ xAxisLabel: xAxisLabel || undefined })} />
+            <Input aria-label="Label of the X-axis" placeholder="None" value={look.xAxisLabel ?? ''} onValueChange={(xAxisLabel) => change({ xAxisLabel: xAxisLabel || undefined })} />
           </Row>
-          {display === 'ScatterPlot' && (
+          {isPoints ? (
             <>
-              <Row label="Scale">
-                <Select
-                  aria-label="Scale of the X-axis"
-                  options={SCALES}
-                  value={scatter.xScale ?? 'linear'}
-                  onChange={(xScale) => change({ scatter: { ...scatter, xScale: xScale === 'linear' ? undefined : xScale } })}
-                />
-              </Row>
-              <Switch label="Begin X-axis at zero" checked={scatter.xStartAtZero === true} onChange={(on) => change({ scatter: { ...scatter, xStartAtZero: on || undefined } })} />
+              <Choices label="Scale of the X-axis" name="Scale" options={SCALES} value={scatter.xScale ?? 'linear'} onChange={(xScale) => change({ scatter: { ...scatter, xScale: xScale === 'linear' ? undefined : xScale } })} />
+              <Switch label="Begin at zero" checked={scatter.xStartAtZero === true} onChange={(on) => change({ scatter: { ...scatter, xStartAtZero: on || undefined } })} />
+            </>
+          ) : (
+            <>
+              {hasTimes && (
+                <Row label="Date format">
+                  <Input aria-label="Date format" title="For example, YYYY-MM-DD, MMM YYYY, or DD/MM/YYYY." placeholder="Automatic" value={look.xAxisDateFormat ?? ''} onValueChange={(xAxisDateFormat) => change({ xAxisDateFormat: xAxisDateFormat || undefined })} />
+                </Row>
+              )}
+              <Choices
+                label="Tick label rotation"
+                options={[{ value: 'auto', label: 'Automatic' }, ...ROTATIONS.map(({ value, label }) => ({ value: String(value), label }))]}
+                value={look.xAxisTickRotation === undefined ? 'auto' : String(look.xAxisTickRotation)}
+                onChange={(turn) => change({ xAxisTickRotation: turn === 'auto' ? undefined : Number(turn) })}
+              />
+              <Switch label="Show tick labels" checked={look.showXAxisTicks !== false} onChange={(on) => change({ showXAxisTicks: on ? undefined : false })} />
+              <Switch label="Show border" checked={look.showXAxisBorder !== false} onChange={(on) => change({ showXAxisBorder: on ? undefined : false })} />
             </>
           )}
         </Folded>
       )}
-      {(hasAxes ? sides : display === 'ScatterPlot' ? sides.slice(0, 1) : []).map(({ key, title }) => {
+      {sides.map(({ key, title }) => {
         const axis = record<AxisSettings>(look[key])
         const set = (next: Partial<AxisSettings>) => change({ [key]: { ...axis, ...next } })
+        const isLeft = key === 'leftYAxisSettings'
         return (
-          <Folded key={key} title={title} isOpen>
+          <Folded key={key} title={title}>
             <Row label="Label">
-              <Input aria-label={`Label of the ${title}`} value={axis.label ?? ''} onValueChange={(label) => set({ label: label || undefined })} />
+              <Input aria-label={`Label of the ${title}`} placeholder="None" value={axis.label ?? ''} onValueChange={(label) => set({ label: label || undefined })} />
             </Row>
-            <Row label="Scale">
-              <Select aria-label={`Scale of the ${title}`} options={SCALES} value={axis.scale ?? 'linear'} onChange={(scale) => set({ scale: scale === 'linear' ? undefined : scale })} />
-            </Row>
-            {hasAxes ? (
-              <>
-                <Switch label="Begin Y-axis at zero" checked={(axis.startAtZero ?? look.yAxisAtZero) !== false} onChange={(startAtZero) => set({ startAtZero })} />
-                {key === 'leftYAxisSettings' && <Switch label="Show grid lines" checked={axis.showGridLines !== false} onChange={(on) => set({ showGridLines: on ? undefined : false })} />}
-                <Switch label="Show ticks" checked={axis.showTicks !== false} onChange={(on) => set({ showTicks: on ? undefined : false })} />
-              </>
+            {isPoints ? (
+              <Switch label="Begin at zero" checked={axis.startAtZero === true} onChange={(on) => set({ startAtZero: on || undefined })} />
             ) : (
-              <Switch label="Begin Y-axis at zero" checked={axis.startAtZero === true} onChange={(on) => set({ startAtZero: on || undefined })} />
+              <>
+                <Switch label="Begin at zero" checked={(axis.startAtZero ?? look.yAxisAtZero) !== false} onChange={(startAtZero) => set({ startAtZero })} />
+                <Switch label="Show tick labels" checked={axis.showTicks !== false} onChange={(on) => set({ showTicks: on ? undefined : false })} />
+                {/* Only the first axis has lines across the chart. */}
+                {isLeft !== allOnRight && <Switch label="Show grid lines" checked={axis.showGridLines !== false} onChange={(on) => set({ showGridLines: on ? undefined : false })} />}
+                {isLeft && <Switch label="Show border" checked={look.showYAxisBorder !== false} onChange={(on) => change({ showYAxisBorder: on ? undefined : false })} />}
+              </>
             )}
+            <Choices label={`Scale of the ${title}`} name="Scale" options={SCALES} value={axis.scale ?? 'linear'} onChange={(scale) => set({ scale: scale === 'linear' ? undefined : scale })} />
           </Folded>
         )
       })}
-      {display === 'ScatterPlot' && (
-        <Folded title="Points" isOpen>
-          <Switch label="Show line of best fit" checked={scatter.showBestFit === true} onChange={(on) => change({ scatter: { ...scatter, showBestFit: on || undefined } })} />
-        </Folded>
-      )}
-      {!isPart && display !== 'ScatterPlot' && display !== 'BoxPlot' && (
-        <Folded title="Series" isOpen>
-          {hasAxes && (
+      {(isLine || isPoints) && (
+        <Folded title="Lines">
+          {isLine ? (
             <>
-              <Switch label="Show values on series" checked={look.showValuesOnSeries === true} onChange={(on) => change({ showValuesOnSeries: on || undefined })} />
-              <Switch label="Show nulls as zero" checked={look.showNullsAsZero === true} onChange={(on) => change({ showNullsAsZero: on || undefined })} />
-              {display === 'ActionsStackedBar' && <Switch label="Stack bars 100%" checked={look.stackBars100 === true} onChange={(on) => change({ stackBars100: on || undefined })} />}
+              <Choices label="Line style" options={[{ value: 'smooth', label: 'Smooth' }, { value: 'linear', label: 'Straight' }]} value={look.chartStyle?.curve === 'smooth' ? 'smooth' : 'linear'} onChange={(curve) => change({ chartStyle: { ...look.chartStyle, curve } })} />
+              <Switch
+                label="Show last point as incomplete"
+                hint="Dashes the line into the last point. Turn this on when the last row covers a period that hasn't ended, such as today."
+                checked={look.showLastPointAsIncomplete === true}
+                onChange={(on) => change({ showLastPointAsIncomplete: on || undefined })}
+              />
               <Switch label="Show moving average" checked={look.showMovingAverage === true} onChange={(on) => change({ showMovingAverage: on || undefined })} />
               {look.showMovingAverage === true && (
                 <Row label="Intervals">
@@ -572,19 +638,53 @@ function DisplayTab({ data, choice, display, chart, looks, onChange }: SettingsB
                 </Row>
               )}
             </>
-          )}
-          {(display === 'ActionsBarValue' || display === 'ActionsBar') && y.length === 1 && choice.breakdown === null && !isOverTime(data, choice) && (
-            <Switch label="Color bars by category" checked={look.colorBarsByCategory === true} onChange={(on) => change({ colorBarsByCategory: on || undefined })} />
+          ) : (
+            <Switch label="Show trend lines" checked={scatter.showBestFit === true} onChange={(on) => change({ scatter: { ...scatter, showBestFit: on || undefined } })} />
           )}
         </Folded>
       )}
       {hasAxes && (
-        <Folded title="Goals" isOpen={(look.goalLines?.length ?? 0) > 0}>
-          <GoalLines goals={records<StoredGoal>(look.goalLines)} onChange={(goalLines) => change({ goalLines: goalLines.length > 0 ? goalLines : undefined })} />
+        <Folded title="Goal lines" tag={goals.length > 0 ? String(goals.length) : undefined}>
+          <GoalLines goals={goals} usual={meanOf(data, y)} onChange={(goalLines) => change({ goalLines: goalLines.length > 0 ? goalLines : undefined })} />
         </Folded>
       )}
     </div>
   )
+}
+
+const ROTATIONS = [0, -45, -90, 45, 90].map((value) => ({ value, label: `${value}°` }))
+const SIZES = [8, 10, 12, 14, 16, 20, 24, 32].map((value) => ({ value, label: `${value}px` }))
+const GAPS = [{ value: 0, label: 'None' }, { value: 0.1, label: 'Small' }, { value: 0.2, label: 'Medium' }, { value: 0.4, label: 'Large' }]
+const LEVELS = [
+  { value: 'all', label: 'All' },
+  { value: 'none', label: 'None' },
+  { value: 'dashboard_item', label: 'Insight' },
+  { value: 'dashboard', label: 'Dashboard' },
+  { value: 'project', label: 'Project' },
+  { value: 'organization', label: 'Organization' },
+]
+
+interface ChoicesProps<T extends string> {
+  label: string
+  /** What is written above it, if that is shorter. */
+  name?: string
+  options: readonly { value: T; label: string }[]
+  value: T
+  onChange: (value: T) => void
+}
+
+function Choices<T extends string>({ label, name = label, options, value, onChange }: ChoicesProps<T>) {
+  return (
+    <Row label={name}>
+      <Select aria-label={label} options={options} value={value} onChange={onChange} />
+    </Row>
+  )
+}
+
+/** One of a few numbers, or the stored one if that is another. */
+function NumberChoices({ label, options, value, onChange }: { label: string; options: readonly { value: number; label: string }[]; value: number; onChange: (value: number) => void }) {
+  const all = options.some((one) => one.value === value) ? options : [...options, { value, label: String(value) }]
+  return <Choices label={label} options={all.map((one) => ({ value: String(one.value), label: one.label }))} value={String(value)} onChange={(next) => onChange(Number(next))} />
 }
 
 const SCALES = [
@@ -630,21 +730,53 @@ function MetricTab({ settings, onChange }: { settings: MetricSettings; onChange:
 
 const isOverTime = ({ columns, types }: Rows, { x }: Choice) => x !== null && isTime(types[columns.indexOf(x)])
 
-/** Lines at a value. Those that PostHog calculates from the numbers can only be removed here. */
-function GoalLines({ goals, onChange }: { goals: StoredGoal[]; onChange: (goals: StoredGoal[]) => void }) {
-  const isFixed = ({ calculation = 'fixed' }: StoredGoal) => calculation === 'fixed'
-  const others = goals.filter((goal) => !isFixed(goal))
+/** The mean of the numbers that are drawn, where a new line begins. */
+function meanOf({ columns, rows }: Rows, names: readonly string[]): number {
+  const places = names.map((name) => columns.indexOf(name))
+  const values = rows.flatMap((row) => places.map((at) => toNumber(row[at]))).filter((value) => value !== null)
+  return values.length === 0 ? 0 : Math.round(values.reduce((sum, value) => sum + value, 0) / values.length)
+}
+
+/** Lines at a value. Those that PostHog calculates from the numbers keep how they are calculated. */
+function GoalLines({ goals, usual, onChange }: { goals: StoredGoal[]; /** Of a new one. */ usual: number; onChange: (goals: StoredGoal[]) => void }) {
   return (
     <>
-      {others.map((goal, index) => (
-        <div key={index} className="flex items-center gap-2">
-          <span>
-            {goal.label} <span className="text-muted">({goal.calculation} of the values)</span>
-          </span>
-          <IconButton label={`Remove ${goal.label}`} icon={<X size={14} aria-hidden />} onClick={() => onChange(goals.filter((other) => other !== goal))} />
-        </div>
-      ))}
-      <Goals goals={goals.filter(isFixed)} onChange={(fixed) => onChange([...others, ...fixed])} />
+      {goals.map((goal, index) => {
+        const { label, value, calculation = 'fixed', borderColor, displayLabel = true, position = 'end' } = goal
+        const number = index + 1
+        const change = (next: Partial<StoredGoal>) => onChange(goals.with(index, { ...goal, ...next }))
+        return (
+          <div key={index} role="group" aria-label={`Goal line ${number}`} className="flex flex-col gap-1">
+            <div className="flex items-center gap-1">
+              <ColorMenu label={`Color of goal line ${number}`} value={borderColor} automatic="var(--color-muted)" colors={SERIES_COLORS} onChange={(color) => change({ borderColor: color })} />
+              <span className="ml-auto flex">
+                <Popover align="end" label="Label settings" trigger={<IconButton size="sm" label={`Settings of goal line ${number}`} icon={<Settings size={14} aria-hidden />} />}>
+                  <div className="flex w-56 flex-col gap-3 p-3">
+                    <Switch label="Show label" checked={displayLabel} onChange={(on) => change({ displayLabel: on })} />
+                    <Row label="Label position">
+                      <Select aria-label="Label position" disabled={!displayLabel} options={[{ value: 'start', label: 'Start' }, { value: 'end', label: 'End' }]} value={position} onChange={(next) => change({ position: next })} />
+                    </Row>
+                  </div>
+                </Popover>
+                <IconButton size="sm" label={`Delete goal line ${number}`} icon={<Trash2 size={14} aria-hidden />} onClick={() => onChange(goals.toSpliced(index, 1))} />
+              </span>
+            </div>
+            <div className="flex items-center gap-1">
+              <div className="min-w-0 flex-1">
+                <Input aria-label={`Label of goal line ${number}`} placeholder="Label" value={label} onValueChange={(next) => change({ label: next })} />
+              </div>
+              {calculation === 'fixed' ? (
+                <NumberBox label={`Value of goal line ${number}`} whole={false} value={value} onChange={(next) => next !== undefined && change({ value: next })} />
+              ) : (
+                <span className="text-xs text-muted">{calculation} of the values</span>
+              )}
+            </div>
+          </div>
+        )
+      })}
+      <Button size="sm" variant="ghost" icon={<Plus size={14} aria-hidden />} onClick={() => onChange([...goals, { label: 'Q4 Goal', value: usual }])}>
+        Add goal line
+      </Button>
     </>
   )
 }
