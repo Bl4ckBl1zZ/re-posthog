@@ -230,6 +230,12 @@ pub async fn decide(
 ) -> Result<Json<Decided>, ApiError> {
     let mut caller = accounts.signed_in(&headers, true).await?;
     accounts.limits.consents.check(caller.user_id)?;
+    // Their session gets in nowhere, and the token of an app would: see `Rules::check`.
+    if input.allow && caller.second_factor_due && !caller.has_2fa {
+        return Err(ApiError::Refused(
+            "Set up a second factor first. Then connect the app.",
+        ));
+    }
     let request = &input.request;
     let (client, to) = accounts.asking(&caller, request).await?;
     let state = request.state.as_deref();

@@ -480,6 +480,27 @@ async fn only_the_page_of_this_server_connects() {
     }
 }
 
+/// A token asks for no second factor, so someone who has to set one up gets none.
+#[tokio::test]
+async fn a_second_factor_that_is_due_comes_first() {
+    let server = Server::new(false).await;
+    let person = server.person().await;
+    let client = register(&server, &[BACK]).await;
+    sqlx::query("UPDATE users SET second_factor_due = true WHERE id = $1")
+        .bind(person.id)
+        .execute(&server.pool)
+        .await
+        .unwrap();
+    let body = json!({"request": request(&client), "allow": true, "scopes": ["insight:read"]});
+    let reply = server.post(&person.cookie, AUTHORIZE, body.clone()).await;
+    assert!(reply.expect(403).body["url"].is_null());
+    let mut no = body;
+    no["allow"] = false.into();
+    server.post(&person.cookie, AUTHORIZE, no).await.expect(200);
+    server.second_factor(person.id).await;
+    allow(&server, &person, &client, json!({})).await;
+}
+
 #[tokio::test]
 async fn programs_on_the_computer_choose_their_port() {
     let server = Server::new(false).await;
