@@ -1736,8 +1736,9 @@ impl TableUse {
                 // found, and the one on their days.
                 let mut rows_near = None;
                 let no_time = |id: Sql| {
-                    let version = func("substring", [id, Sql::Int(15), Sql::Int(1)]);
-                    infix("!=", version, Sql::Text("7"))
+                    let version = func("substring", [id.clone(), Sql::Int(15), Sql::Int(1)]);
+                    let is_other = infix("!=", version, Sql::Text("7"));
+                    Sql::Infix("OR", vec![is_other, is_no_uuid(id)])
                 };
                 let keys = |filter| {
                     let keys = Select {
@@ -1774,8 +1775,12 @@ impl TableUse {
                         }));
                         let mut far = vec![apart(1)];
                         far.extend(time(id));
-                        let found = keys(Sql::Infix("AND", vec![apart(2), near.clone()]));
-                        let timeless = Sql::Infix("AND", vec![apart(2), found]);
+                        // The table takes any text with a 7 at the right place for an id with a
+                        // time, which is then far from all events.
+                        let other = Sql::Infix("AND", vec![apart(1), is_no_uuid(id)]);
+                        let timeless = Sql::Infix("OR", vec![apart(2), other]);
+                        let found = keys(Sql::Infix("AND", vec![timeless.clone(), near.clone()]));
+                        let timeless = Sql::Infix("AND", vec![timeless, found]);
                         let rows = vec![around, apart(1), timeless.clone()];
                         rows_near = Some((Sql::Infix("OR", rows), near.clone()));
                         let parts = [usual, far].map(|part| Sql::Infix("AND", part));
@@ -2089,6 +2094,7 @@ impl Crossing {
                         equals(row("apart"), Sql::Int(1)),
                         near,
                         func("not", [is_found]),
+                        func("not", [is_no_uuid(row("session_id"))]),
                     ],
                 )),
                 ..Select::default()
@@ -2100,6 +2106,11 @@ impl Crossing {
         };
         Source::Query(Box::new(both), CROSSING)
     }
+}
+
+/// Such an id of a session has no time in it, whatever it looks like.
+fn is_no_uuid(id: Sql) -> Sql {
+    func("isNull", [func("toUUIDOrNull", [id])])
 }
 
 fn session_start() -> Sql {

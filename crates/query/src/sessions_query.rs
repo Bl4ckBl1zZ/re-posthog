@@ -289,6 +289,21 @@ impl SessionsQuery {
         Ok(parts)
     }
 
+    /// Whether a look at the next part can bring a whole page, after one that brought only so many
+    /// rows of it. With a filter that few sessions meet, it would only take time.
+    pub(crate) fn is_worth_more(&self, rows: usize) -> bool {
+        let offset = self.offset.unwrap_or(0) as usize;
+        let wanted = offset + self.limit() as usize;
+        // Without a row, as many as are left out can have been found, and no more. The next part
+        // has ten times as many sessions, and they can have twice as many of these.
+        let most = (offset + rows) * (LOOKS[1] / LOOKS[0]) as usize * 2;
+        most > wanted
+    }
+
+    fn limit(&self) -> u32 {
+        self.limit.unwrap_or(100).clamp(1, 50_000)
+    }
+
     pub(crate) fn plan(
         &self,
         test_accounts: &Value,
@@ -427,7 +442,7 @@ impl SessionsQuery {
             order_by.push((field(["session_id"]), descending));
         }
 
-        let limit = self.limit.unwrap_or(100).clamp(1, 50_000);
+        let limit = self.limit();
         let (mut conditions, having): (Vec<Expr>, Vec<Expr>) = filters
             .into_iter()
             .partition(|filter| !has_aggregate(filter));

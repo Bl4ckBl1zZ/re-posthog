@@ -7,7 +7,7 @@ begin update-real 22490
 old=$1 new=$2
 client() { python3 "$ROOT/deploy/test/real.py" "$URL" "$WORK/session" "$@"; }
 image() { docker inspect -f '{{.Config.Image}}' "$(service app)"; }
-tables() { pg "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY 1"; }
+columns() { pg "SELECT table_name || '.' || column_name FROM information_schema.columns WHERE table_schema = 'public'" | LC_ALL=C sort; }
 migrations() { pg 'SELECT count(*) FROM _sqlx_migrations WHERE success'; }
 complete() {
   local _
@@ -28,7 +28,7 @@ back() { grep -- '--with-version --keep-log' "$WORK/out" | tail -1; }
 
 quietly analytics install --image "$old" --bind "127.0.0.1:$PORT" --url "$URL"
 client signup
-tables > "$WORK/tables"
+columns > "$WORK/columns"
 before=$(migrations)
 start_load update
 SECONDS=0
@@ -37,8 +37,15 @@ echo "update in $SECONDS s"
 stop_load
 [[ $(image) == "$new" && $(migrations) -gt $before ]] || fail 'the new version did not migrate'
 echo "Postgres migrations: $before, then $(migrations)"
-added=$(tables | comm -13 "$WORK/tables" - | head -1)
-[[ -n $added ]] || fail 'the new version has no new table'
+added=$(columns | LC_ALL=C comm -13 "$WORK/columns" - | sed -n 1p)
+[[ -n $added ]] || fail 'the new version has no new column'
+table=${added%.*}
+# A version can have new columns only, and no new table.
+if grep -q "^$table\." "$WORK/columns"; then
+  obstacle="ALTER TABLE $table ADD COLUMN ${added#*.} int" clear="ALTER TABLE $table DROP COLUMN IF EXISTS ${added#*.}"
+else
+  obstacle="CREATE TABLE $table (in_the_way int)" clear="DROP TABLE IF EXISTS $table"
+fi
 complete
 check "a newer version with migrations, under load, $(wc -l < "$WORK/sent-all.tmp") events"
 
@@ -54,7 +61,7 @@ check "back to the old version, under load, $(wc -l < "$WORK/sent-all.tmp") even
 quietly analytics restore --finish
 
 # In the way of a migration, so that the database refuses it.
-pg "CREATE TABLE $added (in_the_way int)"
+pg "$obstacle"
 start_load broken
 SECONDS=0
 if analytics update "$new" > "$WORK/out" 2>&1; then fail 'a failed migration counts as an update'; fi
@@ -70,7 +77,7 @@ check "back after a migration that failed, under load, $(wc -l < "$WORK/sent-all
 # As somebody who gives up a day later: to a backup that the old version made, without the log that
 # came after it. All that was accepted before the backup is there, and nothing of what came later.
 quietly analytics restore --finish
-pg "DROP TABLE IF EXISTS $added"
+pg "$clear"
 start_load last
 sleep 5
 quietly analytics backup
