@@ -34,7 +34,7 @@ is unpacked as a whole. It also needs 1 GB free in `DATA_DIR` beyond the recordi
 the parts of large recordings while it reads them. The server's own log is on the same disk.
 `migrate check` counts the recordings in the older formats, and says if there is too little space.
 
-**With little memory.** A server with 5 to 8 GB available can copy in a [small mode](move-runbook.md#only-with-5-to-8-gb-small-mode): slower, and AI events over 25 MB
+**With little memory.** A server with 5 to 9 GB available can copy in a [small mode](move-runbook.md#only-with-5-to-9-gb-small-mode): slower, and AI events over 25 MB
 are put aside. Each is named, and they block the end of the move until they are copied with more memory. This is not tested yet, and not in v0.1.0. There,
 one AI event of up to 25 MB can need about 2.2 GB in a rare case (calculated), and the copy stops at it if the command has less.
 

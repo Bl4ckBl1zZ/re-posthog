@@ -79,8 +79,8 @@ free -h
 
 | Available | What to do |
 |---|---|
-| 8 GB or more | Nothing |
-| 5 to 8 GB | [Small mode](#only-with-5-to-8-gb-small-mode), in step 3. The copy is slower. Below about 7 GB it may pause often, and can stop after 15 minutes |
+| 9 GB or more | Nothing |
+| 5 to 9 GB | [Small mode](#only-with-5-to-9-gb-small-mode), in step 3. The copy is slower. Below about 7 GB it may pause often, and can stop after 15 minutes |
 | Less than 5 GB | Do not start: enlarge the server for the time of the move |
 
 The 3 GB that stay free keep PostHog alive. Do not lower them.
@@ -217,9 +217,9 @@ An older PostHog stored recordings in a container named `minio`. If that is stil
 
 The next two parts are only for those who need them. **Neither was run yet.**
 
-### Only with 5 to 8 GB: small mode
+### Only with 5 to 9 GB: small mode
 
-If step 1 showed 8 GB or more, leave this out.
+If step 1 showed 9 GB or more, leave this out.
 
 ```bash
 cat >> "/etc/dokploy/compose/$NEW/migrate.env" <<'END'
@@ -727,7 +727,7 @@ Other messages:
 
 | Message | What to do |
 |---|---|
-| `paused, the source is busy`, or `the source was too busy for 15 minutes` | The server is busy or short of memory. Start the command again at night: it goes on where it was. If memory is short, use [small mode](#only-with-5-to-8-gb-small-mode) or enlarge the server |
+| `paused, the source is busy`, or `the source was too busy for 15 minutes` | The server is busy or short of memory. Start the command again at night: it goes on where it was. If memory is short, use [small mode](#only-with-5-to-9-gb-small-mode) or enlarge the server |
 | `a command of the migration is running` | `./analytics migrate log` shows it |
 | `the command needed more than … MB` | Put a higher number behind `MIGRATE_MEMORY_MB=` in `migrate.env`, such as 2560, or add that line. Start the command again: it goes on at the last page that it had saved |
 | `` `migrate check` has not run to its end `` | Settings have changed. Run `./analytics migrate check` again |
