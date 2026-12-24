@@ -67,13 +67,16 @@ impl TeamDirectory for FakeTeams {
 /// Reads who is calling from the test's own header, `Authorization: Test <teams>`,
 /// such as `Test 1,2` for access to teams 1 and 2 and their projects. After it can
 /// come ` member` or ` admin`, otherwise it is an owner, and then ` readonly` for a
-/// key without write scopes, or ` instance` for someone who manages the installation.
+/// key without write scopes, ` only=insight,project` for a key with these scopes, or
+/// ` instance` for someone who manages the installation.
 pub struct FakeAuth(pub FakeTeams);
 
 struct Caller {
     teams: Vec<TeamId>,
     level: Level,
     readonly: bool,
+    /// Objects of the scopes. `None`: all.
+    only: Option<Vec<String>>,
     instance: bool,
 }
 
@@ -87,9 +90,14 @@ impl Caller {
             teams: teams.filter_map(|id| id.parse().ok().map(TeamId)).collect(),
             level: Level::Owner,
             readonly: false,
+            only: None,
             instance: false,
         };
         for word in words {
+            if let Some(objects) = word.strip_prefix("only=") {
+                caller.only = Some(objects.split(',').map(str::to_owned).collect());
+                continue;
+            }
             match word {
                 "member" => caller.level = Level::Member,
                 "admin" => caller.level = Level::Admin,
@@ -102,8 +110,10 @@ impl Caller {
     }
 
     fn check(&self, visible: bool, scope: Scope) -> Result<(), ApiError> {
+        let has = |only: &Vec<String>| only.iter().any(|object| object == scope.object);
         match visible {
             false => Err(ApiError::NotFound),
+            true if !self.only.as_ref().is_none_or(has) => Err(ApiError::Forbidden),
             true if scope.write && self.readonly => Err(ApiError::Forbidden),
             true => Ok(()),
         }

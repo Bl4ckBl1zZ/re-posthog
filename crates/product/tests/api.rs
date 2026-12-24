@@ -2076,6 +2076,26 @@ async fn starred_and_recent_things() {
     let starred = api.ok("GET", "starred/", Value::Null).await;
     assert_eq!(names(&starred), ["Plans", "SQL", "Sign-ups"]);
 
+    // A key sees no names of kinds that it has no scope for.
+    let person = json!({"type": "person", "ref": "7", "name": "kim@example.com", "href": "x"});
+    api.ok("POST", "recent/", person).await;
+    let key = format!("Test {} only=project,insight", api.team.id);
+    for (list, expected) in [
+        ("starred", vec!["SQL", "Sign-ups"]),
+        ("recent", vec!["SQL", "Sign-ups"]),
+    ] {
+        let path = format!("/api/projects/{}/{list}/", api.team.id);
+        let (status, seen) = api.send(Some(&key), "GET", &path, Value::Null).await;
+        assert_eq!((status, names(&seen)), (200, expected));
+    }
+    let recent = api.ok("GET", "recent/", Value::Null).await;
+    assert_eq!(names(&recent)[0], "kim@example.com");
+    sqlx::query("DELETE FROM recent_items WHERE team_id = $1 AND type = 'person'")
+        .bind(api.team.id)
+        .execute(&api.context.postgres)
+        .await
+        .unwrap();
+
     // What is deleted is not shown any more.
     let path = format!("dashboards/{}/", dashboard["id"]);
     api.ok("DELETE", &path, Value::Null).await;

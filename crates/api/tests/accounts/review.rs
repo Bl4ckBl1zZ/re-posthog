@@ -531,6 +531,61 @@ async fn old_activity_is_deleted() {
 }
 
 #[tokio::test]
+async fn what_was_deleted_is_gone_after_30_days() {
+    let server = Server::new(false).await;
+    let organization = server.organization().await;
+    let (_, teams) = server.project(organization, false, 1).await;
+    for (age, name) in [(Some("31 days"), "old"), (Some("29 days"), "new"), (None, "here")] {
+        for insert in [
+            "INSERT INTO comments (team_id, scope, item_id, content, deleted_at)
+             SELECT id, 'Insight', '1', $2, now() - $3::text::interval FROM teams WHERE id = $1",
+            "INSERT INTO surveys (id, team_id, name, deleted_at)
+             SELECT gen_random_uuid(), id, $2, now() - $3::text::interval
+             FROM teams WHERE id = $1",
+            "INSERT INTO annotations (organization_id, project_id, content, date_marker,
+                 deleted_at)
+             SELECT p.organization_id, p.id, $2, now(), now() - $3::text::interval
+             FROM teams t JOIN projects p ON p.id = t.project_id WHERE t.id = $1",
+        ] {
+            let insert = sqlx::query(insert).bind(teams[0]).bind(name).bind(age);
+            insert.execute(&server.pool).await.unwrap();
+        }
+    }
+    // The answer of a thread that is hidden goes with it.
+    sqlx::query(
+        "INSERT INTO comments (team_id, scope, item_id, content, source_comment)
+         SELECT team_id, scope, item_id, 'answer to ' || content, id FROM comments
+         WHERE team_id = $1",
+    )
+    .bind(teams[0])
+    .execute(&server.pool)
+    .await
+    .unwrap();
+    let stop = tokio_util::sync::CancellationToken::new();
+    let job = &app_api::accounts::jobs()[0];
+    job.run(&server.context, json!({}), stop).await.unwrap();
+    for (select, expected) in [
+        (
+            "SELECT content FROM comments WHERE team_id = $1 ORDER BY content",
+            vec!["answer to here", "answer to new", "here", "new"],
+        ),
+        ("SELECT name FROM surveys WHERE team_id = $1 ORDER BY name", vec!["here", "new"]),
+        (
+            "SELECT content FROM annotations a JOIN teams t ON t.project_id = a.project_id
+             WHERE t.id = $1 ORDER BY content",
+            vec!["here", "new"],
+        ),
+    ] {
+        let left: Vec<String> = sqlx::query_scalar(select)
+            .bind(teams[0])
+            .fetch_all(&server.pool)
+            .await
+            .unwrap();
+        assert_eq!(left, expected, "{select}");
+    }
+}
+
+#[tokio::test]
 async fn who_manages_the_instance() {
     let server = Server::new(false).await;
     let organization = server.organization().await;

@@ -152,7 +152,7 @@ impl Accounts {
 const KEEP_ACTIVITY_DAYS: i32 = 365;
 
 /// Deletes sessions, links, invites and tokens that have ended, which do not work any more in
-/// any case, and old activity.
+/// any case, old activity, and what people have deleted and not brought back.
 struct DeleteExpired;
 
 #[async_trait]
@@ -182,6 +182,10 @@ impl JobHandler for DeleteExpired {
             "DELETE FROM oauth_clients c
              WHERE coalesce(used_at + interval '400 days', created_at + interval '2 days') < now()
                  AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.client_id = c.id)",
+            // Its answers go with the first of a thread. They are hidden since then.
+            "DELETE FROM comments WHERE deleted_at < now() - interval '30 days'",
+            "DELETE FROM annotations WHERE deleted_at < now() - interval '30 days'",
+            "DELETE FROM surveys WHERE deleted_at < now() - interval '30 days'",
         ] {
             let done = sqlx::query(query).execute(&context.postgres).await;
             done.map_err(|error| JobError::Retry(error.to_string()))?;

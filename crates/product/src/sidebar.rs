@@ -1,7 +1,7 @@
 //! What each person keeps in the sidebar: the things they have starred, in their own order,
 //! and those that they have opened last.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use app_core::auth::Scope;
 use app_core::context::Context;
@@ -72,6 +72,50 @@ impl Thing {
     }
 }
 
+/// What a key needs to see the name of something of this kind, as names can be addresses of
+/// people. `None`: `project` is enough, which every request here has.
+fn scope_of(kind: &str) -> Option<&'static str> {
+    if let Some(entity) = ENTITIES.iter().find(|entity| entity.name == kind) {
+        return Some(entity.scope);
+    }
+    match kind {
+        "page" | "folder" => None,
+        "person" => Some("person"),
+        "group" => Some("group"),
+        "session_recording" => Some("session_recording"),
+        // Sessions, and what a later version of the app adds.
+        _ => Some("query"),
+    }
+}
+
+/// Those of these kinds that the caller may see. People who are signed in see all.
+async fn visible<'a>(
+    context: &Context,
+    headers: &HeaderMap,
+    access: &Access,
+    kinds: impl Iterator<Item = &'a str>,
+) -> Result<HashSet<String>, ApiError> {
+    let kinds: HashSet<&str> = kinds.collect();
+    let mut may = HashSet::new();
+    for kind in kinds {
+        let is_visible = match scope_of(kind) {
+            None => true,
+            Some(object) => {
+                let answer = context.auth.team(headers, access.team.id, Scope::read(object));
+                match answer.await {
+                    Ok(_) => true,
+                    Err(ApiError::Forbidden) => false,
+                    Err(error) => return Err(error),
+                }
+            }
+        };
+        if is_visible {
+            may.insert(kind.to_owned());
+        }
+    }
+    Ok(may)
+}
+
 /// The names that objects have now, by their kind and what they are kept by.
 async fn names(
     context: &Context,
@@ -119,7 +163,7 @@ async fn starred(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let access = access(&context, &headers, team, READ).await?;
-    let rows: Vec<(i64, String, String, String, String)> = sqlx::query_as(
+    let mut rows: Vec<(i64, String, String, String, String)> = sqlx::query_as(
         "SELECT id, type, ref, name, href FROM starred_items
          WHERE team_id = $1 AND user_id = $2 ORDER BY position, id",
     )
@@ -127,6 +171,9 @@ async fn starred(
     .bind(person(&access)?)
     .fetch_all(&context.postgres)
     .await?;
+    let kinds = rows.iter().map(|(_, kind, ..)| kind.as_str());
+    let may = visible(&context, &headers, &access, kinds).await?;
+    rows.retain(|(_, kind, ..)| may.contains(kind));
     let kept: Vec<_> = { rows.iter() }
         .map(|(_, kind, id, ..)| (kind.clone(), id.clone()))
         .collect();
@@ -250,7 +297,7 @@ async fn recent(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let access = access(&context, &headers, team, READ).await?;
-    let rows: Vec<(String, String, String, String, DateTime<Utc>)> = sqlx::query_as(
+    let mut rows: Vec<(String, String, String, String, DateTime<Utc>)> = sqlx::query_as(
         "SELECT type, ref, name, href, viewed_at FROM recent_items
          WHERE team_id = $1 AND user_id = $2 ORDER BY viewed_at DESC LIMIT $3",
     )
@@ -259,6 +306,9 @@ async fn recent(
     .bind(RECENT_KEPT)
     .fetch_all(&context.postgres)
     .await?;
+    let kinds = rows.iter().map(|(kind, ..)| kind.as_str());
+    let may = visible(&context, &headers, &access, kinds).await?;
+    rows.retain(|(kind, ..)| may.contains(kind));
     let kept: Vec<_> = { rows.iter() }
         .map(|(kind, id, ..)| (kind.clone(), id.clone()))
         .collect();
