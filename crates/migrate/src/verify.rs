@@ -961,9 +961,7 @@ async fn insights(
         if kind.is_empty() {
             empty.push(*id);
         }
-        if let Some(sql) = sql.filter(|_| kind == "HogQLQuery")
-            && app_query::hogql::parse_query(sql).is_err()
-        {
+        if sql.is_some_and(|sql| kind == "HogQLQuery" && !can_read(sql)) {
             broken.push(*id);
         }
     }
@@ -998,4 +996,40 @@ async fn insights(
     let there: HashSet<i64> = there.into_iter().map(|(id,)| id).collect();
     let saved = here.into_iter().filter(|row| there.contains(&row.id));
     api::insights(ctx, target, options, saved.collect(), section, say).await
+}
+
+/// Whether the new instance understands the SQL of an insight. What its names mean is not
+/// checked: that depends on the filters and variables too.
+fn can_read(sql: &str) -> bool {
+    app_query::hogql::parse_query(sql).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::can_read;
+
+    #[test]
+    fn sql_of_insights_can_be_read() {
+        for sql in [
+            "SELECT count() FROM events WHERE {filters}",
+            "WITH signups AS (
+               SELECT distinct_id AS account, min(timestamp) AS joined
+               FROM events WHERE event = 'user_signed_up' GROUP BY distinct_id
+               HAVING {filters(joined AS timestamp)}
+             ), steps AS (SELECT *, arrayJoin([1, 7, 30]) AS d FROM signups)
+             SELECT d, countIf(joined + toIntervalDay(d) < now() - INTERVAL 1 DAY) > 0 AS x
+             FROM steps GROUP BY d",
+            "SELECT 1 FROM persons WHERE {filters(created_at AS timestamp, properties.plan AS 'plan', null AS email)}",
+            "SELECT count() FROM events WHERE {filters.previous(timestamp AS timestamp)}",
+        ] {
+            assert!(can_read(sql), "{sql}");
+        }
+        for sql in [
+            "SELECT count() FROM events WHERE {filters(timestamp)}",
+            "SELECT count() FROM events WHERE {filters()}",
+            "SELECT count() FROM events WHERE {filters(a AS timestamp, b AS timestamp)}",
+        ] {
+            assert!(!can_read(sql), "{sql}");
+        }
+    }
 }

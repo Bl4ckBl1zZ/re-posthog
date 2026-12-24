@@ -1232,11 +1232,9 @@ impl Compiler<'_> {
                 let names: Vec<&str> = path.iter().map(String::as_str).collect();
                 match (names.as_slice(), &self.options.filters) {
                     (["filters"], Some(filters)) => self.filters(filters, &filters.dates, span),
-                    (["filters", "previous"], Some(filters)) => match &filters.previous {
-                        Some(dates) => self.filters(filters, dates, span),
-                        None => Err(Error::new("There is no period before all time.", span)
-                            .suggest("Choose a start date.")),
-                    },
+                    (["filters", "previous"], Some(filters)) => {
+                        self.filters(filters, previous(filters, span)?, span)
+                    }
                     _ => {
                         let path = path.join(".");
                         let message = format!("Nothing is given for `{{{path}}}`.");
@@ -1254,6 +1252,45 @@ impl Compiler<'_> {
         let rules = Rules::new(env, self.options.now);
         let condition = filters.condition(dates, scope, time, &rules);
         self.made_condition(condition, view, &alias, span)
+    }
+
+    /// `{filters(joined AS timestamp, plan AS 'plan')}`: the same for expressions of the
+    /// query, so there need not be a table that the filters know.
+    fn bound_filters(&mut self, call: &ast::Call, span: Span) -> Result<Typed> {
+        let Some(filters) = &self.options.filters else {
+            let message = format!("Nothing is given for `{}`.", call.name);
+            return Err(Error::new(message, span));
+        };
+        let dates = match call.name.as_str() {
+            "{filters.previous}" => previous(filters, span)?,
+            _ => &filters.dates,
+        };
+        let (pairs, _) = call.args.as_chunks::<2>();
+        // Every value of every filter can have a copy of its expression. Names of columns are
+        // small, and counted when they are compiled.
+        let mut size = 0_usize;
+        for [_, value] in pairs {
+            value.clone().visit_mut(&mut |_| {
+                size += 1;
+                Ok(())
+            })?;
+        }
+        let more = size.saturating_sub(pairs.len());
+        self.charge(more.saturating_mul(filters.size()), span)?;
+        let rules = Rules::new(self.shared.env, self.options.now);
+        let condition = filters.bound(dates, pairs, &rules);
+        let mut condition = condition.map_err(|mut error| {
+            error.span = span;
+            error
+        })?;
+        // What the author wrote keeps its place.
+        condition.visit_mut(&mut |expr| {
+            if expr.span.end == 0 {
+                expr.span = span;
+            }
+            Ok(())
+        })?;
+        self.raw(&condition)
     }
 
     /// `channelType(source, medium, campaign, domain, url, gclid, fbclid, gad_source)`
@@ -2035,6 +2072,9 @@ impl Compiler<'_> {
             return self.raw(&made);
         }
         let Some((function, combinators)) = functions::find(&call.name) else {
+            if ["{filters}", "{filters.previous}"].contains(&call.name.as_str()) {
+                return self.bound_filters(call, span);
+            }
             if call.name.eq_ignore_ascii_case("matchesAction") {
                 return self.matches_action(&call.args, span);
             }
@@ -2927,6 +2967,13 @@ fn arithmetic(op: ArithmeticOp, left: Typed, right: Typed) -> Typed {
         _ => Type { base, nullable },
     };
     Typed::new(infix(operator, left.sql, right.sql), kind)
+}
+
+/// The dates of `{filters.previous}`.
+fn previous(filters: &Filters, span: Span) -> Result<&DateRange> {
+    filters.previous.as_ref().ok_or_else(|| {
+        Error::new("There is no period before all time.", span).suggest("Choose a start date.")
+    })
 }
 
 fn interval_function(unit: ast::IntervalUnit) -> &'static str {

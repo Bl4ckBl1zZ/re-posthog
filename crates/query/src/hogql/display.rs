@@ -231,6 +231,21 @@ impl Display for CompareOp {
 
 impl Display for Call {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        let placeholder = self.name.strip_prefix('{');
+        if let Some(path) = placeholder.and_then(|path| path.strip_suffix('}')) {
+            write!(f, "{{{path}(")?;
+            match path {
+                "filters.interval" => join(f, &self.args, ", ")?,
+                // Each name is before its expression.
+                _ => {
+                    let (pairs, _) = self.args.as_chunks::<2>();
+                    let pairs = pairs.iter();
+                    let pairs = pairs.map(|[name, value]| format!("{value} AS {name}"));
+                    join(f, &pairs.collect::<Vec<_>>(), ", ")?;
+                }
+            }
+            return f.write_str(")}");
+        }
         // Reserved names such as `left` are fine before a parenthesis.
         let plain = self
             .name

@@ -102,14 +102,36 @@ Limits: 200,000 bytes of text, and 100 levels of nesting.
 | Placeholder | Stands for |
 |---|---|
 | `{filters}` | Date range, property filters and test accounts, for the table of that `SELECT` |
+| `{filters(joined AS timestamp, plan AS 'plan')}` | The same for columns or expressions that you name, [see below](#filters-on-your-own-columns) |
 | `{filters.dateRange.from}`, `{filters.dateRange.to}` | The limits. Without one, a comparison with it is true |
-| `{filters.previous}`, `{filters.previous.dateRange.from}` and `.to` | The same for the period before, or for the one that `compareFilter.compare_to` names, such as `-1y` |
+| `{filters.previous}`, `{filters.previous(joined AS timestamp)}`, `{filters.previous.dateRange.from}` and `.to` | The same for the period before, or for the one that `compareFilter.compare_to` names, such as `-1y` |
 | `{filters.interval}`, `{filters.interval('week')}` | The interval; `day`, or the given one, if none is set |
 | `{filters.breakdown(properties.plan AS 'plan')}` | The column for the chosen breakdown, `NULL` if there is none |
 | `{variables.name}` | A variable of the insight or dashboard. A list works with `IN`, a variable with several values is always a list, `-7d` in a date is the moment 7 days ago, and one without a value has its default |
 | `{name}` | An entry of `values` in the query node |
 
 They are put into the syntax tree and not the text, so a value is always a value.
+
+#### Filters on your own columns
+
+`{filters}` needs a table such as `events`, and takes its time. With `{filters(... AS key)}` the query says what the filters are about.
+It works everywhere, also in `HAVING` on the name of an aggregate, on a name from `WITH`, and on a subquery:
+
+    WITH signups AS (
+      SELECT distinct_id AS account, min(timestamp) AS joined
+      FROM events WHERE event = 'signed up'
+      GROUP BY distinct_id
+      HAVING {filters(joined AS timestamp)}
+    ) SELECT count() FROM signups
+
+All as in PostHog:
+- `timestamp` is the key for the date range. Every other key is that of a property filter: `properties.plan AS 'plan'`. Its operator and
+  value are used on your expression, whether the filter is about an event, a person or a group. Test accounts are filters too.
+- `null AS key` leaves out the date range, or the filters on that key.
+- Without filters it is `true`.
+- A date range or filter without its key is an error, since the result would look filtered and would not be.
+- Filters by cohort, SQL, element or recording are an error: they are not about one value.
+- A key can be there once.
 
 ### Functions
 
@@ -165,7 +187,9 @@ All of these give an error that says so, with its position:
 - `modifiers` are ignored.
 - `NULL LIKE NULL` is false when neither side is a constant.
 - A filter on `distinct_id` of persons does not find persons without events.
-- `{filters(column AS 'key')}` and `{filters.compareDate(...)}` do not exist.
+- `{filters.native(...)}` and `{filters.compareDate(...)}` do not exist.
+- `{filters(column AS key)}` also takes groups of filters with `OR`, which PostHog's SQL never gets. A filter with `null AS key` in such
+  a group makes the whole group true. A filter on what people did is an error that says so; in PostHog it asks for a column.
 - `matchesInsight` gives an error.
 - `getSurveyResponse` and `uniqueSurveySubmissionsFilter` work as in PostHog. `explainCSPReport`,
   `embedText`, `languageCodeToName`, `lookupDomainType` and its relatives, `tumble`, `hop` and `percentile_cont` do not exist.
