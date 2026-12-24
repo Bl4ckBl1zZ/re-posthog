@@ -66,3 +66,31 @@ stop_load
 [[ $(image) == "$old" && $(migrations) == "$before" ]] || fail 'not back at the old version'
 complete
 check "back after a migration that failed, under load, $(wc -l < "$WORK/sent-all.tmp") events"
+
+# As somebody who gives up a day later: to a backup that the old version made, without the log that
+# came after it. All that was accepted before the backup is there, and nothing of what came later.
+quietly analytics restore --finish
+pg "DROP TABLE IF EXISTS $added"
+start_load last
+sleep 5
+quietly analytics backup
+id=$(last_backup)
+stop_load
+# Of what was accepted while the backup ran, a part is in it.
+mv "$WORK/sent-last" "$WORK/around"
+cp "$WORK/sent-all.tmp" "$WORK/known"
+persons=$(pg 'SELECT count(*) FROM persons')
+quietly analytics update "$new"
+client load "$WORK/after" 10
+quietly analytics restore "$id" --with-version --yes
+[[ $(image) == "$old" && $(migrations) == "$before" ]] || fail 'not back at the old version'
+rm "$WORK"/sent-*
+cp "$WORK/known" "$WORK/sent-known"
+complete
+kept() { sort <(cut -d' ' -f2 "$1") | comm -12 - "$WORK/stored" | wc -l; }
+(($(kept "$WORK/around") > 0)) || fail "the backup has nothing of the seconds before it"
+(($(kept "$WORK/after") == 0)) || fail 'events from after the backup are there'
+echo "around the backup $(wc -l < "$WORK/around") events were accepted, $(kept "$WORK/around") of them are there; persons: $persons before the update, $(pg 'SELECT count(*) FROM persons') now"
+client load "$WORK/sent-again" 3
+complete
+check "a restore of a backup of the old version: it runs, has all $(wc -l < "$WORK/known") events from before, none of $(wc -l < "$WORK/after") from after, and takes new ones"

@@ -114,6 +114,11 @@ case $suite in
     trap clean EXIT
     node tests/load/queries.ts "$@"
     ;;
+  pages)
+    build
+    trap clean EXIT
+    node tests/load/pages.ts "$@"
+    ;;
   soak)
     generator
     # `--image NAME` takes one that is there, such as a published version.
@@ -180,7 +185,7 @@ case $suite in
   clean) clean ;;
   *)
     sed -n '2,3p' "$0"
-    echo "suites: sdk, sdk-ai, load [idle|month|bursts|overload], soak, attack, budget, queries, persons, crash, e2e, survey-move, faults, skipped <part>, clean"
+    echo "suites: sdk, sdk-ai, load [idle|month|bursts|overload], soak, attack, budget, queries, pages, persons, crash, e2e, survey-move, faults, skipped <part>, clean"
     echo "options: --quick --standin --faults a,b=1 --seed N --minutes N --outage SECONDS --only NAME --image NAME --cpus N --events MILLIONS --gate"
     exit 2
     ;;
