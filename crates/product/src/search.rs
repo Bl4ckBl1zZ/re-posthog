@@ -103,7 +103,10 @@ pub async fn allowed<'a>(
         (None, Some(refused)) => Err(refused),
         // No kind has this name.
         (None, None) => {
-            let scope = Scope { object: "insight", write };
+            let scope = Scope {
+                object: "insight",
+                write,
+            };
             Ok((access(context, headers, team, scope).await?, may))
         }
     }

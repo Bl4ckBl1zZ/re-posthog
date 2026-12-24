@@ -823,7 +823,8 @@ async fn actions() {
 async fn an_insight_as_sql() {
     let context = common::context().await;
     let (engine, target) = setup(&context).await;
-    let series = json!([{"kind": "EventsNode", "event": "view"}, {"kind": "EventsNode", "event": "buy"}]);
+    let series =
+        json!([{"kind": "EventsNode", "event": "view"}, {"kind": "EventsNode", "event": "buy"}]);
     let range = json!({"date_from": "2024-03-01", "date_to": "2024-03-05"});
     let entity = json!({"id": "view", "type": "events"});
     let one = json!([series[0]]);
@@ -849,6 +850,11 @@ async fn an_insight_as_sql() {
         }
     }
     let sql = json!({"kind": "HogQLQuery", "query": "SELECT 1"});
-    let wrong = ask(&engine, &target, json!({"kind": "InsightSqlQuery", "source": sql})).await;
+    let wrong = ask(
+        &engine,
+        &target,
+        json!({"kind": "InsightSqlQuery", "source": sql}),
+    )
+    .await;
     assert!(wrong.unwrap_err().contains("have no SQL"));
 }

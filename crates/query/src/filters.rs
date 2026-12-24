@@ -200,6 +200,22 @@ pub(crate) fn properties(filter: &Value, scope: Scope, rules: &Rules) -> Result<
     nested(filter, &|property| single(property, scope, rules), 0)
 }
 
+/// Fails if a filter is not complete or of a kind that we do not know. [`properties`] leaves such
+/// ones out as PostHog does, which is wrong where that would give away more than was asked for.
+pub fn check_complete(filter: &Value) -> Result<()> {
+    let check = |property: &Property| {
+        let kind = property.kind.as_deref().unwrap_or("event");
+        let operator = property.operator.as_deref().unwrap_or("exact");
+        match kind == "behavioral" || is_complete(property, kind, operator) {
+            true => Ok(true.into()),
+            false => Err(wrong(format!(
+                "A filter of type `{kind}` is not complete or not known."
+            ))),
+        }
+    };
+    nested(filter, &check, 0).map(drop)
+}
+
 /// `one` makes the condition of a single filter.
 fn nested(filter: &Value, one: &dyn Fn(&Property) -> Result<Expr>, depth: usize) -> Result<Expr> {
     if depth > 20 {

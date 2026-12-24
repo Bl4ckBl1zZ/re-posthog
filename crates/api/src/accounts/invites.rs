@@ -156,7 +156,10 @@ pub async fn decline(
     Ids((id, invite)): Ids<(String, Uuid)>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
-    let (caller, _) = session_of(&accounts, &headers, &id, true).await?;
+    let (mut caller, _) = session_of(&accounts, &headers, &id, true).await?;
+    let mut db = accounts.pool.begin().await?;
+    // The session can have ended in the meantime.
+    hold_caller(&mut db, &mut caller, true).await?;
     let gone = sqlx::query(
         "DELETE FROM organization_invites i USING users u
          WHERE i.id = $1 AND u.id = $2 AND u.email_verified_at IS NOT NULL
@@ -164,10 +167,11 @@ pub async fn decline(
     )
     .bind(invite)
     .bind(caller.user_id)
-    .execute(&accounts.pool)
+    .execute(&mut *db)
     .await?;
-    match gone.rows_affected() {
-        0 => Err(ApiError::NotFound),
-        _ => Ok(StatusCode::NO_CONTENT),
+    if gone.rows_affected() == 0 {
+        return Err(ApiError::NotFound);
     }
+    db.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }

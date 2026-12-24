@@ -70,7 +70,7 @@ fn window(team: &Team, sent: &Watched, step: Option<i64>, weeks: i64) -> Result<
         return wrong("This may span at most 7 days.");
     }
     // About 170 parts.
-    let step = step.unwrap_or_else(|| match seconds / 60 {
+    let step = step.unwrap_or(match seconds / 60 {
         ..=840 => 300,
         841..=2520 => 900,
         2521..=5040 => 1800,

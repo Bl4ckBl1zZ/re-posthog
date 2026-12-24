@@ -18,7 +18,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use super::recordings::{HideViewed, Recording, check_exists, recordings_by_id};
-use super::views::{add_viewers, commented, playable, read_ids, viewed};
+use super::views::{add_viewers, commented, playable, playable_in, read_ids, viewed};
 use super::{READ, READ_COMMENT, READ_PLAYLIST, WRITE_PLAYLIST, check_id, record};
 use crate::jobs::{hold_expiry, lock_playlists};
 use crate::store::IDS_PER_QUERY;
@@ -302,7 +302,9 @@ pub async fn update(
     let fields: Vec<_> = fields.map(|(name, _)| *name).collect();
     if fields.is_empty() {
         // Only brought back, or nothing.
-        return Ok(Json(find(&context, (team, access.user_id), &short_id).await?));
+        return Ok(Json(
+            find(&context, (team, access.user_id), &short_id).await?,
+        ));
     }
     let mut transaction = context.postgres.begin().await?;
     let updated = sqlx::query(
@@ -335,7 +337,9 @@ pub async fn update(
     )
     .await?;
     transaction.commit().await?;
-    Ok(Json(find(&context, (team, access.user_id), &short_id).await?))
+    Ok(Json(
+        find(&context, (team, access.user_id), &short_id).await?,
+    ))
 }
 
 /// Brings a deleted playlist back. Its recordings may have expired since.
@@ -362,7 +366,7 @@ async fn restore(context: &Context, access: &TeamAccess, short_id: &str) -> Resu
     .bind(playlist)
     .fetch_all(&mut *transaction)
     .await?;
-    let left = playable(context, team, &items).await?;
+    let left = playable_in(context, &mut transaction, team, &items).await?;
     sqlx::query(
         "DELETE FROM recording_playlist_items WHERE playlist_id = $1 AND session_id <> ALL($2)",
     )
@@ -371,7 +375,14 @@ async fn restore(context: &Context, access: &TeamAccess, short_id: &str) -> Resu
     .execute(&mut *transaction)
     .await?;
     let detail = json!({"fields": ["deleted"]});
-    record(&mut transaction, access, (SCOPE, short_id), "updated", detail).await?;
+    record(
+        &mut transaction,
+        access,
+        (SCOPE, short_id),
+        "updated",
+        detail,
+    )
+    .await?;
     transaction.commit().await?;
     Ok(())
 }
@@ -494,7 +505,7 @@ pub async fn add_many(
     hold_expiry(&mut transaction, team).await?;
     lock_playlists(&mut transaction, team, false).await?;
     let playlist = lock(&mut transaction, team, &short_id).await?;
-    let ids = playable(&context, team, &ids).await?;
+    let ids = playable_in(&context, &mut transaction, team, &ids).await?;
     let added: Vec<String> = sqlx::query_scalar(
         "INSERT INTO recording_playlist_items (playlist_id, session_id) \
          SELECT $1, id FROM unnest($2::text[]) id ON CONFLICT DO NOTHING RETURNING session_id",
@@ -503,12 +514,11 @@ pub async fn add_many(
     .bind(ids)
     .fetch_all(&mut *transaction)
     .await?;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM recording_playlist_items WHERE playlist_id = $1",
-    )
-    .bind(playlist)
-    .fetch_one(&mut *transaction)
-    .await?;
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM recording_playlist_items WHERE playlist_id = $1")
+            .bind(playlist)
+            .fetch_one(&mut *transaction)
+            .await?;
     if count > MAX_ITEMS {
         let detail = format!("A playlist holds at most {MAX_ITEMS} recordings.");
         return Err(ApiError::Conflict(detail));

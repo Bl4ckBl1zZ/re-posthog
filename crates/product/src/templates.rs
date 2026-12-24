@@ -275,8 +275,7 @@ async fn create(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let access = access(&context, &headers, team, WRITE).await?;
     let name = name_of(&body)?;
-    let name =
-        name.ok_or_else(|| ApiError::invalid("template_name", "This field is required."))?;
+    let name = name.ok_or_else(|| ApiError::invalid("template_name", "This field is required."))?;
     let list = |key: &str| match body.0.get(key) {
         None | Some(Value::Null) => Ok(json!([])),
         Some(list @ Value::Array(items)) if items.len() <= 300 => Ok(list.clone()),

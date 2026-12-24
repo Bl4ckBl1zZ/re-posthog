@@ -367,7 +367,10 @@ mod tests {
         assert_eq!(listed(None), None);
         assert_eq!(listed(Some(" , ")), None);
         assert_eq!(listed(Some("a, b,")).unwrap(), ["a", "b"]);
-        assert_eq!(listed_as::<i64>("x", Some("1,2")).unwrap(), Some(vec![1, 2]));
+        assert_eq!(
+            listed_as::<i64>("x", Some("1,2")).unwrap(),
+            Some(vec![1, 2])
+        );
         assert!(listed_as::<i64>("x", Some("1,b")).is_err());
         assert_eq!(listed_as::<i64>("x", None).unwrap(), None);
     }

@@ -89,11 +89,15 @@ async fn which_sessions_have_a_recording() {
     let s = three().await;
     s.call(Method::DELETE, "/b", None).await;
     let body = json!({"session_ids": ["a", "b", "none", "not an id \u{0}"]});
-    let answer = s.call(Method::POST, "/batch_check_exists", Some(body)).await;
+    let answer = s
+        .call(Method::POST, "/batch_check_exists", Some(body))
+        .await;
     let expected = json!({"a": true, "b": false, "none": false, "not an id \u{0}": false});
     assert_eq!(answer.json()["results"], expected);
     let empty = json!({"session_ids": []});
-    let empty = s.call(Method::POST, "/batch_check_exists", Some(empty)).await;
+    let empty = s
+        .call(Method::POST, "/batch_check_exists", Some(empty))
+        .await;
     assert_eq!(empty.status, StatusCode::BAD_REQUEST);
 }
 

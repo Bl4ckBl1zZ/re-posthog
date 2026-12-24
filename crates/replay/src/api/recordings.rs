@@ -821,7 +821,9 @@ impl Conditions {
                 .map_err(|_| invalid("Use event, action and properties."))?;
             let is_wrong = |filter: &Value| !filter.is_object();
             if filter.properties.len() > MAX_PROPERTIES || filter.properties.iter().any(is_wrong) {
-                return Err(invalid(&format!("At most {MAX_PROPERTIES} properties each.")));
+                return Err(invalid(&format!(
+                    "At most {MAX_PROPERTIES} properties each."
+                )));
             }
             match filter {
                 EventFilter {

@@ -645,12 +645,7 @@ fn address(context: &Context, team: TeamId, key: &str, method: Method) -> Result
 pub fn files() -> OpenApiRouter<Context> {
     let method = get_method(send_file).put(receive_file).post(receive_file);
     let method = method.layer(DefaultBodyLimit::disable());
-    let sets = "/api/projects/{team_id}/error_tracking/symbol_sets";
-    OpenApiRouter::new()
-        .route("/api/error_tracking/symbol_set_file", method)
-        // As `posthog-cli` writes them.
-        .route(&format!("{sets}/"), get_method(list))
-        .route(&format!("{sets}/{{id}}/download/"), get_method(download))
+    OpenApiRouter::new().route("/api/error_tracking/symbol_set_file", method)
 }
 
 #[derive(Deserialize)]

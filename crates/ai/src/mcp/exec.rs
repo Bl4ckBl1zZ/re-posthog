@@ -207,7 +207,9 @@ pub(super) fn find<'a>(
                 "{name} belongs to {product}, which this server does not have."
             )),
             None => {
-                let near = search(catalogue, choice, &name.replace('-', " "));
+                let mut near = search(catalogue, choice, &name.replace('-', " "));
+                // A name that is only misspelled comes first.
+                near.sort_by_key(|listed| !is_misspelled(name, listed.tool.name));
                 let near = near.iter().take(5).map(|listed| listed.tool.name);
                 let near = near.collect::<Vec<_>>().join(", ");
                 let near = match near.is_empty() {
@@ -218,6 +220,21 @@ pub(super) fn find<'a>(
             }
         },
     }
+}
+
+/// Whether two letters at most are missing, too many or wrong.
+fn is_misspelled(given: &str, name: &str) -> bool {
+    let name: Vec<char> = name.chars().take(100).collect();
+    let mut row: Vec<usize> = (0..=name.len()).collect();
+    for (line, letter) in given.chars().take(100).enumerate() {
+        let mut above = std::mem::replace(&mut row[0], line + 1);
+        for (place, other) in name.iter().enumerate() {
+            let same = above + usize::from(letter != *other);
+            above = row[place + 1];
+            row[place + 1] = same.min(above + 1).min(row[place] + 1);
+        }
+    }
+    row[name.len()] <= 2
 }
 
 /// Everything but calls.

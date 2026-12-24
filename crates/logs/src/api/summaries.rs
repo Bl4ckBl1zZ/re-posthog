@@ -160,7 +160,8 @@ fn verdict(now: &Numbers, before: Option<&Numbers>) -> (&'static str, String) {
     if rate - old >= 1.0 && rate >= old * 2.0 {
         return ("regressed", change);
     }
-    let can_say = now.count >= ENOUGH && before.count >= ENOUGH && before.p95 > 0.0;
+    let are_enough = now.count >= ENOUGH && before.count >= ENOUGH;
+    let can_say = are_enough && before.p95 > 0.0;
     let ms = |nano: f64| nano / 1e6;
     let slower = format!("p95 {:.0} ms → {:.0} ms", ms(before.p95), ms(now.p95));
     // Less than 5 ms more is nothing that anybody notices.
@@ -173,7 +174,7 @@ fn verdict(now: &Numbers, before: Option<&Numbers>) -> (&'static str, String) {
     if old >= BAD {
         return ("recovered", change);
     }
-    if old - rate >= 1.0 && old >= rate * 2.0 {
+    if are_enough && old - rate >= 1.0 && old >= rate * 2.0 {
         return ("improved", change);
     }
     if can_say && before.p95 >= now.p95 * 1.5 && ms(before.p95 - now.p95) >= 5.0 {
@@ -1171,7 +1172,7 @@ mod tests {
 
     #[test]
     fn compares_with_an_earlier_time() -> Result<(), ApiError> {
-        let time = |hour| DateTime::from_timestamp(hour * 3600, 0).unwrap_or_default();
+        let time = |hour: i64| DateTime::from_timestamp(hour * 3600, 0).unwrap_or_default();
         let now = Range {
             from: time(1000),
             to: time(1002),

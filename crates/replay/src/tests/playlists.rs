@@ -233,8 +233,12 @@ async fn several_at_once() {
 async fn copies_pins_and_what_is_watched() {
     let (s, id) = three().await;
     for session in ["a", "b"] {
-        s.call(Method::PUT, &format!("/playlists/{id}/recordings/{session}"), None)
-            .await;
+        s.call(
+            Method::PUT,
+            &format!("/playlists/{id}/recordings/{session}"),
+            None,
+        )
+        .await;
     }
     let seen = json!({"session_recording_ids": ["a", "c"], "viewed": true});
     s.call(Method::POST, "/viewed", Some(seen)).await;
@@ -243,7 +247,11 @@ async fn copies_pins_and_what_is_watched() {
         .await
         .json();
     assert_eq!(
-        (&copy["name"], &copy["recording_count"], &copy["watched_count"]),
+        (
+            &copy["name"],
+            &copy["recording_count"],
+            &copy["watched_count"]
+        ),
         (&json!("Bugs (copy)"), &json!(2), &json!(1))
     );
     let missing = json!({"copy_of": "none"});
@@ -320,9 +328,13 @@ async fn lists_that_are_always_there() {
     ]);
     assert_eq!(all["results"], expected);
     let items = async |kind: &str| -> Vec<String> {
-        let items = s.get(&format!("/built_in_playlists/{kind}/recordings")).await;
+        let items = s
+            .get(&format!("/built_in_playlists/{kind}/recordings"))
+            .await;
         let items = items["results"].as_array().unwrap().iter();
-        items.map(|one| one["id"].as_str().unwrap().into()).collect()
+        items
+            .map(|one| one["id"].as_str().unwrap().into())
+            .collect()
     };
     // The last one that was watched comes first, not the newest.
     assert_eq!(items("history").await, ["a", "b"]);

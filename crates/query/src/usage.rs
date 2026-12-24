@@ -189,7 +189,8 @@ mod tests {
     use super::*;
 
     fn names(node: Value) -> Vec<String> {
-        let steps = r#"[{"event": "buy", "properties": [{"type": "actions", "id": 7}]}, {"event": null}]"#;
+        let steps =
+            r#"[{"event": "buy", "properties": [{"type": "actions", "id": 7}]}, {"event": null}]"#;
         let action = Action {
             id: 7,
             name: "Bought".into(),
@@ -217,7 +218,8 @@ mod tests {
             "returningEntity": {"id": "7", "type": "actions"},
         }});
         assert_eq!(names(retention), ["buy", "signed up"]);
-        let paths = json!({"kind": "PathsQuery", "pathsFilter": {"includeEventTypes": ["$screen"]}});
+        let paths =
+            json!({"kind": "PathsQuery", "pathsFilter": {"includeEventTypes": ["$screen"]}});
         assert_eq!(names(paths), ["$screen"]);
     }
 
@@ -225,10 +227,16 @@ mod tests {
     fn finds_the_events_of_sql() {
         for (sql, expected) in [
             ("SELECT 1 FROM events WHERE event = 'a'", &["a"][..]),
-            ("e.event=='a' OR `event` = 'b' OR \"event\" in ['c']", &["a", "b", "c"]),
+            (
+                "e.event=='a' OR `event` = 'b' OR \"event\" in ['c']",
+                &["a", "b", "c"],
+            ),
             ("event IN ( 'a', 'b' ,'c') AND x = 'd'", &["a", "b", "c"]),
             ("event_name = 'a' AND my_event = 'b' AND events = 'c'", &[]),
-            ("properties.event = 'a' OR 'event' = 'b' OR event != 'c'", &[]),
+            (
+                "properties.event = 'a' OR 'event' = 'b' OR event != 'c'",
+                &[],
+            ),
             ("event = {name} AND event IN (SELECT 'a') AND event", &[]),
             ("event = 'no end", &[]),
             ("event IN ('a', 'no end", &["a"]),

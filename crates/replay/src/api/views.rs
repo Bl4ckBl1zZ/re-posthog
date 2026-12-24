@@ -142,6 +142,23 @@ pub async fn playable(
     Ok(found)
 }
 
+/// As [`playable`], within a transaction. Many that each wait for a second connection of the
+/// pool would block each other.
+pub async fn playable_in(
+    context: &Context,
+    db: &mut PgConnection,
+    team: TeamId,
+    ids: &[String],
+) -> Result<Vec<String>, ApiError> {
+    let found = existing(context, team, ids).await?;
+    let left = sqlx::query_scalar(
+        "SELECT id FROM unnest($2::text[]) id WHERE NOT EXISTS (
+             SELECT FROM recording_deletions d WHERE d.team_id = $1 AND d.session_id = id)
+         ORDER BY id",
+    );
+    Ok(left.bind(team).bind(found).fetch_all(db).await?)
+}
+
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MarkViewed {

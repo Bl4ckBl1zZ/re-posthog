@@ -69,7 +69,10 @@ async fn insights(
 ) -> Result<Json<Value>, ApiError> {
     let access = access(&context, &headers, team, READ).await?;
     // Their names are more than a key for variables alone may see.
-    context.auth.team(&headers, access.team.id, READ_INSIGHTS).await?;
+    context
+        .auth
+        .team(&headers, access.team.id, READ_INSIGHTS)
+        .await?;
     let known: Option<Uuid> =
         sqlx::query_scalar("SELECT id FROM query_variables WHERE id = $1 AND project_id = $2")
             .bind(id)

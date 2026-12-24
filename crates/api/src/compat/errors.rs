@@ -74,8 +74,8 @@ pub(super) async fn run(asked: &Asked, team: &str, plan: Plan) -> Answer {
             let mut query = shared(&asked.body);
             query.remove("filters");
             // How often it happened is another question to our own API.
-            let numbers = asked.post(&format!("{base}/issues/{id}/numbers"), query.into());
-            if let Ok(numbers) = numbers.await {
+            let numbers = format!("{base}/issues/{id}/numbers");
+            if let Ok(numbers) = asked.post(&numbers, query.into()).await {
                 issue["aggregations"] = numbers;
             }
             Ok(issue)

@@ -828,7 +828,11 @@ async fn shows_the_events_that_an_action_would_match() {
     let last = api.ok("POST", "actions/preview", last).await;
     assert!(last["count"].as_i64().unwrap() <= total);
     assert!(last["results"].as_array().unwrap().len() <= 1);
-    for wrong in [json!({"hours": 0}), json!({"hours": 169}), json!({"limit": 101})] {
+    for wrong in [
+        json!({"hours": 0}),
+        json!({"hours": 169}),
+        json!({"limit": 101}),
+    ] {
         let mut body = json!({"steps": [{"event": null}]});
         body.as_object_mut()
             .unwrap()
@@ -866,16 +870,21 @@ async fn shows_what_uses_an_action() {
         ("Other series", series(&[&other])),
         ("Mixed", mixed),
         ("SQL", sql(&id)),
-        ("Other SQL", sql(&json!(format!("{id}0").parse::<i64>().unwrap()))),
+        (
+            "Other SQL",
+            sql(&json!(format!("{id}0").parse::<i64>().unwrap())),
+        ),
         ("Retention", retention),
     ] {
-        sqlx::query("INSERT INTO insights (team_id, short_id, name, query) VALUES ($1, $2, $2, $3)")
-            .bind(api.team.id)
-            .bind(name)
-            .bind(query)
-            .execute(&api.context.postgres)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO insights (team_id, short_id, name, query) VALUES ($1, $2, $2, $3)",
+        )
+        .bind(api.team.id)
+        .bind(name)
+        .bind(query)
+        .execute(&api.context.postgres)
+        .await
+        .unwrap();
     }
     sqlx::query(
         "INSERT INTO destinations (team_id, name, template_id, filters)
@@ -886,15 +895,13 @@ async fn shows_what_uses_an_action() {
     .execute(&api.context.postgres)
     .await
     .unwrap();
-    sqlx::query(
-        "INSERT INTO surveys (id, team_id, name, conditions) VALUES ($1, $2, 'Asks', $3)",
-    )
-    .bind(Uuid::new_v4())
-    .bind(api.team.id)
-    .bind(json!({"actions": {"values": [{"id": id}]}}))
-    .execute(&api.context.postgres)
-    .await
-    .unwrap();
+    sqlx::query("INSERT INTO surveys (id, team_id, name, conditions) VALUES ($1, $2, 'Asks', $3)")
+        .bind(Uuid::new_v4())
+        .bind(api.team.id)
+        .bind(json!({"actions": {"values": [{"id": id}]}}))
+        .execute(&api.context.postgres)
+        .await
+        .unwrap();
     let buyers = did(
         "performed_event",
         json!({"event_type": "actions", "key": id}),
@@ -930,7 +937,11 @@ async fn static_cohorts_can_come_from_criteria() {
     let body = json!({"name": "Pro then", "is_static": true, "filters": filters});
     let made = api.ok("POST", "cohorts", body.clone()).await;
     assert_eq!(
-        (&made["is_static"], &made["filters"], &made["is_calculating"]),
+        (
+            &made["is_static"],
+            &made["filters"],
+            &made["is_calculating"]
+        ),
         (&json!(true), &filters, &json!(true))
     );
     api.work().await;
@@ -986,7 +997,8 @@ async fn static_cohorts_can_come_from_criteria() {
 async fn experiments_keep_a_cohort() {
     let api = Api::new().await;
     let pro = api.dynamic("Pro", "AND", json!([plan("pro")])).await;
-    let flag = json!({"key": "exp", "filters": {"groups": []}});
+    let flag = json!({"key": "exp", "filters": {"groups": [
+        {"properties": [], "rollout_percentage": 100}]}});
     let flag = api.ok("POST", "feature_flags/", flag).await["id"].clone();
     let property = json!({"key": "id", "type": "cohort", "operator": "in", "value": pro});
     let metrics = json!([{"source": {"kind": "EventsNode", "event": "buy",
@@ -1003,7 +1015,10 @@ async fn experiments_keep_a_cohort() {
     .unwrap();
     let used = api.get(&format!("cohorts/{pro}/used_in")).await;
     assert_eq!(
-        (&used["experiments"]["total"], &used["experiments"]["results"][0]["name"]),
+        (
+            &used["experiments"]["total"],
+            &used["experiments"]["results"][0]["name"]
+        ),
         (&json!(1), &json!("Price"))
     );
     let detail = api

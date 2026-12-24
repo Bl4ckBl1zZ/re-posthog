@@ -28,8 +28,10 @@ async fn pictures_are_seen_by_colleagues_only() {
     let members = format!("/api/organizations/{organization}/members/");
     let members = server.get(&ben.cookie, &members).await.expect(200).body;
     let all = members["results"].as_array().unwrap();
-    let found = all.iter().find(|one| one["uuid"] == json!(ann.uuid));
-    assert_eq!(found.unwrap()["picture"], new.body["picture"]);
+    let found = all
+        .iter()
+        .find(|one| one["user"]["uuid"] == json!(ann.uuid));
+    assert_eq!(found.unwrap()["user"]["picture"], new.body["picture"]);
     let gone = server.call(&ann.cookie, "DELETE", path, Value::Null).await;
     gone.expect(204);
     server.get(&ben.cookie, &theirs).await.expect(404);
@@ -52,13 +54,20 @@ async fn many_are_invited_at_once_with_projects() {
         ],
         "message": "Welcome!\nSee you.",
     });
-    let made = server.post(&owner.cookie, &path, body).await.expect(201).body;
+    let made = server
+        .post(&owner.cookie, &path, body)
+        .await
+        .expect(201)
+        .body;
     assert_eq!(made[0]["target_email"], json!(one));
     assert_eq!(made[1]["level"], 8);
     // Who has the link has shown that the address is theirs, so nobody else sees it.
     assert!(made[0]["invite_link"].is_null());
     let mail = server.mail_to(&one).await;
-    assert!(mail.text.starts_with("Hello Kim,\n\nSomebody invites you to join Acme."));
+    assert!(
+        mail.text
+            .starts_with("Hello Kim,\n\nSomebody invites you to join Acme.")
+    );
     assert!(mail.text.contains("Welcome!\nSee you."));
 
     // All or none.
@@ -128,7 +137,11 @@ async fn links_are_shown_again_and_mails_sent_again() {
     let path = format!("/api/organizations/{organization}/invites/");
     let email = format!("{}@example.com", random());
     let body = json!({ "target_email": email, "send_email": false });
-    let made = server.post(&owner.cookie, &path, body).await.expect(201).body;
+    let made = server
+        .post(&owner.cookie, &path, body)
+        .await
+        .expect(201)
+        .body;
     let link = made["invite_link"].as_str().unwrap();
     let open = server.get(&owner.cookie, &path).await.expect(200).body;
     assert_eq!(open["results"][0]["invite_link"], link);
@@ -207,15 +220,6 @@ async fn the_log_is_filtered_and_exported() {
     let other = server.member(organization, 8).await;
     let (project, teams) = server.project(organization, false, 1).await;
     let environment = format!("/api/environments/{}/", teams[0]);
-    for (who, body) in [
-        (&owner, json!({ "timezone": "Europe/Berlin" })),
-        (&other, json!({ "settings": { "surveys_opt_in": true, "slack_incoming_webhook": "x" } })),
-        // Nothing changes, so there is nothing to tell.
-        (&other, json!({ "timezone": "Europe/Berlin" })),
-    ] {
-        let changed = server.call(&who.cookie, "PATCH", &environment, body);
-        changed.await.expect(200);
-    }
     sqlx::query(
         "INSERT INTO activity_log (organization_id, team_id, scope, item_id, action, detail,
              created_at)
@@ -227,6 +231,18 @@ async fn the_log_is_filtered_and_exported() {
     .execute(&server.pool)
     .await
     .unwrap();
+    for (who, body) in [
+        (&owner, json!({ "timezone": "Europe/Berlin" })),
+        (
+            &other,
+            json!({ "settings": { "surveys_opt_in": true, "slack_incoming_webhook": "x" } }),
+        ),
+        // Nothing changes, so there is nothing to tell.
+        (&other, json!({ "timezone": "Europe/Berlin" })),
+    ] {
+        let changed = server.call(&who.cookie, "PATCH", &environment, body);
+        changed.await.expect(200);
+    }
     let path = format!("/api/projects/{project}/activity_log/");
     let entries = async |query: &str| {
         let reply = server.get(&owner.cookie, &format!("{path}?{query}")).await;
@@ -246,7 +262,10 @@ async fn the_log_is_filtered_and_exported() {
         ])
     );
     let flag = &all[2];
-    assert_eq!((&flag["is_system"], &flag["user"]), (&json!(true), &Value::Null));
+    assert_eq!(
+        (&flag["is_system"], &flag["user"]),
+        (&json!(true), &Value::Null)
+    );
     for (query, expected) in [
         ("scope=FeatureFlag,Insight".to_owned(), 1),
         ("scope=Insight".to_owned(), 0),
@@ -273,15 +292,30 @@ async fn the_log_is_filtered_and_exported() {
         reply.expect(400);
     }
 
-    let request = server.request(&owner.cookie, "GET", &format!("{path}export/?scope=FeatureFlag"));
-    let response = tower::ServiceExt::oneshot(server.router.clone(), request).await.unwrap();
-    assert_eq!(response.headers()["content-type"], "text/csv; charset=utf-8");
-    let file = http_body_util::BodyExt::collect(response.into_body()).await.unwrap();
+    let request = server.request(
+        &owner.cookie,
+        "GET",
+        &format!("{path}export/?scope=FeatureFlag"),
+    );
+    let response = tower::ServiceExt::oneshot(server.router.clone(), request)
+        .await
+        .unwrap();
+    assert_eq!(
+        response.headers()["content-type"],
+        "text/csv; charset=utf-8"
+    );
+    let file = http_body_util::BodyExt::collect(response.into_body())
+        .await
+        .unwrap();
     let file = String::from_utf8(file.to_bytes().to_vec()).unwrap();
     let lines: Vec<&str> = file.lines().collect();
     assert_eq!(lines.len(), 2);
     // A spreadsheet does not run what somebody has typed as a name.
-    assert!(lines[1].contains(",System,,updated,FeatureFlag,7,'=sale,"), "{}", lines[1]);
+    assert!(
+        lines[1].contains(",System,,updated,FeatureFlag,7,'=sale,"),
+        "{}",
+        lines[1]
+    );
 }
 
 #[tokio::test]
@@ -305,7 +339,10 @@ async fn a_project_moves_to_another_organisation() {
     let body = json!({ "organization_id": to });
     let go = format!("{path}move/");
     // An admin of the project alone may not.
-    server.post(&both.cookie, &go, body.clone()).await.expect(403);
+    server
+        .post(&both.cookie, &go, body.clone())
+        .await
+        .expect(403);
     let moved = server.post(&owner.cookie, &go, body.clone()).await;
     let moved = moved.expect(200).body;
     assert_eq!(moved["organization_id"], json!(to));
@@ -349,7 +386,10 @@ async fn what_belongs_to_a_member() {
     let path = format!("{base}/members/{}/belongings/", member.uuid);
     let found = server.get(&owner.cookie, &path).await.expect(200).body;
     let shared = &found["shared"][0];
-    assert_eq!((&shared["name"], &shared["item_id"]), (&json!("Sales"), &json!("abc")));
+    assert_eq!(
+        (&shared["name"], &shared["item_id"]),
+        (&json!("Sales"), &json!("abc"))
+    );
     assert_eq!(found["subscriptions"], json!([]));
     assert_eq!(found["api_keys"].as_array().unwrap().len(), 1);
     let own = format!("{base}/members/@me/belongings/");
@@ -385,7 +425,9 @@ async fn the_filter_of_all_insights_is_switched() {
     }
     let path = format!("/api/environments/{}/apply_test_account_filter/", teams[0]);
     for (enabled, changed) in [(true, 1), (true, 0), (false, 2)] {
-        let reply = server.post(&owner.cookie, &path, json!({ "enabled": enabled })).await;
+        let reply = server
+            .post(&owner.cookie, &path, json!({ "enabled": enabled }))
+            .await;
         assert_eq!(reply.expect(200).body["changed"], changed);
     }
 }
@@ -397,15 +439,22 @@ async fn a_server_key_is_changed_and_renewed() {
     let owner = server.member(organization, 15).await;
     let (_, teams) = server.project(organization, false, 1).await;
     let path = format!("/api/environments/{}/project_secret_api_keys/", teams[0]);
-    let made = server.post(&owner.cookie, &path, json!({ "label": "a" })).await;
+    let made = server
+        .post(&owner.cookie, &path, json!({ "label": "a" }))
+        .await;
     let made = made.expect(201).body;
     let one = format!("{path}{}/", made["id"].as_str().unwrap());
     let change = json!({ "label": "b", "scopes": ["logs:read"] });
     let changed = server.call(&owner.cookie, "PATCH", &one, change).await;
     let changed = changed.expect(200).body;
-    assert_eq!((&changed["label"], &changed["value"]), (&json!("b"), &Value::Null));
+    assert_eq!(
+        (&changed["label"], &changed["value"]),
+        (&json!("b"), &Value::Null)
+    );
     assert_eq!(changed["mask_value"], made["mask_value"]);
-    let new = server.post(&owner.cookie, &format!("{one}roll/"), Value::Null).await;
+    let new = server
+        .post(&owner.cookie, &format!("{one}roll/"), Value::Null)
+        .await;
     let new = new.expect(200).body;
     assert_eq!(new["scopes"], json!(["logs:read"]));
     assert_ne!(new["value"], made["value"]);
@@ -430,7 +479,10 @@ async fn sessions_say_where_and_how() {
     let all = all.as_array().unwrap();
     let own = all.iter().find(|session| session["is_current"] == true);
     let own = own.unwrap();
-    assert_eq!((&own["address"], &own["method"]), (&json!("192.0.2.7"), &json!("password")));
+    assert_eq!(
+        (&own["address"], &own["method"]),
+        (&json!("192.0.2.7"), &json!("password"))
+    );
     let last: Option<chrono::DateTime<chrono::Utc>> =
         sqlx::query_scalar("SELECT last_login_at FROM users WHERE id = $1")
             .bind(person.id)
@@ -454,7 +506,10 @@ async fn a_notice_for_all_members() {
     let change = |body| server.call(&owner.cookie, "PATCH", &path, body);
     let set = change(json!({ "member_notice": notice })).await.expect(200);
     assert_eq!(set.body["member_notice"], notice);
-    let me = server.get(&member.cookie, "/api/users/@me/").await.expect(200);
+    let me = server
+        .get(&member.cookie, "/api/users/@me/")
+        .await
+        .expect(200);
     assert_eq!(me.body["organization"]["member_notice"], notice);
     let gone = change(json!({ "member_notice": null })).await.expect(200);
     assert!(gone.body["member_notice"].is_null());

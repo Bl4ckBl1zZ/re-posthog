@@ -274,7 +274,9 @@ fn chosen(text: Option<String>) -> Result<Option<Vec<String>>, ApiError> {
     for name in names {
         let is_known = FIXED.contains(&name.as_str())
             || name == REST
-            || name.strip_prefix(PROPERTY).is_some_and(|key| !key.is_empty());
+            || name
+                .strip_prefix(PROPERTY)
+                .is_some_and(|key| !key.is_empty());
         if !is_known {
             return Err(wrong(format!("There is no column `{name}`.")));
         }

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::events_query::{code, has_aggregate, ordered, time_of, wrong};
 use crate::filters::{Rules, Scope, is_empty, properties, unplaced};
@@ -82,9 +82,7 @@ impl SessionsQuery {
             let order = ordered(text)?;
             order_by.push((unplaced(order.expr)?, order.descending));
         }
-        let is_name = |expr: &Expr, name: &str| {
-            matches!(&expr.kind, ExprKind::Field(chain) if chain.len() == 1 && chain[0] == name)
-        };
+        let is_name = |expr: &Expr, name: &str| matches!(&expr.kind, ExprKind::Field(chain) if chain.len() == 1 && chain[0] == name);
         let mut select = vec![];
         for column in &self.select {
             let text = code(column);
@@ -112,7 +110,7 @@ impl SessionsQuery {
             filters.push(unplaced(filter)?);
         }
         let mut of_events = vec![];
-        let test_accounts = Some(test_accounts).filter(|_| self.filter_test_accounts == Some(true));
+        let test_accounts = (self.filter_test_accounts == Some(true)).then_some(test_accounts);
         let all = [self.properties.as_ref(), self.fixed_properties.as_ref()];
         for filter in all.into_iter().chain([test_accounts]).flatten() {
             let (sessions, events) = sorted(filter);
@@ -221,7 +219,7 @@ impl SessionsQuery {
 
 impl Plan {
     /// Reads what comes later for these rows. `None` if there is nothing.
-    pub(crate) fn from_events(&self, rows: &[Vec<Value>]) -> Result<Option<Query>> {
+    pub(crate) fn query_later(&self, rows: &[Vec<Value>]) -> Result<Option<Query>> {
         if self.later.is_empty() || rows.is_empty() {
             return Ok(None);
         }
@@ -288,6 +286,8 @@ impl Plan {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]

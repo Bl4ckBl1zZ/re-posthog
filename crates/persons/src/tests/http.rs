@@ -157,13 +157,6 @@ async fn access() {
     let person = format!("persons/{}", api.uuid("p"));
     let property = json!({"key": "a", "value": 2});
     let rename = json!([{"group_type_index": 0, "name_singular": "Company"}]);
-    sqlx::query(
-        "INSERT INTO group_types (project_id, type_index, group_type) VALUES ($1, 0, 'company')",
-    )
-    .bind(setup.teams[0].project_id)
-    .execute(&setup.context.postgres)
-    .await
-    .unwrap();
     // The last one deletes the person.
     let calls = [
         (false, get("persons"), 200),
@@ -316,7 +309,10 @@ async fn access() {
         entry("updated", json!({"set": ["a"], "unset": []})),
         entry("updated", json!({"set": [], "unset": ["a"]})),
         entry("people_merged_into", json!({"persons": [api.uuid("q")]})),
-        entry("deleted", json!({"delete_events": false})),
+        entry(
+            "deleted",
+            json!({"delete_events": false, "delete_recordings": false}),
+        ),
     ];
     assert_eq!(log, expected);
     let (_, openapi) = crate::routes().split_for_parts();
@@ -331,7 +327,7 @@ async fn access() {
                 .count()
         })
         .sum();
-    assert_eq!(documented, 21);
+    assert_eq!(documented, 26);
     api.setup.finish().await;
 }
 

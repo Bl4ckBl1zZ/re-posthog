@@ -16,7 +16,7 @@ use app_core::jobs::{JobError, JobHandler, NewJob};
 use app_core::network::{Client, PRIVATE, Redirects, is_refused};
 use app_core::secrets::Secrets;
 use app_query::engine;
-use app_query::filters::Scope;
+use app_query::filters::{Scope, check_complete};
 use app_query::hogql::{self, ParamValue, Params};
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -472,9 +472,12 @@ impl JobHandler for Run {
     }
 }
 
+/// The export, the time it covers, the number of attempts, and if it has no file yet.
+type Started = (Uuid, DateTime<Utc>, DateTime<Utc>, i32, bool);
+
 async fn run(context: &Context, id: i64, stop: &CancellationToken) -> Result<(), JobError> {
     let postgres = &context.postgres;
-    let started: Option<(Uuid, DateTime<Utc>, DateTime<Utc>, i32, bool)> = sqlx::query_as(
+    let started: Option<Started> = sqlx::query_as(
         "UPDATE batch_export_runs SET status = 'running', attempts = attempts + 1
          WHERE id = $1 AND status NOT IN ('done', 'cancelled')
          RETURNING export_id, data_from, data_to, attempts, file IS NULL",
@@ -621,7 +624,10 @@ async fn remove(context: &Context, export: &Export, names: &[String]) {
         return;
     };
     for path in names.iter().filter_map(|name| Path::parse(name).ok()) {
-        if !matches!(tokio::time::timeout(ABORT, store.delete(&path)).await, Ok(Ok(()))) {
+        if !matches!(
+            tokio::time::timeout(ABORT, store.delete(&path)).await,
+            Ok(Ok(()))
+        ) {
             tracing::warn!(export = %export.id, "a file of an export that was stopped stays");
             return;
         }
@@ -678,6 +684,8 @@ impl Chosen {
             return Ok(Self(None));
         }
         let wrong = |error: hogql::Error| ApiError::invalid("filters", error.message);
+        // One that is left out would export more than it says.
+        check_complete(filters).map_err(wrong)?;
         let target = engine::target(context, team).await?;
         let condition = target.filter("events", Scope::Event, filters);
         let condition = condition.map_err(wrong)?;
@@ -725,7 +733,10 @@ async fn parts(
         events: u64,
     }
     let columns = "toUnixTimestamp(toStartOfMinute(created_at)) AS minute, count() AS events";
-    let sql = format!("{} GROUP BY minute ORDER BY minute", select(columns, chosen));
+    let sql = format!(
+        "{} GROUP BY minute ORDER BY minute",
+        select(columns, chosen)
+    );
     let statement = ask(context, export, chosen, (from, to), sql);
     let statement = statement.setting("output_format_json_quote_64bit_integers", 0);
     let mut parts = vec![];
@@ -845,7 +856,13 @@ async fn write_file(
     // Parts of a file that is never finished stay in the store, and cost money. An upload
     // aborts only when it is told to, so every way out does that.
     let mut upload = WriteMultipart::new_with_chunk_size(upload, PART);
-    let filled = stop.run_until_cancelled(fill(context, export, chosen, &mut upload, parts));
+    let filled = stop.run_until_cancelled(async {
+        let bytes = fill(context, export, chosen, &mut upload, parts).await?;
+        // Until all parts have arrived. `finish` waits for them too, but cannot be stopped.
+        let room = upload.wait_for_capacity(1).await;
+        room.map_err(|error| describe(&error))?;
+        Ok::<u64, String>(bytes)
+    });
     let filled = filled.await.unwrap_or_else(|| Err(stopped()));
     match filled {
         Ok(bytes) => {

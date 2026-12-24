@@ -25,36 +25,42 @@ const READ: Scope = Scope::read("error_tracking");
 const WRITE: Scope = Scope::write("error_tracking");
 
 pub fn routes() -> OpenApiRouter<Context> {
-    OpenApiRouter::new()
-        .routes(routes!(queries::list))
-        .routes(routes!(queries::numbers))
-        .routes(routes!(queries::events))
-        .routes(routes!(queries::breakdown))
-        .routes(routes!(queries::test_rule))
-        .routes(routes!(issues::get, issues::update))
-        .routes(routes!(issues::assign))
-        .routes(routes!(issues::merge))
-        .routes(routes!(issues::split))
-        .routes(routes!(issues::add_link))
-        .routes(routes!(issues::remove_link))
-        .routes(routes!(issues::bulk))
-        .routes(routes!(issues::frames))
-        .routes(routes!(issues::tags))
-        .routes(routes!(rules::list, rules::create))
-        .routes(routes!(rules::update, rules::delete))
-        .routes(routes!(rules::reorder))
-        .routes(routes!(rules::delete_many))
-        .routes(routes!(spikes::get, spikes::update))
-        .routes(routes!(spikes::events))
-        .routes(routes!(releases::list, releases::create))
-        .routes(routes!(releases::by_hash))
-        .routes(routes!(symbols::list))
-        .routes(routes!(symbols::delete_many))
-        .routes(routes!(symbols::get, symbols::delete))
-        .routes(routes!(symbols::check))
-        .routes(routes!(symbols::start))
-        .routes(routes!(symbols::finish))
-        .routes(routes!(symbols::download))
+    let endpoints = [
+        routes!(queries::list),
+        routes!(queries::numbers),
+        routes!(queries::events),
+        routes!(queries::breakdown),
+        routes!(queries::test_rule),
+        routes!(issues::get, issues::update),
+        routes!(issues::assign),
+        routes!(issues::merge),
+        routes!(issues::split),
+        routes!(issues::add_link),
+        routes!(issues::remove_link),
+        routes!(issues::bulk),
+        routes!(issues::frames),
+        routes!(issues::tags),
+        routes!(rules::list, rules::create),
+        routes!(rules::update, rules::delete),
+        routes!(rules::reorder),
+        routes!(rules::delete_many),
+        routes!(spikes::get, spikes::update),
+        routes!(spikes::events),
+        routes!(releases::list, releases::create),
+        routes!(releases::by_hash),
+        routes!(symbols::list),
+        routes!(symbols::delete_many),
+        routes!(symbols::get, symbols::delete),
+        routes!(symbols::check),
+        routes!(symbols::start),
+        routes!(symbols::finish),
+        routes!(symbols::download),
+    ];
+    // PostHog's paths end in a slash.
+    let router = endpoints
+        .into_iter()
+        .fold(OpenApiRouter::new(), app_core::http::with_slash);
+    router
         .layer(axum::middleware::from_fn(app_core::http::weigh_json))
         .merge(symbols::files())
 }

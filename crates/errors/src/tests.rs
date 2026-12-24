@@ -1960,8 +1960,15 @@ async fn parts_of_an_issue() {
     for one in expected["results"].as_array().unwrap() {
         assert!(shares["results"].as_array().unwrap().contains(one), "{one}");
     }
-    let odd = ask("breakdown", json!({"property": "odd ` name \\", "limit": 1})).await;
-    assert_eq!(odd, json!({"total": 4, "results": [{"value": "x", "count": 3}]}));
+    let odd = ask(
+        "breakdown",
+        json!({"property": "odd ` name \\", "limit": 1}),
+    )
+    .await;
+    assert_eq!(
+        odd,
+        json!({"total": 4, "results": [{"value": "x", "count": 3}]})
+    );
     for wrong in ["", "a{b}"] {
         let body = json!({ "property": wrong });
         s.refused(&format!("issues/{id}/breakdown"), body).await;
@@ -1989,7 +1996,10 @@ async fn parts_of_an_issue() {
 
     // One of two filters is enough.
     let filter = |key: &str, value: &str| json!({"type": "event", "key": key, "value": [value], "operator": "exact"});
-    let pair = [filter("$browser", "Firefox"), filter("$session_id", "part-3")];
+    let pair = [
+        filter("$browser", "Firefox"),
+        filter("$session_id", "part-3"),
+    ];
     let any = json!({"type": "OR", "values": pair});
     let any = ask("numbers", json!({ "filters": any })).await;
     assert_eq!(any["occurrences"], 3);
@@ -2018,7 +2028,12 @@ async fn links_to_tickets() {
     let twice = s.ask(Method::POST, &path(0), ticket.clone()).await;
     assert_eq!(twice["links"].as_array().unwrap().len(), 1);
     assert_eq!(twice["links"][0]["url"], "https://tickets.example/A-1");
-    for wrong in ["", "tickets", "javascript:alert(1)", "https://a:b@c.example/"] {
+    for wrong in [
+        "",
+        "tickets",
+        "javascript:alert(1)",
+        "https://a:b@c.example/",
+    ] {
         s.refused(&path(0), json!({ "url": wrong })).await;
     }
     // They come along when issues are merged.
@@ -2032,6 +2047,15 @@ async fn links_to_tickets() {
     let links = merged["links"].as_array().unwrap();
     assert_eq!(links.len(), 2);
     let link = format!("{}/{}", path(0), links[0]["id"].as_str().unwrap());
+    let stranger = s.other.id.0.to_string();
+    // Through a project of their own.
+    let foreign = Request::builder()
+        .method(Method::DELETE)
+        .uri(format!("/api/projects/{stranger}/error_tracking/{link}"))
+        .header(header::AUTHORIZATION, format!("Test {stranger}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(s.send(foreign).await.status, 404);
     let left = s.ask(Method::DELETE, &link, Value::Null).await;
     assert_eq!(left["links"].as_array().unwrap().len(), 1);
     let caller = s.team.id.0.to_string();
@@ -2076,8 +2100,12 @@ async fn trying_and_deleting_rules() {
     }
     let delete = json!({"ids": [rules[0], rules[2], Uuid::new_v4()]});
     // They are of another kind.
-    s.ask(Method::POST, "rules/grouping_rules/bulk_delete", delete.clone())
-        .await;
+    s.ask(
+        Method::POST,
+        "rules/grouping_rules/bulk_delete",
+        delete.clone(),
+    )
+    .await;
     let left = async || {
         let left = s.ask(Method::GET, "rules/suppression_rules", Value::Null);
         left.await["results"].as_array().unwrap().clone()
@@ -2110,9 +2138,12 @@ async fn sorting_and_deleting_source_maps() {
     .await
     .unwrap();
     let list = async |query: &str| {
-        let list = s.ask(Method::GET, &format!("symbol_sets?{query}"), Value::Null);
-        let list = list.await["results"].as_array().unwrap().clone();
-        let names = list.iter().map(|set| set["ref"].as_str().unwrap().to_owned());
+        let path = format!("symbol_sets?{query}");
+        let list = s.ask(Method::GET, &path, Value::Null).await;
+        let list = list["results"].as_array().unwrap().clone();
+        let names = list
+            .iter()
+            .map(|set| set["ref"].as_str().unwrap().to_owned());
         (names.collect::<Vec<_>>(), list)
     };
     assert_eq!(list("").await.0, ["three", "two", "one"]);

@@ -402,11 +402,22 @@ async fn the_newest_protocol(ann: &Person, key: &str) {
     assert_eq!(usual, names("/mcp").await);
     assert!(names("/mcp?tools=all").await.len() > 150);
     let reads = names("/mcp?readonly=true&tools=all").await;
-    assert!(
-        !reads
-            .iter()
-            .any(|name| name.contains("delete") || name.contains("create"))
-    );
+    // These names are those of PostHog, for tools that only read.
+    let only_read = [
+        "experiments-session-event-deltas-create",
+        "experiment-metrics-recalculation-create",
+        "feature-flags-test-evaluation-create",
+        "feature-flags-user-blast-radius-create",
+        "logs-alerts-simulate-create",
+        "logs-facet-values-create",
+        "logs-services-create",
+    ];
+    let changes: Vec<_> = reads
+        .iter()
+        .filter(|name| name.contains("delete") || name.contains("create"))
+        .filter(|name| !only_read.contains(&name.as_str()))
+        .collect();
+    assert!(changes.is_empty(), "{changes:?}");
 
     // The headers must say what the body does.
     let params = json!({"name": "projects-get", "arguments": {}});
@@ -682,20 +693,24 @@ async fn the_system_tables(ann: &Person, eve: &Person) {
     );
 
     // Too much is said before it is all read.
-    let long = json!({"name": "long", "description": "x".repeat(60_000)});
     let url = format!("{}/api/projects/{}/dashboards/", ann.url, ann.project);
-    let made = ann.http.post(url).bearer_auth(&all).json(&long);
-    let made: Value = made.send().await.unwrap().json().await.unwrap();
+    let mut long = Vec::new();
+    for number in 0..5 {
+        let one = json!({"name": format!("long {number}"), "description": "x".repeat(10_000)});
+        let made = ann.http.post(&url).bearer_auth(&all).json(&one);
+        let made = made.send().await.unwrap();
+        assert_eq!(made.status(), 201);
+        let made: Value = made.json().await.unwrap();
+        long.push(made["id"].clone());
+    }
     let text = "SELECT description FROM system.dashboards";
     let (rows, failed) = sql(ann, &all, text).await;
     assert!(failed && rows.to_string().contains("too much"), "{rows}");
-    let url = format!(
-        "{}/api/projects/{}/dashboards/{}/",
-        ann.url, ann.project, made["id"]
-    );
-    let gone = ann.http.patch(url).bearer_auth(&all);
-    let gone = gone.json(&json!({"deleted": true})).send().await.unwrap();
-    assert_eq!(gone.status(), 200);
+    for id in long {
+        let gone = ann.http.patch(format!("{url}{id}/")).bearer_auth(&all);
+        let gone = gone.json(&json!({"deleted": true})).send().await.unwrap();
+        assert_eq!(gone.status(), 200);
+    }
 
     // Each table, with all of its columns.
     let columns = "SELECT DISTINCT table_name FROM system.information_schema.columns \

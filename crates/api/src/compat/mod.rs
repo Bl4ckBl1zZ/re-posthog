@@ -437,6 +437,11 @@ fn other_slash(path: &str) -> String {
     }
 }
 
+/// If this is the number that an address has as text.
+fn is_number(value: &Value, text: &str) -> bool {
+    value.as_i64().map(|number| number.to_string()).as_deref() == Some(text)
+}
+
 /// Only one part of a path, or one value.
 fn encoded(text: &str) -> String {
     let mut out = String::new();

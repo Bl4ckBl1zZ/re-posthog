@@ -788,9 +788,7 @@ async fn filtered_results(api: &Api, path: &str) {
         assert_eq!(sent, &json!(found), "{filter}");
         (found, stats)
     };
-    let answer = |question: &str, operator: &str, value: Value| {
-        json!([{"question_id": question, "operator": operator, "value": value}])
-    };
+    let answer = |question: &str, operator: &str, value: Value| json!([{"question_id": question, "operator": operator, "value": value}]);
     for (question, operator, value, expected) in [
         ("q1", "exact", json!(["10"]), 1),
         ("q1", "exact", json!(["10", "6"]), 2),

@@ -25,7 +25,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::http::{Access, Body, Params, access, add};
-use crate::search::ENTITIES;
+use crate::search::{ENTITIES, Entity};
 
 const TAG: &str = "reminders";
 const SEND: &str = "notices.send";
@@ -371,7 +371,10 @@ fn section(title: &str, count: i64, names: &[String]) -> Option<String> {
 /// What was made in the week.
 async fn made(context: &Context, reader: &Reader) -> Result<Vec<String>, ApiError> {
     let mut parts = Vec::new();
-    for entity in ENTITIES.iter().filter(|entity| entity.folder.is_some()) {
+    for entity in ENTITIES
+        .iter()
+        .filter(|entity: &&Entity| entity.folder.is_some())
+    {
         let sql = format!(
             "SELECT coalesce(nullif(item.title, ''), 'Untitled'), count(*) OVER ()
              FROM {} item WHERE item.made_at > now() - interval '7 days'
@@ -386,8 +389,15 @@ async fn made(context: &Context, reader: &Reader) -> Result<Vec<String>, ApiErro
             .await?;
         let count = rows.first().map_or(0, |(_, count)| *count);
         let names: Vec<String> = rows.into_iter().map(|(name, _)| name).collect();
-        let kind = entity.folder.unwrap_or_default().trim_start_matches("Unfiled/");
-        parts.extend(section(&format!("New {}", kind.to_lowercase()), count, &names));
+        let kind = entity
+            .folder
+            .unwrap_or_default()
+            .trim_start_matches("Unfiled/");
+        parts.extend(section(
+            &format!("New {}", kind.to_lowercase()),
+            count,
+            &names,
+        ));
     }
     Ok(parts)
 }
@@ -536,7 +546,9 @@ struct Fields {
 }
 
 fn read(body: &Body) -> Result<Fields, ApiError> {
-    let title = body.text("title", 400)?.map(|title| title.trim().to_owned());
+    let title = body
+        .text("title", 400)?
+        .map(|title| title.trim().to_owned());
     if title.as_deref() == Some("") {
         return Err(ApiError::invalid("title", "This field may not be blank."));
     }
@@ -666,7 +678,10 @@ mod tests {
             section("New insights", 7, &names).unwrap(),
             "New insights: 7\n- a\n- b\n- and 5 more"
         );
-        assert_eq!(section("New errors", 2, &names).unwrap(), "New errors: 2\n- a\n- b");
+        assert_eq!(
+            section("New errors", 2, &names).unwrap(),
+            "New errors: 2\n- a\n- b"
+        );
     }
 
     /// Somebody with a confirmed address in the organisation of the tests.
@@ -690,8 +705,12 @@ mod tests {
         user
     }
 
-    async fn subjects(context: &Context, user: i64) -> Vec<String> {
-        sqlx::query_scalar("SELECT subject FROM notices WHERE user_id = $1 ORDER BY subject")
+    /// Of one project: other tests make some in the same organization.
+    async fn subjects(context: &Context, team: &app_core::teams::Team, user: i64) -> Vec<String> {
+        let find =
+            "SELECT subject FROM notices WHERE team_id = $1 AND user_id = $2 ORDER BY subject";
+        sqlx::query_scalar(find)
+            .bind(team.id)
             .bind(user)
             .fetch_all(&context.postgres)
             .await
@@ -718,7 +737,10 @@ mod tests {
         let locked = reader(&context, wants).await;
         for (change, user) in [
             ("UPDATE users SET is_active = false WHERE id = $1", gone),
-            ("UPDATE users SET second_factor_due = true WHERE id = $1", locked),
+            (
+                "UPDATE users SET second_factor_due = true WHERE id = $1",
+                locked,
+            ),
         ] {
             let change = sqlx::query(change).bind(user);
             change.execute(&context.postgres).await.unwrap();
@@ -764,16 +786,23 @@ mod tests {
         look(&context).await.unwrap();
         look(&context).await.unwrap();
         assert_eq!(
-            subjects(&context, ann).await,
-            ["Assigned to you: TypeError", "Failing: Hook", "Reminder: Look at churn"]
+            subjects(&context, &team, ann).await,
+            [
+                "Assigned to you: TypeError",
+                "Failing: Hook",
+                "Reminder: Look at churn"
+            ]
         );
-        assert_eq!(subjects(&context, quiet).await, ["Reminder: Look at churn"]);
         assert_eq!(
-            subjects(&context, all).await,
+            subjects(&context, &team, quiet).await,
+            ["Reminder: Look at churn"]
+        );
+        assert_eq!(
+            subjects(&context, &team, all).await,
             ["Failing: Hook", "Failing: Other", "Reminder: Look at churn"]
         );
         for user in [muted, gone, locked] {
-            assert_eq!(subjects(&context, user).await, [""; 0]);
+            assert_eq!(subjects(&context, &team, user).await, [""; 0]);
         }
         let next: DateTime<Utc> =
             sqlx::query_scalar("SELECT next_at FROM reminders WHERE user_id = $1")
@@ -803,17 +832,29 @@ mod tests {
                 "monthly",
                 "2023-01-31T08:00:00Z",
                 // In April the clock is one hour ahead.
-                ["2023-02-28T08:00:00Z", "2023-03-31T07:00:00Z", "2023-04-30T07:00:00Z"],
+                [
+                    "2023-02-28T08:00:00Z",
+                    "2023-03-31T07:00:00Z",
+                    "2023-04-30T07:00:00Z",
+                ],
             ),
             (
                 "weekly",
                 "2023-03-16T08:00:00Z",
-                ["2023-03-23T08:00:00Z", "2023-03-30T07:00:00Z", "2023-04-06T07:00:00Z"],
+                [
+                    "2023-03-23T08:00:00Z",
+                    "2023-03-30T07:00:00Z",
+                    "2023-04-06T07:00:00Z",
+                ],
             ),
             (
                 "daily",
                 "2023-03-24T08:00:00Z",
-                ["2023-03-25T08:00:00Z", "2023-03-26T07:00:00Z", "2023-03-27T07:00:00Z"],
+                [
+                    "2023-03-25T08:00:00Z",
+                    "2023-03-26T07:00:00Z",
+                    "2023-03-27T07:00:00Z",
+                ],
             ),
         ] {
             let id: i64 = sqlx::query_scalar(
@@ -838,7 +879,9 @@ mod tests {
                 assert_eq!(now, time(expected), "{frequency}");
             }
             // One that was missed for long comes once, on its next day.
-            advance(&mut db, time("2024-02-10T00:00:00Z")).await.unwrap();
+            advance(&mut db, time("2024-02-10T00:00:00Z"))
+                .await
+                .unwrap();
             let next: DateTime<Utc> =
                 sqlx::query_scalar("SELECT next_at FROM reminders WHERE id = $1")
                     .bind(id)

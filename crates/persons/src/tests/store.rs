@@ -604,9 +604,14 @@ async fn an_id_of_a_deleted_person_that_is_imported_with_another_one() {
     let setup = Setup::new().await;
     setup.apply(vec![change("c", 0, json!({}))]).await;
     let ids = Selection::DistinctIds(vec!["c".into()]);
-    edit::delete(&setup.context, &setup.access(setup.team()), ids, Also::default())
-        .await
-        .unwrap();
+    edit::delete(
+        &setup.context,
+        &setup.access(setup.team()),
+        ids,
+        Also::default(),
+    )
+    .await
+    .unwrap();
     setup.apply(vec![personless("c", 1)]).await;
     // Made there after the deletion here, or it would be the deleted one.
     let mut person = copy(Uuid::from_u128(9), 0, &[("c", 0)], json!({}));

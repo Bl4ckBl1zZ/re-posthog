@@ -36,7 +36,7 @@ pub struct AlertDestination {
     needs_address: bool,
 }
 
-#[derive(Debug, Deserialize, ToSchema)]
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct NewAlertDestination {
     /// `slack`, `discord`, `teams` or `webhook`.
     r#type: String,

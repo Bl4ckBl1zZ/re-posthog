@@ -143,7 +143,12 @@ impl Window {
             Value::Array(all) => all.is_empty(),
             Value::Object(group) => group["values"].as_array().is_none_or(Vec::is_empty),
             Value::Null => true,
-            _ => return Err(ApiError::invalid("properties", "A list of filters is needed.")),
+            _ => {
+                return Err(ApiError::invalid(
+                    "properties",
+                    "A list of filters is needed.",
+                ));
+            }
         };
         if is_empty {
             return Ok(self);

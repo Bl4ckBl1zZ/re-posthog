@@ -136,12 +136,11 @@ async fn list_templates(
     Ok(Json(templates::all()))
 }
 
+/// From when and to when, where given.
+pub type Times = (Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+
 /// What the page sends for a time: `-24h`, `-7d`, a date, or a time with its zone.
-pub fn times(
-    team: &Team,
-    from: Option<&str>,
-    to: Option<&str>,
-) -> Result<(Option<DateTime<Utc>>, Option<DateTime<Utc>>), ApiError> {
+pub fn times(team: &Team, from: Option<&str>, to: Option<&str>) -> Result<Times, ApiError> {
     let clock = Clock {
         now: Utc::now(),
         timezone: team.timezone.parse().unwrap_or(chrono_tz::UTC),
@@ -1180,7 +1179,7 @@ struct DeliveryPage {
 }
 
 /// Which deliveries.
-#[derive(Debug, Default, Deserialize, ToSchema)]
+#[derive(Debug, Default, Deserialize, Serialize, ToSchema)]
 #[serde(default)]
 struct DeliveryFilter {
     /// `pending`, `sent`, `failed` or `skipped`, or several with commas between them.
@@ -1417,11 +1416,7 @@ impl MetricQuery {
         let from = self.date_from.as_deref().unwrap_or("-7d");
         let (from, to) = times(team, Some(from), self.date_to.as_deref())?;
         let first = DateTime::from_timestamp(0, 0).unwrap_or_default();
-        Ok((
-            from.unwrap_or(first),
-            to.unwrap_or_else(Utc::now),
-            interval,
-        ))
+        Ok((from.unwrap_or(first), to.unwrap_or_else(Utc::now), interval))
     }
 }
 

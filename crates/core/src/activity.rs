@@ -105,9 +105,15 @@ mod tests {
             json!({ "field": "name", "before": "A", "after": "B" }),
             json!({ "field": "new", "before": null, "after": true }),
         ];
-        assert_eq!(changes(&before, &after, &["name", "tags", "same", "new"]), expected);
+        assert_eq!(
+            changes(&before, &after, &["name", "tags", "same", "new"]),
+            expected
+        );
         let long = json!("x".repeat(MAX_VALUE));
-        assert_eq!(change("query", &long, &json!("")), Some(json!({ "field": "query" })));
+        assert_eq!(
+            change("query", &long, &json!("")),
+            Some(json!({ "field": "query" }))
+        );
         // Not an object: nothing is there.
         assert!(changes(&Value::Null, &Value::Null, &["name"]).is_empty());
     }
