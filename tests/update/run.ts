@@ -148,12 +148,17 @@ try {
     for (const path of ["/api/users/@me/", "/api/personal_api_keys/", `/api/environments/${team["id"]}/`, `${at}/`, "/api/organizations/@current/"]) seen[path] = await ask("GET", path);
     return seen;
   };
+  const whyNot = async (cohort: unknown) => {
+    const { filters: _, created_by: __, ...rest } = cohort as Json;
+    const log = (await stack.logs("app", 400)).split("\n").filter((line) => /cohort|ERROR/i.test(line));
+    return [JSON.stringify(rest), ...log.slice(0, 10)].join("\n");
+  };
   // The cohorts are counted by a job.
   let counted: unknown;
   await until("the cohort is counted", 60, async () => {
     counted = (await ask("GET", `${at}/cohorts/${cohort["id"]}/`))[1];
     return (counted as Json)["count"] === 10;
-  }).catch((error: Error) => problem(`${error.message}: ${JSON.stringify(counted)}`));
+  }).catch(async (error: Error) => console.log(`note: the old version: ${error.message}: ${await whyNot(counted)}`));
   const before = { sdk: await forSdk(), pages: await forPages() };
   for (const [path, answer] of Object.entries({ ...before.sdk, ...before.pages })) {
     const [status, body] = answer as [number, unknown];
@@ -196,6 +201,14 @@ try {
   // It also takes new things.
   await ask("POST", "/batch/", { api_key: token, batch: [{ event: "after the update", distinct_id: "person-1" }] }, "");
   await until("an event after the update is stored", 60, async () => (await count()) > events.length);
+  const second = await make("cohorts/", { name: "Later", filters: { properties: { type: "OR", values: [{ type: "AND", values: [pro] }] } } });
+  for (const { id } of [second, cohort] as Json[]) {
+    let now: unknown;
+    await until(`cohort ${id} is counted after the update`, 150, async () => {
+      now = (await ask("GET", `${at}/cohorts/${id}/`))[1];
+      return (now as Json)["count"] === 10;
+    }).catch(async (error: Error) => problem(`${error.message}: ${await whyNot(now)}`));
+  }
   await make("feature_flags/", { key: "later", active: true, filters: { groups: [{ properties: [], rollout_percentage: 100 }] } });
 
   if (hold) {

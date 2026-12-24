@@ -406,6 +406,7 @@ async fn the_newest_protocol(ann: &Person, key: &str) {
     let only_read = [
         "experiments-session-event-deltas-create",
         "experiment-metrics-recalculation-create",
+        "feature-flags-test-evaluation-create",
         "feature-flags-user-blast-radius-create",
         "logs-alerts-simulate-create",
         "logs-facet-values-create",

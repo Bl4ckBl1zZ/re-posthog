@@ -148,6 +148,16 @@ impl Server {
     }
 
     async fn send(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
+        let (status, body) = self.fetch(method, path, body).await;
+        let text = || String::from_utf8_lossy(&body).into_owned().into();
+        (
+            status,
+            serde_json::from_slice(&body).unwrap_or_else(|_| text()),
+        )
+    }
+
+    /// The answer as it was sent, which takes much less memory than its values.
+    async fn fetch(&self, method: &str, path: &str, body: Value) -> (u16, axum::body::Bytes) {
         let request = Request::builder()
             .method(method)
             .uri(path)
@@ -157,11 +167,7 @@ impl Server {
         let response = self.router.clone().oneshot(request.unwrap()).await.unwrap();
         let status = response.status().as_u16();
         let body = response.into_body().collect().await.unwrap().to_bytes();
-        let text = || String::from_utf8_lossy(&body).into_owned().into();
-        (
-            status,
-            serde_json::from_slice(&body).unwrap_or_else(|_| text()),
-        )
+        (status, body)
     }
 
     async fn ask(&self, path: &str, more: &Value) -> (u16, Value) {
@@ -415,10 +421,11 @@ async fn a_list_of_flags_has_a_limit() {
     let server = Server::start(&flags).await;
     let path = format!("/api/projects/{}/feature_flags", server.team.id);
     let list = format!("{path}?order=key&limit=500");
-    let work = futures::future::join_all((0..8).map(|_| server.send("GET", &list, Value::Null)));
+    let work = futures::future::join_all((0..8).map(|_| server.fetch("GET", &list, Value::Null)));
     let (answers, growth) = growth(work).await;
     println!("8 lists of {} large flags: {growth} MB more", names.len());
     for (status, answer) in answers {
+        let answer: Value = serde_json::from_slice(&answer).unwrap();
         assert_eq!((status, &answer["count"]), (200, &json!(9)));
         let flags = answer["results"].as_array().unwrap();
         let keys: Vec<_> = flags.iter().map(|flag| flag["key"].clone()).collect();
@@ -431,7 +438,8 @@ async fn a_list_of_flags_has_a_limit() {
         }
         assert_eq!(flags[8]["filters"], small);
     }
-    assert!(growth < 250, "{growth} MB");
+    // All eight at once would take 240 MB.
+    assert!(growth < 120, "{growth} MB");
 
     let (_, answer) = server.send("GET", &list, Value::Null).await;
     let one = format!("{path}/{}", answer["results"][7]["id"]);

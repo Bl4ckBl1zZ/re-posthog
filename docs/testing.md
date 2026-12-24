@@ -84,6 +84,10 @@ so cuts at random moments hardly ever hit that. `--only power-cut-recordings` an
 the store of a batch and cut within it, say how many did, and play every recording at the end. While
 only a database is gone, the app must go on accepting events. Each of the three has a disk of its own.
 
+**Update** (`node tests/update/run.ts --from OLD --to NEW`, two binaries, on a VM) fills an older version over its API and
+starts the new one on the same databases. All answers for SDKs must be the same, pages may only have more fields, and the
+schemas must equal those of a clean start. The older binary comes out of the image of its release.
+
 **SDK** compares three views: the calls of the application, what a recording proxy saw, and what queries show. The proxy
 also answers 503 for a moment. Each client has a project of its own, so anything unexpected is noticed too.
 

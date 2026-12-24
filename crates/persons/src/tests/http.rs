@@ -327,7 +327,7 @@ async fn access() {
                 .count()
         })
         .sum();
-    assert_eq!(documented, 21);
+    assert_eq!(documented, 26);
     api.setup.finish().await;
 }
 

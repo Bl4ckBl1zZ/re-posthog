@@ -227,7 +227,8 @@ fn body_for(route: &str) -> Option<Value> {
             "type": "condition", "field": "event_name", "operator": "exact", "value": "x",
         } }),
         "POST /api/projects/{team_id}/reminders/" => {
-            json!({ "title": "Look", "next_at": "2099-01-01T00:00:00Z" })
+            let tomorrow = chrono::Utc::now() + chrono::Duration::days(1);
+            json!({ "title": "Look", "next_at": tomorrow.to_rfc3339() })
         }
         "POST /api/projects/{team_id}/starred/" => {
             json!({ "type": "dashboard", "ref": "1", "name": "Mine", "href": "dashboard/1" })
