@@ -44,7 +44,8 @@ pub struct Cohort {
     pub id: i64,
     pub name: String,
     pub description: String,
-    /// Members were chosen once. Otherwise they are found by the criteria in `filters`.
+    /// Members were chosen once. Otherwise they are found by the criteria in `filters`. A static
+    /// one can have criteria too, which were used once when it was made.
     pub is_static: bool,
     #[schema(value_type = Object)]
     #[sqlx(try_from = "Document")]
@@ -199,6 +200,7 @@ pub struct CohortChange {
     description: Option<String>,
     /// Only when the cohort is made.
     is_static: Option<bool>,
+    /// A new static cohort gets those who match now, if nothing else says who is in it.
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<Object>)]
     filters: Option<Option<Value>>,
@@ -329,6 +331,14 @@ fn has_huge_text(value: &Value) -> bool {
     }
 }
 
+/// Whether there is a criterion in it. Some send empty groups along with a list of persons.
+fn has_criteria(value: &Value) -> bool {
+    match value.get("values") {
+        Some(Value::Array(values)) => values.iter().any(has_criteria),
+        _ => value.as_object().is_some_and(|map| !map.is_empty()),
+    }
+}
+
 async fn check_patterns(context: &Context, filters: &Value) -> Result<(), ApiError> {
     let mut patterns = vec![];
     let mut pending = vec![filters];
@@ -456,7 +466,13 @@ async fn make(
         if let Some(query) = &query {
             check_query(context, access.team.id, query).await?;
         }
-        (json!({}), query)
+        let has_others = query.is_some() || change.csv.is_some() || !change.person_ids.is_empty();
+        let filters = filters.filter(|filters| !has_others && has_criteria(&filters["properties"]));
+        if let Some(filters) = &filters {
+            let missing = BTreeSet::new();
+            check_filters(context, access, &mut known, 0, name, filters, &missing).await?;
+        }
+        (filters.unwrap_or_else(|| json!({})), query)
     } else {
         if change.csv.is_some() || !change.person_ids.is_empty() || change.query.is_some() {
             let detail = "Only a static cohort can be made from a list or a query.";
@@ -477,7 +493,7 @@ async fn make(
     .bind(name)
     .bind(change.description.unwrap_or_default())
     .bind(is_static)
-    .bind(filters)
+    .bind(&filters)
     .bind(&query)
     .bind(access.user_id)
     .fetch_one(&mut *transaction)
@@ -507,7 +523,7 @@ async fn make(
         lists.into_iter().flatten().collect(),
     )
     .await?;
-    if query.is_some() {
+    if query.is_some() || filters != json!({}) {
         // The calculation comes after it.
         let mut transaction = context.postgres.begin().await?;
         announce(&mut transaction, &[id], &[access.team.id]).await?;
@@ -696,6 +712,7 @@ pub struct Uses {
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct Usage {
     feature_flags: Uses,
+    experiments: Uses,
     insights: Uses,
     cohorts: Uses,
     /// Environments that use it to leave out their own people.
@@ -710,6 +727,7 @@ impl Usage {
     fn why_kept(&self) -> Option<String> {
         let kinds = [
             ("feature flags", &self.feature_flags),
+            ("experiments", &self.experiments),
             ("cohorts", &self.cohorts),
             ("insights", &self.insights),
             ("filters for internal users in", &self.test_account_filters),
@@ -742,7 +760,7 @@ pub(crate) async fn usage(
             )
         };
     }
-    let mut found = Vec::with_capacity(4);
+    let mut found = Vec::with_capacity(5);
     for statement in [
         concat!(
             "SELECT f.id, f.key AS name, NULL AS short_id FROM feature_flags f \
@@ -750,6 +768,17 @@ pub(crate) async fn usage(
              WHERE t.project_id = $1 AND f.deleted_at IS NULL AND ",
             names_it!("f.filters"),
             " ORDER BY f.id"
+        ),
+        concat!(
+            "SELECT e.id, e.name, NULL AS short_id FROM experiments e \
+             JOIN teams t ON t.id = e.team_id \
+             WHERE t.project_id = $1 AND e.deleted_at IS NULL AND (",
+            names_it!("e.metrics"),
+            " OR ",
+            names_it!("e.metrics_secondary"),
+            " OR ",
+            names_it!("e.exposure_criteria"),
+            ") ORDER BY e.id"
         ),
         concat!(
             "SELECT i.id, i.name, i.short_id FROM insights i JOIN teams t ON t.id = i.team_id \
@@ -786,6 +815,7 @@ pub(crate) async fn usage(
     };
     Ok(Usage {
         feature_flags: next(),
+        experiments: next(),
         insights: next(),
         cohorts: next(),
         test_account_filters: next(),
@@ -998,16 +1028,53 @@ struct PersonRow {
     distinct_ids: Vec<String>,
 }
 
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct MemberFilters {
+    /// At most 1,000; 100 if not given.
+    limit: Option<i64>,
+    offset: Option<i64>,
+    /// Which of these persons are in the static cohort: their uuids with commas, at most 1,000.
+    /// Nothing else is looked at then.
+    person_ids: Option<String>,
+}
+
+/// Those of the persons that are in the static cohort.
+async fn among(
+    context: &Context,
+    access: &TeamAccess,
+    cohort: &Cohort,
+    persons: &str,
+) -> Result<Vec<Uuid>, ApiError> {
+    let wrong = |detail| ApiError::invalid("person_ids", detail);
+    if !cohort.is_static {
+        return Err(wrong("Only a static cohort can be asked for some persons."));
+    }
+    let persons = persons.split(',').map(str::trim);
+    let persons = persons.filter(|id| !id.is_empty()).map(str::parse);
+    let persons: Result<Vec<Uuid>, _> = persons.collect();
+    let persons = persons.map_err(|_| wrong("Give uuids with commas."))?;
+    if persons.len() > MAX_PERSONS {
+        return Err(wrong("Ask for at most 1,000 persons at once."));
+    }
+    let found = sqlx::query_scalar(
+        "SELECT person_uuid FROM static_cohort_members
+         WHERE cohort_id = $1 AND team_id = $2 AND person_uuid = ANY($3) ORDER BY person_uuid",
+    );
+    let found = found.bind(cohort.id).bind(access.team.id).bind(persons);
+    Ok(found.fetch_all(&context.postgres).await?)
+}
+
 /// The members. Those who were merged or deleted since the calculation are left out, so a
 /// page can be shorter than `limit`; `next` says whether there are more.
 #[utoipa::path(get, path = "/api/projects/{team_id}/cohorts/{id}/persons",
     operation_id = "listCohortPersons", tag = TAG,
-    params(("team_id" = i64, Path), ("id" = i64, Path), PageFilters),
-    responses((status = 200, body = Page<Member>), (status = 404, body = ErrorBody)))]
+    params(("team_id" = i64, Path), ("id" = i64, Path), MemberFilters),
+    responses((status = 200, body = Page<Member>), (status = 400, body = ErrorBody), (status = 404, body = ErrorBody)))]
 pub async fn persons(
     State(context): State<Context>,
     Params((team, id)): Params<(i64, i64)>,
-    QueryOf(filters): QueryOf<PageFilters>,
+    QueryOf(filters): QueryOf<MemberFilters>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
 ) -> Result<Json<Page<Member>>, ApiError> {
@@ -1016,23 +1083,36 @@ pub async fn persons(
         .auth
         .team(&headers, access.team.id, Scope::read("person"))
         .await?;
-    let page = PageQuery::new(filters.limit, filters.offset)?;
     let cohort = one(&context.postgres, &access, id).await?;
     if cohort.deleted {
         return Err(ApiError::NotFound);
     }
-    let count = match cohort.is_static {
-        true => {
+    let chosen = match &filters.person_ids {
+        Some(persons) => Some(among(&context, &access, &cohort, persons).await?),
+        None => None,
+    };
+    let page = match &chosen {
+        Some(_) => PageQuery::new(Some(MAX_PERSONS as i64), None)?,
+        None => PageQuery::new(filters.limit, filters.offset)?,
+    };
+    let count = match (cohort.is_static, &chosen) {
+        (_, Some(chosen)) => chosen.len() as i64,
+        (true, None) => {
             let count = sqlx::query_scalar(
                 "SELECT count(*) FROM static_cohort_members WHERE cohort_id = $1 AND team_id = $2",
             );
             let count = count.bind(id).bind(access.team.id);
             count.fetch_one(&context.postgres).await?
         }
-        false => cohort.count.unwrap_or(0),
+        (false, None) => cohort.count.unwrap_or(0),
     };
-    let (offset, limit) = (page.offset, page.limit);
-    let ids = member_ids(&context, &access, &cohort, Uuid::nil(), offset, limit).await?;
+    let ids = match chosen {
+        Some(chosen) => chosen,
+        None => {
+            let (offset, limit) = (page.offset, page.limit);
+            member_ids(&context, &access, &cohort, Uuid::nil(), offset, limit).await?
+        }
+    };
     let rows: Vec<PersonRow> = sqlx::query_as(
         "SELECT uuid, CASE WHEN sum(octet_length(properties::text)) OVER (ORDER BY uuid) <= $3
                  THEN properties END AS properties, is_identified, created_at, ARRAY(

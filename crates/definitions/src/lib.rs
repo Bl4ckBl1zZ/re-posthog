@@ -8,9 +8,11 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 mod annotations;
+mod bulk;
 mod drops;
 mod events;
 mod properties;
+mod references;
 mod stored;
 #[cfg(test)]
 mod tests;
@@ -21,10 +23,15 @@ mod warnings;
 pub fn routes() -> OpenApiRouter<Context> {
     let mut router = OpenApiRouter::new();
     for endpoints in [
-        routes!(events::list),
+        routes!(events::list, events::create),
         routes!(events::by_name),
+        routes!(bulk::events),
+        routes!(bulk::event_tags),
+        routes!(references::list),
         routes!(events::read, events::update, events::delete),
         routes!(properties::list),
+        routes!(bulk::properties),
+        routes!(bulk::property_tags),
         routes!(properties::read, properties::update, properties::delete),
         routes!(values::events),
         routes!(stored::list),

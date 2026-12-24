@@ -358,6 +358,10 @@ pub async fn update(
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct PreviewRequest {
     steps: Vec<ActionStep>,
+    /// How far back to look: at most 168, which is a week and what counts if not given.
+    hours: Option<i64>,
+    /// How many events to show: at most 100, and 10 if not given.
+    limit: Option<u32>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -365,22 +369,25 @@ pub struct MatchingEvent {
     uuid: String,
     event: String,
     distinct_id: String,
+    person_id: Option<String>,
     timestamp: String,
     /// Of the page.
     url: Option<String>,
     /// Of the element that was clicked.
     text: Option<String>,
+    /// The SDK that sent it.
+    library: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Preview {
-    /// Matching events of the last 7 days.
+    /// Matching events in that time.
     count: i64,
-    /// The newest 10 of them.
+    /// The newest of them.
     results: Vec<MatchingEvent>,
 }
 
-/// Shows which events of the last 7 days match, before the action is saved.
+/// Shows which events of the last 7 days, or less, match, before the action is saved.
 #[utoipa::path(post, path = "/api/projects/{team_id}/actions/preview",
     operation_id = "previewAction", tag = TAG, params(("team_id" = i64, Path)),
     request_body = PreviewRequest,
@@ -389,13 +396,21 @@ pub async fn preview(
     State(context): State<Context>,
     Params(team): Params<i64>,
     headers: HeaderMap,
-    Input(PreviewRequest { steps }): Input<PreviewRequest>,
+    Input(request): Input<PreviewRequest>,
 ) -> Result<Json<Preview>, ApiError> {
     context.auth.team(&headers, TeamId(team), READ).await?;
     let query = Scope::read("query");
     let access = context.auth.team(&headers, TeamId(team), query).await?;
+    let hours = request.hours.unwrap_or(168);
+    if !(1..=168).contains(&hours) {
+        return Err(ApiError::invalid("hours", "Must be from 1 to 168."));
+    }
+    let limit = request.limit.unwrap_or(10);
+    if !(1..=100).contains(&limit) {
+        return Err(ApiError::invalid("limit", "Must be from 1 to 100."));
+    }
     let change = ActionChange {
-        steps: Some(steps),
+        steps: Some(request.steps),
         ..ActionChange::default()
     };
     let steps = check(&context, &access, &change).await?.unwrap_or_default();
@@ -404,7 +419,7 @@ pub async fn preview(
     let condition = target.action("events", &steps).map_err(wrong)?;
     let time = || field(["events", "timestamp"]);
     let now = || call("now", []);
-    let start = arithmetic(ArithmeticOp::Sub, now(), interval(7, IntervalUnit::Day));
+    let start = arithmetic(ArithmeticOp::Sub, now(), interval(hours, IntervalUnit::Hour));
     let condition = build::and([
         compare(CompareOp::Gt, time(), start),
         compare(CompareOp::LtEq, time(), now()),
@@ -420,9 +435,11 @@ pub async fn preview(
         time(),
         field(["events", "properties", "$current_url"]),
         call("arrayElement", [texts, 1.into()]),
+        call("toString", [field(["events", "person_id"])]),
+        field(["events", "properties", "$lib"]),
     ]);
     let newest = newest.from("events").filter(condition);
-    let newest = newest.order_by(time(), Order::Desc).limit(10).build();
+    let newest = newest.order_by(time(), Order::Desc).limit(limit).build();
     let database = Database::of(&context);
     let limits = Limits {
         timeout: std::time::Duration::from_secs(20),
@@ -446,12 +463,122 @@ pub async fn preview(
             timestamp: text(3).unwrap_or_default(),
             url: text(4),
             text: text(5),
+            person_id: text(6),
+            library: text(7),
         }
     });
     Ok(Json(Preview {
         count: count.rows[0][0].as_i64().unwrap_or_default(),
         results: results.collect(),
     }))
+}
+
+#[derive(Debug, Serialize, ToSchema, sqlx::FromRow)]
+pub struct ActionReference {
+    /// `insight`, `experiment`, `cohort`, `destination` or `survey`.
+    #[serde(rename = "type")]
+    #[sqlx(rename = "type")]
+    kind: String,
+    id: String,
+    name: String,
+    /// Of an insight, for its address.
+    short_id: Option<String>,
+    /// The environment it belongs to. Null if all of the project have it.
+    team_id: Option<i64>,
+    #[schema(value_type = Option<Object>)]
+    created_by: Option<Value>,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ActionReferences {
+    /// At most 500, the newest first.
+    results: Vec<ActionReference>,
+}
+
+/// Whether the JSON names the action. Old ones have the id as text. Strict, since otherwise the
+/// parts of a list would count as one.
+macro_rules! names_it {
+    ($column:literal) => {
+        concat!(
+            "jsonb_path_exists(",
+            $column,
+            ", 'strict $.** ? (((@.kind == \"ActionsNode\" || @.type == \"actions\") \
+                    && (@.id == $id || @.id == $text)) \
+                || (@.event_type == \"actions\" && (@.key == $id || @.key == $text)) \
+                || (@.seq_event_type == \"actions\" \
+                    && (@.seq_event == $id || @.seq_event == $text)))', ",
+            "jsonb_build_object('id', $2::bigint, 'text', $2::text), true)"
+        )
+    };
+}
+
+/// Where the action is used, also in the text of SQL insights.
+#[utoipa::path(get, path = "/api/projects/{team_id}/actions/{id}/references",
+    operation_id = "getActionReferences", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = i64, Path)),
+    responses((status = 200, body = ActionReferences), (status = 404, body = ErrorBody)))]
+pub async fn references(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, i64)>,
+    headers: HeaderMap,
+) -> Result<Json<ActionReferences>, ApiError> {
+    let access = context.auth.team(&headers, TeamId(team), READ).await?;
+    let project = access.team.project_id;
+    one(&context.postgres, project, id).await?;
+    let results = sqlx::query_as(concat!(
+        "SELECT * FROM (
+         SELECT 'insight' AS type, i.id::text AS id, i.name, i.short_id, i.team_id, ",
+        user_json!("i.created_by"),
+        " AS created_by, i.created_at
+         FROM insights i JOIN teams t ON t.id = i.team_id
+         WHERE t.project_id = $1 AND i.deleted_at IS NULL AND (",
+        names_it!("i.query"),
+        " OR coalesce(i.query #>> '{source,query}', i.query ->> 'query', '')
+                 ~ ('matchesAction\\(\\s*' || $2::text || '\\s*\\)'))
+         UNION ALL
+         SELECT 'experiment', e.id::text, e.name, NULL, e.team_id, ",
+        user_json!("e.created_by"),
+        ", e.created_at
+         FROM experiments e JOIN teams t ON t.id = e.team_id
+         WHERE t.project_id = $1 AND e.deleted_at IS NULL AND (",
+        names_it!("e.metrics"),
+        " OR ",
+        names_it!("e.metrics_secondary"),
+        " OR ",
+        names_it!("e.exposure_criteria"),
+        ")
+         UNION ALL
+         SELECT 'destination', d.id::text, d.name, NULL, d.team_id, ",
+        user_json!("d.created_by"),
+        ", d.created_at
+         FROM destinations d JOIN teams t ON t.id = d.team_id
+         WHERE t.project_id = $1 AND d.deleted_at IS NULL
+             AND jsonb_path_exists(d.filters,
+                 'strict $.actions[*] ? (@.id == $id || @.id == $text)',
+                 jsonb_build_object('id', $2::bigint, 'text', $2::text), true)
+         UNION ALL
+         SELECT 'survey', s.id::text, s.name, NULL, s.team_id, ",
+        user_json!("s.created_by"),
+        ", s.created_at
+         FROM surveys s JOIN teams t ON t.id = s.team_id
+         WHERE t.project_id = $1
+             AND jsonb_path_exists(s.conditions,
+                 'strict $.actions.values[*] ? (@.id == $id || @.id == $text)',
+                 jsonb_build_object('id', $2::bigint, 'text', $2::text), true)
+         UNION ALL
+         SELECT 'cohort', c.id::text, c.name, NULL, NULL, ",
+        user_json!("c.created_by"),
+        ", c.created_at
+         FROM cohorts c WHERE c.project_id = $1 AND c.deleted_at IS NULL AND NOT c.is_static AND ",
+        names_it!("c.filters"),
+        ") AS found ORDER BY created_at DESC, type, id LIMIT 500"
+    ))
+    .bind(project)
+    .bind(id)
+    .fetch_all(&context.postgres)
+    .await?;
+    Ok(Json(ActionReferences { results }))
 }
 
 /// The same as setting `deleted`.
@@ -542,7 +669,11 @@ mod tests {
                 event: Some("buy".into()),
                 ..ActionStep::default()
             };
-            let request = PreviewRequest { steps: vec![step] };
+            let request = PreviewRequest {
+                steps: vec![step],
+                hours: None,
+                limit: None,
+            };
             preview(State(context.clone()), Params(id), headers, Input(request))
         };
         let places = ROOM.available_permits() as u32;

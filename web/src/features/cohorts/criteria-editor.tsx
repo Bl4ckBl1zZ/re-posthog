@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
-import { Plus, X } from 'lucide-react'
-import { useState } from 'react'
+import { Copy, Plus, Trash2 } from 'lucide-react'
+import { Fragment, type ReactNode, useState } from 'react'
 
 import { Button, IconButton } from '@/components/button'
 import { Combobox } from '@/components/combobox'
@@ -34,15 +34,22 @@ import {
   withBehaviour,
 } from './criteria'
 
+const both = (kind: Behaviour) => [
+  { value: kind, label: BEHAVIOURS[kind].is },
+  { value: `not:${kind}`, label: BEHAVIOURS[kind].not },
+]
 const KINDS = [
-  { value: 'person', label: 'have a property' },
-  { value: 'not:person', label: 'do not have a property' },
-  { value: 'cohort', label: 'are in a cohort' },
-  { value: 'not:cohort', label: 'are not in a cohort' },
-  ...Object.entries(BEHAVIOURS).flatMap(([value, { is, not }]) => [
-    { value, label: is },
-    { value: `not:${value}`, label: not },
-  ]),
+  ...both('performed_event'),
+  ...both('performed_event_multiple'),
+  { value: 'person', label: 'Have the property' },
+  { value: 'not:person', label: 'Do not have the property' },
+  { value: 'cohort', label: 'In cohort' },
+  { value: 'not:cohort', label: 'Not in cohort' },
+  ...both('performed_event_sequence'),
+  ...both('performed_event_first_time'),
+  ...both('performed_event_regularly'),
+  ...both('stopped_performing_event'),
+  ...both('restarted_performing_event'),
 ]
 
 const UNITS: { value: Unit; label: string }[] = [
@@ -68,98 +75,137 @@ interface CriteriaEditorProps {
   onChange: (groups: Groups) => void
   /** The cohort that is edited, which cannot be part of itself. */
   cohortId?: number
+  /** Right of the choice between all and any. */
+  aside?: ReactNode
+  /** Shows them, and nothing can be changed. */
+  isReadOnly?: boolean
 }
 
+/** A, B, C and so on. */
+const letterOf = (index: number) => (index < 26 ? String.fromCodePoint(65 + index) : String(index + 1))
+
 /** Edits who belongs to a cohort. Rows can be unfinished: see `isReady`. */
-export function CriteriaEditor({ teamId, groups, onChange, cohortId }: CriteriaEditorProps) {
+export function CriteriaEditor({ teamId, groups, onChange, cohortId, aside, isReadOnly = false }: CriteriaEditorProps) {
   const replace = (index: number, group: Group) => onChange({ ...groups, values: groups.values.with(index, group) })
   return (
-    <div className="flex flex-col items-start gap-3">
-      {groups.values.length > 1 && (
-        <Join label="People must match" value={groups.type} onChange={(type) => onChange({ ...groups, type })} unit="group" />
-      )}
+    // It turns off everything in it, also what is written later.
+    <fieldset disabled={isReadOnly} className="flex min-w-0 flex-col gap-3">
+      <legend className="sr-only">Criteria</legend>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Join label="Match persons against" name="Match persons against" value={groups.type} onChange={(type) => onChange({ ...groups, type })} />
+        {aside}
+      </div>
       {groups.values.map((group, index) => (
-        <section
-          key={index}
-          aria-label={`Group ${index + 1}`}
-          className="flex w-full flex-col items-start gap-3 rounded-md border border-line p-3"
-        >
-          <div className="flex w-full items-center justify-between gap-2">
-            <Join
-              label="People who match"
-              value={group.type}
-              onChange={(type) => replace(index, { ...group, type })}
-              unit="criterion"
-            />
-            <IconButton
-              label={`Remove group ${index + 1}`}
-              icon={<X size={14} aria-hidden />}
-              onClick={() => onChange({ ...groups, values: groups.values.toSpliced(index, 1) })}
-            />
-          </div>
-          <ul className="flex w-full flex-col divide-y divide-line">
-            {group.values.map((criterion, place) => (
-              <li key={place} aria-label={`Criterion ${place + 1}`} className="flex items-start gap-2 py-3 first:pt-0">
-                <CriterionRow
-                  teamId={teamId}
-                  criterion={criterion}
-                  cohortId={cohortId}
-                  onChange={(next) => replace(index, { ...group, values: group.values.with(place, next) })}
-                />
-                <IconButton
-                  label={`Remove criterion ${place + 1}`}
-                  icon={<X size={14} aria-hidden />}
-                  onClick={() => replace(index, { ...group, values: group.values.toSpliced(place, 1) })}
-                />
-              </li>
-            ))}
-          </ul>
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={<Plus size={14} aria-hidden />}
-            onClick={() => replace(index, { ...group, values: [...group.values, newCriterion()] })}
-          >
-            Add criterion
-          </Button>
-        </section>
+        <Fragment key={index}>
+          {index > 0 && (
+            <div className="flex items-center gap-3 text-xs font-semibold text-muted">
+              <span className="h-px flex-1 bg-line" />
+              {groups.type}
+              <span className="h-px flex-1 bg-line" />
+            </div>
+          )}
+          <section aria-label={`Group ${letterOf(index)}`} className="flex min-w-0 flex-col rounded-md border border-line bg-surface">
+            <div className="flex items-center gap-2 border-b border-line px-4 py-2">
+              <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-sm border border-line bg-sunken text-xs font-semibold">
+                {letterOf(index)}
+              </span>
+              <Join
+                label="Match persons against"
+                name={`Group ${letterOf(index)}: match persons against`}
+                value={group.type}
+                onChange={(type) => replace(index, { ...group, type })}
+              />
+              {!isReadOnly && (
+                <span className="ml-auto flex shrink-0">
+                  <IconButton
+                    label={`Duplicate group ${letterOf(index)}`}
+                    icon={<Copy size={14} aria-hidden />}
+                    onClick={() => onChange({ ...groups, values: groups.values.toSpliced(index + 1, 0, structuredClone(group)) })}
+                  />
+                  {groups.values.length > 1 && (
+                    <IconButton
+                      label={`Remove group ${letterOf(index)}`}
+                      icon={<Trash2 size={14} aria-hidden />}
+                      onClick={() => onChange({ ...groups, values: groups.values.toSpliced(index, 1) })}
+                    />
+                  )}
+                </span>
+              )}
+            </div>
+            <ul className="flex flex-col px-4 pt-3">
+              {group.values.map((criterion, place) => (
+                <li key={place} aria-label={`Criterion ${place + 1}`} className="flex flex-col pb-3">
+                  {place > 0 && (
+                    <span className="mb-3 w-fit rounded-sm border border-line bg-sunken px-1.5 text-xs font-medium text-muted">{group.type}</span>
+                  )}
+                  <div className="flex items-start gap-2">
+                    <CriterionRow
+                      teamId={teamId}
+                      criterion={criterion}
+                      cohortId={cohortId}
+                      onChange={(next) => replace(index, { ...group, values: group.values.with(place, next) })}
+                    />
+                    {!isReadOnly && group.values.length > 1 && (
+                      <IconButton
+                        label={`Remove criterion ${place + 1}`}
+                        icon={<Trash2 size={14} aria-hidden />}
+                        onClick={() => replace(index, { ...group, values: group.values.toSpliced(place, 1) })}
+                      />
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+            {!isReadOnly && (
+              <div className="px-4 pb-3">
+                <Button
+                  icon={<Plus size={14} aria-hidden />}
+                  onClick={() => replace(index, { ...group, values: [...group.values, newCriterion()] })}
+                >
+                  Add criteria
+                </Button>
+              </div>
+            )}
+          </section>
+        </Fragment>
       ))}
-      <Button
-        size="sm"
-        icon={<Plus size={14} aria-hidden />}
-        onClick={() => onChange({ ...groups, values: [...groups.values, { type: 'AND', values: [newCriterion()] }] })}
-      >
-        Add group
-      </Button>
-    </div>
+      {!isReadOnly && (
+        <div className="grid">
+          <Button
+            icon={<Plus size={14} aria-hidden />}
+            onClick={() => onChange({ ...groups, values: [...groups.values, { type: 'AND', values: [newCriterion()] }] })}
+          >
+            Add criteria group
+          </Button>
+        </div>
+      )}
+    </fieldset>
   )
 }
 
-function Join({
-  label,
-  unit,
-  value,
-  onChange,
-}: {
+interface JoinProps {
   label: string
-  unit: 'group' | 'criterion'
+  /** For screen readers, as there are several of them. */
+  name: string
   value: 'AND' | 'OR'
   onChange: (value: 'AND' | 'OR') => void
-}) {
-  const many = unit === 'group' ? 'groups' : 'criteria'
+}
+
+function Join({ label, name, value, onChange }: JoinProps) {
   return (
-    <div className="flex items-center gap-2">
-      <span className="text-muted">{label}</span>
+    <div className="flex flex-wrap items-center gap-2">
+      <span aria-hidden>{label}</span>
       <Select
         inline
-        aria-label={label}
+        aria-label={name}
         options={[
-          { value: 'AND', label: `all ${many}` },
-          { value: 'OR', label: `any ${unit}` },
+          { value: 'AND', label: 'all' },
+          { value: 'OR', label: 'any' },
         ]}
         value={value}
         onChange={onChange}
       />
+      <span aria-hidden>criteria</span>
     </div>
   )
 }

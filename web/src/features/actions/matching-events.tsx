@@ -1,87 +1,62 @@
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
 
-import { Button } from '@/components/button'
-import { Panel } from '@/components/page'
-import { EmptyState } from '@/components/states'
-import { type Column, DataTable } from '@/components/table'
-import { TimeAgo } from '@/components/time'
-import { formatNumber } from '@/lib/format'
+import { EventsTable, MatchingEvents as SavedEvents } from '@/features/definitions/matching-events'
+import { formatNumber, plural } from '@/lib/format'
+import { useSettled } from '@/lib/use-settled'
 
-import { type ActionStep, type MatchingEvent, previewQuery } from './api'
+import { type ActionStep, previewQuery } from './api'
 
-const columns: Column<MatchingEvent>[] = [
-  {
-    id: 'event',
-    header: 'Event',
-    cell: ({ event, text }) => (
-      <span className="wrap-anywhere">
-        {event}
-        {text !== null && <span className="text-muted"> "{text}"</span>}
-      </span>
-    ),
-  },
-  {
-    id: 'distinct_id',
-    header: 'Distinct ID',
-    belowOnPhone: true,
-    cell: (row) => <span className="font-mono text-xs wrap-anywhere">{row.distinct_id}</span>,
-  },
-  { id: 'url', header: 'URL', belowOnPhone: true, cell: (row) => <span className="wrap-anywhere">{row.url ?? '–'}</span> },
-  { id: 'timestamp', header: 'Time', belowOnPhone: true, cell: (row) => <TimeAgo value={row.timestamp} /> },
-]
-
-/** Shows which events match the steps as they are in the form. */
-export function MatchingEvents({
-  teamId,
-  steps,
-  isComplete,
-}: {
+interface MatchingEventsProps {
   teamId: number
+  /** The action, as long as its form has no changes. */
+  saved: { id: number; name: string } | null
   steps: ActionStep[]
   isComplete: boolean
-}) {
-  // A search only when somebody asks, and not for every letter.
-  const [asked, setAsked] = useState<ActionStep[] | null>(null)
-  const preview = useQuery({ ...previewQuery(teamId, asked ?? []), enabled: asked !== null })
-  const isOld = asked !== null && asked !== steps
+}
+
+/** Which events match, also while the match groups are not saved. */
+export function MatchingEvents({ teamId, saved, steps, isComplete }: MatchingEventsProps) {
+  if (saved) return <SavedEvents which={{ action: saved.id, name: saved.name }} />
+  if (steps.length === 0) return <p className="text-muted">Add a match group to see its events.</p>
+  return <Preview teamId={teamId} steps={steps} isComplete={isComplete} />
+}
+
+function Preview({ teamId, steps, isComplete }: { teamId: number; steps: ActionStep[]; isComplete: boolean }) {
+  // Each search goes through a day of events, so not one for every letter.
+  const settled = useSettled(JSON.stringify(steps), 800)
+  const isWaiting = settled !== JSON.stringify(steps)
+  const preview = useQuery({
+    ...previewQuery(teamId, JSON.parse(settled) as ActionStep[]),
+    enabled: isComplete && !isWaiting,
+    placeholderData: (before) => before,
+  })
+  const { data } = preview
   return (
-    <Panel
-      title="Matching events"
-      flush={asked !== null}
-      actions={
-        <Button
-          size="sm"
-          loading={preview.isFetching}
-          disabled={!isComplete}
-          onClick={() => (isOld || asked === null ? setAsked(steps) : void preview.refetch())}
-        >
-          {isOld ? 'Show again' : 'Show events'}
-        </Button>
-      }
-    >
-      {asked === null ? (
-        <p className="text-muted">See which events of the last 7 days match, also before you save.</p>
-      ) : (
-        <>
-          {preview.data && (
-            <p className="px-4 py-3">
-              {preview.data.count === 1 ? '1 event matches.' : `${formatNumber(preview.data.count)} events match.`}
-              {preview.data.count > preview.data.results.length && ' These are the newest.'}
-              {isOld && <span className="text-muted"> The match groups have changed since.</span>}
-            </p>
-          )}
-          <DataTable
-            label="Matching events"
-            columns={columns}
-            rows={preview.data?.results}
-            rowKey={(row) => row.uuid}
-            error={preview.error}
-            onRetry={() => void preview.refetch()}
-            empty={<EmptyState title="No event matches" />}
-          />
-        </>
-      )}
-    </Panel>
+    <>
+      <p role="status" className="text-muted">
+        {!isComplete
+          ? 'A filter has no value yet.'
+          : isWaiting || preview.isFetching
+            ? 'Looking for events…'
+            : data &&
+              (data.count > data.results.length
+                ? `${formatNumber(data.count)} events of the last 24 hours match. These are the newest ${data.results.length}.`
+                : `${plural(data.count, 'event')} of the last 24 hours ${data.count === 1 ? 'matches' : 'match'}.`)}
+      </p>
+      <EventsTable
+        rows={data?.results.map((row) => ({
+          uuid: row.uuid,
+          timestamp: row.timestamp,
+          event: row.event,
+          note: row.text,
+          distinctId: row.distinct_id,
+          personId: row.person_id,
+          place: row.url ?? '',
+          library: row.library ?? '',
+        }))}
+        error={preview.error}
+        onRetry={() => void preview.refetch()}
+      />
+    </>
   )
 }

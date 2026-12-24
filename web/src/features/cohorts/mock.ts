@@ -16,7 +16,7 @@ const cohort = (id: number, name: string, rest: Partial<Cohort> = {}): Cohort =>
   },
   query: null,
   deleted: false,
-  created_by: { first_name: 'Robin Example', email: 'robin@example.com' },
+  created_by: { id: 1, uuid: '0195aaaa-0000-7000-8000-000000000001', first_name: 'Robin Example', email: 'robin@example.com' },
   created_at: '2026-11-02T09:00:00Z',
   is_calculating: false,
   last_calculation: '2026-12-01T09:00:00Z',
@@ -108,7 +108,7 @@ export const mock: MockFeature = (world) => {
       const search = (query.get('search') ?? '').toLowerCase()
       return page(state.items.filter((item) => !item.deleted && item.name.toLowerCase().includes(search)))
     },
-    'POST /api/projects/:team/cohorts/': ({ body: { csv, ...body } }) => {
+    'POST /api/projects/:team/cohorts/': ({ body: { csv, _create_static_person_ids: _, ...body } }) => {
       if (body.name === '') throw fail(400, 'invalid_input', 'Must have 1 to 400 characters.', 'name')
       return add({ filters: {}, ...body, ...(csv !== undefined && imported(csv)) })
     },
@@ -120,7 +120,14 @@ export const mock: MockFeature = (world) => {
       }
       return Object.assign(item, body, csv !== undefined && imported(csv))
     },
-    'GET /api/projects/:team/cohorts/:id/persons/': () => page(state.members),
+    'GET /api/projects/:team/cohorts/:id/persons/': ({ query }) => {
+      const asked = query.get('person_ids')?.split(',')
+      return page(state.members.filter(({ id }) => asked === undefined || asked.includes(id)))
+    },
+    'PATCH /api/projects/:team/cohorts/:id/add_persons_to_static_cohort/': ({ params, body }) => {
+      for (const id of body.person_ids as string[]) state.members.push({ ...member(9, `person ${id.slice(-1)}`, 'free'), id })
+      return find(params.id)
+    },
     'GET /api/projects/:team/cohorts/:id/calculation_history/': () =>
       page([
         { id: 2, finished_at: '2026-12-01T09:00:00Z', duration_ms: 1840, count: 2, error_message: null },
@@ -128,6 +135,7 @@ export const mock: MockFeature = (world) => {
       ]),
     'GET /api/projects/:team/cohorts/:id/used_in/': ({ params }) => ({
       feature_flags: none,
+      experiments: none,
       insights: none,
       test_account_filters: none,
       cohorts: params.id === '11' ? { results: [{ id: 12, name: 'Trial users', short_id: null }], total: 1 } : none,

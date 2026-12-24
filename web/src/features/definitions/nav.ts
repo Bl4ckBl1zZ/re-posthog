@@ -1,4 +1,4 @@
-import { Tags, TriangleAlert } from 'lucide-react'
+import { History, Plus, Tag, TriangleAlert, Zap } from 'lucide-react'
 
 import type { FeatureNav } from '@/app/nav'
 
@@ -7,19 +7,29 @@ export const nav: FeatureNav = {
   order: 60,
   items: [
     {
-      label: 'Definitions',
+      label: 'Event definitions',
       to: '/project/$teamId/data-management/events',
-      icon: Tags,
-      covers: ['data-management/'],
-      keywords: 'data management events properties taxonomy schema',
+      icon: Zap,
+      covers: ['data-management/events', 'data-management/history'],
+      keywords: 'data management events taxonomy schema',
     },
-  ],
-  commands: [
+    {
+      label: 'Property definitions',
+      to: '/project/$teamId/data-management/properties',
+      icon: Tag,
+      covers: ['data-management/properties'],
+      keywords: 'data management properties taxonomy schema',
+    },
     {
       label: 'Ingestion warnings',
       to: '/project/$teamId/data-management/ingestion-warnings',
       icon: TriangleAlert,
+      covers: ['data-management/ingestion-warnings'],
       keywords: 'data management problems lost dropped events merge',
     },
+  ],
+  commands: [
+    { label: 'New event definition', to: '/project/$teamId/data-management/events', icon: Plus, keywords: 'create event' },
+    { label: 'History of definitions', to: '/project/$teamId/data-management/history', icon: History, keywords: 'data management activity log' },
   ],
 }

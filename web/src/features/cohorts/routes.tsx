@@ -1,13 +1,24 @@
 import { createRoute, lazyRouteComponent } from '@tanstack/react-router'
 
 import { projectRoute } from '@/app/routes'
-import { searchNumber, searchOneOf, searchText } from '@/lib/search'
+import { searchJson, searchOneOf, searchText } from '@/lib/search'
+
+const isTexts = (value: unknown): value is string[] => Array.isArray(value) && value.length > 0 && value.every((one) => typeof one === 'string')
+
+interface ListSearch {
+  search?: string | undefined
+  type?: 'static' | 'dynamic' | undefined
+  /** Ids of who made them. */
+  by?: string[] | undefined
+}
 
 const list = createRoute({
   getParentRoute: () => projectRoute,
   path: 'cohorts',
-  validateSearch: (search: Record<string, unknown>): { search?: string | undefined } => ({
+  validateSearch: (search: Record<string, unknown>): ListSearch => ({
     search: searchText(search.search),
+    type: searchOneOf(search.type, ['static', 'dynamic']),
+    by: searchJson(search.by, isTexts),
   }),
   component: lazyRouteComponent(() => import('./cohorts-page'), 'CohortsPage'),
 })
@@ -24,9 +35,8 @@ const create = createRoute({
 const detail = createRoute({
   getParentRoute: () => projectRoute,
   path: 'cohorts/$cohortId',
-  /** Page of the list of members. */
-  validateSearch: (search: Record<string, unknown>): { page?: number | undefined } => ({
-    page: searchNumber(search.page),
+  validateSearch: (search: Record<string, unknown>): { tab?: 'history' | undefined } => ({
+    tab: searchOneOf(search.tab, ['history']),
   }),
   component: lazyRouteComponent(() => import('./cohort-page'), 'CohortPage'),
 })

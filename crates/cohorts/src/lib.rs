@@ -27,6 +27,7 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(actions::read, actions::update, actions::delete),
         routes!(actions::preview),
         routes!(actions::duplicate),
+        routes!(actions::references),
         routes!(api::list, api::create),
         routes!(api::read, api::update, api::delete),
         routes!(api::persons),

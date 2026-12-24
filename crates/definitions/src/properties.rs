@@ -92,6 +92,13 @@ pub struct Filters {
     /// Only, or none, of those that start with `$feature/`.
     is_feature_flag: Option<bool>,
     exclude_hidden: Option<bool>,
+    /// Leaves out those of the SDKs, whose names start with `$`.
+    exclude_core_properties: Option<bool>,
+    verified: Option<bool>,
+    /// With one of these. A list as JSON, or with commas.
+    tags: Option<String>,
+    /// `name` or `-name`. If not given, those of the events and verified ones come first.
+    ordering: Option<String>,
 }
 
 /// The properties that were ever seen.
@@ -142,23 +149,33 @@ pub async fn list(
          AND ($7::boolean IS NULL OR starts_with(name, '$feature/') = $7) \
          AND (NOT $9 OR {of_events}) \
          AND ($10::boolean IS NULL OR coalesce(property_type = 'Numeric', false) = $10) \
-         AND NOT (hidden AND $11) AND $12::text IS NOT DISTINCT FROM $12"
+         AND NOT (hidden AND $11) AND $12::text IS NOT DISTINCT FROM $12 \
+         AND ($13::boolean IS NULL OR verified = $13) AND ($14::text[] IS NULL OR tags && $14) \
+         AND NOT (starts_with(name, '$') AND $15)"
     );
+    let order = match filters.ordering.as_deref() {
+        None | Some("") => {
+            "lower(name) = lower($12) DESC, is_seen_on_filtered_events DESC NULLS LAST, \
+             verified DESC, name"
+        }
+        Some("name") => "name",
+        Some("-name") => "name DESC",
+        Some(_) => return Err(ApiError::invalid("ordering", "Cannot be sorted by this.")),
+    };
     let columns = columns!();
     let count = format!("SELECT count(*) FROM property_definitions WHERE {chosen}");
     let rows = format!(
         "SELECT {columns}, CASE WHEN $8::text[] IS NOT NULL THEN {of_events} END \
              AS is_seen_on_filtered_events \
          FROM property_definitions WHERE {chosen} \
-         ORDER BY lower(name) = lower($12) DESC, is_seen_on_filtered_events DESC NULLS LAST, \
-             verified DESC, name \
-         LIMIT $13 OFFSET $14"
+         ORDER BY {order} LIMIT $16 OFFSET $17"
     );
     let patterns: Vec<_> = words.iter().map(|word| contains_pattern(word)).collect();
     let events = names(filters.event_names.as_deref()).filter(|names| !names.is_empty());
     let only = names(filters.properties.as_deref());
     let without = names(filters.excluded_properties.as_deref());
     let search = filters.search.as_deref().map(str::trim);
+    let tags = names(filters.tags.as_deref());
     macro_rules! bind {
         ($query:expr) => {
             $query
@@ -174,6 +191,9 @@ pub async fn list(
                 .bind(filters.is_numerical)
                 .bind(filters.exclude_hidden.unwrap_or(false))
                 .bind(search.unwrap_or_default())
+                .bind(filters.verified)
+                .bind(&tags)
+                .bind(filters.exclude_core_properties.unwrap_or(false))
         };
     }
     let count = bind!(sqlx::query_scalar(sqlx::AssertSqlSafe(count)));
@@ -202,6 +222,9 @@ fn sessions(words: &[String], filters: &Filters) -> Vec<PropertyDefinition> {
                 .is_numerical
                 .is_none_or(|wanted| wanted == is_number)
             && filters.is_feature_flag != Some(true)
+            // They have no tags, and nobody can say that they are right.
+            && filters.verified != Some(true)
+            && names(filters.tags.as_deref()).is_none()
     });
     let rows = found.map(|(name, kind)| PropertyDefinition {
         id: (*name).to_owned(),

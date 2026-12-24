@@ -4,16 +4,17 @@ use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::http::{Input, Page, PageQuery, Params, QueryOf, contains_pattern};
 use app_core::ids::{ProjectId, TeamId};
+use app_core::user_json;
 use axum::Json;
 use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::{clean_tags, names};
+use crate::{clean_tags, names, present};
 
 const TAG: &str = "definitions";
 pub const READ: Scope = Scope::read("event_definition");
@@ -33,18 +34,32 @@ pub struct EventDefinition {
     pub created_at: Option<DateTime<Utc>>,
     /// Rounded down to the hour.
     pub last_seen_at: Option<DateTime<Utc>>,
+    /// Who to ask about it.
+    #[schema(value_type = Option<Object>)]
+    pub owner: Option<Value>,
+    /// The property whose value says most about one of these events.
+    pub primary_property: Option<String>,
+    /// Queries that named it in the last 30 days, without those from the cache.
+    pub query_usage_30_day: i64,
 }
 
 macro_rules! columns {
     () => {
-        "id, name, description, tags, verified, hidden, first_seen_at AS created_at, last_seen_at"
+        concat!(
+            "id, name, description, tags, verified, hidden, first_seen_at AS created_at, ",
+            "last_seen_at, primary_property, ",
+            user_json!("event_definitions.owner"),
+            " AS owner, (SELECT coalesce(sum(q.queries), 0)::bigint FROM event_queries q ",
+            "WHERE q.event_definition_id = event_definitions.id AND q.day > current_date - 30) ",
+            "AS query_usage_30_day"
+        )
     };
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct Filters {
-    /// In the name.
+    /// Words that are all in the name, in any order: `page view` finds `$pageview`.
     search: Option<String>,
     /// At most 1,000; 100 if not given.
     limit: Option<i64>,
@@ -94,7 +109,7 @@ pub async fn list(
         Some("-created_at") => "first_seen_at DESC NULLS LAST, name",
         Some(_) => return Err(ApiError::invalid("ordering", "Cannot be sorted by this.")),
     };
-    let chosen = "project_id = $1 AND ($2::text IS NULL OR name ILIKE $2) \
+    let chosen = "project_id = $1 AND name ILIKE ALL($2) \
         AND ($3::boolean IS NULL OR starts_with(name, '$') = $3) \
         AND NOT (hidden AND $4) AND ($5::boolean IS NULL OR verified = $5) \
         AND ($6::text[] IS NULL OR tags && $6) AND $7::text IS NOT DISTINCT FROM $7 \
@@ -106,12 +121,14 @@ pub async fn list(
         "SELECT {columns} FROM event_definitions WHERE {chosen} ORDER BY {order} \
          LIMIT $9 OFFSET $10"
     );
-    let (pattern, tags) = (search.map(contains_pattern), names(filters.tags.as_deref()));
+    let words = search.unwrap_or_default().split_whitespace().take(10);
+    let patterns: Vec<_> = words.map(contains_pattern).collect();
+    let tags = names(filters.tags.as_deref());
     macro_rules! bind {
         ($query:expr) => {
             $query
                 .bind(access.team.project_id)
-                .bind(&pattern)
+                .bind(&patterns)
                 .bind(of_type)
                 .bind(filters.exclude_hidden.unwrap_or(false))
                 .bind(filters.verified)
@@ -129,6 +146,72 @@ pub async fn list(
         rows.fetch_all(&context.postgres)
     )?;
     Ok(Json(page.answer(&context, &uri, count, rows)))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct NewEventDefinition {
+    /// Exactly as it is sent. It cannot be changed later.
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    verified: bool,
+    #[serde(default)]
+    hidden: bool,
+}
+
+/// Describes an event before it is seen for the first time.
+#[utoipa::path(post, path = "/api/projects/{team_id}/event_definitions",
+    operation_id = "createEventDefinition", tag = TAG, params(("team_id" = i64, Path)),
+    request_body = NewEventDefinition,
+    responses((status = 201, body = EventDefinition), (status = 400, body = ErrorBody)))]
+pub async fn create(
+    State(context): State<Context>,
+    Params(team): Params<i64>,
+    headers: HeaderMap,
+    Input(new): Input<NewEventDefinition>,
+) -> Result<(StatusCode, Json<EventDefinition>), ApiError> {
+    let access = context.auth.team(&headers, TeamId(team), WRITE).await?;
+    let name = new.name.trim();
+    // Ingestion does not store longer ones.
+    if !(1..=200).contains(&name.chars().count()) || name.contains('\0') {
+        return Err(ApiError::invalid("name", "Must have 1 to 200 characters."));
+    }
+    let mut transaction = context.postgres.begin().await?;
+    let row: Option<EventDefinition> = sqlx::query_as(concat!(
+        "INSERT INTO event_definitions (project_id, name, description, tags, verified, hidden) ",
+        "VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (project_id, name) DO NOTHING RETURNING ",
+        columns!()
+    ))
+    .bind(access.team.project_id)
+    .bind(name)
+    .bind(&new.description)
+    .bind(clean_tags(new.tags)?)
+    .bind(new.verified)
+    .bind(new.hidden)
+    .fetch_optional(&mut *transaction)
+    .await?;
+    let Some(row) = row else {
+        return Err(ApiError::Invalid {
+            code: "unique",
+            detail: "This project already has an event with this name.".into(),
+            attr: Some("name".into()),
+        });
+    };
+    let entry = Entry {
+        organization: access.team.organization_id,
+        team: Some(access.team.id),
+        user: access.user_id,
+        scope: "EventDefinition",
+        item: &row.id.to_string(),
+        action: "created",
+        detail: json!({"name": row.name}),
+    };
+    activity::record(&mut transaction, entry).await?;
+    transaction.commit().await?;
+    Ok((StatusCode::CREATED, Json(row)))
 }
 
 async fn one(
@@ -192,6 +275,14 @@ pub struct EventDefinitionChange {
     pub tags: Option<Vec<String>>,
     pub verified: Option<bool>,
     pub hidden: Option<bool>,
+    /// The id of a member of the organization, or null for nobody.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<i64>)]
+    pub owner: Option<Option<i64>>,
+    /// The name of a property, or null for none.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<String>)]
+    pub primary_property: Option<Option<String>>,
 }
 
 #[utoipa::path(patch, path = "/api/projects/{team_id}/event_definitions/{id}",
@@ -207,11 +298,38 @@ pub async fn update(
     Input(change): Input<EventDefinitionChange>,
 ) -> Result<Json<EventDefinition>, ApiError> {
     let access = context.auth.team(&headers, TeamId(team), WRITE).await?;
+    let property = change.primary_property.map(|name| {
+        let name = name.map(|name| name.trim().to_owned());
+        name.filter(|name| !name.is_empty())
+    });
+    if let Some(Some(name)) = &property
+        && (name.chars().count() > 200 || name.contains('\0'))
+    {
+        let detail = "Must have at most 200 characters.";
+        return Err(ApiError::invalid("primary_property", detail));
+    }
     let mut transaction = context.postgres.begin().await?;
+    if let Some(Some(owner)) = change.owner {
+        let is_member: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM organization_members
+             WHERE organization_id = $1 AND user_id = $2)",
+        )
+        .bind(access.team.organization_id)
+        .bind(owner)
+        .fetch_one(&mut *transaction)
+        .await?;
+        if !is_member {
+            let detail = "There is no such member in this organization.";
+            return Err(ApiError::invalid("owner", detail));
+        }
+    }
     let row: EventDefinition = sqlx::query_as(concat!(
         "UPDATE event_definitions SET description = coalesce($3, description), ",
         "tags = coalesce($4, tags), verified = coalesce($5, verified), ",
-        "hidden = coalesce($6, hidden) WHERE project_id = $1 AND id = $2 RETURNING ",
+        "hidden = coalesce($6, hidden), ",
+        "owner = CASE WHEN $7 THEN $8 ELSE owner END, ",
+        "primary_property = CASE WHEN $9 THEN $10 ELSE primary_property END ",
+        "WHERE project_id = $1 AND id = $2 RETURNING ",
         columns!()
     ))
     .bind(access.team.project_id)
@@ -220,6 +338,10 @@ pub async fn update(
     .bind(change.tags.map(clean_tags).transpose()?)
     .bind(change.verified)
     .bind(change.hidden)
+    .bind(change.owner.is_some())
+    .bind(change.owner.flatten())
+    .bind(property.is_some())
+    .bind(property.flatten())
     .fetch_one(&mut *transaction)
     .await?;
     let entry = Entry {

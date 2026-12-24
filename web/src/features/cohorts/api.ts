@@ -1,6 +1,7 @@
 import { queryOptions } from '@tanstack/react-query'
 
 import { type Page, projectPath, request } from '@/api/request'
+import type { Author } from '@/features/definitions/api'
 
 import type { Filters } from './criteria'
 
@@ -13,7 +14,7 @@ export interface Cohort {
   filters: Filters
   query: unknown
   deleted: boolean
-  created_by: { first_name: string; email: string } | null
+  created_by: Author | null
   created_at: string
   is_calculating: boolean
   last_calculation: string | null
@@ -36,6 +37,8 @@ export interface CohortChange {
   query?: unknown
   /** The text of a CSV file. */
   csv?: string
+  /** Uuids of persons for a new static cohort. */
+  _create_static_person_ids?: string[]
   deleted?: boolean
 }
 
@@ -62,12 +65,11 @@ export interface Uses {
 }
 export interface Usage {
   feature_flags: Uses
+  experiments: Uses
   insights: Uses
   cohorts: Uses
   test_account_filters: Uses
 }
-
-export const MEMBERS_PER_PAGE = 100
 
 /** Asks again while the server calculates. */
 const whileCalculating = 2000
@@ -88,15 +90,15 @@ export const cohortQuery = (teamId: number, id: number) =>
     refetchInterval: ({ state }) => (state.data?.is_calculating ? whileCalculating : false),
   })
 
-/** `calculated` makes it load again after a calculation. */
-export const membersQuery = (teamId: number, id: number, page: number, calculated: string | null) =>
+/** Which of these persons are in a static cohort. */
+export const amongQuery = (teamId: number, id: number, persons: readonly string[]) =>
   queryOptions({
-    queryKey: ['cohorts', teamId, 'members', id, page, calculated],
-    queryFn: ({ signal }) =>
-      request<Page<Member>>('GET', projectPath(teamId, `cohorts/${id}/persons/`), {
-        query: { limit: MEMBERS_PER_PAGE, offset: (page - 1) * MEMBERS_PER_PAGE },
-        signal,
-      }),
+    queryKey: ['cohorts', teamId, 'among', id, persons],
+    queryFn: async ({ signal }) => {
+      const query = { person_ids: persons.join(','), limit: persons.length }
+      const { results } = await request<Page<Member>>('GET', projectPath(teamId, `cohorts/${id}/persons/`), { query, signal })
+      return results.map((member) => member.id)
+    },
   })
 
 /** The newest ones. `calculated` makes it load again after a calculation. */
@@ -128,6 +130,11 @@ export const recalculateCohort = (teamId: number, id: number) =>
 
 export const copyAsStatic = (teamId: number, id: number) =>
   request<Cohort>('POST', projectPath(teamId, `cohorts/${id}/duplicate_as_static_cohort/`))
+
+export const addMembers = (teamId: number, id: number, persons: readonly string[]) =>
+  request<Cohort>('PATCH', projectPath(teamId, `cohorts/${id}/add_persons_to_static_cohort/`), {
+    body: { person_ids: persons },
+  })
 
 export const removeMember = (teamId: number, id: number, person: string) =>
   request<Cohort>('PATCH', projectPath(teamId, `cohorts/${id}/remove_person_from_static_cohort/`), {
