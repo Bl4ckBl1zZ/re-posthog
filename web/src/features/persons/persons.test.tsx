@@ -74,11 +74,11 @@ test('filters from the address reach the server', async () => {
 test('adds, changes and removes a property', async () => {
   const { user, world } = renderApp(`/project/1/persons/${ADA}`)
   const table = 'Properties of ada@example.com'
-  await user.click(within(await row(table, /seats/)).getByRole('button', { name: 'Change seats' }))
+  await user.click(within(await row(table, /seats/)).getByRole('button', { name: /^Change seats/ }))
   const box = screen.getByLabelText('New value of seats')
   await user.clear(box)
   await user.type(box, '7{Enter}')
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Change seats' }).textContent).toContain('7'))
+  await waitFor(() => expect(screen.getByRole('button', { name: /^Change seats/ }).textContent).toContain('7'))
   expect(sent(world, 'POST', `${PERSON}update_property/`)).toEqual([{ key: 'seats', value: 7 }])
 
   await user.click(await screen.findByRole('button', { name: 'New property' }))
@@ -86,7 +86,7 @@ test('adds, changes and removes a property', async () => {
   await user.type(dialog.getByLabelText('Key'), 'city')
   await user.type(dialog.getByLabelText('Value'), 'Berlin')
   await user.click(dialog.getByRole('button', { name: 'Save' }))
-  expect((await screen.findByRole('button', { name: 'Change city' })).textContent).toContain('Berlin')
+  expect((await screen.findByRole('button', { name: /^Change city/ })).textContent).toContain('Berlin')
 
   await user.click(await screen.findByRole('button', { name: 'Delete plan' }))
   await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
@@ -96,7 +96,7 @@ test('adds, changes and removes a property', async () => {
 
 test('shows why a change was refused', async () => {
   const { user, world } = renderApp(`/project/1/persons/${ADA}`)
-  await user.click(await screen.findByRole('button', { name: 'Change seats' }))
+  await user.click(await screen.findByRole('button', { name: /^Change seats/ }))
   world.intercept = ({ method, path }) =>
     method === 'POST' && path.endsWith('/update_property/') ? fail(403, 'permission_denied', 'You can only look at this project.') : undefined
   await user.type(screen.getByLabelText('New value of seats'), '0{Enter}')

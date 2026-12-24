@@ -343,7 +343,7 @@ export function LogsViewer({ search, onChange, scope, isEmbedded = false, focus,
           </Button>
         </Banner>
       )}
-      <ChartSection name="logs-chart" title="Volume over time">
+      <ChartSection name="logs-chart" title="Volume over time" isPart={isEmbedded}>
         <ChartState error={bars.data ? null : bars.error} isLoading={!bars.data} isEmpty={bars.data?.every(({ count: one }) => one === 0) ?? false} onRetry={() => void bars.refetch()}>
           <VolumeChart
             label="Logs over time"
@@ -385,7 +385,7 @@ export function LogsViewer({ search, onChange, scope, isEmbedded = false, focus,
             )}
           </>
         )}
-        <section aria-label="Results" className="flex min-h-0 min-w-0 flex-1 flex-col rounded-lg border border-line bg-surface">
+        <section role={isEmbedded ? 'group' : undefined} aria-label="Results" className="flex min-h-0 min-w-0 flex-1 flex-col rounded-lg border border-line bg-surface">
           <DisplayBar
             actions={
               <>
@@ -451,7 +451,7 @@ export function LogsViewer({ search, onChange, scope, isEmbedded = false, focus,
                 </div>
               )}
               {!isEmbedded && pins.length > 0 && (
-                <section aria-label="Pinned logs" className="shrink-0 border-b-2 border-line">
+                <section role={isEmbedded ? 'group' : undefined} aria-label="Pinned logs" className="shrink-0 border-b-2 border-line">
                   <div className="flex items-center justify-between px-3 py-1 text-xs text-muted">
                     <span>Pinned ({pins.length})</span>
                     <Button size="sm" variant="ghost" onClick={() => setPins([])}>

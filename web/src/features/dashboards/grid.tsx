@@ -1,6 +1,6 @@
 import './dashboards.css'
 
-import { type ReactNode, useState } from 'react'
+import { type CSSProperties, type ReactNode, useState } from 'react'
 import { type EventCallback, GridLayout, horizontalCompactor, noCompactor, useContainerWidth, verticalCompactor } from 'react-grid-layout'
 
 import type { Compaction } from './api'
@@ -34,11 +34,12 @@ export function TileGrid({ places, editing = false, gap = GAP, compaction = 'ver
   const compactor = COMPACTORS[compaction]
   /**
    * The height at the start of a drag. At the end of the page, a grid that gets lower would move the page below the
-   * mouse, the tile would follow, and so on until it is as small as it can be.
+   * mouse, the tile would follow, and so on until it is as small as it can be. One that gets higher would move the
+   * other grids away from a tile that is dragged to them.
    */
-  const [held, setHeld] = useState<number>()
-  const start = () => {
-    setHeld(containerRef.current?.offsetHeight)
+  const [held, setHeld] = useState<CSSProperties>()
+  const start = (style: 'height' | 'minHeight') => {
+    setHeld({ [style]: containerRef.current?.offsetHeight })
     onStart?.()
   }
   const stop: EventCallback = (layout) => {
@@ -46,7 +47,7 @@ export function TileGrid({ places, editing = false, gap = GAP, compaction = 'ver
     if (canMove) onChange?.(compactor.compact(layout, COLUMNS).map(({ i, x, y, w, h }) => ({ id: Number(i), x, y, w, h })))
   }
   return (
-    <div ref={containerRef} className="dashboard-grid" data-editing={canMove || undefined} style={{ minHeight: held }}>
+    <div ref={containerRef} className="dashboard-grid" data-editing={canMove || undefined} style={held}>
       {!mounted ? null : isNarrow ? (
         <div className="flex flex-col" style={{ gap }}>
           {inOrder(places).map(({ id, h }) => (
@@ -64,8 +65,8 @@ export function TileGrid({ places, editing = false, gap = GAP, compaction = 'ver
           dragConfig={{ enabled: canMove, bounded: false, handle: '.dashboard-tile-handle', cancel: NOT_BY }}
           resizeConfig={{ enabled: canMove, handles: ['s', 'e', 'se', 'w', 'sw'] }}
           compactor={compactor}
-          onDragStart={start}
-          onResizeStart={start}
+          onDragStart={() => start(transfer === undefined ? 'minHeight' : 'height')}
+          onResizeStart={() => start('minHeight')}
           onDragStop={stop}
           onResizeStop={stop}
           {...(transfer !== undefined && canMove && { transferConfig: { gridId: transfer } })}

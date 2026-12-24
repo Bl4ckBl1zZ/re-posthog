@@ -107,13 +107,14 @@ export function Calendar({ from, to, onPick, months = 1 }: CalendarProps) {
                               onPick(day)
                             }}
                             className={cx(
-                              'relative h-8 w-full rounded-md text-center font-medium',
+                              'relative h-8 w-full rounded-md text-center',
+                              (isOwn || isEdge) && 'font-medium',
                               isEdge ? 'bg-solid text-on-solid' : isBetween ? 'bg-accent-soft' : 'hover:bg-sunken',
                               isBetween && weekday > 0 && 'rounded-l-none',
                               isBetween && weekday < 6 && 'rounded-r-none',
                               isEdge && from !== to && day === from && weekday < 6 && 'rounded-r-none',
                               isEdge && from !== to && day === to && weekday > 0 && 'rounded-l-none',
-                              !isOwn && !isEdge && 'opacity-25',
+                              !isOwn && !isEdge && 'text-muted',
                               day === today && 'after:absolute after:bottom-1 after:left-1/2 after:size-1 after:-translate-x-1/2 after:rounded-full after:bg-current',
                             )}
                           >

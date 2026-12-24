@@ -22,6 +22,7 @@ test('web analytics', async ({ page, checkPage }) => {
   await expect(page.getByRole('heading', { name: 'Select a page to analyze' })).toBeVisible()
   await checkPage('web-report-empty')
   await page.goto('/project/1/web/page-reports?url=example.com%2Fpricing')
+  await page.getByRole('heading', { name: 'Channels', exact: true }).scrollIntoViewIfNeeded()
   await expect(page.getByRole('table', { name: 'Channels' })).toBeVisible()
   await checkPage('web-report')
   await tabs.getByRole('link', { name: 'Live', exact: true }).click()

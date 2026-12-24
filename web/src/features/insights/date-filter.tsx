@@ -282,13 +282,13 @@ function Month({ start, from, to, today, onPick }: MonthProps): ReactNode {
                 <td key={day} className={cx('p-0', isInside && 'bg-accent-soft')}>
                   <button
                     type="button"
-                    aria-label={day}
                     aria-pressed={isEdge || isInside}
                     disabled={day > today}
                     onClick={() => onPick(day)}
-                    className={cx('size-8 rounded-md disabled:opacity-40', isEdge ? 'bg-solid text-on-solid' : 'not-disabled:hover:bg-sunken', day === today && !isEdge && 'font-semibold text-accent')}
+                    className={cx('relative size-8 rounded-md disabled:opacity-40', isEdge ? 'bg-solid text-on-solid' : 'not-disabled:hover:bg-sunken', day === today && !isEdge && 'font-semibold text-accent')}
                   >
-                    {date.getUTCDate()}
+                    <span aria-hidden>{date.getUTCDate()}</span>
+                    <span className="sr-only">{day}</span>
                   </button>
                 </td>
               )

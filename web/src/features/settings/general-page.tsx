@@ -48,8 +48,8 @@ export function GeneralPage() {
   )
 }
 
-/** Whether events come in, and the code for each SDK. Also a step of the first tour. */
-export function SdkSetup() {
+/** Whether events come in, and the code for each SDK. Also a step of the first tour, right below its title. */
+export function SdkSetup({ heading: Heading = 'h3' }: { heading?: 'h2' | 'h3' }) {
   const { team } = useCurrentProject()
   const [sdk, setSdk] = useState('html')
   // Looks for the first event while this is open.
@@ -81,7 +81,7 @@ export function SdkSetup() {
             <ol className="flex flex-col gap-4">
               {steps.map(({ title, code }) => (
                 <li key={title}>
-                  <h3 className="mb-1.5 font-medium">{title}</h3>
+                  <Heading className="mb-1.5 font-medium">{title}</Heading>
                   <CodeBlock code={code} label={title} />
                 </li>
               ))}

@@ -25,7 +25,7 @@ test.describe(() => {
     await page.keyboard.press('Escape')
     await checkPage('replay-filters')
     await page.getByRole('tab', { name: 'Saved filters' }).click()
-    await page.getByRole('button', { name: 'Long and with errors' }).click()
+    await page.getByRole('button', { name: 'Long and with errors', exact: true }).click()
     await expect(page).toHaveURL(/savedFilterId=pl-saved/)
     await expect(page.getByRole('group', { name: 'Filters that are on' }).getByText('Console: errors')).toBeVisible()
     await expect(list.getByRole('button', { name: 'visitor-1001' })).toBeHidden()

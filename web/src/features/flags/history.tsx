@@ -75,10 +75,9 @@ export function FlagHistory({ flag }: { flag: FeatureFlag }) {
                 <Button
                   size="sm"
                   icon={<RotateCcw size={14} aria-hidden />}
-                  aria-label={`Restore version ${entry.detail.version}`}
                   onClick={() => setRestoring(entry)}
                 >
-                  Restore this version
+                  Restore version {entry.detail.version}
                 </Button>
               </li>
             )}

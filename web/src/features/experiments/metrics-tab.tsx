@@ -69,8 +69,9 @@ export function AddMetric({ role, label = 'Add metric', onAdd }: { role: Role; l
     <Menu
       align="end"
       trigger={
-        <Button size="sm" icon={<Plus size={14} aria-hidden />} aria-label={`Add ${role} metric`}>
-          {label}
+        <Button size="sm" icon={<Plus size={14} aria-hidden />}>
+          <span aria-hidden>{label}</span>
+          <span className="sr-only">Add {role} metric</span>
         </Button>
       }
     >

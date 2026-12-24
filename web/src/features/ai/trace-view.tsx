@@ -560,18 +560,18 @@ function TimelineStep({ row: { event, depth }, left, width, columns, isSelected,
         ref={element}
         type="button"
         aria-current={isSelected ? 'true' : undefined}
-        aria-label={[describe(event), name, time, event.is_error && 'Error'].filter(Boolean).join(', ')}
         onClick={() => onPick(event)}
         className={cx(columns, 'w-full rounded-sm py-1 pr-1 text-left hover:bg-sunken', isSelected && 'bg-accent-soft', isFaded && 'opacity-40')}
       >
-        <span className="truncate" style={{ paddingLeft: `${0.5 + Math.min(depth, 8) * 0.625}rem` }}>
+        <span className="sr-only">{[describe(event), name, time, event.is_error && 'Error'].filter(Boolean).join(', ')}</span>
+        <span aria-hidden className="truncate" style={{ paddingLeft: `${0.5 + Math.min(depth, 8) * 0.625}rem` }}>
           {describe(event)}
         </span>
-        <span className="relative h-5">
+        <span aria-hidden className="relative h-5">
           {width === null ? (
             <span className={cx('absolute top-1/2 size-2 -translate-1/2 rotate-45 bg-current', colour)} style={{ left: `${left * 100}%` }} />
           ) : (
-            <span className={cx('absolute inset-y-0.5 min-w-0.5 rounded-sm bg-current opacity-60', colour)} style={{ left: `${left * 100}%`, width: `${width * 100}%` }} />
+            <span className={cx('absolute inset-y-0.5 min-w-0.5 rounded-sm bg-current opacity-45', colour)} style={{ left: `${left * 100}%`, width: `${width * 100}%` }} />
           )}
           {time && (
             <span className="absolute inset-y-0 flex items-center px-1 text-xs tabular-nums" style={left > 0.6 ? { right: `${(1 - left) * 100}%` } : { left: `${left * 100}%` }}>

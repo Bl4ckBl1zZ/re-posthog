@@ -45,11 +45,24 @@ export function toBuckets(bars: readonly Bar[], by: 'severity' | 'status'): { bu
 }
 
 /** The head of a chart that folds it away, which is remembered below `name`. */
-export function ChartSection({ name, title, actions, children }: { name: string; title: string; actions?: ReactNode; children: ReactNode }) {
+export function ChartSection({
+  name,
+  title,
+  actions,
+  isPart = false,
+  children,
+}: {
+  name: string
+  title: string
+  actions?: ReactNode
+  /** Inside another page, that may have the same section. */
+  isPart?: boolean
+  children: ReactNode
+}) {
   const [isFolded, setFolded] = useStored(`${name}-folded`, false, isFlag)
   const Icon = isFolded ? ChevronRight : ChevronDown
   return (
-    <section aria-label={title}>
+    <section role={isPart ? 'group' : undefined} aria-label={title}>
       <div className="flex items-center justify-between gap-2">
         <Button
           size="sm"

@@ -114,7 +114,7 @@ function Parts(props: PartsProps) {
         <div className="grid grid-cols-3 gap-6">
           {parts.map(({ value, label, content }) => (
             <section key={value} aria-label={label} className="min-w-0">
-              <h3 className="mb-2 font-semibold">{label}</h3>
+              <h2 className="mb-2 font-semibold">{label}</h2>
               {content}
             </section>
           ))}
@@ -142,9 +142,11 @@ function Rows({ rows, filter }: { rows: readonly Row[]; filter: Filter }) {
           <dt className="w-32 shrink-0 truncate text-muted" title={name}>
             {name}
           </dt>
-          <dd className="min-w-0 flex-1 wrap-anywhere">{value}</dd>
-          {by && <IconButton size="sm" label={`Filter by ${name}`} icon={<ListFilter size={12} aria-hidden />} onClick={() => filter(by)} />}
-          {onUnpin && <IconButton size="sm" label={`Take ${name} away`} icon={<X size={12} aria-hidden />} onClick={onUnpin} />}
+          <dd className="flex min-w-0 flex-1 items-center gap-2">
+            <span className="min-w-0 flex-1 wrap-anywhere">{value}</span>
+            {by && <IconButton size="sm" label={`Filter by ${name}`} icon={<ListFilter size={12} aria-hidden />} onClick={() => filter(by)} />}
+            {onUnpin && <IconButton size="sm" label={`Take ${name} away`} icon={<X size={12} aria-hidden />} onClick={onUnpin} />}
+          </dd>
         </div>
       ))}
     </dl>
@@ -336,7 +338,7 @@ function Device({ recording, properties, filter }: PartsProps) {
 function Remarks({ remarks, start, onSeek }: { remarks: readonly Remark[]; start: number; onSeek: (time: number) => void }) {
   return (
     <section aria-label="Comments">
-      <h3 className="mb-1 font-semibold">Comments</h3>
+      <h2 className="mb-1 font-semibold">Comments</h2>
       {remarks.length === 0 ? (
         <p className="text-muted">None yet. Press C to write one at this moment, or E for an emoji.</p>
       ) : (

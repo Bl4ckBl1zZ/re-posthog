@@ -81,7 +81,7 @@ function Steps({ environment }: { environment: EnvironmentSettings }) {
     case 'install':
       return (
         <Step {...frame} about="Put one of these into your app. We tell you when the first event has come." canSkip={!environment.ingested_event}>
-          <SdkSetup />
+          <SdkSetup heading="h2" />
         </Step>
       )
     case 'configure':

@@ -237,15 +237,17 @@ export function OperationsCompare({ filter, baseline }: { filter: TracesFilter; 
   return (
     <div className="flex min-h-0 flex-1 flex-col max-md:h-[70dvh]">
       <div className="flex flex-wrap items-center gap-2 border-b border-line px-2 py-1.5">
-        <Segmented
-          label="Change"
-          options={VERDICTS.map(({ value, label }) => ({
-            value,
-            label: `${label} (${value === 'all' ? (all?.length ?? 0) : (all?.filter(({ verdict }) => verdict === value).length ?? 0)})`,
-          }))}
-          value={shown}
-          onChange={setShown}
-        />
+        <div className="max-w-full overflow-x-auto">
+          <Segmented
+            label="Change"
+            options={VERDICTS.map(({ value, label }) => ({
+              value,
+              label: `${label} (${value === 'all' ? (all?.length ?? 0) : (all?.filter(({ verdict }) => verdict === value).length ?? 0)})`,
+            }))}
+            value={shown}
+            onChange={setShown}
+          />
+        </div>
         {sort?.column !== 'change' && (
           <Button size="sm" onClick={() => setSort({ column: 'change', descending: true })}>
             Sort by biggest change

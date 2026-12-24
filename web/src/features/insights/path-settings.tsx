@@ -102,8 +102,9 @@ function PathPoint({ name, groups, wildcards, value, onChange }: PathPointProps)
         {...(value !== undefined && { value: { group: groups[0]!, name: value, value } })}
         onPick={(item) => onChange(String(item.value))}
         trigger={
-          <Button size="sm" aria-label={`Paths ${name} at: ${value ?? 'anything'}`}>
-            <span className="max-w-64 truncate">{value === undefined ? `Add ${name} point` : value.startsWith('$') ? eventLabel(value) : value}</span>
+          <Button size="sm">
+            <span className="sr-only">{`Paths ${name} at: ${value ?? 'anything'}`}</span>
+            <span aria-hidden className="max-w-64 truncate">{value === undefined ? `Add ${name} point` : value.startsWith('$') ? eventLabel(value) : value}</span>
           </Button>
         }
       />

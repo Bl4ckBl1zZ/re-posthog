@@ -245,7 +245,8 @@ function Value({ name, value, onSet }: ValueProps) {
     shown = (
       <Menu
         trigger={
-          <button type="button" aria-label={`Change ${name}`} disabled={set.isPending} className={button}>
+          <button type="button" disabled={set.isPending} className={button}>
+            <span className="sr-only">Change {name}: </span>
             {text}
             {pencil}
           </button>
@@ -261,7 +262,8 @@ function Value({ name, value, onSet }: ValueProps) {
     )
   } else {
     shown = (
-      <button type="button" aria-label={`Change ${name}`} disabled={set.isPending} onClick={() => setEditing(true)} className={button}>
+      <button type="button" disabled={set.isPending} onClick={() => setEditing(true)} className={button}>
+        <span className="sr-only">Change {name}: </span>
         {text}
         {pencil}
       </button>

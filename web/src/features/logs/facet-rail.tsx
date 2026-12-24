@@ -105,7 +105,7 @@ export function FacetRail({
       </div>
       {shown.length === 0 && <p className="px-2 py-3 text-muted">No matching facets</p>}
       {shown.map((group) => (
-        <section key={group.label} aria-label={group.label}>
+        <div key={group.label} role="group" aria-label={group.label}>
           <h3 className="px-1 pt-1 text-xs font-medium text-muted">{group.label}</h3>
           {group.facets.map((facet) => (
             <FacetSection
@@ -117,7 +117,7 @@ export function FacetRail({
               {...(group.label === 'Custom' && { onRemove: () => setAdded(added.filter((id) => id !== facet.id)) })}
             />
           ))}
-        </section>
+        </div>
       ))}
     </div>
   )
@@ -221,7 +221,7 @@ function FacetSection({
     : [...[...new Set(chosen)].filter((value) => !counted.some((one) => one.value === value)).map((value) => ({ value, count: 0 })), ...counted]
   const Icon = isFolded ? ChevronRight : ChevronDown
   return (
-    <section aria-label={facet.label} className="border-b border-line py-1 last:border-b-0">
+    <section role="group" aria-label={facet.label} className="border-b border-line py-1 last:border-b-0">
       <div className="flex items-center">
         <button
           type="button"

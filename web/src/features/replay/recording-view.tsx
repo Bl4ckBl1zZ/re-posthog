@@ -33,6 +33,7 @@ import { toast } from '@/components/toast'
 import { copyText } from '@/lib/clipboard'
 import { cx } from '@/lib/cx'
 import { eventLabel } from '@/lib/labels'
+import { useIsPhone } from '@/lib/use-phone'
 
 import {
   type Block,
@@ -291,7 +292,9 @@ function Loaded(props: RecordingViewProps & { recording: Recording; blocks: Bloc
       }
     />
   )
-  const isSide = dock !== 'bottom'
+  // Half of a phone is too narrow for a line of it.
+  const isPhone = useIsPhone()
+  const isSide = dock !== 'bottom' && !isPhone
   return (
     <div className={cx('flex h-full min-h-0 w-full min-w-0', isDev && hasTools && !isSide && 'flex-col')}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -358,6 +361,7 @@ function Loaded(props: RecordingViewProps & { recording: Recording; blocks: Bloc
 
 function Dock({ children }: { children: (tab: 'inspector' | 'network') => ReactNode }) {
   const { devTab, dock } = usePreferences()
+  const isPhone = useIsPhone()
   const isSide = dock !== 'bottom'
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -373,12 +377,14 @@ function Dock({ children }: { children: (tab: 'inspector' | 'network') => ReactN
             ]}
           />
         </div>
-        <IconButton
-          size="sm"
-          label={isSide ? 'Dock to bottom' : 'Dock to right'}
-          icon={isSide ? <PanelBottom size={14} aria-hidden /> : <PanelRight size={14} aria-hidden />}
-          onClick={() => setPreferences({ dock: isSide ? 'bottom' : 'right' })}
-        />
+        {!isPhone && (
+          <IconButton
+            size="sm"
+            label={isSide ? 'Dock to bottom' : 'Dock to right'}
+            icon={isSide ? <PanelBottom size={14} aria-hidden /> : <PanelRight size={14} aria-hidden />}
+            onClick={() => setPreferences({ dock: isSide ? 'bottom' : 'right' })}
+          />
+        )}
       </div>
       <div className="min-h-0 flex-1">{children(devTab === 'network' ? 'network' : 'inspector')}</div>
     </div>

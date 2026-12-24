@@ -57,7 +57,8 @@ export function MetricsTable({ experiment, label, metrics, controls, onRemoveBre
   const level = isFrequentist ? (experiment.stats_config.frequentist?.alpha ?? 0.05) : 0.05
   return (
     // With a wide table, people scroll it sideways, also with the keyboard.
-    <div role="region" aria-label={`${label}: results`} tabIndex={0} className="overflow-x-auto rounded-lg border border-line bg-surface">
+    // `relative` keeps the hidden names in it, which would make the page as wide as the table.
+    <div role="region" aria-label={`${label}: results`} tabIndex={0} className="relative overflow-x-auto rounded-lg border border-line bg-surface">
       <table aria-label={label} className="w-full min-w-3xl table-fixed border-collapse">
         <colgroup>
           <col className="w-64" />

@@ -111,14 +111,15 @@ interface SectionProps {
 }
 function Section({ title, about, action, children }: SectionProps) {
   return (
-    <section aria-label={title} className="flex flex-col items-start gap-1.5">
+    // No landmark: they are many, and one has the name of the news at the edge of the window.
+    <div role="group" aria-label={title} className="flex flex-col items-start gap-1.5">
       <div className="flex items-center gap-1">
         <h2 className="text-base font-semibold">{title}</h2>
         {action}
       </div>
       {about && <p className="text-muted">{about}</p>}
       {children}
-    </section>
+    </div>
   )
 }
 

@@ -122,7 +122,12 @@ test('personal keys are shown once', async ({ page, checkPage }) => {
   await checkPage('key-created')
   // Neither the shortcut for search nor the Back button may lose it.
   await page.keyboard.press('Control+k')
+  // Back would leave the app here, so the browser asks. Somebody who stays still has the key.
+  const asked = page.waitForEvent('dialog')
   await page.evaluate(() => window.history.back())
+  const question = await asked
+  expect(question.type()).toBe('beforeunload')
+  await question.dismiss()
   await expect(page.getByText(/^phx_example_value/)).toBeVisible()
   await page.getByRole('button', { name: 'I have copied it' }).click()
   await expect(page.getByText(/^phx_example_value/)).toHaveCount(0)
@@ -175,6 +180,8 @@ test('members and invites', async ({ page, checkPage }) => {
   await page.getByRole('textbox', { name: 'E-mail address 1' }).fill('sam@example.com')
   await page.getByRole('button', { name: 'Add', exact: true }).click()
   await page.getByRole('textbox', { name: 'E-mail address 2' }).fill('lee@example.com')
+  // Away from the tooltip of the button that has come below the mouse.
+  await page.mouse.move(0, 0)
   await checkPage('invite-create')
   await page.getByRole('button', { name: 'Invite 2 team members' }).click()
   await expect(page.getByText('Invited 2 team members')).toBeVisible()

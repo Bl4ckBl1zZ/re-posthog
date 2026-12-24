@@ -205,7 +205,7 @@ export function ConditionsEditor({
         {conditions.map((condition, index) => (
           <Fragment key={index}>
             {index > 0 && (
-              <li role="presentation" className="text-center text-xs font-medium text-muted">
+              <li className="text-center text-xs font-medium text-muted">
                 or
               </li>
             )}
@@ -486,7 +486,7 @@ export function ConditionList({ teamId, conditions, groupType, withReach = false
         return (
           <Fragment key={index}>
             {index > 0 && (
-              <li role="presentation" className="text-center text-xs font-medium text-muted">
+              <li className="text-center text-xs font-medium text-muted">
                 OR
               </li>
             )}
