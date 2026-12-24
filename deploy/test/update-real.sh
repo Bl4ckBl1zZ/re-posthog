@@ -91,6 +91,6 @@ kept() { sort <(cut -d' ' -f2 "$1") | comm -12 - "$WORK/stored" | wc -l; }
 (($(kept "$WORK/around") > 0)) || fail "the backup has nothing of the seconds before it"
 (($(kept "$WORK/after") == 0)) || fail 'events from after the backup are there'
 echo "around the backup $(wc -l < "$WORK/around") events were accepted, $(kept "$WORK/around") of them are there; persons: $persons before the update, $(pg 'SELECT count(*) FROM persons') now"
-client load "$WORK/sent-again" 3
+client load "$WORK/sent-later" 3
 complete
 check "a restore of a backup of the old version: it runs, has all $(wc -l < "$WORK/known") events from before, none of $(wc -l < "$WORK/after") from after, and takes new ones"

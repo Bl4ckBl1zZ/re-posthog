@@ -1,5 +1,6 @@
 // Three views of one SDK's events must agree: the calls of the application, what
 // went over the wire, and what the product's query API shows.
+import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { Api, StoredEvent } from "../../tools/test/lib/api.ts";
 import type { Team } from "../../tools/test/lib/seed.ts";
@@ -68,6 +69,20 @@ export interface Subject {
   lines: Line[];
   /** Events that the SDK sends by itself. */
   automatic: string[];
+}
+
+/** Persons and groups are stored after their events, from a list in Postgres. Says so if it took a while. */
+async function soon<T>(what: string, read: () => Promise<T>, isRight: (found: T) => boolean): Promise<T> {
+  const begin = Date.now();
+  for (;;) {
+    const found = await read();
+    const seconds = (Date.now() - begin) / 1000;
+    if (isRight(found) || seconds > 15) {
+      if (seconds > 1) console.log(`${what}: ${isRight(found) ? "there" : "still wrong"} ${seconds.toFixed(1)} s after the events`);
+      return found;
+    }
+    await sleep(250);
+  }
 }
 
 export async function compare(api: Api, subject: Subject): Promise<{ problems: string[]; events: number }> {
@@ -159,8 +174,9 @@ export async function compare(api: Api, subject: Subject): Promise<{ problems: s
       const { distinct_id, properties } = line.person;
       const names = Object.keys(properties);
       const columns = names.map((name) => `person.properties.${name}`).join(", ");
-      const rows = await api.query(team, `SELECT DISTINCT ${columns} FROM events WHERE distinct_id = '${distinct_id}' LIMIT 10`);
       const wanted = [names.map((name) => String(properties[name]))];
+      const text = `SELECT DISTINCT ${columns} FROM events WHERE distinct_id = '${distinct_id}' LIMIT 10`;
+      const rows = await soon(`person ${distinct_id}`, () => api.query(team, text), (rows) => isDeepStrictEqual(rows, wanted));
       if (!isDeepStrictEqual(rows, wanted)) problems.push(`person ${distinct_id} is ${show(rows)}, expected ${show(wanted)}`);
     }
     if ("same" in line) {
@@ -173,8 +189,10 @@ export async function compare(api: Api, subject: Subject): Promise<{ problems: s
       }
     }
     if ("group" in line) {
-      const rows = await api.query(team, `SELECT properties FROM groups WHERE index = 0 AND key = '${line.group.key}' LIMIT 10`);
-      const got = rows.map((row) => JSON.parse(String(row[0])));
+      const { key, properties } = line.group;
+      const text = `SELECT properties FROM groups WHERE index = 0 AND key = '${key}' LIMIT 10`;
+      const read = async () => (await api.query(team, text)).map((row) => JSON.parse(String(row[0])));
+      const got = await soon(`group ${key}`, read, (got) => isDeepStrictEqual(got, [properties]));
       if (!isDeepStrictEqual(got, [line.group.properties])) problems.push(`group ${line.group.key} is ${show(got)}`);
     }
   }
