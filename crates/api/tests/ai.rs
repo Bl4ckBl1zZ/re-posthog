@@ -566,8 +566,42 @@ async fn the_system_tables(ann: &Person, eve: &Person) {
     let foreign = eve.key(&["*"]).await;
     assert_eq!(sql(eve, &foreign, names).await.0["results"], json!([]));
 
-    // Each table, with all of its columns.
     let all = ann.key(&["*"]).await;
+    // An encrypted payload is not shown, not even sealed.
+    let secret = json!({"key": "with-secret", "active": false, "is_remote_configuration": true,
+        "has_encrypted_payloads": true,
+        "filters": {"groups": [{"properties": [], "rollout_percentage": 100}],
+            "payloads": {"true": "\"hidden\""}}});
+    let url = format!("{}/api/projects/{}/feature_flags/", ann.url, ann.project);
+    let made = ann.http.post(url).bearer_auth(&all).json(&secret);
+    let made = made.send().await.unwrap();
+    assert_eq!(made.status(), 201, "{}", made.text().await.unwrap());
+    let text = "SELECT filters FROM system.feature_flags WHERE key = 'with-secret'";
+    let (rows, failed) = sql(ann, &all, text).await;
+    assert!(!failed, "{rows}");
+    let filters = rows["results"][0][0].as_str().unwrap();
+    assert!(
+        filters.contains("groups") && !filters.contains("payloads"),
+        "{filters}"
+    );
+
+    // Too much is said before it is all read.
+    let long = json!({"name": "long", "description": "x".repeat(60_000)});
+    let url = format!("{}/api/projects/{}/dashboards/", ann.url, ann.project);
+    let made = ann.http.post(url).bearer_auth(&all).json(&long);
+    let made: Value = made.send().await.unwrap().json().await.unwrap();
+    let text = "SELECT description FROM system.dashboards";
+    let (rows, failed) = sql(ann, &all, text).await;
+    assert!(failed && rows.to_string().contains("too much"), "{rows}");
+    let url = format!(
+        "{}/api/projects/{}/dashboards/{}/",
+        ann.url, ann.project, made["id"]
+    );
+    let gone = ann.http.patch(url).bearer_auth(&all);
+    let gone = gone.json(&json!({"deleted": true})).send().await.unwrap();
+    assert_eq!(gone.status(), 200);
+
+    // Each table, with all of its columns.
     let columns = "SELECT DISTINCT table_name FROM system.information_schema.columns \
         WHERE table_name LIKE 'system.%'";
     let (tables, _) = sql(ann, &all, columns).await;

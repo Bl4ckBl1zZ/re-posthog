@@ -109,7 +109,12 @@ const TABLES: [Table; 25] = [
             ("team_id", Int, "team_id"),
             ("key", Text, "key"),
             ("name", Text, "name"),
-            ("filters", Text, "filters::text"),
+            // Our API does not show encrypted payloads either, not even sealed.
+            (
+                "filters",
+                Text,
+                "(CASE WHEN has_encrypted_payloads THEN filters - 'payloads' ELSE filters END)::text",
+            ),
             (
                 "rollout_percentage",
                 Int,
@@ -764,24 +769,33 @@ async fn read(
     }
     let list = columns.iter().map(|(_, _, sql)| *sql);
     let list = list.collect::<Vec<_>>().join(", ");
-    let query = format!(
-        "SELECT count(*), {ENCODED} FROM (
-             SELECT json_build_array({list}) AS r, $1::bigint AS team, $2::bigint AS project
+    let rows = format!(
+        "FROM (SELECT json_build_array({list}) AS r, $1::bigint AS team, $2::bigint AS project
              FROM {} ORDER BY {} LIMIT {}) rows",
         table.from,
         table.order,
         MAX_ROWS + 1
     );
-    // Only made of the constants above.
-    let query = sqlx::query_as(sqlx::AssertSqlSafe(query));
-    let (count, rows): (i64, String) = query
+    // First only how much it is. 2,000 large queries in one value would take all the memory
+    // that Postgres and this server have, to be refused afterwards.
+    let size = format!("SELECT count(*), coalesce(sum(octet_length(r::text)), 0)::bigint {rows}");
+    // Both are only made of the constants above.
+    let size = sqlx::query_as(sqlx::AssertSqlSafe(size));
+    let (count, bytes): (i64, i64) = size
         .bind(access.team.id.0)
         .bind(access.team.project_id.0)
         .fetch_one(&context.postgres)
         .await?;
-    if count > MAX_ROWS {
+    if count > MAX_ROWS || bytes > MAX_ROOM as i64 {
         return Err(too_much(table.name));
     }
+    let query = format!("SELECT {ENCODED} {rows}");
+    let query = sqlx::query_scalar(sqlx::AssertSqlSafe(query));
+    let rows: String = query
+        .bind(access.team.id.0)
+        .bind(access.team.project_id.0)
+        .fetch_one(&context.postgres)
+        .await?;
     let columns = columns.into_iter().map(|(name, kind, _)| (*name, *kind));
     Ok((columns.collect(), rows))
 }
