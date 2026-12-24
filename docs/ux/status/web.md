@@ -21,7 +21,7 @@ It imports parts of other branches that are not in this one, so it only compiles
 | 68 | Quiet times | done | Several periods, shown on a line of the day |
 | 69 | Snooze | done | At any time, as before, and also until a chosen time |
 | 70 | Start from the alerts page | done | Stays |
-| 71 | Message when an alert ends; alerts on logs | done | A switch, off at first as in PostHog. The server sends it for alerts on logs too, and those lead to the form of `logs`. That form still needs the switch, see below |
+| 71 | Message when an alert ends; alerts on logs | done | A switch in the form, off at first. The server sends it for alerts on logs too, and those lead to the form of `logs`. That form still needs the switch, see below |
 | 72 | Choose people | done | Members by name, or any address |
 | 73 | Slack and Teams | partly | Teams is there. No list of Slack channels: that needs a Slack app of ours. The address of a webhook, as everywhere here |
 | 74 | Pictures in the message | partly | Small charts of letters and bars in the tables. No real pictures: there is no browser on the server |
