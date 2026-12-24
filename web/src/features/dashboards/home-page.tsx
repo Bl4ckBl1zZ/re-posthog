@@ -1,24 +1,26 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { House } from 'lucide-react'
-import { type ReactNode, useState } from 'react'
+import { Bug, ChartLine, CirclePlay, Clock, Funnel, Heart, House, Lightbulb, type LucideIcon, Pin, Repeat } from 'lucide-react'
+import { useState } from 'react'
 
-import { useCurrentProject } from '@/app/session'
-import { Badge } from '@/components/badge'
+import { recentQuery } from '@/app/api'
+import { Palette } from '@/app/command-palette'
+import { iconOf } from '@/app/kinds'
+import { useCurrentProject, useMe } from '@/app/session'
+import { AppLink } from '@/components/app-link'
 import { Button } from '@/components/button'
 import { Menu, MenuItem } from '@/components/menu'
-import { Panel } from '@/components/page'
-import { SceneHeader } from '@/components/scene'
 import { ErrorState, LoadingState, Skeleton } from '@/components/states'
 import { type BreakdownColor, DashboardColors } from '@/features/insights/breakdown-colors'
 import { WithTheme } from '@/features/insights/themes'
+import { cx } from '@/lib/cx'
 
 import { dashboardQuery, type Home, homeQuery, type InsightSummary, type Tile, tileSpec } from './api'
 import { useHomeDashboard } from './dashboard-panel'
 import { PickDashboardDialog } from './dialogs'
 import { GroupedGrid } from './grouped-grid'
 import { bandsOf, showsTabs } from './groups'
-import { insightName, kindOf } from './names'
+import { insightName } from './names'
 import { InsightTile, useRefreshAll } from './insight-tile'
 import { placeTiles } from './layout'
 import { NewDashboardDialog } from './new-dashboard'
@@ -26,11 +28,12 @@ import { PlainTile } from './plain-tile'
 import { RefreshControl, useAutoRefresh } from './refresh-control'
 
 export function HomePage() {
-  const { team, project } = useCurrentProject()
+  const { team } = useCurrentProject()
   const home = useQuery(homeQuery(team.id))
   return (
     <>
-      <SceneHeader name="Home" description={project.name} canEdit={false} icon={<House size={18} aria-hidden />} />
+      <title>Home · Analytics</title>
+      <h1 className="sr-only">Home</h1>
       {home.data ? (
         <Content teamId={team.id} home={home.data} />
       ) : home.error ? (
@@ -42,45 +45,78 @@ export function HomePage() {
   )
 }
 
+/** As many as fit beside the suggestions. */
+const PINNED = 5
+const RECENTS = 7
+const FAVOURITES = 5
+
+/** The greeting with the search, ways to begin, and what is used most. Below it a dashboard, if one is chosen. */
 function Content({ teamId, home }: { teamId: number; home: Home }) {
+  const me = useMe()
   const [creating, setCreating] = useState(false)
   const [picking, setPicking] = useState(false)
+  const [isTyping, setTyping] = useState(false)
   const { set } = useHomeDashboard()
+  const recent = useQuery(recentQuery(teamId))
+  const [firstName = 'there'] = me.name.trim().split(/\s+/).filter(Boolean)
+  const pinned = home.dashboards.filter((one) => one.pinned)
+  const dashboards = (pinned.length > 0 ? pinned : home.dashboards).slice(0, PINNED)
+  const toRow = (insight: InsightSummary): Row => ({ key: insight.short_id, icon: iconOf('insight'), name: insightName(insight), href: `/project/${teamId}/insights/${insight.short_id}` })
+  const things = (recent.data ?? []).map(({ type, ref, name, href }): Row => ({ key: `${type} ${ref}`, icon: iconOf(type), name: name || 'Untitled', href: `/project/${teamId}/${href}` }))
+  const recents = (things.length > 0 ? things : home.recent_insights.map(toRow)).slice(0, RECENTS)
+  const isAlone = home.primary_dashboard === null
   return (
-    <div className="flex flex-col gap-6">
-      <div className="grid gap-4 lg:grid-cols-3">
-        <Panel title="Dashboards" flush>
-          <List empty="No dashboards yet.">
-            {home.dashboards.map(({ id, name, pinned }) => (
-              <li key={id}>
-                <Link to="/project/$teamId/dashboard/$dashboardId" params={{ teamId, dashboardId: id }} className={ROW}>
-                  <span className="min-w-0 flex-1 truncate">{name || 'Untitled'}</span>
-                  {pinned && <Badge>Pinned</Badge>}
-                </Link>
-              </li>
-            ))}
-          </List>
-        </Panel>
-        <Panel title="Used last" flush>
-          <Insights teamId={teamId} insights={home.recent_insights} empty="Insights you open appear here." />
-        </Panel>
-        <Panel title="Favourites" flush>
-          <Insights teamId={teamId} insights={home.favorite_insights} empty="Mark an insight as a favourite to find it here." />
-        </Panel>
-      </div>
-      {home.primary_dashboard === null ? (
-        <Panel title="Your numbers on this page">
-          <div className="flex flex-wrap items-center gap-3">
-            <p className="flex-1 basis-72 text-muted">
-              Choose a dashboard to see its charts here. Only you see your choice.
-            </p>
-            {home.dashboards.length > 0 && <Button onClick={() => setPicking(true)}>Choose a dashboard</Button>}
-            <Button onClick={() => setCreating(true)}>New dashboard</Button>
+    <div className="flex flex-col gap-10">
+      <div className={cx('mx-auto flex w-full max-w-240 flex-col items-center gap-6 pt-6', isAlone && 'md:min-h-[calc(100dvh-8rem)] md:justify-center md:pt-0')}>
+        <p className="text-center text-2xl font-semibold tracking-tight wrap-anywhere">Hello {firstName}</p>
+        <div className="w-full max-w-180 overflow-hidden rounded-lg border border-control bg-raised focus-within:border-accent">
+          <Palette isQuiet placeholder="What are you looking for?" onType={(typed) => setTyping(typed.trim() !== '')} />
+        </div>
+        {!isTyping && (
+          <div className="grid w-full gap-6 md:grid-cols-[2fr_1fr]">
+            <section aria-label="Find out" className="min-w-0">
+              <Label icon={Lightbulb}>Find out</Label>
+              <ul className="flex flex-col gap-px">
+                {SUGGESTIONS.map(({ title, text, icon: Icon, path }) => (
+                  <li key={title}>
+                    <AppLink href={`/project/${teamId}/${path}`} className="flex items-start gap-2.5 rounded-md px-2 py-1.5 hover:bg-sunken">
+                      <Icon size={16} aria-hidden className="mt-0.5 shrink-0 text-accent" />
+                      <span className="flex min-w-0 flex-col">
+                        <span className="font-medium">{title}</span>
+                        <span className="text-xs text-muted">{text}</span>
+                      </span>
+                    </AppLink>
+                  </li>
+                ))}
+              </ul>
+            </section>
+            <div className="flex min-w-0 flex-col gap-3">
+              <Rail
+                title={pinned.length > 0 || dashboards.length === 0 ? 'Pinned dashboards' : 'Dashboards'}
+                icon={Pin}
+                empty="No pinned dashboards. Pin one in the panel of its page."
+                rows={dashboards.map(({ id, name }) => ({ key: String(id), icon: iconOf('dashboard'), name: name || 'Untitled', href: `/project/${teamId}/dashboard/${id}` }))}
+              />
+              <Rail title="Recents" icon={Clock} rows={recents} />
+              <Rail title="Favourites" icon={Heart} rows={home.favorite_insights.slice(0, FAVOURITES).map(toRow)} />
+            </div>
           </div>
-        </Panel>
-      ) : (
-        <PrimaryDashboard key={home.primary_dashboard} teamId={teamId} id={home.primary_dashboard} onChange={() => setPicking(true)} />
-      )}
+        )}
+        {isAlone && !isTyping && (
+          <div className="flex flex-wrap items-center justify-center gap-2 text-muted">
+            <p>A dashboard can stand on this page. Only you see your choice.</p>
+            {home.dashboards.length > 0 && (
+              <Button size="sm" onClick={() => setPicking(true)}>
+                Choose a dashboard
+              </Button>
+            )}
+            <Button size="sm" onClick={() => setCreating(true)}>
+              New dashboard
+            </Button>
+          </div>
+        )}
+      </div>
+      {home.primary_dashboard !== null && <PrimaryDashboard key={home.primary_dashboard} teamId={teamId} id={home.primary_dashboard} onChange={() => setPicking(true)} />}
       <NewDashboardDialog open={creating} onClose={() => setCreating(false)} />
       {picking && (
         <PickDashboardDialog
@@ -98,25 +134,52 @@ function Content({ teamId, home }: { teamId: number; home: Home }) {
   )
 }
 
-const ROW = 'flex min-h-9 items-center gap-2 px-4 py-1.5 hover:bg-sunken'
+/** Questions that a new insight or a page answers. */
+const SUGGESTIONS: { title: string; text: string; icon: LucideIcon; path: string }[] = [
+  { title: 'How many people use your app?', text: 'Counts events and people over time', icon: ChartLine, path: 'insights/new?type=TRENDS' },
+  { title: 'Where do people drop out?', text: 'Shows how many get from one step to the next', icon: Funnel, path: 'insights/new?type=FUNNELS' },
+  { title: 'Do people come back?', text: 'Shows how many return in the days and weeks after', icon: Repeat, path: 'insights/new?type=RETENTION' },
+  { title: 'What do people do on a page?', text: 'Plays recordings of their sessions', icon: CirclePlay, path: 'replay' },
+  { title: 'Which errors do people run into?', text: 'Groups exceptions, with how many people each one hits', icon: Bug, path: 'error_tracking' },
+]
 
-function List({ children, empty }: { children: ReactNode[]; empty: string }) {
-  if (children.length === 0) return <p className="px-4 py-3 text-muted">{empty}</p>
-  return <ul className="py-1">{children}</ul>
+interface Row {
+  key: string
+  icon: LucideIcon
+  name: string
+  href: string
 }
 
-function Insights({ teamId, insights, empty }: { teamId: number; insights: InsightSummary[]; empty: string }) {
+function Label({ icon: Icon, children }: { icon: LucideIcon; children: string }) {
   return (
-    <List empty={empty}>
-      {insights.map((insight) => (
-        <li key={insight.id}>
-          <Link to="/project/$teamId/insights/$shortId" params={{ teamId, shortId: insight.short_id }} className={ROW}>
-            <span className="min-w-0 flex-1 truncate">{insightName(insight)}</span>
-            <Badge>{kindOf(insight.query)}</Badge>
-          </Link>
-        </li>
-      ))}
-    </List>
+    <h2 className="mb-1 flex items-center gap-1 px-2 text-xs font-semibold text-muted">
+      <Icon size={12} aria-hidden />
+      {children}
+    </h2>
+  )
+}
+
+/** Links below a small title. One without links is not there, unless it says how to get some. */
+function Rail({ title, icon, rows, empty }: { title: string; icon: LucideIcon; rows: Row[]; empty?: string }) {
+  if (rows.length === 0 && empty === undefined) return null
+  return (
+    <section aria-label={title}>
+      <Label icon={icon}>{title}</Label>
+      {rows.length === 0 ? (
+        <p className="rounded-md border border-dashed border-line px-3 py-2 text-xs text-muted">{empty}</p>
+      ) : (
+        <ul className="flex flex-col gap-px">
+          {rows.map(({ key, icon: Icon, name, href }) => (
+            <li key={key}>
+              <AppLink href={href} title={name} className="flex h-7.5 items-center gap-2 rounded-md px-2 hover:bg-sunken">
+                <Icon size={14} aria-hidden className="shrink-0 text-muted" />
+                <span className="min-w-0 truncate">{name}</span>
+              </AppLink>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   )
 }
 

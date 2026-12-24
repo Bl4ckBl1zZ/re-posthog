@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 
-import { clockOf, describeEarlier, describeResolved, resolveCompared, resolveRange, toDay, weeksOf } from './dates'
+import { clockOf, describeEarlier, describeResolved, leftOut, resolveCompared, resolveRange, toDay, weeksOf } from './dates'
 
 const now = new Date('2026-12-24T15:30:00Z')
 const shown = (date_from: string, date_to: string | null = null) => {
@@ -42,4 +42,11 @@ test('a calendar begins with the first day of the week', () => {
   expect(toDay(weeks[0]![0]!)).toBe('2026-11-30')
   expect(weeks.every((week) => week.length === 7)).toBe(true)
   expect(toDay(weeksOf(2026, 11, 0)[0]![0]!)).toBe('2026-11-29')
+})
+
+test('says what does not count', () => {
+  expect(leftOut(undefined)).toEqual([])
+  expect(leftOut({ daysOfWeek: [1, 2, 3, 4, 5] })).toEqual(['Excluding weekends'])
+  expect(leftOut({ daysOfWeek: [6, 7] })).toEqual(['Excluding weekdays'])
+  expect(leftOut({ daysOfWeek: [1, 2, 3, 4, 5, 6], excludeIncompletePeriods: true })).toEqual(['Excluding Sun', 'Incomplete periods excluded'])
 })

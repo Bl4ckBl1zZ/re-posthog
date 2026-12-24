@@ -5,6 +5,7 @@ import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { useTeamId } from '@/app/session'
+import { Author } from '@/components/author'
 import { Badge } from '@/components/badge'
 import { LinkButton } from '@/components/button'
 import { Input } from '@/components/field'
@@ -117,12 +118,13 @@ export function CohortsPage() {
       id: 'created_by',
       header: 'Created by',
       belowOnPhone: true,
-      cell: (cohort) => authorName(cohort.created_by) || '–',
+      cell: (cohort) => <Author of={cohort.created_by} />,
       sortValue: (cohort) => authorName(cohort.created_by),
     },
     {
       id: 'created_at',
       header: 'Created',
+      align: 'right',
       belowOnPhone: true,
       cell: (cohort) => <TimeAgo value={cohort.created_at} />,
       sortValue: (cohort) => cohort.created_at,

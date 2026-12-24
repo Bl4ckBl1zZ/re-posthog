@@ -211,8 +211,8 @@ export function PeopleTable<Row>({
               <div className="w-full sm:w-72">
                 <Input type="search" aria-label={`Search ${source.nouns}`} placeholder={placeholder} value={text} onValueChange={setText} />
               </div>
+              <ViewPicker teamId={team.id} context={context} state={state} viewId={search.view} ready={ready} onPick={applyView} />
             </FilterBar>
-            <ViewPicker teamId={team.id} context={context} state={state} viewId={search.view} ready={ready} onPick={applyView} />
           </div>
         }
         tools={

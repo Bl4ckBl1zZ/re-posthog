@@ -74,7 +74,7 @@ export function Player(props: PlayerProps) {
   const root = useRef<HTMLElement>(null)
   const isFull = useFullScreen()
   const outside = useOutside()
-  const { clock } = usePreferences()
+  const { clock, floats } = usePreferences()
   const toggleFull = () => {
     if (document.fullscreenElement) void document.exitFullscreen()
     else void root.current?.requestFullscreen().catch(() => undefined)
@@ -109,14 +109,23 @@ export function Player(props: PlayerProps) {
       ref={root}
       aria-label="Player"
       className={cx(
-        'flex min-w-0 flex-col overflow-hidden bg-surface',
+        'group/player relative flex min-w-0 flex-col overflow-hidden bg-surface',
         fills || isFull ? 'h-full min-h-0 flex-1' : 'rounded-lg border border-line',
       )}
     >
       {!isFull && bar}
       <Stage state={state} screen={screen} controller={controller} fills={fills || isFull} isInspecting={isInspecting} next={next} />
       {!isFull && drawer}
-      <div className={cx('@container flex flex-col gap-1 border-t border-line px-3 py-2', isBare && 'hidden')}>
+      <div
+        data-floats={floats || undefined}
+        className={cx(
+          '@container flex flex-col gap-1 border-t border-line px-3 py-2',
+          isBare && 'hidden',
+          // A finger cannot point at something without pressing it, so on touch screens they stay.
+          floats &&
+            'absolute inset-x-0 bottom-0 z-10 bg-surface transition-opacity pointer-fine:opacity-0 pointer-fine:group-hover/player:opacity-100 pointer-fine:focus-within:opacity-100',
+        )}
+      >
         <Timeline state={state} start={start} end={end} markers={markers} onSeek={(to) => controller.seek(to)} />
         <div className="flex flex-wrap items-center gap-x-1 gap-y-2">
           <IconButton label="Go to start" size="sm" icon={<ChevronFirst size={16} aria-hidden />} onClick={() => controller.seek(start)} />

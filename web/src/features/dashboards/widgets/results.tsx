@@ -1,4 +1,4 @@
-import { Link } from '@tanstack/react-router'
+import { linkOptions } from '@tanstack/react-router'
 
 import { useCurrentProject } from '@/app/session'
 import { EmptyState } from '@/components/states'
@@ -14,7 +14,6 @@ import { formatDateTime, formatNumber, plural } from '@/lib/format'
 import { checkKnown, orGone, WidgetFrame, WidgetProblem, type WidgetProps } from './frame'
 import { readExperimentResults, readSurvey } from './settings'
 
-const MORE = 'rounded-sm text-accent hover:underline'
 /** Of each kind, as in PostHog: each one is a query. */
 const METRICS = 3
 
@@ -29,11 +28,7 @@ export function ExperimentResultsWidget(props: WidgetProps) {
         if (value === undefined) throw new WidgetProblem('No experiment is chosen', 'Choose one in the settings of this widget.')
         return client.fetchQuery({ ...experimentQuery(teamId, value), retry: false }).catch(orGone('This experiment does not exist'))
       }}
-      more={({ id }) => (
-        <Link to="/project/$teamId/experiments/$experimentId" params={{ teamId, experimentId: String(id) }} className={MORE}>
-          Open experiment
-        </Link>
-      )}
+      more={({ id }) => linkOptions({ to: '/project/$teamId/experiments/$experimentId', params: { teamId, experimentId: String(id) } })}
     >
       {(experiment) => {
         const of = (role: 'primary' | 'secondary', own: AnyMetric[]) => [
@@ -94,11 +89,7 @@ export function SurveyResultsWidget(props: WidgetProps) {
         ])
         return { survey: found, stats, responses: responses.results }
       }}
-      more={({ survey }) => (
-        <Link to="/project/$teamId/surveys/$surveyId" params={{ teamId, surveyId: survey.id }} className={MORE}>
-          Open survey
-        </Link>
-      )}
+      more={({ survey }) => linkOptions({ to: '/project/$teamId/surveys/$surveyId', params: { teamId, surveyId: survey.id } })}
     >
       {({ survey, stats: { stats, rates }, responses }) => {
         const columns: Column<SurveyResponse>[] = [

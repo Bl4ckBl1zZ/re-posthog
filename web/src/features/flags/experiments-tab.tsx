@@ -3,6 +3,7 @@ import { Link, linkOptions } from '@tanstack/react-router'
 import { ArrowRight, Plus } from 'lucide-react'
 
 import { useCurrentProject } from '@/app/session'
+import { Author } from '@/components/author'
 import { Banner } from '@/components/banner'
 import { LinkButton } from '@/components/button'
 import { Panel } from '@/components/page'
@@ -70,9 +71,9 @@ export function FlagExperiments({ flag }: { flag: FeatureFlag }) {
                 </span>
               ),
             },
-            { id: 'by', header: 'Created by', belowOnPhone: true, cell: ({ created_by: user }) => user?.first_name || user?.email || null },
-            { id: 'created', header: 'Created', belowOnPhone: true, cell: (one) => <TimeAgo value={one.created_at} /> },
-            { id: 'started', header: 'Started', belowOnPhone: true, cell: (one) => (one.start_date === null ? null : <TimeAgo value={one.start_date} />) },
+            { id: 'by', header: 'Created by', belowOnPhone: true, cell: ({ created_by }) => <Author of={created_by} /> },
+            { id: 'created', header: 'Created', align: 'right', belowOnPhone: true, cell: (one) => <TimeAgo value={one.created_at} /> },
+            { id: 'started', header: 'Started', align: 'right', belowOnPhone: true, cell: (one) => (one.start_date === null ? null : <TimeAgo value={one.start_date} />) },
             { id: 'duration', header: 'Duration', belowOnPhone: true, cell: durationText },
             { id: 'remaining', header: 'Remaining', belowOnPhone: true, cell: remainingText },
             { id: 'status', header: 'Status', cell: ({ status }) => <StatusBadge status={status} /> },

@@ -5,6 +5,7 @@ import type { ReactNode } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { useTeamId } from '@/app/session'
+import { Author as Maker } from '@/components/author'
 import { Button, LinkButton } from '@/components/button'
 import { Input } from '@/components/field'
 import { SceneHeader } from '@/components/scene'
@@ -259,7 +260,7 @@ function DestinationList({ notifications = false }: { notifications?: boolean })
         }
         columns={[
           { id: 'name', header: 'Name', cell: (row) => <NameCell kind={row.template_id} name={row.name} description={row.description || kind(row.template_id)} />, sortValue: (row) => row.name },
-          { id: 'by', header: 'Created by', cell: (row) => authorName(row.created_by), sortValue: (row) => authorName(row.created_by), belowOnPhone: true },
+          { id: 'by', header: 'Created by', cell: (row) => <Maker of={row.created_by} />, sortValue: (row) => authorName(row.created_by), belowOnPhone: true },
           { id: 'updated', header: 'Last updated', cell: (row) => <TimeAgo value={row.updated_at} />, sortValue: (row) => row.updated_at, belowOnPhone: true },
           {
             id: 'week',
@@ -302,7 +303,7 @@ function ExportList() {
       columns={[
         { id: 'name', header: 'Name', cell: (row) => <NameCell kind="s3" name={row.name} description={`S3: ${row.bucket}`} />, sortValue: (row) => row.name },
         { id: 'interval', header: 'Interval', cell: (row) => EVERY[row.interval], sortValue: (row) => ['hour', 'day', 'week'].indexOf(row.interval), belowOnPhone: true },
-        { id: 'by', header: 'Created by', cell: (row) => authorName(row.created_by), sortValue: (row) => authorName(row.created_by), belowOnPhone: true },
+        { id: 'by', header: 'Created by', cell: (row) => <Maker of={row.created_by} />, sortValue: (row) => authorName(row.created_by), belowOnPhone: true },
         { id: 'created', header: 'Created', cell: (row) => <TimeAgo value={row.created_at} />, sortValue: (row) => row.created_at, belowOnPhone: true },
         { id: 'week', header: 'Last 7 days', cell: (row) => <LastWeek days={row.last_week} link={{ exportId: row.id }} unit="files" />, belowOnPhone: true },
         { id: 'state', header: 'Status', cell: (row) => <StateBadge {...row} />, sortValue: (row) => Number(row.enabled) },

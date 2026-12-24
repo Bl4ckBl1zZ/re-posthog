@@ -5,6 +5,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { useCurrentProject, useTeamId } from '@/app/session'
+import { Author } from '@/components/author'
 import { Badge } from '@/components/badge'
 import { BulkBar } from '@/components/bulk-bar'
 import { Button, LinkButton } from '@/components/button'
@@ -183,12 +184,13 @@ function List() {
       header: 'Created by',
       belowOnPhone: true,
       sortValue: ({ created_by: person }) => person?.first_name || person?.email,
-      cell: ({ created_by: person }) => person?.first_name || person?.email || null,
+      cell: ({ created_by }) => <Author of={created_by} />,
     },
-    { id: 'created_at', header: 'Created', belowOnPhone: true, sortValue: (row) => row.created_at, cell: (row) => <TimeAgo value={row.created_at} /> },
+    { id: 'created_at', header: 'Created', align: 'right', belowOnPhone: true, sortValue: (row) => row.created_at, cell: (row) => <TimeAgo value={row.created_at} /> },
     {
       id: 'start_date',
       header: 'Started',
+      align: 'right',
       belowOnPhone: true,
       sortValue: (row) => row.start_date,
       cell: (row) => (row.start_date === null ? nothing : <TimeAgo value={row.start_date} />),

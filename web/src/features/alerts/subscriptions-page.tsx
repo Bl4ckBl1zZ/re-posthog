@@ -4,6 +4,7 @@ import { useState } from 'react'
 
 import { usePages } from '@/api/pages'
 import { useMe, useTeamId } from '@/app/session'
+import { Author } from '@/components/author'
 import { Badge } from '@/components/badge'
 import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
@@ -149,7 +150,7 @@ export function SubscriptionsPage() {
       header: 'Created by',
       belowOnPhone: true,
       sortValue: ({ created_by: by }) => by?.first_name || by?.email,
-      cell: ({ created_by: by }) => by?.first_name || by?.email || '',
+      cell: ({ created_by }) => <Author of={created_by} />,
     },
     {
       id: 'created_at',

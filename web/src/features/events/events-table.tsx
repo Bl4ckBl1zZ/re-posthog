@@ -177,11 +177,6 @@ export function EventsTable({
         }
         filtersEnd={
           <>
-            {canReset && (
-              <Button disabledReason={isNarrow ? undefined : 'No active filters'} onClick={() => onChange(readViewFilters({}))}>
-                Reset all filters
-              </Button>
-            )}
             <Switch label="Filter out internal and test users" checked={wanted.withoutTests} onChange={(on) => onChange({ without_tests: on === usualTests ? undefined : on })} />
           </>
         }
@@ -201,6 +196,11 @@ export function EventsTable({
         }
         toolsEnd={
           <>
+            {canReset && (
+              <Button disabledReason={isNarrow ? undefined : 'No active filters'} onClick={() => onChange(readViewFilters({}))}>
+                Reset all filters
+              </Button>
+            )}
             {extra}
             <Button icon={<Columns3 size={14} aria-hidden />} onClick={() => setConfiguring(true)}>
               Configure columns

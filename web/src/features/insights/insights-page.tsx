@@ -5,6 +5,7 @@ import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { useCurrentProject, useTeamId } from '@/app/session'
+import { Author } from '@/components/author'
 import { Badge } from '@/components/badge'
 import { Button, IconButton } from '@/components/button'
 import { ConfirmDialog } from '@/components/dialog'
@@ -200,7 +201,7 @@ function List({ isMine }: { isMine: boolean }) {
       header: 'Created by',
       belowOnPhone: true,
       sortValue: ({ created_by }) => created_by?.first_name,
-      cell: ({ created_by }) => (created_by ? created_by.first_name || created_by.email : ''),
+      cell: ({ created_by }) => <Author of={created_by} />,
     },
     { id: 'created', header: 'Created', align: 'right', belowOnPhone: true, sortValue: ({ created_at }) => created_at, cell: ({ created_at }) => <TimeAgo value={created_at} /> },
     { id: 'changed', header: 'Last modified', belowOnPhone: true, sortValue: ({ last_modified_at }) => last_modified_at, cell: ({ last_modified_at }) => <TimeAgo value={last_modified_at} /> },

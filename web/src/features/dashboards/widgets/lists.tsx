@@ -1,4 +1,4 @@
-import { Link, linkOptions } from '@tanstack/react-router'
+import { linkOptions } from '@tanstack/react-router'
 
 import { useCurrentProject } from '@/app/session'
 import { Sparkline } from '@/charts'
@@ -23,19 +23,13 @@ import { formatCompact, formatDate, formatDateTime } from '@/lib/format'
 import { checkKnown, leavesOutTests, orGone, WidgetFrame, WidgetProblem, type WidgetProps } from './frame'
 import { readEvents, readExperiments, readIssues, readLogs, readRecordings, readSavedView } from './settings'
 
-const MORE = 'rounded-sm text-accent hover:underline'
-
 export function RecordingsWidget(props: WidgetProps) {
   const { teamId, settings, name } = props
   const { team } = useCurrentProject()
   return (
     <WidgetFrame
       {...props}
-      more={
-        <Link to="/project/$teamId/replay" params={{ teamId }} className={MORE}>
-          All recordings
-        </Link>
-      }
+      more={linkOptions({ to: '/project/$teamId/replay', params: { teamId } })}
       load={async (client, signal) => {
         const { value, unknown } = readRecordings(settings)
         checkKnown(unknown)
@@ -107,11 +101,7 @@ export function IssuesWidget(props: WidgetProps) {
   return (
     <WidgetFrame
       {...props}
-      more={
-        <Link to="/project/$teamId/error_tracking" params={{ teamId }} className={MORE}>
-          All issues
-        </Link>
-      }
+      more={linkOptions({ to: '/project/$teamId/error_tracking', params: { teamId } })}
       load={async (client, signal) => {
         const { value, unknown } = readIssues(settings)
         checkKnown(unknown)
@@ -147,11 +137,7 @@ export function EventsWidget(props: WidgetProps) {
   return (
     <WidgetFrame
       {...props}
-      more={
-        <Link to="/project/$teamId/activity/explore" params={{ teamId }} className={MORE}>
-          All events
-        </Link>
-      }
+      more={linkOptions({ to: '/project/$teamId/activity/explore', params: { teamId } })}
       load={async (client, signal) => {
         const { value, unknown } = readEvents(settings)
         checkKnown(unknown)
@@ -202,11 +188,7 @@ export function ExperimentsWidget(props: WidgetProps) {
   return (
     <WidgetFrame
       {...props}
-      more={
-        <Link to="/project/$teamId/experiments" params={{ teamId }} className={MORE}>
-          All experiments
-        </Link>
-      }
+      more={linkOptions({ to: '/project/$teamId/experiments', params: { teamId } })}
       load={async (client) => {
         const { value, unknown } = readExperiments(settings)
         checkKnown(unknown)
@@ -248,11 +230,7 @@ export function LogsWidget(props: WidgetProps) {
   return (
     <WidgetFrame
       {...props}
-      more={
-        <Link to="/project/$teamId/logs" params={{ teamId }} className={MORE}>
-          All logs
-        </Link>
-      }
+      more={linkOptions({ to: '/project/$teamId/logs', params: { teamId } })}
       load={async (client, signal) => {
         const { value, unknown } = readLogs(settings)
         checkKnown(unknown)

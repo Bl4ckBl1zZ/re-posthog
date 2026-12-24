@@ -17,7 +17,7 @@ import { useTeamId } from './session'
 import { useStars } from './star'
 
 const HOMES = [
-  { value: 'launchpad', label: 'Home', description: 'Dashboards, what you used last and the numbers of the project' },
+  { value: 'launchpad', label: 'Home', description: 'The search, dashboards, what you used last and the numbers of the project' },
   { value: 'search', label: 'Search', description: 'A page with the search' },
   { value: 'dashboard', label: 'Dashboard', description: 'A dashboard of this project' },
 ] as const

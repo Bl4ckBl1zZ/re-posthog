@@ -5,6 +5,7 @@ import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { useTeamId } from '@/app/session'
+import { Author } from '@/components/author'
 import { Button, IconButton } from '@/components/button'
 import { ConfirmDialog } from '@/components/dialog'
 import { Menu, MenuItem, MenuSeparator } from '@/components/menu'
@@ -156,7 +157,7 @@ export function LogsAlertsPage() {
           ...(destination_count > 0 ? [plural(destination_count, 'chat')] : []),
         ].join(', ') || <span className="text-muted">None</span>,
     },
-    { id: 'by', header: 'Created by', belowOnPhone: true, cell: ({ created_by }) => created_by && (created_by.first_name || created_by.email) },
+    { id: 'by', header: 'Created by', belowOnPhone: true, cell: ({ created_by }) => <Author of={created_by} /> },
     {
       id: 'enabled',
       header: 'Enabled',

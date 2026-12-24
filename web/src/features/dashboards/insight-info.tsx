@@ -13,6 +13,7 @@ import { describeDateRange } from '@/lib/date-range'
 
 import type { DashboardFilters, TileInsight } from './api'
 import { insightName, kindOf } from './names'
+import { Freshness } from './tile'
 
 /** The conditions of a list or of groups, one after the other. */
 export function conditionsOf(properties: unknown): PropertyFilter[] {
@@ -25,12 +26,13 @@ interface InsightInfoProps {
   insight: TileInsight
   /** What the tile was calculated with, on top of the insight. */
   filters: DashboardFilters | undefined
+  computedAt?: string | null
   /** Without it, the texts are only shown. */
   onChange?: ((change: { name?: string; description?: string }) => Promise<unknown>) | undefined
 }
 
 /** What an insight measures, with which filters, and who made it. */
-export function InsightInfo({ insight, filters, onChange }: InsightInfoProps) {
+export function InsightInfo({ insight, filters, computedAt = null, onChange }: InsightInfoProps) {
   const name = insightName(insight)
   const source = sourceOf(insight.query)
   const query: InsightQuery | null = isInsightQuery(source) ? source : null
@@ -44,8 +46,9 @@ export function InsightInfo({ insight, filters, onChange }: InsightInfoProps) {
     <Popover label={`About ${name}`} trigger={<IconButton size="sm" label={`About ${name}`} icon={<Info size={14} aria-hidden />} />}>
       <div className="flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-3 p-3">
         <div className="flex flex-col gap-0.5">
-          <p className="text-xs text-muted">
+          <p className="flex items-center gap-1 text-xs text-muted">
             {kindOf(insight.query)} · {range?.date_from || range?.date_to ? describeDateRange({ date_from: range.date_from ?? null, date_to: range.date_to ?? null }) : 'Last 7 days'}
+            {computedAt !== null && <Freshness at={computedAt} />}
           </p>
           {onChange ? (
             <>

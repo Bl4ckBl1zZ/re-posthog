@@ -3,6 +3,7 @@ import { ChartLine, FlaskConical, type LucideIcon, MessageSquareText, MousePoint
 import { useState } from 'react'
 
 import { useTeamId } from '@/app/session'
+import { Author } from '@/components/author'
 import { Input } from '@/components/field'
 import { EmptyState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
@@ -80,8 +81,8 @@ export function ReferencesTable({ label, references, error, onRetry, empty, hide
     ...(hideType
       ? []
       : [{ id: 'type', header: 'Type', belowOnPhone: true, cell: (row: Reference) => KINDS[row.type].label, sortValue: (row: Reference) => KINDS[row.type].label }]),
-    { id: 'author', header: 'Created by', belowOnPhone: true, cell: (row) => authorName(row.created_by) || '—', sortValue: (row) => authorName(row.created_by) },
-    { id: 'created', header: 'Created', belowOnPhone: true, cell: (row) => <TimeAgo value={row.created_at} />, sortValue: (row) => row.created_at },
+    { id: 'author', header: 'Created by', belowOnPhone: true, cell: (row) => <Author of={row.created_by} />, sortValue: (row) => authorName(row.created_by) },
+    { id: 'created', header: 'Created', align: 'right', belowOnPhone: true, cell: (row) => <TimeAgo value={row.created_at} />, sortValue: (row) => row.created_at },
   ]
   return (
     <>

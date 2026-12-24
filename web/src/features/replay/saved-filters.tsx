@@ -4,6 +4,7 @@ import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { useMe, useTeamId } from '@/app/session'
+import { Author } from '@/components/author'
 import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
 import { Dialog, DialogActions } from '@/components/dialog'
@@ -191,7 +192,7 @@ export function SavedTable({ current, onOpen }: SavedTableProps) {
               </button>
             ),
           },
-          { id: 'by', header: 'Created by', belowOnPhone: true, sortValue: ({ playlist }) => playlist.created_by_name, cell: ({ playlist }) => playlist.created_by_name ?? '–' },
+          { id: 'by', header: 'Created by', belowOnPhone: true, sortValue: ({ playlist }) => playlist.created_by_name, cell: ({ playlist }) => <Author of={playlist.created_by_name} /> },
           { id: 'created', header: 'Created', belowOnPhone: true, sortValue: ({ playlist }) => playlist.created_at, cell: ({ playlist }) => <TimeAgo value={playlist.created_at} /> },
           {
             id: 'actions',

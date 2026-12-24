@@ -7,6 +7,7 @@ import { useMutation } from '@/api/mutation'
 import { entriesQuery, foldersQuery } from '@/app/api'
 import { MoveDialog } from '@/app/folders'
 import { useCurrentProject, useMe, useTeamId } from '@/app/session'
+import { Author } from '@/components/author'
 import { Badge } from '@/components/badge'
 import { BulkBar } from '@/components/bulk-bar'
 import { Button, IconButton } from '@/components/button'
@@ -177,9 +178,9 @@ export function DashboardsPage() {
       header: 'Created by',
       belowOnPhone: true,
       sortValue: ({ created_by: by }) => by?.first_name || by?.email,
-      cell: ({ created_by: by }) => by?.first_name || by?.email || '',
+      cell: ({ created_by }) => <Author of={created_by} />,
     },
-    { id: 'created_at', header: 'Created', belowOnPhone: true, sortValue: ({ created_at }) => created_at, cell: ({ created_at }) => <TimeAgo value={created_at} /> },
+    { id: 'created_at', header: 'Created', align: 'right', belowOnPhone: true, sortValue: ({ created_at }) => created_at, cell: ({ created_at }) => <TimeAgo value={created_at} /> },
     {
       id: 'last_accessed_at',
       header: 'Last accessed',

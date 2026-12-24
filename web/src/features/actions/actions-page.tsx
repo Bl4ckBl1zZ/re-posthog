@@ -3,6 +3,7 @@ import { getRouteApi, Link } from '@tanstack/react-router'
 import { ChartLine, CirclePlay, Copy, MousePointerClick, Pencil, Pin, PinOff, Plus, Trash2 } from 'lucide-react'
 
 import { useTeamId } from '@/app/session'
+import { Author } from '@/components/author'
 import { IconButton, LinkButton } from '@/components/button'
 import { Input } from '@/components/field'
 import { SceneHeader } from '@/components/scene'
@@ -108,12 +109,13 @@ export function ActionsPage() {
       id: 'created_by',
       header: 'Created by',
       belowOnPhone: true,
-      cell: (action) => authorName(action.created_by) || '–',
+      cell: (action) => <Author of={action.created_by} />,
       sortValue: (action) => authorName(action.created_by),
     },
     {
       id: 'created_at',
       header: 'Created',
+      align: 'right',
       belowOnPhone: true,
       cell: (action) => <TimeAgo value={action.created_at} />,
       sortValue: (action) => action.created_at,

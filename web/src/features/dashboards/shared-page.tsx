@@ -9,7 +9,6 @@ import { Button } from '@/components/button'
 import { TextField } from '@/components/field'
 import { Form } from '@/components/form'
 import { EmptyState, ErrorState, LoadingState } from '@/components/states'
-import { TimeAgo } from '@/components/time'
 import { type BreakdownColor, DashboardColors } from '@/features/insights/breakdown-colors'
 import { LossMark } from '@/features/insights/loss'
 import { ColorThemes, WithTheme } from '@/features/insights/themes'
@@ -21,7 +20,7 @@ import { insightName } from './names'
 import { TileResult } from './insight-tile'
 import { heightOf, placeTiles } from './layout'
 import { PlainTile } from './plain-tile'
-import { TileFrame, useWasSeen } from './tile'
+import { Freshness, TileFrame, useWasSeen } from './tile'
 
 const SharedRecording = lazy(() =>
   import('@/features/replay/shared-recording').then((module) => ({ default: module.SharedRecording })),
@@ -221,12 +220,12 @@ function SharedTile({ legend, detailed, token, pass, tile, insight, color, descr
         title={name}
         description={description}
         color={color}
-        footer={
+        heading={insight.import_loss ? <LossMark loss={insight.import_loss} /> : undefined}
+        aside={
           answer?.last_refresh && (
-            <p className="flex h-7 shrink-0 items-center gap-1 px-3 text-xs text-muted">
-              <LossMark loss={insight.import_loss} />
-              <TimeAgo value={answer.last_refresh} />
-            </p>
+            <span className="shrink-0 text-muted">
+              <Freshness at={answer.last_refresh} />
+            </span>
           )
         }
       >

@@ -16,7 +16,6 @@ import { clockOf, describeEarlier, describeResolved, resolveCompared, resolveRan
 import type { InsightDates } from './query'
 
 const UNITS = (Object.keys(DATE_UNITS) as DateUnit[]).map((value) => ({ value, label: `${DATE_UNITS[value]}s` }))
-const WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 /** What an insight without dates shows. */
 export const USUAL_RANGE: DateRange = { date_from: '-7d', date_to: null }
 

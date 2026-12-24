@@ -1,15 +1,14 @@
 import { type QueryClient, queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
-import { RefreshCw } from 'lucide-react'
+import { Link, type LinkProps } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
 
 import { explainQueryError } from '@/api/query'
 import { ApiError, environmentPath, request } from '@/api/request'
-import { IconButton } from '@/components/button'
 import { EmptyState, ErrorState, Skeleton } from '@/components/states'
-import { TimeAgo } from '@/components/time'
+import { formatRelative } from '@/lib/format'
 
 import type { TileFrameProps } from '../tile'
-import { TileFrame, useWasSeen } from '../tile'
+import { TileFrame, TileLoading, useWasSeen } from '../tile'
 import { widgetsKey } from './key'
 import type { TestUsers } from './settings'
 
@@ -20,7 +19,7 @@ export interface WidgetProps {
   name: string
   /** As they are stored. */
   settings: unknown
-  frame: Omit<TileFrameProps, 'children' | 'footer'>
+  frame: Omit<TileFrameProps, 'children' | 'aside' | 'refresh'>
 }
 
 /** Something that trying again does not change. */
@@ -66,8 +65,8 @@ export const leavesOutTests = async (client: QueryClient, teamId: number, own: T
 interface WidgetFrameProps<Data> extends WidgetProps {
   /** Gets the data. Runs once the tile is in sight, for each widget by itself. */
   load: (client: QueryClient, signal: AbortSignal) => Promise<Data>
-  /** The page with all of it. A function if it needs what was found. */
-  more: ReactNode | ((data: Data) => ReactNode)
+  /** The page with all of it, behind the title. A function if it needs what was found. */
+  more: LinkProps | ((data: Data) => LinkProps)
   children: (data: Data) => ReactNode
 }
 
@@ -84,24 +83,28 @@ export function WidgetFrame<Data>({ kind, teamId, name, settings, frame, load, m
     refetchOnWindowFocus: false,
   })
   const { data, error, isFetching } = widget
+  const link = typeof more !== 'function' ? more : data !== undefined && more(data)
   return (
     <div ref={ref} className="h-full">
       <TileFrame
         {...frame}
-        footer={
-          <div className="flex h-8 shrink-0 items-center gap-1 px-3 text-xs text-muted">
-            {isFetching ? (
-              <span role="status">Loading…</span>
-            ) : (
-              <>
-                {data !== undefined && <TimeAgo value={new Date(widget.dataUpdatedAt).toISOString()} />}
-                {!(error instanceof WidgetProblem) && (
-                  <IconButton size="sm" label={`Refresh ${name}`} icon={<RefreshCw size={12} aria-hidden />} onClick={() => void widget.refetch()} />
-                )}
-              </>
-            )}
-            <span className="ml-auto">{typeof more !== 'function' ? more : data !== undefined && more(data)}</span>
-          </div>
+        title={
+          link ? (
+            <Link {...link} className="hover:underline">
+              {frame.title}
+            </Link>
+          ) : (
+            frame.title
+          )
+        }
+        aside={isFetching && <TileLoading />}
+        refresh={
+          isFetching || error instanceof WidgetProblem
+            ? undefined
+            : {
+                label: `Refresh ${name}${data === undefined ? '' : ` (computed ${formatRelative(new Date(widget.dataUpdatedAt).toISOString())})`}`,
+                run: () => void widget.refetch(),
+              }
         }
       >
         {() =>

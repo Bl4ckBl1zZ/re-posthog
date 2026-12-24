@@ -1,14 +1,14 @@
 import { useIsFetching, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { RefreshCw } from 'lucide-react'
+import { ListFilter, TriangleAlert } from 'lucide-react'
 import { type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { cachedAnswer, describeRun, explainQueryError, type QueryNode, type QuerySpec, refreshQuery, useQueryRun } from '@/api/query'
 import { useCurrentProject } from '@/app/session'
 import { Banner } from '@/components/banner'
-import { Button, IconButton } from '@/components/button'
+import { Button } from '@/components/button'
 import { ErrorState, Skeleton } from '@/components/states'
-import { TimeAgo } from '@/components/time'
+import { Tooltip } from '@/components/tooltip'
 import { type Annotation, type ChartExports, ChartExportsSlot, type GoalLine } from '@/charts'
 import { useAlertLines } from '@/features/alerts/lines'
 import type { Annotation as Note } from '@/features/annotations/api'
@@ -20,6 +20,8 @@ import { InsightResult } from '@/features/insights/insight-result'
 import { useKeptActors } from '@/features/insights/kept-actors'
 import { LossMark } from '@/features/insights/loss'
 import { PersonsPanel } from '@/features/insights/persons-panel'
+import { describeDateRange } from '@/lib/date-range'
+import { formatRelative } from '@/lib/format'
 
 import { type DashboardFilters, type InsightAnswer, type Tile, toInsightAnswer } from './api'
 import { hidesLegend } from './display-options'
@@ -27,7 +29,7 @@ import { InsightInfo } from './insight-info'
 import { drawnQuery, innerQuery, insightName } from './names'
 import type { ResultFilter } from './result-filter'
 import { ResultMenu } from './result-menu'
-import { TileFrame, useWasSeen } from './tile'
+import { Freshness, TileFrame, TileLoading, useWasSeen } from './tile'
 import { tableOf, type TileTools } from './tile-tools'
 import { widgetsKey } from './widgets/key'
 import { zoomedDates } from './zoom'
@@ -77,6 +79,10 @@ export function InsightTile({ tile, spec, dashboard, isStoredFor, actions, movab
   const answer: InsightAnswer | null = run.data ? toInsightAnswer(run.data) : stored
   const name = insightName(insight)
   const { query: _, ...overrides } = spec
+  const { ignoreDashboardFilters: ignoresAll = false, ...own } = tile.filters_overrides ?? {}
+  const hasOwn = Object.values(own).some((value) => value !== null && value !== undefined)
+  // The dates of the dashboard stand at its top.
+  const ownDates = own.date_from != null || own.date_to != null
 
   const pick = (next: Actors) => {
     if (asked.current) asked.current.actors = next
@@ -120,11 +126,56 @@ export function InsightTile({ tile, spec, dashboard, isStoredFor, actions, movab
         marked={marked}
         onContextMenu={actions ? openMenu : undefined}
         description={tile.show_description ? insight.description : undefined}
+        heading={
+          ownDates || hasOwn || ignoresAll || insight.import_loss ? (
+            <>
+              {ownDates && <span>{describeDateRange({ date_from: own.date_from ?? null, date_to: own.date_to ?? null })}</span>}
+              {ownDates && answer?.last_refresh && <Freshness at={answer.last_refresh} />}
+              {hasOwn && (
+                <Tooltip content="Tile filters merge with those of the dashboard, and win where both say something.">
+                  <span tabIndex={0} className="flex items-center gap-1 rounded-sm text-warning">
+                    <TriangleAlert size={12} aria-hidden /> Tile filters applied
+                  </span>
+                </Tooltip>
+              )}
+              {ignoresAll && (
+                <Tooltip content="No filter of the dashboard counts for this insight. Those of the tile itself still do.">
+                  <span tabIndex={0} className="flex items-center gap-1 rounded-sm">
+                    <ListFilter size={12} aria-hidden /> Ignores dashboard filters
+                  </span>
+                </Tooltip>
+              )}
+              <LossMark loss={insight.import_loss} />
+            </>
+          ) : undefined
+        }
+        aside={
+          <>
+            {actions && (
+              <span data-no-export className="shrink-0">
+                <InsightInfo insight={insight} filters={spec.filtersOverride} computedAt={answer?.last_refresh ?? null} onChange={onDescribe} />
+              </span>
+            )}
+            {run.isRunning && (
+              <TileLoading text={describeRun(run)}>
+                <Button size="sm" variant="ghost" onClick={run.cancel}>
+                  Stop
+                </Button>
+              </TileLoading>
+            )}
+          </>
+        }
+        refresh={
+          run.isRunning
+            ? undefined
+            : { label: `Refresh ${name}${answer?.last_refresh ? ` (computed ${formatRelative(answer.last_refresh)})` : ''}`, run: run.refresh }
+        }
         actions={
-          <span data-no-export className="flex items-center">
-            {actions && <InsightInfo insight={insight} filters={spec.filtersOverride} onChange={onDescribe} />}
-            {actions?.(tools)}
-          </span>
+          actions && (
+            <span data-no-export className="flex items-center">
+              {actions(tools)}
+            </span>
+          )
         }
         title={
           <Link
@@ -136,27 +187,6 @@ export function InsightTile({ tile, spec, dashboard, isStoredFor, actions, movab
           >
             {name}
           </Link>
-        }
-        footer={
-          <div className="flex h-7 shrink-0 items-center gap-1 px-3 text-xs text-muted">
-            <LossMark loss={insight.import_loss} />
-            {run.isRunning ? (
-              <>
-                <span role="status">{describeRun(run)}</span>
-                <Button size="sm" variant="ghost" onClick={run.cancel}>
-                  Stop
-                </Button>
-              </>
-            ) : (
-              answer && (
-                <>
-                  <TimeAgo value={answer.last_refresh} />
-                  <IconButton size="sm" label={`Refresh ${name}`} icon={<RefreshCw size={12} aria-hidden />} onClick={run.refresh} />
-                </>
-              )
-            )}
-            {Object.keys(tile.filters_overrides ?? {}).length > 0 && <span className="ml-auto">Own filters</span>}
-          </div>
         }
       >
         {(height) => (

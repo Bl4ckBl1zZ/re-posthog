@@ -23,6 +23,8 @@ export interface Preferences {
   autoplay: Direction | null
   hideViewed: HideViewed
   isMuted: boolean
+  /** The controls lie over the recording, and only show while the mouse is there. */
+  floats: boolean
   /** In the list. */
   listClock: Clock
   /** In the player and the inspector. */
@@ -54,6 +56,7 @@ const USUAL: Preferences = {
   autoplay: 'older',
   hideViewed: null,
   isMuted: false,
+  floats: false,
   listClock: 'relative',
   clock: 'relative',
   isListOpen: true,

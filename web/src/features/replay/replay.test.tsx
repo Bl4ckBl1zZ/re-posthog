@@ -32,6 +32,21 @@ test('the list and the player are on one page, and a click changes the player', 
   await waitFor(() => expect(router.state.location.search).toMatchObject({ sessionRecordingId: 'session-2' }))
 })
 
+test('the controls of the player can lie over the recording', async () => {
+  const { user } = renderApp(base)
+  const player = await screen.findByRole('region', { name: 'Player' })
+  expect(player.querySelector('[data-floats]')).toBeNull()
+  // With one window there is nothing to choose, and the box says so.
+  expect(screen.getByTitle('There is only one window')).toBeTruthy()
+  await user.click(within(player).getByRole('button', { name: 'More actions' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Float controls over recording' }))
+  expect(player.querySelector('[data-floats]')).not.toBeNull()
+  expect(preferences().floats).toBe(true)
+  await user.click(within(player).getByRole('button', { name: 'More actions' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Pin controls below recording' }))
+  expect(player.querySelector('[data-floats]')).toBeNull()
+})
+
 test('the first recording opens by itself, with short visits hidden', async () => {
   const { world, router } = renderApp(base)
   await waitFor(() => expect(world.requests.some(({ path }) => path.endsWith('/session-0/blocks'))).toBe(true))

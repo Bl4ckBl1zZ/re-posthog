@@ -4,6 +4,7 @@ import { Copy, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 
 import { useCurrentProject } from '@/app/session'
+import { Author } from '@/components/author'
 import { Banner } from '@/components/banner'
 import { LinkButton } from '@/components/button'
 import { Input } from '@/components/field'
@@ -65,9 +66,9 @@ export function SharedMetrics() {
       header: 'Created by',
       belowOnPhone: true,
       sortValue: ({ created_by: person }) => person && nameOf(person),
-      cell: ({ created_by: person }) => person && nameOf(person),
+      cell: ({ created_by }) => <Author of={created_by} />,
     },
-    { id: 'created_at', header: 'Created', belowOnPhone: true, sortValue: (row) => row.created_at, cell: (row) => <TimeAgo value={row.created_at} /> },
+    { id: 'created_at', header: 'Created', align: 'right', belowOnPhone: true, sortValue: (row) => row.created_at, cell: (row) => <TimeAgo value={row.created_at} /> },
   ]
   const label = (name: string) => (
     <b aria-hidden className="text-xs font-semibold">

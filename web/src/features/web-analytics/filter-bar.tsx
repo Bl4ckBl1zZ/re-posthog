@@ -40,6 +40,8 @@ interface WebFilterBarProps {
 export function WebFilterBar({ parts = ['reload', 'compare', 'filters', 'goal', 'presets', 'sort'], children }: WebFilterBarProps) {
   const has = (part: Part) => parts.includes(part)
   const { search, change } = useWebState()
+  /** On a phone, the row of buttons is behind one. */
+  const [isOpen, setOpen] = useState(false)
   return (
     <div className="z-10 -mx-1 mb-4 flex flex-wrap items-center justify-between gap-2 bg-page px-1 py-2 md:sticky md:top-12">
       <div className="flex min-w-0 grow flex-wrap items-center gap-2">
@@ -60,8 +62,11 @@ export function WebFilterBar({ parts = ['reload', 'compare', 'filters', 'goal', 
           />
         )}
         {children}
+        <span className="ml-auto sm:hidden">
+          <IconButton variant="secondary" label={isOpen ? 'Hide filters' : 'Show filters'} aria-expanded={isOpen} icon={<ListFilter size={14} aria-hidden />} onClick={() => setOpen(!isOpen)} />
+        </span>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className={cx('flex flex-wrap items-center gap-2', !isOpen && 'max-sm:hidden')}>
         <ShareButton />
         {has('percentile') && <PercentilePicker />}
         {has('presets') && <Presets />}
