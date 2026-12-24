@@ -102,9 +102,10 @@ in 10 s, each tried 4 times as posthog-node does, none was lost with the app awa
 close to what one can expect: by calculation, losses begin at about 9 s. With the limit of 500, as in v0.1.0 and the first v0.1.1 (f542c19f), 0, 1 and 34 were
 lost in three runs with 4 s. **Over IPv6, each address counts for itself,** and one machine often has very many: it can use up the 4,000 alone.
 This was so before too. The firewall of the provider can close IPv6 if you do not need it. A request that waits takes about 0.1 MB
-of Traefik's memory, and is given up after about 10 s. **That holds while the DNS of the server answers:** Traefik asks for the
-container by name, and if each of its 29 tries hangs, a request can wait for minutes, until the client gives up. 5,400 slow connections of nine
-addresses took Traefik 3.6.7 to 1 GB, the limit of the test, and others waited up to 8 s; 3.8.0 took 0.8 GB and 3 s. Both went on. Large bodies stay with the sender. A request is only tried again
+of Traefik's memory, and is given up after about 10 s (measured: 8.9 to 11.1 s). **That holds while the DNS of the server answers:** Traefik asks for the
+container by name, and if each of its 29 tries hangs, a request can wait for minutes, until the client gives up. **In an attack
+Traefik can need 1 GB or more, so give it no smaller limit:** with 5,400 slow connections of nine addresses, 3.6.7 stood at 1 GB, the limit of the test,
+and others waited up to 7.8 s; with 3.8.0 it was 0.8 GB and 2.7 s. Both went on, and were normal afterwards. Large bodies stay with the sender. A request is only tried again
 while no connection to the app was made, so nothing arrives twice. Do not add `retry.status` to the labels: Traefik
 then takes the memory for the largest body for every request, also a small one.
 
