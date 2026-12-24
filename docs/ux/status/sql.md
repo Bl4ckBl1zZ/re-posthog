@@ -23,7 +23,7 @@ The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run
 | 92, address | done | Text, insight, tab and filters are behind the `#`, as in PostHog. It replaces the entry in the history of the browser, so "back" leaves the page and does not undo a change |
 | 93, links never run, mistakes can be clicked | - | "Better here". Kept |
 | 94, views, sources, endpoints | not | A product of its own that waits for the owner. No buttons that lead nowhere |
-| 95, looks | partly | All kinds of charts, swapped rows and columns, pinned columns, and with the charts of `insights` the looks of axes, values, bars, goal lines, totals and pies, and annotations. What nobody chose is as in PostHog. Little is missing, see below |
+| 95, looks | done | All kinds of charts, swapped rows and columns, pinned columns, and with the charts of `insights` the looks of axes, values, bars, goal lines, totals and pies, and annotations. What nobody chose is as in PostHog. What still differs stands below |
 
 Added on request of `shell`: a saved insight that is open here is among the recent things. `sql?new=true` opens an empty tab, and
 `data-management/variables?new=true` the dialog for a new variable. "New variable" on that page still leads to the page for one, as in PostHog. The editor has
@@ -37,13 +37,13 @@ bars with a gap of 20 %, no values at bars, and no legend except at a bar of sha
 which PostHog stores at that moment; one that is saved without that setting has values. Axes of horizontal bars, box plots and scatter plots have their settings.
 
 **`charts/` needs [sql-charts.patch](sql-charts.patch), after `ux/insights` is merged: `git apply docs/ux/status/sql-charts.patch`.** Without it, `sql-chart.tsx` does not compile.
-It changes `PieChart.tsx` (`inside`: text on the slices) and `BarChart.tsx` (`axes`, `barGap`, `showValues`, `valueLook`). Other pages see no difference, since all of it is optional.
+It changes `PieChart.tsx` (`inside`: text on the slices) and `BarChart.tsx` (`showValues`; `axes`, `barGap` and `valueLook` went to `FlatBars.tsx` in v0.2.2). Other pages see no difference, since all of it is optional.
 `pieExtras` of `features/insights/sql-extras.ts` is not used any more.
 
 Grid lines of the second axis: PostHog has the switch but draws only those of the first axis, and so do we.
 
-Missing of 95: horizontal bars have no goal lines and no form of dates, and several columns are bars below each other with a name each, not groups. Bars with a
-colour for each category ignore the settings of the axes. A pie puts more than eight parts together, and its largest part is first. Lines without a legend have their names at the end if there is room.
+Horizontal bars are drawn by `sql/charts/FlatBars.tsx`: groups for several columns, goal lines, forms of dates. A pie has all parts in the order of the query, as in PostHog.
+Still different: bars with a colour for each category ignore the settings of the axes. Lines without a legend have their names at the end if there is room.
 
 ## Compared with PostHog's layout
 

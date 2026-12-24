@@ -4,6 +4,7 @@ import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { useCurrentProject } from '@/app/session'
+import { Author } from '@/components/author'
 import { Badge } from '@/components/badge'
 import { Button, IconButton } from '@/components/button'
 import { CopyButton } from '@/components/code-block'
@@ -74,7 +75,7 @@ export function Invites() {
       header: 'Created by',
       belowOnPhone: true,
       sortValue: ({ created_by }) => (created_by ? displayName(created_by) : null),
-      cell: ({ created_by }) => (created_by ? displayName(created_by) : <span className="text-muted">–</span>),
+      cell: ({ created_by }) => <Author of={created_by} />,
     },
     {
       id: 'created',

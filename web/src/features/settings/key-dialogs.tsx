@@ -124,9 +124,9 @@ export function KeyDialog({ kind, saved, save, onSaved, onClose }: KeyDialogProp
     change.mutate({
       label: label.trim(),
       scopes,
+      ...(at !== undefined && { expires_at: at }),
       ...(isPersonal && {
         description: description.trim(),
-        ...(at !== undefined && { expires_at: at }),
         scoped_teams: limit === 'teams' ? teams.map(Number) : null,
         scoped_organizations: limit === 'organizations' ? organizations : null,
       }),
@@ -181,47 +181,45 @@ export function KeyDialog({ kind, saved, save, onSaved, onClose }: KeyDialogProp
             />
           </Field>
         )}
+        <Field
+          label="Expiration"
+          name="expires_at"
+          hint={at === undefined ? undefined : at === null ? 'The key keeps working until you delete it.' : `The key stops working on ${formatDateTime(at)}.`}
+        >
+          <Select options={expiryOptions(saved?.expires_at)} value={expiry} onChange={setExpiry} />
+        </Field>
         {isPersonal && (
-          <>
-            <Field
-              label="Expiration"
-              name="expires_at"
-              hint={at === undefined ? undefined : at === null ? 'The key keeps working until you delete it.' : `The key stops working on ${formatDateTime(at)}.`}
-            >
-              <Select options={expiryOptions(saved?.expires_at)} value={expiry} onChange={setExpiry} />
-            </Field>
-            <div className="flex flex-col gap-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-medium">Organisation & project access</span>
-                <Segmented label="Organisation & project access" options={LIMITS} value={limit} onChange={setLimit} />
-              </div>
-              {limit === 'all' && <p className="text-muted">This will allow access to all organisations and projects you’re in.</p>}
-              {limit === 'organizations' && (
-                <>
-                  <p className="text-muted">This will only allow access to selected organisations and all projects within them.</p>
-                  <MultiCombobox
-                    aria-label="Organisations"
-                    placeholder="Select organisations…"
-                    options={me.organizations.map(({ id, name }) => ({ value: id, label: name }))}
-                    values={organizations}
-                    onChange={setOrganizations}
-                  />
-                </>
-              )}
-              {limit === 'teams' && (
-                <>
-                  <p className="text-muted">This will only allow access to selected projects.</p>
-                  <MultiCombobox
-                    aria-label="Projects"
-                    placeholder="Select projects…"
-                    options={places.map(({ id, label: name }) => ({ value: String(id), label: name }))}
-                    values={teams}
-                    onChange={setTeams}
-                  />
-                </>
-              )}
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium">Organisation & project access</span>
+              <Segmented label="Organisation & project access" options={LIMITS} value={limit} onChange={setLimit} />
             </div>
-          </>
+            {limit === 'all' && <p className="text-muted">This will allow access to all organisations and projects you’re in.</p>}
+            {limit === 'organizations' && (
+              <>
+                <p className="text-muted">This will only allow access to selected organisations and all projects within them.</p>
+                <MultiCombobox
+                  aria-label="Organisations"
+                  placeholder="Select organisations…"
+                  options={me.organizations.map(({ id, name }) => ({ value: id, label: name }))}
+                  values={organizations}
+                  onChange={setOrganizations}
+                />
+              </>
+            )}
+            {limit === 'teams' && (
+              <>
+                <p className="text-muted">This will only allow access to selected projects.</p>
+                <MultiCombobox
+                  aria-label="Projects"
+                  placeholder="Select projects…"
+                  options={places.map(({ id, label: name }) => ({ value: String(id), label: name }))}
+                  values={teams}
+                  onChange={setTeams}
+                />
+              </>
+            )}
+          </div>
         )}
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2">
@@ -307,18 +305,16 @@ export function KeyReadyDialog({ kind, apiKey, old, onClose }: { kind: KeyKind; 
 
 interface RollDialogProps {
   apiKey: ApiKey
-  /** Undefined for a key that cannot expire. */
   roll: (expires_at: string | null | undefined) => Promise<ApiKey>
-  hasExpiry: boolean
   onRolled: (key: ApiKey) => Promise<unknown>
   onClose: () => void
 }
 
 /** A new value for the same key. */
-export function RollDialog({ apiKey, roll, hasExpiry, onRolled, onClose }: RollDialogProps) {
+export function RollDialog({ apiKey, roll, onRolled, onClose }: RollDialogProps) {
   const [expiry, setExpiry] = useState<Expiry>(apiKey.expires_at ? '30' : 'never')
   const change = useMutation({
-    mutationFn: () => roll(hasExpiry ? expiresAt(expiry) : undefined),
+    mutationFn: () => roll(expiresAt(expiry)),
     gcTime: 0,
     onSuccess: onRolled,
   })
@@ -332,11 +328,9 @@ export function RollDialog({ apiKey, roll, hasExpiry, onRolled, onClose }: RollD
       description="This will generate a new key. The old key will immediately stop working."
     >
       <div className="flex flex-col gap-4">
-        {hasExpiry && (
-          <Field label="New key expires">
-            <Select options={EXPIRIES} value={expiry} onChange={setExpiry} />
-          </Field>
-        )}
+        <Field label="New key expires">
+          <Select options={EXPIRIES} value={expiry} onChange={setExpiry} />
+        </Field>
         {change.error && <Banner tone="danger">{change.error.message}</Banner>}
         <DialogActions>
           <Button onClick={onClose} disabled={change.isPending}>

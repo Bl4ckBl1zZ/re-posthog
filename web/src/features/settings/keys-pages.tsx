@@ -4,6 +4,7 @@ import { type ReactNode, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { useCurrentProject, useMe } from '@/app/session'
+import { Author } from '@/components/author'
 import { Badge } from '@/components/badge'
 import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
@@ -82,7 +83,7 @@ export function ServerKeysPage() {
             list={(signal) => listServerKeys(team.id, signal)}
             create={(body) => createServerKey(team.id, body)}
             update={(id, body) => updateServerKey(team.id, id, body)}
-            roll={(id) => rollServerKey(team.id, id)}
+            roll={(id, expires_at) => rollServerKey(team.id, id, expires_at)}
             remove={(id) => deleteServerKey(team.id, id)}
           />
         ) : (
@@ -145,7 +146,7 @@ function Keys({ kind, queryKey, list, create, update, roll, remove, blocked }: K
         </span>
       ),
     },
-    ...(isPersonal ? [{ id: 'status', belowOnPhone: true, header: 'Status', cell: (key: ApiKey) => <Status apiKey={key} blocked={blocked} /> }] : []),
+    { id: 'status', belowOnPhone: true, header: 'Status', cell: (key) => <Status apiKey={key} blocked={blocked} /> },
     { id: 'mask', belowOnPhone: true, header: 'Secret key', cell: (key) => <code className="font-mono text-xs">{key.mask_value}</code> },
     {
       id: 'scopes',
@@ -161,17 +162,21 @@ function Keys({ kind, queryKey, list, create, update, roll, remove, blocked }: K
             header: 'Org & project access',
             cell: (key: ApiKey) => <Places apiKey={key} onMore={() => edit(key)} />,
           },
-          {
-            id: 'expires',
-            belowOnPhone: true,
-            header: 'Expires',
-            // Those that never end come last.
-            sortValue: (key: ApiKey) => key.expires_at,
-            cell: (key: ApiKey) =>
-              key.expires_at ? <span className="whitespace-nowrap">{formatDateTime(key.expires_at)}</span> : <span className="text-muted">Never</span>,
-          },
         ]
       : []),
+    {
+      id: 'expires',
+      belowOnPhone: true,
+      header: 'Expires',
+      // Those that never end come last.
+      sortValue: (key) => key.expires_at,
+      cell: (key) =>
+        key.expires_at ? <span className="whitespace-nowrap">{formatDateTime(key.expires_at)}</span> : <span className="text-muted">Never</span>,
+    },
+    // Personal ones are all of the same person.
+    ...(isPersonal
+      ? []
+      : [{ id: 'author', belowOnPhone: true, header: 'Created by', cell: (key: ApiKey) => <Author of={key.created_by} />, sortValue: (key: ApiKey) => key.created_by?.name }]),
     {
       id: 'used',
       belowOnPhone: true,
@@ -186,6 +191,17 @@ function Keys({ kind, queryKey, list, create, update, roll, remove, blocked }: K
       cell: (key) => <TimeAgo value={key.created_at} />,
       sortValue: (key) => key.created_at,
     },
+    ...(isPersonal
+      ? []
+      : [
+          {
+            id: 'rolled',
+            belowOnPhone: true,
+            header: 'Last rolled',
+            cell: (key: ApiKey) => <TimeAgo value={key.last_rolled_at} />,
+            sortValue: (key: ApiKey) => key.last_rolled_at,
+          },
+        ]),
     {
       id: 'actions',
       header: 'Actions',
@@ -255,7 +271,6 @@ function Keys({ kind, queryKey, list, create, update, roll, remove, blocked }: K
       {open?.dialog === 'roll' && (
         <RollDialog
           apiKey={open.apiKey}
-          hasExpiry={isPersonal}
           roll={(expires_at) => roll(open.apiKey.id, expires_at)}
           onRolled={(apiKey) => {
             setOpen({ dialog: 'ready', apiKey, old: open.apiKey.mask_value })

@@ -3,14 +3,18 @@ import { getRouteApi } from '@tanstack/react-router'
 import { ChevronsDownUp, ChevronsUpDown, Download } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 
+import { explainQueryError } from '@/api/query'
 import { useCurrentProject } from '@/app/session'
+import { saveXlsx } from '@/charts/core/save-rows'
 import { Badge } from '@/components/badge'
 import { Button } from '@/components/button'
 import { MultiCombobox } from '@/components/combobox'
 import { DateRangePicker } from '@/components/date-range-picker'
 import { Input } from '@/components/field'
+import { Menu, MenuItems } from '@/components/menu'
 import { Select } from '@/components/select'
 import { EmptyState } from '@/components/states'
+import { toast } from '@/components/toast'
 import { displayName } from '@/features/auth/api'
 import { type Activity, type ActivityFilters, organizationActivityPath, projectActivityPath } from '@/features/discussion/api'
 import { ActivityList, useActivity } from '@/features/discussion/history'
@@ -18,7 +22,7 @@ import { ACTIVITY_OPTIONS, KIND_OPTIONS } from '@/features/discussion/sentences'
 import { download } from '@/lib/download'
 
 import { type ActivitySearch, countMore, hasFilters, listIn, toFilters, toList } from './activity-search'
-import { membersQuery } from './api'
+import { fetchActivityRows, membersQuery } from './api'
 import { Segmented } from './segmented'
 import { Setting, SettingsPage } from './setting'
 
@@ -45,6 +49,18 @@ export function ActivityPage() {
   const pages = useActivity(path, filters)
   const change = (part: Partial<ActivitySearch>) => void navigate({ search: (before) => ({ ...before, ...part }), replace: true })
   const clear = () => void navigate({ search: { view: search.view }, replace: true })
+
+  const [isSaving, setSaving] = useState(false)
+  const saveExcel = async () => {
+    setSaving(true)
+    try {
+      const [titles = [], ...rows] = await fetchActivityRows(exportOf(path, filters))
+      saveXlsx('Activity logs', titles, rows)
+    } catch (error) {
+      toast.error('Could not export', explainQueryError(error as Error).detail)
+    }
+    setSaving(false)
+  }
 
   const placeOf = ({ team_id, scope, item_id }: Activity) => {
     const id = scope === 'Project' ? Number(item_id) : organization.teams.find((one) => one.id === team_id)?.project_id
@@ -75,9 +91,21 @@ export function ActivityPage() {
           )}
           <div className="rounded-md border border-line bg-surface p-4">
             <div className="flex justify-end gap-2">
-              <Button size="sm" icon={<Download size={14} aria-hidden />} onClick={() => download(exportOf(path, filters))}>
-                Export as CSV
-              </Button>
+              <Menu
+                align="end"
+                trigger={
+                  <Button size="sm" loading={isSaving} icon={<Download size={14} aria-hidden />}>
+                    Export
+                  </Button>
+                }
+              >
+                <MenuItems
+                  items={[
+                    { label: 'CSV', onSelect: () => download(exportOf(path, filters)) },
+                    { label: 'XLSX', onSelect: () => void saveExcel() },
+                  ]}
+                />
+              </Menu>
               <Button size="sm" onClick={clear} disabledReason={isFiltered ? undefined : 'No active filters'}>
                 Clear all
               </Button>

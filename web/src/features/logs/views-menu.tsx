@@ -4,6 +4,7 @@ import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { useTeamId } from '@/app/session'
+import { Author } from '@/components/author'
 import { Button, IconButton } from '@/components/button'
 import { ConfirmDialog, Dialog, DialogActions } from '@/components/dialog'
 import { TextField } from '@/components/field'
@@ -70,7 +71,7 @@ export function SavedViews({ product, current, summarize, onOpen }: ViewKind) {
         return <span className="line-clamp-2 text-xs text-muted">{words === null ? 'Has filters that cannot be shown here' : words.join(' · ')}</span>
       },
     },
-    { id: 'by', header: 'Created by', belowOnPhone: true, cell: ({ created_by: by }) => by && (by.first_name || by.email) },
+    { id: 'by', header: 'Created by', belowOnPhone: true, cell: ({ created_by }) => <Author of={created_by} /> },
     { id: 'at', header: 'Created', belowOnPhone: true, sortValue: ({ created_at }) => created_at, cell: ({ created_at }) => <TimeAgo value={created_at} /> },
     {
       id: 'actions',

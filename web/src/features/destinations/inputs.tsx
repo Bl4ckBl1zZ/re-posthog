@@ -89,13 +89,15 @@ export function toInputs(fields: readonly TemplateInput[], texts: Texts, saved: 
 
 interface InputFieldProps {
   field: TemplateInput
+  /** Where it is in what is sent, for errors of the server. */
+  path?: string
   text: string
   onChange: (text: string) => void
   isSavedSecret: boolean
   error: string | undefined
 }
 
-function InputField({ field, text, onChange, isSavedSecret, error }: InputFieldProps) {
+export function InputField({ field, path = 'inputs', text, onChange, isSavedSecret, error }: InputFieldProps) {
   const lines = field.type === 'dictionary' ? 'One per line, as Name: value.' : ''
   const hint = [field.description, lines].filter(Boolean).join(' ')
   const placeholder = isSavedSecret ? 'Saved. Type to replace it.' : undefined
@@ -103,7 +105,7 @@ function InputField({ field, text, onChange, isSavedSecret, error }: InputFieldP
   return (
     <Field
       label={field.required ? field.label : `${field.label} (optional)`}
-      name={`inputs.${field.key}`}
+      name={`${path}.${field.key}`}
       {...(hint !== '' && { hint })}
       error={error}
     >

@@ -215,7 +215,13 @@ export function unitOf({ date_from: from, date_to: to }: DateRange): 'hour' | 'd
   return isShort ? 'hour' : 'day'
 }
 
-/** A press on a bar leaves only that hour or day in the list. */
+/** From the start of one bar to the end of another. The end is part of the time. */
+export function spanOf(first: string, last: string, interval: 'hour' | 'day'): [from: string, to: string] {
+  const [from, to] = [first.replace(' ', 'T'), last.replace(' ', 'T')]
+  return [from, interval === 'day' ? to : new Date(Date.parse(`${to}Z`) + 3_599_000).toISOString().slice(0, 19)]
+}
+
+/** A press on a bar leaves only that hour or day in the list, and dragging over several leaves those. */
 function OverTime({ id, range, onPick }: { id: string; range: DateRange; onPick: (from: string, to: string) => void }) {
   const { team } = useCurrentProject()
   const interval = unitOf(range)
@@ -234,12 +240,9 @@ function OverTime({ id, range, onPick }: { id: string; range: DateRange; onPick:
         display="bar"
         stacked
         onPointClick={({ day }) => {
-          if (day === null) return
-          const start = day.replace(' ', 'T')
-          // The end is part of the time.
-          const end = interval === 'day' ? start : new Date(Date.parse(`${start}Z`) + 3_599_000).toISOString().slice(0, 19)
-          onPick(start, end)
+          if (day !== null) onPick(...spanOf(day, day, interval))
         }}
+        onZoom={(first, last) => onPick(...spanOf(first, last, interval))}
       />
     </div>
   )

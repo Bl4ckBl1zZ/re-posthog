@@ -1,9 +1,12 @@
 import { Tabs as Base } from '@base-ui/react/tabs'
+import { Info } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 export interface Tab<T extends string> {
   value: T
   label: ReactNode
+  /** What is in it, for those who point at it. */
+  about?: string
   content: ReactNode
 }
 
@@ -26,9 +29,17 @@ export function Tabs<T extends string>({ tabs, value, onChange, label }: TabsPro
           <Base.Tab
             key={tab.value}
             value={tab.value}
+            title={tab.about}
             className="-mb-px h-10 shrink-0 border-b-2 border-transparent font-medium text-muted outline-offset-[-2px] hover:text-text data-active:border-accent data-active:text-accent"
           >
-            {tab.label}
+            {tab.about === undefined ? (
+              tab.label
+            ) : (
+              <span className="inline-flex items-center gap-1">
+                {tab.label}
+                <Info size={14} aria-hidden />
+              </span>
+            )}
           </Base.Tab>
         ))}
       </Base.List>

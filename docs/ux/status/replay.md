@@ -2,7 +2,7 @@
 
 The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run showed is in the report of the round; what is not fully done stands in [LEFT.md](../LEFT.md), and differences that stay in [differences.md](../../differences.md).
 
-45 entries: 39 done, 2 partly, 4 not.
+45 entries: 40 done, 1 partly, 4 not.
 
 ## Entries
 
@@ -16,7 +16,7 @@ The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run
 | 6 | Short ones hidden | done | More than 5 seconds of use. "0" shows all |
 | 7 | One search for every filter | done | `TaxonomicPicker` |
 | 8 | Match any | done | Dates, length, person and the choice for test users always count |
-| 9 | More kinds of filter | partly | Events with their own properties, actions, visited page, level, clicks, keys, web or mobile, with comments, text of a comment. **Not by mouse activity** |
+| 9 | More kinds of filter | done | Events with their own properties, actions, visited page, level, clicks, keys, mouse activity, web or mobile, with comments, text of a comment |
 | 10 | More in each row | done | Browser, device, system, country, clicks, keys, errors, live, "Up next" |
 | 11 | Bulk actions | done | Collection, watched or not (with undo), delete; Shift for a range |
 | 12 | Reload | done | |

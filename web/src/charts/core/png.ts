@@ -35,6 +35,7 @@ function svgImage(svg: SVGSVGElement, box: DOMRect): Draw {
     const style = getComputedStyle(element)
     to[index]!.setAttribute('style', SVG_STYLES.map((name) => `${name}:${style.getPropertyValue(name)}`).join(';'))
   })
+  for (const element of copy.querySelectorAll('[data-no-export]')) element.remove()
   copy.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
   copy.setAttribute('width', String(box.width))
   copy.setAttribute('height', String(box.height))

@@ -385,12 +385,23 @@ interface TracePage {
 
 const DAY = 86_400_000
 
+const daysAround = (at: string | null) => {
+  const time = at === null ? NaN : Date.parse(at)
+  return Number.isNaN(time) ? null : { date_from: new Date(time - DAY).toISOString(), date_to: new Date(time + DAY).toISOString() }
+}
+
+/** Only the first spans of a trace, for a look at several traces together. */
+export const traceStartQuery = (teamId: number, traceId: string, at: string) => {
+  const dateRange = daysAround(at)
+  return queryOptions({
+    queryKey: ['traces', teamId, 'start', traceId.toUpperCase(), dateRange],
+    queryFn: ({ signal }) => post<TracePage>(teamId, `tracing/spans/trace/${traceId}/`, { offset: 0, ...(dateRange && { dateRange }) }, signal),
+  })
+}
+
 /** `at` is a time near the trace, which spares the server a search through all days. */
 export const traceQuery = (teamId: number, traceId: string, at: string | null = null) => {
-  const time = at === null ? NaN : Date.parse(at)
-  const dateRange = Number.isNaN(time)
-    ? null
-    : { date_from: new Date(time - DAY).toISOString(), date_to: new Date(time + DAY).toISOString() }
+  const dateRange = daysAround(at)
   return infiniteQueryOptions({
     queryKey: ['traces', teamId, 'one', traceId.toUpperCase(), dateRange],
     queryFn: ({ pageParam, signal }) =>

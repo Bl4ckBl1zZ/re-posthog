@@ -1,4 +1,5 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { EditorView } from '@codemirror/view'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, test, vi } from 'vitest'
 
 import { LOSS_TEXT } from '@/features/insights/loss'
@@ -269,9 +270,12 @@ test('adds an insight and a text', async () => {
   await user.click(await screen.findByRole('button', { name: 'Add' }))
   await user.click(await screen.findByRole('menuitem', { name: 'Text' }))
   const dialog = await screen.findByRole('dialog', { name: 'Add text' })
-  await user.type(within(dialog).getByRole('textbox', { name: 'Text' }), '# Goals')
-  // What it looks like is there before it is saved.
-  expect(within(dialog).getByRole('heading', { name: 'Goals' })).toBeTruthy()
+  // The box shows the form of the text, and what is stored has the signs.
+  const box = await within(dialog).findByRole('textbox', { name: 'Text' })
+  const view = EditorView.findFromDOM(box)
+  act(() => view?.dispatch({ changes: { from: 0, insert: '# Goals\n' }, selection: { anchor: 8 } }))
+  expect(box.querySelector('.cm-heading-1')?.textContent).toBe('Goals')
+  act(() => view?.dispatch({ changes: { from: 7, to: 8 } }))
   await user.click(within(dialog).getByRole('button', { name: 'Add text' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   expect(await heading('Goals', 2)).toBeTruthy()
@@ -350,6 +354,12 @@ test('a tile is duplicated, renamed and gets filters of its own', async () => {
   await user.click(within(dialog).getByRole('switch', { name: /dashboard/ }))
   await user.click(within(dialog).getByRole('button', { name: 'Save' }))
   await waitFor(() => expect(sent(world, 'PATCH', PATCHED).at(-1)).toMatchObject({ tiles: [{ id: 102, filters_overrides: { ignoreDashboardFilters: true } }] }))
+  // The head says so, above the title.
+  await screen.findByText('Ignores dashboard filters')
+  // The numbers are calculated again from the head, and have no line of their own below the chart.
+  const before = sent(world, 'POST', '/api/environments/1/query/').length
+  await user.click(await screen.findByRole('button', { name: /^Refresh Visitors/ }))
+  await waitFor(() => expect(sent(world, 'POST', '/api/environments/1/query/').length).toBeGreaterThan(before))
 })
 
 test('an insight is deleted from its tile, and comes back', async () => {
@@ -571,7 +581,9 @@ test('the home page has the main dashboard and what was used last, and each pers
   const { user, world } = renderApp('/project/1/home')
   await heading('Home')
   await heading('Shop overview', 2)
-  expect(screen.getByRole('link', { name: /Sign-ups/ })).toBeTruthy()
+  expect(within(screen.getByRole('region', { name: 'Recents' })).getByRole('link', { name: /Sign-ups/ })).toBeTruthy()
+  expect(screen.getByText(/^Hello /)).toBeTruthy()
+  expect(screen.getByRole('link', { name: /Where do people drop out/ }).getAttribute('href')).toBe('/project/1/insights/new?type=FUNNELS')
   await user.click(screen.getByRole('button', { name: 'Change dashboard' }))
   await user.click(await screen.findByRole('menuitem', { name: 'Show none' }))
   await user.click(await screen.findByRole('button', { name: 'Choose a dashboard' }))
@@ -582,6 +594,17 @@ test('the home page has the main dashboard and what was used last, and each pers
   expect(sent(world, 'PATCH', HOME)).toEqual([{ primary_dashboard: null }, { primary_dashboard: 2 }])
   // That of the project is as it was.
   expect(dashboards(world).home).toBe(1)
+})
+
+test('the box of the home page searches where one is', async () => {
+  const { user, router } = renderApp('/project/1/home')
+  const box = await screen.findByPlaceholderText('What are you looking for?')
+  // Nothing hangs below it before something is typed.
+  expect(screen.queryByRole('option')).toBeNull()
+  await user.type(box, 'market')
+  await user.click(await screen.findByRole('option', { name: 'Marketing' }))
+  await heading('Marketing')
+  expect(router.state.location.pathname).toBe('/project/1/dashboard/2')
 })
 
 test('addresses of PostHog and unknown dashboards', async () => {

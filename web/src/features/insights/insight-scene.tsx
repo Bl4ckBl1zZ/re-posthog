@@ -38,6 +38,7 @@ import { AddToDashboard } from './add-to-dashboard'
 import { createInsight, type Insight, type InsightChanges, insightQuery, updateInsight } from './api'
 import { MoreValues } from './breakdown-editor'
 import { Correlation } from './correlation'
+import { leftOut } from './dates'
 import { DisplayConfig } from './display-config'
 import { keepDraft, useDraft } from './draft'
 import { QueryEditor } from './editor'
@@ -493,8 +494,8 @@ export function InsightScene({ insight, isEditing, start: wanted, q, forDashboar
         <EditorShell editor={editor}>
           <section aria-label="Result" className="min-w-0 rounded-lg border border-line bg-surface">
             {isInsightQuery(source) && <DisplayConfig {...editorProps} query={source} isPinned={isPinned} onPin={setPinned} />}
-            <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 pt-2 text-xs text-muted">
-              <span className="flex items-center gap-1">
+            <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-line px-4 py-1 text-xs text-muted">
+              <span className="flex flex-wrap items-center gap-1">
                 {run.data && !run.isRunning && !run.isOutdated && (
                   <>
                     <span>
@@ -506,6 +507,7 @@ export function InsightScene({ insight, isEditing, start: wanted, q, forDashboar
                     </Button>
                   </>
                 )}
+                {isInsightQuery(source) && leftOut(source.dateRange).map((note) => <span key={note}>• {note}</span>)}
                 {!isEditing && isQueryChanged && (
                   <Button size="sm" variant="ghost" title="Shows the insight as it is saved" onClick={() => setDraft(null)}>
                     Reset
@@ -524,7 +526,7 @@ export function InsightScene({ insight, isEditing, start: wanted, q, forDashboar
             </div>
             <QueryView run={run} quiet minHeight="26rem" idle={<EmptyState title="Nothing to calculate yet">{isInsightQuery(settled) && whatIsMissing(settled)}</EmptyState>}>
               {(answer) => (
-                <div className="px-4 pt-2 pb-4">
+                <div className="px-4 pt-3 pb-4">
                   <ChartCaution value={insight?.import_loss ? LOSS_TEXT : null}>
                     <ChartExportsSlot value={chart}>
                       <InsightResult

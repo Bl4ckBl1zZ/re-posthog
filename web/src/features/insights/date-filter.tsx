@@ -12,11 +12,10 @@ import { Tooltip } from '@/components/tooltip'
 import { cx } from '@/lib/cx'
 import { DATE_PRESETS, DATE_UNITS, type DateRange, type DateUnit, describeDateRange, isAbsoluteDate, parseRolling } from '@/lib/date-range'
 
-import { clockOf, describeEarlier, describeResolved, resolveCompared, resolveRange, toDay, weeksOf } from './dates'
+import { clockOf, describeEarlier, describeResolved, resolveCompared, resolveRange, toDay, WEEK, weeksOf } from './dates'
 import type { InsightDates } from './query'
 
 const UNITS = (Object.keys(DATE_UNITS) as DateUnit[]).map((value) => ({ value, label: `${DATE_UNITS[value]}s` }))
-const WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 /** What an insight without dates shows. */
 export const USUAL_RANGE: DateRange = { date_from: '-7d', date_to: null }
 

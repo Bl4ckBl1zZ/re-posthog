@@ -164,6 +164,7 @@ test('what is picked becomes a filter, or asks for its value', () => {
   expect(fromItem({ group: 'recordings', name: 'visited_page', value: 'visited_page' })).toMatchObject({ open: { key: '$current_url' } })
   expect(fromItem({ group: 'recordings', name: 'comment_text', value: 'comment_text' })).toEqual({ filters: { commented: true } })
   expect(fromItem({ group: 'recordings', name: 'click_count', value: 'click_count' })).toEqual({ filters: { clicks: 1 } })
+  expect(fromItem({ group: 'recordings', name: 'mouse_activity_count', value: 'mouse_activity_count' })).toEqual({ filters: { mouse: 1 } })
 })
 
 test('taking away one of several filters leaves the others', () => {
@@ -171,6 +172,7 @@ test('taking away one of several filters leaves the others', () => {
   expect(chips.map(({ key }) => key)).toEqual(['length', 'event 0 a', 'event 1 b', 'levels'])
   expect(chips[1]?.remove).toEqual({ events: ['b'] })
   expect(chipsOf({ comment: 'pay' })).toMatchObject([{ text: 'A comment contains “pay”', remove: { commented: undefined, comment: undefined } }])
+  expect(chipsOf({ mouse: 40 })).toMatchObject([{ text: 'At least 40 mouse events', remove: { mouse: undefined } }])
   expect(chipsOf({ events: ['a'] })[0]?.remove).toEqual({ events: undefined })
 })
 

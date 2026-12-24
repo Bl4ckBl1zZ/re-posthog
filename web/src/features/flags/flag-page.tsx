@@ -127,9 +127,9 @@ function Page({ flag, teamId }: { flag: FeatureFlag; teamId: number }) {
           ) : (
             <>
               {flag.archived ? (
-                <ScenePanelAction icon={<ArchiveRestore size={14} aria-hidden />} label="Unarchive" onClick={() => actions.unarchive(flag)} {...off} />
+                <ScenePanelAction icon={<ArchiveRestore size={14} aria-hidden />} label="Unarchive feature flag" onClick={() => actions.unarchive(flag)} {...off} />
               ) : (
-                <ScenePanelAction icon={<Archive size={14} aria-hidden />} label="Archive" onClick={() => actions.ask('archive', flag)} {...off} />
+                <ScenePanelAction icon={<Archive size={14} aria-hidden />} label="Archive feature flag" onClick={() => actions.ask('archive', flag)} {...off} />
               )}
               <ScenePanelAction danger icon={<Trash2 size={14} aria-hidden />} label="Delete feature flag" onClick={() => actions.ask('delete', flag)} {...off} />
             </>

@@ -5,6 +5,7 @@ import { useSettled } from '@/lib/use-settled'
 import { MultiCombobox } from '../combobox'
 import { Input } from '../field'
 import { Select } from '../select'
+import { iconKindOf, ValueIcon } from '../value-icon'
 import { hasValues, usePropertyValues } from './api'
 import type { CohortFilter, FilterValue, OtherFilter, PropertyFilter } from './filter'
 import { OPERATORS, type PropertyKind } from './operators'
@@ -127,6 +128,7 @@ function ManyValues({ teamId, filter, onChange, eventNames }: Omit<ValueEditorPr
   const groupTypeIndex = filter.type === 'group' ? filter.group_type_index : null
   const values = usePropertyValues(teamId, { type: filter.type, key: filter.key, groupTypeIndex }, deferred, true, eventNames)
   const { value } = filter
+  const picture = iconKindOf(filter.key)
   const stored = Array.isArray(value) ? value : value === undefined || value === null ? [] : [value]
   return (
     <MultiCombobox
@@ -138,6 +140,7 @@ function ManyValues({ teamId, filter, onChange, eventNames }: Omit<ValueEditorPr
       // Numbers and booleans that were there stay what they are.
       onChange={(next) => onChange(next.map((text) => stored.find((item) => String(item) === text) ?? text))}
       onSearch={setSearch}
+      {...(picture && { iconOf: (one: string) => <ValueIcon kind={picture} value={one} /> })}
       loading={values.isLoading}
       {...(hasValues(filter.type, filter.key) && {
         refresh: {

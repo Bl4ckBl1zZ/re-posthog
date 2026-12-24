@@ -27,6 +27,8 @@ export interface PieChartProps extends ChartProps, LegendProps {
   /** Text on the slices instead of beside them: this alone, on those of at least a tenth. In place of `names` and `labels`. */
   inside?: 'names' | 'values' | 'none' | undefined
   format?: ValueFormat
+  /** All parts in the order given. Otherwise the largest is first, and the smallest are one part together. */
+  every?: boolean
   /** Not called for the slice that groups the smallest values. */
   onPointClick?: (point: TrendPoint) => void
 }
@@ -46,23 +48,23 @@ interface Slice {
   index: number | null
 }
 
-export function PieChart({ results, donut = false, names = true, labels = true, total: hasTotal = donut, showValues = false, inside, format, onPointClick, ...props }: PieChartProps) {
+export function PieChart({ results, donut = false, names = true, labels = true, total: hasTotal = donut, showValues = false, inside, every = false, format, onPointClick, ...props }: PieChartProps) {
   const { locale } = props
   const id = useId()
   const values = useMemo(() => {
     const labels = seriesLabels(results)
-    return results
+    const all = results
       .flatMap((result, index) => {
         const value = totalOf(result)
         return result.compare_label === 'previous' || value === null
           ? []
           : [{ key: seriesKey(result), label: labels[index]!, value, index, chosen: result.look?.slot, color: result.look?.color }]
       })
-      .sort((a, b) => b.value - a.value)
-  }, [results])
+    return every ? all : all.sort((a, b) => b.value - a.value)
+  }, [results, every])
   const positive = values.filter(({ value }) => value > 0)
   const left = values.filter(({ value }) => value < 0).length
-  const cut = positive.length > SLICES + 1 ? SLICES : positive.length
+  const cut = !every && positive.length > SLICES + 1 ? SLICES : positive.length
   const hidden = useHidden(
     [...positive.map(({ key }) => key), REST],
     props.hidden,

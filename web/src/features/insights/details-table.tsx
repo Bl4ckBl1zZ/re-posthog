@@ -222,15 +222,15 @@ export function DetailsCard({ title, data, children }: { title: string; data: ()
   const caution = use(ChartCaution)
   const save = (format: 'csv' | 'xlsx') => saveTable(format, title, data(), caution)
   return (
-    <section aria-label="Detailed results" className="min-w-0 overflow-hidden rounded-lg border border-line bg-surface">
-      <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-2">
-        <h2 className="font-semibold">Detailed results</h2>
-        <Menu align="end" trigger={<Button size="sm">Export</Button>}>
+    <section aria-label="Detailed results" className="min-w-0">
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <h2 className="text-lg font-semibold">Detailed results</h2>
+        <Menu align="end" trigger={<Button>Export</Button>}>
           <MenuItem onSelect={() => save('csv')}>CSV</MenuItem>
           <MenuItem onSelect={() => save('xlsx')}>XLSX</MenuItem>
         </Menu>
       </div>
-      {children}
+      <div className="min-w-0 overflow-hidden rounded-lg border border-line bg-surface">{children}</div>
     </section>
   )
 }

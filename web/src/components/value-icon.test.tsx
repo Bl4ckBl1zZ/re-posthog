@@ -1,9 +1,11 @@
 import { render, screen } from '@testing-library/react'
 import { expect, test } from 'vitest'
 
-import { ChartIcons, PieChart } from '@/charts'
+import { ChartIcons, PieChart, RetentionTable } from '@/charts'
 import { breakdownIcons } from '@/features/insights/breakdown-icons'
 
+import type { PropertyFilter } from './property-filter/filter'
+import { filterIcon } from './property-filter/filter-icon'
 import { ValueIcon, WithIcon } from './value-icon'
 import { flagFile, iconKindOf, logoFile, logoOf } from './value-icons'
 
@@ -87,4 +89,26 @@ test('the legend of a breakdown has them', () => {
   expect(container.querySelectorAll('[data-value-icon="browser"]')).toHaveLength(1)
   unmount()
   expect(breakdownIcons({ breakdown: '$pathname', breakdown_type: 'event' })).toBeNull()
+})
+
+test('the groups of a retention table have them', () => {
+  const values = [{ count: 4, label: 'Day 0' }, { count: 2, label: 'Day 1' }]
+  const group = (breakdown_value: string) => ({ date: '2026-01-01T00:00:00Z', label: 'Day 0', values, breakdown_value })
+  const table = <RetentionTable title="Retention" results={[group('DE'), group('FI')]} interval="day" timezone="UTC" />
+  const { container } = render(<ChartIcons value={breakdownIcons({ breakdown: '$geoip_country_code', breakdown_type: 'person' })}>{table}</ChartIcons>)
+  expect(container.querySelectorAll('tbody th [data-value-icon="country"]')).toHaveLength(2)
+})
+
+test('a condition has those of its values, unless they are too many or only a part of one', () => {
+  const icons = (filter: Partial<PropertyFilter>) => {
+    const { container, unmount } = render(<>{filterIcon({ type: 'event', key: '$browser', operator: 'exact', ...filter } as PropertyFilter)}</>)
+    const count = container.querySelectorAll('[data-value-icon="browser"]').length
+    unmount()
+    return count
+  }
+  expect(icons({ value: ['Chrome', 'Safari'] })).toBe(2)
+  expect(icons({ value: 'Chrome' })).toBe(1)
+  expect(icons({ value: ['a', 'b', 'c', 'd'] })).toBe(0)
+  expect(icons({ operator: 'icontains', value: 'Chr' })).toBe(0)
+  expect(icons({ key: '$pathname', value: ['/'] })).toBe(0)
 })

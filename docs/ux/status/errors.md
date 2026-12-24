@@ -43,7 +43,7 @@ The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run
 | 100, person | done | Card of `people` |
 | 101, insights tab | done | Exceptions, issues, affected users, crash-free sessions, releases |
 | 102, alerts inside | done | Configuration, Alerting; the issue has "New notification" too |
-| 103, one place | partly | One tab with a list at the left. The switch for autocapture stays in the settings, with a button that leads there |
+| 103, one place | done | One tab with a list at the left, with the switch for autocapture |
 | 104, try a rule | done | "Test" counts what fits |
 | 105, delete several, drag | done | Both modes; Up and Down stay for the keyboard |
 | 106, last spikes | done | Kept from now on: there are none from before the update |
@@ -60,7 +60,7 @@ The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run
 | 117, tickets, summary, comments | partly | Comments and links to tickets by their address. **No new ticket from here** in Linear or GitHub (no such connections). No summary by AI, see 89 |
 | 118, assign to a role | not | There are no roles in this app |
 
-Of 51 entries 44 are done, 3 partly (93, 103, 117), 2 not (89, 118), and 2 needed nothing (88, 115).
+Of 51 entries 45 are done, 2 partly (93, 117), 2 not (89, 118), and 2 needed nothing (88, 115).
 
 Added on request: `useRecent`, `StarButton` and `FolderOf` on a survey; undo after deleting a survey (43 of the frame); "View trace" on an
 exception (37 of `logs`). Issues have none of the first three, as PostHog has no folders for them.
@@ -82,7 +82,7 @@ Compared by reading PostHog's code.
 | Issues, list | Tabs, filters, quick filters, row, bar for selected ones | - |
 | Issue | Two halves with an edge to drag; exceptions at one side, the card with tabs at the other; panel | Tab "Recording" and dialogs are those of this app |
 | Insights | Numbers on top, trends, releases | - |
-| Configuration | List at the left, same parts and order | Autocapture is a button. History of rules is here in addition |
+| Configuration | List at the left, same parts and order; autocapture is a switch | History of rules is here in addition |
 
 ## Changes of the API
 

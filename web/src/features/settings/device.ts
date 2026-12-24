@@ -15,17 +15,21 @@ const SYSTEMS: [RegExp, string][] = [
   [/Linux/, 'Linux'],
 ]
 
-/** `Chrome 143 on Windows`. Order matters: most browsers also name others. */
+/** `Chrome 143 on Windows`. */
 export function describeDevice(userAgent: string): string {
-  let browser: string | undefined
+  const { browser, version, system } = readDevice(userAgent)
+  const name = browser && `${browser} ${version}`.trim()
+  if (name && system) return `${name} on ${system}`
+  return name ?? system ?? (userAgent.slice(0, 40) || 'Unknown device')
+}
+
+/** Order matters: most browsers also name others. */
+export function readDevice(userAgent: string): { browser?: string; version: string; system?: string } {
+  const system = SYSTEMS.find(([pattern]) => pattern.test(userAgent))?.[1]
+  const known = system === undefined ? {} : { system }
   for (const [pattern, name] of BROWSERS) {
     const match = pattern.exec(userAgent)
-    if (match) {
-      browser = `${name} ${match[1] ?? ''}`.trim()
-      break
-    }
+    if (match) return { ...known, browser: name, version: match[1] ?? '' }
   }
-  const system = SYSTEMS.find(([pattern]) => pattern.test(userAgent))?.[1]
-  if (browser && system) return `${browser} on ${system}`
-  return browser ?? system ?? (userAgent.slice(0, 40) || 'Unknown device')
+  return { ...known, version: '' }
 }

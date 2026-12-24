@@ -6,6 +6,7 @@ import { useState } from 'react'
 import { useMutation } from '@/api/mutation'
 import { usePages } from '@/api/pages'
 import { useTeamId } from '@/app/session'
+import { Author } from '@/components/author'
 import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
 import { ConfirmDialog, Dialog, DialogActions } from '@/components/dialog'
@@ -121,7 +122,7 @@ export function AlertsPage() {
       id: 'created_by',
       header: 'Created by',
       belowOnPhone: true,
-      cell: ({ created_by: person }) => person?.first_name || person?.email || '',
+      cell: ({ created_by }) => <Author of={created_by} />,
     },
     {
       id: 'insight',

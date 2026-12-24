@@ -437,7 +437,7 @@ const USER = 'user'
 function TopBar({ recording, blocks, controls, page, seconds, hasTools, onDeleted }: TopBarProps) {
   const { team } = useCurrentProject()
   const navigate = useNavigate()
-  const { isDev } = usePreferences()
+  const { isDev, floats } = usePreferences()
   const [dialog, setDialog] = useState<'private' | 'public' | 'delete' | null>(null)
   const [isExporting, setIsExporting] = useState(false)
   const windows = useMemo(() => [...new Set(blocks.map(({ window_id }) => window_id))], [blocks])
@@ -455,10 +455,11 @@ function TopBar({ recording, blocks, controls, page, seconds, hasTools, onDelete
   }
   return (
     <div className="flex items-center gap-1 border-b border-line px-2 py-1">
-      {windows.length > 1 && (
+      <span title={windows.length > 1 ? undefined : 'There is only one window'}>
         <Select
           inline
           aria-label="Window"
+          disabled={windows.length <= 1}
           value={controls.followed ?? USER}
           onChange={(value) => controls.follow(value === USER ? null : value)}
           options={[
@@ -466,7 +467,7 @@ function TopBar({ recording, blocks, controls, page, seconds, hasTools, onDelete
             ...windows.map((value, index) => ({ value, label: `Follow window ${index + 1}` })),
           ]}
         />
-      )}
+      </span>
       {page}
       <Menu align="end" trigger={<Button size="sm" variant="ghost" icon={<Share2 size={14} aria-hidden />}>Share</Button>}>
         <MenuItem icon={<Link2 size={14} aria-hidden />} onSelect={() => open('_self')}>
@@ -486,6 +487,9 @@ function TopBar({ recording, blocks, controls, page, seconds, hasTools, onDelete
       <Menu align="end" trigger={<IconButton size="sm" label="More actions" loading={isExporting} icon={<Ellipsis size={14} aria-hidden />} />}>
         <MenuItem icon={<FileJson size={14} aria-hidden />} onSelect={save}>
           Export as .json
+        </MenuItem>
+        <MenuItem icon={<PanelBottom size={14} aria-hidden />} onSelect={() => setPreferences({ floats: !floats })}>
+          {floats ? 'Pin controls below recording' : 'Float controls over recording'}
         </MenuItem>
         <MenuLink
           icon={<Waypoints size={14} aria-hidden />}

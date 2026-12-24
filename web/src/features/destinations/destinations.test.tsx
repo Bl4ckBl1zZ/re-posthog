@@ -7,8 +7,9 @@ import type { World } from '@/testing/world'
 import { findRedirect } from '@/app/redirects'
 
 import { formatBytes } from './bytes'
-import { unitOf } from './deliveries'
+import { spanOf, unitOf } from './deliveries'
 import { findMistakes, toInputs, toTexts } from './inputs'
+import { describeEvents, draftsOf, findMappingMistakes, toMappings } from './mappings'
 import { linesOf, withGaps } from './metrics'
 import { destinations } from './mock'
 import { redirects } from './redirects'
@@ -322,4 +323,60 @@ test('a batch export that was moved asks for its key and starts with one button'
   expect(screen.getAllByPlaceholderText('It did not come along from PostHog.').length).toBeGreaterThan(0)
   await user.click(within(note.parentElement as HTMLElement).getByRole('button', { name: 'Switch on' }))
   await waitFor(() => expect(state().exports[0]?.enabled).toBe(true))
+})
+
+test('a part of the chart that was dragged over goes to the end of its last bar', () => {
+  expect(spanOf('2026-01-01 08:00:00', '2026-01-01 23:00:00', 'hour')).toEqual(['2026-01-01T08:00:00', '2026-01-01T23:59:59'])
+  expect(spanOf('2026-01-01', '2026-01-03', 'day')).toEqual(['2026-01-01', '2026-01-03'])
+})
+
+test('sends again after so many events', async () => {
+  const { user, state } = open('/project/1/destinations/a1')
+  const pick = async (box: string, option: string) => {
+    await user.click(await screen.findByRole('combobox', { name: box }))
+    await user.click(await screen.findByRole('option', { name: option }))
+  }
+  await pick('Trigger options', 'Run once per person per interval')
+  await pick('Or until', '1,000 events')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(state().items[0]?.masking).toEqual({ by: 'person', seconds: 1800, events: 1000 }))
+  await pick('Trigger options', 'Run once per person per day (UTC)')
+  expect(screen.queryByRole('combobox', { name: 'Or until' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(state().items[0]?.masking).toEqual({ by: 'person', seconds: null }))
+})
+
+test('another text for some events, also in the test', async () => {
+  const { user, state, world } = open('/project/1/destinations/a1')
+  await user.click(await screen.findByRole('button', { name: 'Add mapping' }))
+  const mapping = within(screen.getByRole('group', { name: 'Mapping 1' }))
+  const text = mapping.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' })
+  // It starts with the text for all events, and may not be empty.
+  expect(text.value).toBe('{person.name} signed up')
+  expect(mapping.queryByLabelText('Webhook address')).toBeNull()
+  await user.clear(text)
+  await user.click(screen.getByRole('button', { name: 'Start testing' }))
+  await screen.findByLabelText('Event to test with')
+  await user.click(screen.getByRole('button', { name: 'Send a test' }))
+  expect(await mapping.findByText('This must not be empty.')).toBeTruthy()
+  await user.type(text, 'Hooray')
+  await user.click(screen.getByRole('button', { name: 'Send a test' }))
+  await screen.findByText('It worked with “signed_up”.')
+  const mappings = [{ filters: { properties: [] }, inputs: { text: 'Hooray' } }]
+  expect(world.requests.findLast(({ path }) => path.endsWith('/destinations/test'))?.body).toMatchObject({ mappings })
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(state().items[0]?.mappings).toEqual(mappings))
+})
+
+test('mappings keep only what differs, and never a secret', () => {
+  const field = (key: string, more = {}) => ({ key, type: 'text' as const, label: key, description: '', required: true, secret: false, default: null, issue_default: null, choices: [], ...more })
+  const fields = [field('url'), field('token', { secret: true }), field('text'), field('title')]
+  const saved = [{ filters: { events: [{ id: 'paid' }] }, inputs: { text: 'Paid' } }]
+  const drafts = draftsOf(fields, saved)
+  expect(drafts).toMatchObject([{ texts: { text: 'Paid' } }])
+  expect(toMappings(fields, drafts)).toEqual([{ filters: { events: [{ id: 'paid' }], properties: [] }, inputs: { text: 'Paid' } }])
+  expect(toMappings(fields, [{ key: 0, filters: {}, texts: { url: 'https://b.example', token: 'x', title: 'Hi' } }])).toEqual([{ filters: { properties: [] }, inputs: { title: 'Hi' } }])
+  expect(findMappingMistakes(fields, [{ key: 4, filters: {}, texts: { text: ' ' } }])).toEqual({ 4: { text: 'This must not be empty.' } })
+  expect(describeEvents({ events: [{ id: 'paid' }, { id: '$error_tracking_issue_created' }], actions: [{ id: 3, name: 'Bought' }], properties: [{ type: 'event', key: 'a', operator: 'is_set' }] })).toBe('paid, New error, Bought with 1 filter')
+  expect(describeEvents({})).toBe('All events')
 })

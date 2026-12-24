@@ -78,7 +78,7 @@ test('events, a survey and an experiment', async () => {
   const bodies = () => world.requests.filter(({ path }) => path.endsWith('/query/')).map(({ body }) => body.query as Record<string, unknown>)
   expect(bodies().find(({ kind }) => kind === 'EventsQuery')).toMatchObject({ event: '$pageview', limit: 5, after: '-24h' })
   await screen.findByRole('table', { name: /^Responses to/ }, SLOW)
-  await screen.findByRole('link', { name: 'Open experiment' }, SLOW)
+  expect((await screen.findByRole('link', { name: 'Trial' }, SLOW)).getAttribute('href')).toBe('/project/1/experiments/1')
   await waitFor(() => expect(bodies().filter(({ kind }) => kind === 'ExperimentQuery').length).toBeGreaterThan(0), SLOW)
   await screen.findByText('No survey is chosen', {}, SLOW)
   await screen.findByText('This experiment does not exist', {}, SLOW)

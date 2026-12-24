@@ -4,6 +4,7 @@ import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { useCurrentProject, useTeamId } from '@/app/session'
+import { Author } from '@/components/author'
 import { Badge } from '@/components/badge'
 import { Button } from '@/components/button'
 import { Combobox, MultiCombobox } from '@/components/combobox'
@@ -262,7 +263,7 @@ export function TemplatesDialog({ open, onClose }: { open: boolean; onClose: () 
               },
               { id: 'tiles', header: 'Tiles', align: 'right', belowOnPhone: true, sortValue: ({ tiles }) => tiles.length, cell: ({ tiles }) => tiles.length },
               { id: 'scope', header: 'Type', belowOnPhone: true, sortValue: ({ scope }) => SCOPES[scope], cell: ({ scope }) => <Badge>{SCOPES[scope]}</Badge> },
-              { id: 'by', header: 'Created by', belowOnPhone: true, sortValue: ({ created_by: by }) => by?.first_name || by?.email, cell: ({ created_by: by }) => by?.first_name || by?.email || '' },
+              { id: 'by', header: 'Created by', belowOnPhone: true, sortValue: ({ created_by: by }) => by?.first_name || by?.email, cell: ({ created_by }) => <Author of={created_by} /> },
               { id: 'at', header: 'Created', belowOnPhone: true, sortValue: ({ created_at }) => created_at, cell: ({ created_at }) => created_at && <TimeAgo value={created_at} /> },
             ]}
           />

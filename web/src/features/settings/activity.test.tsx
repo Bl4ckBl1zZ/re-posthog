@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from '@testing-library/react'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import { discussions } from '@/features/discussion/mock'
 import { renderApp } from '@/testing/render'
@@ -65,4 +65,23 @@ test('members see the project, but not the organisation', async () => {
   renderApp(`${PAGE}?view=organization`, (world) => setLevel(world, 1))
   await rows()
   expect(screen.queryByRole('radio', { name: 'Organisation' })).toBeNull()
+})
+
+test('is saved as an Excel file, with the filters of the page', async () => {
+  const saved: Blob[] = []
+  // The fake browser would leave the page.
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+  vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+    saved.push(blob as Blob)
+    return 'blob:x'
+  })
+  const { user, world } = renderApp(`${PAGE}?scope=FeatureFlag`)
+  await rows()
+  await user.click(screen.getByRole('button', { name: 'Export' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'XLSX' }))
+  await waitFor(() => expect(saved).toHaveLength(1))
+  const text = await saved[0]?.text()
+  expect(text).toContain('<t xml:space="preserve">Activity</t>')
+  expect(text).toContain('old-banner')
+  expect(world.requests.find(({ path }) => path.endsWith('/activity_log/export/'))?.query).toContain('scope=FeatureFlag')
 })

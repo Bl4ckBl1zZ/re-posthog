@@ -4,6 +4,7 @@ import { Copy, Hourglass, ListVideo, MessageSquare, Pin, Play, Plus, Share2, Tra
 import type { ReactElement } from 'react'
 
 import { useCurrentProject, useMe } from '@/app/session'
+import { Author } from '@/components/author'
 import { Button, IconButton, LinkButton } from '@/components/button'
 import { DateRangePicker } from '@/components/date-range-picker'
 import { Dialog, DialogActions } from '@/components/dialog'
@@ -247,7 +248,7 @@ function OwnTable() {
               </span>
             ),
           },
-          { id: 'by', header: 'Created by', belowOnPhone: true, sortValue: (row) => row.created_by_name, cell: (row) => row.created_by_name ?? '–' },
+          { id: 'by', header: 'Created by', belowOnPhone: true, sortValue: (row) => row.created_by_name, cell: (row) => <Author of={row.created_by_name} /> },
           {
             id: 'updated',
             header: 'Last modified',

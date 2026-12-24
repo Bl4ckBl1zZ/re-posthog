@@ -20,17 +20,17 @@ The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run
 | 32 many invites at once | done | Up to 20, each with a name, level and projects, and one message |
 | 33 the link of an invite | done | Stays in the table until it is used. One that went out by mail is never shown, since it proves the address. "Send again" makes a new link |
 | 34 list of members | done | Search, projects, second factor, last login, CSV, and what goes on when somebody leaves |
-| 35 change and renew keys | partly | Edit and roll for both kinds, expiry and description for personal ones. Keys of a project have no expiry, and no columns "Created by" and "Last rolled": the server does not store these |
+| 35 change and renew keys | done | Edit, roll and expiry for both kinds, description for personal ones. Keys of a project have "Created by" and "Last rolled"; those from before v0.2.2 have no maker |
 | 36 a new key has no access | done | Until somebody chooses scopes or a preset |
 | 37 replace the token | done | Type RESET |
 | 38 sign out a browser | done | Asks first. With place and kind of the sign-in |
-| 39 activity log | partly | Sentences with old and new values, diff, links to an entry, all filters in the address, CSV, open to all who can open the project. **Not there**: Excel, and sending entries to a destination |
+| 39 activity log | partly | Sentences with old and new values, diff, links to an entry, all filters in the address, CSV and Excel, open to all who can open the project. **Not there**: sending entries to a destination |
 | 40 comments | done | Threads, tasks, mentions with mail, reactions, edit, delete with "Undo", links to a comment. Comments of PostHog were not copied, and it is deleted |
 | 44 sharing dialog | done | By `dashboards` |
 | 45 passwords of shared pages | done | Better here, kept |
 | 46 who may open a private project | done | Page "Access control" with the `ProjectAccessPanel` of `shell`, and "Manage project access" in the list of members |
 
-Of the entries that `BUILD.md` gives to this lane (23 to 40, 44, 45; 20 in all): 16 done, 3 partly (30, 35, 39), 1 not (23, which waits for the owner).
+Of the entries that `BUILD.md` gives to this lane (23 to 40, 44, 45; 20 in all): 17 done, 2 partly (30, 39), 1 not (23, which waits for the owner).
 
 ## Entry 76 of `6-logs-ai-rest.md`: rules that drop events
 

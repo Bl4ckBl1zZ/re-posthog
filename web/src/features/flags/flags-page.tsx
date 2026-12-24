@@ -16,6 +16,7 @@ import { type ReactNode, useEffect, useState } from 'react'
 
 import { type Page, request } from '@/api/request'
 import { useCurrentProject, useTeamId } from '@/app/session'
+import { Author } from '@/components/author'
 import { Badge } from '@/components/badge'
 import { Button, IconButton, LinkButton } from '@/components/button'
 import { Input } from '@/components/field'
@@ -275,18 +276,20 @@ function Overview() {
       header: 'Created by',
       belowOnPhone: true,
       sortValue: (flag) => flag.created_by?.first_name,
-      cell: ({ created_by: user }) => (user ? user.first_name || user.email : null),
+      cell: ({ created_by }) => <Author of={created_by} />,
     },
     {
       id: 'created_at',
       header: 'Created',
+      align: 'right',
       belowOnPhone: true,
       sortValue: (flag) => flag.created_at,
       cell: (flag) => <TimeAgo value={flag.created_at} />,
     },
     {
       id: 'updated_at',
-      header: 'Last modified',
+      header: 'Updated',
+      align: 'right',
       belowOnPhone: true,
       sortValue: (flag) => flag.updated_at,
       cell: (flag) => <TimeAgo value={flag.updated_at} />,

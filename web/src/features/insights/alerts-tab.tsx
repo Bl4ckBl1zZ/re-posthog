@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { useMutation } from '@/api/mutation'
 import { usePages } from '@/api/pages'
 import { useTeamId } from '@/app/session'
+import { Author } from '@/components/author'
 import { Button, LinkButton } from '@/components/button'
 import { ConfirmDialog } from '@/components/dialog'
 import { Panel } from '@/components/page'
@@ -69,7 +70,7 @@ export function AlertsTab() {
     { id: 'interval', header: 'Interval', belowOnPhone: true, cell: ({ calculation_interval }) => intervalOf(calculation_interval).label },
     { id: 'checked', header: 'Last checked', belowOnPhone: true, cell: ({ last_checked_at }) => <TimeAgo value={last_checked_at} empty="N/A" /> },
     { id: 'notified', header: 'Last notified', belowOnPhone: true, cell: ({ last_notified_at }) => <TimeAgo value={last_notified_at} empty="N/A" /> },
-    { id: 'creator', header: 'Created by', belowOnPhone: true, cell: ({ created_by: person }) => person?.first_name || person?.email || '' },
+    { id: 'creator', header: 'Created by', belowOnPhone: true, cell: ({ created_by }) => <Author of={created_by} /> },
     {
       id: 'insight',
       header: 'Insight',

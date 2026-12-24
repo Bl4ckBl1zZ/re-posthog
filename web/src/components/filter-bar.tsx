@@ -7,6 +7,7 @@ import { useTeamId } from '@/app/session'
 import { Button } from './button'
 import { POPUP } from './popup'
 import { describeFilter, type FilterType, isComplete, type PropertyFilter } from './property-filter/filter'
+import { filterIcon } from './property-filter/filter-icon'
 import { canEdit, FilterRow } from './property-filter/filter-row'
 import { Select } from './select'
 import { type Accept, filterOf, type TaxonomicGroup, TaxonomicPicker } from './taxonomic-picker'
@@ -141,7 +142,8 @@ export function FilterChip({ teamId, types, filter, onChange, onRemove, onClose,
   /** What is in the boxes, which can be unfinished while the chip still shows the last state that counts. */
   const [edited, setEdited] = useState<PropertyFilter | null>(null)
   const shown = edited ?? filter
-  const text = describeFilter(isComplete(shown) ? shown : filter)
+  const counted = isComplete(shown) ? shown : filter
+  const text = describeFilter(counted)
   const Icon = ICONS[filter.type] ?? Braces
   const canChange = canEdit(filter, ['hogql'])
   const popup = useRef<HTMLDivElement>(null)
@@ -156,7 +158,7 @@ export function FilterChip({ teamId, types, filter, onChange, onRemove, onClose,
   }
   const label = (
     <>
-      <Icon size={14} className="shrink-0 text-muted" aria-hidden />
+      {filterIcon(counted) ?? <Icon size={14} className="shrink-0 text-muted" aria-hidden />}
       <span className="max-w-72 truncate" title={text}>
         {text}
       </span>

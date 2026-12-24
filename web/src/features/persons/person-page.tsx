@@ -97,12 +97,12 @@ function Loaded({ person }: { person: Person }) {
         actions={
           <>
             <StarButton type="person" ref={uuid} name={name} href={`persons/${uuid}`} />
-            <Button icon={<Merge size={14} aria-hidden />} onClick={() => setAction('merge')}>
-              Merge
-            </Button>
-            {splitButton}
             <Button variant="danger" icon={<Trash2 size={14} aria-hidden />} onClick={() => setAction('delete')}>
               Delete person
+            </Button>
+            {splitButton}
+            <Button icon={<Merge size={14} aria-hidden />} onClick={() => setAction('merge')}>
+              Merge
             </Button>
           </>
         }
@@ -152,7 +152,7 @@ function Loaded({ person }: { person: Person }) {
             content: <EventsTable {...events} canReset label={`Survey answers of ${name}`} context="person-surveys" onlyEvent="survey sent" defaults={{ columns: SURVEYS, date_from: '-90d' }} />,
           },
           { value: 'cohorts', label: 'Cohorts', content: <PersonCohorts person={person} /> },
-          { value: 'groups', label: 'Related groups', content: <PersonGroups person={person} /> },
+          { value: 'groups', label: 'Related groups', about: 'Groups that have shared events with this person.', content: <PersonGroups person={person} /> },
           { value: 'flags', label: 'Feature flags', content: <FlagsOf label={`Feature flags of ${name}`} distinctIds={person.distinct_ids} /> },
           { value: 'ids', label: 'Distinct IDs', content: <PersonIds person={person} action={splitButton || undefined} /> },
           {

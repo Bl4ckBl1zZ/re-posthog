@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { beforeEach, expect, test, vi } from 'vitest'
 
 import type { Rows } from '../chart-data'
@@ -93,6 +93,27 @@ test('horizontal bars and boxes have axes with the stored settings', () => {
   expect(boxes.container.textContent).toContain('Without a place on a logarithmic axis: 1')
   for (const text of ['Day', 'Seconds']) expect(screen.getByText(text)).toBeTruthy()
   expect(screen.queryByText('Mon')).toBeNull()
+})
+
+test('horizontal bars of several columns stand in groups, with lines and dates as they were chosen', () => {
+  const { container } = show('ActionsBarValue', ['day', 'paid', 'open'], ['Date', 'Int64', 'Int64'], [['2026-01-31', 750, 20], ['2026-02-01', 250, 30]], {
+    xAxisDateFormat: 'DD/MM/YYYY',
+    showLegend: true,
+    goalLines: [{ label: 'Target', value: 900 }, { label: 'Mean', value: 0, calculation: 'mean' }, { label: 'Not yet', value: 5000, displayIfCrossed: true }],
+  })
+  expect(container.querySelectorAll('[data-bar]')).toHaveLength(4)
+  expect(container.querySelectorAll('[data-goal]')).toHaveLength(2)
+  for (const text of ['31/01/2026', '01/02/2026', 'Target', 'Mean', 'paid', 'open']) expect(screen.getByText(text)).toBeTruthy()
+  // The axis reaches as far as the line, although no bar does.
+  expect(screen.getByRole('application').getAttribute('aria-label')).toBe('Chart. 4 bars. Target: 900 Mean: 262.5')
+})
+
+test('a pie has all parts, in the order of the query', () => {
+  const rows = Array.from({ length: 12 }, (_, index) => [`part ${index}`, index + 1])
+  const { container } = show('ActionsPie', ['name', 'n'], ['String', 'Int64'], rows, { showLegend: true })
+  expect(container.querySelectorAll('svg path[stroke="var(--color-surface)"]')).toHaveLength(12)
+  expect(container.textContent).not.toContain('smaller values')
+  expect(within(screen.getByRole('list', { name: 'Series' })).getAllByRole('button')[0]?.textContent).toBe('part 0')
 })
 
 test('a kind that does not exist here is a table', () => {

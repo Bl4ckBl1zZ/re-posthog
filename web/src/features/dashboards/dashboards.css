@@ -63,6 +63,14 @@ section:hover > .dashboard-tile-corner .dashboard-tile-grip,
 section:focus-within > .dashboard-tile-corner .dashboard-tile-grip {
   opacity: 1;
 }
+/* Not gone, so that the keyboard finds it. */
+.dashboard-tile-refresh {
+  opacity: 0;
+}
+.dashboard-tile-head:hover .dashboard-tile-refresh,
+.dashboard-tile-refresh:focus-within {
+  opacity: 1;
+}
 @media (prefers-reduced-motion: reduce) {
   .react-grid-layout,
   .dashboard-grid .react-grid-item {

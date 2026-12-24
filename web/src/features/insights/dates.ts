@@ -104,3 +104,14 @@ export function describeEarlier(compareTo: string): string {
   const name = DATE_UNITS[unit as DateUnit]
   return `${count} ${name}${count === '1' ? '' : 's'} earlier`
 }
+
+export const WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+
+/** What of the range does not count, in words that stand above the chart. */
+export function leftOut(dates: { daysOfWeek?: number[] | null | undefined; excludeIncompletePeriods?: boolean | null | undefined } | null | undefined): string[] {
+  const kept = dates?.daysOfWeek
+  const out = kept?.length ? [1, 2, 3, 4, 5, 6, 7].filter((day) => !kept.includes(day)) : []
+  const key = out.join('')
+  const names = key === '67' ? 'weekends' : key === '12345' ? 'weekdays' : out.map((day) => WEEK[day - 1]).join(', ')
+  return [...(out.length > 0 ? [`Excluding ${names}`] : []), ...(dates?.excludeIncompletePeriods ? ['Incomplete periods excluded'] : [])]
+}

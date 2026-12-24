@@ -4,6 +4,7 @@ import { MessageSquareText, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { useCurrentProject } from '@/app/session'
+import { Author } from '@/components/author'
 import { Badge } from '@/components/badge'
 import { Button, IconButton } from '@/components/button'
 import { Input } from '@/components/field'
@@ -92,7 +93,7 @@ export function AnnotationsPage() {
       header: 'Created by',
       belowOnPhone: true,
       sortValue: ({ created_by: by }) => by?.first_name || by?.email,
-      cell: ({ created_by: by }) => by?.first_name || by?.email,
+      cell: ({ created_by }) => <Author of={created_by} />,
     },
     { id: 'created', header: 'Created', belowOnPhone: true, sortValue: ({ created_at }) => created_at, cell: ({ created_at }) => <TimeAgo value={created_at} /> },
     {

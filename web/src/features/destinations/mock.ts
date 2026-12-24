@@ -54,6 +54,7 @@ const destination = (more: Partial<Destination>): Destination => ({
   inputs: { url: { secret: true }, text: '{person.name} signed up' },
   filters: { events: [{ id: 'signed_up', name: 'signed_up', type: 'events' }] },
   masking: null,
+  mappings: [],
   enabled: true,
   disabled_reason: null,
   moved_note: null,

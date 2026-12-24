@@ -1,5 +1,5 @@
 import { linkOptions } from '@tanstack/react-router'
-import { BotMessageSquare, ChartLine, Copy, Download, SlidersHorizontal, UserRound, Waypoints } from 'lucide-react'
+import { BotMessageSquare, ChartLine, Copy, Download, ListOrdered, SlidersHorizontal, UserRound, Waypoints } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 
 import type { Pages } from '@/api/pages'
@@ -27,6 +27,7 @@ import { FilterRow, OnlyErrors } from './filter-row'
 import { formatCost, formatSeconds, formatTokens } from './format'
 import { errorTrend, errorTrends, toolPairs, toolTrend, toolTrends } from './insights'
 import type { AiState } from './state'
+import { ToolOrder } from './tool-order'
 import { TraceDrawer } from './trace-drawer'
 
 const right = 'right' as const
@@ -530,6 +531,8 @@ const share = (value: number) => `${Math.round(value * 100)}%`
 export function ToolsTab({ ai }: { ai: AiState }) {
   const { teamId, change } = ai
   const list = useAiList(teamId, 'tools', ai.sorted)
+  /** The dialog with the order, of all tools or around one. */
+  const [order, setOrder] = useState<{ tool: string | undefined } | null>(null)
   const pick = (row: ToolUse) => change({ view: 'generations', tool: row.tool, sort: undefined, asc: undefined })
   const columns: Column<ToolUse>[] = [
     {
@@ -571,6 +574,9 @@ export function ToolsTab({ ai }: { ai: AiState }) {
       <FilterRow ai={ai}>
         <InsightLink href={newInsightLink(teamId, toolTrends(ai))}>Tool trends</InsightLink>
         <InsightLink href={newInsightLink(teamId, toolPairs(ai))}>Used together</InsightLink>
+        <Button size="sm" icon={<ListOrdered size={14} aria-hidden />} onClick={() => setOrder({ tool: ai.filters.tool })}>
+          Order of tools
+        </Button>
         <ExportButton
           title="AI tools"
           load={() => wholeList(teamId, 'tools', ai.sorted)}
@@ -599,9 +605,11 @@ export function ToolsTab({ ai }: { ai: AiState }) {
         rowMenu={(row) => [
           { label: 'Show generations', icon: <Waypoints size={14} aria-hidden />, onSelect: () => pick(row) },
           { label: 'Show over time', icon: <ChartLine size={14} aria-hidden />, href: newInsightLink(teamId, toolTrend(ai, row.tool), { name: `Calls of ${row.tool}` }) },
+          { label: 'Show what comes before and after', icon: <ListOrdered size={14} aria-hidden />, onSelect: () => setOrder({ tool: row.tool }) },
           { label: 'Copy the name', icon: <Copy size={14} aria-hidden />, onSelect: () => copy(row.tool) },
         ]}
       />
+      {order && <ToolOrder ai={ai} tool={order.tool} onClose={() => setOrder(null)} />}
     </>
   )
 }

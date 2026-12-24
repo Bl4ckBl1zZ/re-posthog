@@ -48,8 +48,16 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
   )
 }
 
-/** The box itself, which is on the page "Search" as well. */
-export function Palette({ onClose = () => undefined }: { onClose?: () => void }) {
+interface PaletteProps {
+  onClose?: () => void
+  /** On the home page: only the box, until something is typed. */
+  isQuiet?: boolean
+  placeholder?: string
+  onType?: (typed: string) => void
+}
+
+/** The box itself, which is on the pages "Search" and "Home" as well. */
+export function Palette({ onClose = () => undefined, isQuiet = false, placeholder, onType }: PaletteProps) {
   const { organization, team } = useCurrentProject()
   const { is_staff: isInstanceAdmin = false } = useMe()
   const [typed, setTyped] = useState('')
@@ -169,7 +177,12 @@ export function Palette({ onClose = () => undefined }: { onClose?: () => void })
     <SearchBox
       label="Search insights, dashboards, persons, pages and more"
       typed={typed}
-      onType={setTyped}
+      onType={(next) => {
+        setTyped(next)
+        onType?.(next)
+      }}
+      isQuiet={isQuiet}
+      placeholder={placeholder}
       text={words}
       groups={groups}
       onRun={onClose}

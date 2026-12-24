@@ -4,6 +4,7 @@ import { Check, type LucideIcon } from 'lucide-react'
 import { type MouseEvent, type ReactNode, useRef, useState } from 'react'
 
 import { POPUP_GROUP_LABEL, POPUP_ITEM } from '@/components/popup'
+import { cx } from '@/lib/cx'
 import { reopen } from '@/lib/list-memory'
 
 export interface BoxItem {
@@ -51,18 +52,23 @@ interface SearchBoxProps {
   isSearching?: boolean
   /** Below the list. */
   footer?: ReactNode
+  /** In the empty box, instead of the label. */
+  placeholder?: string | undefined
+  /** Only the box, until something is typed. */
+  isQuiet?: boolean
 }
 
 /**
  * A box to type in with a list of places and actions below it, for a dialog. Places are links: Ctrl+Enter, Ctrl+click
  * and the middle button open a new tab, and the list stays.
  */
-export function SearchBox({ label, typed, onType, groups, text = typed, onRun, isSearching = false, footer }: SearchBoxProps) {
+export function SearchBox({ label, typed, onType, groups, text = typed, onRun, isSearching = false, footer, placeholder = label, isQuiet = false }: SearchBoxProps) {
   const router = useRouter()
   const highlighted = useRef<BoxItem | undefined>(undefined)
   const input = useRef<HTMLInputElement>(null)
   const words = text.trim()
-  const shown = groups
+  const isClosed = isQuiet && typed.trim() === ''
+  const shown = (isClosed ? [] : groups)
     .map((group) => ({ ...group, items: group.found || words === '' ? group.items : group.items.filter((item) => fits(item, words)) }))
     .filter((group) => group.items.length > 0)
 
@@ -100,7 +106,7 @@ export function SearchBox({ label, typed, onType, groups, text = typed, onRun, i
       <Autocomplete.Input
         ref={input}
         aria-label={label}
-        placeholder={label}
+        placeholder={placeholder}
         onKeyDown={(event) => {
           const item = highlighted.current
           if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || item?.href === undefined) return
@@ -109,10 +115,10 @@ export function SearchBox({ label, typed, onType, groups, text = typed, onRun, i
           event.preventDefault()
           window.open(item.href, '_blank', 'noopener')
         }}
-        className="h-11 w-full shrink-0 border-b border-line bg-transparent px-3 outline-none pointer-coarse:text-[1rem]"
+        className={cx('h-11 w-full shrink-0 bg-transparent px-3 outline-none pointer-coarse:text-[1rem]', !isClosed && 'border-b border-line')}
       />
       <Autocomplete.Empty>
-        <p className="px-4 py-6 text-center text-muted">{isSearching ? 'Searching…' : `Nothing matches “${typed}”.`}</p>
+        {!isClosed && <p className="px-4 py-6 text-center text-muted">{isSearching ? 'Searching…' : `Nothing matches “${typed}”.`}</p>}
       </Autocomplete.Empty>
       <Autocomplete.List className="max-h-[min(28rem,60vh)] scroll-py-1 overflow-y-auto p-1 data-empty:p-0">
         {(group: BoxGroup) => (
@@ -150,7 +156,7 @@ export function SearchBox({ label, typed, onType, groups, text = typed, onRun, i
           </Autocomplete.Group>
         )}
       </Autocomplete.List>
-      {footer}
+      {!isClosed && footer}
     </Autocomplete.Root>
   )
 }

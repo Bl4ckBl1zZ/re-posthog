@@ -22,7 +22,7 @@ The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run
 | 14, spacing and packing | done | "Customize", with the names and values of PostHog |
 | 15, size and place by menu | done | Better here, stays; now at any time and with undo |
 | 16, move and copy | done | Submenu with 15 dashboards, pinned first, then a search. The message links to the other dashboard; a move has Undo, with its old place |
-| 17, text editor | partly | Buttons and keys for headings, bold, italic, code, lists, links, and a preview beside the text. It is still Markdown on the left, not one box that shows the formatting |
+| 17, text editor | done | One box that shows the text as it will look; the signs are only seen where the cursor is. Buttons and keys. What is stored is Markdown |
 | 18, image tile | done | Upload by choice or drop, 4 MB, PNG, JPEG, GIF, WebP. Whole or filling the tile, position, text in its place |
 | 19, several widgets | done | Cards by product, any number at once. Each is set up afterwards in its menu |
 | 20, groups | done | Better here, stays. New: drag tiles between groups, add into a group, copy a group to another dashboard, move it up and down, empty groups, the open tab in the address |
@@ -65,17 +65,17 @@ The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run
 | 59, small things | done | Emoji, Ctrl/Cmd+Enter, link to one, sorting, created |
 | 60, search | done | Better here, stays |
 
-Of 60 entries 56 are done, 3 partly (13, 17, 28) and 1 was left as it is on purpose (40).
+Of 60 entries 57 are done, 2 partly (13, 28) and 1 was left as it is on purpose (40).
 
 ## Compared with PostHog's layout
 
 | Page | The same | Still different |
 |---|---|---|
 | Dashboard | Head with Subscribe, Undo, keys, Share, Customize, Add; filter row in this order, unsaved filters in it, refresh at the right; panel with tags, folder, actions, delete last; empty page; full screen with one button | Our quick filters stand in the filter row and in the panel. Pin is in the panel. Discussion and history are in the panel, not in a panel of their own. No notebook, no terraform, no access control |
-| Tile | Head with title, info and menu; order of the menu | The age and "Refresh" stand in a line below. The colour is a line at the left. "Size and place" is only here |
+| Tile | Head with colour, title, info, menu, "Refresh" at the mouse; own dates and filters above the title; order of the menu; no line below | "Size and place" is only here |
 | List | Tabs, search left, "Filter to" right, columns and row menu | "Recently deleted" is only here. "Manage templates" opens a window, not a page |
 | New dashboard | Search, start from scratch, cards | No pictures on the cards: PostHog's are its own |
-| Home | - | PostHog starts with a box for its assistant. Ours keeps dashboards, used last, favourites and one dashboard |
+| Home | Greeting, box, suggestions, pinned dashboards, recents, favourites | PostHog's box asks its assistant, ours searches. A dashboard can stand below, which is only here |
 | Annotations | Table, scope filter, form | A search is only here |
 
 Fresh eyes on the running app are still needed: all of this was compared by reading code.

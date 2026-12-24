@@ -4,6 +4,7 @@ import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { useTeamId } from '@/app/session'
+import { Author } from '@/components/author'
 import { Banner } from '@/components/banner'
 import { Button } from '@/components/button'
 import { Combobox } from '@/components/combobox'
@@ -58,8 +59,8 @@ export function FlagProjects({ flag }: { flag: FeatureFlag }) {
                   </Link>
                 ),
             },
-            { id: 'by', header: 'Created by', belowOnPhone: true, cell: ({ created_by: user }) => user?.first_name || user?.email || null },
-            { id: 'created', header: 'Created', belowOnPhone: true, cell: (one) => <TimeAgo value={one.created_at} /> },
+            { id: 'by', header: 'Created by', belowOnPhone: true, cell: ({ created_by }) => <Author of={created_by} /> },
+            { id: 'created', header: 'Created', align: 'right', belowOnPhone: true, cell: (one) => <TimeAgo value={one.created_at} /> },
             { id: 'rollout', header: 'Release conditions', belowOnPhone: true, cell: (one) => describeRollout(one) },
             { id: 'status', header: 'Status', cell: (one) => <ProjectSwitch flag={one} project={nameOf(one.team_id)} /> },
           ]}

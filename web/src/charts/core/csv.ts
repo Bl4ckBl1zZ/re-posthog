@@ -29,3 +29,23 @@ export function toCsv({ columns, rows }: TableData, caution: string | null = nul
     .map((fields) => fields.join(','))
     .join('\r\n')
 }
+
+/** Reads the CSV of our own server, with its titles as the first row. Takes back the mark that keeps formulas from running. */
+export function parseCsv(text: string): string[][] {
+  const rows: string[][] = []
+  let row: string[] = []
+  // A field in quotes, or one without, and what ends it.
+  const pattern = /(?:"((?:[^"]|"")*)"|([^",\r\n]*))(,|\r\n|\n|$)/y
+  const source = text.replace(/^\ufeff/, '')
+  while (pattern.lastIndex < source.length) {
+    const match = pattern.exec(source)
+    if (!match) throw new Error('This is not CSV')
+    row.push((match[1]?.replaceAll('""', '"') ?? match[2] ?? '').replace(/^'(?=\s*[=+\-@]|[\t\r\n])/, ''))
+    if (match[3] !== ',') {
+      rows.push(row)
+      row = []
+    } else if (pattern.lastIndex === source.length) row.push('')
+  }
+  if (row.length > 0) rows.push(row)
+  return rows
+}

@@ -80,6 +80,7 @@ export function listRecordings(teamId: number, search: Filters | RecordingSearch
       console_levels: rest.levels ? JSON.stringify(rest.levels) : null,
       click_count_min: rest.clicks,
       keypress_count_min: rest.keys,
+      mouse_activity_count_min: rest.mouse,
       snapshot_source: rest.source,
       hide_viewed: hideViewed,
       distinct_id: rest.distinct_id,

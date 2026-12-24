@@ -1,12 +1,15 @@
+import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
 
 import { useCurrentProject } from '@/app/session'
-import { LinkButton } from '@/components/button'
 import { Panel } from '@/components/page'
 import { SceneHeader } from '@/components/scene'
 import { Select } from '@/components/select'
+import { ErrorState, LoadingState } from '@/components/states'
 import { History } from '@/features/discussion'
+import { environmentQuery } from '@/features/settings/api'
+import { SettingSwitch } from '@/features/settings/environment-page'
 
 import { Alerting } from './alerting'
 import { ErrorPages } from './parts'
@@ -91,7 +94,8 @@ export function ConfigurationPage() {
 }
 
 function General() {
-  const { team } = useCurrentProject()
+  const { team, isProjectAdmin } = useCurrentProject()
+  const settings = useQuery(environmentQuery(team.id))
   return (
     <>
       <SectionHead title="General">What the app catches by itself, and what was changed here.</SectionHead>
@@ -99,13 +103,18 @@ function General() {
         <Panel
           title="Exception autocapture"
           description="Browsers can send errors that your code does not catch, without a line of code."
-          actions={
-            <LinkButton to="/project/$teamId/settings/autocapture" params={{ teamId: team.id }}>
-              Open the setting
-            </LinkButton>
-          }
         >
-          <p className="text-muted">
+          {settings.isPending && <LoadingState />}
+          {settings.isError && <ErrorState error={settings.error} onRetry={() => void settings.refetch()} />}
+          {settings.data && (
+            <SettingSwitch
+              label="Enable exception autocapture"
+              {...(!isProjectAdmin && { hint: 'Only administrators can change this.' })}
+              checked={settings.data.settings.autocapture_exceptions_opt_in === true}
+              toChange={(on) => ({ settings: { autocapture_exceptions_opt_in: on } })}
+            />
+          )}
+          <p className="mt-3 text-muted">
             Servers and apps send exceptions through their SDK. How to set one up stands in{' '}
             <Link to="/project/$teamId/settings/install" params={{ teamId: team.id }} className="text-accent hover:underline">
               the instructions for sending events

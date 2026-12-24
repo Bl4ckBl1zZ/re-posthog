@@ -35,7 +35,10 @@ function toGroups(options: readonly ComboboxOption[]): Group[] {
 
 const sameOption = (a: ComboboxOption, b: ComboboxOption) => a.value === b.value
 
-function Options({ empty }: { empty: ReactNode }) {
+/** The picture before the name of an option, such as a flag. */
+type IconOf = (value: string) => ReactNode
+
+function Options({ empty, iconOf }: { empty: ReactNode; iconOf?: IconOf | undefined }) {
   return (
     <>
       <Base.Empty>
@@ -51,7 +54,10 @@ function Options({ empty }: { empty: ReactNode }) {
               {(option: ComboboxOption) => (
                 <Base.Item key={option.value} value={option} className={cx(POPUP_ITEM, 'relative pr-8')}>
                   <span className="flex min-w-0 flex-col">
-                    <span className="truncate">{option.label}</span>
+                    <span className="truncate">
+                      {iconOf && <span className="mr-1.5">{iconOf(option.value)}</span>}
+                      {option.label}
+                    </span>
                     {option.description && (
                       <span className="truncate text-xs text-muted">{option.description}</span>
                     )}
@@ -173,6 +179,8 @@ interface MultiComboboxProps {
   allowCustom?: boolean
   /** Shows a line above the list, with a button that asks for the options again. */
   refresh?: { title: string; label: string; isRunning: boolean; run: () => void }
+  /** Also for values that are not in the list. */
+  iconOf?: IconOf | undefined
   disabled?: boolean
 }
 
@@ -187,6 +195,7 @@ export function MultiCombobox({
   loading = false,
   allowCustom = false,
   refresh,
+  iconOf,
   disabled = false,
 }: MultiComboboxProps) {
   const [search, setSearch] = useState('')
@@ -241,6 +250,7 @@ export function MultiCombobox({
                 aria-label={chip.label}
                 className="flex h-5.5 max-w-full items-center gap-0.5 rounded-sm bg-sunken pl-1.5 outline-none data-highlighted:bg-accent-soft"
               >
+                {iconOf && <span className="mr-1 inline-flex shrink-0">{iconOf(chip.value)}</span>}
                 <span className="truncate">{chip.label === '' ? '(empty)' : chip.label}</span>
                 <Base.ChipRemove
                   aria-label={`Remove ${chip.label}`}
@@ -281,7 +291,7 @@ export function MultiCombobox({
                 />
               </div>
             )}
-            <Options empty={loading ? 'Loading…' : allowCustom ? 'Type a value.' : 'Nothing found.'} />
+            <Options empty={loading ? 'Loading…' : allowCustom ? 'Type a value.' : 'Nothing found.'} iconOf={iconOf} />
           </Base.Popup>
         </Base.Positioner>
       </Base.Portal>

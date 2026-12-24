@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react'
+import { use, useMemo, useState } from 'react'
 import { cell } from './core/csv'
 import { formatValue } from './core/format'
 import { heat } from './core/heat'
+import { ChartIcons } from './core/icons'
 import { meanRetention, readRetention } from './retention'
 import type { ChartProps, Interval, RetentionResult, TimeProps, ValueFormat } from './types'
 import { Frame } from './ui/Frame'
@@ -48,6 +49,8 @@ export function useRetention(props: RetentionProps) {
 export function RetentionTable(props: RetentionProps) {
   const { results, onPointClick, locale, format } = props
   const { retention, mean } = useRetention(props)
+  const iconOf = use(ChartIcons)
+  const pictureOf = (index: number) => cohorts[index]!.group && iconOf?.(results[index]!.breakdown_value)
   const { cohorts, periods, amounts, groups } = retention
   const shape = amounts ? format : PERCENT
   const text = (value: number | null) => formatValue(value, shape, { locale })
@@ -109,10 +112,14 @@ export function RetentionTable(props: RetentionProps) {
                 <th scope="row" title={name(cohort)}>
                   {onPointClick && size > 0 ? (
                     <button type="button" className="chart-clip" onClick={() => onPointClick({ result: results[cohort]!, cohort, period: 0, count: size })}>
+                      {pictureOf(cohort)}
                       {name(cohort)}
                     </button>
                   ) : (
-                    <span className="chart-clip">{name(cohort)}</span>
+                    <span className="chart-clip">
+                      {pictureOf(cohort)}
+                      {name(cohort)}
+                    </span>
                   )}
                 </th>
                 <td>{number(size)}</td>

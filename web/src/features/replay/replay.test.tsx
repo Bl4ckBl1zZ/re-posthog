@@ -32,6 +32,21 @@ test('the list and the player are on one page, and a click changes the player', 
   await waitFor(() => expect(router.state.location.search).toMatchObject({ sessionRecordingId: 'session-2' }))
 })
 
+test('the controls of the player can lie over the recording', async () => {
+  const { user } = renderApp(base)
+  const player = await screen.findByRole('region', { name: 'Player' })
+  expect(player.querySelector('[data-floats]')).toBeNull()
+  // With one window there is nothing to choose, and the box says so.
+  expect(screen.getByTitle('There is only one window')).toBeTruthy()
+  await user.click(within(player).getByRole('button', { name: 'More actions' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Float controls over recording' }))
+  expect(player.querySelector('[data-floats]')).not.toBeNull()
+  expect(preferences().floats).toBe(true)
+  await user.click(within(player).getByRole('button', { name: 'More actions' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Pin controls below recording' }))
+  expect(player.querySelector('[data-floats]')).toBeNull()
+})
+
 test('the first recording opens by itself, with short visits hidden', async () => {
   const { world, router } = renderApp(base)
   await waitFor(() => expect(world.requests.some(({ path }) => path.endsWith('/session-0/blocks'))).toBe(true))
@@ -207,6 +222,8 @@ test('saved filters of old and new kinds', () => {
   // One of them is enough.
   const either = { type: 'OR', values: [{ type: 'events', id: 'paid' }, { type: 'recording', key: 'click_count', operator: 'gt', value: 3 }] }
   expect(read({ filter_group: either })).toMatchObject({ search: { match: 'any', events: ['paid'], clicks: 4 }, missing: [] })
+  const moved = { type: 'recording', key: 'mouse_activity_count', operator: 'gte', value: 40 }
+  expect(read({ filter_group: moved })).toMatchObject({ search: { mouse: 40 }, missing: [] })
   // But not as a part of others.
   const inside = { type: 'AND', values: [{ type: 'events', id: 'left' }, either] }
   expect(read({ filter_group: inside })?.missing).toEqual(['event paid or recording click_count'])

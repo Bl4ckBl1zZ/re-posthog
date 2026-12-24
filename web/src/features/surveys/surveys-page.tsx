@@ -4,6 +4,7 @@ import { MessageCircleQuestion, Plus } from 'lucide-react'
 import { lazy, Suspense, useRef } from 'react'
 
 import { useCurrentProject } from '@/app/session'
+import { Author } from '@/components/author'
 import { LinkButton } from '@/components/button'
 import { Input } from '@/components/field'
 import { Kbd } from '@/components/page'
@@ -142,11 +143,11 @@ function SurveyTable({ archived }: { archived: boolean }) {
     {
       id: 'created_by',
       header: 'Created by',
-      cell: (row) => (row.created_by ? row.created_by.first_name || row.created_by.email : '–'),
+      cell: (row) => <Author of={row.created_by} />,
       sortValue: (row) => row.created_by?.first_name ?? null,
       belowOnPhone: true,
     },
-    { id: 'created', header: 'Created', cell: (row) => <TimeAgo value={row.created_at} />, sortValue: (row) => row.created_at, belowOnPhone: true },
+    { id: 'created', header: 'Created', align: 'right', cell: (row) => <TimeAgo value={row.created_at} />, sortValue: (row) => row.created_at, belowOnPhone: true },
     {
       id: 'status',
       header: 'Status',

@@ -1,4 +1,5 @@
-import type { Interval, TrendResult } from '@/charts'
+import { type Interval, type TrendResult, writeDate } from '@/charts'
+import { parseBuckets } from '@/charts/core/time'
 
 import { type ChartLook, colorLook, type ColumnSettings, record, type SeriesKind, seriesLook, type ValueLook, valueKey } from './looks'
 import type { ChartSettings } from './node'
@@ -216,6 +217,13 @@ export function byRow({ columns, rows }: Rows, { x, y }: Choice, { look, columns
   )
   const isCut = results.length < rows.length * y.length
   return { results, interval: 'day', notes: isCut ? [`Only the first ${results.length} values are shown.`] : [] }
+}
+
+/** The text for the times of a column, in the form that is stored or in the usual one. */
+export function writeTime(value: unknown, type: string | undefined, pattern: string | undefined, timezone: string): string {
+  if (!isTime(type) || typeof value !== 'string' || Number.isNaN(Date.parse(value))) return toLabel(value)
+  const usual = /^Date(32)?$/.test(inner(type ?? '')) ? 'MMM D, YYYY' : 'MMM D, HH:mm'
+  return writeDate(parseBuckets([value], timezone)[0]!.wall, pattern || usual)
 }
 
 /** Parts of a whole: one for each name, or one for each column if there are several. */
