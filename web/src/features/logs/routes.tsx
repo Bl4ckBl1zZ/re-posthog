@@ -1,67 +1,46 @@
-import { createRoute, lazyRouteComponent } from '@tanstack/react-router'
+import { createRoute, lazyRouteComponent, redirect } from '@tanstack/react-router'
 
 import { projectRoute } from '@/app/routes'
-import { searchFlag, searchJson, searchOneOf, searchText } from '@/lib/search'
 
-import { type AttributeFilter, type Level, LEVELS } from './api'
+import { readLogsSearch, readOperationSearch, readTracesSearch } from './search'
+import { fromOldLogs, fromOldTraces } from './views'
 
-const isTexts = (value: unknown): value is string[] =>
-  Array.isArray(value) && value.every((item) => typeof item === 'string')
-const isLevels = (value: unknown): value is Level[] =>
-  isTexts(value) && value.every((item) => (LEVELS as readonly string[]).includes(item))
-const isFilters = (value: unknown): value is AttributeFilter[] =>
-  Array.isArray(value) &&
-  value.every(
-    (item: unknown) =>
-      typeof item === 'object' && item !== null && 'key' in item && 'type' in item && typeof item.key === 'string',
-  )
+export type { LogsSearch, TracesSearch } from './search'
 
-/** What both pages have in their address. */
-interface SharedSearch {
-  from?: string | undefined
-  to?: string | undefined
-  services?: string[] | undefined
-  filters?: AttributeFilter[] | undefined
-  session?: string | undefined
-}
-export interface LogsSearch extends SharedSearch {
-  q?: string | undefined
-  levels?: Level[] | undefined
-  person?: string | undefined
-  live?: boolean | undefined
-  /** Attributes with a column of their own, such as `attributes.user`. */
-  columns?: string[] | undefined
-  show?: 'patterns' | undefined
-  /** The log next to the list. */
-  open?: string | undefined
-}
-interface TracesSearch extends SharedSearch {
-  order?: 'timestamp' | 'duration' | undefined
-  errors?: boolean | undefined
-}
-
-const shared = (search: Record<string, unknown>): SharedSearch => ({
-  from: searchText(search.from),
-  to: searchText(search.to),
-  services: searchJson(search.services, isTexts),
-  filters: searchJson(search.filters, isFilters),
-  session: searchText(search.session),
-})
+type Raw = Record<string, unknown>
 
 const logs = createRoute({
   getParentRoute: () => projectRoute,
   path: 'logs',
-  validateSearch: (search: Record<string, unknown>): LogsSearch => ({
-    ...shared(search),
-    q: searchText(search.q),
-    levels: searchJson(search.levels, isLevels),
-    person: searchText(search.person),
-    live: searchFlag(search.live),
-    columns: searchJson(search.columns, isTexts),
-    show: searchOneOf(search.show, ['patterns']),
-    open: searchText(search.open),
-  }),
+  validateSearch: readLogsSearch,
+  beforeLoad: ({ location, params }) => {
+    const old = fromOldLogs(location.search as Raw)
+    if (old === null) return
+    if (old.page === 'logs') throw redirect({ to: '/project/$teamId/logs', params, search: old.search, replace: true })
+    if (old.page === 'sql') throw redirect({ to: '/project/$teamId/logs/sql', params, replace: true })
+    if (old.page === 'settings') throw redirect({ to: '/project/$teamId/logs/settings', params, replace: true })
+    if (old.alert === undefined) throw redirect({ to: '/project/$teamId/logs/alerts', params, replace: true })
+    throw redirect({ to: '/project/$teamId/logs/alerts/$alertId', params: { ...params, alertId: old.alert }, replace: true })
+  },
   component: lazyRouteComponent(() => import('./logs-page'), 'LogsPage'),
+})
+
+const alerts = createRoute({
+  getParentRoute: () => projectRoute,
+  path: 'logs/alerts',
+  component: lazyRouteComponent(() => import('./alerts-page'), 'LogsAlertsPage'),
+})
+
+const alert = createRoute({
+  getParentRoute: () => projectRoute,
+  path: 'logs/alerts/$alertId',
+  component: lazyRouteComponent(() => import('./alert-page'), 'LogsAlertPage'),
+})
+
+const sql = createRoute({
+  getParentRoute: () => projectRoute,
+  path: 'logs/sql',
+  component: lazyRouteComponent(() => import('./sql-page'), 'LogsSqlPage'),
 })
 
 const settings = createRoute({
@@ -70,25 +49,42 @@ const settings = createRoute({
   component: lazyRouteComponent(() => import('./settings-page'), 'LogsSettingsPage'),
 })
 
+/** `new`, or the id of a rule. */
+const dropRule = createRoute({
+  getParentRoute: () => projectRoute,
+  path: 'logs/drop-rules/$ruleId',
+  component: lazyRouteComponent(() => import('./drop-rule-page'), 'DropRulePage'),
+})
+
 const traces = createRoute({
   getParentRoute: () => projectRoute,
   path: 'traces',
-  validateSearch: (search: Record<string, unknown>): TracesSearch => ({
-    ...shared(search),
-    order: searchOneOf(search.order, ['timestamp', 'duration']),
-    errors: searchFlag(search.errors),
-  }),
+  validateSearch: readTracesSearch,
+  beforeLoad: ({ location, params }) => {
+    const search = fromOldTraces(location.search as Raw)
+    if (search !== null) throw redirect({ to: '/project/$teamId/traces', params, search, replace: true })
+  },
   component: lazyRouteComponent(() => import('./traces-page'), 'TracesPage'),
+})
+
+const operation = createRoute({
+  getParentRoute: () => projectRoute,
+  path: 'traces/operation',
+  validateSearch: readOperationSearch,
+  component: lazyRouteComponent(() => import('./operation-page'), 'OperationPage'),
 })
 
 const trace = createRoute({
   getParentRoute: () => projectRoute,
   path: 'traces/$traceId',
-  validateSearch: (search: Record<string, unknown>): { span?: string | undefined } => ({ span: searchText(search.span) }),
+  validateSearch: (search: Raw): { span?: string | undefined; ts?: string | undefined } => {
+    const { span, ts } = readTracesSearch(search)
+    return { span, ts }
+  },
   component: lazyRouteComponent(() => import('./trace-page'), 'TracePage'),
 })
 
-export const routes = [logs, settings, traces, trace] as const
+export const routes = [logs, alerts, alert, sql, settings, dropRule, traces, operation, trace] as const
 
 declare module '@/app/routes' {
   interface FeatureRoutes {

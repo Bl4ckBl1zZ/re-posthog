@@ -17,6 +17,17 @@ export function formatNanos(nanos: number): string {
 
 const round = (value: number) => (value < 10 ? value.toFixed(2) : value < 100 ? value.toFixed(1) : value.toFixed(0))
 
+/** The start of a bucket of durations: `5ms`, `2s`. They are 1, 2 or 5 with zeros. */
+export function formatBucket(nanos: number): string {
+  if (nanos < 1e3) return `${nanos}ns`
+  if (nanos < 1e6) return `${nanos / 1e3}µs`
+  if (nanos < 1e9) return `${nanos / 1e6}ms`
+  return `${nanos / 1e9}s`
+}
+
+/** The bucket after one of 1, 2, 5, 10, 20, 50 and so on. */
+export const nextBucket = (nanos: number) => (String(nanos).startsWith('2') ? nanos * 2.5 : nanos * 2)
+
 /** Ids that are not set are all zeros. */
 export const isSet = (id: string) => /[^0]/.test(id)
 
@@ -45,3 +56,6 @@ function find({ attributes, resource_attributes }: WithAttributes, keys: string[
 }
 export const sessionOf = (item: WithAttributes, own: string[] = []) => find(item, [...own, ...SESSION_KEYS])
 export const personOf = (item: WithAttributes, own: string[] = []) => find(item, [...own, ...PERSON_KEYS])
+
+export const isSessionKey = (key: string, own: string[] = []) => own.includes(key) || SESSION_KEYS.includes(key)
+export const isPersonKey = (key: string, own: string[] = []) => own.includes(key) || PERSON_KEYS.includes(key)
