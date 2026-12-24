@@ -82,8 +82,9 @@ pub(super) async fn run(asked: &Asked, team: &str, plan: Plan) -> Answer {
         Plan::Get(id) => asked.get(&format!("{all}/{id}")).await.map(function),
         Plan::Change(id) if asked.body["deleted"] == true => delete(asked, &all, &id).await,
         Plan::Change(id) => {
-            let change = asked.patch(&format!("{all}/{id}"), given(&asked.body));
-            change.await.map(function)
+            let path = format!("{all}/{id}");
+            let change = asked.patch(&path, given(&asked.body)).await;
+            change.map(function)
         }
         Plan::Delete(id) => delete(asked, &all, &id).await,
         Plan::Logs(id) => {
@@ -115,8 +116,9 @@ pub(super) async fn run(asked: &Asked, team: &str, plan: Plan) -> Answer {
         }
         Plan::Try(id) => {
             let saved = asked.get(&format!("{all}/{id}")).await?;
-            let result = asked.post(&format!("{all}/test"), a_try(&saved, &asked.body));
-            Ok(tried(&result.await?))
+            let path = format!("{all}/test");
+            let result = asked.post(&path, a_try(&saved, &asked.body)).await?;
+            Ok(tried(&result))
         }
         Plan::Code => {
             // Whoever may not see destinations learns nothing.

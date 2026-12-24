@@ -1158,8 +1158,9 @@ async fn an_export_ends_and_its_backfills_can_be_followed_and_stopped() {
     let cancelled = world.ok("POST", &format!("{run}/cancel"), json!({})).await;
     assert_eq!(cancelled["status"], "cancelled");
     let who = format!("Test {}", world.team.id);
-    let again = world.call(&who, "POST", &format!("{run}/cancel"), json!({}));
-    assert_eq!(again.await.0, StatusCode::CONFLICT);
+    let cancel = format!("{run}/cancel");
+    let again = world.call(&who, "POST", &cancel, json!({})).await;
+    assert_eq!(again.0, StatusCode::CONFLICT);
     // A job that is still in the queue does nothing.
     let stop = CancellationToken::new();
     let job = export::Run.run(&world.context, json!({"run": own[0]["id"]}), stop);
@@ -1171,8 +1172,9 @@ async fn an_export_ends_and_its_backfills_can_be_followed_and_stopped() {
     assert_eq!(runs("status=waiting").await.len(), 1);
     let retried = world.ok("POST", &format!("{run}/retry"), json!({})).await;
     assert_eq!(retried["status"], "waiting");
-    let points = world.ok("GET", &format!("{path}/metrics?interval=hour"), Value::Null);
-    assert_eq!(points.await[0]["cancelled"], 2);
+    let metrics = format!("{path}/metrics?interval=hour");
+    let points = world.ok("GET", &metrics, Value::Null).await;
+    assert_eq!(points[0]["cancelled"], 2);
 
     for (change, attr) in [
         (json!({"timezone": "Mars"}), "timezone"),

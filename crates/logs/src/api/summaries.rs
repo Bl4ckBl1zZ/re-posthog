@@ -1171,7 +1171,7 @@ mod tests {
 
     #[test]
     fn compares_with_an_earlier_time() -> Result<(), ApiError> {
-        let time = |hour| DateTime::from_timestamp(hour * 3600, 0).unwrap_or_default();
+        let time = |hour: i64| DateTime::from_timestamp(hour * 3600, 0).unwrap_or_default();
         let now = Range {
             from: time(1000),
             to: time(1002),

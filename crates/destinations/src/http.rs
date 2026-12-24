@@ -1180,7 +1180,7 @@ struct DeliveryPage {
 }
 
 /// Which deliveries.
-#[derive(Debug, Default, Deserialize, ToSchema)]
+#[derive(Debug, Default, Deserialize, Serialize, ToSchema)]
 #[serde(default)]
 struct DeliveryFilter {
     /// `pending`, `sent`, `failed` or `skipped`, or several with commas between them.

@@ -812,7 +812,7 @@ pub struct RuleTestResult {
         (status = 404, body = ErrorBody)))]
 pub async fn test_rule(
     State(context): State<Context>,
-    Path((team, _)): Path<(TeamId, super::rules::Kind)>,
+    Path((team, _kind)): Path<(TeamId, super::rules::Kind)>,
     headers: HeaderMap,
     body: Body<RuleTest>,
 ) -> Result<Json<RuleTestResult>, ApiError> {

@@ -2129,8 +2129,9 @@ async fn sorting_and_deleting_source_maps() {
     .await
     .unwrap();
     let list = async |query: &str| {
-        let list = s.ask(Method::GET, &format!("symbol_sets?{query}"), Value::Null);
-        let list = list.await["results"].as_array().unwrap().clone();
+        let path = format!("symbol_sets?{query}");
+        let list = s.ask(Method::GET, &path, Value::Null).await;
+        let list = list["results"].as_array().unwrap().clone();
         let names = list
             .iter()
             .map(|set| set["ref"].as_str().unwrap().to_owned());

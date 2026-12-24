@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::events_query::{code, has_aggregate, ordered, time_of, wrong};
 use crate::filters::{Rules, Scope, is_empty, properties, unplaced};
@@ -286,6 +286,8 @@ impl Plan {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
