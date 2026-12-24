@@ -12,6 +12,7 @@ use super::*;
 fn endpoints(playlist: &str) -> Vec<(Method, String, Option<Value>, bool)> {
     let (get, post, delete) = (Method::GET, Method::POST, Method::DELETE);
     let bulk = json!({"session_recording_ids": ["s"]});
+    let marked = json!({"session_recording_ids": ["s"], "viewed": true});
     vec![
         (get.clone(), String::new(), None, false),
         (get.clone(), "/s".into(), None, false),
@@ -27,6 +28,39 @@ fn endpoints(playlist: &str) -> Vec<(Method, String, Option<Value>, bool)> {
             true,
         ),
         (post.clone(), "/s/sharing/refresh".into(), None, true),
+        (post.clone(), "/viewed".into(), Some(marked), false),
+        (
+            post.clone(),
+            "/batch_check_exists".into(),
+            Some(json!({"session_ids": ["s"]})),
+            false,
+        ),
+        (get.clone(), "/live".into(), None, false),
+        (
+            get.clone(),
+            "/properties?session_ids=%5B%22s%22%5D".into(),
+            None,
+            false,
+        ),
+        (get.clone(), "/built_in_playlists".into(), None, false),
+        (
+            get.clone(),
+            "/built_in_playlists/history/recordings".into(),
+            None,
+            false,
+        ),
+        (
+            post.clone(),
+            format!("/playlists/{playlist}/recordings/bulk_add"),
+            Some(bulk.clone()),
+            true,
+        ),
+        (
+            post.clone(),
+            format!("/playlists/{playlist}/recordings/bulk_remove"),
+            Some(bulk.clone()),
+            true,
+        ),
         (get.clone(), "/playlists".into(), None, false),
         (get.clone(), format!("/playlists/{playlist}"), None, false),
         (
@@ -175,6 +209,22 @@ async fn data_of_another_team_does_not_exist() {
         let name = format!("{method} {path}");
         match path.as_str() {
             "" => assert_eq!(answer.json()["results"], json!([]), "{name}"),
+            "/viewed" => assert_eq!(answer.status, StatusCode::NO_CONTENT, "{name}"),
+            "/batch_check_exists" => {
+                assert_eq!(answer.json(), json!({"results": {"s": false}}), "{name}");
+            }
+            "/live" => assert_eq!(answer.json(), json!({"count": 0}), "{name}"),
+            "/properties?session_ids=%5B%22s%22%5D" => {
+                assert_eq!(answer.json(), json!({"results": {}}), "{name}");
+            }
+            "/built_in_playlists" => {
+                let lists = answer.json()["results"].as_array().unwrap().clone();
+                let is_empty = |list: &Value| list["recording_count"] == 0;
+                assert!(lists.iter().all(is_empty), "{name}");
+            }
+            "/built_in_playlists/history/recordings" => {
+                assert_eq!(answer.json()["results"], json!([]), "{name}");
+            }
             "/bulk_delete" => assert_eq!(answer.json(), json!({"deleted_count": 0}), "{name}"),
             "/playlists" => {
                 let own = answer
@@ -207,7 +257,19 @@ async fn odd_ids_do_not_exist() {
     for id in ["%00", "a%00b", "%27", "%C3%A9%5C", "..%2F"] {
         for (method, path, body, _) in endpoints(id) {
             let path = path.replacen("/s", &format!("/{id}"), 1);
-            if ["", "/playlists", "/bulk_delete"].contains(&path.as_str()) {
+            // These have no id in the address.
+            let without = [
+                "",
+                "/playlists",
+                "/bulk_delete",
+                "/viewed",
+                "/batch_check_exists",
+                "/live",
+                "/properties?session_ids=%5B%22s%22%5D",
+                "/built_in_playlists",
+                "/built_in_playlists/history/recordings",
+            ];
+            if without.contains(&path.as_str()) {
                 continue;
             }
             let answer = s.call(method.clone(), &path, body).await;

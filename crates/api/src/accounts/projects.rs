@@ -70,6 +70,8 @@ pub struct EnvironmentBasic {
 pub struct Project {
     id: i64,
     organization_id: Uuid,
+    /// The same, as PostHog calls it. Its MCP server finds the organisation with it.
+    organization: Uuid,
     name: String,
     /// Only project members and admins of the organisation have access.
     is_private: bool,
@@ -98,6 +100,7 @@ impl Accounts {
             row.check(caller).is_ok().then_some(Project {
                 id: row.id,
                 organization_id: row.organization_id,
+                organization: row.organization_id,
                 name: row.name,
                 is_private: row.is_private,
                 created_at: row.created_at,

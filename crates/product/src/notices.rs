@@ -705,8 +705,12 @@ mod tests {
         user
     }
 
-    async fn subjects(context: &Context, user: i64) -> Vec<String> {
-        sqlx::query_scalar("SELECT subject FROM notices WHERE user_id = $1 ORDER BY subject")
+    /// Of one project: other tests make some in the same organization.
+    async fn subjects(context: &Context, team: &app_core::teams::Team, user: i64) -> Vec<String> {
+        let find =
+            "SELECT subject FROM notices WHERE team_id = $1 AND user_id = $2 ORDER BY subject";
+        sqlx::query_scalar(find)
+            .bind(team.id)
             .bind(user)
             .fetch_all(&context.postgres)
             .await
@@ -782,20 +786,23 @@ mod tests {
         look(&context).await.unwrap();
         look(&context).await.unwrap();
         assert_eq!(
-            subjects(&context, ann).await,
+            subjects(&context, &team, ann).await,
             [
                 "Assigned to you: TypeError",
                 "Failing: Hook",
                 "Reminder: Look at churn"
             ]
         );
-        assert_eq!(subjects(&context, quiet).await, ["Reminder: Look at churn"]);
         assert_eq!(
-            subjects(&context, all).await,
+            subjects(&context, &team, quiet).await,
+            ["Reminder: Look at churn"]
+        );
+        assert_eq!(
+            subjects(&context, &team, all).await,
             ["Failing: Hook", "Failing: Other", "Reminder: Look at churn"]
         );
         for user in [muted, gone, locked] {
-            assert_eq!(subjects(&context, user).await, [""; 0]);
+            assert_eq!(subjects(&context, &team, user).await, [""; 0]);
         }
         let next: DateTime<Utc> =
             sqlx::query_scalar("SELECT next_at FROM reminders WHERE user_id = $1")

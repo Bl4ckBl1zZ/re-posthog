@@ -157,13 +157,6 @@ async fn access() {
     let person = format!("persons/{}", api.uuid("p"));
     let property = json!({"key": "a", "value": 2});
     let rename = json!([{"group_type_index": 0, "name_singular": "Company"}]);
-    sqlx::query(
-        "INSERT INTO group_types (project_id, type_index, group_type) VALUES ($1, 0, 'company')",
-    )
-    .bind(setup.teams[0].project_id)
-    .execute(&setup.context.postgres)
-    .await
-    .unwrap();
     // The last one deletes the person.
     let calls = [
         (false, get("persons"), 200),

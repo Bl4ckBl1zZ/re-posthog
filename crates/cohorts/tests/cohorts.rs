@@ -997,7 +997,8 @@ async fn static_cohorts_can_come_from_criteria() {
 async fn experiments_keep_a_cohort() {
     let api = Api::new().await;
     let pro = api.dynamic("Pro", "AND", json!([plan("pro")])).await;
-    let flag = json!({"key": "exp", "filters": {"groups": []}});
+    let flag = json!({"key": "exp", "filters": {"groups": [
+        {"properties": [], "rollout_percentage": 100}]}});
     let flag = api.ok("POST", "feature_flags/", flag).await["id"].clone();
     let property = json!({"key": "id", "type": "cohort", "operator": "in", "value": pro});
     let metrics = json!([{"source": {"kind": "EventsNode", "event": "buy",

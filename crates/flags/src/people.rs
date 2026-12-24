@@ -627,6 +627,7 @@ pub async fn test_evaluation(
         .collect();
     // After the evaluation, which needs the memory for them too. It is free again when the
     // answer is a text.
+    drop(stored);
     let (person_properties, _own_place) = read_one(&properties, &used)?;
     let result = TestResult {
         flag_key: flag.key,

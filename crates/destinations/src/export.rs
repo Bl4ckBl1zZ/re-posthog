@@ -16,7 +16,7 @@ use app_core::jobs::{JobError, JobHandler, NewJob};
 use app_core::network::{Client, PRIVATE, Redirects, is_refused};
 use app_core::secrets::Secrets;
 use app_query::engine;
-use app_query::filters::Scope;
+use app_query::filters::{Scope, check_complete};
 use app_query::hogql::{self, ParamValue, Params};
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -684,6 +684,8 @@ impl Chosen {
             return Ok(Self(None));
         }
         let wrong = |error: hogql::Error| ApiError::invalid("filters", error.message);
+        // One that is left out would export more than it says.
+        check_complete(filters).map_err(wrong)?;
         let target = engine::target(context, team).await?;
         let condition = target.filter("events", Scope::Event, filters);
         let condition = condition.map_err(wrong)?;
@@ -854,7 +856,13 @@ async fn write_file(
     // Parts of a file that is never finished stay in the store, and cost money. An upload
     // aborts only when it is told to, so every way out does that.
     let mut upload = WriteMultipart::new_with_chunk_size(upload, PART);
-    let filled = stop.run_until_cancelled(fill(context, export, chosen, &mut upload, parts));
+    let filled = stop.run_until_cancelled(async {
+        let bytes = fill(context, export, chosen, &mut upload, parts).await?;
+        // Until all parts have arrived. `finish` waits for them too, but cannot be stopped.
+        let room = upload.wait_for_capacity(1).await;
+        room.map_err(|error| describe(&error))?;
+        Ok::<u64, String>(bytes)
+    });
     let filled = filled.await.unwrap_or_else(|| Err(stopped()));
     match filled {
         Ok(bytes) => {

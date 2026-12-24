@@ -170,14 +170,14 @@ mod tests {
             one("event_name", "exact", "it's"),
             {"type": "not", "child": {"type": "and", "children": [
                 one("distinct_id", "contains", "') OR 1"),
-                {"type": "or", "children": []},
             ]}},
+            {"type": "or", "children": []},
         ]});
         let filter = EventFilter::parse(&filter).unwrap();
         let mut values = Vec::new();
         assert_eq!(
             condition(&filter, &mut values),
-            "(event = {p0:String}) OR (NOT ((position(distinct_id, {p1:String}) > 0) AND (false)))"
+            "(event = {p0:String}) OR (NOT ((position(distinct_id, {p1:String}) > 0))) OR (false)"
         );
         assert_eq!(values, ["it's", "') OR 1"]);
     }

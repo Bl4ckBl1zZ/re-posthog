@@ -1061,8 +1061,13 @@ async fn unusual_values_can_be_tried_out() {
         "date_from": "-10d"});
     let (status, result) = server.send("POST", "alerts/simulate/", body).await;
     assert_eq!(
-        (status, &result["total_points"], &result["anomaly_count"]),
-        (200, &json!(11), &json!(1)),
+        (
+            status,
+            &result["total_points"],
+            &result["triggered_indices"]
+        ),
+        // The same three as above, of which the first two are the ends of the usual range.
+        (200, &json!(11), &json!([3, 6, 10])),
         "{result}"
     );
     assert!(result["scores"][0].is_number(), "{result}");
