@@ -77,7 +77,10 @@ export function Palette({ onClose = () => undefined }: { onClose?: () => void })
   })
   const pages = FEATURES.flatMap((feature) => feature.items.filter(allowed).map(toItem))
   // Those of the features, such as "New survey", say how it is called. What they leave out is added.
-  const commands = FEATURES.flatMap((feature) => (feature.commands ?? []).filter(allowed).map(toItem))
+  const commands = FEATURES.flatMap((feature) => (feature.commands ?? []).filter(allowed).map(toItem)).filter(
+    // One that is in the sidebar as well is a page already.
+    ({ href, label }) => !pages.some((page) => page.href === href && page.label === label),
+  )
   const isNew = ({ label }: BoxItem) => /^new /i.test(label)
   const creates = [
     ...commands.filter(isNew),

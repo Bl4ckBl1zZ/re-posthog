@@ -11,9 +11,8 @@ export type HomeChoice = 'launchpad' | 'search' | 'dashboard'
 
 /** How somebody has arranged the frame. The server keeps it with the person, so it is the same in every browser. */
 export interface Prefs {
+  /** Which dashboard it is with `dashboard` is up to `home/` of the server: the own one, or that of the project. */
   home: HomeChoice
-  /** For `dashboard`: the own one in each environment. Without it, the one that the project shows on its home page. */
-  dashboards: Record<string, number>
   /** Stars a product when this person first opens it. */
   autoStar: boolean
   /** Products that were starred that way, so that one that was taken out does not come back. */
@@ -25,12 +24,9 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 /** From the settings of a person. Whatever is not understood counts as not chosen. */
 export function readPrefs(me: Pick<Me, 'settings'> | undefined): Prefs {
   const stored = (me?.settings as Record<string, unknown> | undefined)?.sidebar
-  const { home, dashboards, autoStar, seen } = isObject(stored) ? stored : {}
+  const { home, autoStar, seen } = isObject(stored) ? stored : {}
   return {
     home: home === 'search' || home === 'dashboard' ? home : 'launchpad',
-    dashboards: isObject(dashboards)
-      ? Object.fromEntries(Object.entries(dashboards).filter((pair): pair is [string, number] => typeof pair[1] === 'number'))
-      : {},
     autoStar: autoStar === true,
     seen: Array.isArray(seen) ? seen.filter((path) => typeof path === 'string') : [],
   }
@@ -65,9 +61,8 @@ export function usePrefs() {
   }
 }
 
-/** The start page below the project. `shared` is the dashboard that the project shows on its home page. */
-export function homePath(prefs: Prefs, teamId: number, shared: number | null | undefined): string {
-  if (prefs.home === 'search') return 'search'
-  const own = prefs.dashboards[teamId] ?? shared
-  return prefs.home === 'dashboard' && own ? `dashboard/${own}` : 'home'
+/** The start page below the project. `dashboard` is the one that this person sees on the home page. */
+export function homePath({ home }: Prefs, dashboard: number | null | undefined): string {
+  if (home === 'search') return 'search'
+  return home === 'dashboard' && dashboard ? `dashboard/${dashboard}` : 'home'
 }

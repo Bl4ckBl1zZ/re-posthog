@@ -30,6 +30,9 @@ const useHere = () => useRouterState({ select: (state) => belowProject(state.loc
 /** Whether the open page belongs to an entry of the sidebar. */
 function isIn(here: string, item: NavItem) {
   const path = pathOf(item)
+  // Of several that fit, only the closest: SQL variables have an entry of their own below the definitions.
+  const product = productOf(here)
+  if (product && productAt(path) === item) return product === item
   return here === path || here.startsWith(`${path}/`) || (item.covers ?? []).some((begin) => here.startsWith(begin))
 }
 

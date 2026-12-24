@@ -85,18 +85,19 @@ test('every kind has an address of its own, and names that nobody else has', () 
 })
 
 test('the home page of each person', () => {
-  const prefs = readPrefs({ settings: { sidebar: { home: 'dashboard', dashboards: { 1: 12, 2: 'x' } } } as never })
-  expect(homePath(prefs, 1, 3)).toBe('dashboard/12')
-  expect(homePath(prefs, 2, 3)).toBe('dashboard/3')
+  const prefs = readPrefs({ settings: { sidebar: { home: 'dashboard' } } as never })
+  expect(homePath(prefs, 3)).toBe('dashboard/3')
   // No dashboard is chosen anywhere.
-  expect(homePath(prefs, 2, null)).toBe('home')
-  expect(homePath(readPrefs(undefined), 1, 3)).toBe('home')
-  expect(readPrefs({ settings: { sidebar: 'broken' } as never })).toMatchObject({ home: 'launchpad', autoStar: false, seen: [] })
+  expect(homePath(prefs, null)).toBe('home')
+  expect(homePath(readPrefs(undefined), 3)).toBe('home')
+  expect(readPrefs({ settings: { sidebar: 'broken' } as never })).toEqual({ home: 'launchpad', autoStar: false, seen: [] })
 })
 
 test('a page belongs to the entry of the sidebar that fits best', () => {
   expect(productOf('dashboard/12?a=1')?.label).toBe('Dashboards')
   expect(productOf('replay/playlists/abc')?.label).toBe('Session replay')
+  expect(productOf('data-management/properties')?.label).toBe('Definitions')
+  expect(productOf('data-management/variables/new')?.label).toBe('SQL variables')
   expect(productOf('nowhere')).toBeUndefined()
 })
 

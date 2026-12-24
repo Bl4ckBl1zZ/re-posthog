@@ -36,9 +36,9 @@ export function CustomizeDialog({ onClose }: { onClose: () => void }) {
     label,
     items: itemsOf(features, false).filter((item) => `${item.label} ${item.keywords ?? ''}`.toLowerCase().includes(words)),
   })).filter(({ items }) => items.length > 0)
-  const own = prefs.dashboards[teamId]
-  const shared = home.data?.dashboards.find(({ id }) => id === home.data.primary_dashboard)
   const dashboards = home.data?.dashboards ?? []
+  const own = home.data?.own_dashboard ?? undefined
+  const shared = dashboards.find(({ id }) => id === home.data?.project_dashboard)
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()} title="Customise sidebar" description="Only you see these changes. They are the same in all of your browsers.">
@@ -58,9 +58,8 @@ export function CustomizeDialog({ onClose }: { onClose: () => void }) {
                 ]}
                 value={own === undefined ? SHARED : String(own)}
                 onChange={(next) => {
-                  if (next !== SHARED) return void setDashboard(Number(next))
-                  const { [teamId]: _own, ...others } = prefs.dashboards
-                  void change({ dashboards: others })
+                  // An error is shown already.
+                  setDashboard(next === SHARED ? null : Number(next)).catch(() => undefined)
                 }}
               />
               {own === undefined && home.data?.primary_dashboard === null && (

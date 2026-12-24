@@ -108,9 +108,8 @@ export const projectStartRoute = createRoute({
     // Each person can choose another page for "Home".
     const teamId = Number(params.teamId)
     const prefs = readPrefs(queryClient.getQueryData(meQuery.queryKey))
-    const isShared = prefs.home === 'dashboard' && prefs.dashboards[teamId] === undefined
-    const home = isShared ? await queryClient.fetchQuery(homeQuery(teamId)).catch(() => undefined) : undefined
-    throw redirect({ href: inProject(teamId, homePath(prefs, teamId, home?.primary_dashboard)), replace: true })
+    const home = prefs.home === 'dashboard' ? await queryClient.fetchQuery(homeQuery(teamId)).catch(() => undefined) : undefined
+    throw redirect({ href: inProject(teamId, homePath(prefs, home?.primary_dashboard)), replace: true })
   },
 })
 
