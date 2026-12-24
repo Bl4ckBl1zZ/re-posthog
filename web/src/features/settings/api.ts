@@ -1,8 +1,9 @@
 import { queryOptions } from '@tanstack/react-query'
 
 import { api, unwrap } from '@/api/client'
-import { environmentPath, projectPath, request } from '@/api/request'
+import { environmentPath, projectPath, request, send } from '@/api/request'
 import type { components } from '@/api/schema'
+import { parseCsv } from '@/charts/core/csv'
 import type { PropertyFilter } from '@/components/property-filter'
 import type { Level, Me, MemberNotice, Organization, ProjectSummary } from '@/features/auth/api'
 
@@ -244,6 +245,9 @@ export const projectMembersQuery = (projectId: number) =>
       return (await unwrap(api.GET('/api/projects/{project}/members/', { params, signal }))).results
     },
   })
+
+/** The file of the activity log, taken apart. The first row has the titles. */
+export const fetchActivityRows = async (address: string): Promise<string[][]> => parseCsv(await (await send('GET', address)).text())
 
 export const membersQuery = (organizationId: string) =>
   queryOptions({

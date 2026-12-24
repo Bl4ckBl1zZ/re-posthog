@@ -398,3 +398,9 @@ test('only whole ids lead to a trace', () => {
   expect(traceIdOf('4BF92F3577B34DA6A3CE929D0E0E4736')).toBe('4bf92f3577b34da6a3ce929d0e0e4736')
   expect(['0'.repeat(32), 'abc', '', 7, undefined].map(traceIdOf)).toEqual([undefined, undefined, undefined, undefined, undefined])
 })
+
+test('exceptions are captured from here, without leaving the configuration', async () => {
+  const { user, world } = renderApp(`${LIST}/configuration?section=general`)
+  await user.click(await screen.findByRole('switch', { name: 'Enable exception autocapture' }))
+  await waitFor(() => expect(sent(world, 'PATCH', '/api/environments/1/')).toEqual([{ settings: { autocapture_exceptions_opt_in: true } }]))
+})

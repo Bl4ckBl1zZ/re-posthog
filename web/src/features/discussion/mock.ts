@@ -186,6 +186,10 @@ export const mock: MockFeature = (world) => {
       if ((organization?.membership_level ?? 0) < LEVELS.admin) throw fail(403, 'permission_denied', 'You do not have permission to do this.')
       return { results: filterActivity(state.activity, query).slice(0, Number(query.get('limit') ?? 100)) }
     },
+    'GET /api/projects/:project/activity_log/export/': ({ query }) =>
+      new Response(['Time,User,Activity,Name', ...filterActivity(state.activity, query).map((item) => `${item.created_at},${item.user?.name ?? ''},${item.activity},"${String(item.detail.name ?? '')}"`)].join('\n'), {
+        headers: { 'Content-Type': 'text/csv' },
+      }),
     'GET /api/projects/:project/activity_log/': ({ query }) => ({
       results: filterActivity(state.activity, query).slice(0, Number(query.get('limit') ?? 100)),
     }),
