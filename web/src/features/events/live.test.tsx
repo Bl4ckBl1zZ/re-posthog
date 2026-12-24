@@ -6,6 +6,7 @@ import { renderApp } from '@/testing/render'
 
 import { makeEvent } from './mock'
 import { parseLiveEvent } from './api'
+import { toStreamFilter } from './live-page'
 import { MAX_EVENTS } from './use-live-events'
 
 const LIVE = '/project/1/activity/live'
@@ -97,6 +98,24 @@ test('a filter that looks like a number stays in the address', async () => {
   expect(app.streams[0]?.query.get('event')).toBe('1e5')
   expect(screen.getByLabelText<HTMLInputElement>('Distinct ID').value).toBe('12345678901234567890')
   await waitFor(() => expect(app.router.state.location.href).toContain('person=12345678901234567890'))
+})
+
+test('narrows the stream down by properties, and stops while nobody looks', async () => {
+  const filters = [
+    { type: 'event', key: '$browser', operator: 'exact', value: ['Chrome'] },
+    { type: 'event', key: 'amount', operator: 'gt', value: 5 },
+  ] as const
+  expect(toStreamFilter(filters.map((filter) => ({ ...filter, value: Array.isArray(filter.value) ? [...filter.value] : filter.value })) as Parameters<typeof toStreamFilter>[0])).toBe('{"$browser":["Chrome"]}')
+  const app = takeStream(renderApp(`${LIVE}?filters=${encodeURIComponent(JSON.stringify(filters))}`))
+  await waitFor(() => expect(app.streams).toHaveLength(1))
+  expect(app.streams[0]?.query.get('properties')).toBe('{"$browser":["Chrome"]}')
+  expect(await screen.findByText(/can only be filtered with/)).toBeTruthy()
+  const look = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  act(() => void document.dispatchEvent(new Event('visibilitychange')))
+  await waitFor(() => expect(app.streams[0]?.signal.aborted).toBe(true))
+  look.mockReturnValue('visible')
+  act(() => void document.dispatchEvent(new Event('visibilitychange')))
+  await waitFor(() => expect(app.streams).toHaveLength(2))
 })
 
 test('a stream that was refused can be asked for again', async () => {

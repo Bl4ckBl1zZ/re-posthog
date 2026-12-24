@@ -140,7 +140,7 @@ function Loaded({ person }: { person: Person }) {
               </>
             ),
           },
-          { value: 'logs', label: 'Logs', content: <LogsOf person={uuid} name={name} /> },
+          { value: 'logs', label: 'Logs', content: <LogsOf person={uuid} /> },
           {
             value: 'exceptions',
             label: 'Exceptions',

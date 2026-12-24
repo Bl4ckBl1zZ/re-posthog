@@ -48,7 +48,7 @@ function useOnline(teamId: number): number | undefined {
     queryKey: ['live-users', teamId],
     queryFn: async ({ signal }) => {
       const query = 'SELECT uniq(person_id) FROM events WHERE timestamp > now() - INTERVAL 5 MINUTE AND timestamp <= now()'
-      const body = { query: { kind: 'HogQLQuery', query }, refresh: 'force_blocking' }
+      const body = { query: { kind: 'HogQLQuery', query, tags: { productKey: 'web_analytics', name: 'online' } }, refresh: 'force_blocking' }
       const { results } = await request<QueryAnswer<[number][]>>('POST', environmentPath(teamId, 'query/'), { body, signal })
       return results[0]?.[0]
     },
