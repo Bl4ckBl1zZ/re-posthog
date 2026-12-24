@@ -19,6 +19,7 @@ import { newInsightLink } from '@/features/insights/links'
 import { PersonName } from '@/features/persons/person-card'
 import { copyText } from '@/lib/clipboard'
 import { formatDateTime, formatNumber } from '@/lib/format'
+import { useSearchText } from '@/lib/search-text'
 import { isBoolean, useStored } from '@/lib/stored'
 
 import { type ErrorUse, type EventRow, type ListFilters, type Preview, type ToolUse, type Trace, useAiList, usePreviews, type UserUse, wholeList } from './api'
@@ -167,25 +168,13 @@ function List<Row>({ ai, label, columns, list, rowKey, empty = <NoEvents />, ...
   )
 }
 
-/** Name or id. Asks when Enter is pressed, or the button. */
-function SearchBox({ ai }: { ai: AiState }) {
-  const [text, setText] = useState(ai.search.search ?? '')
+/** Name or id. */
+function SearchBox({ ai: { search, change } }: { ai: AiState }) {
+  const [text, setText] = useSearchText(search.search, (next) => change({ search: next }))
   return (
-    <form
-      className="flex items-center gap-2"
-      onSubmit={(event) => {
-        event.preventDefault()
-        ai.change({ search: text.trim() || undefined })
-      }}
-    >
-      <div className="w-64 max-w-full">
-        <Input type="search" aria-label="Search traces" placeholder="Part of the name, or an ID" value={text} onValueChange={(next) => {
-          setText(next)
-          if (next === '') ai.change({ search: undefined })
-        }} />
-      </div>
-      <Button type="submit">Search</Button>
-    </form>
+    <div className="w-72 max-w-full">
+      <Input type="search" aria-label="Search traces" placeholder="Part of the name, or an ID" value={text} onValueChange={setText} />
+    </div>
   )
 }
 

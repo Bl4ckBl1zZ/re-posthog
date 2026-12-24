@@ -17,8 +17,8 @@ import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
 import { plural } from '@/lib/format'
 import { useListMemory } from '@/lib/list-memory'
+import { useSearchText } from '@/lib/search-text'
 import { useShortcut } from '@/lib/shortcuts'
-import { useSettled } from '@/lib/use-settled'
 
 import { type ArchivedPrompt, archivedPromptsQuery, archiveWithUndo, type Prompt, promptsQuery, restorePrompt } from './api'
 import { authorName, DuplicatePrompt } from './prompt-parts'
@@ -33,9 +33,9 @@ export function PromptsPage() {
   const client = useQueryClient()
   const change = (next: PromptsSearch) => void navigate({ search: (before) => ({ ...before, ...next }), replace: true })
   useListMemory<PromptsSearch>({ key: 'ai-prompts', search, navigate: (kept) => void navigate({ search: kept, replace: true }), keep: ['search', 'by'] })
-  const settled = useSettled(search.search)
+  const [text, setText] = useSearchText(search.search, (next) => change({ search: next }))
   const all = useQuery(promptsQuery(team.id))
-  const prompts = useQuery(promptsQuery(team.id, { search: settled, created_by: search.by }))
+  const prompts = useQuery(promptsQuery(team.id, { search: search.search, created_by: search.by }))
   const [copied, setCopied] = useState<string | null>(null)
   const refresh = () => client.invalidateQueries({ queryKey: ['ai-prompts', team.id] })
   const archive = useMutation({
@@ -92,7 +92,7 @@ export function PromptsPage() {
       />
       <div className="mb-3 flex flex-wrap items-center gap-3">
         <div className="w-full sm:w-72">
-          <Input type="search" aria-label="Search prompts" placeholder="Search names and texts…" value={search.search ?? ''} onValueChange={(text) => change({ search: text || undefined })} />
+          <Input type="search" aria-label="Search prompts" placeholder="Search names and texts…" value={text} onValueChange={setText} />
         </div>
         {search.archived !== true && rows && (
           <span role="status" className="text-muted">

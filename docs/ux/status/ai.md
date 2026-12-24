@@ -8,11 +8,11 @@ second reader that `AGENTS.md` asks for. The first run of the compiler and of th
 | Entry | State | What |
 |---|---|---|
 | 52 filters on every tab | done | Time, properties, persons, cohorts, test users. They stay when the tab changes |
-| 53 open a trace and come back | done | Beside the list, with the ones before and after it. Also a full page |
+| 53 open a trace and come back | done | In a panel of size `xl`, with the ones before and after it. Also a full page, which leads back to the same tab and search |
 | 54 default time | done | One hour for lists, 7 days for the dashboard and feedback |
 | 55 the overview is a dashboard of yours | done | "Edit dashboard" makes one for the project, once, with the tag `ai-observability`. Each box can be opened as an insight or added to a dashboard |
 | 56 input and output in the list | done | Loaded after the numbers. Can be switched off under "Options" |
-| 57 search traces | done | Better here, kept |
+| 57 search traces | done | Better here, kept. Searches while somebody types, no Enter needed |
 | 58 table of generations | done | |
 | 59 click on an error | done | Shows its traces |
 | 60 click on a tool | partly | Shows its generations, over time, and which tools are used together. The order in which tools are called is not there |
@@ -55,6 +55,10 @@ second reader that `AGENTS.md` asks for. The first run of the compiler and of th
   choice of the kind. Type `NewSearch` in `features/destinations/routes.tsx`. With a test.
 - **shell**: the page of a destination has `useRecent`, `StarButton`, `FolderOf` and `MoveToFolder`. That of a prompt has the first two, as
   prompts are in no folder. That of a batch export has the first two with the type `batch_export`, which `KINDS` does not know yet.
+- **parts** (ec14ddfe): the panel of a trace has `size="xl"`. The boxes to search traces, prompts, destinations, exports and invocations use
+  `useSearchText`. All but the last are in lists with `useListMemory`; the list of AI now remembers its tab and search too, so the menu opens
+  the tab that was open last. Invocations are a tab of one destination and are not remembered. The search in the gallery of kinds, in a trace
+  and in choices of events is not in the address, so it stays as it was.
 
 ## Pages compared with PostHog
 
@@ -64,7 +68,7 @@ Compared by reading the source of PostHog, not side by side in a browser.
 |---|---|
 | AI dashboard | Fixed boxes. The one that can be changed is a normal dashboard |
 | Traces, generations, users, errors, tools | No order of tools. "Feedback" is a tab of ours |
-| Trace | In the panel the tree is above the step, as the panel is narrow |
+| Trace | In the panel the tree is beside the step, and above it if somebody makes the panel narrow |
 | Prompts, prompt | - |
 | New destination | Fewer kinds, own signs instead of logos |
 | Destination | The switch acts at once, not with Save. Save and Clear are at the bottom only |
@@ -100,7 +104,6 @@ back. The clean-up then removes them.
 ## Wanted from others
 
 - **shell**: keep the query of an old address and merge it with that of the target (`ai?view=traces`). The kind `batch_export` in `app/kinds.ts`.
-- **parts**: a wider `SidePanel` (`xl`), so that a trace has its tree beside the step.
 - **data**: links to `destinations/new?action=<id>` and `?event=<name>`.
 - **settings**: entry 76. `History` with the scopes `HogFunction` and `BatchExport`.
 - **whoever owns `crates/migrate`**: take over weekly exports and the time zone from PostHog.
@@ -117,7 +120,7 @@ back. The clean-up then removes them.
 
 **Compiler**
 - Everything from other lanes: `components/scene`, `back-link`, `bulk-bar`, `filter-bar`, `app-link`, `taxonomic-picker`, `lib/labels`,
-  `lib/shortcuts`, `lib/list-memory`, `lib/stored` (parts), `app/star`, `app/folders` (shell), `features/persons/person-card` (people),
+  `lib/shortcuts`, `lib/list-memory`, `lib/search-text`, `lib/stored`, `SidePanel` with `xl` (parts, from ec14ddfe on), `app/star`, `app/folders` (shell), `features/persons/person-card` (people),
   `features/discussion` (settings), `features/insights/links`, `add-to-dashboard` (insights). This branch does not compile without them.
 - Web: `combine` of `useQueries` in `trace-view.tsx`; columns in conditional spreads; `rowLink` with `replace`; links whose target is one of two
   pages (`gallery.tsx`); `beforeLoad` in `destinations/routes.tsx`; `navigate({ search: kept })`.

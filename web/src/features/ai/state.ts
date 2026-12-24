@@ -50,7 +50,7 @@ export function useAi(): AiState {
     key: 'ai',
     search,
     navigate: (kept) => void navigate({ search: kept, replace: true }),
-    keep: ['from', 'to', 'without_tests', 'filters'],
+    keep: ['view', 'from', 'to', 'without_tests', 'filters', 'search'],
   })
   const view = search.view ?? 'overview'
   const usual = team.test_account_filters_default_checked

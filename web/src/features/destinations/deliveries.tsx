@@ -24,7 +24,7 @@ import { copyText } from '@/lib/clipboard'
 import { type DateRange, parseRolling } from '@/lib/date-range'
 import { formatNumber, plural } from '@/lib/format'
 import { eventLabel } from '@/lib/labels'
-import { useSettled } from '@/lib/use-settled'
+import { useSearchText } from '@/lib/search-text'
 
 import {
   type Delivery,
@@ -79,13 +79,13 @@ export function Deliveries({ destination }: { destination: Destination }) {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [isAsking, setAsking] = useState(false)
   const states = statesOf(search.status, DELIVERY_STATES)
-  const text = useSettled(search.search)
+  const [text, setText] = useSearchText(search.search, (next) => change({ search: next }))
   const filters: DeliveryFilters = {
     status: states.length > 0 ? states.join(',') : undefined,
     date_from: search.from ?? '-24h',
     date_to: search.to,
     person: search.person,
-    search: text,
+    search: search.search,
   }
   const queryKey = [...destinationKeys(teamId), destination.id, 'deliveries']
   const list = useInfiniteQuery({
@@ -137,8 +137,8 @@ export function Deliveries({ destination }: { destination: Destination }) {
             type="search"
             aria-label="Search invocations"
             placeholder="Event, error, or an ID"
-            value={search.search ?? ''}
-            onValueChange={(next) => change({ search: next || undefined })}
+            value={text}
+            onValueChange={setText}
           />
         </div>
         <StatePicker all={DELIVERY_STATES} labels={LABELS} value={states} onChange={(next) => change({ status: next.length === 0 ? undefined : next.join(',') })} />

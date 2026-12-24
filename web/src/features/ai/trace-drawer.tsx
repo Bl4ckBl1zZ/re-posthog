@@ -43,7 +43,7 @@ export function TraceDrawer({ ai, rows, hasMore, onMore }: { ai: AiState; rows: 
       onClose={() => change({ trace: undefined, event: undefined })}
       title={trace.data?.trace.name || id || 'Trace'}
       description={at === -1 ? undefined : `${at + 1} of ${rows.length}${hasMore ? '+' : ''}`}
-      size="lg"
+      size="xl"
       contentKey={id ?? ''}
       actions={
         <div className="flex items-center gap-1">

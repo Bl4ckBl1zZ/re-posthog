@@ -152,6 +152,19 @@ test('from the dashboard to what was said', async () => {
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
+test('searches traces while somebody types, and comes back to the same list', async () => {
+  const { user, router } = renderApp('/project/1/ai?view=traces')
+  await user.type(await screen.findByLabelText('Search traces'), 'review')
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ search: 'review' }))
+  await waitFor(() => expect(screen.queryByRole('link', { name: 'trace-1' })).toBeNull())
+  await user.click(await screen.findByRole('link', { name: 'trace-2' }))
+  await user.click(within(await drawer('Summarise a review')).getByRole('link', { name: 'Open full page' }))
+  await screen.findByRole('heading', { name: 'Summarise a review', level: 1 })
+  await user.click(screen.getByRole('link', { name: 'AI observability' }))
+  expect((await screen.findByLabelText<HTMLInputElement>('Search traces')).value).toBe('review')
+  expect(router.state.location.search).toMatchObject({ view: 'traces', search: 'review' })
+})
+
 test('shows a trace as a conversation and over time, and finds words in it', async () => {
   const { user } = renderApp('/project/1/ai/traces/trace-1?show=thread')
   const talk = await screen.findByRole('list', { name: 'Conversation' })

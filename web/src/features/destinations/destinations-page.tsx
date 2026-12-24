@@ -17,6 +17,7 @@ import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
 import { History } from '@/features/discussion'
 import { useListMemory } from '@/lib/list-memory'
+import { useSearchText } from '@/lib/search-text'
 import { useShortcut } from '@/lib/shortcuts'
 
 import {
@@ -129,6 +130,7 @@ function List<Row extends Item>({ label, rows: all, error, onRetry, columns, wor
   const search = route.useSearch()
   const navigate = route.useNavigate()
   const change = (next: ListSearch) => void navigate({ search: { ...search, ...next }, replace: true })
+  const [text, setText] = useSearchText(search.search, (next) => change({ search: next }))
   const wanted = (search.search ?? '').trim().toLowerCase()
   const authors = new Map(all?.flatMap(({ created_by }) => (created_by ? [[created_by.id, authorName(created_by)] as const] : [])))
   const found = all?.filter((row) => `${row.name} ${row.description ?? ''} ${words(row)}`.toLowerCase().includes(wanted) && (search.by === undefined || row.created_by?.id === search.by))
@@ -139,7 +141,7 @@ function List<Row extends Item>({ label, rows: all, error, onRetry, columns, wor
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-3">
         <div className="w-full sm:w-72">
-          <Input type="search" aria-label="Search" placeholder="Search..." value={search.search ?? ''} onValueChange={(text) => change({ search: text || undefined })} />
+          <Input type="search" aria-label="Search" placeholder="Search..." value={text} onValueChange={setText} />
         </div>
         <span className="flex-1" />
         <span className="flex items-center gap-2">
