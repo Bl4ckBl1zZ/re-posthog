@@ -507,6 +507,7 @@ async fn list(
 }
 
 #[derive(Debug, Serialize, ToSchema)]
+#[schema(as = MatchingFlagIds)]
 struct MatchingIds {
     ids: Vec<i64>,
     total: usize,

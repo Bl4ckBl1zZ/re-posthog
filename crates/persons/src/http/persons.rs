@@ -1227,6 +1227,7 @@ pub(super) async fn page_of_all(
         distinct_id: None,
         email: None,
         properties: None,
+        order_by: None,
         limit: None,
         cursor,
     };

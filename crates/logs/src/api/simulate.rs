@@ -109,6 +109,7 @@ pub(crate) struct Incident {
 }
 
 #[derive(Serialize, ToSchema)]
+#[schema(as = LogsAlertSimulation)]
 pub(crate) struct Simulation {
     points: Vec<Point>,
     incidents: Vec<Incident>,

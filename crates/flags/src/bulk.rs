@@ -39,6 +39,7 @@ pub struct NotChanged {
 }
 
 #[derive(Debug, Serialize, ToSchema)]
+#[schema(as = FlagsChanged)]
 pub struct ManyChanged {
     changed: Vec<Changed>,
     failed: Vec<NotChanged>,

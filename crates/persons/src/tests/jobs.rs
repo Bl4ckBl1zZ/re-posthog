@@ -478,7 +478,7 @@ async fn one_project_that_fails_does_not_keep_the_others_waiting() {
     setup.finish().await;
 }
 
-const EVENTS: &str = "SELECT event, toString(person_id) AS person FROM events FINAL
+const OWNERS: &str = "SELECT event, toString(person_id) AS person FROM events FINAL
     WHERE team_id = {team:Int64} ORDER BY event";
 const OVERRIDES: &str = "SELECT distinct_id FROM person_overrides FINAL
     WHERE team_id = {team:Int64} ORDER BY distinct_id";
@@ -529,7 +529,7 @@ async fn overrides_become_part_of_the_events() {
         person("4", "a"),
         person("5", "gone"),
     ];
-    assert_eq!(rows(&setup, EVENTS).await, expected);
+    assert_eq!(rows(&setup, OWNERS).await, expected);
     assert_eq!(rows(&setup, OVERRIDES).await, [] as [Value; 0]);
 
     // The next merge goes on with a higher version.
@@ -544,7 +544,7 @@ async fn overrides_become_part_of_the_events() {
         .unwrap();
     assert_eq!(rows(&setup, OVERRIDES).await.len(), 3);
     fold_now(&setup).await.unwrap();
-    assert_eq!(rows(&setup, EVENTS).await[0], person("1", "z"));
+    assert_eq!(rows(&setup, OWNERS).await[0], person("1", "z"));
     setup.finish().await;
 }
 
@@ -571,7 +571,7 @@ async fn folding_waits_for_events_on_their_way() {
     let (folded, ()) = tokio::join!(fold_now(&setup), store);
     folded.unwrap();
     let expected = json!({"event": "late", "person": person_uuid(team, "a")});
-    assert_eq!(rows(&setup, EVENTS).await, [expected]);
+    assert_eq!(rows(&setup, OWNERS).await, [expected]);
     setup.finish().await;
 }
 
@@ -629,7 +629,7 @@ async fn no_folding_during_a_migration() {
     migration::open(pool).await.unwrap();
     fold_now(&setup).await.unwrap();
     let unchanged = [json!({"event": "1", "person": person})];
-    assert_eq!(rows(&setup, EVENTS).await, unchanged);
+    assert_eq!(rows(&setup, OWNERS).await, unchanged);
     assert_eq!(rows(&setup, OVERRIDES).await.len(), 1);
 
     // It begins while the fold waits for events that are on their way.
@@ -643,7 +643,7 @@ async fn no_folding_during_a_migration() {
     let (folded, ()) = tokio::join!(fold_now(&setup), begin);
     folded.unwrap();
     let folded = [json!({"event": "1", "person": person_uuid(setup.team(), "a")})];
-    assert_eq!(rows(&setup, EVENTS).await, folded, "that is no harm");
+    assert_eq!(rows(&setup, OWNERS).await, folded, "that is no harm");
     assert_eq!(
         rows(&setup, OVERRIDES).await.len(),
         1,
@@ -682,7 +682,7 @@ async fn folding_leaves_later_events() {
         json!({"event": "earlier", "person": uuid("a")}),
         json!({"event": "later", "person": uuid("c")}),
     ];
-    assert_eq!(rows(&setup, EVENTS).await, expected);
+    assert_eq!(rows(&setup, OWNERS).await, expected);
     setup.finish().await;
 }
 
@@ -716,7 +716,7 @@ async fn folding_after_a_run_that_was_cut_off() {
     run("SYSTEM START MERGES events".into()).await;
     fold_now(&setup).await.unwrap();
     let expected = [json!({"event": "1", "person": uuid("a")})];
-    assert_eq!(rows(&setup, EVENTS).await, expected);
+    assert_eq!(rows(&setup, OWNERS).await, expected);
     setup.finish().await;
 }
 

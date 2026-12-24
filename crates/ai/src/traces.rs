@@ -1367,6 +1367,7 @@ struct PreviewFilters {
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[schema(as = TracePreview)]
 struct Preview {
     /// Of the trace or the event.
     id: String,
