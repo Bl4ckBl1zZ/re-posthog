@@ -1,6 +1,9 @@
 import type { QueryNode } from '@/api/query'
-import type { MockFeature } from '@/testing/mock'
-import { answerQueries, type MockAnswer } from '@/testing/query'
+import { fail, type MockFeature, page } from '@/testing/mock'
+import { answerQueries, type MockAnswer, queryAnswers } from '@/testing/query'
+import { mockState } from '@/testing/state'
+
+import type { Preset } from './presets-api'
 
 const DAY = 86_400_000
 const midnight = () => Math.floor(Date.now() / DAY) * DAY
@@ -18,6 +21,7 @@ const VALUES: Record<string, unknown[]> = {
   Browser: ['Chrome', 'Safari', 'Firefox'],
   Country: ['US', 'DE', 'JP', null],
   City: [['DE', 'Berlin'], ['US', null]],
+  Region: [['DE', 'BE', 'Berlin'], ['US', 'CA', 'California']],
   Viewport: [['1920', '1080'], ['390', '844']],
   Language: ['en-US', 'de-DE'],
   Timezone: [1, -5, 5.5],
@@ -76,23 +80,93 @@ function overview({ compareFilter, conversionGoal }: QueryNode): MockAnswer {
 
 const wave = (index: number) => 400 + Math.round(90 * Math.sin(index))
 
-function chart({ series, compareFilter, tags }: QueryNode): MockAnswer | undefined {
+interface MockSeries {
+  custom_name?: string
+}
+
+function chart(query: QueryNode): MockAnswer | undefined {
+  const { series, compareFilter, tags, breakdownFilter, trendsFilter } = query
   const { productKey, name } = (tags ?? {}) as { productKey?: string; name?: string }
   if (productKey !== 'web_analytics') return undefined
-  const [first] = series as { custom_name: string }[]
-  const line = (shift: number, compare_label?: string) => {
-    const data = Array.from({ length: 8 }, (_, index) => (name === 'chart' ? wave(index) - shift : 180 + index * 9))
-    const days = data.map((_, index) => day(7 - index + shift / 7).slice(0, 10))
-    return { label: first?.custom_name, custom_name: first?.custom_name, data, days, count: 0, order: 0, ...(compare_label && { compare_label }) }
+  if ((trendsFilter as { display?: string } | undefined)?.display === 'CalendarHeatmap') {
+    const data = [1, 2, 3, 4, 5].flatMap((row) => [9, 10, 11, 14, 15, 20].map((column) => ({ row, column, value: row * 7 + column })))
+    const sum = (key: 'row' | 'column', of: number) => data.filter((cell) => cell[key] === of).reduce((all, { value }) => all + value, 0)
+    const week = {
+      data,
+      rowAggregations: [1, 2, 3, 4, 5].map((row) => ({ row, value: sum('row', row) })),
+      columnAggregations: [9, 10, 11, 14, 15, 20].map((column) => ({ column, value: sum('column', column) })),
+      allAggregations: data.reduce((all, { value }) => all + value, 0),
+    }
+    return { results: [{ label: 'Active hours', data: [], days: [], count: 0, calendar_heatmap_data: week }] }
   }
-  return { results: compareFilter ? [line(0, 'current'), line(49, 'previous')] : [line(0)] }
+  if (name === 'top events') {
+    const events = [['signed_up', 180], ['$autocapture', 96], ['$rageclick', 4]] as const
+    return { results: events.map(([event, count]) => ({ label: event, breakdown_value: event, data: [], days: [], count, aggregated_value: count })) }
+  }
+  const line = (label: string | undefined, order: number, shift: number, more: object = {}) => {
+    const isVital = name === 'vitals chart'
+    const data = Array.from({ length: 8 }, (_, index) => (isVital ? 180 + index * 9 : Math.round(wave(index) / (order + 1)) - shift))
+    const days = data.map((_, index) => day(7 - index + shift / 7).slice(0, 10))
+    return { label, custom_name: label, data, days, count: 0, order, ...more }
+  }
+  if (breakdownFilter) {
+    const values = ['Chrome', 'Safari', '$$_posthog_breakdown_null_$$']
+    return { results: values.map((value, order) => line(value, order, 0, { breakdown_value: value })) }
+  }
+  // A formula makes one line of all series.
+  const names = (trendsFilter as { formulaNodes?: MockSeries[] } | undefined)?.formulaNodes ?? (series as MockSeries[])
+  const lines = names.flatMap(({ custom_name }, order) =>
+    compareFilter
+      ? [line(custom_name, order, 0, { compare_label: 'current' }), line(custom_name, order, 49, { compare_label: 'previous' })]
+      : [line(custom_name, order, 0)],
+  )
+  return { results: lines }
+}
+
+function retention({ tags }: QueryNode): MockAnswer | undefined {
+  if ((tags as { productKey?: string } | undefined)?.productKey !== 'web_analytics') return undefined
+  const weeks = [3, 2, 1, 0]
+  const cohort = (ago: number) => ({
+    date: day(ago * 7 + new Date().getUTCDay()),
+    label: `Week ${3 - ago}`,
+    values: weeks.slice(0, ago + 1).map((_, week) => ({ count: Math.round(300 / (week * 3 + 1)), label: `Week ${week}` })),
+  })
+  return { results: weeks.map(cohort) }
+}
+
+export const presets = mockState((): Preset[] => [
+  {
+    id: 1,
+    short_id: 'phones',
+    name: 'Phones',
+    description: 'People on the way',
+    pinned: true,
+    filters: { from: '-30d', device: 'Mobile' },
+    last_modified_at: '2026-12-01T10:00:00Z',
+  },
+])
+
+/** Page views of the last minutes, the newest first. */
+function liveRows() {
+  const paths = ['/', '/pricing', '/docs/42']
+  const referrers = ['$direct', 'www.google.com']
+  const browsers = ['Chrome', 'Safari', 'Firefox']
+  return Array.from({ length: 40 }, (_, index) => [
+    `0197c5a0-0000-7000-8000-0000000001${String(index).padStart(2, '0')}`,
+    iso(Date.now() - 5000 - index * 40_000),
+    `visitor-${index % 12}`,
+    paths[index % 3],
+    referrers[index % 2],
+    index % 4 === 3 ? 'Mobile' : 'Desktop',
+    browsers[index % 3],
+    index % 5 === 0 ? null : index % 2 === 0 ? 'DE' : 'US',
+  ])
 }
 
 /** By the name that `hogql` in `api.ts` gives them. */
 const HOGQL: Record<string, () => unknown[]> = {
   online: () => [[17]],
-  hours: () => [1, 2, 3, 4, 5].flatMap((weekday) => [9, 10, 11, 14, 15, 20].map((hour) => [weekday, hour, weekday * 7 + hour])),
-  vitals: () => [[180, 2900, 0.31, 1500]],
+  vitals: () => [[180, 2900, 1500, 0.31]],
   sessions: () => {
     const session = (index: number, ...values: unknown[]) => {
       const start = midnight() - index * 5_400_000
@@ -105,29 +179,20 @@ const HOGQL: Record<string, () => unknown[]> = {
     ]
   },
   'session persons': () => [['00000001-0000-4000-8000-000000000000', 'ann@example.com']],
-  'live minutes': () => {
-    const now = Math.floor(Date.now() / 60_000) * 60_000
-    return Array.from({ length: 25 }, (_, i) => [iso(now - i * 60_000), 3 + (i % 5), 9 + (i % 7)])
-  },
-  'live Pages': () => [['/', 9], ['/pricing', 4]],
-  'live Referrers': () => [['$direct', 8], ['www.google.com', 5]],
-  'live Countries': () => [['DE', 7], ['US', 6], [null, 1]],
-  'live Devices': () => [['Desktop', 10], ['Mobile', 4]],
+  'live views': liveRows,
+  hosts: () => [['example.com', 900], ['shop.example.com', 120]],
+  // Everything is there, only not how far people scroll.
+  health: () => [[12480, 9000, 0, 0, 1500, 12480]],
+  'top pages': () => [['example.com', '/', 4000], ['example.com', '/pricing', 1200], ['example.com', '/docs/42', 90], ['example.com', '/docs/43', 30]],
 }
 
 export const mock: MockFeature = (world) => {
+  // The mock of insights answers every query of these kinds, and two answers are a fault. So these come before it, unless a
+  // test has its own.
+  const { kinds } = queryAnswers(world)
+  kinds.TrendsQuery ??= chart
+  kinds.RetentionQuery ??= retention
   answerQueries(world, 'web-analytics', {
-    TrendsQuery: chart,
-    RetentionQuery: ({ tags }) => {
-      if ((tags as { productKey?: string } | undefined)?.productKey !== 'web_analytics') return undefined
-      const weeks = [3, 2, 1, 0]
-      const cohort = (ago: number) => ({
-        date: day(ago * 7 + new Date().getUTCDay()),
-        label: `Week ${3 - ago}`,
-        values: weeks.slice(0, ago + 1).map((_, week) => ({ count: Math.round(300 / (week * 3 + 1)), label: `Week ${week}` })),
-      })
-      return { results: weeks.map(cohort) }
-    },
     WebOverviewQuery: overview,
     WebStatsTableQuery: stats,
     WebExternalClicksTableQuery: () => ({
@@ -164,5 +229,23 @@ export const mock: MockFeature = (world) => {
       return answer && { results: answer() }
     },
   })
-  return {}
+  const list = presets(world)
+  const find = (id: string | undefined) => {
+    const preset = list.find(({ short_id }) => short_id === id)
+    if (!preset) throw fail(404, 'not_found', 'Not found.')
+    return preset
+  }
+  return {
+    'GET /api/projects/:team/web_analytics_filter_presets/': () => page(list),
+    'POST /api/projects/:team/web_analytics_filter_presets/': ({ body }) => {
+      const id = list.length + 1
+      const preset: Preset = { description: '', pinned: false, filters: {}, ...(body as { name: string }), id, short_id: `preset${id}`, last_modified_at: new Date().toISOString() }
+      list.unshift(preset)
+      return preset
+    },
+    'PATCH /api/projects/:team/web_analytics_filter_presets/:id/': ({ params, body }) => Object.assign(find(params.id), body),
+    'DELETE /api/projects/:team/web_analytics_filter_presets/:id/': ({ params }) => {
+      list.splice(list.indexOf(find(params.id)), 1)
+    },
+  }
 }

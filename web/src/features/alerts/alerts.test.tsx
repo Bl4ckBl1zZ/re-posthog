@@ -225,7 +225,7 @@ test('a report that went to a channel at PostHog asks for the address and starts
 
 test('an alert on logs opens in the form of logs', async () => {
   const { router } = renderApp('/project/1/alerts', (created) => {
-    const [first] = alerts(created).alerts
+    const [first] = alerts(created).items
     if (first) first.config = { type: 'HogQLAlertConfig', logs: { filter: {}, trigger: {} } }
   })
   const list = await screen.findByRole('table', { name: 'Alerts' })

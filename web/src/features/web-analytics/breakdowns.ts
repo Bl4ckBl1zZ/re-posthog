@@ -1,80 +1,230 @@
 import type { PropertyFilter } from '@/components/property-filter'
 
-/** A breakdown of `WebStatsTableQuery`, and the conditions that a click on a value adds. */
+import type { Drill } from './toggle'
+
+/** A breakdown of `WebStatsTableQuery`, and the conditions that a click on a value sets. */
 export interface Breakdown {
   id: string
-  label: string
+  /** Heading of the tile and name of the table. */
+  title: string
+  /** In the row of tabs. */
+  tab: string
   /** Heading of the first column. */
   name: string
   withBounces?: boolean
   withTime?: boolean
-  filters?: (value: unknown, clean: boolean) => PropertyFilter[]
+  drill?: (value: unknown, clean: boolean) => Drill
+  /** The tab that shows more about a value, once the page is filtered by it. */
+  next?: string
+  /** What a chart is split by. Without it there is only a table. */
+  property?: { type: 'event' | 'session'; key: string }
+  /** Explains the tile. */
+  about?: string
 }
 
-const condition = (type: 'event' | 'session', key: string, value: unknown): PropertyFilter =>
+type Source = 'event' | 'session'
+
+const condition = (type: Source, key: string, value: unknown): PropertyFilter =>
   (value === null || value === undefined
     ? { type, key, operator: 'is_not_set' }
     : { type, key, operator: 'exact', value: [value] }) as PropertyFilter
 
-const by = (type: 'event' | 'session', key: string) => (value: unknown) => [condition(type, key, value)]
-const parts = (...keys: string[]) => (value: unknown) =>
-  Array.isArray(value) ? keys.map((key, index) => condition('event', key, value[index])) : []
+/** The server shows addresses without what is behind `?` and `#`, so the pattern allows both. */
+const address = (type: Source, key: string, value: unknown): PropertyFilter =>
+  ({ type, key, operator: 'regex', value: `^${toText(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|\\?|#)` }) as PropertyFilter
 
-const cleanPath = (type: 'event' | 'session', key: string) => (value: unknown, clean: boolean) =>
-  clean
-    ? [{ type, key, operator: 'is_cleaned_path_exact', value: toText(value) } as PropertyFilter]
-    : [condition(type, key, value)]
+const path = (type: Source, key: string, value: unknown, clean: boolean): PropertyFilter =>
+  clean ? ({ type, key, operator: 'is_cleaned_path_exact', value: toText(value) } as PropertyFilter) : condition(type, key, value)
 
-const utm = (id: string, label: string, key: string): Breakdown => ({
+const plain = (type: Source, key: string): Pick<Breakdown, 'drill' | 'property'> => ({
+  property: { type, key },
+  drill: (value) => ({ filters: [condition(type, key, value)] }),
+})
+const paths = (type: Source, key: string): Pick<Breakdown, 'drill' | 'property'> => ({
+  property: { type, key },
+  drill: (value, clean) => ({ filters: [path(type, key, value, clean)] }),
+})
+
+/** `source / medium / campaign`, with `(none)` for what is missing. */
+function campaign(value: unknown): Drill {
+  const [source = '', medium = '', name = ''] = toText(value).split(' / ')
+  const known = (text: string) => text !== '' && text !== '(none)'
+  const filters = [
+    ...(source.startsWith('referrer:')
+      ? [condition('session', '$entry_referring_domain', source.slice('referrer:'.length))]
+      : known(source)
+        ? [condition('session', '$entry_utm_source', source)]
+        : []),
+    ...(known(medium) ? [condition('session', '$entry_utm_medium', medium)] : []),
+    ...(known(name) ? [condition('session', '$entry_utm_campaign', name)] : []),
+  ]
+  return { filters: filters.length > 0 ? filters : [condition('session', '$entry_utm_source', null)] }
+}
+
+/** Part of a place, with the country around it: codes of regions and names of cities are not the same everywhere. */
+const inCountry = (key: string): Pick<Breakdown, 'drill' | 'property'> => ({
+  property: { type: 'event', key },
+  drill: (value) => {
+    const [country, part] = value as [string | null, string | null]
+    return {
+      around: [condition('event', '$geoip_country_code', country)],
+      filters: [condition('event', key, part)],
+    }
+  },
+})
+
+const utm = (id: string, name: string, title: string, key: string, next?: string): Breakdown => ({
   id,
-  label,
-  name: label,
+  title,
+  tab: name,
+  name,
   withBounces: true,
-  filters: by('session', `$entry_${key}`),
+  ...plain('session', `$entry_${key}`),
+  ...(next && { next }),
+  about: `Where visitors come from, by the ${name} of the address that they opened first.`,
 })
 
 export const PAGES: Breakdown[] = [
-  { id: 'Page', label: 'Pages', name: 'Path', withBounces: true, withTime: true, filters: cleanPath('event', '$pathname') },
-  { id: 'InitialPage', label: 'Entry pages', name: 'Path', withBounces: true, filters: cleanPath('session', '$entry_pathname') },
-  { id: 'ExitPage', label: 'Exit pages', name: 'Path', filters: cleanPath('session', '$end_pathname') },
-  { id: 'PreviousPage', label: 'Previous pages', name: 'Previous page' },
-  { id: 'ExternalClicks', label: 'Outbound clicks', name: 'Link' },
-  { id: 'FrustrationMetrics', label: 'Frustrating pages', name: 'Path', filters: cleanPath('event', '$pathname') },
+  {
+    id: 'Page',
+    title: 'Paths',
+    tab: 'Path',
+    name: 'Path',
+    withBounces: true,
+    withTime: true,
+    ...paths('event', '$pathname'),
+    about: 'Which pages people see. The bounce rate is the share of visitors who left without doing anything else.',
+  },
+  {
+    id: 'InitialPage',
+    title: 'Entry paths',
+    tab: 'Entry path',
+    name: 'Path',
+    withBounces: true,
+    ...paths('session', '$entry_pathname'),
+    about: 'The pages on which sessions begin.',
+  },
+  {
+    id: 'ExitPage',
+    title: 'End paths',
+    tab: 'End path',
+    name: 'Path',
+    ...paths('session', '$end_pathname'),
+    about: 'The last page of each session.',
+  },
+  {
+    id: 'ExternalClicks',
+    title: 'Outbound link clicks',
+    tab: 'Outbound clicks',
+    name: 'Link',
+    drill: (value) => ({ filters: [address('session', '$last_external_click_url', value)] }),
+    about: 'Links to other sites that visitors press. A click on a row shows the sessions that ended with that link.',
+  },
+  { id: 'PreviousPage', title: 'Previous pages', tab: 'Previous page', name: 'Previous page', about: 'Where people were before each page: another page of yours, or the site that they came from.' },
 ]
 
 export const SOURCES: Breakdown[] = [
-  { id: 'InitialChannelType', label: 'Channels', name: 'Channel', withBounces: true, filters: by('session', '$channel_type') },
+  {
+    id: 'InitialChannelType',
+    title: 'Channels',
+    tab: 'Channel',
+    name: 'Channel',
+    withBounces: true,
+    ...plain('session', '$channel_type'),
+    next: 'InitialReferringDomain',
+    about: 'The kind of place that visitors come from, worked out from the referrer and the UTM parameters.',
+  },
   {
     id: 'InitialReferringDomain',
-    label: 'Referrers',
+    title: 'Referrers',
+    tab: 'Referring domain',
     name: 'Domain',
     withBounces: true,
-    filters: by('session', '$entry_referring_domain'),
+    ...plain('session', '$entry_referring_domain'),
+    next: 'InitialReferringURL',
+    about: 'The sites that visitors come from.',
   },
-  { id: 'InitialReferringURL', label: 'Referrer URLs', name: 'URL' },
-  utm('InitialUTMSource', 'UTM source', 'utm_source'),
-  utm('InitialUTMMedium', 'UTM medium', 'utm_medium'),
-  utm('InitialUTMCampaign', 'UTM campaign', 'utm_campaign'),
-  utm('InitialUTMContent', 'UTM content', 'utm_content'),
-  utm('InitialUTMTerm', 'UTM term', 'utm_term'),
-  { id: 'InitialUTMSourceMediumCampaign', label: 'Source / medium / campaign', name: 'Source / medium / campaign', withBounces: true },
+  {
+    id: 'InitialReferringURL',
+    title: 'Referrer URLs',
+    tab: 'Referring URL',
+    name: 'URL',
+    property: { type: 'event', key: '$session_entry_referrer' },
+    drill: (value) => ({ filters: [value === null ? condition('event', '$session_entry_referrer', null) : address('event', '$session_entry_referrer', value)] }),
+    about: 'The pages of other sites that visitors come from.',
+  },
+  utm('InitialUTMSource', 'UTM source', 'UTM sources', 'utm_source', 'InitialUTMMedium'),
+  utm('InitialUTMMedium', 'UTM medium', 'UTM medium', 'utm_medium', 'InitialUTMCampaign'),
+  utm('InitialUTMCampaign', 'UTM campaign', 'UTM campaigns', 'utm_campaign', 'InitialUTMContent'),
+  utm('InitialUTMContent', 'UTM content', 'UTM content', 'utm_content', 'InitialUTMTerm'),
+  utm('InitialUTMTerm', 'UTM term', 'UTM terms', 'utm_term'),
+  {
+    id: 'InitialUTMSourceMediumCampaign',
+    title: 'Source / medium / campaign',
+    tab: 'UTM s/m/c',
+    name: 'Source / medium / campaign',
+    withBounces: true,
+    drill: campaign,
+    next: 'InitialUTMContent',
+    about: 'The three UTM parameters together. Without a source, the referring site stands in its place.',
+  },
 ]
 
 export const DEVICES: Breakdown[] = [
-  { id: 'DeviceType', label: 'Device types', name: 'Device type', filters: by('event', '$device_type') },
-  { id: 'Browser', label: 'Browsers', name: 'Browser', filters: by('event', '$browser') },
-  { id: 'OS', label: 'Systems', name: 'System', filters: by('event', '$os') },
-  { id: 'Viewport', label: 'Window sizes', name: 'Window size', filters: parts('$viewport_width', '$viewport_height') },
+  { id: 'DeviceType', title: 'Device types', tab: 'Device type', name: 'Device type', ...plain('event', '$device_type'), next: 'Browser' },
+  { id: 'Browser', title: 'Browsers', tab: 'Browser', name: 'Browser', ...plain('event', '$browser'), next: 'OS' },
+  { id: 'InAppBrowser', title: 'In-app browsers', tab: 'In-app browser', name: 'App', ...plain('event', '$webview_app'), next: 'OS' },
+  { id: 'OS', title: 'Operating systems', tab: 'OS', name: 'OS', ...plain('event', '$os'), next: 'Viewport' },
+  {
+    id: 'Viewport',
+    title: 'Viewports',
+    tab: 'Viewport',
+    name: 'Viewport',
+    drill: (value) => {
+      const [width, height] = value as [number | null, number | null]
+      return { filters: [condition('event', '$viewport_width', width), condition('event', '$viewport_height', height)] }
+    },
+  },
 ]
 
 export const PLACES: Breakdown[] = [
-  { id: 'Map', label: 'Map', name: 'Country', filters: by('event', '$geoip_country_code') },
-  { id: 'Country', label: 'Countries', name: 'Country', filters: by('event', '$geoip_country_code') },
-  { id: 'Region', label: 'Regions', name: 'Region', filters: parts('$geoip_country_code', '$geoip_subdivision_1_code') },
-  { id: 'City', label: 'Cities', name: 'City', filters: parts('$geoip_country_code', '$geoip_city_name') },
-  { id: 'Language', label: 'Languages', name: 'Language' },
-  { id: 'Timezone', label: 'Time zones', name: 'Offset' },
+  { id: 'Map', title: 'World map', tab: 'Map', name: 'Country', ...plain('event', '$geoip_country_code'), next: 'Region' },
+  { id: 'Country', title: 'Countries', tab: 'Countries', name: 'Country', ...plain('event', '$geoip_country_code'), next: 'Region' },
+  { id: 'Region', title: 'Regions', tab: 'Regions', name: 'Region', ...inCountry('$geoip_subdivision_1_code'), next: 'City' },
+  { id: 'City', title: 'Cities', tab: 'Cities', name: 'City', ...inCountry('$geoip_city_name') },
+  {
+    id: 'Language',
+    title: 'Languages',
+    tab: 'Languages',
+    name: 'Language',
+    // A row stands for the whole language, and names the region that most of its people have.
+    drill: (value) => ({
+      filters: [
+        value === null
+          ? condition('event', '$browser_language', null)
+          : ({ type: 'event', key: '$browser_language', operator: 'regex', value: `^${toText(value).split('-')[0]}(-|$)` } as PropertyFilter),
+      ],
+    }),
+  },
+  {
+    id: 'Timezone',
+    title: 'Time zones',
+    tab: 'Time zones',
+    name: 'Offset',
+    // The browser says how many minutes UTC is ahead.
+    drill: (value) => ({ filters: [condition('event', '$timezone_offset', value === null ? null : 0 - Number(value) * 60)] }),
+  },
 ]
+
+export const FRUSTRATION: Breakdown = {
+  id: 'FrustrationMetrics',
+  title: 'Frustrating pages',
+  tab: 'Frustrating pages',
+  name: 'Path',
+  ...paths('event', '$pathname'),
+  about:
+    'Pages with rage clicks, dead clicks and errors. A rage click is more than three clicks on one place within a second. A dead click does nothing. Errors are exceptions of the page.',
+}
 
 const countries = new Intl.DisplayNames('en', { type: 'region', fallback: 'code' })
 const languages = new Intl.DisplayNames('en', { type: 'language', fallback: 'code' })
@@ -89,7 +239,9 @@ const nameFrom = (names: Intl.DisplayNames, code: string) => {
 export const NOT_SET = '(not set)'
 export const countryName = (code: unknown) => (typeof code === 'string' ? nameFrom(countries, code) : NOT_SET)
 
-const toText = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value))
+function toText(value: unknown): string {
+  return typeof value === 'string' ? value : JSON.stringify(value)
+}
 
 /** A value as people read it. */
 export function showValue(breakdown: string, value: unknown): string {

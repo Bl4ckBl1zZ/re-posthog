@@ -5,10 +5,11 @@ import { formatDuration } from '@/charts'
 import { Panel } from '@/components/page'
 import { EmptyState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
+import { RecordingButton } from '@/features/replay/recording-dialog'
 import { formatDateTime, formatNumber } from '@/lib/format'
 
 import { NOT_SET } from './breakdowns'
-import { FilterBar } from './filter-bar'
+import { WebFilterBar } from './filter-bar'
 import { type SessionRow, useSessions } from './sessions'
 import { useWebState } from './use-search'
 
@@ -43,10 +44,11 @@ export function SessionsPage() {
     { id: 'pages', header: 'Pages', align: 'right', cell: ({ pages }) => formatNumber(pages) },
     { id: 'duration', header: 'Duration', align: 'right', cell: ({ duration }) => formatDuration(duration) },
     { id: 'bounce', header: 'Bounced', belowOnPhone: true, cell: ({ isBounce }) => (isBounce ? 'Yes' : 'No') },
+    { id: 'recording', header: 'Recording', hideHeader: true, align: 'right', cell: ({ id, start }) => <RecordingButton sessionId={id} at={start} /> },
   ]
   return (
     <>
-      <FilterBar parts={[]} />
+      <WebFilterBar parts={['reload', 'filters', 'presets']} />
       <Panel title="Sessions" description="Visits that began in this time, the newest first. Open one to see its events." flush>
         <DataTable
           label="Sessions"
