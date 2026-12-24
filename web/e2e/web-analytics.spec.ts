@@ -28,7 +28,7 @@ test('web analytics', async ({ page, checkPage }) => {
   await expect(page.getByRole('listitem').filter({ hasText: 'Germany' }).first()).toBeVisible()
   await checkPage('web-live')
   await tabs.getByRole('link', { name: 'Sessions', exact: true }).click()
-  await expect(page.getByRole('link', { name: 'ada@example.com' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'ada@example.com' })).toBeVisible()
   await checkPage('web-sessions')
   await tabs.getByRole('link', { name: /^Installation Health/ }).click()
   await expect(page.getByText('6 of 7 checks passed')).toBeVisible()

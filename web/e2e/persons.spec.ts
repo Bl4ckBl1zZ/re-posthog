@@ -2,7 +2,8 @@ import { expect, test } from './fixtures'
 
 test('the card of a person leads to the person', async ({ page, checkPage }) => {
   await page.goto('/project/1/persons')
-  const name = page.getByRole('link', { name: 'ada@example.com' })
+  // A link that opens a card first.
+  const name = page.getByRole('button', { name: 'ada@example.com' })
   await expect(name).toBeVisible()
   await checkPage('persons')
   await name.click()
@@ -15,7 +16,7 @@ test('the card of a person leads to the person', async ({ page, checkPage }) => 
 
 test('a property is changed in its place', async ({ page }) => {
   await page.goto('/project/1/persons')
-  await page.getByRole('link', { name: 'ada@example.com' }).click()
+  await page.getByRole('button', { name: 'ada@example.com' }).click()
   await page.getByRole('link', { name: 'ada@example.com' }).first().click()
   await page.getByRole('button', { name: 'Change plan' }).click()
   const box = page.getByRole('textbox', { name: 'New value of plan' })

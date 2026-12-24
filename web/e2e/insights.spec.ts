@@ -1,3 +1,4 @@
+import { alerts } from '../src/features/alerts/mock'
 import { expect, test } from './fixtures'
 
 test('every kind of insight is drawn, to look at and to edit', async ({ page, checkPage }) => {
@@ -38,7 +39,9 @@ test('the menu for a new insight, and the way to save one', async ({ page, check
   await expect(page.getByRole('heading', { name: 'Countries' })).toBeVisible()
 })
 
-test('several insights at once, and the tabs of the list', async ({ page, checkPage }) => {
+test('several insights at once, and the tabs of the list', async ({ page, world, checkPage }) => {
+  const { subscriptions } = alerts(world)
+  subscriptions.push({ ...subscriptions[0]!, id: 77, title: 'Daily visits', resource_type: 'insight', dashboard: null, insight: 1, insight_short_id: 'insight1', resource_name: 'Visits per day' })
   await page.goto('/project/1/insights')
   const boxes = page.getByRole('checkbox', { name: 'Select this row' })
   await boxes.nth(0).click()
