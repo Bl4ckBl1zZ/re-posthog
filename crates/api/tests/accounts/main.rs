@@ -4,7 +4,9 @@
 
 mod access;
 mod deletion;
+mod discussions;
 mod endpoints;
+mod extras;
 mod faults;
 mod keys;
 mod login;

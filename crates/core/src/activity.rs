@@ -1,6 +1,6 @@
 //! Who changed what, for the activity log.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -19,9 +19,38 @@ pub struct Entry<'a> {
     pub item: &'a str,
     /// Such as `created`, `updated`, `deleted`.
     pub action: &'a str,
-    /// Ids and names of changed fields. Never values, which can hold secrets or
-    /// addresses: members of the project can read this.
+    /// `name`: what people call the thing. `changes`: from [`changes`] or [`change`], or only
+    /// names of fields where the values may hold secrets or addresses. Members of the project
+    /// can read this.
     pub detail: Value,
+}
+
+/// As JSON text, for each of the old and the new value. A longer one is named, not shown.
+const MAX_VALUE: usize = 16 * 1024;
+
+/// One changed field, `{field, before, after}`. `None` if both are the same.
+pub fn change(field: &str, before: &Value, after: &Value) -> Option<Value> {
+    if before == after {
+        return None;
+    }
+    let is_long = |value: &Value| value.to_string().len() > MAX_VALUE;
+    if is_long(before) || is_long(after) {
+        return Some(only_name(field));
+    }
+    Some(json!({ "field": field, "before": before, "after": after }))
+}
+
+/// For a field whose values nobody may read here.
+pub fn only_name(field: &str) -> Value {
+    json!({ "field": field })
+}
+
+/// The fields of two objects that differ, in the order of `fields`. Name only those whose
+/// values every member of the project may see. A missing field is the same as null.
+pub fn changes(before: &Value, after: &Value, fields: &[&str]) -> Vec<Value> {
+    let fields = fields.iter();
+    let changed = fields.filter_map(|field| change(field, &before[*field], &after[*field]));
+    changed.collect()
 }
 
 /// Call this in the transaction that makes the change. Fails if the team belongs to
@@ -62,4 +91,24 @@ pub async fn record_all(
         return Err(sqlx::Error::Protocol(message.into()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changes_have_the_old_and_the_new_value() {
+        let before = json!({ "name": "A", "tags": ["x"], "token": "1", "same": 1 });
+        let after = json!({ "name": "B", "tags": ["x"], "token": "2", "same": 1, "new": true });
+        let expected = [
+            json!({ "field": "name", "before": "A", "after": "B" }),
+            json!({ "field": "new", "before": null, "after": true }),
+        ];
+        assert_eq!(changes(&before, &after, &["name", "tags", "same", "new"]), expected);
+        let long = json!("x".repeat(MAX_VALUE));
+        assert_eq!(change("query", &long, &json!("")), Some(json!({ "field": "query" })));
+        // Not an object: nothing is there.
+        assert!(changes(&Value::Null, &Value::Null, &["name"]).is_empty());
+    }
 }

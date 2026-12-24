@@ -305,6 +305,8 @@ pub struct ProjectRow {
     pub name: String,
     pub is_private: bool,
     pub created_at: DateTime<Utc>,
+    pub picture: Option<i32>,
+    pub tags: Vec<String>,
     #[sqlx(flatten)]
     rules: Rules,
     member_level: i16,
@@ -382,7 +384,8 @@ impl Accounts {
         which: Which,
     ) -> Result<Vec<ProjectRow>, sqlx::Error> {
         sqlx::query_as(
-            "SELECT p.id, p.organization_id, p.name, p.is_private, p.created_at, o.enforce_2fa,
+            "SELECT p.id, p.organization_id, p.name, p.is_private, p.created_at,
+                 p.picture, p.tags, o.enforce_2fa,
                  o.members_can_use_personal_api_keys,
                  address_allowed(u.email, o.allowed_domains) AS address_allowed,
                  m.level AS member_level, pm.is_admin AS project_admin,

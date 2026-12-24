@@ -10,6 +10,8 @@ use crate::support::{As, PASSWORD, Person, Server};
 struct World {
     owner: Person,
     stranger: Person,
+    /// Another organisation of the owner.
+    other: Uuid,
     ids: Vec<(&'static str, String)>,
 }
 
@@ -31,6 +33,17 @@ async fn world(server: &Server) -> World {
     server.team_key(teams[1], &["feature_flag:read"]).await;
     server.personal_key(owner.id, &["*"], None, None).await;
     server.session(owner.id).await;
+    sqlx::query(
+        "INSERT INTO pictures (user_id, organization_id, project_id, content_type, data)
+         VALUES ($1, NULL, NULL, 'image/png', 'x'), (NULL, $2, NULL, 'image/png', 'x'),
+             (NULL, NULL, $3, 'image/png', 'x')",
+    )
+    .bind(owner.id)
+    .bind(organization)
+    .bind(project)
+    .execute(&server.pool)
+    .await
+    .unwrap();
     let invites = format!("/api/organizations/{organization}/invites/");
     let invite = json!({ "target_email": format!("{}@example.com", Uuid::new_v4()) });
     let invite = server
@@ -56,6 +69,8 @@ async fn world(server: &Server) -> World {
     .await
     .unwrap();
     let id = invite.body["id"].as_str().unwrap().to_owned();
+    let other = server.organization().await;
+    server.join(other, &owner, 15).await;
     World {
         // The second environment, because the first cannot be deleted alone.
         ids: vec![
@@ -68,12 +83,19 @@ async fn world(server: &Server) -> World {
             ("{id}", key),
             ("{session}", session),
         ],
+        other,
         owner,
         stranger,
     }
 }
 
 impl World {
+    fn body(&self, case: &Case) -> Value {
+        let text = case.good.to_string();
+        let text = text.replace("{other}", &self.other.to_string());
+        serde_json::from_str(&text).unwrap()
+    }
+
     fn fill(&self, path: &str) -> String {
         // For the user's own account the id in the path is the owner's.
         let own = path.strip_prefix("/api/users/{user}");
@@ -119,7 +141,110 @@ fn cases() -> Vec<Case> {
     let no_name = || [json!({}), json!({ "name": " " }), json!({ "name": 1 })];
     let bad_name = || [json!({ "name": "" }), json!({ "name": "x".repeat(300) })];
     let empty = || Value::Null;
+    let picture = || json!({ "data": "iVBORw0KGgo=" });
+    let no_picture = || [json!({}), json!({ "data": "§" }), json!({ "data": "PHN2Zz4=" })];
     vec![
+        case("GET", "/api/users/{user}/picture/", empty(), 200),
+        case("PUT", "/api/users/{user}/picture/", picture(), 200).bad(no_picture()),
+        case("DELETE", "/api/users/{user}/picture/", empty(), 204),
+        case(
+            "GET",
+            "/api/organizations/{organization}/picture/",
+            empty(),
+            200,
+        ),
+        case(
+            "PUT",
+            "/api/organizations/{organization}/picture/",
+            picture(),
+            200,
+        )
+        .bad(no_picture()),
+        case(
+            "DELETE",
+            "/api/organizations/{organization}/picture/",
+            empty(),
+            204,
+        ),
+        case("GET", "/api/projects/{project}/picture/", empty(), 200),
+        case("PUT", "/api/projects/{project}/picture/", picture(), 200).bad(no_picture()),
+        case("DELETE", "/api/projects/{project}/picture/", empty(), 204),
+        case(
+            "GET",
+            "/api/organizations/{organization}/project_members/",
+            empty(),
+            200,
+        ),
+        case(
+            "GET",
+            "/api/organizations/{organization}/members/{user}/belongings/",
+            empty(),
+            200,
+        ),
+        case(
+            "POST",
+            "/api/organizations/{organization}/invites/bulk/",
+            json!({ "invites": [
+                { "target_email": "one@example.com", "level": 15, "name": "One" },
+                { "target_email": "two@example.com" },
+            ], "message": "Hi" }),
+            201,
+        )
+        .bad([
+            json!({ "invites": [] }),
+            json!({ "invites": [{ "target_email": "x" }] }),
+            json!({ "invites": [{ "target_email": "a@b.example" },
+                { "target_email": "A@b.example" }] }),
+            json!({ "invites": [{ "target_email": "a@b.example", "projects": [{ "id": -1 }] }] }),
+            json!({ "invites": [{ "target_email": "a@b.example" }], "message": "x".repeat(2000) }),
+        ]),
+        case(
+            "GET",
+            "/api/organizations/{organization}/activity_log/export/",
+            empty(),
+            200,
+        ),
+        case(
+            "GET",
+            "/api/projects/{project}/activity_log/export/",
+            empty(),
+            200,
+        ),
+        case(
+            "POST",
+            "/api/projects/{project}/move/",
+            json!({ "organization_id": "{other}" }),
+            200,
+        )
+        .bad([
+            json!({}),
+            json!({ "organization_id": Uuid::nil() }),
+            json!({ "organization_id": "x" }),
+        ]),
+        case(
+            "POST",
+            "/api/environments/{environment}/apply_test_account_filter/",
+            json!({ "enabled": true }),
+            200,
+        )
+        .bad([json!({}), json!({ "enabled": "x" })]),
+        case(
+            "PATCH",
+            "/api/environments/{environment}/project_secret_api_keys/{key}/",
+            json!({ "label": "renamed" }),
+            200,
+        )
+        .bad([
+            json!({ "label": "" }),
+            json!({ "scopes": [] }),
+            json!({ "scopes": ["*"] }),
+        ]),
+        case(
+            "POST",
+            "/api/environments/{environment}/project_secret_api_keys/{key}/roll/",
+            empty(),
+            200,
+        ),
         case("GET", "/api/users/{user}/", empty(), 200),
         case("PATCH", "/api/users/{user}/", named(), 200)
             .bad(bad_name())
@@ -174,6 +299,9 @@ fn cases() -> Vec<Case> {
             .bad([
                 json!({ "enforce_2fa": true }),
                 json!({ "enforce_2fa": "x" }),
+                json!({ "member_notice": { "message": " " } }),
+                json!({ "member_notice": { "message": "x",
+                    "action": { "label": "Go", "url": "javascript:alert(1)" } } }),
             ]),
         case("DELETE", "/api/organizations/{organization}/", empty(), 204),
         case(
@@ -248,7 +376,11 @@ fn cases() -> Vec<Case> {
         case("GET", "/api/projects/{project}/", empty(), 200),
         case("PATCH", "/api/projects/{project}/", named(), 200)
             .bad(bad_name())
-            .bad([json!({ "is_private": 1 })]),
+            .bad([
+                json!({ "is_private": 1 }),
+                json!({ "tags": [" "] }),
+                json!({ "tags": ["x".repeat(61)] }),
+            ]),
         case("DELETE", "/api/projects/{project}/", empty(), 204),
         case("GET", "/api/projects/{project}/members/", empty(), 200),
         case(
@@ -295,6 +427,11 @@ fn cases() -> Vec<Case> {
                 json!({ "settings": { "autocapture_opt_out": "yes" } }),
                 json!({ "settings": { "session_recording_sample_rate": "1.5" } }),
                 json!({ "settings": { "recording_domains": [1] } }),
+                json!({ "settings": { "base_currency": "euro" } }),
+                json!({ "settings": { "default_experiment_confidence_level": 1 } }),
+                json!({ "settings": { "default_experiment_stats_method": "guess" } }),
+                json!({ "settings": { "modifiers": { "customChannelTypeRules":
+                    [{ "channel_type": "", "combiner": "AND", "items": [] }] } } }),
                 json!({ "settings": { "session_recording_url_trigger_config": ["/a"] } }),
                 json!({ "settings": { "session_recording_url_blocklist_config":
                     [{ "url": "/a", "matching": "exact" }] } }),
@@ -367,7 +504,7 @@ fn cases() -> Vec<Case> {
 }
 
 /// Tested in `login`, because they work without credentials or need more steps.
-const ELSEWHERE: [(&str, &str); 16] = [
+const ELSEWHERE: [(&str, &str); 17] = [
     ("GET", "/_preflight/"),
     ("POST", "/api/signup/"),
     ("GET", "/api/signup/{token}/"),
@@ -379,6 +516,11 @@ const ELSEWHERE: [(&str, &str); 16] = [
     ("POST", "/api/reset/check/"),
     ("POST", "/api/reset/complete/"),
     ("DELETE", "/api/users/{user}/"),
+    // Needs a server with mail. In `extras`.
+    (
+        "POST",
+        "/api/organizations/{organization}/invites/{invite}/resend/",
+    ),
     ("POST", "/api/users/{user}/request_email_verification/"),
     ("POST", "/api/users/{user}/verify_email/"),
     ("POST", "/api/users/{user}/two_factor_validate/"),
@@ -421,17 +563,18 @@ async fn every_endpoint() {
         let world = world(&server).await;
         let path = world.fill(case.path);
         let name = format!("{} {}", case.method, case.path);
+        let good = world.body(&case);
         let call = async |who: &As, path: &str, body: &Value| {
             server.call(who, case.method, path, body.clone()).await
         };
 
-        let nobody = call(&As::Nobody, &path, &case.good).await;
+        let nobody = call(&As::Nobody, &path, &good).await;
         assert_eq!(nobody.status, 401, "{name} without credentials");
         assert_eq!(nobody.body["type"], "authentication_error");
 
         let names_an_object = case.path.contains('{');
         if names_an_object {
-            let stranger = call(&world.stranger.cookie, &path, &case.good).await;
+            let stranger = call(&world.stranger.cookie, &path, &good).await;
             assert_eq!(
                 stranger.status, 404,
                 "{name} as a stranger: {}",
@@ -443,7 +586,7 @@ async fn every_endpoint() {
             let ids = world.ids.iter().chain([&own]);
             let ids = ids.filter(|(_, id)| path.contains(id.as_str()));
             let broken = ids.fold(path.clone(), |path, (_, id)| path.replace(id, "x%00"));
-            let broken = call(&world.owner.cookie, &broken, &case.good).await;
+            let broken = call(&world.owner.cookie, &broken, &good).await;
             assert_eq!(
                 broken.status, 404,
                 "{name} with a broken id: {}",
@@ -457,11 +600,13 @@ async fn every_endpoint() {
         }
         // The form without the last slash is the same endpoint.
         let short = path.trim_end_matches('/');
-        let good = call(&world.owner.cookie, short, &case.good).await;
+        let good = call(&world.owner.cookie, short, &good).await;
         assert_eq!(good.status, case.status, "{name}: {}", good.body);
-        assert_eq!(good.headers["cache-control"], "no-store");
+        let keeps = case.method == "GET" && case.path.ends_with("/picture/");
+        let control = if keeps { "private, max-age=86400" } else { "no-store" };
+        assert_eq!(good.headers["cache-control"], control);
         if case.method == "DELETE" {
-            let again = call(&world.owner.cookie, &path, &case.good).await;
+            let again = call(&world.owner.cookie, &path, &Value::Null).await;
             assert_eq!(again.status, 404, "{name} twice");
         }
     }
@@ -515,7 +660,7 @@ async fn every_change_checks_again() {
             let organization: Uuid = world.ids[0].1.parse().unwrap();
             let owner = &world.owner;
             let mut path = world.fill(case.path);
-            let mut good = case.good.clone();
+            let mut good = world.body(&case);
             if case.path.ends_with("two_factor_validate/") {
                 let secret = server.second_factor(owner.id).await;
                 sqlx::query("UPDATE totp_devices SET confirmed_at = NULL WHERE user_id = $1")
@@ -587,13 +732,16 @@ async fn levels() {
             ("GET", path)
                 if path.ends_with("/invites/")
                     || path.ends_with("/project_secret_api_keys/")
-                    || path == "/api/organizations/{organization}/activity_log/" =>
+                    || path.ends_with("/project_members/")
+                    || path.ends_with("/belongings/")
+                    || path.starts_with("/api/organizations/{organization}/activity_log/") =>
             {
                 8
             }
             ("GET", _) => 1,
             // The invite in this test is for an owner.
-            ("POST", "/api/organizations/{organization}/invites/") => 15,
+            ("POST", "/api/organizations/{organization}/invites/")
+            | ("POST", "/api/organizations/{organization}/invites/bulk/") => 15,
             _ => 8,
         };
         for level in [1, 8, 15] {
@@ -601,6 +749,7 @@ async fn levels() {
             let organization: Uuid = world.ids[0].1.parse().unwrap();
             let project: i64 = world.ids[1].1.parse().unwrap();
             let person = server.member(organization, level).await;
+            server.join(world.other, &person, 15).await;
             if level == 1 {
                 server
                     .project_member(organization, project, person.id, false)
@@ -608,7 +757,7 @@ async fn levels() {
             }
             let path = world.fill(case.path);
             let reply = server
-                .call(&person.cookie, case.method, &path, case.good.clone())
+                .call(&person.cookie, case.method, &path, world.body(&case))
                 .await;
             let expected = if level >= needed { case.status } else { 403 };
             let name = format!("{} {} with level {level}", case.method, case.path);
@@ -628,6 +777,9 @@ async fn keys_at_every_endpoint() {
             || case.path.contains("two_factor")
             || case.path.contains("login_sessions")
             || case.path.contains("password_reset")
+            || case.path.ends_with("/move/")
+            || case.path.ends_with("/invites/bulk/")
+            || (case.path == "/api/users/{user}/picture/" && case.method != "GET")
             || matches!(
                 (case.method, case.path),
                 ("PATCH", "/api/users/{user}/")
@@ -643,7 +795,7 @@ async fn keys_at_every_endpoint() {
         let owner = world.owner.id;
         let name = format!("{} {}", case.method, case.path);
         let useless = server.personal_key(owner, &["survey:write"], None, None);
-        let reply = server.call(&useless.await, case.method, &path, case.good.clone());
+        let reply = server.call(&useless.await, case.method, &path, world.body(&case));
         assert_eq!(reply.await.status, 403, "{name} without the scope");
         if case.method != "GET" {
             let read = [
@@ -654,11 +806,11 @@ async fn keys_at_every_endpoint() {
                 "activity_log:read",
             ];
             let read = server.personal_key(owner, &read, None, None).await;
-            let reply = server.call(&read, case.method, &path, case.good.clone());
+            let reply = server.call(&read, case.method, &path, world.body(&case));
             assert_eq!(reply.await.status, 403, "{name} with a key that reads");
         }
         let all = server.personal_key(owner, &["*"], None, None).await;
-        let reply = server.call(&all, case.method, &path, case.good).await;
+        let reply = server.call(&all, case.method, &path, world.body(&case)).await;
         let expected = if needs_session { 403 } else { case.status };
         assert_eq!(
             reply.status, expected,

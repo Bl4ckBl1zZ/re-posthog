@@ -29,6 +29,7 @@ mod access;
 mod activity;
 mod change;
 pub mod clock;
+mod comments;
 mod crypto;
 mod http;
 mod keys;
@@ -36,6 +37,8 @@ mod limits;
 mod login;
 mod me;
 mod organizations;
+mod people;
+mod pictures;
 mod projects;
 mod teams;
 
@@ -273,27 +276,57 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(organizations::list_members),
         routes!(organizations::update_member, organizations::remove_member),
         routes!(organizations::reset_member_password),
+        routes!(people::project_access),
+        routes!(people::belongings),
         routes!(organizations::list_invites, organizations::create_invite),
+        routes!(organizations::create_invites),
         routes!(organizations::delete_invite),
+        routes!(organizations::resend_invite),
         routes!(
             projects::list_in_organization,
             projects::create_in_organization
         ),
         routes!(activity::organization_activity),
+        routes!(activity::export_organization_activity),
         routes!(projects::list, projects::create),
         routes!(projects::retrieve, projects::update, projects::delete),
+        routes!(projects::move_project),
         routes!(projects::list_members),
         routes!(projects::put_member, projects::remove_member),
         routes!(projects::list_environments, projects::create_environment),
         routes!(activity::project_activity),
+        routes!(activity::export_project_activity),
+        routes!(comments::list, comments::create),
+        routes!(comments::count),
+        routes!(comments::update),
+        routes!(comments::complete),
+        routes!(comments::reopen),
+        routes!(comments::react),
+        routes!(
+            pictures::get_user,
+            pictures::put_user,
+            pictures::delete_user
+        ),
+        routes!(
+            pictures::get_organization,
+            pictures::put_organization,
+            pictures::delete_organization
+        ),
+        routes!(
+            pictures::get_project,
+            pictures::put_project,
+            pictures::delete_project
+        ),
         routes!(
             projects::get_environment,
             projects::update_environment,
             projects::delete_environment
         ),
         routes!(projects::reset_token),
+        routes!(projects::apply_test_account_filter),
         routes!(keys::list_secret, keys::create_secret),
-        routes!(keys::revoke_secret),
+        routes!(keys::update_secret, keys::revoke_secret),
+        routes!(keys::roll_secret),
         routes!(keys::list_personal, keys::create_personal),
         routes!(
             keys::get_personal,
@@ -309,7 +342,9 @@ pub fn routes() -> OpenApiRouter<Context> {
 /// Answers hold tokens and addresses.
 async fn no_store(mut response: Response) -> Response {
     let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    // Pictures say something else.
+    let control = headers.entry(header::CACHE_CONTROL);
+    control.or_insert(HeaderValue::from_static("no-store"));
     response
 }
 
