@@ -188,7 +188,10 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
   // The address has done its work. A reload would open it again.
   const isTarget = search.open !== undefined || search.tile !== undefined || search.highlightInsightId !== undefined
   useEffect(() => {
-    if (isTarget) set({ open: undefined, subscription: undefined, tile: undefined, tileType: undefined, highlightInsightId: undefined })
+    if (!isTarget) return
+    const tile = tiles.find(({ id }) => id === target.tile)
+    const tab = tile && showsTabs(customization) ? { tab: tile.group_key ?? 'none' } : {}
+    set({ open: undefined, subscription: undefined, tile: undefined, tileType: undefined, highlightInsightId: undefined, ...tab })
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, for what the page was opened with
   }, [])
 
@@ -228,8 +231,8 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
     const added = next.tiles.filter(({ id }) => !before.has(id))
     if (added.length > 0) {
       setMarked(added[0]!.id)
-      // Nobody would see it in a tab that is not open.
-      if (showsTabs(next.customization)) set({ tab: added[0]!.group_key ?? 'none' })
+      // Nobody would see it in a tab that is not open. An Undo can also come from another page, which stays.
+      if (showsTabs(next.customization) && sheet.current) set({ tab: added[0]!.group_key ?? 'none' })
     }
     void client.invalidateQueries({ queryKey: [...dashboardsKey(teamId), 'list'] })
     void client.invalidateQueries({ queryKey: [...dashboardsKey(teamId), 'home'] })

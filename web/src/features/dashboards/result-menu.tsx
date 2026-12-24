@@ -43,7 +43,7 @@ export function propertiesOf({ source }: Actors): PropertyFilter[] {
 }
 
 /** The recordings around a result: its events, conditions and day. */
-export function recordingsSearch({ source }: Actors, filters: DashboardFilters | undefined): Record<string, unknown> | null {
+function recordingsSearch({ source }: Actors, filters: DashboardFilters | undefined): Record<string, unknown> | null {
   const query = source.source as QueryNode | undefined
   if (!isInsightQuery(query)) return null
   const series = query.series ?? []

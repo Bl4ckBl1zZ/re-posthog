@@ -121,7 +121,7 @@ export interface TileGroup {
   color?: string | null
 }
 
-export const SPACINGS = ['tight', 'condensed', 'standard', 'relaxed', 'wide'] as const
+const SPACINGS = ['tight', 'condensed', 'standard', 'relaxed', 'wide'] as const
 export type Spacing = (typeof SPACINGS)[number]
 /** What happens to the other tiles when one is moved: they close gaps to the top or the left, or stay. */
 export type Compaction = 'vertical' | 'horizontal' | 'stable'

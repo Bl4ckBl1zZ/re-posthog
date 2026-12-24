@@ -34,7 +34,7 @@ export interface DashboardSearch {
   highlightInsightId?: string | undefined
 }
 
-export const TILE_TYPES = ['text', 'image', 'button', 'widget', 'insight'] as const
+const TILE_TYPES = ['text', 'image', 'button', 'widget', 'insight'] as const
 export type TileType = (typeof TILE_TYPES)[number]
 
 export const LIST_COLUMNS = ['name', 'tags', 'created_by', 'created_at', 'last_accessed_at', 'last_viewed_at'] as const

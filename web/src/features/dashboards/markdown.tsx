@@ -14,7 +14,7 @@ function safeUrl(url: string): string | undefined {
 const OWN = /^\/uploaded_media\/[0-9a-f-]{36}(?:$|[?#])/i
 
 /** A picture that this server keeps, as a path. Those from PostHog have the address of the site in front. */
-export function ownPicture(url: string): string | undefined {
+function ownPicture(url: string): string | undefined {
   try {
     const { origin, pathname } = new URL(url, window.location.origin)
     return origin === window.location.origin && OWN.test(pathname) ? pathname : undefined

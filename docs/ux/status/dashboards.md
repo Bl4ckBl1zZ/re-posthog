@@ -56,7 +56,7 @@ compiler and of the tests is that of the round.
 | 47, home page | done | "Set as my homepage" for oneself (it also makes "Home" open it), one for the project beside it in the panel |
 | 48, new with one click | done | "Start from scratch"; a template without events too |
 | 49, events of a template | done | The picker of events |
-| 50, templates | done | Search, edit, who can use them, copy to a project, delete, create a dashboard |
+| 50, templates | done | Search, edit, who can use them, copy to a project (one's own only), delete, create a dashboard |
 | 51, 52, 54 | done | Better here, unchanged |
 | 53, embed | done | Width, height, preview |
 | 55, add on the chart | done | "+" below a period, with its date filled in |
@@ -116,7 +116,7 @@ All below `/api/projects/{id}/` unless written out.
 - Goes, in part: "Quick filters are on dashboards only" if `errors` has them too. The row on pictures in subscriptions is for messages only now: a dashboard itself can
   be saved as PNG and PDF in the browser.
 - New: a text tile is written as Markdown with a preview. A PDF goes through the print window. A result filters the dashboard only by a value of a property.
-- New: a picture tile keeps its picture in PostgreSQL, 4 MB each.
+- New: the picture of a tile can be seen by everybody who knows its address, as in PostHog, since public dashboards show it.
 
 ## Likely to break in the round
 

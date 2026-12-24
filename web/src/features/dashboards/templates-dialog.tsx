@@ -226,7 +226,7 @@ export function TemplatesDialog({ open, onClose }: { open: boolean; onClose: () 
                 label: template.scope === 'organization' ? 'Make visible to this project only' : 'Make visible to the organisation',
                 onSelect: () => change.mutate({ id: template.id, draft: { scope: template.scope === 'organization' ? 'team' : 'organization' } }),
               },
-              template.scope !== 'global' &&
+              template.is_own &&
                 projects.length > 0 && { label: 'Copy to another project', icon: <Copy size={14} aria-hidden />, onSelect: () => start('copy', template) },
               template.is_own && { label: 'Delete', icon: <Trash2 size={14} aria-hidden />, danger: true, separator: true, onSelect: () => start('delete', template) },
             ]}
