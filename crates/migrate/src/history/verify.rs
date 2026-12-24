@@ -273,7 +273,7 @@ pub async fn events(history: &History<'_>) -> Result<Section> {
             let mut source = source.param("team", team).param("day", day);
             if let Some(without) = &without {
                 source = without.bind(source);
-                let more = events::left_out(history, (*team, *here), day).await?;
+                let more = events::left_out(history, *team, day).await?;
                 crate::left_out::add(&mut left_out, &more);
             }
             let source = to_sums(source.all().await?);

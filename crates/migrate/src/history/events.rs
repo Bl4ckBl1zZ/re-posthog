@@ -425,7 +425,7 @@ pub fn without(history: &History<'_>) -> Option<Without> {
 /// Without those that we have sent there.
 pub async fn left_out(
     history: &History<'_>,
-    (team, here): (i64, TeamId),
+    team: i64,
     day: &str,
 ) -> Result<BTreeMap<String, i64>> {
     #[derive(Deserialize)]
@@ -720,7 +720,7 @@ async fn copy_day(
         }
         _ => {
             unit = Unit::default();
-            let left_out = left_out(history, (team, here), day).await?;
+            let left_out = left_out(history, team, day).await?;
             let count: i64 = left_out.values().sum();
             unit.read += count;
             unit.skipped += count;

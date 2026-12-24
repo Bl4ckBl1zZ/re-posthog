@@ -256,7 +256,7 @@ END
 - **Do this before step 4.** After each change, `check` must run again.
 - `check`, `copy` and `verify` count these events as "left out on the user's order". A name that no event has is a warning: look at the spelling.
 - `check` lists the insights and cohorts that use them. Their numbers are lower for the time before the move, and `verify` does not compare those
-  insights.
+  insights. It does not find those that use them only through the filter for test accounts, the length of sessions, or a cohort inside SQL.
 - New events with these names are taken in as always, if your app sends them to the new instance.
 - Names that begin with `$ai_` are not possible.
 - If you take a name off the list later, `copy --events` copies all days again. That works as long as PostHog is still there.
