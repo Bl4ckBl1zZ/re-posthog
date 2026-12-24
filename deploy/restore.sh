@@ -117,15 +117,17 @@ prepare() {
 rm -rf /backups/.clickhouse/*
 chown "$2" /backups/.clickhouse
 chmod 700 /backups/.clickhouse
-ln "/backups/$1/clickhouse.tar" /backups/.clickhouse/restore.tar
-chmod o+r /backups/.clickhouse/restore.tar
+# Unpacked: ClickHouse looks for each file from the start of a tar. With thousands of parts,
+# which half a year of events has, that took hours for 4 GB.
+mkdir /backups/.clickhouse/restore
+tar -xf "/backups/$1/clickhouse.tar" -C /backups/.clickhouse/restore
+chown -R "$2" /backups/.clickhouse/restore
 END
   ch "DROP DATABASE IF EXISTS analytics_new SYNC"
-  ch "RESTORE DATABASE analytics AS analytics_new FROM File('/backups/restore.tar')" > /dev/null
+  ch "RESTORE DATABASE analytics AS analytics_new FROM File('/backups/restore/')" > /dev/null
   say "log and recordings"
   helper prepare-files "$1" <<'END'
-rm /backups/.clickhouse/restore.tar
-chmod o-r "/backups/$1/clickhouse.tar"
+rm -r /backups/.clickhouse/restore
 mkdir /data/.new /data/.new/blobs
 cd /data/.new
 zstd -dcq "/backups/$1/log.tar.zst" | tar -xf -
@@ -173,6 +175,8 @@ END
     docker exec "$POSTGRES" df -PB1 /var/lib/postgresql | sed "1d; s/^/$(manifest postgres_bytes) /"
     docker exec "$CLICKHOUSE" df -PB1 /var/lib/clickhouse | sed "1d; s/^/$(manifest clickhouse_bytes) /"
     docker exec "$HELPER" df -PB1 /data | sed "1d; s/^/$((${files:-0} + $(manifest log_bytes))) /"
+    # The archive of ClickHouse is unpacked next to the backups.
+    docker exec "$HELPER" df -PB1 /backups | sed "1d; s/^/$(docker exec "$HELPER" stat -c %s "/backups/$1/clickhouse.tar") /"
   } | awk '{ need[$2] += $1; free[$2] = $5 }
       END { for (disk in need) if (free[disk] < need[disk] + 1073741824) {
         printf "error: %d MB free on %s, %d MB needed\n", free[disk] / 1048576, disk, need[disk] / 1048576 + 1024 > "/dev/stderr"; bad = 1 } exit bad }' ||
