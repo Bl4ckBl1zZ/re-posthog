@@ -16,6 +16,13 @@ use sqlx::{AssertSqlSafe, Connection};
 use uuid::Uuid;
 
 use crate::PgPersons;
+use crate::edit::Also;
+
+/// A deletion with the events.
+pub const EVENTS: Also = Also {
+    events: true,
+    recordings: false,
+};
 
 /// A Postgres schema for one test, with teams whose ids no other test has: they share
 /// ClickHouse.

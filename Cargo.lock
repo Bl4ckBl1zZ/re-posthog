@@ -749,6 +749,7 @@ dependencies = [
  "anyhow",
  "app-core",
  "app-query",
+ "app-replay",
  "async-trait",
  "axum",
  "bytes",

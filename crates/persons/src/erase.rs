@@ -28,7 +28,7 @@ pub(crate) const MAX_ROUNDS: usize = 10;
 
 /// Which rows of `person_deletions`. They have the persons and their distinct ids, so
 /// that no personal data stays in the finished job.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub(crate) struct Request {
     pub(crate) team: TeamId,
     /// Later events belong to a person that came back.
@@ -101,7 +101,10 @@ pub(crate) async fn delete_person_events(
         let found = find(context, &request, &uuids, &ids).await?;
         if found.is_empty() {
             sqlx::query(
-                "UPDATE person_deletions SET events_deleted_at = now(), distinct_ids = '{}'
+                // The other job may still need the ids.
+                "UPDATE person_deletions SET events_deleted_at = now(), distinct_ids = CASE
+                     WHEN delete_recordings AND recordings_deleted_at IS NULL THEN distinct_ids
+                     ELSE '{}' END
                  WHERE team_id = $1 AND requested_at = $2 AND delete_events",
             )
             .bind(request.team)

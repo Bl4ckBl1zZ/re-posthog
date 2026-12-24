@@ -536,14 +536,13 @@ async fn deletion() {
         .apply(ids.iter().map(|id| change(id, 0, json!({}))).collect())
         .await;
     let path = |id: &str| format!("persons/{}", api.uuid(id));
-    for refused in ["delete_recordings=true", "keep_person=1"] {
-        let (status, body) = api.call(delete(format!("{}?{refused}", path("a")))).await;
-        assert_eq!(
-            (status, &body["type"]),
-            (400, &json!("validation_error")),
-            "{body}"
-        );
-    }
+    let refused = delete(format!("{}?keep_person=1", path("a")));
+    let (status, body) = api.call(refused).await;
+    assert_eq!(
+        (status, &body["type"]),
+        (400, &json!("validation_error")),
+        "{body}"
+    );
     let jobs = || api.setup.jobs.0.lock().unwrap().len();
     let quiet = delete(format!("{}?delete_events=false", path("a")));
     assert_eq!((api.call(quiet).await.0, jobs()), (202, 0));
@@ -594,11 +593,14 @@ async fn deletion() {
     let (status, body) = api.call(post("persons/bulk_delete", bulk)).await;
     let expected = json!({
         "persons_found": 2, "persons_deleted": 2, "events_queued_for_deletion": true,
+        "recordings_queued_for_deletion": false,
     });
     assert_eq!((status, body, jobs()), (202, expected, 2));
-    let bulk = json!({"distinct_ids": ["e", "nobody"]});
+    let bulk = json!({"distinct_ids": ["e", "nobody"], "delete_recordings": true});
     let (_, body) = api.call(post("persons/bulk_delete", bulk)).await;
-    assert_eq!((&body["persons_deleted"], jobs()), (&json!(1), 2));
+    assert_eq!(body["recordings_queued_for_deletion"], true, "{body}");
+    // One look at once, and one later.
+    assert_eq!((&body["persons_deleted"], jobs()), (&json!(1), 4));
     assert_eq!(names(&api.get("persons").await), [] as [&str; 0]);
 
     for wrong in [
@@ -608,7 +610,6 @@ async fn deletion() {
         json!({"ids": [1], "distinct_ids": ["a"]}),
         json!({"distinct_ids": vec!["a"; 1_001]}),
         json!({"distinct_ids": ["a"], "keep_person": true}),
-        json!({"distinct_ids": ["a"], "delete_recordings": true}),
     ] {
         let (status, _) = api.call(post("persons/bulk_delete", wrong.clone())).await;
         assert_eq!(status, 400, "{wrong}");

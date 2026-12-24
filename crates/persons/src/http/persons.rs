@@ -23,7 +23,7 @@ use super::{
     MAX_PAGE_BYTES, Stored, begin_search, body, is_too_slow, next, pattern, query, read_stored,
     team, too_slow, unreadable,
 };
-use crate::edit::{self, Key, Selection, Split};
+use crate::edit::{self, Also, Key, Selection, Split};
 use crate::text::clean;
 
 pub(super) const READ: Scope = Scope::read("person");
@@ -687,7 +687,9 @@ fn unsupported(name: &str) -> ApiError {
     operation_id = "deletePerson",
     params(("team_id" = i64, Path), ("id" = String, Path, description = "Uuid or id"),
         ("delete_events" = Option<bool>, Query,
-            description = "Also delete the events up to now, in the background")),
+            description = "Also delete the events up to now, in the background"),
+        ("delete_recordings" = Option<bool>, Query,
+            description = "Also delete the recordings up to now, in the background")),
     responses((status = 202, description = "The person is gone"),
         (status = 400, body = ErrorBody), (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody), (status = 404, body = ErrorBody),
@@ -701,13 +703,15 @@ pub(crate) async fn delete(
     let team = team(&team_id)?;
     let access = context.auth.team(&headers, team, WRITE).await?;
     let params = query(params)?;
-    for name in ["delete_recordings", "keep_person"] {
-        if is_set(&params, name) {
-            return Err(unsupported(name));
-        }
+    if is_set(&params, "keep_person") {
+        return Err(unsupported("keep_person"));
     }
     let person = Selection::Keys(vec![Key::parse(&id)?]);
-    match edit::delete(&context, &access, person, is_set(&params, "delete_events")).await? {
+    let also = Also {
+        events: is_set(&params, "delete_events"),
+        recordings: is_set(&params, "delete_recordings"),
+    };
+    match edit::delete(&context, &access, person, also).await? {
         0 => Err(ApiError::NotFound),
         _ => Ok(StatusCode::ACCEPTED),
     }
@@ -723,8 +727,8 @@ pub(crate) struct BulkDeletion {
     /// Also delete the events up to now, in the background.
     #[serde(default)]
     delete_events: bool,
+    /// Also delete the recordings up to now, in the background.
     #[serde(default)]
-    #[schema(ignore)]
     delete_recordings: bool,
     #[serde(default)]
     #[schema(ignore)]
@@ -736,6 +740,7 @@ pub(crate) struct BulkDeletionResult {
     pub persons_found: usize,
     pub persons_deleted: usize,
     pub events_queued_for_deletion: bool,
+    pub recordings_queued_for_deletion: bool,
 }
 
 /// Deletes many persons at once. Unknown ones are ignored.
@@ -755,13 +760,8 @@ pub(crate) async fn bulk_delete(
     let team = team(&team_id)?;
     let access = context.auth.team(&headers, team, WRITE).await?;
     let deletion = body(deletion)?;
-    for (name, is_set) in [
-        ("delete_recordings", deletion.delete_recordings),
-        ("keep_person", deletion.keep_person),
-    ] {
-        if is_set {
-            return Err(unsupported(name));
-        }
+    if deletion.keep_person {
+        return Err(unsupported("keep_person"));
     }
     let selection = match (deletion.ids, deletion.distinct_ids) {
         (Some(ids), None) => {
@@ -781,11 +781,16 @@ pub(crate) async fn bulk_delete(
     if !(1..=MAX_ITEMS).contains(&count) {
         return Err(unreadable("Give 1 to 1000 persons."));
     }
-    let deleted = edit::delete(&context, &access, selection, deletion.delete_events).await?;
+    let also = Also {
+        events: deletion.delete_events,
+        recordings: deletion.delete_recordings,
+    };
+    let deleted = edit::delete(&context, &access, selection, also).await?;
     let result = BulkDeletionResult {
         persons_found: deleted,
         persons_deleted: deleted,
-        events_queued_for_deletion: deletion.delete_events && deleted > 0,
+        events_queued_for_deletion: also.events && deleted > 0,
+        recordings_queued_for_deletion: also.recordings && deleted > 0,
     };
     Ok((StatusCode::ACCEPTED, Json(result)))
 }

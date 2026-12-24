@@ -10,8 +10,8 @@ use app_core::testing::check_person_store_contract;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::support::{Setup, at, change, merge, object, personless, plain, unread};
-use crate::edit::{self, Selection};
+use super::support::{EVENTS, Setup, at, change, merge, object, personless, plain, unread};
+use crate::edit::{self, Also, Selection};
 use crate::work::{Need, PART_BYTES};
 
 #[tokio::test]
@@ -510,7 +510,7 @@ async fn a_person_that_returns_after_a_deletion() {
     setup.apply(changes).await;
     let user = person_uuid(team, "user");
     let keys = Selection::DistinctIds(vec!["anon".into(), "unknown".into()]);
-    let deleted = edit::delete(&setup.context, &setup.access(team), keys, false)
+    let deleted = edit::delete(&setup.context, &setup.access(team), keys, Also::default())
         .await
         .unwrap();
     assert_eq!(deleted, 1);
@@ -574,7 +574,7 @@ async fn deleted_persons_are_not_imported() {
         .apply(vec![merge("main", 1, "old", MergeKind::Safe)])
         .await;
     let main_id = Selection::DistinctIds(vec!["main".into()]);
-    edit::delete(&setup.context, &setup.access(team), main_id, true)
+    edit::delete(&setup.context, &setup.access(team), main_id, EVENTS)
         .await
         .unwrap();
     // It came back here as well. The deleted properties must not.
@@ -604,7 +604,7 @@ async fn an_id_of_a_deleted_person_that_is_imported_with_another_one() {
     let setup = Setup::new().await;
     setup.apply(vec![change("c", 0, json!({}))]).await;
     let ids = Selection::DistinctIds(vec!["c".into()]);
-    edit::delete(&setup.context, &setup.access(setup.team()), ids, false)
+    edit::delete(&setup.context, &setup.access(setup.team()), ids, Also::default())
         .await
         .unwrap();
     setup.apply(vec![personless("c", 1)]).await;

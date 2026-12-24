@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::erase::{self, Request};
+use crate::erase_recordings;
 use crate::results;
 use crate::store::{load_groups, save_groups};
 use crate::text::{clean, clean_all, is_illegal, size_all};
@@ -114,6 +115,13 @@ pub(crate) async fn set_properties(
     Ok(id)
 }
 
+/// What goes with a deleted person, in the background.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Also {
+    pub(crate) events: bool,
+    pub(crate) recordings: bool,
+}
+
 /// Which persons to delete.
 pub(crate) enum Selection {
     Keys(Vec<Key>),
@@ -125,7 +133,7 @@ pub(crate) async fn delete(
     context: &Context,
     access: &TeamAccess,
     selection: Selection,
-    delete_events: bool,
+    also: Also,
 ) -> Result<usize, ApiError> {
     let (mut row_ids, mut uuids, mut distinct_ids) = (vec![], vec![], vec![]);
     match selection {
@@ -163,8 +171,8 @@ pub(crate) async fn delete(
         return Ok(0);
     }
     let requested_at = work.now;
-    let uuids = remove(&mut work, persons, delete_events).await?;
-    if delete_events {
+    let uuids = remove(&mut work, persons, also).await?;
+    if also.events {
         remember_erased(&mut work, &context.secrets, &uuids).await?;
     }
     let count = uuids.len();
@@ -175,14 +183,19 @@ pub(crate) async fn delete(
         scope: "Person",
         item: "",
         action: "deleted",
-        detail: json!({"delete_events": delete_events}),
+        detail: json!({"delete_events": also.events, "delete_recordings": also.recordings}),
     };
     let uuids: Vec<String> = uuids.iter().map(Uuid::to_string).collect();
     activity::record_all(&mut work.transaction, entry, &uuids).await?;
-    if delete_events {
-        let request = Request { team, requested_at };
+    let request = Request { team, requested_at };
+    if also.events {
         let job = erase::job(&request).map_err(ApiError::internal)?;
         context.jobs.enqueue_in(&mut work.transaction, job).await?;
+    }
+    if also.recordings {
+        for job in erase_recordings::jobs(request).map_err(ApiError::internal)? {
+            context.jobs.enqueue_in(&mut work.transaction, job).await?;
+        }
     }
     work.commit().await?;
     Ok(count)
@@ -228,7 +241,7 @@ async fn remember_erased(
 pub(crate) async fn remove(
     work: &mut Work,
     persons: Vec<(i64, Uuid)>,
-    delete_events: bool,
+    also: Also,
 ) -> Result<Vec<Uuid>, ApiError> {
     let team = work.team;
     let (ids, uuids): (Vec<_>, Vec<_>) = persons.into_iter().unzip();
@@ -244,8 +257,11 @@ pub(crate) async fn remove(
     let (owners, distinct_ids): (Vec<_>, Vec<_>) = owned.into_iter().filter_map(owner).unzip();
     work.detach("deleted_at", &distinct_ids).await?;
     // Persons that were merged into these go too, or an import would bring them back.
-    // The job that deletes events needs the distinct ids.
-    let kept = if delete_events { distinct_ids.len() } else { 0 };
+    // The jobs that delete events and recordings need the distinct ids.
+    let kept = match also.events || also.recordings {
+        true => distinct_ids.len(),
+        false => 0,
+    };
     let requested_at = work.now;
     let gone: Vec<Uuid> = sqlx::query_scalar(
         "WITH flags AS (
@@ -254,8 +270,8 @@ pub(crate) async fn remove(
              DELETE FROM static_cohort_members WHERE team_id = $1 AND person_uuid = ANY($3)
          )
          INSERT INTO person_deletions
-             (team_id, person_uuid, delete_events, requested_at, distinct_ids)
-         SELECT $1, uuid, $4, $5, coalesce(ids, '{}') FROM (
+             (team_id, person_uuid, delete_events, requested_at, distinct_ids, delete_recordings)
+         SELECT $1, uuid, $4, $5, coalesce(ids, '{}'), $8 FROM (
              SELECT uuid FROM unnest($3::uuid[]) AS deleted (uuid)
              UNION SELECT uuid FROM merged_persons WHERE team_id = $1 AND person_id = ANY($2)
          ) AS gone
@@ -268,10 +284,11 @@ pub(crate) async fn remove(
     .bind(team)
     .bind(&ids)
     .bind(&uuids)
-    .bind(delete_events)
+    .bind(also.events)
     .bind(requested_at)
     .bind(&owners[..kept])
     .bind(&distinct_ids[..kept])
+    .bind(also.recordings)
     .fetch_all(&mut *work.transaction)
     .await?;
     sqlx::query("DELETE FROM persons WHERE team_id = $1 AND id = ANY($2)")
