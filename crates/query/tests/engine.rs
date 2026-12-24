@@ -292,6 +292,188 @@ async fn placeholders() {
     );
 }
 
+/// `{filters(column AS key)}`: the filters are about what the query names.
+#[tokio::test]
+async fn filters_on_named_columns() {
+    let (_, engine, team) = setup(|team| {
+        team.test_account_filters = json!([{"key": "email", "type": "person", "operator": "not_icontains", "value": "@example.com"}]);
+    }).await;
+    let run = async |query: &str, filters: Value, over: Value| {
+        let node = json!({"kind": "HogQLQuery", "query": query, "filters": filters});
+        let mut request = request(node);
+        request.filters_override = Some(over);
+        let answer = engine.run(team.id, request).await;
+        answer.map_or_else(detail, |answer| answer.results.to_string())
+    };
+    // u1 came on 1 March with Chrome, u2 on 5 March with Safari.
+    let all = "SELECT arraySort(groupArray(distinct_id)) FROM events WHERE \
+        {filters(timestamp AS timestamp, properties.$browser AS 'browser', null AS skipped)}";
+    let by = |filter: Value| json!({"properties": [filter]});
+    let (both, first, second) = (r#"[[["u1","u2"]]]"#, r#"[[["u1"]]]"#, r#"[[["u2"]]]"#);
+    for (filters, over, expected) in [
+        (json!(null), json!(null), both),
+        (json!({}), json!(null), both),
+        (
+            json!({"dateRange": {"date_from": "2024-03-02", "date_to": "2024-03-05"}}),
+            json!(null),
+            second,
+        ),
+        (
+            json!({"dateRange": {"date_to": "2024-03-04"}}),
+            json!(null),
+            first,
+        ),
+        // The dates of a dashboard win, and its filters are added.
+        (
+            json!({"dateRange": {"date_from": "2030-01-01", "date_to": "2030-01-01"}}),
+            json!({"date_from": "2024-03-01", "date_to": "2024-03-05",
+                "properties": [{"key": "browser", "value": "Chrome"}]}),
+            first,
+        ),
+        (
+            by(
+                json!({"key": "browser", "type": "person", "operator": "icontains", "value": "saf"}),
+            ),
+            json!(null),
+            second,
+        ),
+        (
+            by(json!({"key": "browser", "operator": "is_not", "value": ["Chrome", "Firefox"]})),
+            json!(null),
+            second,
+        ),
+        (
+            by(json!({"key": "skipped", "value": "x"})),
+            json!(null),
+            both,
+        ),
+        (
+            by(json!({"key": "plan", "value": "x"})),
+            json!(null),
+            "The filter on `plan` has no column in `{filters(...)}`.",
+        ),
+        (
+            json!({"filterTestAccounts": true}),
+            json!(null),
+            "The filter for test accounts on `email` has no column",
+        ),
+    ] {
+        let found = run(all, filters.clone(), over.clone()).await;
+        assert!(found.contains(expected), "{filters} {over}: {found}");
+    }
+    let march = json!({"dateRange": {"date_from": "2024-03-04", "date_to": "2024-03-07"}});
+    let before = "SELECT groupArray(distinct_id) FROM events WHERE {filters.previous(timestamp AS timestamp)}";
+    assert_eq!(run(before, march.clone(), json!(null)).await, first);
+    let undated = "SELECT count() FROM events WHERE {filters(event AS event)}";
+    let found = run(undated, march.clone(), json!(null)).await;
+    assert!(found.contains("A date range is set"), "{found}");
+    // A table that `{filters}` does not know.
+    let made =
+        "SELECT n FROM (SELECT arrayJoin([1, 2, 3]) AS n) WHERE {filters(n AS size)} ORDER BY n";
+    let large = by(json!({"key": "size", "operator": "gt", "value": "1"}));
+    assert_eq!(run(made, large, json!(null)).await, "[[2],[3]]");
+    // Mistakes in the column are shown at the column.
+    let found = run(
+        "SELECT 1 FROM events WHERE {filters(tmestamp AS timestamp)}",
+        march,
+        json!(null),
+    )
+    .await;
+    assert!(
+        found.contains("There is no column `tmestamp`. (line 1, column 37)"),
+        "{found}"
+    );
+    // A large expression for many filters is refused before it is copied.
+    let large = format!(
+        "SELECT 1 FROM events WHERE {{filters([{}] AS plan)}}",
+        "1,".repeat(20_000)
+    );
+    let filters = json!({"properties": vec![json!({"key": "plan", "value": "x"}); 1_000]});
+    let found = run(&large, filters, json!(null)).await;
+    assert!(found.contains("The query is too large."), "{found}");
+}
+
+/// A long query of the kind that people keep on dashboards: how many of those who signed up
+/// in the period have bought something 1, 7 and 30 days later. It has many parts of the
+/// language together, and is made up.
+#[tokio::test]
+async fn a_long_query_with_filters_on_a_named_column() {
+    let (context, engine, team) = setup(|_| {}).await;
+    let at = |name: &str, who: &str, time: &str| event(team.id, name, who, time, json!({}));
+    let staff = json!({"$is_identified": true, "email": "s@example.com"});
+    let visitor = json!({"$is_identified": false, "email": "a@example.com"});
+    insert(
+        &context.clickhouse,
+        "events",
+        &[
+            at("signed up", "a", "2024-03-01 09:00:00"),
+            event(team.id, "looked", "a", "2024-03-01 10:00:00", visitor),
+            at("order placed", "a", "2024-03-01 12:00:00"),
+            at("order paid", "a", "2024-03-01 12:05:00"),
+            at("signed up", "b", "2024-03-05 09:00:00"),
+            at("order placed", "b", "2024-03-10 09:00:00"),
+            at("order paid", "b", "2024-03-11 09:00:00"),
+            // Never paid.
+            at("signed up", "c", "2024-03-12 09:00:00"),
+            at("order placed", "c", "2024-03-12 10:00:00"),
+            // The first time was before March. A filter on the events would count this one.
+            at("signed up", "d", "2024-02-01 09:00:00"),
+            at("order placed", "d", "2024-02-01 10:00:00"),
+            at("order paid", "d", "2024-02-01 10:05:00"),
+            at("signed up", "d", "2024-03-06 09:00:00"),
+            at("signed up", "s", "2024-03-02 09:00:00"),
+            event(team.id, "looked", "s", "2024-03-02 09:00:00", staff),
+        ],
+    )
+    .await;
+    let query = "
+        WITH staff AS (
+            SELECT distinct_id AS member FROM events
+            WHERE properties.$is_identified = true AND properties.email LIKE '%@example.com'
+            GROUP BY member
+        ), signups AS (
+            SELECT distinct_id AS account, min(timestamp) AS joined
+            FROM events
+            WHERE event = 'signed up' AND distinct_id NOT IN (SELECT member FROM staff)
+            GROUP BY distinct_id
+            HAVING {filters(joined AS timestamp)}
+        ), orders AS (
+            SELECT distinct_id AS buyer, min(timestamp) AS first_order,
+                countIf(event = 'order paid') > 0 AS has_paid
+            FROM events
+            WHERE event IN ('order placed', 'order paid')
+                AND timestamp >= toDateTime('2024-01-01 00:00:00', 'UTC')
+            GROUP BY distinct_id
+        ), periods AS (
+            SELECT *, arrayJoin([1, 7, 30]) AS d, joined + toIntervalDay(d) AS until FROM signups
+        )
+        SELECT
+            d AS days,
+            count() AS accounts,
+            countIf(has_paid AND first_order < until) AS buyers,
+            round(100 * buyers / nullIf(accounts, 0), 1) AS rate
+        FROM periods LEFT JOIN orders ON account = buyer
+        WHERE greatest(joined, toDateTime('2024-03-02 00:00:00', 'UTC')) + toIntervalDay(d)
+            <= toDateTime('2024-04-05 00:00:00', 'UTC') + INTERVAL 1 DAY
+        GROUP BY days
+        ORDER BY days";
+    let run = async |filters: Value| {
+        let node = json!({"kind": "HogQLQuery", "query": query, "filters": filters});
+        let answer = engine.run(team.id, request(node)).await;
+        answer.map_or_else(detail, |answer| answer.results.to_string())
+    };
+    // a, b and c. 30 days after c are not over.
+    let march = json!({"dateRange": {"date_from": "2024-03-01", "date_to": "2024-03-12"}});
+    assert_eq!(run(march).await, "[[1,3,1,33.3],[7,3,2,66.7],[30,2,2,100]]");
+    // With d.
+    let always = "[[1,4,2,50],[7,4,3,75],[30,3,3,100]]";
+    assert_eq!(run(json!(null)).await, always);
+    assert_eq!(
+        run(json!({"dateRange": {"date_from": "all"}})).await,
+        always
+    );
+}
+
 #[tokio::test]
 async fn definitions_and_time_zone_of_the_team() {
     let (context, engine, team) = setup(|team| team.timezone = "Asia/Tokyo".into()).await;

@@ -71,6 +71,19 @@ fn expressions() {
         ("1.50 + .5 + 1e3 + 0x1F", "((1.5 + 0.5) + 1000.0) + 31"),
         (r"'it''s' || 'a\'b\\\d'", r"concat('it\'s', 'a\'b\\\\d')"),
         ("{variables.country} = 'x'", "{variables.country} = 'x'"),
+        (
+            "{filters(min(a) as timestamp, null as `$browser`, b.c = 1 as 'my plan',)}",
+            "{filters(min(a) AS 'timestamp', NULL AS '$browser', b.c = 1 AS 'my plan')}",
+        ),
+        (
+            "{filters.previous(a as timestamp)} and b",
+            "{filters.previous(a AS 'timestamp')} AND b",
+        ),
+        (
+            "{filters.breakdown(a as plan)}",
+            "{filters.breakdown(a AS 'plan')}",
+        ),
+        ("{filters.interval('week')}", "{filters.interval('week')}"),
         ("(select 1)", "(SELECT 1)"),
         ("((select 1) + 1)", "(SELECT 1) + 1"),
         (
@@ -197,6 +210,18 @@ fn errors_say_where_and_what_to_do() {
             "`12abc` is not a number. (line 1, column 8)",
         ),
         (
+            "select {filters(a)}",
+            "Expected `AS`, but found `)`. (line 1, column 18)",
+        ),
+        (
+            "select {filters()}",
+            "`{filters(...)}` needs a column. (line 1, column 17) Write `{filters(my_column AS timestamp)}`.",
+        ),
+        (
+            "select {filters(a as timestamp, b as 'timestamp')}",
+            "`{filters(...)}` has `timestamp` more than once. (line 1, column 38)",
+        ),
+        (
             "select from events",
             "Expected an expression, but found `from`. (line 1, column 8) If `from` is a column, put it in backticks.",
         ),
@@ -217,6 +242,7 @@ fn depth_is_bounded() {
         repeat("(", "1", ")"),
         repeat("[", "1", "]"),
         repeat("f(", "1", ")"),
+        repeat("{filters(", "1", " as a)}"),
         repeat("not ", "1", ""),
         repeat("- ", "1", ""),
         repeat("", "1", " + 1"),
