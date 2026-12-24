@@ -25,7 +25,7 @@ use utoipa_axum::router::OpenApiRouter;
 use uuid::Uuid;
 
 use super::issues::Success;
-use super::{Body, READ, WRITE, check_text, page, read_body, record};
+use super::{Body, ErrorItemIds, READ, WRITE, check_text, page, read_body, record};
 use crate::symbols::new_key;
 
 const SCOPE: &str = "ErrorTrackingSymbolSet";
@@ -77,15 +77,18 @@ pub struct Filters {
     search: Option<String>,
     /// `valid`, `invalid` or `all`
     status: Option<String>,
+    /// `created_at` or `last_used`, with `-` for the newest first. `-created_at` if it is missing.
+    order_by: Option<String>,
     limit: Option<i64>,
     offset: Option<i64>,
 }
 
-/// Lists source maps, the newest first.
+/// Lists source maps. `search` also finds the version, project and commit of their release.
 #[utoipa::path(get, path = "/api/projects/{team_id}/error_tracking/symbol_sets",
     operation_id = "listErrorSymbolSets", tag = "error_tracking",
     params(("team_id" = i64, Path), Filters),
-    responses((status = 200, body = SymbolSetList), (status = 401, body = ErrorBody),
+    responses((status = 200, body = SymbolSetList), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
 pub async fn list(
     State(context): State<Context>,
@@ -107,8 +110,19 @@ pub async fn list(
     let found = format!(
         "{SELECT} AND ($2::text IS NULL OR s.ref = $2) \
          AND ($3::boolean IS NULL OR (s.content_hash IS NOT NULL) = $3) \
-         AND ($4 = '' OR strpos(lower(concat_ws(' ', s.ref, r.version, r.project)), $4) > 0)"
+         AND ($4 = '' OR strpos(lower(concat_ws(' ', s.ref, r.version, r.project, \
+             r.metadata->'git'->>'commit_id')), $4) > 0)"
     );
+    let order = match filters.order_by.as_deref() {
+        None | Some("-created_at") => "s.created_at DESC",
+        Some("created_at") => "s.created_at",
+        Some("-last_used") => "s.last_used DESC",
+        Some("last_used") => "s.last_used",
+        Some(_) => {
+            let detail = "Use `created_at` or `last_used`, with `-` for the newest first.";
+            return Err(ApiError::invalid("order_by", detail));
+        }
+    };
     let count = sqlx::AssertSqlSafe(format!("SELECT count(*) FROM ({found}) AS found"));
     let count = sqlx::query_scalar(count)
         .bind(team)
@@ -117,7 +131,7 @@ pub async fn list(
         .bind(&search)
         .fetch_one(&context.postgres)
         .await?;
-    let sql = format!("{found} ORDER BY s.created_at DESC, s.id LIMIT $5 OFFSET $6");
+    let sql = format!("{found} ORDER BY {order}, s.id LIMIT $5 OFFSET $6");
     let results = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(team)
         .bind(&filters.name)
@@ -173,6 +187,38 @@ pub async fn delete(
     record(&mut transaction, &access, item, "deleted", json!({})).await?;
     transaction.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Deletes several source maps. Stored events keep what they gave them.
+#[utoipa::path(post, path = "/api/projects/{team_id}/error_tracking/symbol_sets/bulk_delete",
+    operation_id = "bulkDeleteErrorSymbolSets", tag = "error_tracking",
+    params(("team_id" = i64, Path)), request_body = ErrorItemIds,
+    responses((status = 200, body = Success), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub async fn delete_many(
+    State(context): State<Context>,
+    Path(team): Path<TeamId>,
+    headers: HeaderMap,
+    body: Body<ErrorItemIds>,
+) -> Result<Json<Success>, ApiError> {
+    let access = context.auth.team(&headers, team, WRITE).await?;
+    let ids = ErrorItemIds::read(body)?;
+    let mut transaction = context.postgres.begin().await?;
+    // The daily job removes the files.
+    let deleted: Vec<Uuid> = sqlx::query_scalar(
+        "DELETE FROM error_symbol_sets WHERE team_id = $1 AND id = ANY($2) RETURNING id",
+    )
+    .bind(access.team.id)
+    .bind(ids)
+    .fetch_all(&mut *transaction)
+    .await?;
+    for id in deleted {
+        let item = (SCOPE, &*id.to_string());
+        record(&mut transaction, &access, item, "deleted", json!({})).await?;
+    }
+    transaction.commit().await?;
+    Ok(Json(Success { success: true }))
 }
 
 #[derive(Debug, Deserialize, ToSchema)]

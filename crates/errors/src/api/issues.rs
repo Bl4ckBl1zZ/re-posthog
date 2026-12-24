@@ -19,6 +19,8 @@ use crate::messages::{self, Change};
 
 const SCOPE: &str = "ErrorTrackingIssue";
 const MAX_ISSUES: usize = 1000;
+/// Of one issue.
+const MAX_LINKS: i64 = 50;
 /// Of a tag, as in PostHog.
 const MAX_TAG: usize = 128;
 /// What an [`IssueRow`] has, from `error_issues i`.
@@ -168,6 +170,15 @@ pub struct IssueDetail {
     #[serde(flatten)]
     pub issue: Issue,
     pub fingerprints: Vec<IssueFingerprint>,
+    /// Tickets in other tools, the oldest first.
+    pub links: Vec<IssueLink>,
+}
+
+#[derive(Debug, Serialize, ToSchema, sqlx::FromRow)]
+pub struct IssueLink {
+    pub id: Uuid,
+    pub url: String,
+    pub created_at: DateTime<Utc>,
 }
 
 /// The issue, or the one that it was merged into.
@@ -200,9 +211,18 @@ async fn detail(context: &Context, team: TeamId, id: Uuid) -> Result<IssueDetail
             fingerprint,
             first_seen,
         });
+    let links = sqlx::query_as(
+        "SELECT id, url, created_at FROM error_issue_links \
+         WHERE team_id = $1 AND issue_id = $2 ORDER BY created_at, id",
+    )
+    .bind(team)
+    .bind(issue.id)
+    .fetch_all(&context.postgres)
+    .await?;
     Ok(IssueDetail {
         issue,
         fingerprints: fingerprints.collect(),
+        links,
     })
 }
 
@@ -490,6 +510,10 @@ pub async fn merge(
         "INSERT INTO error_issue_tags (team_id, issue_id, name) \
              SELECT DISTINCT team_id, $3::uuid, name FROM error_issue_tags \
              WHERE team_id = $1 AND issue_id = ANY($2) AND NOT is_removed ON CONFLICT DO NOTHING",
+        "INSERT INTO error_issue_links (id, team_id, issue_id, url, created_at) \
+             SELECT gen_random_uuid(), $1, $3, url, min(created_at) FROM error_issue_links \
+             WHERE team_id = $1 AND issue_id = ANY($2) GROUP BY url ON CONFLICT DO NOTHING",
+        "UPDATE error_spike_events SET issue_id = $3 WHERE team_id = $1 AND issue_id = ANY($2)",
         "UPDATE error_merged_issues SET into_id = $3 WHERE team_id = $1 AND into_id = ANY($2)",
         "INSERT INTO error_merged_issues (team_id, id, into_id) SELECT $1, unnest($2), $3 \
              ON CONFLICT (team_id, id) DO UPDATE SET into_id = excluded.into_id",
@@ -598,6 +622,114 @@ pub async fn split(
     record(&mut transaction, &access, item, "split", detail).await?;
     transaction.commit().await?;
     Ok(Json(SplitResult { new_issue_ids: new }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct NewLink {
+    /// Address of a ticket. It starts with `http://` or `https://`.
+    url: String,
+}
+
+fn check_link(url: &str) -> Result<String, ApiError> {
+    check_text("url", url, 2000)?;
+    let wrong = || ApiError::invalid("url", "Enter an address that starts with https://.");
+    let url = reqwest::Url::parse(url.trim()).map_err(|_| wrong())?;
+    let has_name = !url.username().is_empty() || url.password().is_some();
+    if !["http", "https"].contains(&url.scheme()) || !url.has_host() || has_name {
+        return Err(wrong());
+    }
+    let url: String = url.into();
+    // Some characters take more room now.
+    check_text("url", &url, 2000)?;
+    Ok(url)
+}
+
+/// Adds the address of a ticket in another tool.
+#[utoipa::path(post, path = "/api/projects/{team_id}/error_tracking/issues/{id}/links",
+    operation_id = "addErrorIssueLink", tag = "error_tracking",
+    params(("team_id" = i64, Path), ("id" = Uuid, Path)), request_body = NewLink,
+    responses((status = 200, body = IssueDetail), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub async fn add_link(
+    State(context): State<Context>,
+    Path((team, id)): Path<(TeamId, Uuid)>,
+    headers: HeaderMap,
+    body: Body<NewLink>,
+) -> Result<Json<IssueDetail>, ApiError> {
+    let access = context.auth.team(&headers, team, WRITE).await?;
+    let team = access.team.id;
+    let url = check_link(&read_body(body)?.url)?;
+    let id = find(&context, team, id).await?.id;
+    let mut transaction = context.postgres.begin().await?;
+    // The lock makes two at the same time count one after the other.
+    sqlx::query("SELECT FROM error_issues WHERE team_id = $1 AND id = $2 FOR UPDATE")
+        .bind(team)
+        .bind(id)
+        .execute(&mut *transaction)
+        .await?;
+    let (count, is_known): (i64, bool) = sqlx::query_as(
+        "SELECT count(*), coalesce(bool_or(url = $2), false) FROM error_issue_links \
+         WHERE issue_id = $1",
+    )
+    .bind(id)
+    .bind(&url)
+    .fetch_one(&mut *transaction)
+    .await?;
+    if !is_known {
+        if count >= MAX_LINKS {
+            let detail = format!("At most {MAX_LINKS} links.");
+            return Err(ApiError::invalid("url", detail));
+        }
+        sqlx::query(
+            "INSERT INTO error_issue_links (id, team_id, issue_id, url) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(team)
+        .bind(id)
+        .bind(url)
+        .execute(&mut *transaction)
+        .await?;
+        let fields = json!({"fields": ["links"]});
+        let item = (SCOPE, &*id.to_string());
+        record(&mut transaction, &access, item, "updated", fields).await?;
+    }
+    transaction.commit().await?;
+    Ok(Json(detail(&context, team, id).await?))
+}
+
+/// Takes the address of a ticket away. The ticket stays.
+#[utoipa::path(delete,
+    path = "/api/projects/{team_id}/error_tracking/issues/{id}/links/{link_id}",
+    operation_id = "removeErrorIssueLink", tag = "error_tracking",
+    params(("team_id" = i64, Path), ("id" = Uuid, Path), ("link_id" = Uuid, Path)),
+    responses((status = 200, body = IssueDetail), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
+pub async fn remove_link(
+    State(context): State<Context>,
+    Path((team, id, link)): Path<(TeamId, Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<IssueDetail>, ApiError> {
+    let access = context.auth.team(&headers, team, WRITE).await?;
+    let team = access.team.id;
+    let id = find(&context, team, id).await?.id;
+    let mut transaction = context.postgres.begin().await?;
+    let done = sqlx::query(
+        "DELETE FROM error_issue_links WHERE team_id = $1 AND issue_id = $2 AND id = $3",
+    )
+    .bind(team)
+    .bind(id)
+    .bind(link)
+    .execute(&mut *transaction)
+    .await?;
+    if done.rows_affected() == 0 {
+        return Err(ApiError::NotFound);
+    }
+    let fields = json!({"fields": ["links"]});
+    let item = (SCOPE, &*id.to_string());
+    record(&mut transaction, &access, item, "updated", fields).await?;
+    transaction.commit().await?;
+    Ok(Json(detail(&context, team, id).await?))
 }
 
 /// One of `status`, `severity`, `assignee` and `tag`, as `action` says.

@@ -6,9 +6,11 @@ use app_core::ids::TeamId;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::ToSchema;
+use uuid::Uuid;
 
 use super::{Body, READ, WRITE, read_body, record};
 use crate::spikes::Settings;
@@ -118,4 +120,46 @@ pub async fn update(
     }
     transaction.commit().await?;
     Ok(Json(new.into()))
+}
+
+#[derive(Debug, Serialize, ToSchema, sqlx::FromRow)]
+pub struct SpikeEvent {
+    id: Uuid,
+    issue_id: Uuid,
+    issue_name: String,
+    detected_at: DateTime<Utc>,
+    /// The usual number in five minutes.
+    computed_baseline: f64,
+    /// The number in the five minutes of the spike.
+    current_bucket_value: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SpikeEventList {
+    /// The newest first, at most 50.
+    results: Vec<SpikeEvent>,
+}
+
+/// Lists the last spikes.
+#[utoipa::path(get, path = "/api/projects/{team_id}/error_tracking/spike_events",
+    operation_id = "listErrorSpikeEvents", tag = "error_tracking",
+    params(("team_id" = i64, Path)),
+    responses((status = 200, body = SpikeEventList), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
+pub async fn events(
+    State(context): State<Context>,
+    Path(team): Path<TeamId>,
+    headers: HeaderMap,
+) -> Result<Json<SpikeEventList>, ApiError> {
+    let team = context.auth.team(&headers, team, READ).await?.team.id;
+    let results = sqlx::query_as(
+        "SELECT s.id, s.issue_id, i.name AS issue_name, s.detected_at, \
+             s.baseline AS computed_baseline, s.current AS current_bucket_value \
+         FROM error_spike_events s JOIN error_issues i ON i.id = s.issue_id \
+         WHERE s.team_id = $1 ORDER BY s.detected_at DESC, s.id LIMIT 50",
+    )
+    .bind(team)
+    .fetch_all(&context.postgres)
+    .await?;
+    Ok(Json(SpikeEventList { results }))
 }
