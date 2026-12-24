@@ -23,6 +23,7 @@ import { Tooltip } from '@/components/tooltip'
 import { quickProperties, readChoices, writeChoices } from '@/features/dashboards/quick-filters'
 import { formatCompact, formatDateTime, formatNumber, plural } from '@/lib/format'
 import { useListMemory } from '@/lib/list-memory'
+import { stringifySearch } from '@/lib/search'
 import { useShortcut } from '@/lib/shortcuts'
 import { useSettled } from '@/lib/use-settled'
 
@@ -434,12 +435,7 @@ function SelectionBar({ issues, scope, onDone, onHide }: SelectionBarProps) {
   const same = issues.every(({ status }) => status === issues[0]?.status) ? issues[0]?.status : undefined
   const openAll = () => {
     // In one click, or browsers block all but the first.
-    const blocked = issues.filter(({ id }) => {
-      const query = new URLSearchParams()
-      if (scope.date_from !== undefined) query.set('date_from', scope.date_from)
-      if (scope.date_to !== undefined) query.set('date_to', scope.date_to)
-      return window.open(`/project/${team.id}/error_tracking/${id}?${query.toString()}`, '_blank') === null
-    })
+    const blocked = issues.filter(({ id }) => window.open(`/project/${team.id}/error_tracking/${id}${stringifySearch(scope)}`, '_blank') === null)
     if (blocked.length > 0) toast.error('The browser has blocked new tabs', 'Allow pop-ups for this page and try again.')
   }
   const merger = (
