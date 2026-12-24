@@ -1,7 +1,8 @@
 //! Checks alerts when they are due.
 //!
 //! As in PostHog, an alert sends a message at each check that finds the limit crossed, and
-//! one when it stops working. It sends none when all is well again.
+//! one when it stops working. When all is well again it sends one only if its settings ask for
+//! that, which PostHog cannot do.
 
 use std::time::Duration;
 
@@ -19,7 +20,7 @@ use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::evaluate::{Outcome, Plan, Settings};
+use crate::evaluate::{Outcome, Plan, Settings, round};
 use crate::messages::{self, About, Recipient};
 use crate::notice::Notice;
 use crate::schedule::{self, Schedule};
@@ -110,6 +111,12 @@ impl Alert {
         self.state == "Firing" || self.last_notified_at.is_some_and(|last| last + pause > now)
     }
 
+    /// Whether a message comes when it is over.
+    fn tells_end(&self) -> bool {
+        let config = self.config.as_ref().unwrap_or(&Value::Null);
+        config["notify_on_end"] == true && self.state == "Firing"
+    }
+
     fn is_due(&self, now: DateTime<Utc>) -> bool {
         let is_snoozed = self.snoozed_until.is_some_and(|until| until > now);
         self.enabled && !is_snoozed && self.next_check_at <= now
@@ -174,13 +181,24 @@ pub fn notice(
     let subject = match state {
         "Errored" => format!("Alert \"{title}\" could not be checked"),
         _ if is_test => format!("[Test] Alert \"{title}\""),
+        "Not firing" => format!("Alert \"{title}\" has ended"),
         _ => format!("Alert \"{title}\" is firing"),
     };
     let url = link(context, team, &format!("insights/{}", insight.short_id));
-    let alert_url = link(context, team, &format!("alerts?alert={}", alert.id));
+    // Alerts on logs have a form of their own.
+    let is_on_logs = alert.config.as_ref().is_some_and(|config| config["logs"].is_object());
+    let page = match is_on_logs {
+        true => format!("logs/alerts/{}", alert.id),
+        false => format!("alerts?alert={}", alert.id),
+    };
+    let alert_url = link(context, team, &page);
     // The names of PostHog's `$insight_alert_firing`.
     let data = json!({
-        "event": if state == "Errored" { "$insight_alert_errored" } else { "$insight_alert_firing" },
+        "event": match state {
+            "Errored" => "$insight_alert_errored",
+            "Not firing" => "$insight_alert_resolved",
+            _ => "$insight_alert_firing",
+        },
         "alert_id": alert.id, "alert_name": alert.name, "alert_url": alert_url,
         "insight_id": insight.short_id, "insight_name": insight.title(), "insight_url": url,
         "project_id": alert.team_id, "state": state, "calculated_value": value,
@@ -299,6 +317,19 @@ async fn evaluate(
     }
 }
 
+/// Whether anybody was told that it fires, since it does. Nobody needs the end of something that
+/// they have not heard of.
+async fn was_told(pool: &PgPool, alert: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT coalesce(last_notified_at > coalesce((SELECT max(created_at) FROM alert_checks
+             WHERE alert_id = $1 AND state = 'Not firing'), '-infinity'), false)
+         FROM alerts WHERE id = $1",
+    )
+    .bind(alert)
+    .fetch_one(pool)
+    .await
+}
+
 async fn check(context: &Context, id: Uuid) -> Result<(), JobError> {
     const FIND: &str = concat!("SELECT ", columns!(), " FROM alerts WHERE id = $1");
     let pool = &context.postgres;
@@ -340,6 +371,15 @@ async fn check(context: &Context, id: Uuid) -> Result<(), JobError> {
             error.clone(),
             "It is tried again at the next check. This message comes only once.".into(),
         ],
+        None if state == "Not firing" => {
+            match alert.tells_end() && was_told(pool, id).await.map_err(retry)? {
+                true => vec![match outcome.value {
+                    Some(value) => format!("The value is back to normal ({}).", round(value)),
+                    None => "The value is back to normal.".into(),
+                }],
+                false => vec![],
+            }
+        }
         None if alert.is_told(now) => vec![],
         _ => outcome.breaches.clone(),
     };
@@ -361,7 +401,8 @@ async fn check(context: &Context, id: Uuid) -> Result<(), JobError> {
     .bind(state)
     .bind(now)
     .bind(next)
-    .bind(!to.is_empty())
+    // The end does not count for the pause until the next message.
+    .bind(!to.is_empty() && state != "Not firing")
     .execute(&mut *db)
     .await
     .map_err(retry)?;

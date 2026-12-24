@@ -5,13 +5,13 @@ import type { Alert } from './api'
 
 const STATES: Record<Alert['state'], { label: string; tone?: Tone }> = {
   Firing: { label: 'Firing', tone: 'danger' },
-  'Not firing': { label: 'All well', tone: 'success' },
-  Errored: { label: 'Broken', tone: 'warning' },
+  'Not firing': { label: 'Not firing', tone: 'success' },
+  Errored: { label: 'Errored', tone: 'danger' },
   Snoozed: { label: 'Snoozed', tone: 'info' },
 }
 
 export function StateBadge({ state, enabled = true }: { state: Alert['state']; enabled?: boolean }) {
-  if (!enabled) return <Badge>Off</Badge>
+  if (!enabled) return <Badge>Disabled</Badge>
   const { label, tone } = STATES[state]
   return <Badge {...(tone && { tone })}>{label}</Badge>
 }
@@ -30,5 +30,18 @@ const SENT: Record<string, { label: string; tone?: Tone }> = {
 
 export function SentBadge({ status }: { status: string }) {
   const { label, tone } = SENT[status] ?? { label: status }
+  return <Badge {...(tone && { tone })}>{label}</Badge>
+}
+
+const DELIVERIES: Record<string, { label: string; tone?: Tone }> = {
+  starting: { label: 'Starting' },
+  completed: { label: 'Completed', tone: 'success' },
+  failed: { label: 'Failed', tone: 'danger' },
+  skipped: { label: 'Skipped', tone: 'warning' },
+}
+
+/** How a whole report went, and not what one of its recipients got. */
+export function DeliveryBadge({ status }: { status: string }) {
+  const { label, tone } = DELIVERIES[status] ?? { label: status }
   return <Badge {...(tone && { tone })}>{label}</Badge>
 }

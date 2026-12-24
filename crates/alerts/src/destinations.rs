@@ -1,13 +1,14 @@
 //! Webhooks that get the messages of an alert. The paths are PostHog's. There, Slack is
 //! an app that is connected to the project; here, it is the address of an incoming webhook.
 
-use app_core::auth::Scope;
+use app_core::auth::{Scope, TeamAccess};
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use serde::{Deserialize, Serialize};
+use sqlx::PgConnection;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -64,6 +65,53 @@ pub fn seal(context: &Context, attr: &str, address: &str) -> Result<(String, Str
     Ok((context.secrets.seal_text(URL_PURPOSE, url.as_str()), host))
 }
 
+/// Adds one to an alert that nobody else changes meanwhile, or that is new.
+pub async fn add(
+    db: &mut PgConnection,
+    context: &Context,
+    access: &TeamAccess,
+    alert: Uuid,
+    new: &NewAlertDestination,
+) -> Result<Uuid, ApiError> {
+    if !TYPES.contains(&new.r#type.as_str()) {
+        let detail = "Must be slack, discord, teams or webhook.";
+        return Err(ApiError::invalid("type", detail));
+    }
+    let (sealed, host) = seal(context, "webhook_url", &new.webhook_url)?;
+    if let Some(old) = new.replaces {
+        let gone = sqlx::query("DELETE FROM alert_destinations WHERE alert_id = $1 AND id = $2")
+            .bind(alert)
+            .bind(old)
+            .execute(&mut *db)
+            .await?;
+        if gone.rows_affected() == 0 {
+            let detail = "This alert has no such destination.";
+            return Err(ApiError::invalid("replaces", detail));
+        }
+    }
+    let count = "SELECT count(*) FROM alert_destinations WHERE alert_id = $1";
+    let count: i64 = sqlx::query_scalar(count)
+        .bind(alert)
+        .fetch_one(&mut *db)
+        .await?;
+    if count >= MAX_DESTINATIONS {
+        let detail = format!("An alert has at most {MAX_DESTINATIONS} destinations.");
+        return Err(ApiError::invalid("type", detail));
+    }
+    let id = sqlx::query_scalar(
+        "INSERT INTO alert_destinations (alert_id, type, sealed_url, host, created_by)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
+    )
+    .bind(alert)
+    .bind(&new.r#type)
+    .bind(sealed)
+    .bind(host)
+    .bind(access.user_id)
+    .fetch_one(db)
+    .await?;
+    Ok(id)
+}
+
 #[utoipa::path(get, path = "/api/projects/{project_id}/alerts/{id}/destinations/", tag = TAG,
     operation_id = "listAlertDestinations",
     params(("project_id" = i64, Path), ("id" = Uuid, Path)),
@@ -100,42 +148,7 @@ pub async fn create(
     let access = access(&context, &headers, team, Scope::write("alert")).await?;
     let mut db = context.postgres.begin().await?;
     let alert = lock(&mut db, access.team.id, id).await?;
-    if !TYPES.contains(&new.r#type.as_str()) {
-        let detail = "Must be slack, discord, teams or webhook.";
-        return Err(ApiError::invalid("type", detail));
-    }
-    let (sealed, host) = seal(&context, "webhook_url", &new.webhook_url)?;
-    if let Some(old) = new.replaces {
-        let gone = sqlx::query("DELETE FROM alert_destinations WHERE alert_id = $1 AND id = $2")
-            .bind(id)
-            .bind(old)
-            .execute(&mut *db)
-            .await?;
-        if gone.rows_affected() == 0 {
-            let detail = "This alert has no such destination.";
-            return Err(ApiError::invalid("replaces", detail));
-        }
-    }
-    let count = "SELECT count(*) FROM alert_destinations WHERE alert_id = $1";
-    let count: i64 = sqlx::query_scalar(count)
-        .bind(id)
-        .fetch_one(&mut *db)
-        .await?;
-    if count >= MAX_DESTINATIONS {
-        let detail = format!("An alert has at most {MAX_DESTINATIONS} destinations.");
-        return Err(ApiError::invalid("type", detail));
-    }
-    let destination = sqlx::query_scalar(
-        "INSERT INTO alert_destinations (alert_id, type, sealed_url, host, created_by)
-         VALUES ($1, $2, $3, $4, $5) RETURNING id",
-    )
-    .bind(id)
-    .bind(&new.r#type)
-    .bind(sealed)
-    .bind(host)
-    .bind(access.user_id)
-    .fetch_one(&mut *db)
-    .await?;
+    let destination = add(&mut db, &context, &access, id, &new).await?;
     let (scope, item) = ("AlertConfiguration", id.to_string());
     log_change(&mut db, &access, scope, &item, "updated", &alert.name).await?;
     db.commit().await?;

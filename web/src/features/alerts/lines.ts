@@ -1,11 +1,10 @@
-import { queryOptions, useQuery } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 
 import type { QueryNode } from '@/api/query'
-import { type Page, request } from '@/api/request'
 import type { GoalLine } from '@/charts'
 import { isInsightQuery, sourceOf } from '@/features/insights/query'
 
-import { type Alert, alertsKey, alertsPath } from './api'
+import { type Alert, insightAlertsQuery } from './api'
 
 type Limits = Pick<Alert, 'name' | 'condition' | 'threshold'>
 
@@ -26,18 +25,14 @@ function showsLines(query: QueryNode): boolean {
   return source.kind === 'HogQLQuery' && typeof display === 'string' && !['ActionsTable', 'BoldNumber'].includes(display)
 }
 
-const linesQuery = (teamId: number, insight: number) =>
-  queryOptions({
-    queryKey: [...alertsKey(teamId), 'lines', insight],
-    queryFn: async ({ signal }) => (await request<Page<Alert>>('GET', alertsPath(teamId), { query: { insight, limit: 100 }, signal })).results,
-    staleTime: 60_000,
-    select: linesOf,
-  })
-
 const NONE: GoalLine[] = []
 
 /** The lines of a stored insight. Without an answer there are none, as they only say more. */
 export function useAlertLines(teamId: number, insight: { id: number; query: QueryNode } | null): GoalLine[] {
-  const { data } = useQuery({ ...linesQuery(teamId, insight?.id ?? 0), enabled: insight !== null && showsLines(insight.query) })
+  const { data } = useQuery({
+    ...insightAlertsQuery(teamId, insight?.id ?? 0),
+    select: linesOf,
+    enabled: insight !== null && showsLines(insight.query),
+  })
   return insight !== null && showsLines(insight.query) ? (data ?? NONE) : NONE
 }

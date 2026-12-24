@@ -8,7 +8,7 @@ use app_core::query::{Freshness, QueryRequest, QueryResponse};
 use serde_json::Value;
 
 use crate::evaluate::{round, source};
-use crate::notice::{Section, Table};
+use crate::notice::{Section, Table, cut, sparkline};
 use crate::shared::{Insight, link};
 
 const ROWS: usize = 20;
@@ -58,10 +58,55 @@ pub async fn section(
         }
     };
     match table(&insight.query, &answer) {
-        Some((table, note)) => (section.table, section.note) = (table, note),
+        Some((table, note)) => {
+            (section.table, section.note) = (table, note);
+            section.lines = lines(&insight.query, &answer);
+        }
         None => section.note = Some("Open the insight to see it.".into()),
     }
     Ok((section, true))
+}
+
+/// One small chart for each series over time.
+fn lines(query: &Value, answer: &QueryResponse) -> Vec<String> {
+    let is_over_time = matches!(
+        source(query).get("kind").and_then(Value::as_str),
+        Some("TrendsQuery" | "FunnelsQuery")
+    );
+    let list = answer.results.as_array().filter(|_| is_over_time);
+    let line = |one: &Value| {
+        let data = one.get("data")?.as_array()?;
+        let last = &data[data.len().saturating_sub(PERIODS)..];
+        let values: Vec<_> = last.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect();
+        (values.len() > 1).then(|| format!("{} {}", sparkline(&values), cut(name(one), 40)))
+    };
+    let list = list.into_iter().flatten().take(SERIES);
+    list.filter_map(line).collect()
+}
+
+/// How long the bar of each number is, compared with the largest of all columns after the first.
+fn bars(rows: &[Vec<String>]) -> Vec<Vec<Option<f64>>> {
+    let number = |cell: &String| {
+        let text = cell.trim_end_matches('%').replace(',', "");
+        text.parse().ok().filter(|value: &f64| *value >= 0.0)
+    };
+    let cells = rows.iter().flat_map(|row| row.iter().skip(1));
+    let high = cells.filter_map(number).fold(0.0, f64::max);
+    if high <= 0.0 || rows.len() < 2 {
+        return vec![];
+    }
+    let bar = |(column, cell): (usize, &String)| {
+        number(cell).filter(|_| column > 0).map(|value| value / high)
+    };
+    let row = |row: &Vec<String>| row.iter().enumerate().map(bar).collect();
+    rows.iter().map(row).collect()
+}
+
+fn name(one: &Value) -> String {
+    match text(one, "compare_label") {
+        period if period.is_empty() => text(one, "label"),
+        period => format!("{} ({period})", text(one, "label")),
+    }
 }
 
 fn show(value: &Value) -> String {
@@ -97,6 +142,8 @@ fn table(query: &Value, answer: &QueryResponse) -> Option<(Option<Table>, Option
             let rows = Table {
                 headers: names.iter().take(COLUMNS).cloned().collect(),
                 rows: list.iter().take(ROWS).map(row).collect(),
+                // Its columns can be anything.
+                bars: vec![],
             };
             Some((Some(rows), more(list.len(), ROWS, "rows")))
         }
@@ -133,27 +180,35 @@ fn table(query: &Value, answer: &QueryResponse) -> Option<(Option<Table>, Option
             let rows: Vec<_> = funnels.iter().flat_map(steps).collect();
             let note = more(rows.len(), ROWS, "steps");
             let headers = ["Step", "People", "Conversion"].map(str::to_owned).to_vec();
-            let rows = rows.into_iter().take(ROWS).collect();
-            Some((Some(Table { headers, rows }), note))
+            let rows: Vec<_> = rows.into_iter().take(ROWS).collect();
+            // Of the count alone: the share says the same.
+            let mut bars = bars(&rows.iter().map(|row| row[..2].to_vec()).collect::<Vec<_>>());
+            bars.iter_mut().for_each(|row| row.push(None));
+            Some((
+                Some(Table {
+                    headers,
+                    rows,
+                    bars,
+                }),
+                note,
+            ))
         }
         _ => None,
     }
 }
 
 fn trends(list: &[Value]) -> Option<(Option<Table>, Option<String>)> {
-    let name = |one: &Value| match text(one, "compare_label") {
-        period if period.is_empty() => text(one, "label"),
-        period => format!("{} ({period})", text(one, "label")),
-    };
     let days = list[0].get("days").and_then(Value::as_array);
     let Some(days) = days.filter(|days| !days.is_empty()) else {
         // One number for each series.
         list[0].get("aggregated_value")?;
         let rows = list.iter().take(ROWS);
         let rows = rows.map(|one| vec![name(one), text(one, "aggregated_value")]);
+        let rows: Vec<_> = rows.collect();
         let table = Table {
             headers: vec!["Series".into(), "Value".into()],
-            rows: rows.collect(),
+            bars: bars(&rows),
+            rows,
         };
         return Some((Some(table), more(list.len(), ROWS, "series")));
     };
@@ -167,9 +222,14 @@ fn trends(list: &[Value]) -> Option<(Option<Table>, Option<String>)> {
         row.extend(shown.iter().map(value));
         row
     };
-    let rows = (first..days.len()).rev().map(row).collect();
+    let rows: Vec<_> = (first..days.len()).rev().map(row).collect();
+    let bars = bars(&rows);
     Some((
-        Some(Table { headers, rows }),
+        Some(Table {
+            headers,
+            rows,
+            bars,
+        }),
         more(list.len(), SERIES, "series"),
     ))
 }
@@ -205,6 +265,16 @@ mod tests {
     }
 
     #[test]
+    fn series_become_small_charts() {
+        assert_eq!(sparkline(&[0.0, 7.0, 14.0]), "▁▅█");
+        assert_eq!(sparkline(&[3.0, 3.0]), "██");
+        assert_eq!(sparkline(&[0.0, 0.0]), "▁▁");
+        assert_eq!(bars(&[vec!["a".into(), "0".into()]]), Vec::<Vec<_>>::new());
+        let rows = [["Mon", "1,000"], ["Tue", "x"]].map(|row| row.map(str::to_owned).to_vec());
+        assert_eq!(bars(&rows), [vec![None, Some(1.0)], vec![None, None]]);
+    }
+
+    #[test]
     fn results_become_tables() {
         let many: Vec<_> = (0..30).map(|n| json!([n, "x"])).collect();
         let columns = Some(vec!["n".to_owned(), "x".to_owned()]);
@@ -218,6 +288,7 @@ mod tests {
         let (table, note) = some("TrendsQuery", one, None);
         assert_eq!(table.rows[0], ["2026-12-20", "20"]);
         assert_eq!((table.rows.len(), note), (14, None));
+        assert_eq!(table.bars[0], [None, Some(1.0)]);
 
         let total = json!([{"label": "Views", "aggregated_value": 1.5}]);
         let (table, _) = some("TrendsQuery", total, None);
@@ -226,6 +297,7 @@ mod tests {
         let steps = json!([{"name": "a", "count": 4}, {"name": "b", "count": 1}]);
         let (table, _) = some("FunnelsQuery", steps, None);
         assert_eq!(table.rows[1], ["b", "1", "25.0%"]);
+        assert_eq!(table.bars[1], [None, Some(0.25), None]);
 
         assert!(rows("RetentionQuery", json!([{"values": []}]), None).is_none());
         assert!(rows("TrendsQuery", json!([]), None).unwrap().1.is_some());

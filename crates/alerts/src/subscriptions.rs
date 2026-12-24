@@ -27,6 +27,7 @@ use crate::shared::{self, Input, Page, Params, QueryOf, Range, access, log_chang
 const TAG: &str = "subscriptions";
 const MAX_SUBSCRIPTIONS: i64 = 500;
 const MAX_ADDRESSES: usize = 50;
+const MAX_MESSAGE: usize = 1000;
 const LOG: &str = "Subscription";
 
 /// A row of `subscriptions`.
@@ -46,6 +47,7 @@ pub struct Record {
     pub count: Option<i32>,
     pub byweekday: Option<Vec<String>>,
     pub bysetpos: Option<i32>,
+    pub message: Option<String>,
     pub start_date: DateTime<Utc>,
     pub until_date: Option<DateTime<Utc>>,
     pub next_delivery_date: Option<DateTime<Utc>>,
@@ -57,7 +59,7 @@ pub struct Record {
 macro_rules! columns {
     () => {
         "id, team_id, insight_id, dashboard_id, dashboard_export_insights, title, target_type, \
-         target_value, sealed_url, frequency, interval, count, byweekday, bysetpos, start_date, \
+         target_value, sealed_url, frequency, interval, count, byweekday, bysetpos, message, start_date, \
          until_date, next_delivery_date, enabled, deleted, moved_note"
     };
 }
@@ -86,6 +88,7 @@ impl Record {
             && self.insight_id == other.insight_id
             && self.dashboard_id == other.dashboard_id
             && self.dashboard_export_insights == other.dashboard_export_insights
+            && self.message == other.message
     }
 }
 
@@ -107,11 +110,15 @@ pub struct SubscriptionInput {
     #[serde(deserialize_with = "given")]
     #[schema(value_type = Option<String>)]
     title: Option<Option<String>>,
-    /// `email` or `slack`.
+    /// `email`, `slack` or `teams`.
     target_type: Option<String>,
-    /// Addresses with commas between them, or the address of a Slack webhook. Of that, only
-    /// the host is ever shown again.
+    /// Addresses with commas between them, or the address of a webhook of Slack or Microsoft
+    /// Teams. Of that, only the host is ever shown again.
     target_value: Option<String>,
+    /// Text of the person who makes it, above the results.
+    #[serde(deserialize_with = "given")]
+    #[schema(value_type = Option<String>)]
+    message: Option<Option<String>>,
     /// `daily`, `weekly`, `monthly` or `yearly`.
     frequency: Option<String>,
     interval: Option<i32>,
@@ -151,6 +158,7 @@ pub struct Subscription {
     title: Option<String>,
     target_type: String,
     target_value: String,
+    message: Option<String>,
     frequency: String,
     interval: i32,
     byweekday: Option<Vec<String>>,
@@ -188,7 +196,7 @@ struct Shown {
 impl From<Shown> for Subscription {
     fn from(shown: Shown) -> Self {
         let record = shown.record;
-        let needs_address = record.target_type == "slack" && record.sealed_url.is_none();
+        let needs_address = record.target_type != "email" && record.sealed_url.is_none();
         Self {
             summary: record.rule("").summary(),
             id: record.id,
@@ -204,6 +212,7 @@ impl From<Shown> for Subscription {
             title: record.title,
             target_type: record.target_type,
             target_value: record.target_value,
+            message: record.message,
             frequency: record.frequency,
             interval: record.interval,
             byweekday: record.byweekday,
@@ -304,6 +313,16 @@ async fn apply(
         }
         record.title = title;
     }
+    if let Some(message) = input.message {
+        let message = message.map(|message| message.trim().to_owned());
+        let message = message.filter(|message| !message.is_empty());
+        let length = message.as_ref().map_or(0, |text| text.chars().count());
+        if length > MAX_MESSAGE {
+            let detail = format!("At most {MAX_MESSAGE} characters.");
+            return Err(ApiError::invalid("message", detail));
+        }
+        record.message = message;
+    }
     target(context, record, input.target_type, input.target_value)?;
 
     if let Some(frequency) = input.frequency {
@@ -349,7 +368,7 @@ async fn apply(
     if let Some(enabled) = input.enabled {
         record.enabled = enabled;
     }
-    if record.enabled && record.target_type == "slack" && record.sealed_url.is_none() {
+    if record.enabled && record.target_type != "email" && record.sealed_url.is_none() {
         let channel = &record.target_value;
         let detail = format!("Enter the address of an incoming webhook for {channel} first.");
         return Err(ApiError::invalid("target_value", detail));
@@ -379,8 +398,9 @@ fn target(
         .as_ref()
         .is_some_and(|kind| *kind != record.target_type);
     if let Some(kind) = kind {
-        if !matches!(kind.as_str(), "email" | "slack") {
-            return Err(ApiError::invalid("target_type", "Must be email or slack."));
+        if !matches!(kind.as_str(), "email" | "slack" | "teams") {
+            let detail = "Must be email, slack or teams.";
+            return Err(ApiError::invalid("target_type", detail));
         }
         record.target_type = kind;
     }
@@ -392,7 +412,7 @@ fn target(
         None if is_other => return Err(ApiError::invalid(attr, "This field is required.")),
         None => return Ok(()),
     };
-    if record.target_type == "slack" {
+    if record.target_type != "email" {
         let (sealed, host) = seal(context, attr, &value)?;
         (record.sealed_url, record.target_value) = (Some(sealed), host);
         return Ok(());
@@ -477,7 +497,7 @@ async fn store(db: &mut PgConnection, record: &Record) -> Result<(), ApiError> {
              dashboard_export_insights = $4, title = $5, target_type = $6, target_value = $7,
              sealed_url = $8, frequency = $9, interval = $10, count = $11, byweekday = $12,
              bysetpos = $13, start_date = $14, until_date = $15, next_delivery_date = $16,
-             enabled = $17, deleted = $18, moved_note = $19
+             enabled = $17, deleted = $18, moved_note = $19, message = $20
          WHERE id = $1",
     )
     .bind(record.id)
@@ -499,6 +519,7 @@ async fn store(db: &mut PgConnection, record: &Record) -> Result<(), ApiError> {
     .bind(record.enabled)
     .bind(record.deleted)
     .bind(&record.moved_note)
+    .bind(&record.message)
     .execute(db)
     .await?;
     Ok(())
@@ -511,12 +532,21 @@ pub struct ListQuery {
     offset: Option<i64>,
     insight: Option<i64>,
     dashboard: Option<i64>,
-    /// `email` or `slack`.
+    /// `email`, `slack` or `teams`.
     target_type: Option<String>,
+    /// `insight` or `dashboard`.
+    resource_type: Option<String>,
     search: Option<String>,
+    /// UUID of the person who made it.
+    created_by: Option<Uuid>,
+    /// `title`, `next_delivery_date`, `created_by` or `created_at`, with `-` in front from the
+    /// last to the first. If absent, the newest come first.
+    order: Option<String>,
 }
 
-/// Those that are not deleted, the newest first.
+const ORDERS: [&str; 4] = ["title", "next_delivery_date", "created_by", "created_at"];
+
+/// Those that are not deleted.
 #[utoipa::path(get, path = "/api/projects/{project_id}/subscriptions/", tag = TAG,
     operation_id = "listSubscriptions", params(("project_id" = i64, Path), ListQuery),
     responses((status = 200, body = Page<Subscription>), (status = 401, body = ErrorBody),
@@ -535,13 +565,26 @@ pub async fn list(
     if search.contains('\0') || kind.contains('\0') {
         return Err(ApiError::invalid("search", "Must not contain NUL."));
     }
+    let resource = query.resource_type.unwrap_or_default();
+    if !matches!(resource.as_str(), "" | "insight" | "dashboard") {
+        let detail = "Must be insight or dashboard.";
+        return Err(ApiError::invalid("resource_type", detail));
+    }
+    let order = query.order.unwrap_or_default();
+    if !order.is_empty() && !ORDERS.contains(&order.strip_prefix('-').unwrap_or(&order)) {
+        let detail = format!("Must be one of {}.", ORDERS.join(", "));
+        return Err(ApiError::invalid("order", detail));
+    }
     macro_rules! matching {
         () => {
             "WHERE s.team_id = $1 AND NOT s.deleted
                  AND ($2::bigint IS NULL OR s.insight_id = $2)
                  AND ($3::bigint IS NULL OR s.dashboard_id = $3)
                  AND ($4 = '' OR s.target_type = $4)
-                 AND ($5 = '' OR strpos(lower(concat_ws(' ', s.title, i.name, d.name)), $5) > 0)"
+                 AND ($5 = '' OR strpos(lower(concat_ws(' ', s.title, i.name, d.name)), $5) > 0)
+                 AND ($6 = '' OR (s.insight_id IS NOT NULL) = ($6 = 'insight'))
+                 AND ($7::uuid IS NULL
+                     OR s.created_by = (SELECT id FROM users WHERE uuid = $7))"
         };
     }
     const COUNT: &str = concat!(
@@ -555,12 +598,27 @@ pub async fn list(
         .bind(query.dashboard)
         .bind(&kind)
         .bind(&search)
+        .bind(&resource)
+        .bind(query.created_by)
         .fetch_one(&context.postgres)
         .await?;
     const LIST: &str = concat!(
         shown!(""),
         matching!(),
-        " ORDER BY s.created_at DESC, s.id DESC LIMIT $6 OFFSET $7"
+        // The name is what the list shows for it, and one that is off has no next date.
+        " ORDER BY
+              CASE $8 WHEN 'title' THEN lower(coalesce(nullif(s.title, ''), i.name, d.name))
+                  WHEN 'created_by' THEN (SELECT lower(coalesce(nullif(u.name, ''), u.email))
+                      FROM users u WHERE u.id = s.created_by) END NULLS LAST,
+              CASE $8 WHEN '-title' THEN lower(coalesce(nullif(s.title, ''), i.name, d.name))
+                  WHEN '-created_by' THEN (SELECT lower(coalesce(nullif(u.name, ''), u.email))
+                      FROM users u WHERE u.id = s.created_by) END DESC NULLS LAST,
+              CASE $8 WHEN 'next_delivery_date' THEN
+                      CASE WHEN s.enabled THEN s.next_delivery_date END
+                  WHEN 'created_at' THEN s.created_at END NULLS LAST,
+              CASE $8 WHEN '-next_delivery_date' THEN
+                  CASE WHEN s.enabled THEN s.next_delivery_date END END DESC NULLS LAST,
+              s.created_at DESC, s.id DESC LIMIT $9 OFFSET $10"
     );
     let found: Vec<Shown> = sqlx::query_as(LIST)
         .bind(access.team.id)
@@ -568,6 +626,9 @@ pub async fn list(
         .bind(query.dashboard)
         .bind(&kind)
         .bind(&search)
+        .bind(&resource)
+        .bind(query.created_by)
+        .bind(&order)
         .bind(range.limit)
         .bind(range.offset)
         .fetch_all(&context.postgres)
@@ -619,6 +680,7 @@ pub async fn create(
         count: None,
         byweekday: None,
         bysetpos: None,
+        message: None,
         start_date: Utc::now(),
         until_date: None,
         next_delivery_date: None,
@@ -813,6 +875,8 @@ pub struct SubscriptionDelivery {
 pub struct DeliveriesQuery {
     limit: Option<i64>,
     offset: Option<i64>,
+    /// `starting`, `completed`, `failed` or `skipped`.
+    status: Option<String>,
 }
 
 /// What was sent, the latest first.
@@ -832,8 +896,18 @@ pub async fn deliveries(
     let range = Range::new(query.limit, query.offset)?;
     let pool = &context.postgres;
     find(pool, access.team.id, id).await?;
-    let count = "SELECT count(*) FROM subscription_deliveries WHERE subscription_id = $1";
-    let count = sqlx::query_scalar(count).bind(id).fetch_one(pool).await?;
+    let status = query.status.unwrap_or_default();
+    if !matches!(status.as_str(), "" | "starting" | "completed" | "failed" | "skipped") {
+        let detail = "Must be starting, completed, failed or skipped.";
+        return Err(ApiError::invalid("status", detail));
+    }
+    let count = "SELECT count(*) FROM subscription_deliveries
+         WHERE subscription_id = $1 AND ($2 = '' OR status = $2)";
+    let count = sqlx::query_scalar(count)
+        .bind(id)
+        .bind(&status)
+        .fetch_one(pool)
+        .await?;
     let results = sqlx::query_as(
         "SELECT d.id, d.subscription_id AS subscription, idempotency_key, trigger_type,
              scheduled_at, target_type, target_value, status, content_snapshot, error,
@@ -842,12 +916,14 @@ pub async fn deliveries(
                      'status', CASE m.state WHEN 'sent' THEN 'success' ELSE m.state END,
                      'error', m.error) ORDER BY m.created_at, m.recipient)
                  FROM outgoing_messages m WHERE m.delivery_id = d.id), '[]') AS recipient_results
-         FROM subscription_deliveries d WHERE subscription_id = $1
+         FROM subscription_deliveries d
+         WHERE subscription_id = $1 AND ($4 = '' OR status = $4)
          ORDER BY created_at DESC, id LIMIT $2 OFFSET $3",
     )
     .bind(id)
     .bind(range.limit)
     .bind(range.offset)
+    .bind(&status)
     .fetch_all(pool)
     .await?;
     Ok(Json(range.page(&context, &uri, count, results)))
