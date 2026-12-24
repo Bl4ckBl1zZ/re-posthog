@@ -131,6 +131,72 @@ pub async fn list(
     Ok(Json(page.answer(&context, &uri, count, rows)))
 }
 
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct NewEventDefinition {
+    /// Exactly as it is sent. It cannot be changed later.
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    verified: bool,
+    #[serde(default)]
+    hidden: bool,
+}
+
+/// Describes an event before it is seen for the first time.
+#[utoipa::path(post, path = "/api/projects/{team_id}/event_definitions",
+    operation_id = "createEventDefinition", tag = TAG, params(("team_id" = i64, Path)),
+    request_body = NewEventDefinition,
+    responses((status = 201, body = EventDefinition), (status = 400, body = ErrorBody)))]
+pub async fn create(
+    State(context): State<Context>,
+    Params(team): Params<i64>,
+    headers: HeaderMap,
+    Input(new): Input<NewEventDefinition>,
+) -> Result<(StatusCode, Json<EventDefinition>), ApiError> {
+    let access = context.auth.team(&headers, TeamId(team), WRITE).await?;
+    let name = new.name.trim();
+    // Ingestion does not store longer ones.
+    if !(1..=200).contains(&name.chars().count()) || name.contains('\0') {
+        return Err(ApiError::invalid("name", "Must have 1 to 200 characters."));
+    }
+    let mut transaction = context.postgres.begin().await?;
+    let row: Option<EventDefinition> = sqlx::query_as(concat!(
+        "INSERT INTO event_definitions (project_id, name, description, tags, verified, hidden) ",
+        "VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (project_id, name) DO NOTHING RETURNING ",
+        columns!()
+    ))
+    .bind(access.team.project_id)
+    .bind(name)
+    .bind(&new.description)
+    .bind(clean_tags(new.tags)?)
+    .bind(new.verified)
+    .bind(new.hidden)
+    .fetch_optional(&mut *transaction)
+    .await?;
+    let Some(row) = row else {
+        return Err(ApiError::Invalid {
+            code: "unique",
+            detail: "This project already has an event with this name.".into(),
+            attr: Some("name".into()),
+        });
+    };
+    let entry = Entry {
+        organization: access.team.organization_id,
+        team: Some(access.team.id),
+        user: access.user_id,
+        scope: "EventDefinition",
+        item: &row.id.to_string(),
+        action: "created",
+        detail: json!({"name": row.name}),
+    };
+    activity::record(&mut transaction, entry).await?;
+    transaction.commit().await?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
 async fn one(
     db: impl sqlx::PgExecutor<'_>,
     project: ProjectId,

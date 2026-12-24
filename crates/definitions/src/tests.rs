@@ -217,6 +217,161 @@ async fn definitions() {
 }
 
 #[tokio::test]
+async fn events_can_be_described_before_they_are_seen() {
+    let api = Api::new().await;
+    let new = json!({"name": " signed_up ", "description": "New account", "tags": ["Growth"]});
+    api.denied("POST", "event_definitions", new.clone()).await;
+    let (status, made) = api.call("POST", "event_definitions/", new.clone()).await;
+    assert_eq!(status, 201, "{made}");
+    assert_eq!(
+        (&made["name"], &made["tags"], &made["last_seen_at"]),
+        (&json!("signed_up"), &json!(["growth"]), &Value::Null)
+    );
+    let (status, error) = api.call("POST", "event_definitions", new).await;
+    assert_eq!((status, &error["code"]), (400, &json!("unique")));
+    for name in ["", "  ", &"x".repeat(201)] {
+        let answer = api.call("POST", "event_definitions", json!({"name": name}));
+        assert_eq!(answer.await.0, 400, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn many_definitions_change_at_once() {
+    let api = Api::new().await;
+    api.sql(
+        "INSERT INTO event_definitions (project_id, name, tags) VALUES
+             ($P, 'a', '{one}'), ($P, 'b', '{two}'), ($P, 'c', '{}'), ($O, 'theirs', '{secret}');
+         INSERT INTO property_definitions (project_id, type, name, tags, verified)
+             VALUES ($P, 1, 'x', '{one}', true), ($P, 1, 'y', '{}', false)",
+    )
+    .await;
+    let ids = async |kind: &str| -> Vec<Value> {
+        let page = api.get(&format!("{kind}?ordering=name")).await;
+        let results = page["results"].as_array().unwrap().iter();
+        results.map(|row| row["id"].clone()).collect()
+    };
+    let tags = async |kind: &str| -> Value {
+        let page = api.get(&format!("{kind}?ordering=name")).await;
+        let results = page["results"].as_array().unwrap().iter();
+        results.map(|row| row["tags"].clone()).collect()
+    };
+    let events = ids("event_definitions").await;
+    let path = "event_definitions/bulk_update/";
+    let two = &events[..2];
+    let add = json!({"ids": two, "tags_action": "add", "tags": ["Two"], "verified": true});
+    api.denied("POST", path, add.clone()).await;
+    let (status, done) = api.call("POST", path, add).await;
+    assert_eq!((status, done), (200, json!({"updated": 2})));
+    assert_eq!(
+        tags("event_definitions").await,
+        json!([["one", "two"], ["two"], []])
+    );
+    let verified = api
+        .get("event_definitions?verified=true&ordering=name")
+        .await;
+    assert_eq!(names(&verified), ["a", "b"]);
+    for (action, expected) in [
+        ("remove", json!([["one"], [], []])),
+        ("set", json!([["two"], ["two"], ["two"]])),
+    ] {
+        let body = json!({"ids": events, "tags_action": action, "tags": ["two"]});
+        assert_eq!(api.call("POST", path, body).await.0, 200);
+        assert_eq!(tags("event_definitions").await, expected, "{action}");
+    }
+    // Without an action the tags stay.
+    let hide = json!({"ids": two, "hidden": true});
+    assert_eq!(api.call("POST", path, hide).await.0, 200);
+    let shown = api.get("event_definitions?exclude_hidden=true").await;
+    assert_eq!(names(&shown), ["c"]);
+    assert_eq!(tags("event_definitions").await[0], json!(["two"]));
+    for wrong in [
+        json!({"ids": []}),
+        json!({"ids": two, "tags_action": "x"}),
+        json!({"ids": "all"}),
+    ] {
+        let status = api.call("POST", path, wrong.clone()).await.0;
+        assert!((400..500).contains(&status), "{wrong}");
+    }
+    assert_eq!(
+        api.get("event_definitions/tags").await,
+        json!({"results": ["two"]})
+    );
+    api.denied("GET", "event_definitions/tags", Value::Null)
+        .await;
+
+    for (query, expected) in [
+        ("verified=true", &["x"][..]),
+        ("verified=false", &["y"]),
+        ("tags=one", &["x"]),
+        ("ordering=-name", &["y", "x"]),
+    ] {
+        let page = api.get(&format!("property_definitions?{query}")).await;
+        assert_eq!(names(&page), expected, "{query}");
+    }
+    let body = json!({"ids": ids("property_definitions").await, "tags_action": "add",
+        "tags": ["new"]});
+    let path = "property_definitions/bulk_update";
+    assert_eq!(api.call("POST", path, body).await.1["updated"], 2);
+    assert_eq!(
+        api.get("property_definitions/tags/").await,
+        json!({"results": ["new", "one"]})
+    );
+    assert_eq!(
+        api.call("GET", "property_definitions?ordering=x", Value::Null)
+            .await
+            .0,
+        400
+    );
+}
+
+#[tokio::test]
+async fn shows_what_uses_an_event() {
+    let api = Api::new().await;
+    api.sql(
+        r#"INSERT INTO event_definitions (project_id, name) VALUES ($P, 'buy');
+         INSERT INTO insights (team_id, short_id, name, query, deleted_at) VALUES
+             ($T, 'a', 'Series', '{"kind":"InsightVizNode","source":{"kind":"TrendsQuery",
+                 "series":[{"kind":"EventsNode","event":"buy"}]}}', NULL),
+             ($T, 'b', 'Another', '{"kind":"InsightVizNode","source":{"kind":"TrendsQuery",
+                 "series":[{"kind":"EventsNode","event":"view","custom_name":"buy"}]}}', NULL),
+             ($T, 'c', 'SQL', '{"kind":"DataVisualizationNode","source":{"kind":"HogQLQuery",
+                 "query":"SELECT count() FROM events WHERE event = ''buy''"}}', NULL),
+             ($T, 'd', 'Retention', '{"source":{"kind":"RetentionQuery","retentionFilter":
+                 {"targetEntity":{"id":"buy","type":"events"}}}}', NULL),
+             ($T, 'e', 'Gone', '{"source":{"series":[{"kind":"EventsNode","event":"buy"}]}}', now());
+         INSERT INTO actions (project_id, name, steps) VALUES
+             ($P, 'Buys', '[{"event":"buy"}]'), ($P, 'Views', '[{"event":"view"}]');
+         INSERT INTO destinations (team_id, name, template_id, filters) VALUES
+             ($T, 'Hook', 'webhook', '{"events":[{"id":"buy","type":"events"}]}'),
+             ($T, 'All', 'webhook', '{}');
+         INSERT INTO cohorts (project_id, name, filters) VALUES ($P, 'Buyers',
+             '{"properties":{"type":"AND","values":[{"type":"behavioral","key":"buy",
+                 "event_type":"events","value":"performed_event"}]}}')"#,
+    )
+    .await;
+    let all = api.get("event_definitions/by_name?name=buy").await;
+    let path = format!(
+        "event_definitions/{}/references",
+        all["id"].as_str().unwrap()
+    );
+    let found = api.get(&path).await;
+    let mut found: Vec<String> = { found["results"].as_array().unwrap().iter() }
+        .map(|row| format!("{} {}", row["type"].as_str().unwrap(), row["name"].as_str().unwrap()))
+        .collect();
+    found.sort();
+    let expected = [
+        "action Buys",
+        "cohort Buyers",
+        "destination Hook",
+        "insight Retention",
+        "insight SQL",
+        "insight Series",
+    ];
+    assert_eq!(found, expected);
+    api.denied("GET", &path, Value::Null).await;
+}
+
+#[tokio::test]
 async fn values() {
     let api = Api::new().await;
     let team = api.team.id;
