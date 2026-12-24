@@ -580,9 +580,17 @@ fn assert_reads_only(team: TeamId, plan: &str, query: &str) -> Vec<String> {
             .is_some_and(|(_, filter)| {
                 filter == "0" || all_of(filter).contains(&filtered.as_str())
             });
+        // Or the read does it itself, before it reads the other columns.
+        let within = read
+            .lines()
+            .find_map(|line| line.split_once("Prewhere filter column: "));
+        let by_read = within.is_some_and(|(_, filter)| {
+            let filter = filter.trim();
+            filter == "0" || all_of(filter).contains(&filtered.as_str())
+        });
         let shown = above.lines().rev().take(4).collect::<Vec<_>>();
         assert!(
-            by_index || by_filter,
+            by_index || by_filter || by_read,
             "{query}\nreads all teams of {name}:\n{shown:?}\n{read}"
         );
         tables.push(name.to_owned());

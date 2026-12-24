@@ -744,6 +744,9 @@
     },
     "team_secret_keys": {
       "own": [
+        "created_by",
+        "expires_at",
+        "last_rolled_at",
         "revoked_at"
       ]
     },
