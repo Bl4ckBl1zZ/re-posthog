@@ -1239,6 +1239,12 @@ async fn persons_by_filters_and_their_cohorts() {
         .file(&format!("persons/export/?{pro}&search=son%20A"))
         .await;
     assert_eq!(column(&some, "id"), [a.to_string()]);
+    // Only some columns, in the order that was asked for.
+    let columns = "columns=%5B%22properties.plan%22,%22name%22,%22name%22%5D";
+    let few = api.file(&format!("persons/export?{pro}&{columns}")).await;
+    assert_eq!(column(&few, "name"), ["Person a", "Person c"]);
+    assert_eq!(column(&few, "properties.plan"), ["pro", "pro"]);
+    assert!(few.iter().all(|row| row.len() == 2));
     let row = json!({"team_id": team, "cohort_id": ids[1], "version": 5, "person_id": a});
     let insert = clickhouse.statement("INSERT INTO cohort_members FORMAT JSONEachRow");
     insert.insert(row.to_string().into(), None).await.unwrap();
@@ -1248,7 +1254,14 @@ async fn persons_by_filters_and_their_cohorts() {
     );
     let members = api.file(&cohort).await;
     assert_eq!(column(&members, "id"), [a.to_string()]);
-    for wrong in ["properties=x", "source=x", "source=%7B%7D&search=a"] {
+    for wrong in [
+        "properties=x",
+        "source=x",
+        "source=%7B%7D&search=a",
+        "columns=x",
+        "columns=%5B%5D",
+        "columns=%5B%22plan%22%5D",
+    ] {
         let answer = api.call(get(&format!("persons/export?{wrong}"))).await;
         assert_eq!(answer.0, 400, "{wrong}");
     }
