@@ -714,6 +714,11 @@ async fn only_the_log_of_the_database_is_used() {
     none.bind(&name).execute(&own.pool).await.unwrap();
     let (url, stop, server) = start("copied").await;
     answers(&url, (200, 200)).await;
+    until("the database knows the log", async || {
+        let row = sqlx::query("SELECT 1 FROM disk_log WHERE name = $1");
+        row.bind(&name).fetch_optional(&own.pool).await.unwrap()
+    })
+    .await;
     end(stop, server).await;
     assert_eq!(events().await.0, id);
 

@@ -37572,7 +37572,7 @@
               "object",
               "null"
             ],
-            "description": "A `HogQLQuery` with a column `person_id` or `distinct_id`, or an `ActorsQuery`. Its\npersons are added to the new static cohort."
+            "description": "A `HogQLQuery` with a column `person_id` or `distinct_id`, or an `ActorsQuery`. Its\npersons are added to the new static cohort, or to the static cohort that is changed."
           }
         }
       },
