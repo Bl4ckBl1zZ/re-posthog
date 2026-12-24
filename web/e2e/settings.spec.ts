@@ -141,7 +141,7 @@ test('keys of the project', async ({ page, checkPage, world }) => {
   setLevel(world, 1)
   await page.reload()
   await expect(heading(page, 'Settings - Project secret API keys')).toBeVisible()
-  await expect(page.getByRole('button', { name: /^Create/ }).and(page.locator(':enabled'))).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Create project secret API key' })).toBeDisabled()
 })
 
 test('organisation', async ({ page, checkPage }) => {
