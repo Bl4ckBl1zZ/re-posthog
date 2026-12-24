@@ -7,12 +7,12 @@ free disk, and Docker 25 or newer with the Compose plugin
 ## 1. Install
 As root, or as a user who may use Docker. Replace the version and the address:
 
-    git clone --branch v0.1.0 https://github.com/Bl4ckBl1zZ/re-posthog.git /opt/analytics
+    git clone --branch v0.1.1 https://github.com/Bl4ckBl1zZ/re-posthog.git /opt/analytics
     cd /opt/analytics/deploy
     ./analytics install --url https://analytics.example.com
 
-**No version is published yet.** v0.1.0 comes as a file for each architecture, and its source is the branch
-`release-v0.1.0`; there is no tag. So clone with `--branch release-v0.1.0`, load the file, and name the image:
+**No version is published yet.** v0.1.1 comes as a file for each architecture, and its source is the branch
+`release-v0.1.1`; there is no tag. So clone with `--branch release-v0.1.1`, load the file, and name the image:
 
     docker load < analytics-arm64.tar.gz     # or amd64
     ./analytics install --image analytics:arm64 --url https://analytics.example.com
@@ -112,10 +112,10 @@ Dokploy starts the stack, so do not run `install` or `update`. Tested with v0.31
 **1. The image.** Two ways, if it is not public:
 - *Without a registry.* On the machine with the image (for an ARM server the one for `arm64`), send it to the server:
 
-      docker tag analytics:arm64 re-posthog:v0.1.0
-      docker save re-posthog:v0.1.0 | gzip | ssh root@<server> 'gunzip | docker load'
+      docker tag analytics:arm64 re-posthog:v0.1.1
+      docker save re-posthog:v0.1.1 | gzip | ssh root@<server> 'gunzip | docker load'
 
-  Then `ANALYTICS_IMAGE=re-posthog:v0.1.0`. Do this again for each version, shortly before you deploy it: the daily
+  Then `ANALYTICS_IMAGE=re-posthog:v0.1.1`. Do this again for each version, shortly before you deploy it: the daily
   clean-up of Dokploy, if it is on, deletes images that no container uses.
 - *With a registry.* Push the image from any machine: `docker login ghcr.io` with a token that may write packages, then
   `docker push`. In Dokploy, add `ghcr.io` under *Registry* with a token that may only read packages.
@@ -124,13 +124,13 @@ Dokploy starts the stack, so do not run `install` or `update`. Tested with v0.31
 GitHub, under *Settings*, *Deploy keys*, without write access.
 
 **3. The service.** Create a *Compose* service of the type *Docker Compose*. Under *Provider*, choose *Git* with
-`git@github.com:<owner>/re-posthog.git` and that key, `release-v0.1.0` as the branch, and
+`git@github.com:<owner>/re-posthog.git` and that key, `release-v0.1.1` as the branch, and
 `deploy/compose.yml` as the compose path.
 
 **4. The settings,** under *Environment*. Make the secrets once, and keep a copy of all of it
 somewhere else, since a backup has none of them:
 
-    ANALYTICS_IMAGE=re-posthog:v0.1.0
+    ANALYTICS_IMAGE=re-posthog:v0.1.1
     PUBLIC_URL=https://analytics.example.com
     TRAEFIK_HOST=analytics.example.com
     SECRET_KEY=            # openssl rand -base64 32

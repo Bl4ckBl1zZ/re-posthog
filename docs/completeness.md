@@ -41,7 +41,7 @@ reading code and tests at 7fc77b15 on 2026-12-23. No test was run for this page;
 | LLM observability | `features` (a call with its messages), `pages`; `crates/ai/tests/api.rs`, `crates/query/tests/ai_traces.rs` | No evaluations, data sets or playground. [new] Prompts have no browser test on the real stack | Minor |
 | AI, MCP | `crates/api/tests/ai.rs` (from the SDK to the assistant); `ai` (prompts, and the MCP page used as it says); page: `web/e2e/ai.spec.ts` | No assistant in the app. | Minor |
 | **Operation** | | | |
-| One-command install | `setup` (first account); `deploy/test/{install,real,dokploy}.sh` | **[new] No version is published:** the repository has no tag, so `git clone --branch v0.1.0` in [install.md](install.md) fails, and the workflow that publishes images only does so for a tag. PLAN.md has the release as its last step | **Blocks** |
+| One-command install | `setup` (first account); `deploy/test/{install,real,dokploy}.sh` | **[new] No version is published:** the repository has no tag, so `git clone --branch v0.1.1` in [install.md](install.md) fails, and the workflow that publishes images only does so for a tag. PLAN.md has the release as its last step | **Blocks** |
 | Automatic migrations | `crates/core/tests/schema.rs`; `deploy/test/{update,update-real}.sh` (under load, back, one that fails) | None | - |
 | Backup and restore | `deploy/test/{backup,s3,faults,full-disk,log-real}.sh`; `crates/capture/tests/disk_log.rs` | None | - |
 | `migrate check` | `crates/migrate/tests/{check,gaps,lost,source,variants}.rs`; `forgotten.rs` lists what no code reads | Does not name each look of an insight or setting that has no effect here. They are under `lost` in `crates/migrate/tests/forgotten/ledger.json` | Minor |
