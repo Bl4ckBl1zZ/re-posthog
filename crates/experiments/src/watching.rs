@@ -252,12 +252,16 @@ pub async fn deltas(context: &Context, subject: &mut Subject) -> Result<Value, A
             "highlights": highlights.collect::<Vec<_>>(),
         }));
     }
-    let reason = match () {
-        () if !shown.is_empty() => None,
-        () if population.is_empty() && total > 0 => Some("no_session_linked_exposures"),
-        () if is_early => Some("too_early"),
-        () if is_different => Some("no_recordings"),
-        () => Some("no_separation"),
+    let reason = if !shown.is_empty() {
+        None
+    } else if population.is_empty() && total > 0 {
+        Some("no_session_linked_exposures")
+    } else if is_early {
+        Some("too_early")
+    } else if is_different {
+        Some("no_recordings")
+    } else {
+        Some("no_separation")
     };
     let sessions = |key: &String| {
         let row = population.iter().find(|row| row[0] == *key);

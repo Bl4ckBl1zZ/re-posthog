@@ -1593,7 +1593,7 @@ pub(super) static MORE: &[Tool] = &[
     .with(&[(
         "query*",
         "any",
-        "{\"dateRange\":{\"date_from\":\"-1h\"},\"serviceNames\":[\"web\"],\"breakdownKey\":\"http.route\"}",
+        "{\"dateRange\":{\"date_from\":\"-1h\"},\"serviceNames\":[\"web\"],\"breakdownKey\":\"http.route\",\"breakdownType\":\"span_attribute\"}; or span_resource_attribute",
     )]),
     open(
         "apm-spans-tree",
