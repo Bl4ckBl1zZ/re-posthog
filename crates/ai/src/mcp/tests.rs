@@ -498,6 +498,29 @@ async fn deleting_needs_a_yes() {
     assert!(no["isError"] == true && no["content"][0]["text"] == "Not done: the user said no.");
 }
 
+/// A tool that changes something must not be a way around the question.
+#[tokio::test]
+async fn deleting_by_a_change_needs_a_yes_too() {
+    // Without a description of the API a tool takes every field, as this one has `deleted`.
+    let change = "experiment-update {\"id\": 5, \"deleted\": true}";
+    let (text, is_error) = exec("/mcp", "one", &format!("call {change}")).await;
+    assert!(is_error && text.contains("--confirm"), "{text}");
+    let (text, is_error) = exec("/mcp", "one", &format!("call --confirm {change}")).await;
+    assert!(!is_error && text.contains("deleted"), "{text}");
+    let parameters = json!({"name": "experiment-update", "arguments": {"id": 5, "deleted": true}});
+    let asks = json!({"elicitation": {"form": {}}});
+    let answer = modern("/mcp", "one", "tools/call", parameters, asks).await;
+    let question = body(answer).await;
+    assert_eq!(question["result"]["resultType"], "input_required");
+    let (text, is_error) = exec(
+        "/mcp",
+        "one",
+        "call experiment-update {\"id\": 5, \"name\": \"x\"}",
+    )
+    .await;
+    assert!(!is_error, "{text}");
+}
+
 /// A slow call says that it still runs. Whoever cannot read that waits for its end.
 #[tokio::test]
 async fn slow_calls_are_streams() {

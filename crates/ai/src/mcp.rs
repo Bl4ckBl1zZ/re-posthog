@@ -375,7 +375,9 @@ impl Call {
         let usual = self.choice.project.as_deref();
         let project = call::project(caller, key, listed, &wanted.arguments, usual).await?;
         let project = project.as_deref();
-        if listed.tool.is_dangerous && key.allows(listed.tool.scope) {
+        // Some tools that change a thing also take what deletes it.
+        let deletes = !listed.tool.only_reads() && wanted.arguments["deleted"] == true;
+        if (listed.tool.is_dangerous || deletes) && key.allows(listed.tool.scope) {
             let plan = Plan {
                 key: &key.id,
                 tool: listed.tool.name,
