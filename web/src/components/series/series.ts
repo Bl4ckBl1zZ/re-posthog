@@ -1,3 +1,5 @@
+import { eventLabel } from '@/lib/labels'
+
 import { isComplete, type PropertyFilter } from '../property-filter/filter'
 
 interface Measure {
@@ -92,7 +94,7 @@ export function combine(node: MeasuredNode, added: EventsNode | ActionsNode): Ev
   return combine(group, added)
 }
 
-/** What the series is called, without a name that someone gave it. */
+/** The raw name, as it is stored and as the server gives it back. For showing it there is `entityLabel`. */
 export function entityName(node: SeriesNode): string {
   if (node.kind === 'EventsNode') return node.event ?? 'All events'
   if (node.kind === 'ActionsNode') return node.name ?? `Action ${node.id}`
@@ -100,7 +102,23 @@ export function entityName(node: SeriesNode): string {
   return node.name ?? 'Data warehouse'
 }
 
-export const seriesName = (node: SeriesNode): string => node.custom_name || entityName(node)
+/** What the series is called, without a name that someone gave it. */
+export function entityLabel(node: SeriesNode): string {
+  if (node.kind === 'EventsNode') return node.event === null ? 'All events' : eventLabel(node.event)
+  if (node.kind === 'GroupNode') return node.nodes?.map(entityLabel).join(', ') || node.name || 'Several events'
+  return entityName(node)
+}
+
+/** For showing: the name that someone gave it, or the readable one of its event. */
+export const seriesName = (node: SeriesNode): string => node.custom_name || entityLabel(node)
+
+/** The events of a series, to offer only properties that they have. Nothing if any event counts. */
+export function eventNamesOf(node: SeriesNode): string[] {
+  if (node.kind === 'EventsNode') return node.event === null ? [] : [node.event]
+  if (node.kind !== 'GroupNode') return []
+  const names = (node.nodes ?? []).map(eventNamesOf)
+  return names.some((one) => one.length === 0) ? [] : [...new Set(names.flat())]
+}
 
 /** A, B, ... Z, AA, as in formulas. */
 export function seriesLetter(index: number): string {

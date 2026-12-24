@@ -1,11 +1,19 @@
-import { useState } from 'react'
+import { eventLabel } from '@/lib/labels'
 
-import { useSettled } from '@/lib/use-settled'
+import type { PropertyFilter } from '../property-filter/filter'
+import { PickerButton } from '../taxonomic/button'
+import { type Entry, entryId, filterOf, type TaxonomicGroup, type TaxonomicItem } from '../taxonomic/groups'
+import { TaxonomicPanel } from '../taxonomic/panel'
+import { PickerPopover } from '../taxonomic-picker'
 
-import { Combobox, type ComboboxOption } from '../combobox'
-import { useActionChoices, useEventChoices } from './api'
-
-export type Entity = { type: 'event'; event: string | null } | { type: 'action'; id: number; name: string }
+export type Entity =
+  | {
+      type: 'event'
+      event: string | null
+      /** Only with `withShortcuts`: the filter that makes the event the chosen page, screen or click. */
+      properties?: PropertyFilter[]
+    }
+  | { type: 'action'; id: number; name: string }
 
 interface EventPickerProps {
   teamId: number
@@ -15,14 +23,34 @@ interface EventPickerProps {
   onlyNamed?: boolean
   /** Only events, for places that cannot use actions. */
   onlyEvents?: boolean
+  /** Also offers addresses of pages, screens and clicked texts. For places that keep `properties`. */
+  withShortcuts?: boolean
   'aria-label'?: string
   defaultOpen?: boolean
 }
 
-const ALL_EVENTS = 'all'
-const toValue = (entity: Entity) =>
-  entity.type === 'action' ? `action:${entity.id}` : entity.event === null ? ALL_EVENTS : `event:${entity.event}`
-const toLabel = (entity: Entity) => (entity.type === 'action' ? entity.name : (entity.event ?? 'All events'))
+/** No event has an empty name, so this one stands for all. */
+const ALL: TaxonomicItem = { group: 'events', name: '', value: '' }
+const ALL_EVENTS: Entry = { id: entryId(ALL), item: ALL, label: 'All events' }
+const typedName = (name: string): Entry => ({ id: `custom ${name}`, item: { group: 'events', name, value: name }, label: name })
+
+const toLabel = (entity: Entity) =>
+  entity.type === 'action' ? entity.name : entity.event === null ? 'All events' : eventLabel(entity.event)
+const toItem = (entity: Entity): TaxonomicItem =>
+  entity.type === 'action'
+    ? { group: 'actions', name: entity.name, value: entity.id }
+    : { group: 'events', name: entity.event ?? '', value: entity.event ?? '' }
+
+/** The event that a page, a screen or a clicked text belongs to. */
+const EVENT_OF: Partial<Record<TaxonomicGroup, string>> = { page_urls: '$pageview', screens: '$screen', autocapture_texts: '$autocapture' }
+
+function toEntity(item: TaxonomicItem): Entity {
+  if (item.group === 'actions') return { type: 'action', id: Number(item.value), name: item.name }
+  const event = EVENT_OF[item.group]
+  const filter = event === undefined ? null : filterOf(item)
+  if (event !== undefined && filter) return { type: 'event', event, properties: [filter] }
+  return { type: 'event', event: item.name === '' ? null : item.name }
+}
 
 /** Finds an event or an action by name. */
 export function EventPicker({
@@ -31,47 +59,33 @@ export function EventPicker({
   onChange,
   onlyNamed = false,
   onlyEvents = false,
+  withShortcuts = false,
   'aria-label': label = 'Event or action',
   defaultOpen = false,
 }: EventPickerProps) {
-  const [search, setSearch] = useState('')
-  const settled = useSettled(search.trim())
-  const events = useEventChoices(teamId, settled)
-  const actions = useActionChoices(teamId, settled, !onlyEvents)
-
-  const choices = new Map<string, { option: ComboboxOption; entity: Entity }>()
-  const add = (group: string, entity: Entity, description?: string) => {
-    const key = toValue(entity)
-    choices.set(key, {
-      entity,
-      option: { value: key, label: toLabel(entity), group, ...(description && { description }) },
-    })
-  }
-  if (!onlyNamed) add('', { type: 'event', event: null })
-  if (!onlyEvents) for (const { id, name } of actions.data ?? []) add('Actions', { type: 'action', id, name })
-  for (const { name } of events.data ?? []) add('Events', { type: 'event', event: name })
-  // Events that are planned have no definition yet, but can be written.
-  const typed = search.trim()
-  if (typed !== '' && settled === typed && events.isSuccess && !events.isPlaceholderData && !choices.has(`event:${typed}`)) {
-    add('Not seen yet', { type: 'event', event: typed }, 'Use this name')
-  }
-  const failed = events.error ?? actions.error
+  const groups: TaxonomicGroup[] = [
+    'events',
+    ...(onlyEvents ? [] : (['actions'] as const)),
+    ...(withShortcuts ? (['page_urls', 'screens', 'autocapture_texts'] as const) : []),
+  ]
   return (
-    <Combobox
-      aria-label={label}
-      placeholder={label}
-      searchPlaceholder={onlyEvents ? 'Search events' : 'Search events and actions'}
-      options={[...choices.values()].map(({ option }) => option)}
-      value={value && toValue(value)}
-      {...(value && { valueLabel: toLabel(value) })}
-      onChange={(key) => {
-        const choice = choices.get(key)
-        if (choice) onChange(choice.entity)
-      }}
-      onSearch={setSearch}
-      loading={events.isLoading || actions.isLoading}
-      {...(failed && { empty: failed.message })}
-      defaultOpen={defaultOpen}
-    />
+    <PickerPopover label={label} defaultOpen={defaultOpen} trigger={<PickerButton aria-label={label} placeholder={label}>{value && toLabel(value)}</PickerButton>}>
+      {(close, input) => (
+        <TaxonomicPanel
+          teamId={teamId}
+          groups={groups}
+          value={value ? toItem(value) : undefined}
+          placeholder={onlyEvents ? 'Search events' : 'Search events and actions'}
+          inputRef={input}
+          // Events that are planned have no definition yet, but can be written.
+          custom={typedName}
+          {...(!onlyNamed && { top: [ALL_EVENTS] })}
+          onPick={({ item }) => {
+            close()
+            onChange(toEntity(item))
+          }}
+        />
+      )}
+    </PickerPopover>
   )
 }

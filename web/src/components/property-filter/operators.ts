@@ -72,6 +72,35 @@ const BY_KIND: Record<PropertyKind, readonly PropertyOperator[]> = {
   Duration: ['gt', 'lt'],
 }
 
+const EQUAL = ['exact', 'is_not'] as const
+const CONTAINS = ['icontains', 'not_icontains', 'regex', 'not_regex'] as const
+
+/** Parts of an event, a click or a recording, which have no definition that says of which kind they are. */
+const BY_PART: Record<string, readonly PropertyOperator[]> = {
+  'element text': [...EQUAL, ...CONTAINS, ...SET],
+  'element href': [...EQUAL, ...CONTAINS, ...SET],
+  'element tag_name': EQUAL,
+  'element selector': EQUAL,
+  'event_metadata distinct_id': [...EQUAL, ...CONTAINS],
+  'event_metadata event': [...EQUAL, ...CONTAINS],
+  'event_metadata person_id': EQUAL,
+  'event_metadata timestamp': ['is_date_before', 'is_date_after', 'is_date_exact'],
+  'recording snapshot_source': ['exact', 'is_not'],
+  'recording visited_page': [...EQUAL, ...CONTAINS],
+  'recording comment_text': ['exact', 'icontains', 'is_set', 'is_not_set'],
+  'log_entry level': EQUAL,
+  'log_entry message': [...EQUAL, ...CONTAINS],
+}
+
+/** Of a filter of any type. `kind` is that of its property, if it is one. */
+export function operatorsOf(type: string, key: string, kind: PropertyKind | null): readonly PropertyOperator[] {
+  if (type === 'cohort') return ['in', 'not_in']
+  if (type === 'flag') return ['flag_evaluates_to']
+  if (type === 'feature') return [...EQUAL, ...SET]
+  if (type === 'recording') return BY_PART[`recording ${key}`] ?? ['exact', 'gt', 'gte', 'lt', 'lte']
+  return BY_PART[`${type} ${key}`] ?? operatorsFor(kind, key)
+}
+
 /** Kind is not known for a property that was never seen with a clear type. */
 export function operatorsFor(kind: PropertyKind | null, key: string): readonly PropertyOperator[] {
   if (PATHS.includes(key)) return [...BY_KIND.String, ...CLEANED]
