@@ -18,7 +18,7 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { toast } from '@/components/toast'
 import { IdCell } from '@/features/events/cells'
 import { codeOf, propertyIn } from '@/features/events/explore'
-import { GROUP_COLUMNS } from '@/features/events/kinds'
+import { groupColumns } from '@/features/events/kinds'
 import { useListMemory } from '@/lib/list-memory'
 
 import { fetchGroups, type Group, groupsKey, renameGroupType, useGroups } from './api'
@@ -156,7 +156,7 @@ function GroupList({ index, title, one, many }: { index: number; title: string; 
     <PeopleTable
       label={title}
       context={`groups:${index}`}
-      kind={GROUP_LIST_COLUMNS}
+      kind={groupColumns(index)}
       source={source}
       pages={pages}
       search={search}
@@ -195,9 +195,6 @@ function GroupList({ index, title, one, many }: { index: number; title: string; 
     />
   )
 }
-
-/** `name` is no column of the table, but what every group is shown by. */
-const GROUP_LIST_COLUMNS = { ...GROUP_COLUMNS, titleOf: (column: string) => (column === 'name' ? 'Name' : GROUP_COLUMNS.titleOf(column)) }
 
 function RenameType({ type, open, onClose }: { type: GroupType; open: boolean; onClose: () => void }) {
   const teamId = useTeamId()

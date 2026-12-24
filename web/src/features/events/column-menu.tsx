@@ -99,7 +99,7 @@ export function useColumnMenus({ name, teamId, kind, columns, onChange, order, u
     <Dialog open={picking !== null} onOpenChange={(open) => !open && setPicking(null)} title={picking?.title ?? 'Column'}>
       <div className="flex flex-col gap-4">
         <div className="overflow-hidden rounded-md border border-line [&>div]:w-full">
-          <TaxonomicPanel teamId={teamId} groups={kind.groups} onPick={({ item }) => put(kind.toColumn(item))} />
+          <TaxonomicPanel teamId={teamId} groups={kind.groups} {...(kind.accept && { accept: kind.accept })} onPick={({ item }) => put(kind.toColumn(item))} />
         </div>
         {picking?.replaces !== undefined && <ExpressionForm value={picking.replaces} onSave={put} />}
       </div>

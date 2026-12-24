@@ -9,6 +9,8 @@ export interface ColumnKind {
   /** HogQL for something that was picked. */
   toColumn: (item: TaxonomicItem) => string
   titleOf: (column: string) => string
+  /** Leaves out what this table does not have. */
+  accept?: (item: TaxonomicItem) => boolean
 }
 
 const isPlainColumn = (value: string) => /^[\w$]+$/.test(value)
@@ -66,4 +68,13 @@ const ofProperties = (group: TaxonomicGroup): ColumnKind => ({
   },
 })
 export const PERSON_COLUMNS = ofProperties('person_properties')
-export const GROUP_COLUMNS = ofProperties('group_properties')
+/** Each type of group has properties of its own. */
+export const groupColumns = (index: number): ColumnKind => {
+  const kind = ofProperties('group_properties')
+  return {
+    ...kind,
+    // It is no column of the table, but what every group is shown by.
+    titleOf: (column) => (column === 'name' ? 'Name' : kind.titleOf(column)),
+    accept: ({ group, groupTypeIndex }) => group !== 'group_properties' || groupTypeIndex === index,
+  }
+}

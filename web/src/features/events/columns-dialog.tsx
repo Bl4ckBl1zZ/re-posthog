@@ -150,7 +150,7 @@ function Chooser({ teamId, kind, columns: current, defaults, onSave, forAll, onC
             <TaxonomicPanel
               teamId={teamId}
               groups={kind.groups}
-              accept={(item) => !has(kind.toColumn(item))}
+              accept={(item) => (kind.accept?.(item) ?? true) && !has(kind.toColumn(item))}
               onPick={({ item }) => {
                 const column = kind.toColumn(item)
                 if (codeOf(column) !== '' && !has(column)) setColumns([...columns, column])
