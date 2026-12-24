@@ -704,6 +704,20 @@ async fn every_change_checks_again() {
                 let mail = server.mail_to(&owner.email).await;
                 path = format!("/api/signup/{}/", crate::support::link_token(&mail.text));
             }
+            if case.path == "/api/users/{user}/invites/{invite}/" {
+                sqlx::query("UPDATE users SET email_verified_at = now() WHERE id = $1")
+                    .bind(owner.id)
+                    .execute(&server.pool)
+                    .await
+                    .unwrap();
+                let other = server.organization().await;
+                let host = server.member(other, 15).await;
+                let invites = format!("/api/organizations/{other}/invites/");
+                let invite = json!({ "target_email": owner.email });
+                let made = server.post(&host.cookie, &invites, invite).await;
+                let id = made.expect(201).body["id"].as_str().unwrap().to_owned();
+                path = format!("/api/users/@me/invites/{id}/");
+            }
             let mut db = server.pool.begin().await.unwrap();
             if rights {
                 sqlx::query("SELECT 1 FROM organizations WHERE id = $1 FOR NO KEY UPDATE")

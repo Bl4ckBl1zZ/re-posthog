@@ -7,13 +7,13 @@ use app_core::error::ApiError;
 use app_core::ids::TeamId;
 use app_core::outgoing::{Letter, Message, sender};
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::PgExecutor;
 
 use crate::results::Subject;
 
 /// Those of the given users who may see the project, with their addresses.
 pub async fn readers(
-    pool: &PgPool,
+    db: impl PgExecutor<'_>,
     team: TeamId,
     users: &[i64],
 ) -> Result<Vec<(i64, String)>, sqlx::Error> {
@@ -30,7 +30,7 @@ pub async fn readers(
     )
     .bind(team)
     .bind(users)
-    .fetch_all(pool)
+    .fetch_all(db)
     .await
 }
 

@@ -18,7 +18,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use super::recordings::{HideViewed, Recording, check_exists, recordings_by_id};
-use super::views::{add_viewers, commented, playable, read_ids, viewed};
+use super::views::{add_viewers, commented, playable, playable_in, read_ids, viewed};
 use super::{READ, READ_COMMENT, READ_PLAYLIST, WRITE_PLAYLIST, check_id, record};
 use crate::jobs::{hold_expiry, lock_playlists};
 use crate::store::IDS_PER_QUERY;
@@ -366,7 +366,7 @@ async fn restore(context: &Context, access: &TeamAccess, short_id: &str) -> Resu
     .bind(playlist)
     .fetch_all(&mut *transaction)
     .await?;
-    let left = playable(context, team, &items).await?;
+    let left = playable_in(context, &mut transaction, team, &items).await?;
     sqlx::query(
         "DELETE FROM recording_playlist_items WHERE playlist_id = $1 AND session_id <> ALL($2)",
     )
@@ -505,7 +505,7 @@ pub async fn add_many(
     hold_expiry(&mut transaction, team).await?;
     lock_playlists(&mut transaction, team, false).await?;
     let playlist = lock(&mut transaction, team, &short_id).await?;
-    let ids = playable(&context, team, &ids).await?;
+    let ids = playable_in(&context, &mut transaction, team, &ids).await?;
     let added: Vec<String> = sqlx::query_scalar(
         "INSERT INTO recording_playlist_items (playlist_id, session_id) \
          SELECT $1, id FROM unnest($2::text[]) id ON CONFLICT DO NOTHING RETURNING session_id",

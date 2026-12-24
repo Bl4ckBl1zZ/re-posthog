@@ -704,7 +704,9 @@ impl<'a> Work<'a> {
                 .filter(|id| !known.contains(id))
                 .copied()
                 .collect();
-            let readers = readers(&self.context.postgres, self.team.id, &new).await?;
+            // Not from the pool: this change has a connection already, and many at once would all
+            // wait for a second one.
+            let readers = readers(&mut *self.db, self.team.id, &new).await?;
             if users.len() > 50 || readers.len() != new.len() {
                 let detail = "Choose at most 50 people who can see the project.";
                 return Err(ApiError::invalid("notify_user_ids", detail));

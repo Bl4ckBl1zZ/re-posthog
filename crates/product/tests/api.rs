@@ -2360,9 +2360,12 @@ async fn folders_hold_things() {
     let inside = entries("folder=Marketing").await;
     assert_eq!(names(&inside), ["Orders", "Plans", "Sign-ups"]);
     let path = format!("folders/shortcuts/{}/", link["id"]);
+    let auth = format!("Test {}", api.foreign.id);
+    let theirs = format!("/api/projects/{}/{path}", api.foreign.id);
+    let foreign = api.send(Some(&auth), "DELETE", &theirs, Value::Null).await;
+    assert_eq!(foreign.0, 404);
     api.ok("DELETE", &path, Value::Null).await;
 
-    let auth = format!("Test {}", api.foreign.id);
     let path = format!("/api/projects/{}/folders/", api.foreign.id);
     let (_, foreign) = api.send(Some(&auth), "GET", &path, Value::Null).await;
     assert_eq!(foreign["results"][0], "Unfiled");

@@ -182,22 +182,28 @@ const READS: [&str; 47] = [
 ];
 
 /// About the caller, so that there is nobody else's to ask for.
-const OWN: [&str; 6] = [
+const OWN: [&str; 9] = [
     "GET /api/organizations/",
     "POST /api/organizations/",
     "GET /api/projects/",
     "POST /api/projects/",
     "GET /api/personal_api_keys/",
     "POST /api/personal_api_keys/",
+    "GET /api/oauth/apps/",
+    "GET /api/oauth/authorize/",
+    "POST /api/oauth/authorize/",
 ];
 
 /// Things that need another one first. Test in the crate that they are not found in
 /// another project.
-const NEEDS_MORE: [&str; 4] = [
+const NEEDS_MORE: [&str; 7] = [
     "POST /api/projects/{project_id}/alerts/",
     "POST /api/projects/{project_id}/subscriptions/",
     "POST /api/projects/{team_id}/error_tracking/rules/{kind}",
     "POST /api/projects/{team_id}/scheduled_changes",
+    "POST /api/projects/{team_id}/batch_exports/{id}/runs",
+    "POST /api/projects/{team_id}/error_tracking/issues/{id}/links",
+    "POST /api/projects/{team_id}/folders/shortcuts/",
 ];
 
 /// Work for deleted things too, so for those of others they are empty instead of not there.
@@ -220,6 +226,21 @@ fn body_for(route: &str) -> Option<Value> {
         "POST /api/projects/{team_id}/event_filter/try" => json!({ "filter": {
             "type": "condition", "field": "event_name", "operator": "exact", "value": "x",
         } }),
+        "POST /api/projects/{team_id}/reminders/" => {
+            json!({ "title": "Look", "next_at": "2099-01-01T00:00:00Z" })
+        }
+        "POST /api/projects/{team_id}/starred/" => {
+            json!({ "type": "dashboard", "ref": "1", "name": "Mine", "href": "dashboard/1" })
+        }
+        "POST /api/projects/{team_id}/saved_views" => {
+            json!({ "context": "persons", "name": "Mine", "columns": ["email"] })
+        }
+        "POST /api/projects/{team_id}/web_analytics_filter_presets/" => json!({ "name": "Mine" }),
+        "POST /api/projects/{team_id}/session_recordings/playlists/{short_id}/recordings/bulk_add"
+        | "POST /api/projects/{team_id}/session_recordings/playlists/{short_id}/recordings/bulk_remove" =>
+        {
+            json!({ "session_recording_ids": ["a-session"] })
+        }
         "POST /api/projects/{team_id}/annotations" => json!({ "content": "A note" }),
         "POST /api/projects/{team_id}/cohorts" => json!({ "name": "A list", "is_static": true }),
         "POST /api/projects/{team_id}/logs/sampling_rules" => json!({

@@ -2047,6 +2047,15 @@ async fn links_to_tickets() {
     let links = merged["links"].as_array().unwrap();
     assert_eq!(links.len(), 2);
     let link = format!("{}/{}", path(0), links[0]["id"].as_str().unwrap());
+    let stranger = s.other.id.0.to_string();
+    // Through a project of their own.
+    let foreign = Request::builder()
+        .method(Method::DELETE)
+        .uri(format!("/api/projects/{stranger}/error_tracking/{link}"))
+        .header(header::AUTHORIZATION, format!("Test {stranger}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(s.send(foreign).await.status, 404);
     let left = s.ask(Method::DELETE, &link, Value::Null).await;
     assert_eq!(left["links"].as_array().unwrap().len(), 1);
     let caller = s.team.id.0.to_string();

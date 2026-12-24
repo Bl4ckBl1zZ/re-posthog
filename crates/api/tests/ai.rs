@@ -402,11 +402,21 @@ async fn the_newest_protocol(ann: &Person, key: &str) {
     assert_eq!(usual, names("/mcp").await);
     assert!(names("/mcp?tools=all").await.len() > 150);
     let reads = names("/mcp?readonly=true&tools=all").await;
-    assert!(
-        !reads
-            .iter()
-            .any(|name| name.contains("delete") || name.contains("create"))
-    );
+    // These names are those of PostHog, for tools that only read.
+    let only_read = [
+        "experiments-session-event-deltas-create",
+        "experiment-metrics-recalculation-create",
+        "feature-flags-user-blast-radius-create",
+        "logs-alerts-simulate-create",
+        "logs-facet-values-create",
+        "logs-services-create",
+    ];
+    let changes: Vec<_> = reads
+        .iter()
+        .filter(|name| name.contains("delete") || name.contains("create"))
+        .filter(|name| !only_read.contains(&name.as_str()))
+        .collect();
+    assert!(changes.is_empty(), "{changes:?}");
 
     // The headers must say what the body does.
     let params = json!({"name": "projects-get", "arguments": {}});

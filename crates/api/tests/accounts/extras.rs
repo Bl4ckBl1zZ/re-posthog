@@ -28,8 +28,10 @@ async fn pictures_are_seen_by_colleagues_only() {
     let members = format!("/api/organizations/{organization}/members/");
     let members = server.get(&ben.cookie, &members).await.expect(200).body;
     let all = members["results"].as_array().unwrap();
-    let found = all.iter().find(|one| one["uuid"] == json!(ann.uuid));
-    assert_eq!(found.unwrap()["picture"], new.body["picture"]);
+    let found = all
+        .iter()
+        .find(|one| one["user"]["uuid"] == json!(ann.uuid));
+    assert_eq!(found.unwrap()["user"]["picture"], new.body["picture"]);
     let gone = server.call(&ann.cookie, "DELETE", path, Value::Null).await;
     gone.expect(204);
     server.get(&ben.cookie, &theirs).await.expect(404);
@@ -218,6 +220,17 @@ async fn the_log_is_filtered_and_exported() {
     let other = server.member(organization, 8).await;
     let (project, teams) = server.project(organization, false, 1).await;
     let environment = format!("/api/environments/{}/", teams[0]);
+    sqlx::query(
+        "INSERT INTO activity_log (organization_id, team_id, scope, item_id, action, detail,
+             created_at)
+         VALUES ($1, $2, 'FeatureFlag', '7', 'updated', '{\"name\": \"=sale\"}',
+             now() - interval '40 days')",
+    )
+    .bind(organization)
+    .bind(teams[0])
+    .execute(&server.pool)
+    .await
+    .unwrap();
     for (who, body) in [
         (&owner, json!({ "timezone": "Europe/Berlin" })),
         (
@@ -230,17 +243,6 @@ async fn the_log_is_filtered_and_exported() {
         let changed = server.call(&who.cookie, "PATCH", &environment, body);
         changed.await.expect(200);
     }
-    sqlx::query(
-        "INSERT INTO activity_log (organization_id, team_id, scope, item_id, action, detail,
-             created_at)
-         VALUES ($1, $2, 'FeatureFlag', '7', 'updated', '{\"name\": \"=sale\"}',
-             now() - interval '40 days')",
-    )
-    .bind(organization)
-    .bind(teams[0])
-    .execute(&server.pool)
-    .await
-    .unwrap();
     let path = format!("/api/projects/{project}/activity_log/");
     let entries = async |query: &str| {
         let reply = server.get(&owner.cookie, &format!("{path}?{query}")).await;

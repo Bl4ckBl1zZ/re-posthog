@@ -16,11 +16,8 @@ pub(super) enum Plan {
     Everyone(String),
     Rollout(String),
     Status(String),
-    Dependent(String),
     Mine,
-    Delete,
     Keys,
-    Tags,
     /// As the flag was, or bring that back.
     Version(String, String),
     Restore(String, String),
@@ -32,9 +29,7 @@ pub(super) fn plan(method: &Method, rest: &[&str]) -> Option<Plan> {
     };
     Some(match (method.as_str(), rest) {
         ("GET", ["my_flags"]) => Plan::Mine,
-        ("POST", ["bulk_delete"]) => Plan::Delete,
         ("POST", ["bulk_keys"]) => Plan::Keys,
-        ("POST", ["bulk_update_tags"]) => Plan::Tags,
         ("POST", [id, "enable"]) => Plan::Set((*id).into(), "active", true),
         ("POST", [id, "disable"]) => Plan::Set((*id).into(), "active", false),
         ("POST", [id, "archive"]) => Plan::Set((*id).into(), "archived", true),
@@ -46,7 +41,6 @@ pub(super) fn plan(method: &Method, rest: &[&str]) -> Option<Plan> {
         ("POST", [id, "versions", version, "restore"]) => {
             Plan::Restore((*id).into(), (*version).into())
         }
-        ("GET", [id, "dependent_flags"]) => Plan::Dependent((*id).into()),
         _ => return None,
     })
 }
@@ -72,15 +66,6 @@ pub(super) async fn run(asked: &Asked, team: &str, plan: Plan) -> Answer {
             asked.patch(&one(&id), change).await
         }
         Plan::Status(id) => Ok(status(&asked.get(&one(&id)).await?)),
-        Plan::Dependent(id) => {
-            // Whoever may not see the flag learns nothing about it.
-            asked.get(&one(&id)).await?;
-            let mut flags = asked.all(&all).await?;
-            flags.retain(|flag| depends_on(&flag["filters"], &id));
-            let flags = flags.iter();
-            let flags = flags.map(|flag| only(flag, &["id", "key", "name", "active"]));
-            Ok(flags.collect())
-        }
         Plan::Version(id, version) => {
             // It says whether the caller may see the flag at all.
             let flag = asked.get(&one(&id)).await?;
@@ -143,17 +128,6 @@ pub(super) async fn run(asked: &Asked, team: &str, plan: Plan) -> Answer {
             });
             Ok(flags.collect())
         }
-        Plan::Delete => {
-            let (mut deleted, mut errors) = (vec![], vec![]);
-            for id in ids(asked)? {
-                let change = json!({"deleted": true});
-                match asked.patch(&one(&id.to_string()), change).await {
-                    Ok(flag) => deleted.push(json!({"id": id, "key": flag["key"]})),
-                    Err(why) => errors.push(failed(id, *why)),
-                }
-            }
-            Ok(json!({"deleted": deleted, "errors": errors}))
-        }
         Plan::Keys => {
             let wanted = ids(asked)?;
             let flags = asked.all(&all).await?.into_iter();
@@ -161,28 +135,6 @@ pub(super) async fn run(asked: &Asked, team: &str, plan: Plan) -> Answer {
                 flags.filter(|flag| flag["id"].as_i64().is_some_and(|id| wanted.contains(&id)));
             let keys = flags.map(|flag| (flag["id"].to_string(), flag["key"].clone()));
             Ok(json!({"keys": serde_json::Map::from_iter(keys)}))
-        }
-        Plan::Tags => {
-            let action = asked.body["action"].as_str().unwrap_or("add");
-            let tags = asked.body["tags"].as_array().cloned().unwrap_or_default();
-            if !["add", "remove", "set"].contains(&action) {
-                return Err(invalid("action", "add, remove or set"));
-            }
-            let (mut updated, mut skipped) = (vec![], vec![]);
-            for id in ids(asked)? {
-                let place = one(&id.to_string());
-                let change = async {
-                    let flag = asked.get(&place).await?;
-                    let old = flag["tags"].as_array().cloned().unwrap_or_default();
-                    let new = changed(old, &tags, action);
-                    asked.patch(&place, json!({"tags": new})).await
-                };
-                match change.await {
-                    Ok(flag) => updated.push(json!({"id": id, "tags": flag["tags"]})),
-                    Err(why) => skipped.push(failed(id, *why)),
-                }
-            }
-            Ok(json!({"updated": updated, "skipped": skipped}))
         }
     }
 }
@@ -211,29 +163,6 @@ fn ids(asked: &Asked) -> Result<Vec<i64>, Box<axum::response::Response>> {
         1..=MOST => Ok(ids),
         _ => Err(invalid("ids", "At most 100 at a time.")),
     }
-}
-
-fn failed(id: i64, why: axum::response::Response) -> Value {
-    let reason = why.status().canonical_reason().unwrap_or("Not done");
-    json!({"id": id, "reason": reason})
-}
-
-fn changed(old: Vec<Value>, tags: &[Value], action: &str) -> Vec<Value> {
-    let mut new = match action {
-        "set" => vec![],
-        _ => old,
-    };
-    match action {
-        "remove" => new.retain(|tag| !tags.contains(tag)),
-        _ => {
-            for tag in tags {
-                if !new.contains(tag) {
-                    new.push(tag.clone());
-                }
-            }
-        }
-    }
-    new
 }
 
 /// One condition that fits everybody. With a variant, that one alone.
@@ -293,18 +222,6 @@ fn status(flag: &Value) -> Value {
     json!({"status": status, "reason": reason})
 }
 
-/// Conditions on other flags name them by id or by key.
-fn depends_on(filters: &Value, id: &str) -> bool {
-    let groups = filters["groups"].as_array().into_iter().flatten();
-    let mut conditions =
-        groups.flat_map(|group| group["properties"].as_array().into_iter().flatten());
-    conditions.any(|one| {
-        let key = &one["key"];
-        one["type"] == "flag"
-            && (key == id || key.as_i64().is_some_and(|key| key.to_string() == id))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,17 +261,6 @@ mod tests {
     }
 
     #[test]
-    fn finds_flags_in_conditions() {
-        let on = |key: Value| json!({"groups": [{"properties": [{"type": "flag", "key": key}]}]});
-        assert!(depends_on(&on(json!("5")), "5") && depends_on(&on(json!(5)), "5"));
-        assert!(!depends_on(&on(json!("55")), "5"));
-        assert!(!depends_on(
-            &json!({"groups": [{"properties": [{"key": "5"}]}]}),
-            "5"
-        ));
-    }
-
-    #[test]
     fn earlier_versions() {
         let flag = json!({"id": 1, "key": "a", "active": true, "version": 5});
         let now = as_version(flag.clone(), None, None);
@@ -372,13 +278,5 @@ mod tests {
             (&json!(1), &json!(true))
         );
         assert!(old["version_timestamp"].is_string());
-    }
-
-    #[test]
-    fn tags() {
-        let (old, new) = (vec![json!("a"), json!("b")], [json!("b"), json!("c")]);
-        assert_eq!(changed(old.clone(), &new, "add").len(), 3);
-        assert_eq!(changed(old.clone(), &new, "remove"), [json!("a")]);
-        assert_eq!(changed(old, &new, "set"), new);
     }
 }

@@ -677,7 +677,7 @@ async fn translated_addresses_have_the_same_guard() {
     let person = server.member(organization, 15).await;
     let (_, teams) = server.project(organization, false, 1).await;
     let base = format!("/api/projects/{}", teams[0]);
-    let path = format!("{base}/feature_flags/bulk_delete/");
+    let path = format!("{base}/feature_flags/bulk_keys/");
     // 3 MB of text, and far more than that once it is read.
     let many = json!({ "ids": vec![0; 1_500_000] });
     let reply = server.post(&person.cookie, &path, many).await.expect(400);

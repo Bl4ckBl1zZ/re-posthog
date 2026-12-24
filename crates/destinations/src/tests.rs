@@ -1155,6 +1155,24 @@ async fn an_export_ends_and_its_backfills_can_be_followed_and_stopped() {
     let own = runs(&format!("backfill={}", started["id"])).await;
     assert_eq!(own.len(), 3);
     let run = format!("{path}/runs/{}", own[0]["id"]);
+    // Through a project of their own.
+    for foreign in [
+        format!("{run}/cancel"),
+        format!("{run}/retry"),
+        format!("{path}/runs"),
+    ] {
+        let answer = Request::builder()
+            .method("POST")
+            .uri(format!("/api/projects/1/{foreign}"))
+            .header("authorization", "Test 1")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"from": hour(5), "to": hour(8)}).to_string(),
+            ))
+            .unwrap();
+        let answer = world.router.clone().oneshot(answer).await.unwrap();
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{foreign}");
+    }
     let cancelled = world.ok("POST", &format!("{run}/cancel"), json!({})).await;
     assert_eq!(cancelled["status"], "cancelled");
     let who = format!("Test {}", world.team.id);
