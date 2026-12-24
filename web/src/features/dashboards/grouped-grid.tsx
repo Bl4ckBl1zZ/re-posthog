@@ -183,6 +183,14 @@ export function GroupedGrid({ bands, customization, editing = false, onChange, o
   if (!canTransfer) return sections
   return (
     <GridTransferProvider
+      // By the room that each grid has kept since the start of the drag. What is on top at the mouse is no answer: the
+      // mark for the place in the old grid lies over the grids below it.
+      pickTarget={(targets, x, y) =>
+        targets.find(({ element }) => {
+          const room = element?.parentElement?.getBoundingClientRect()
+          return room !== undefined && x >= room.left && x <= room.right && y >= room.top && y <= room.bottom
+        }) ?? null
+      }
       onTransfer={({ item, fromGridId, toGridId, sourceLayout, targetLayout }) => {
         wentOver.current = true
         const read = (layout: typeof sourceLayout): Placed[] => layout.map(({ i, x, y, w, h }) => ({ id: Number(i), x, y, w, h }))
