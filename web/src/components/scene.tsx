@@ -2,7 +2,7 @@ import { ChevronDown, ChevronUp, PanelRight, Pencil } from 'lucide-react'
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 
-import { useScenePanel } from '@/app/scene-panel'
+import { useScenePanel, useScenePanelHost } from '@/app/scene-panel'
 import { cx } from '@/lib/cx'
 import { showKeys, useShortcut } from '@/lib/shortcuts'
 import { isBoolean, useStored } from '@/lib/stored'
@@ -225,11 +225,7 @@ export function EditInPlace({ label, value, placeholder, onSave, isHeading = fal
   )
 }
 
-/**
- * The place of the panel, and whether a page has something for it. The page says what is in the panel, while the frame says
- * where it is, so the content goes there through a portal.
- */
-let place: HTMLElement | null = null
+/** How many parts of the open page have something for the panel. */
 let panels = 0
 const listeners = new Set<() => void>()
 const subscribe = (listener: () => void) => {
@@ -239,24 +235,16 @@ const subscribe = (listener: () => void) => {
 const tell = () => {
   for (const listener of listeners) listener()
 }
-const takePlace = (element: HTMLElement | null) => {
-  if (element === place) return
-  place = element
-  tell()
-}
 
 /** Whether the page that is open has a panel. Without one there is nothing to open. */
 export const useHasScenePanel = () => useSyncExternalStore(subscribe, () => panels > 0)
 
-/** Where `ScenePanel` puts what the page gives it. Once in the frame, inside of the box at the right. */
-export function ScenePanelOutlet() {
-  return <div ref={takePlace} id="scene-panel" className="flex min-w-0 flex-col" />
-}
-
-/** The panel at the right with actions, tags and facts. The frame gives it its place and remembers if it is open. */
+/**
+ * The panel at the right with actions, tags and facts. The page says what is in it. The frame gives it its place, so the
+ * content goes there through a portal, and remembers if it is open.
+ */
 export function ScenePanel({ children }: { children: ReactNode }) {
-  const { open } = useScenePanel()
-  const outlet = useSyncExternalStore(subscribe, () => place)
+  const host = useScenePanelHost()
   useEffect(() => {
     panels += 1
     tell()
@@ -265,10 +253,9 @@ export function ScenePanel({ children }: { children: ReactNode }) {
       tell()
     }
   }, [])
-  if (!open) return null
-  const content = <div className="flex flex-col gap-2 divide-y divide-line [&>*:not(:first-child)]:pt-2">{children}</div>
-  // Without a frame around the page, as in a gallery, it stands where it was written.
-  return outlet ? createPortal(content, outlet) : <aside className="mb-4 rounded-lg border border-line p-2">{content}</aside>
+  // Closed. Nothing of it loads until it is opened.
+  if (!host) return null
+  return createPortal(<div className="flex flex-col gap-2 divide-y divide-line [&>*:not(:first-child)]:pt-2">{children}</div>, host)
 }
 
 export function ScenePanelSection({ title, children }: { title?: string; children: ReactNode }) {
