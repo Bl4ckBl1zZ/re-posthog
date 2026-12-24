@@ -2141,7 +2141,7 @@ pub(super) static MORE: &[Tool] = &[
         "error-tracking-issues-tag-definitions-retrieve",
         "error_tracking:read",
         GET,
-        "/api/projects/{project_id}/error_tracking/issues/tag_definitions/",
+        "/api/projects/{project_id}/error_tracking/tags",
         "The tags that issues have.",
         &[],
     ),

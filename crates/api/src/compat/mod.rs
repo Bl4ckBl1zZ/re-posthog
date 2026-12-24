@@ -99,7 +99,8 @@ async fn answer(State(shared): State<Shared>, request: Request, next: Next) -> R
     let is_recordings = may_be_recordings
         && first.status() == StatusCode::BAD_REQUEST
         && read(&body)["query"]["kind"] == "RecordingsQuery";
-    if !is_missing.contains(&first.status()) && !is_recordings {
+    let (first, is_other_address) = misread(first).await;
+    if !is_missing.contains(&first.status()) && !is_recordings && !is_other_address {
         return first;
     }
     // Small values take many times the memory of their text. Handlers weigh what they read, and
@@ -135,6 +136,21 @@ async fn answer(State(shared): State<Shared>, request: Request, next: Next) -> R
         Ok(answer) => Json(answer).into_response(),
         Err(response) => *response,
     }
+}
+
+/// Whether an endpoint of ours took a word in the address for an id, which it is not:
+/// `issues/tag_definitions/` looks like `issues/{id}/`. The router then answers in plain text.
+async fn misread(answer: Response) -> (Response, bool) {
+    let is_text = answer.headers().get(header::CONTENT_TYPE);
+    let is_text = is_text.is_some_and(|kind| kind.as_bytes().starts_with(b"text/plain"));
+    if answer.status() != StatusCode::BAD_REQUEST || !is_text {
+        return (answer, false);
+    }
+    let (head, body) = answer.into_parts();
+    let body = axum::body::to_bytes(body, 64 * 1024).await;
+    let body = body.unwrap_or_default();
+    let is_other = body.starts_with(b"Invalid URL");
+    (Response::from_parts(head, Body::from(body)), is_other)
 }
 
 fn read(body: &Bytes) -> Value {

@@ -86,6 +86,7 @@ async function samples(): Promise<Record<string, unknown>> {
   const attempt = (path: string, body: Json) =>
     api("POST", `${at}/${path}`, body).catch((error: Error): Json => (console.log(`no sample: ${error.message}`), {}));
   const experiment = await attempt("experiments/", { allow_unknown_events: true, name, feature_flag_key: `${name}-experiment`, metrics: [metric] });
+  if (experiment["id"]) await attempt(`experiments/${experiment["id"]}/launch/`, {});
   const playlist = await attempt("session_recordings/playlists/", { name, filters: {} });
   const template = await attempt("dashboard_templates/", { template_name: name, dashboard_description: "x", tiles: [], variables: [], tags: [] });
   // A trend with enough values for a detector.
@@ -137,7 +138,7 @@ const ARGUMENTS: Record<string, (made: Record<string, unknown>) => Json> = {
   ...Object.fromEntries(
     Object.entries(SOURCES).flatMap(([name, source]): [string, () => Json][] => [
       [`query-${name}`, () => source],
-      [`query-${name}-actors`, () => ({ source, day: day(), status: "new", funnelStep: 1, interval: 0 })],
+      [`query-${name}-actors`, () => ({ source, day: name === "stickiness" ? 1 : day(), status: "new", funnelStep: 1, interval: 0 })],
     ]),
   ),
   "query-run": () => ({ query: SOURCES["trends"] }),
@@ -154,6 +155,8 @@ const ARGUMENTS: Record<string, (made: Record<string, unknown>) => Json> = {
   "dashboard-templates-retrieve": (made) => ({ id: made["template"] }),
   "session-recording-playlist-get": (made) => ({ short_id: made["playlist"] }),
   "experiment-calculate-running-time": () => ({ metric_type: "funnel", baseline_value: 0.1, minimum_detectable_effect: 10, exposure_rate_per_day: 100 }),
+  "error-tracking-symbol-sets-retrieve": () => ({ id: "00000000-0000-4000-8000-000000000001" }),
+  "error-tracking-symbol-sets-download-retrieve": () => ({ id: "00000000-0000-4000-8000-000000000001" }),
   "experiment-timeseries-results": (made) => ({ metric_uuid: made["metric"], fingerprint: "x" }),
   "external-data-sync-logs": () => ({ schema_id: "00000000-0000-4000-8000-000000000001" }),
   "feature-flags-bulk-keys-retrieve": (made) => ({ ids: [made["flag"]] }),
@@ -277,8 +280,8 @@ type Outcome = "works" | "no such product" | "nothing to show" | "arguments" | "
 function judge(tool: Tool, asked: Json, answer: Json): [Outcome, string] {
   const text = answer["error"] ? JSON.stringify(answer["error"]) : (answer["result"]?.content?.[0]?.text ?? "");
   if (!answer["error"] && answer["result"]?.isError !== true) return ["works", ""];
-  if (/product_not_available|This server does not have/.test(text)) return ["no such product", text];
-  const hasMadeUp = /00000000-0000-4000|"mcp_test"|:1[,}]/.test(JSON.stringify(asked));
+  if (/product_not_available|This server does not have|Destinations of this server have no code/.test(text)) return ["no such product", text];
+  const hasMadeUp = /00000000-0000-4000|5b8efff798038103|"mcp_test"|:1[,}]/.test(JSON.stringify(asked));
   if (/not[ _]found|404/i.test(text) && hasMadeUp && /not_found|Not found\./.test(text)) return ["nothing to show", text];
   if (/validation_error|invalid_input|-32602|Invalid/.test(text)) return ["arguments", text];
   return ["FAILED", text || tool.name];
