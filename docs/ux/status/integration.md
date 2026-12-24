@@ -1,0 +1,63 @@
+# Collected for the integration of ux/* (orchestrator)
+Done lanes: parts ec14ddfe, data d05a32f2 (0066), sql f30d27f7 (has filters-as and migration 0058), shell 13a65ce0 (0053, 0054), logs 36117270 (0071), dashboards 1850fa8c (0059, 0060), ai cbca6460 (0072), replay 1b7621a6 (0062, 0063; needs 0055, 0066), errors 10fe70a8 (0069?, 0070), people e1432c93 (0064, 0065), web a694e80a (0061), insights 5469a227, mcp 8e316799 (0073, 0074), settings 505f81dd (0055, 0056), flags 3a27e906 (0067, 0068; needs 0070)
+Merge order: shell + parts together, then insights, people, replay, settings, then the rest, mcp last.
+- parts: SceneHeader that can start with the name in editing (data)
+- tags endpoint: given to shell
+- data: "New destination" of an action must use the search parameters that lane ai names
+- regenerate openapi.json and schema.d.ts; retake all pictures
+- tests that look for raw names ($browser): list in status/parts.md
+- differences.md: rows from all status files (data: rules that drop events; actionId in EventsQuery)
+- sql: /sql?insight=<short_id> given to insights; nav entry for variables given to shell; entry 94 waits for the owner
+- data 96: owner, pictures, main property, 30-day query count of definitions still missing (nobody has it)
+- shell asks all lanes for useRecent/StarButton/FolderOf/MoveToFolder; told to all running lanes; STILL TO DO by hand for the finished ones: data (cohort, action, definition pages) and sql (?new=true, recents)
+- shell 8: shortcuts of three keys in lib/shortcuts.ts ("s q l")
+- shell: conflicts in app-product lib.rs (dashboards) and accounts files (settings)
+- DECIDE before the release: mails that are on by default for people (assigned errors, failing destinations). Owner said users should not notice a change
+- parts: startEditing and shortcuts of any length are done. In shell change "s q" to PostHog's 's then q then l'
+- check that no page has a shortcut on a single key that starts a sequence of the shell (it would block the sequence)
+- owner did not answer on default mails yet: off unless they say otherwise
+- logs: alert end message and link given to web; tab/links given to people, replay, errors; insights list could hide insights made only for a log alert; 32 (metrics from logs) not built
+- sql: owner wants the exact layout, so REMOVE the star button and the folder panel in the SQL editor (PostHog has neither there; the insight page has both). Keep useRecent and ?new=true
+- shell app/kinds.ts: recent events and properties lead to their own pages (data)
+- after the merge of insights and people: count of queries per event in 30 days, hook in crates/query/src/engine.rs, design in status/data.md
+- shell app/routes.tsx: join location.searchStr with & when the redirect target has a search already (dashboards)
+- web: alerts test "a dashboard makes a subscription for itself" must use the "Subscribe" button
+- review with care: uploads.rs of dashboards (files from people: types, size, rights, CSP)
+- by hand in a browser: drag between groups, resize from the left, PNG/PDF of a long dashboard, right click on each chart
+- shell: kind `batch_export`; parts: a wider SidePanel for the trace view; data entry 93: link destinations/new?action=<id> and ?event=<name>
+- ai: secrets of a deleted destination stay (encrypted) about an hour for Undo; check that the clean-up really runs. New exports use the zone of the project, an e2e test expects UTC
+- ai: weekly exports in crates/migrate not needed (the only PostHog is gone)
+- shell: "Playlists" are called Collections now; ledger.json: recording_views, recording_playlists.pinned/updated_at
+- replay: after settings has times and "has comments": wire comments at a moment, collection "commented", filter "has comments"
+- deleted surveys stay (surveys.deleted_at): shell search in crates/product/src/search.rs, recents, stars, folders must skip them; migrate column checks; flags told
+- errors: small wishes for settings, dashboards, parts in its status file; remembered filters and the search box may undo each other on opening (check in browser)
+- data: PersonsTable on the cohort page, PeopleTabs above the title of cohorts (snippet in status/people.md)
+- parts: `accept` for FilterBar; shell: icons for group and session, sidebar tests ("Activity" once, "Persons" twice)
+- replay/people: number of recordings running now on the live page
+- memory of SessionsQuery and "last seen" on many events with 2 GB ClickHouse: must be measured in the round
+- Cargo.lock was edited by hand in people (persons -> app-replay)
+- logs: switch "Tell me when it is over" (config.notify_on_end). dashboards: SubscriptionButton instead of MessagesMenu, then delete it
+- parts: useListMemory must survive pressing the open page again in the sidebar; one wide Dialog for web and errors
+== second pass sent to parts, shell, data, sql, logs, dashboards (all collected wishes). Still for the merge: web+errors use the wide dialog, ai uses the wide side panel, people uses accept, replay wires comments with time after settings. Merge sql before crates/migrate tests.
+- second pass done: logs
+- second pass done: parts. Third small pass sent to errors, ai, web, people, insights (useSearchText, sizes, accept) and shell (reopen)
+- second pass done: dashboards, sql (sql now sets PostHog's chart defaults)
+- delete MessagesMenu (features/alerts/messages-menu.tsx) once nobody uses it
+- later: clean-up of uploaded pictures that no tile uses; 1000 per project now
+- final: errors
+- final: web, logs
+- final: insights. Patch insights-sql-chart is already in ux/sql: do not apply twice
+- insights made for log alerts are recognised by their description text; better: by the alert's config.logs. Check in the review
+- final: ai, people. replay: session_recordings/live must skip is_deleted
+- final: data. Conflicts, keep both lines: crates/query/src/lib.rs (mod sessions_query / mod system), crates/definitions/src/lib.rs (mod bulk / mod drops). Its three open wishes are covered: shell pass 2, replay 5f4b6cd1, tags in shell 13a65ce0
+- waiting for: flags, settings, mcp, shell pass 2, sql defaults. Then replay: comments with a time, is_deleted
+- mcp: under security review by a second agent, branch ux/mcp-review. Conflicts, keep both: crates/query/src/lib.rs, features/settings/routes.tsx. Run tools/test/posthog-mcp.ts in the round
+- after the merge: mcp lane compares the 98 open tools again with what all lanes built, and closes what is left
+- final: shell (needs 0070; adapt tests to settings' last commit). `s` in a recording takes a picture, so "s q l" does nothing there: same key as PostHog, leave
+- final: ai (merge together with mcp)
+- final: settings. mcp's "Connected apps" in sections.ts needs the new form (text in status/settings.md). accounts/endpoints.rs: keep both, ELSEWHERE 20; READS 26. flags must bring features/experiments/remaining (does it export it? check)
+- small link and text wishes to data, web, replay, dashboards, ai, insights: status/settings.md -> do in the integration
+- settings needs a second reader (accounts, invites, keys, drop rules): security review
+- final: sql. After sql+insights: git apply docs/ux/status/sql-charts.patch. Open: flags; shell pass 3; replay pass 2; reviews (mcp-review; review/*)
+- final: replay
+- final: shell (needs settings). DO: mails about new members OFF by default (SQL in login.rs, default in readNotifications, type NotificationSettings in auth/api.ts); check mentions mails as well: only to the person mentioned, fine to keep on
