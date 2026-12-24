@@ -175,13 +175,13 @@ pub(super) fn server() -> Value {
 impl Client {
     /// The answer to a message.
     pub fn result(self, id: &Value, mut result: Value) -> Value {
-        if self.is_modern {
-            if let Some(result) = result.as_object_mut() {
-                let kind = result.entry("resultType");
-                kind.or_insert_with(|| "complete".into());
-                let about = result.entry("_meta").or_insert_with(|| Map::new().into());
-                about[SERVER] = server();
-            }
+        if self.is_modern
+            && let Some(result) = result.as_object_mut()
+        {
+            let kind = result.entry("resultType");
+            kind.or_insert_with(|| "complete".into());
+            let about = result.entry("_meta").or_insert_with(|| Map::new().into());
+            about[SERVER] = server();
         }
         json!({"jsonrpc": "2.0", "id": id, "result": result})
     }

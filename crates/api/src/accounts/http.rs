@@ -13,7 +13,7 @@ use axum::body::HttpBody;
 use axum::extract::{
     ConnectInfo, FromRequest, FromRequestParts, Path, Query, Request, rejection::BytesRejection,
 };
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts};
+use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header, request::Parts};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use http_body_util::Limited;

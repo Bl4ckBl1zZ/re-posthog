@@ -264,6 +264,10 @@ pub async fn revoke(
     accounts.limits.tokens.check(address)?;
     let input: OneToken = read(request).await?;
     let hash = key_hash(&input.token);
+    // The database cannot take it, and no app has such an id.
+    if input.client_id.as_deref().is_some_and(|id| id.contains('\0')) {
+        return Ok(StatusCode::OK);
+    }
     for query in [
         "DELETE FROM oauth_grants g USING oauth_tokens t
          WHERE t.token_hash = $1 AND t.is_refresh AND g.id = t.grant_id
