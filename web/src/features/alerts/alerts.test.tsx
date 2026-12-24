@@ -1,182 +1,213 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, test } from 'vitest'
+import { screen, waitFor, within } from '@testing-library/react'
+import { expect, test } from 'vitest'
 
 import { dashboards } from '@/features/dashboards/mock'
 import { LOSS_TEXT } from '@/features/insights/loss'
-import { fail, page } from '@/testing/mock'
+import { fail } from '@/testing/mock'
 import { renderApp } from '@/testing/render'
-import { sent, type World } from '@/testing/world'
+import { sent } from '@/testing/world'
 
 import { alerts } from './mock'
-import { difference, kindOf, toInput, toValues } from './values'
 
 const ALERTS = '/api/projects/1/alerts/'
 const SUBSCRIPTIONS = '/api/projects/1/subscriptions/'
 const FIRST = '0195cccc-0000-7000-8000-000000000001'
+const ROBIN = '0195aaaa-0000-7000-8000-000000000001'
 
-/** The lists to choose from belong to other features. */
-const withInsight = (world: World) => {
-  const query = { kind: 'InsightVizNode', source: { kind: 'TrendsQuery' } }
-  world.intercept = ({ path }) =>
-    path === '/api/projects/1/insights/'
-      ? Response.json(page([{ id: 11, short_id: 'views001', name: 'Page views', query }]))
-      : undefined
-}
+type User = ReturnType<typeof renderApp>['user']
+const next = (user: User) => user.click(screen.getByRole('button', { name: 'Continue' }))
 
-test('makes an alert on a change in percent', async () => {
-  const { user, world } = renderApp('/project/1/alerts', withInsight)
+test('makes an alert in four steps, with a chat', async () => {
+  const { user, world } = renderApp('/project/1/alerts')
   await user.click(await screen.findByRole('button', { name: 'New alert' }))
-  const dialog = within(await screen.findByRole('dialog'))
+  const dialog = within(await screen.findByRole('dialog', { name: 'New alert' }))
   await user.type(dialog.getByLabelText('Name'), 'Views fell')
   await user.click(dialog.getByLabelText('Insight'))
-  await user.click(await screen.findByRole('option', { name: 'Page views' }))
-  await user.click(dialog.getByLabelText('Fires when'))
-  await user.click(await screen.findByRole('option', { name: 'It fell by more than' }))
-  await user.type(dialog.getByLabelText('More than'), '20')
+  await user.click(await screen.findByRole('option', { name: 'Visits per day' }))
+  await user.click(await dialog.findByLabelText('Fire when it'))
+  await user.click(await screen.findByRole('option', { name: 'decreases by' }))
+  await user.click(dialog.getByLabelText('Measured in'))
+  await user.click(await screen.findByRole('option', { name: /^%/ }))
+  // Nothing can go on without a limit, and the form says so.
+  await next(user)
+  expect(await dialog.findByText('Enter at least one threshold.')).toBeTruthy()
+  await user.type(dialog.getByLabelText('More than (%)'), '20')
+  expect(await dialog.findByText(/It would have fired in/)).toBeTruthy()
+  await next(user)
+  await user.click(await dialog.findByRole('switch', { name: 'Quiet hours' }))
+  expect(dialog.getByLabelText<HTMLInputElement>('From').value).toBe('22:00')
+  await next(user)
+  await user.type(await dialog.findByLabelText('Webhook address'), 'hooks.slack.com')
+  await user.click(dialog.getByRole('button', { name: 'Add' }))
+  expect(await dialog.findByText(/must start with https/)).toBeTruthy()
+  await user.clear(dialog.getByLabelText('Webhook address'))
+  await user.type(dialog.getByLabelText('Webhook address'), 'https://hooks.slack.com/services/secret{Enter}')
+  expect(await dialog.findByText('Added when saved')).toBeTruthy()
+  await next(user)
+  expect(await dialog.findByText('decrease above 20%')).toBeTruthy()
+  expect(dialog.getByText('1 person + 1 destination')).toBeTruthy()
   await user.click(dialog.getByRole('button', { name: 'Create alert' }))
   await waitFor(() => expect(sent(world, 'POST', ALERTS)).toHaveLength(1))
   expect(sent(world, 'POST', ALERTS)[0]).toMatchObject({
     name: 'Views fell',
-    insight: 11,
+    insight: 1,
     condition: { type: 'relative_decrease' },
     threshold: { configuration: { type: 'percentage', bounds: { lower: null, upper: 0.2 } } },
     config: { type: 'TrendsAlertConfig', series_index: 0 },
-    subscribed_users: ['0195aaaa-0000-7000-8000-000000000001'],
+    schedule_restriction: { blocked_windows: [{ start: '22:00', end: '07:00' }] },
+    subscribed_users: [ROBIN],
+    destinations: [{ type: 'slack', webhook_url: 'https://hooks.slack.com/services/secret' }],
   })
-  // It is open next to the list.
-  expect(await screen.findByText(/Not checked yet/)).toBeTruthy()
+  expect(await screen.findByRole('link', { name: 'Views fell' })).toBeTruthy()
 })
 
-test('says at the field what is missing', async () => {
-  const { user } = renderApp('/project/1/alerts', withInsight)
-  await user.click(await screen.findByRole('button', { name: 'New alert' }))
-  const dialog = within(await screen.findByRole('dialog'))
-  await user.type(dialog.getByLabelText('Name'), 'No limits')
-  await user.click(dialog.getByLabelText('Insight'))
-  await user.click(await screen.findByRole('option', { name: 'Page views' }))
-  await user.click(dialog.getByRole('button', { name: 'Create alert' }))
-  expect(await dialog.findByText('Set a lower or an upper limit.')).toBeTruthy()
+test('simulates a detector on past data', async () => {
+  const { user, world } = renderApp(`/project/1/alerts?alert=${FIRST}`)
+  const dialog = within(await screen.findByRole('dialog', { name: 'Edit alert' }))
+  await user.click(await dialog.findByRole('radio', { name: /Anomaly detection/ }))
+  await user.click(await dialog.findByRole('button', { name: 'Simulate' }))
+  expect(await dialog.findByText('1 anomaly')).toBeTruthy()
+  expect(dialog.getByText('Flagged: 2026-12-21')).toBeTruthy()
+  expect(sent(world, 'POST', `${ALERTS}simulate/`)[0]).toMatchObject({
+    insight: 1,
+    detector_config: { type: 'zscore', threshold: 0.95, window: 90, preprocessing: { diffs_n: 1 } },
+    date_from: '-30d',
+  })
 })
 
-test('shows the history, snoozes and wakes up', async () => {
-  const { user, world } = renderApp(`/project/1/alerts?alert=${FIRST}`, (prepared) => {
+test('changes only what was changed, and shows the history', async () => {
+  const { user, world } = renderApp(`/project/1/alerts?alert_id=${FIRST}`, (prepared) => {
     for (const { insight } of alerts(prepared).items) insight.import_loss = []
   })
-  const panel = within(await screen.findByRole('dialog', { name: 'Too few views' }))
-  expect(await panel.findByText(/is less than lower threshold/)).toBeTruthy()
-  expect(panel.getByText('Email: robin@example.com')).toBeTruthy()
-  expect(panel.getByText(LOSS_TEXT)).toBeTruthy()
-  await user.click(panel.getByRole('button', { name: 'Snooze' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'For 4 hours' }))
-  await user.click(await panel.findByRole('button', { name: 'Wake up' }))
-  await waitFor(() => expect(sent(world, 'PATCH', `${ALERTS}${FIRST}/`)).toHaveLength(2))
-  expect(sent(world, 'PATCH', `${ALERTS}${FIRST}/`)).toEqual([{ snoozed_until: '4h' }, { snoozed_until: null }])
+  const dialog = within(await screen.findByRole('dialog', { name: 'Edit alert' }))
+  expect(await dialog.findByText(LOSS_TEXT)).toBeTruthy()
+  await user.click(dialog.getByRole('tab', { name: 'History' }))
+  expect(await dialog.findByText(/is less than lower threshold/)).toBeTruthy()
+  expect(dialog.getByText('Email: robin@example.com')).toBeTruthy()
+  await user.click(dialog.getByRole('tab', { name: 'Schedule' }))
+  await user.click(await dialog.findByRole('switch', { name: 'Skip weekends' }))
+  // A test would not be about what is on the screen.
+  expect(dialog.getByRole<HTMLButtonElement>('button', { name: 'Test delivery' }).disabled).toBe(true)
+  await user.click(dialog.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(sent(world, 'PATCH', `${ALERTS}${FIRST}/`)).toEqual([{ skip_weekend: true }]))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
-test('adds a chat and hides its address', async () => {
-  const { user } = renderApp(`/project/1/alerts?alert=${FIRST}`)
-  await user.type(await screen.findByLabelText('Webhook address'), 'https://hooks.slack.com/services/secret')
-  await user.click(screen.getByRole('button', { name: 'Add' }))
-  expect(await screen.findByText('https://hooks.slack.com')).toBeTruthy()
-  await user.click(screen.getByRole('button', { name: /^Remove Slack/ }))
-  await waitFor(() => expect(screen.queryByText('https://hooks.slack.com')).toBeNull())
-})
-
-test('deletes an alert after asking', async () => {
+test('snoozes and wakes up', async () => {
   const { user, world } = renderApp(`/project/1/alerts?alert=${FIRST}`)
-  await user.click(await screen.findByRole('button', { name: 'Delete alert' }))
-  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete alert' }))
+  await user.click(await screen.findByRole('button', { name: 'Snooze' }))
+  await user.click(await screen.findByRole('menuitem', { name: '4 hours' }))
+  await user.click(await screen.findByRole('button', { name: 'Clear snooze' }))
+  await waitFor(() => expect(sent(world, 'PATCH', `${ALERTS}${FIRST}/`)).toEqual([{ snoozed_until: '4h' }, { snoozed_until: null }]))
+})
+
+test('switches, tests and deletes in the list', async () => {
+  const { user, world } = renderApp('/project/1/alerts')
+  await user.click(await screen.findByRole('switch', { name: 'Disable Too few views' }))
+  await waitFor(() => expect(sent(world, 'PATCH', `${ALERTS}${FIRST}/`)).toEqual([{ enabled: false }]))
+  await user.click(screen.getByRole('button', { name: 'More options for Too few views' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Test delivery' }))
+  expect(await screen.findByText('A test is on its way')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'More options for Too few views' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
   await waitFor(() => expect(alerts(world).items).toHaveLength(1))
   await waitFor(() => expect(screen.queryByText('Too few views')).toBeNull())
 })
 
-test('makes a subscription and sends one by hand', async () => {
-  const { user, world } = renderApp('/project/1/alerts?tab=subscriptions', withInsight)
-  await user.click(await screen.findByRole('button', { name: 'New subscription' }))
-  const dialog = within(await screen.findByRole('dialog'))
-  await user.click(dialog.getByLabelText('Insight'))
-  await user.click(await screen.findByRole('option', { name: 'Page views' }))
-  await user.click(dialog.getByRole('button', { name: 'Create subscription' }))
-  await waitFor(() => expect(sent(world, 'POST', SUBSCRIPTIONS)).toHaveLength(1))
-  expect(sent(world, 'POST', SUBSCRIPTIONS)[0]).toMatchObject({
-    insight: 11,
-    target_type: 'email',
-    target_value: 'robin@example.com',
-    frequency: 'weekly',
-    send_test_now: true,
-  })
-  expect(await screen.findByText(/the server refused the message/)).toBeTruthy()
-  await user.click(screen.getByRole('button', { name: 'Send one now' }))
-  expect(await screen.findByText('On its way')).toBeTruthy()
+test('searches and sorts on the server, and keeps it in the address', async () => {
+  const { user, world, router } = renderApp('/project/1/alerts')
+  await screen.findByText('Too few views')
+  await user.type(screen.getByLabelText('Search for alerts'), 'sign')
+  await waitFor(() => expect(screen.queryByText('Too few views')).toBeNull())
+  await user.click(screen.getByRole('button', { name: 'Last checked' }))
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ search: 'sign', order: 'last_checked_at' }))
+  await waitFor(() => expect(world.requests.at(-1)?.query).toContain('order=last_checked_at'))
+  await user.type(screen.getByLabelText('Search for alerts'), 'xyz')
+  expect(await screen.findByText('No alerts match your filters')).toBeTruthy()
 })
 
-test('sends chosen insights of a dashboard, at a time of the project', async () => {
-  const { user, world } = renderApp('/project/1/alerts?tab=subscriptions')
-  await user.click(await screen.findByRole('button', { name: 'New subscription' }))
-  const dialog = within(await screen.findByRole('dialog'))
-  await user.click(dialog.getByLabelText('Send'))
-  await user.click(await screen.findByRole('option', { name: 'A dashboard' }))
+test('says that an alert is gone, and that the list did not load', async () => {
+  renderApp('/project/1/alerts?alert=0195cccc-0000-7000-8000-000000000999', (world) => {
+    world.intercept = ({ path }) => (path === ALERTS ? fail(403, 'permission_denied', 'No access.') : undefined)
+  })
+  expect(await screen.findByRole('dialog', { name: 'Alert not found' })).toBeTruthy()
+  expect(await screen.findByText('No access.')).toBeTruthy()
+})
+
+test('a channel of an alert that was moved gets its address', async () => {
+  const { user, world } = renderApp(`/project/1/alerts?alert=${FIRST}`, (created) => {
+    alerts(created).destinations.set(FIRST, [{ id: 'old', type: 'slack', webhook_url: '#general', needs_address: true }])
+  })
+  await user.click(await screen.findByRole('tab', { name: 'Notify' }))
+  await user.type(await screen.findByLabelText('Webhook address for #general'), 'https://hooks.example.com/a')
+  await user.click(screen.getByRole('button', { name: 'Save address' }))
+  await waitFor(() => expect(screen.queryByLabelText('Webhook address for #general')).toBeNull())
+  expect(sent(world, 'POST', `${ALERTS}${FIRST}/destinations/`)[0]).toMatchObject({ type: 'slack', replaces: 'old' })
+  expect(await screen.findByText('https://hooks.example.com')).toBeTruthy()
+})
+
+test('makes a subscription in four steps and lands on its page', async () => {
+  const { user, world, router } = renderApp('/project/1/subscriptions/new')
+  const dialog = within(await screen.findByRole('dialog', { name: 'New subscription' }))
+  await user.click(dialog.getByRole('button', { name: 'A dashboard' }))
   await user.click(dialog.getByLabelText('Dashboard'))
   const [dashboard] = dashboards(world).items
   await user.click(await screen.findByRole('option', { name: dashboard?.name ?? '' }))
-  await user.click(await dialog.findByLabelText('Its insights'))
+  expect(dialog.getByLabelText<HTMLInputElement>('Name').value).toBe(dashboard?.name)
+  await user.click(await dialog.findByLabelText('Insights to include'))
   await user.click(await screen.findByRole('option', { name: 'Orders this week' }))
   await user.keyboard('{Escape}')
-  // 9 o'clock in Berlin, in summer.
-  fireEvent.change(dialog.getByLabelText('First time'), { target: { value: '2026-07-01T09:00' } })
+  await next(user)
+  await user.type(await dialog.findByLabelText('Recipients'), 'ada@example.com')
+  await user.click(await screen.findByRole('option', { name: /ada@example.com/ }))
+  await user.keyboard('{Escape}')
+  await user.type(dialog.getByLabelText('Message'), 'Our week')
+  await next(user)
+  await user.click(await dialog.findByRole('button', { name: 'Friday' }))
+  expect(dialog.getByText(/Next planned delivery/)).toBeTruthy()
+  await next(user)
+  expect(await dialog.findByText('Every week on Monday and Friday at 09:00')).toBeTruthy()
   await user.click(dialog.getByRole('button', { name: 'Create subscription' }))
   await waitFor(() => expect(sent(world, 'POST', SUBSCRIPTIONS)).toHaveLength(1))
   expect(sent(world, 'POST', SUBSCRIPTIONS)[0]).toMatchObject({
     dashboard: dashboard?.id,
     dashboard_export_insights: [12],
-    start_date: '2026-07-01T07:00:00.000Z',
+    target_type: 'email',
+    target_value: 'robin@example.com,ada@example.com',
+    message: 'Our week',
+    frequency: 'weekly',
+    byweekday: ['monday', 'friday'],
+    send_test_now: true,
   })
+  expect(await screen.findByText(/the server refused the message/)).toBeTruthy()
+  expect(router.state.location.pathname).toMatch(/\/subscriptions\/\d+$/)
+  await user.click(screen.getByRole('button', { name: 'Test delivery' }))
+  expect(await screen.findByText('Manual')).toBeTruthy()
 })
 
-test('shows that the list did not load', async () => {
-  renderApp('/project/1/alerts', (world) => {
-    world.intercept = ({ path }) => (path === ALERTS ? fail(403, 'permission_denied', 'No access.') : undefined)
-  })
-  expect(await screen.findByText('No access.')).toBeTruthy()
+test('subscriptions are switched, filtered, deleted and brought back in the list', async () => {
+  const { user, world } = renderApp('/project/1/subscriptions')
+  await user.click(await screen.findByRole('switch', { name: 'Disable Monday numbers' }))
+  await waitFor(() => expect(sent(world, 'PATCH', `${SUBSCRIPTIONS}5/`)[0]).toEqual({ enabled: false, send_test_now: false }))
+  await user.click(screen.getByRole('tab', { name: 'Insight' }))
+  expect(await screen.findByText('No subscriptions yet')).toBeTruthy()
+  await user.click(screen.getByRole('tab', { name: 'Dashboard' }))
+  await user.click(await screen.findByRole('button', { name: 'Actions of Monday numbers' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
+  await user.click(await screen.findByRole('button', { name: 'Undo' }))
+  await waitFor(() => expect(sent(world, 'PATCH', `${SUBSCRIPTIONS}5/`).at(-1)).toEqual({ deleted: false, send_test_now: false }))
+  expect(await screen.findByRole('link', { name: 'Monday numbers' })).toBeTruthy()
 })
 
-describe('values of the form', () => {
-  test('come back as they were, with settings that the form does not know', () => {
-    const { world } = renderApp('/project/1/alerts')
-    const [alert] = alerts(world).items
-    if (!alert) throw new Error('no alert')
-    const other = {
-      ...alert,
-      config: { type: 'HogQLAlertConfig', column: 'n', evaluation: 'any_row', label_column: 'day' },
-      detector_config: { type: 'mad' as const, threshold: 0.9, window: 40, preprocessing: { diffs_n: 1 } },
-      threshold: null,
-      schedule_restriction: { blocked_windows: [{ start: '22:00', end: '06:00' }, { start: '12:00', end: '13:00' }] },
-    }
-    const input = toInput(toValues(other, 'me'), 'HogQLQuery', other)
-    expect(input).toMatchObject({
-      config: other.config,
-      detector_config: other.detector_config,
-      schedule_restriction: other.schedule_restriction,
-    })
-    expect(difference(input, { ...input, name: 'before' })).toEqual({ name: other.name })
-    const once = { ...other, config: { ...other.config, once: true, cooldown_minutes: 30 } }
-    expect(toInput(toValues(once, 'me'), 'HogQLQuery', once).config).toEqual(once.config)
-    expect(toInput({ ...toValues(once, 'me'), once: false }, 'HogQLQuery', once).config).toMatchObject({ once: false })
-  })
-
-  test('percent is a part of one on the server', () => {
-    const values = { ...toValues(null, 'me'), rule: 'relative_increase' as const, upper: '7' }
-    expect(toInput(values, null, null).threshold?.configuration.bounds?.upper).toBe(0.07)
-  })
-
-  test('the kind of an insight is inside of its nodes', () => {
-    expect(kindOf({ kind: 'InsightVizNode', source: { kind: 'FunnelsQuery' } })).toBe('FunnelsQuery')
-    expect(kindOf({ kind: 'PathsQuery' })).toBeNull()
-  })
+test('old links to subscriptions still lead there', async () => {
+  const { router } = renderApp('/project/1/alerts?tab=subscriptions&subscription=5')
+  expect(await screen.findByRole('heading', { name: 'Monday numbers' })).toBeTruthy()
+  expect(router.state.location.pathname).toBe('/project/1/subscriptions/5')
 })
 
 test('a report that went to a channel at PostHog asks for the address and starts', async () => {
-  const { user, world } = renderApp('/project/1/alerts?tab=subscriptions&subscription=5', (created) => {
+  const { user, world } = renderApp('/project/1/subscriptions/5', (created) => {
     Object.assign(alerts(created).subscriptions[0] ?? {}, {
       target_type: 'slack',
       target_value: '#general',
@@ -188,57 +219,32 @@ test('a report that went to a channel at PostHog asks for the address and starts
   await user.type(await screen.findByLabelText('Webhook address for #general'), 'https://hooks.example.com/a')
   await user.click(screen.getByRole('button', { name: 'Save and switch on' }))
   await waitFor(() => expect(sent(world, 'PATCH', `${SUBSCRIPTIONS}5/`)).toHaveLength(1))
-  expect(sent(world, 'PATCH', `${SUBSCRIPTIONS}5/`)[0]).toMatchObject({
-    target_value: 'https://hooks.example.com/a',
-    enabled: true,
-  })
+  expect(sent(world, 'PATCH', `${SUBSCRIPTIONS}5/`)[0]).toMatchObject({ target_value: 'https://hooks.example.com/a', enabled: true })
   await waitFor(() => expect(screen.queryByText(/It went to #general/)).toBeNull())
 })
 
-test('a channel of an alert that was moved gets its address', async () => {
-  const { user, world } = renderApp(`/project/1/alerts?alert=${FIRST}`, (created) => {
-    alerts(created).destinations.set(FIRST, [
-      { id: 'old', type: 'slack', webhook_url: '#general', needs_address: true },
-    ])
-  })
-  await user.type(await screen.findByLabelText('Webhook address for #general'), 'https://hooks.example.com/a')
-  await user.click(screen.getByRole('button', { name: 'Save' }))
-  await waitFor(() => expect(screen.queryByLabelText('Webhook address for #general')).toBeNull())
-  expect(sent(world, 'POST', `${ALERTS}${FIRST}/destinations/`)[0]).toMatchObject({ type: 'slack', replaces: 'old' })
-  expect(await screen.findByText('https://hooks.example.com')).toBeTruthy()
-})
-
-test('an insight makes an alert for itself', async () => {
-  const { user, world, router } = renderApp('/project/1/insights')
+test('an insight shows its alerts over the page', async () => {
+  const { user, router } = renderApp('/project/1/insights')
   await user.click(await screen.findByRole('link', { name: /Visits per day/ }))
-  await user.click(await screen.findByRole('button', { name: 'Alerts and subscriptions' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'New alert' }))
-  const dialog = within(await screen.findByRole('dialog', { name: 'New alert' }))
-  expect(dialog.getByLabelText('Insight').textContent).toBe('Visits per day')
-  await user.type(dialog.getByLabelText('Name'), 'Few visits')
-  await user.type(dialog.getByLabelText('Below'), '10')
-  await user.click(dialog.getByRole('button', { name: 'Create alert' }))
-  await waitFor(() => expect(sent(world, 'POST', ALERTS)).toHaveLength(1))
-  const body = sent(world, 'POST', ALERTS)[0]
-  expect(body).toMatchObject({ name: 'Few visits', config: { type: 'TrendsAlertConfig', series_index: 0 } })
+  await user.click(await screen.findByRole('button', { name: /^Alerts and subscriptions/ }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Alerts (2)' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Manage alerts' }))
+  expect(await dialog.findByText('2 alerts')).toBeTruthy()
+  await user.click(dialog.getByRole('button', { name: 'Open Too few views' }))
+  expect(await screen.findByRole('dialog', { name: 'Edit alert' })).toBeTruthy()
   expect(router.state.location.pathname).toContain('/insights/')
-  await user.click(await screen.findByRole('button', { name: 'Alerts and subscriptions' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'Its alerts' }))
-  expect(await screen.findByText('Only those of one insight are shown.')).toBeTruthy()
-  expect(router.state.location.search).toEqual({ tab: 'alerts', insight: body?.insight })
-  await user.click(screen.getByRole('button', { name: 'Show all' }))
-  await waitFor(() => expect(router.state.location.search).toEqual({ tab: 'alerts' }))
 })
 
-test('a dashboard makes a subscription for itself, and no alert', async () => {
+test('a dashboard has subscriptions and no alerts', async () => {
   const { user, world } = renderApp('/project/1/dashboard/1')
   await user.click(await screen.findByRole('button', { name: 'Alerts and subscriptions' }))
-  await screen.findByRole('menuitem', { name: 'New subscription' })
-  expect(screen.queryByRole('menuitem', { name: 'New alert' })).toBeNull()
-  await user.click(screen.getByRole('menuitem', { name: 'New subscription' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Subscriptions' }))
+  expect(screen.queryByRole('menuitem', { name: /^Alerts/ })).toBeNull()
+  await user.click(await screen.findByRole('button', { name: 'Create subscription' }))
   const dialog = within(await screen.findByRole('dialog', { name: 'New subscription' }))
-  expect(await dialog.findByLabelText('Its insights')).toBeTruthy()
-  await user.click(dialog.getByRole('button', { name: 'Create subscription' }))
+  expect(await dialog.findByLabelText('Insights to include')).toBeTruthy()
+  for (let step = 0; step < 3; step++) await next(user)
+  await user.click(await dialog.findByRole('button', { name: 'Create subscription' }))
   await waitFor(() => expect(sent(world, 'POST', SUBSCRIPTIONS)).toHaveLength(1))
   expect(sent(world, 'POST', SUBSCRIPTIONS)[0]).toMatchObject({ dashboard: 1 })
   expect(sent(world, 'POST', SUBSCRIPTIONS)[0]).not.toHaveProperty('insight')

@@ -1,7 +1,7 @@
 import { createRoute, lazyRouteComponent, notFound, redirect } from '@tanstack/react-router'
 
 import { projectRoute } from '@/app/routes'
-import { searchNumber, searchOneOf, searchText } from '@/lib/search'
+import { searchFlag, searchNumber, searchOneOf, searchText } from '@/lib/search'
 
 const ALERT_ORDERS = ['name', '-name', 'last_checked_at', '-last_checked_at', 'last_notified_at', '-last_notified_at'] as const
 export const SUBSCRIPTION_ORDERS = [
@@ -63,6 +63,8 @@ export interface SubscriptionsSearch {
   /** Only those of one insight or dashboard. */
   insight?: number | undefined
   dashboard?: number | undefined
+  /** Opens the form for a new one. */
+  create?: boolean | undefined
 }
 
 const subscriptions = createRoute({
@@ -76,6 +78,7 @@ const subscriptions = createRoute({
     order: searchOneOf(search.order, SUBSCRIPTION_ORDERS),
     insight: searchNumber(search.insight),
     dashboard: searchNumber(search.dashboard),
+    create: searchFlag(search.create),
   }),
   component: lazyRouteComponent(() => import('./subscriptions-page'), 'SubscriptionsPage'),
 })
@@ -93,7 +96,16 @@ const subscription = createRoute({
   component: lazyRouteComponent(() => import('./subscription-page'), 'SubscriptionPage'),
 })
 
-export const routes = [list, subscriptions, subscription] as const
+/** PostHog has the form for a new one behind an address of its own. */
+const newSubscription = createRoute({
+  getParentRoute: () => projectRoute,
+  path: 'subscriptions/new',
+  beforeLoad: ({ params }) => {
+    throw redirect({ to: '/project/$teamId/subscriptions', params, search: { create: true }, replace: true })
+  },
+})
+
+export const routes = [list, subscriptions, newSubscription, subscription] as const
 
 declare module '@/app/routes' {
   interface FeatureRoutes {

@@ -65,10 +65,12 @@ export function SubscriptionsPage() {
   const search = route.useSearch()
   const { tab = 'all', search: text = '', channel, created_by, insight, dashboard, order = 'next_delivery_date' } = search
   const navigate = route.useNavigate()
-  const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<Subscription | null>(null)
   const { toggle, test, remove, refresh } = useSubscriptionActions()
   const change = (next: Partial<SubscriptionsSearch>, replace = false) => void navigate({ search: { ...search, ...next }, replace })
+  // The dialog, which keeps people on the page, is only just closing.
+  const setCreating = (create: boolean) =>
+    void navigate({ search: { ...search, create: create || undefined }, replace: true, ignoreBlocker: true })
   useListMemory<SubscriptionsSearch>({
     key: 'subscriptions',
     search,
@@ -266,16 +268,20 @@ export function SubscriptionsPage() {
         onChange={(next) => change({ tab: next === 'all' ? undefined : next })}
         tabs={TABS.map((one) => ({ ...one, content: one.value === tab && list }))}
       />
-      {creating && (
+      {search.create === true && (
         <SubscriptionDialog
           subscription={null}
           onClose={() => setCreating(false)}
           onSaved={({ id }) => {
-            setCreating(false)
             void refresh()
             toast.success('Subscription created')
-            // The dialog, which keeps people on the page, is only just closing.
-            void navigate({ to: '/project/$teamId/subscriptions/$subscriptionId', params: { teamId, subscriptionId: id }, ignoreBlocker: true })
+            void navigate({
+              to: '/project/$teamId/subscriptions/$subscriptionId',
+              params: { teamId, subscriptionId: id },
+              // Back leads to the list without the form.
+              replace: true,
+              ignoreBlocker: true,
+            })
           }}
         />
       )}
