@@ -1,6 +1,9 @@
 # Report on v0.1.1
 
-**v0.1.1 is commit `f542c19f`, built and tested on 24 December 2026.** This page says what is new since v0.1.0, what was tested on it, and what is not known. What the program does, its
+**v0.1.1 is commit `d8dbd528`, of 24 December 2026. Its two images were built from `f542c19f`.** Between the two only `deploy/compose.yml` differs: how Traefik holds requests while the app
+is away. Unless a line says otherwise, the tests ran with the file of `f542c19f`.
+
+This page says what is new since v0.1.0, what was tested on it, and what is not known. What the program does, its
 differences from PostHog, and older tests are in the [report on v0.1.0](release-v0.1.0.md). All data in the tests was made up. **OPEN** marks what is still missing.
 
 ## Is it ready for a move?
@@ -9,10 +12,11 @@ differences from PostHog, and older tests are in the [report on v0.1.0](release-
 
 **It is not yet ready to take over the address.** Before that, these must be done:
 
-- the tests of holding requests and of the switch of the address, passed with Traefik 3.6.7, the version on the server of the move. [By reading, v0.1.1 cannot do it there](#known-limits),
 - on the server of the move, a restore from a backup,
 - there too, a look at the address of the visitor and at the limits, behind the real tunnel,
 - and `migrate verify` on the real data, without differences that nobody can explain.
+
+It must also run with the `compose.yml` of `d8dbd528`. With that of `f542c19f`, the switch of the address does nothing if Traefik is older than 3.7.
 
 The pause of 1.3 s in the [crash test](#what-failed) is no condition: no event was lost in either run, SDKs wait 10 s or longer for an answer to events, and it did not come again with the same
 disturbances. Its cause is not known, so it stays a [known point](#known-limits).
@@ -20,8 +24,8 @@ disturbances. Its cause is not known, so it stays a [known point](#known-limits)
 ## In short
 
 - In the tests that stopped programs, cut the power, filled disks or sent too much, no accepted event was lost or stored twice.
-- **Four suites did not pass:** the changes of persons were too slow at some moments, the crash run too in one of two runs, up to 34 of 5,000 requests were lost behind Traefik when the app was away for 4 seconds, and 2 of
-  1,841 server tests failed. A check of code style is red too. [Details](#what-failed).
+- **Three suites did not pass:** the changes of persons were too slow at some moments, the crash run too in one of two runs, and 2 of 1,841 server tests failed. A check of code
+  style is red too. A fourth, the holding of requests by Traefik, lost up to 34 of 5,000 and passes since `d8dbd528`. [Details](#what-failed).
 - A stranger can no longer hold up the events of others for minutes with many long properties. The price is that [some events of very large persons](#the-price) show less of the person.
 - The move was followed from the first command to the last, also with little memory, but **only with about 50 made-up events beside a stand-in for PostHog**. A move of real size was not tried.
 - It was installed on a real ARM server and passed its self-test there. **Not proven: restore on ARM, and a real Cloudflare Tunnel.**
@@ -34,6 +38,7 @@ disturbances. Its cause is not known, so it stays a [known point](#known-limits)
 | [Small mode](move-runbook.md#only-with-5-to-9-gb-small-mode) for a move with 5 to 9 GB of memory. Large AI events no longer need 2.2 GB (`54f52ae9`) | With made-up data. The copy never had to pause for memory, so that was not seen |
 | Events can be [left out of the move by name](move-runbook.md#only-if-you-want-to-leave-events-out) (`da5408e1`) | With made-up data |
 | Domains without HTTPS in Dokploy, and the address of a visitor [behind a Cloudflare Tunnel](install.md#behind-a-cloudflare-tunnel) (`34a9ad0b`) | In a real Dokploy, with nginx in the place of Cloudflare's program. Not with a real tunnel |
+| Traefik holds more requests of one address while the app is away, 1,500 in place of 500, and older versions of Traefik work too, from 3.6 on (`d8dbd528`) | Yes, with 3.6.7 and 3.8.0 |
 
 The migrations of the databases are the same as in v0.1.0.
 
@@ -48,9 +53,9 @@ let an event through that it should stop.** The persons themselves are complete,
 
 | Suite | What happened |
 |---|---|
-| Kills, power cuts, full and dying disks, databases away: 30 disturbances, run twice | **Failed on time in the first run, passed in the second.** While only ClickHouse was away, 15 requests with events or recordings took over 1 s in the first run, the longest 1.3 s. In the second the slowest took 0.45 s. The cause is not proven; the disk of the first machine was busy. The data was complete in both: 498,300 of 498,300 events, none doubled, no differences, and the 250 recordings that were played were whole. All was visible after 74 and 104 s. It was 21 s in v0.1.0, with other disturbances at the end, and 101 s on `1107cf16`. So it is not known if this got slower |
+| Kills, power cuts, full and dying disks, databases away: 30 disturbances, run twice | **Failed on time in the first run, passed in the second.** While only ClickHouse was away, 15 requests with events or recordings took over 1 s in the first run, the longest 1.3 s. In the second the slowest took 0.45 s. The cause is probably a slow disk of the test machine, which is not proven: in the second run, at another moment, one slow write to the disk held up requests for 0.9 s, as reported. The data was complete in both: 498,300 of 498,300 events, none doubled, no differences, and the 250 recordings that were played were whole. All was visible after 74 and 104 s; why it takes that long is open. The 21 s of v0.1.0 cannot be compared: its server had about 85 s more after the load before the check began. On `1107cf16` it was 101 s |
 | Changes of persons under load, with 1 million persons and 1 million events | **Failed on time**, see [Limits](#known-limits). No event was refused. Of 81,900 accepted events 59 are not there. By their ids all belong to persons that were deleted after these events were sent, so none counts as lost |
-| Requests that Traefik holds while the app is away | **Failed twice: a real loss.** One address sent 500 requests a second while the app was away for 4 s. After 4 tries each, **1 of 5,000 was lost in one run and 34 in another**, all refused with 503. With 1 s away none was, in both runs. Most likely the cause is the limit of 500 for one address in the settings for Traefik. It is not new, and a change is planned for v0.1.2. The second run also showed that nothing is sent to the app twice, and that Traefik goes on with 9 addresses that hold 600 slow connections each: requests of others then took up to 4.6 s. A run between the two stopped early, since Traefik had another certificate after a restart. That was very likely a fault of the test, which is not proven; it did not come again |
+| Requests that Traefik holds while the app is away, with the `compose.yml` of `f542c19f` | **Failed twice: a real loss.** One address sent 500 requests a second while the app was away for 4 s. After 4 tries each, **1 of 5,000 was lost in one run and 34 in another**, all refused with 503. A run between the two stopped early, since Traefik had another certificate after a restart. That was very likely a fault of the test, which is not proven; it did not come again. **With `d8dbd528` it passes**, see below. v0.1.0 has the old settings |
 | Server tests | **1,841 ran, 1,839 passed.** `random::queries`: an empty filter in a saved insight was moved without a note. Reported as harmless, since our queries skip it. `a_day_later_nothing_is_left_of_a_project_and_all_of_the_one_beside_it`: very likely a fault of the test, by reading. A changed form of it passed. With the fixes both pass, on a later commit. The 132 tests of `ingest` ran with a corrected test file (`79f3936d`), since the one of this commit did not compile |
 | Check of code style (clippy) | **Red**, for one line in the program for the move. It says nothing about how it works |
 | The check of the scripts for install | Could not run at first, since a tool was missing on the machine. Passed when repeated |
@@ -76,6 +81,8 @@ The fixes for the empty filter, the style and the test of the deleted project ar
 | Update from v0.1.0 under load, and back | 20 and 28 s on a slow machine, with 888 and 1,824 events, none lost or doubled |
 | A real Dokploy with HTTPS: deployment, restarts, a crash, backup, restore, another version and back | 14 of 14, SDKs lost nothing |
 | A real Dokploy without HTTPS, as behind a tunnel | 3 of 3. Who goes around the tunnel could not make up an address |
+| Requests that Traefik holds while the app is away, with `d8dbd528`, with Traefik 3.6.7 and 3.8.0 | Passed. At 500 requests a second from one address, **0 of 5,000 were lost** with the app away for 1 s, three times for 4 s, and for 8 s. Nothing was sent to the app twice. Without an app, a request is given up after 9 to 11 s. A few addresses with many slow connections do not stop others. Nine with 600 each do slow them, up to 7.8 s with 3.6.7 and 2.7 s with 3.8.0, and Traefik 3.6.7 then used all the 1,024 MB that the test gave it |
+| A real Dokploy without HTTPS, with `d8dbd528` and Traefik 3.6.7 | Passed: the address moved to the app and back, also with the app away for 4 s, without a failed request |
 | The move runbook, all commands | Passed in the usual way, and in small mode without the early check and the way back. With about 50 made-up events, one of them a large AI event, beside a stand-in for PostHog |
 | The images | As reported: both start and pass their self-test, ARM under emulation |
 | A new installation on a real ARM server | As reported: healthy after a few seconds, self-test passed, 510 MB for the whole stack right after the start. It has no data yet |
@@ -94,6 +101,7 @@ Each turn was measured until about 95.5 % of its events were stored, so this com
 |---|---|
 | **Restore, update and load on ARM** | Never on a real ARM server. A restore passed under emulation, on `83b45b01` |
 | A real Cloudflare Tunnel | Never |
+| Dokploy with HTTPS, and a PostHog beside it, with the `compose.yml` of `d8dbd528` | Never. Dokploy with HTTPS passed with that of `f542c19f` |
 | The move beside a real PostHog | Passed on `1107cf16`. The program for the move changed after that |
 | A long copy, and a copy that pauses for lack of memory in small mode | Never |
 | Attacks: rights of others, bad input to all routes, many requests at once, strangers | On v0.1.0: passed. For 14 routes it is not proven that they refuse others |
@@ -115,12 +123,8 @@ Those of [v0.1.0](release-v0.1.0.md#known-limits) stay, apart from the delay by 
 tried, one call of eight each: setting a property and splitting. The others took 7 to 40 ms. Deleting 1,000 at once took 2.8 and 4.0 s. Most likely they wait for a batch of
 events that reads its persons from the disk; the logs fit this, but do not prove it. Projects whose persons fit into the memory of Postgres should not see it, which was not measured.
 
-**A sender with very many requests can lose some during a long restart.** See [What failed](#what-failed): 500 requests a second from one address, and an app that is away for 4 s, lost up to 0.7 % of them. An ordinary restart takes about
-a second, and lost nothing in the same test.
-
-**Holding requests with `TRAEFIK_HOST` needs Traefik 3.8,** the only version it was tried with. By reading, 3.6 does not know one of the settings and then ignores all of them: updates and restarts
-lose events, and the switch of the address in step 6b of the [move](move-runbook.md) changes nothing. The app itself stays reachable at its own domain. A new Dokploy can still have an older Traefik, so look:
-`docker ps --format '{{.Image}}' | grep traefik`.
+**What Traefik holds has an end.** While the app is away, 4,000 requests can wait, at most 1,500 of one address, for about 10 s. So three addresses can use up all places, and others then get a 503.
+Before `d8dbd528` it took eight, but a single busy sender lost events. If the app is away for about 9 s or more, requests can be lost, and if the DNS of the server does not answer, one can wait for minutes: both by calculation. An older Traefik than 3.6 was not tried.
 
 **Over IPv6, one sender can use up what Traefik holds for the app.** By reading its source, Traefik counts each IPv6 address for itself, and one machine often has many. Others then get a 503 until it stops.
 The same is so behind a Cloudflare Tunnel. Without a tunnel it helps to close IPv6 in the firewall of the provider. Not tried.
@@ -138,11 +142,10 @@ The same is so behind a Cloudflare Tunnel. Without a tunnel it helps to close IP
 | `analytics-amd64.tar.gz` | 109,847,833 bytes | `9997de9da7fe9e05f2105df7038af6334c74d9e82c1106185dac647f35707144` |
 | `analytics-arm64.tar.gz` | 107,637,150 bytes | `411771e6c0672f807f6d336fcc11bb1df3d8a325839820ca8b590e3af3603d49` |
 
-The source is the branch `release-v0.1.1`. There is no tag. Install as in [install.md](install.md).
+The source is the branch `release-v0.1.1`, at `d8dbd528`. There is no tag. Install as in [install.md](install.md) **on `master`**: the page in the branch still has the names of v0.1.0. The images
+say `f542c19f` when asked for their commit.
 
 ## Still open
 
-- [ ] **OPEN** The four conditions of [Is it ready for a move?](#is-it-ready-for-a-move). [This page](first-look.md) tries a backup and a restore, and
+- [ ] **OPEN** The three conditions of [Is it ready for a move?](#is-it-ready-for-a-move). [This page](first-look.md) tries a backup and a restore, and
       [operations.md](operations.md#behind-a-cloudflare-tunnel) says how to look at the address behind a tunnel
-- [ ] **OPEN** The holding of requests with an older Traefik, and without the loss at 500 requests a second
-- [ ] **OPEN** The final number of hours of rented test machines
