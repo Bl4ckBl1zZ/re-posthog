@@ -5,13 +5,13 @@ import type { Alert } from './api'
 
 const STATES: Record<Alert['state'], { label: string; tone?: Tone }> = {
   Firing: { label: 'Firing', tone: 'danger' },
-  'Not firing': { label: 'All well', tone: 'success' },
-  Errored: { label: 'Broken', tone: 'warning' },
+  'Not firing': { label: 'Not firing', tone: 'success' },
+  Errored: { label: 'Errored', tone: 'danger' },
   Snoozed: { label: 'Snoozed', tone: 'info' },
 }
 
 export function StateBadge({ state, enabled = true }: { state: Alert['state']; enabled?: boolean }) {
-  if (!enabled) return <Badge>Off</Badge>
+  if (!enabled) return <Badge>Disabled</Badge>
   const { label, tone } = STATES[state]
   return <Badge {...(tone && { tone })}>{label}</Badge>
 }

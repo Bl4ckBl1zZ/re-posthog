@@ -16,14 +16,15 @@ export type AlertState = 'Firing' | 'Not firing' | 'Errored' | 'Snoozed'
 export type Condition = 'absolute_value' | 'relative_increase' | 'relative_decrease'
 
 export const INTERVALS = [
-  { value: 'real_time', label: 'Every 2 minutes' },
-  { value: 'every_15_minutes', label: 'Every 15 minutes' },
-  { value: 'hourly', label: 'Every hour' },
-  { value: 'daily', label: 'Every day' },
-  { value: 'weekly', label: 'Every week' },
-  { value: 'monthly', label: 'Every month' },
+  { value: 'real_time', label: 'Real time', phrase: '2 minutes', minutes: 2 },
+  { value: 'every_15_minutes', label: 'Every 15 minutes', phrase: '15 minutes', minutes: 15 },
+  { value: 'hourly', label: 'Hourly', phrase: 'hour', minutes: 60 },
+  { value: 'daily', label: 'Daily', phrase: 'day', minutes: 1440 },
+  { value: 'weekly', label: 'Weekly', phrase: 'week', minutes: 10_080 },
+  { value: 'monthly', label: 'Monthly', phrase: 'month', minutes: 43_200 },
 ] as const
 export type CheckInterval = (typeof INTERVALS)[number]['value']
+export const intervalOf = (value: CheckInterval) => INTERVALS.find((one) => one.value === value) ?? INTERVALS[3]
 
 export type DetectorKind = 'zscore' | 'mad' | 'iqr'
 
@@ -35,6 +36,9 @@ export interface Detector {
   type: DetectorKind
   threshold?: number | null
   window?: number | null
+  /** Of `iqr`: how many ranges away from the usual values is still usual. */
+  multiplier?: number | null
+  preprocessing?: { diffs_n?: number | undefined; smooth_n?: number | undefined } | null
 }
 
 /** Settings that depend on the kind of insight, in PostHog's format. Unknown ones are kept. */
@@ -56,6 +60,15 @@ export interface AlertInput {
   schedule_restriction: { blocked_windows: { start: string; end: string }[] } | null
   skip_weekend: boolean
   enabled: boolean
+  /** Complete periods that are left out, as their data can come late. */
+  evaluation_delay_intervals?: number
+  /** Only with a new one: chats and webhooks that it tells from the start. */
+  destinations?: NewDestination[]
+}
+
+export interface NewDestination {
+  type: DestinationType
+  webhook_url: string
 }
 
 export interface Delivery {
@@ -73,11 +86,14 @@ export interface AlertCheck {
   calculated_value: number | null
   state: AlertState
   error: { message?: string } | null
-  triggered_metadata: { breaches?: string[] } | null
+  /** The last one is that of the value that was judged. */
+  anomaly_scores?: number[] | null
+  targets_notified?: boolean
+  triggered_metadata: { breaches?: string[]; breaching_rows?: { label: string; value: number }[]; breaching_row_count?: number } | null
   deliveries: Delivery[]
 }
 
-export interface Alert extends Omit<AlertInput, 'insight' | 'subscribed_users'> {
+export interface Alert extends Omit<AlertInput, 'insight' | 'subscribed_users' | 'destinations'> {
   id: string
   insight: { id: number; short_id: string; name: string; import_loss?: ImportLoss }
   insight_display_name: string
@@ -126,6 +142,46 @@ export const alertQuery = (teamId: number, id: string) =>
     refetchInterval: 60_000,
   })
 
+/** All of one insight, for its button, its dialog and the lines in its chart. */
+export const insightAlertsQuery = (teamId: number, insight: number) =>
+  queryOptions({
+    queryKey: [...alertsKey(teamId), 'insight', insight],
+    queryFn: async ({ signal }) => (await request<Page<Alert>>('GET', alertsPath(teamId), { query: { insight, limit: 100 }, signal })).results,
+    staleTime: 60_000,
+  })
+
+/** The insight itself, by its number. */
+export const watchedInsightQuery = (teamId: number, id: number) =>
+  queryOptions({
+    queryKey: ['insights', teamId, 'watched', id],
+    queryFn: ({ signal }) => request<Source & { short_id: string }>('GET', projectPath(teamId, `insights/${id}/`), { signal }),
+  })
+
+export interface SimulationInput {
+  insight: number
+  detector_config: Detector
+  series_index?: number
+  date_from?: string
+}
+interface SimulatedSeries {
+  data: number[]
+  dates: string[]
+  /** `null` where there are not enough values before. */
+  scores: (number | null)[]
+  triggered_indices: number[]
+  triggered_dates: string[]
+  total_points: number
+  anomaly_count: number
+}
+export interface Simulation extends SimulatedSeries {
+  interval: string | null
+  /** Each value by itself, if the insight has a breakdown. */
+  breakdown_results: (SimulatedSeries & { label: string })[] | null
+}
+/** What these settings would have found in the past. Saves nothing. */
+export const simulateAlert = (teamId: number, body: SimulationInput) =>
+  request<Simulation>('POST', projectPath(teamId, 'alerts/simulate/'), { body })
+
 export const createAlert = (teamId: number, body: AlertInput) => request<Alert>('POST', alertsPath(teamId), { body })
 /** `snoozed_until` is a time or a length such as `2h`. Null ends it. */
 export const updateAlert = (teamId: number, id: string, body: Partial<AlertInput> & { snoozed_until?: string | null }) =>
@@ -142,7 +198,7 @@ export const destinationsQuery = (teamId: number, id: string) =>
 export const addDestination = (
   teamId: number,
   id: string,
-  body: { type: DestinationType; webhook_url: string; replaces?: string },
+  body: NewDestination & { replaces?: string },
 ) =>
   request<unknown>('POST', alertPath(teamId, id, 'destinations/'), { body })
 export const removeDestination = (teamId: number, id: string, destination: string) =>
