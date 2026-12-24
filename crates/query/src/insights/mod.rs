@@ -3,6 +3,7 @@
 //! The database counts, and this code fills in the days without events, names the
 //! series and calculates with them.
 
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use app_core::error::ApiError;
@@ -53,6 +54,8 @@ pub(crate) struct Insight<'a> {
     pub target: &'a Target,
     /// How old a result may be, if it does not follow from the range.
     max_age: Option<Duration>,
+    /// The HogQL of what was asked, if somebody wants to read it.
+    written: Option<Mutex<Vec<String>>>,
 }
 
 fn bad(message: impl Into<String>) -> ApiError {
@@ -138,6 +141,46 @@ impl<'a> Insight<'a> {
             engine,
             target,
             max_age,
+            written: None,
+        }
+    }
+
+    /// The HogQL that an insight asks for: one text for each query, and `results` has them. The
+    /// queries run as well, since the later ones can depend on what the first ones have found.
+    pub async fn as_sql(
+        engine: &'a Engine,
+        target: &'a Target,
+        node: &Value,
+    ) -> Result<QueryResponse, ApiError> {
+        let mut insight = Self::new(engine, target, None);
+        insight.written = Some(Mutex::default());
+        let mut answer = match node["kind"].as_str().unwrap_or_default() {
+            "TrendsQuery" => insight.trends(node).await,
+            "FunnelsQuery" => insight.funnels(node).await,
+            "RetentionQuery" => insight.retention(node).await,
+            "PathsQuery" => insight.paths(node).await,
+            "LifecycleQuery" => insight.lifecycle(node).await,
+            "StickinessQuery" => insight.stickiness(node).await,
+            kind => Err(bad(format!("Queries of kind `{kind}` have no SQL."))),
+        }?;
+        let written = insight.written.take().unwrap_or_default();
+        let written = written.into_inner().unwrap_or_else(PoisonError::into_inner);
+        answer.results = written.into();
+        answer.has_more = false;
+        answer.columns = None;
+        answer.types = None;
+        answer.more = Map::new();
+        Ok(answer)
+    }
+
+    fn write(&self, query: &Query) {
+        if let Some(written) = &self.written {
+            let text = query.to_string();
+            let mut written = written.lock().unwrap_or_else(PoisonError::into_inner);
+            // Both periods of a comparison can ask for the same values of a breakdown.
+            if !written.contains(&text) {
+                written.push(text);
+            }
         }
     }
 
@@ -153,6 +196,11 @@ impl<'a> Insight<'a> {
     }
 
     pub async fn run(&self, query: &Query, age: Duration) -> Result<Answer, ApiError> {
+        self.write(query);
+        self.ask(query, age).await
+    }
+
+    async fn ask(&self, query: &Query, age: Duration) -> Result<Answer, ApiError> {
         let run = Run {
             options: Options {
                 default_limit: MAX_ROWS,
@@ -187,6 +235,7 @@ impl<'a> Insight<'a> {
     where
         S: Default + Serialize + DeserializeOwned + Send,
     {
+        self.write(query);
         let rows = u32::MAX.into();
         let run = Run {
             options: Options {
@@ -245,7 +294,8 @@ impl<'a> Insight<'a> {
             if !which.is_empty() {
                 query = query.filter(or(which));
             }
-            let answer = self.run(&query.build(), Duration::from_secs(3600)).await?;
+            // Only finds the first day, so nobody wants to read it.
+            let answer = self.ask(&query.build(), Duration::from_secs(3600)).await?;
             let time = answer
                 .rows
                 .rows

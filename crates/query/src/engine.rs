@@ -1328,6 +1328,11 @@ impl QueryEngine for Engine {
                 insight.actors_options(&node).await
             }
             "FunnelsQuery" => insight.funnels(&laid_over(node, &request)?).await,
+            // Not in PostHog's formats: the texts to go on with in the SQL editor.
+            "InsightSqlQuery" => {
+                let source = laid_over(unwrap(&node["source"]), &request)?;
+                Insight::as_sql(self, &target, &source).await
+            }
             "FunnelCorrelationQuery" => insight.correlation(&laid_under(node, &request)?).await,
             "HogQLQuery" => self.hogql(&target, node, &request).await,
             "EventsQuery" => self.events(&target, node).await,

@@ -1,8 +1,9 @@
 import type { QueryNode } from '@/api/query'
 import { isComplete, type PropertyFilter } from '@/components/property-filter/filter'
 import { completeGroups, type FilterGroup, toGroups } from '@/components/property-filter/groups'
-import type { BreakdownFilter } from '@/components/series/breakdown'
-import { completeSeries, isEditableSeries, isMeasured, isSeriesComplete, seriesName, type SeriesNode, withMath } from '@/components/series/series'
+import { type BreakdownFilter, breakdownsOf, cohortsOf, withBreakdowns } from '@/components/series/breakdown'
+import { completeSeries, entityName, isEditableSeries, isMeasured, isSeriesComplete, seriesName, type SeriesNode, withMath } from '@/components/series/series'
+import { eventLabel } from '@/lib/labels'
 
 /**
  * Queries of insights, in the format in which PostHog stores them. Everything that this app does not
@@ -10,7 +11,7 @@ import { completeSeries, isEditableSeries, isMeasured, isSeriesComplete, seriesN
  */
 export const KINDS = [
   { kind: 'TrendsQuery', type: 'TRENDS', label: 'Trends', hint: 'How often something happens over time.' },
-  { kind: 'FunnelsQuery', type: 'FUNNELS', label: 'Funnel', hint: 'How many people get from step to step.' },
+  { kind: 'FunnelsQuery', type: 'FUNNELS', label: 'Funnels', hint: 'How many people get from step to step.' },
   { kind: 'RetentionQuery', type: 'RETENTION', label: 'Retention', hint: 'How many people come back.' },
   { kind: 'PathsQuery', type: 'PATHS', label: 'Paths', hint: 'The ways that people take through pages and events.' },
   { kind: 'StickinessQuery', type: 'STICKINESS', label: 'Stickiness', hint: 'On how many days people do something.' },
@@ -41,12 +42,16 @@ export interface DrawnFilter {
   chartStyle?: { curve?: string | undefined; [key: string]: unknown } | null | undefined
 }
 
+/** The part of the node around the query that has the total of a pie. */
+export const PIE_OPTIONS = 'ActionsPie'
+
 export const LEGEND_PLACES = ['top', 'bottom', 'left', 'right'] as const
 
 /** What a chart gets of these. PostHog only looks at the place of a legend that is switched on. */
 export function drawnLike({ showLegend, legendPosition, chartStyle }: DrawnFilter) {
   const place = LEGEND_PLACES.find((one) => one === legendPosition)
-  return { smooth: chartStyle?.curve === 'smooth', ...(showLegend === true && place && { legendPosition: place }) }
+  // PostHog draws curves unless somebody chose straight lines.
+  return { smooth: chartStyle?.curve !== 'linear', ...(showLegend === true && place && { legendPosition: place }) }
 }
 
 export interface TrendsFilter extends DrawnFilter {
@@ -55,6 +60,15 @@ export interface TrendsFilter extends DrawnFilter {
   formulas?: string[] | undefined
   formulaNodes?: FormulaNode[] | undefined
   smoothingIntervals?: number | undefined
+  /** `markers`, `lines` or `hover`. */
+  annotationsStyle?: string | undefined
+  /** What the table below sums up: `total`, `average` or `median`. */
+  detailedResultsAggregationType?: string | undefined
+  /** Names of the slices of a pie. */
+  showLabelsOnSeries?: boolean | undefined
+  /** The values of a breakdown on top of each other in a ranking. */
+  stackBreakdownValues?: boolean | undefined
+  excludeBoxPlotOutliers?: boolean | undefined
   aggregationAxisFormat?: string | undefined
   aggregationAxisPrefix?: string | undefined
   aggregationAxisPostfix?: string | undefined
@@ -118,6 +132,10 @@ export interface FunnelsFilter extends DrawnFilter {
   breakdownSorting?: string | null | undefined
   showValuesOnSeries?: boolean | undefined
   showTrendLines?: boolean | undefined
+  /** Values of the breakdown that are hidden, by their name. */
+  hiddenLegendBreakdowns?: string[] | undefined
+  /** Leaves out periods in which people can still convert. */
+  hideIncompleteConversionWindowPeriods?: boolean | undefined
   [key: string]: unknown
 }
 
@@ -166,6 +184,9 @@ export interface PathsFilter {
   endPoint?: string | undefined
   stepLimit?: number | undefined
   edgeLimit?: number | undefined
+  /** Ways of fewer or of more people are left out. */
+  minEdgeWeight?: number | undefined
+  maxEdgeWeight?: number | undefined
   excludeEvents?: string[] | undefined
   pathGroupings?: string[] | undefined
   pathsHogQLExpression?: string | undefined
@@ -192,11 +213,28 @@ export interface StickinessFilter extends DrawnFilter {
   display?: string | undefined
   computedAs?: string | undefined
   stickinessCriteria?: { operator: string; value: number } | undefined
+  showValuesOnSeries?: boolean | undefined
+  showMultipleYAxes?: boolean | undefined
   [key: string]: unknown
 }
 
 export interface LifecycleFilter extends DrawnFilter {
+  showValuesOnSeries?: boolean | undefined
+  showPercentagesOnSeries?: boolean | undefined
+  /** Default true. */
+  stacked?: boolean | undefined
   toggledLifecycles?: string[] | undefined
+  [key: string]: unknown
+}
+
+export interface InsightDates {
+  date_from?: string | null | undefined
+  date_to?: string | null | undefined
+  /** Exactly from and to these times, instead of whole days. */
+  explicitDate?: boolean | null | undefined
+  excludeIncompletePeriods?: boolean | null | undefined
+  /** 1 is Monday. Without it, all count. */
+  daysOfWeek?: number[] | null | undefined
   [key: string]: unknown
 }
 
@@ -204,7 +242,7 @@ export interface InsightQuery extends QueryNode {
   kind: InsightKind
   series?: SeriesNode[] | undefined
   interval?: QueryInterval | undefined
-  dateRange?: { date_from?: string | null | undefined; date_to?: string | null | undefined } | null | undefined
+  dateRange?: InsightDates | null | undefined
   properties?: PropertyFilter[] | { type?: 'AND' | 'OR'; values?: (PropertyFilter | FilterGroup)[] } | null | undefined
   filterTestAccounts?: boolean | undefined
   aggregation_group_type_index?: number | null | undefined
@@ -272,16 +310,22 @@ export function typeOf(stored: QueryNode | null): InsightType {
 export const typeLabel = (type: InsightType): string =>
   type === 'SQL' ? 'SQL' : (KINDS.find((item) => item.type === type)?.label ?? 'Other')
 
-const PAGEVIEW: SeriesNode = { kind: 'EventsNode', event: '$pageview', name: '$pageview' }
+/** The usual event of a project: a visit to a page, or to a screen of an app. `null` is any event. */
+export type UsualEvent = '$pageview' | '$screen' | null
+
+const nodeOf = (event: UsualEvent): SeriesNode => ({ kind: 'EventsNode', event, name: event ?? 'All events' })
 const VISIT: RetentionEntity = { id: '$pageview', name: '$pageview', type: 'events' }
 
 /** What a new insight starts with. `withoutTests` is the usual of the project. */
-export const newQuery = (kind: InsightKind, withoutTests: boolean): InsightQuery => ({
-  ...defaultQuery(kind),
+export const newQuery = (kind: InsightKind, withoutTests: boolean, event: UsualEvent = '$pageview'): InsightQuery => ({
+  ...defaultQuery(kind, event),
   ...(withoutTests && { filterTestAccounts: true }),
 })
 
-export function defaultQuery(kind: InsightKind): InsightQuery {
+/** Without dates it is the last 7 days, as in PostHog. */
+export function defaultQuery(kind: InsightKind, event: UsualEvent = '$pageview'): InsightQuery {
+  const PAGEVIEW = nodeOf(event)
+  const VISIT: RetentionEntity = { id: event, name: event ?? 'All events', type: 'events' }
   switch (kind) {
     case 'TrendsQuery':
       return { kind, series: [PAGEVIEW], interval: 'day', dateRange: { date_from: '-7d' }, trendsFilter: { display: 'ActionsLineGraph' } }
@@ -300,34 +344,88 @@ export function defaultQuery(kind: InsightKind): InsightQuery {
         },
       }
     case 'PathsQuery':
-      return { kind, dateRange: { date_from: '-7d' }, pathsFilter: { includeEventTypes: ['$pageview'], stepLimit: 5, edgeLimit: 50 } }
+      return { kind, dateRange: { date_from: '-7d' }, pathsFilter: { includeEventTypes: [event ?? 'custom_event'], stepLimit: 5, edgeLimit: 50, pathReplacements: true, showFullUrls: true } }
     case 'StickinessQuery':
-      return { kind, series: [{ ...PAGEVIEW, math: 'dau' }], interval: 'day', dateRange: { date_from: '-30d' }, stickinessFilter: {} }
+      return { kind, series: [{ ...PAGEVIEW, math: 'dau' }], interval: 'day', stickinessFilter: {} }
     case 'LifecycleQuery':
-      return { kind, series: [PAGEVIEW], interval: 'day', dateRange: { date_from: '-30d' }, lifecycleFilter: {} }
+      return { kind, series: [PAGEVIEW], interval: 'day', lifecycleFilter: {} }
   }
 }
 
-/** Another kind of insight with the events, dates and filters of this one. */
-export function switchKind(query: InsightQuery, kind: InsightKind): InsightQuery {
-  const next = defaultQuery(kind)
-  for (const key of ['dateRange', 'properties', 'filterTestAccounts', 'samplingFactor'] as const) {
+/** Looks that several kinds have. */
+const SHARED_LOOKS = ['showLegend', 'legendPosition', 'showValuesOnSeries', 'chartStyle', 'goalLines', 'showTrendLines'] as const
+const FILTER_OF: Record<InsightKind, 'trendsFilter' | 'funnelsFilter' | 'retentionFilter' | 'pathsFilter' | 'stickinessFilter' | 'lifecycleFilter'> = {
+  TrendsQuery: 'trendsFilter',
+  FunnelsQuery: 'funnelsFilter',
+  RetentionQuery: 'retentionFilter',
+  PathsQuery: 'pathsFilter',
+  StickinessQuery: 'stickinessFilter',
+  LifecycleQuery: 'lifecycleFilter',
+}
+const LOOKS_OF: Record<InsightKind, readonly (typeof SHARED_LOOKS)[number][]> = {
+  TrendsQuery: SHARED_LOOKS,
+  FunnelsQuery: SHARED_LOOKS,
+  RetentionQuery: ['goalLines', 'showTrendLines', 'chartStyle'],
+  PathsQuery: [],
+  StickinessQuery: ['showLegend', 'legendPosition', 'showValuesOnSeries', 'chartStyle'],
+  LifecycleQuery: ['showLegend', 'legendPosition', 'showValuesOnSeries'],
+}
+
+/** The breakdown as far as the kind has one: funnels and retention take one property, and retention only some. */
+function fitBreakdown(filter: BreakdownFilter | null | undefined, kind: InsightKind): BreakdownFilter | undefined {
+  if (!filter || !['TrendsQuery', 'FunnelsQuery', 'RetentionQuery'].includes(kind)) return undefined
+  if (kind === 'TrendsQuery') return filter
+  const one = cohortsOf(filter).length > 0 ? filter : withBreakdowns(filter, breakdownsOf(filter).slice(0, 1), true)
+  const type = one.breakdown_type ?? one.breakdowns?.[0]?.type ?? 'event'
+  return kind === 'FunnelsQuery' || type === 'event' || type === 'person' ? one : undefined
+}
+
+/**
+ * Another kind of insight with what both have: events, dates, filters, interval, breakdown, comparison, kind of
+ * group and looks. `before` is how that kind was when somebody left it, for all that this one does not have.
+ */
+export function switchKind(query: InsightQuery, kind: InsightKind, before?: InsightQuery): InsightQuery {
+  const next = before ? { ...before } : defaultQuery(kind)
+  for (const key of ['dateRange', 'properties', 'filterTestAccounts', 'samplingFactor', 'aggregation_group_type_index', 'dataColorTheme'] as const) {
     if (query[key] !== undefined) (next as QueryNode)[key] = query[key]
+    else if (before) delete (next as QueryNode)[key]
   }
+  const hasPeriods = kind !== 'RetentionQuery' && kind !== 'PathsQuery'
+  if (hasPeriods && query.interval) next.interval = query.interval === 'minute' && kind !== 'TrendsQuery' ? 'hour' : query.interval
+  const breakdown = fitBreakdown(query.breakdownFilter, kind)
+  if (breakdown && Object.keys(breakdown).length > 0) next.breakdownFilter = breakdown
+  if (query.compareFilter && ['TrendsQuery', 'FunnelsQuery', 'StickinessQuery'].includes(kind)) next.compareFilter = query.compareFilter
+  const from = (query[FILTER_OF[query.kind]] ?? {}) as Record<string, unknown>
+  const looks = LOOKS_OF[kind].filter((key) => LOOKS_OF[query.kind].includes(key) && from[key] !== undefined)
+  if (looks.length > 0) (next as QueryNode)[FILTER_OF[kind]] = { ...next[FILTER_OF[kind]], ...Object.fromEntries(looks.map((key) => [key, from[key]])) }
+  return withSeriesOf(query, next, before)
+}
+
+/** Paths have no series, so those of the kind before stay. */
+function withSeriesOf(query: InsightQuery, next: InsightQuery, before: InsightQuery | undefined): InsightQuery {
+  const { kind } = next
   const target = query.retentionFilter?.targetEntity
   const series = query.series ?? (target ? [seriesOfEntity(target)] : undefined)
   const [first] = series ?? []
   if (kind === 'RetentionQuery') {
     if (first && isEditableSeries(first)) {
       const entity = entityOfSeries(first)
-      next.retentionFilter = { ...next.retentionFilter, targetEntity: entity, returningEntity: entity }
+      const last = series?.at(-1)
+      const isNew = JSON.stringify(before?.retentionFilter?.targetEntity) !== JSON.stringify(entity)
+      // From a funnel: who did the first step, and came back to do the last one.
+      const returning = query.kind === 'FunnelsQuery' && last && isEditableSeries(last) ? entityOfSeries(last) : entity
+      if (isNew) next.retentionFilter = { ...next.retentionFilter, targetEntity: entity, returningEntity: returning }
     }
     return next
   }
   if (!series || !next.series) return next
+  // One event does not take the other steps away that a funnel had.
+  if (before?.series && series.length === 1 && before.series.length > 1 && sameEntity(series[0], before.series[0])) return next
   next.series = (kind === 'LifecycleQuery' ? series.slice(0, 1) : series).map((node) => fitMath(node, kind))
   return next
 }
+
+const sameEntity = (a: SeriesNode | undefined, b: SeriesNode | undefined) => a !== undefined && b !== undefined && entityName(a) === entityName(b)
 
 /** What is counted has other names in each kind. */
 function fitMath(node: SeriesNode, kind: InsightKind): SeriesNode {
@@ -353,22 +451,22 @@ export function entityOfSeries(node: SeriesNode): RetentionEntity {
 }
 
 export const DISPLAYS = [
-  { value: 'ActionsLineGraph', label: 'Lines', group: 'time' },
-  { value: 'ActionsAreaGraph', label: 'Areas', group: 'time' },
-  { value: 'ActionsBar', label: 'Stacked bars', group: 'time' },
-  { value: 'ActionsUnstackedBar', label: 'Bars side by side', group: 'time' },
-  { value: 'ActionsLineGraphCumulative', label: 'Running total', group: 'time' },
-  { value: 'BoldNumber', label: 'Number', group: 'total' },
-  { value: 'Metric', label: 'Number with trend', group: 'time' },
-  { value: 'ActionsBarValue', label: 'Ranking', group: 'total' },
-  { value: 'ActionsPie', label: 'Pie', group: 'total' },
-  { value: 'ActionsDonut', label: 'Ring', group: 'total' },
-  { value: 'ActionsTable', label: 'Table', group: 'total' },
-  { value: 'WorldMap', label: 'World map', group: 'total' },
-  { value: 'SlopeGraph', label: 'Start and end', group: 'time' },
-  { value: 'BoxPlot', label: 'Spread of a number', group: 'time' },
-  { value: 'CalendarHeatmap', label: 'Hours of the week', group: 'total' },
-  { value: 'TwoDimensionalHeatmap', label: 'Periods by series', group: 'time' },
+  { value: 'ActionsLineGraph', label: 'Line chart', group: 'time', hint: 'Changes over time as lines.' },
+  { value: 'ActionsLineGraphCumulative', label: 'Line chart (cumulative)', group: 'time', hint: 'What has added up so far.' },
+  { value: 'ActionsAreaGraph', label: 'Area chart', group: 'time', hint: 'Lines on top of each other, filled below.' },
+  { value: 'ActionsBar', label: 'Stacked bar chart', group: 'time', hint: 'One bar for each period, with the series on top of each other.' },
+  { value: 'ActionsUnstackedBar', label: 'Bar chart', group: 'time', hint: 'The series beside each other in each period.' },
+  { value: 'SlopeGraph', label: 'Slope chart', group: 'time', hint: 'Only the first and the last period.' },
+  { value: 'BoldNumber', label: 'Number', group: 'total', hint: 'One big number for the whole time.' },
+  { value: 'Metric', label: 'Metric', group: 'time', hint: 'A number with a small line of how it changed.' },
+  { value: 'ActionsPie', label: 'Pie chart', group: 'total', hint: 'Parts of the whole.' },
+  { value: 'ActionsDonut', label: 'Donut chart', group: 'total', hint: 'Parts of the whole, with the total in the middle.' },
+  { value: 'ActionsBarValue', label: 'Bar chart (totals)', group: 'total', hint: 'Totals of the whole time, the largest first.' },
+  { value: 'ActionsTable', label: 'Table', group: 'total', hint: 'Totals as rows.' },
+  { value: 'WorldMap', label: 'World map', group: 'total', hint: 'Totals by country.' },
+  { value: 'BoxPlot', label: 'Box plot', group: 'time', hint: 'How a number is spread in each period.' },
+  { value: 'CalendarHeatmap', label: 'Calendar heatmap', group: 'total', hint: 'Which days of the week and hours have most.' },
+  { value: 'TwoDimensionalHeatmap', label: '2D heatmap', group: 'time', hint: 'Every series and period as a coloured cell.' },
 ] as const
 
 export const displayOf = (query: InsightQuery): string => query.trendsFilter?.display || 'ActionsLineGraph'
@@ -437,6 +535,11 @@ const DRAWING: Record<string, readonly string[]> = {
     'metricShowChange',
     'resultCustomizationBy',
     'resultCustomizations',
+    'annotationsStyle',
+    'detailedResultsAggregationType',
+    'showLabelsOnSeries',
+    'stackBreakdownValues',
+    'excludeBoxPlotOutliers',
   ],
   funnelsFilter: [
     'layout',
@@ -452,9 +555,12 @@ const DRAWING: Record<string, readonly string[]> = {
     'showLegend',
     'legendPosition',
     'chartStyle',
+    'showSummaryOnDashboards',
   ],
   retentionFilter: [
     'display',
+    'dashboardDisplay',
+    'chartStyle',
     'retentionReference',
     'meanRetentionCalculation',
     'goalLines',
@@ -464,8 +570,8 @@ const DRAWING: Record<string, readonly string[]> = {
     'showTrendLines',
   ],
   pathsFilter: ['showFullUrls'],
-  stickinessFilter: ['display', 'showValuesOnSeries', 'showLegend', 'legendPosition', 'chartStyle'],
-  lifecycleFilter: ['toggledLifecycles', 'showValuesOnSeries', 'stacked', 'showLegend', 'legendPosition'],
+  stickinessFilter: ['display', 'showValuesOnSeries', 'showMultipleYAxes', 'resultCustomizationBy', 'resultCustomizations', 'showLegend', 'legendPosition', 'chartStyle'],
+  lifecycleFilter: ['toggledLifecycles', 'showValuesOnSeries', 'showPercentagesOnSeries', 'stacked', 'showLegend', 'legendPosition'],
 }
 
 /** What is sent to the server. `null` while something is missing. */
@@ -522,7 +628,7 @@ export function describeQuery(stored: QueryNode | null): string {
     case 'FunnelsQuery':
       return names.join(' → ') || 'Funnel'
     case 'RetentionQuery': {
-      const name = (entity: RetentionEntity | undefined) => entity?.name ?? 'any event'
+      const name = (entity: RetentionEntity | undefined) => (entity?.name ? eventLabel(entity.name) : 'any event')
       const { targetEntity, returningEntity } = query.retentionFilter ?? {}
       return `Retention: ${name(targetEntity)}, then ${name(returningEntity)}`
     }

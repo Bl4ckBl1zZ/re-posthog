@@ -1,10 +1,12 @@
-import { use, useMemo, useState } from 'react'
+import { type ReactNode, use, useMemo } from 'react'
 
 import { EmptyState } from '@/components/states'
 import { DataTable } from '@/components/table'
 import type { QueryNode } from '@/api/query'
 import {
   type Annotation,
+  type AnnotationPlace,
+  type AnnotationStyle,
   BarChart,
   BoxPlot,
   type BoxPlotResult,
@@ -20,6 +22,7 @@ import {
   LifecycleChart,
   type LifecycleResult,
   type PathsLink,
+  type PathsNode,
   PathsChart,
   PeriodHeatmap,
   PieChart,
@@ -27,7 +30,9 @@ import {
   type RetentionResult,
   RetentionTable,
   SingleNumber,
+  StackedBars,
   StickinessChart,
+  type StickinessPoint,
   type StickinessResult,
   TimeSeriesChart,
   TimeToConvertChart,
@@ -41,6 +46,8 @@ import {
   breakdownLabel,
   formatDuration,
   formatShare,
+  seriesKey,
+  seriesLabels,
 } from '@/charts'
 
 import { SqlCell } from '@/features/sql/cell'
@@ -49,8 +56,9 @@ import { SqlTable } from '@/features/sql/sql-table'
 
 import { DashboardColors, fixedSlots, withFixedColors, withoutOwnColors } from './breakdown-colors'
 import { type Actors, funnelActors, lifecycleActors, pathActors, retentionActors, stickinessActors, trendActors } from './actors'
-import { hiddenInFunnel, withFunnelColors, withStepColors } from './funnel-looks'
-import { hiddenOf, isStacked as isStack, withLooks } from './looks'
+import { withFunnelColors, withStepColors } from './funnel-looks'
+import { type HiddenSeries, useHiddenSeries } from './hidden'
+import { isStacked as isStack, withLooks } from './looks'
 import {
   CONFIDENCE,
   displayOf,
@@ -60,9 +68,13 @@ import {
   movingAverageOf,
   optionalSteps,
   periodOf,
+  PIE_OPTIONS,
   sourceOf,
   sumsProperty,
 } from './query'
+import { actorTitle, isActor } from './people-api'
+import { withReadableNames } from './readable'
+import { goalExtras } from './sql-extras'
 import { useOwnColors, WithTheme } from './themes'
 
 export interface InsightResultProps {
@@ -88,8 +100,18 @@ export interface InsightResultProps {
   notes?: readonly Annotation[]
   /** Someone wants to see the persons behind a value. */
   onPick?: ((actors: Actors) => void) | undefined
-  /** Trends only: `false` hides the legend, also one that the insight has. */
+  /** In place of what the insight says about its legend. */
   legend?: boolean | undefined
+  /** Which series are hidden, if something else on the page shows that as well. */
+  series?: HiddenSeries | undefined
+  /** Draws the mark of notes below a period, also of one without any, to make them there. */
+  noteSlot?: ((place: AnnotationPlace) => ReactNode) | undefined
+  /** Someone has dragged over a chart over time: the first and the last period. */
+  onZoom?: ((from: string, to: string) => void) | undefined
+  /** More for a step of a funnel, by its place. */
+  stepSlot?: ((step: number) => ReactNode) | undefined
+  /** More for a page or an event of paths. */
+  nodeSlot?: ((node: PathsNode) => ReactNode) | undefined
   /** Trends only: a table with every value below the chart. */
   detailed?: boolean | undefined
 }
@@ -100,6 +122,7 @@ export interface InsightResultProps {
  */
 export function InsightResult({ query, results, ...props }: InsightResultProps) {
   const source = sourceOf(query)
+  const named = useMemo(() => (isInsightQuery(source) ? withReadableNames(source, results) : results), [source, results])
   if (results === null || results === undefined) {
     return <EmptyState title="Not calculated yet">Refresh to calculate the result.</EmptyState>
   }
@@ -112,12 +135,21 @@ export function InsightResult({ query, results, ...props }: InsightResultProps) 
   }
   return (
     <WithTheme id={source.dataColorTheme}>
-      <Chart query={source} results={results} {...props} />
+      <Chart query={source} results={named} hidesTotal={hidesTotal(query)} {...props} />
     </WithTheme>
   )
 }
 
-type PartProps = Omit<InsightResultProps, 'query'> & { query: InsightQuery }
+type PartProps = Omit<InsightResultProps, 'query'> & { query: InsightQuery; hidesTotal: boolean }
+
+/** The total of a pie is an option of the node around the query. */
+export function hidesTotal({ vizSpecificOptions }: QueryNode): boolean {
+  const options = typeof vizSpecificOptions === 'object' && vizSpecificOptions !== null ? (vizSpecificOptions as Record<string, unknown>)[PIE_OPTIONS] : undefined
+  return typeof options === 'object' && options !== null && 'hideAggregation' in options && options.hideAggregation === true
+}
+
+const NOTE_STYLES: readonly string[] = ['markers', 'lines', 'hover']
+const styleOf = (style: unknown) => (typeof style === 'string' && NOTE_STYLES.includes(style) ? { annotationStyle: style as AnnotationStyle } : {})
 
 const FORMATS: readonly string[] = ['numeric', 'short', 'duration', 'duration_ms', 'percentage', 'percentage_scaled', 'currency']
 
@@ -134,10 +166,11 @@ export function formatOf({ trendsFilter: filter = {} }: InsightQuery): ValueForm
 }
 
 function goals(lines: { label: string; value: number; displayIfCrossed?: boolean | undefined }[] | undefined): GoalLine[] {
-  return (lines ?? []).map(({ label, value, displayIfCrossed }) => ({
-    label,
-    value,
-    ...(displayIfCrossed !== undefined && { displayIfCrossed }),
+  return (lines ?? []).map((line) => ({
+    label: line.label,
+    value: line.value,
+    ...(line.displayIfCrossed !== undefined && { displayIfCrossed: line.displayIfCrossed }),
+    ...goalExtras(line),
   }))
 }
 
@@ -178,7 +211,7 @@ function Chart(props: PartProps) {
         interval,
         results: list,
         reference: retentionReference === 'previous' ? ('previous' as const) : ('total' as const),
-        mean: meanRetentionCalculation === 'weighted' ? ('weighted' as const) : ('simple' as const),
+        mean: meanRetentionCalculation === 'weighted' || meanRetentionCalculation === 'none' ? (meanRetentionCalculation as 'weighted' | 'none') : ('simple' as const),
         start: cohortLabelStartIndex ?? 0,
         ...(sumsProperty(query.retentionFilter) && { format: { kind: 'numeric' } as const }),
         ...pick(retentionActors(list)),
@@ -186,6 +219,7 @@ function Chart(props: PartProps) {
       const curves = (
         <RetentionCurves
           {...shared}
+          smooth={drawnLike(query.retentionFilter ?? {}).smooth}
           goalLines={goals(goalLines)}
           period={selectedInterval ?? undefined}
           withAverage={showMeanLine === true}
@@ -207,24 +241,11 @@ function Chart(props: PartProps) {
       )
     }
     case 'PathsQuery':
-      return <PathsChart {...chart} results={results as PathsLink[]} wholeAddresses={query.pathsFilter?.showFullUrls === true} {...pick(pathActors)} />
-    case 'StickinessQuery': {
-      const { display, computedAs } = query.stickinessFilter ?? {}
-      return (
-        <StickinessChart
-          {...chart}
-          interval={interval}
-          results={results as StickinessResult[]}
-          cumulative={computedAs === 'cumulative'}
-          display={display?.includes('Bar') ? 'bar' : 'line'}
-          showValues={query.stickinessFilter?.showValuesOnSeries === true}
-          {...drawnLike(query.stickinessFilter ?? {})}
-          {...pick(stickinessActors)}
-        />
-      )
-    }
+      return <PathsChart {...chart} results={results as PathsLink[]} wholeAddresses={query.pathsFilter?.showFullUrls === true} nodeSlot={props.nodeSlot} {...pick(pathActors)} />
+    case 'StickinessQuery':
+      return <Stickiness {...props} />
     case 'LifecycleQuery': {
-      const { toggledLifecycles: shown, showValuesOnSeries, stacked } = query.lifecycleFilter ?? {}
+      const { toggledLifecycles: shown, showValuesOnSeries, showPercentagesOnSeries, stacked, showLegend } = query.lifecycleFilter ?? {}
       const list = (results as LifecycleResult[]).filter(({ status }) => !shown || shown.includes(status))
       return (
         <LifecycleChart
@@ -233,8 +254,11 @@ function Chart(props: PartProps) {
           legendPosition={drawnLike(query.lifecycleFilter ?? {}).legendPosition}
           interval={interval}
           results={list}
+          legend={props.legend ?? showLegend === true}
           showValues={showValuesOnSeries === true}
+          showPercentages={showPercentagesOnSeries === true}
           stacked={stacked !== false}
+          onZoom={props.onZoom}
           {...pick(lifecycleActors)}
         />
       )
@@ -242,14 +266,51 @@ function Chart(props: PartProps) {
   }
 }
 
-/** What somebody hides or shows here is for now, until other ones are stored as hidden. */
-function useStoredHidden(stored: string[]) {
-  const [toggled, setToggled] = useState<{ from: string; keys: string[] } | null>(null)
-  const from = stored.join()
-  return { hidden: toggled?.from === from ? toggled.keys : stored, onHiddenChange: (keys: string[]) => setToggled({ from, keys }) }
+function Stickiness({ query, results, title, height, toolbar = true, onPick, legend, series }: PartProps) {
+  const hasOwnTheme = useOwnColors() !== undefined
+  const filter = query.stickinessFilter ?? {}
+  const list = useMemo(() => withLooks(query, results as StickinessResult[], hasOwnTheme), [query, results, hasOwnTheme])
+  const own = useHiddenSeries(query, results)
+  const display = filter.display ?? 'ActionsLineGraph'
+  const chart = { title, toolbar, ...(height !== undefined && { height }) }
+  const choose = (resultIndex: number, days: number, value: number) => {
+    const result = list[resultIndex]
+    if (result) onPick?.(stickinessActors(query, { result, resultIndex, days, value }))
+  }
+  if (display === 'ActionsTable') {
+    const labels = seriesLabels(list)
+    return (
+      <HeatTable
+        {...chart}
+        name="Series"
+        scale="row"
+        columns={(list[0]?.days ?? []).map((days) => ({ label: `${days} ${query.interval ?? 'day'}${days === 1 ? '' : 's'}`, format: { kind: 'percentage', decimals: 1 } }))}
+        rows={list.map((result, index) => ({
+          label: `${labels[index]!}${result.compare_label === 'previous' ? ' (previous)' : ''}`,
+          values: result.data.map((value) => (result.count ? (value / result.count) * 100 : 0)),
+        }))}
+        {...(onPick && { onCellClick: ({ row, column }) => choose(row, list[row]?.days[column] ?? column + 1, list[row]?.data[column] ?? 0) })}
+      />
+    )
+  }
+  return (
+    <StickinessChart
+      {...chart}
+      {...(series ?? own)}
+      {...drawnLike(filter)}
+      legend={legend ?? filter.showLegend === true}
+      interval={periodOf(query) as Interval}
+      results={list}
+      cumulative={filter.computedAs === 'cumulative'}
+      display={display.includes('Bar') ? 'bar' : display === 'ActionsAreaGraph' ? 'area' : 'line'}
+      stacked={isStack(display)}
+      showValues={filter.showValuesOnSeries === true}
+      {...(onPick && { onPointClick: ({ resultIndex, days, value }: StickinessPoint) => choose(resultIndex, days, value) })}
+    />
+  )
 }
 
-function Funnel({ query, results, title, height, toolbar = true, timezone, computedAt, notes = [], onPick }: PartProps) {
+function Funnel({ query, results, title, height, toolbar = true, timezone, computedAt, notes = [], onPick, legend: hasLegend, series, noteSlot, onZoom, stepSlot }: PartProps) {
   const around = use(DashboardColors)
   const hasOwnTheme = useOwnColors() !== undefined
   const filter = useMemo(() => query.funnelsFilter ?? {}, [query])
@@ -262,8 +323,8 @@ function Funnel({ query, results, title, height, toolbar = true, timezone, compu
   }, [query, filter, funnelVizType, results, around, hasOwnTheme])
   const { smooth, legendPosition } = drawnLike(filter)
   const chart = { title, toolbar, legendPosition, ...(height !== undefined && { height }) }
-  const stored = useMemo(() => (funnelVizType === 'time_to_convert' ? [] : hiddenInFunnel(filter, results as FunnelTrendResult[])), [filter, funnelVizType, results])
-  const legend = useStoredHidden(stored)
+  const own = useHiddenSeries(query, results)
+  const legend = { ...(series ?? own), legend: hasLegend ?? filter.showLegend === true }
   const pick = <Point,>(find: (query: InsightQuery, point: Point) => Actors | null) =>
     onPick && {
       onPointClick: (point: Point) => {
@@ -284,6 +345,9 @@ function Funnel({ query, results, title, height, toolbar = true, timezone, compu
         interval={periodOf(query)}
         results={colored as FunnelTrendResult[]}
         annotations={notes}
+        {...styleOf(filter.annotationsStyle)}
+        annotationSlot={noteSlot}
+        onZoom={onZoom}
         goalLines={goals(goalLines)}
         smooth={smooth}
         showValues={filter.showValuesOnSeries === true}
@@ -304,6 +368,7 @@ function Funnel({ query, results, title, height, toolbar = true, timezone, compu
       reference={funnelStepReference === 'previous' ? 'previous' : 'first'}
       order={breakdownSorting ?? undefined}
       optional={optionalSteps(query)}
+      stepSlot={stepSlot}
       {...pick(funnelActors.step)}
     />
   )
@@ -331,7 +396,7 @@ function FunnelSummary({ results }: { results: FunnelStepsResult }) {
   )
 }
 
-function Trends({ query, results, title, height, toolbar = true, timezone, computedAt, lines = [], notes = [], onPick, legend: hasLegend }: PartProps) {
+function Trends({ query, results, title, height, toolbar = true, timezone, computedAt, lines = [], notes = [], onPick, legend: hasLegend, series, noteSlot, onZoom, hidesTotal }: PartProps) {
   const around = use(DashboardColors)
   const hasOwnTheme = useOwnColors() !== undefined
   const list = useMemo(() => {
@@ -339,14 +404,11 @@ function Trends({ query, results, title, height, toolbar = true, timezone, compu
     const slotsAround = around?.length ? (chosen: (number | undefined)[]) => fixedSlots(all, query.breakdownFilter, around, hasOwnTheme, chosen) : undefined
     return withoutOwnColors(withLooks(query, all, hasOwnTheme, slotsAround), query.breakdownFilter, around)
   }, [query, results, around, hasOwnTheme])
-  const stored = useMemo(() => hiddenOf(query, list), [query, list])
-  // What somebody hides here is for now, until other ones are stored as hidden.
-  const [toggled, setToggled] = useState<{ from: string; keys: string[] } | null>(null)
-  const from = stored.join()
-  const hidden = toggled?.from === from ? toggled.keys : stored
-  const legend = { ...(hasLegend === false && { legend: false }), hidden, onHiddenChange: (keys: string[]) => setToggled({ from, keys }) }
+  const own = useHiddenSeries(query, list)
   const display = displayOf(query)
   const filter = query.trendsFilter ?? {}
+  const showsLegend = hasLegend ?? filter.showLegend === true
+  const legend = { ...(series ?? own), legend: showsLegend }
   const format = formatOf(query)
   const { smooth, legendPosition } = drawnLike(filter)
   const chart = { title, toolbar, format, legendPosition, ...(height !== undefined && { height }) }
@@ -393,12 +455,28 @@ function Trends({ query, results, title, height, toolbar = true, timezone, compu
         </>
       )
     }
-    case 'ActionsBarValue':
     case 'ActionsProportionBar':
+      return <StackedBars {...chart} {...click} {...legend} results={list} percent />
+    case 'ActionsBarValue':
+      if (filter.stackBreakdownValues === true && list.some(({ breakdown_value }) => breakdown_value !== undefined && breakdown_value !== null)) {
+        return <StackedBars {...chart} {...click} {...legend} results={list} />
+      }
       return <BarChart {...chart} {...click} {...legend} results={list} />
     case 'ActionsPie':
     case 'ActionsDonut':
-      return <PieChart {...chart} {...click} {...legend} results={list} donut={display === 'ActionsDonut'} />
+      return (
+        <PieChart
+          {...chart}
+          {...click}
+          {...legend}
+          results={list}
+          donut={display === 'ActionsDonut'}
+          // Without a legend nothing else would say what the slices are.
+          names={filter.showLabelsOnSeries ?? !showsLegend}
+          total={!hidesTotal}
+          showValues={filter.showValuesOnSeries === true}
+        />
+      )
     case 'BoxPlot':
       return (
         <BoxPlot
@@ -417,24 +495,39 @@ function Trends({ query, results, title, height, toolbar = true, timezone, compu
       return <PeriodHeatmap {...chart} {...time} {...click} results={list} interval={periodOf(query)} />
     case 'WorldMap':
       return <WorldMap {...chart} {...click} results={list} />
-    case 'ActionsTable':
+    case 'ActionsTable': {
+      const now = list.flatMap((result, index) => (result.compare_label === 'previous' ? [] : [{ result, index, before: list.find((other) => other.compare_label === 'previous' && seriesKey(other) === seriesKey(result)) }]))
+      const sum = now.reduce((all, { result }) => all + (total(result) ?? 0), 0)
+      const isCompared = now.some(({ before }) => before !== undefined)
       return (
         <HeatTable
           title={title}
           toolbar={toolbar}
           {...(height !== undefined && { height })}
           name="Series"
-          columns={[{ label: 'Total', format }]}
+          columns={[
+            { label: 'Total', format },
+            { label: '% of total', format: { kind: 'percentage', decimals: 1 }, plain: true },
+            ...(isCompared ? [{ label: 'Previous total', format, plain: true }] : []),
+          ]}
           scale="column"
-          rows={list.map((result) => ({ label: nameOf(result, list), values: [total(result)] }))}
+          rows={now.map(({ result, before }) => {
+            const value = total(result) ?? null
+            return {
+              label: nameOf(result, list),
+              values: [value, sum > 0 && value !== null ? (value / sum) * 100 : null, ...(isCompared ? [before ? (total(before) ?? null) : null] : [])],
+            }
+          })}
           {...(onPick && {
-            onCellClick: ({ row, value }) => {
-              const result = list[row]
-              if (result) choose({ result, resultIndex: row, index: null, day: null, value })
+            onCellClick: ({ row, column, value }) => {
+              const found = now[row]
+              const result = column === 2 ? found?.before : found?.result
+              if (found && result) choose({ result, resultIndex: list.indexOf(result), index: null, day: null, value })
             },
           })}
         />
       )
+    }
     default: {
       const isBars = display.includes('Bar')
       const isStacked = isStack(display)
@@ -455,6 +548,9 @@ function Trends({ query, results, title, height, toolbar = true, timezone, compu
           log={filter.yAxisScaleType === 'log10'}
           goalLines={[...goals(filter.goalLines), ...(filter.showAlertThresholdLines === true ? lines : [])]}
           annotations={notes}
+          {...styleOf(filter.annotationsStyle)}
+          annotationSlot={noteSlot}
+          onZoom={onZoom}
           smooth={smooth}
           showValues={filter.showValuesOnSeries === true}
           names={names}
@@ -523,7 +619,7 @@ function Rows({ results, columns, title }: Omit<InsightResultProps, 'query'>) {
       columns={names.map((header, column) => ({
         id: `${column}`,
         header,
-        cell: ({ cells }) => <SqlCell value={cells[column]} />,
+        cell: ({ cells }) => (isActor(cells[column]) ? actorTitle(cells[column]) : <SqlCell value={cells[column]} />),
         sortValue: ({ cells }) => {
           const value = cells[column]
           return typeof value === 'number' || value === null ? value : show(value)

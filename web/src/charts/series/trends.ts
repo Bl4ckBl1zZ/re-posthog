@@ -127,7 +127,7 @@ function letters(index: number): string {
 
 export const seriesLabels = (results: readonly Named[]) => seriesNames(results).labels
 
-function lookOf({ slot: _slot, label: _label, ...look }: ResultLook = {}): Pick<ChartSeries, 'axis' | 'color' | 'display' | 'format' | 'trend' | 'showValues'> {
+function lookOf({ slot: _slot, label: _label, ...look }: ResultLook = {}): Pick<ChartSeries, 'axis' | 'color' | 'display' | 'format' | 'trend' | 'showValues' | 'leftOutOfTotal'> {
   return look
 }
 

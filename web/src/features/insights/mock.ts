@@ -1,11 +1,11 @@
 import type { QueryNode } from '@/api/query'
 import { boxes, byBrowser, countries, days, funnel, lifecycle, paths, retention, stickiness, trend, week } from '@/charts/gallery/data'
 import { entityName, type SeriesNode } from '@/components/series/series'
-import { cursorPage, fail, type MockFeature, page } from '@/testing/mock'
+import { fail, type MockFeature } from '@/testing/mock'
 import { answerQueries, type MockAnswer } from '@/testing/query'
 import { mockState } from '@/testing/state'
 
-import type { HistoryEntry, Insight } from './api'
+import type { Insight } from './api'
 import type { Correlations, Found } from './correlation'
 import { defaultQuery, displayOf, type InsightQuery, isTotal, typeOf } from './query'
 
@@ -64,7 +64,6 @@ export const insights = mockState(() => ({
       source: { kind: 'HogQLQuery', query: 'select event, count() from events group by event' },
     }),
   ],
-  history: [] as (HistoryEntry & { item: number })[],
 }))
 
 function trends(query: InsightQuery): MockAnswer {
@@ -113,15 +112,22 @@ function funnels({ series = [], funnelsFilter = {} }: InsightQuery): MockAnswer 
 }
 
 const PEOPLE = ['ada@example.com', 'grace@example.com', 'alan@example.com']
-const people: MockAnswer = {
+/** The first one has a recording. For a grid of retention the second column has the periods. */
+const people = (select: unknown): MockAnswer => ({
   columns: ['actor'],
-  results: PEOPLE.map((email, index) => [{ id: `0195cccc-0000-7000-8000-00000000000${index}`, distinct_ids: [`user-${index + 1}`], properties: { email } }]),
-}
+  results: PEOPLE.map((email, index) => {
+    const actor = { id: `0195cccc-0000-7000-8000-00000000000${index}`, distinct_ids: [`user-${index + 1}`], properties: { email } }
+    if (!Array.isArray(select) || select.length === 1) return [actor]
+    if (select.includes('appearances')) return [actor, [0, index + 1]]
+    const recordings = index === 0 ? [{ session_id: '0195eeee-0000-7000-8000-000000000001', events: [{ uuid: 'e1', timestamp: '2026-12-22T10:00:00Z' }] }] : []
+    return [actor, 3 - index, recordings]
+  }),
+})
 
 export const mock: MockFeature = (world) => {
   const state = insights(world)
   const answer = (from: (query: InsightQuery) => MockAnswer) => (query: QueryNode) => from(query as InsightQuery)
-  answerQueries(world, 'insights', {
+  const answers: Parameters<typeof answerQueries>[2] = {
     TrendsQuery: answer(trends),
     FunnelsQuery: answer(funnels),
     RetentionQuery: () => ({ results: retention(8) }),
@@ -147,57 +153,54 @@ export const mock: MockFeature = (world) => {
           : [row('payment failed', 12, 260, 0.13), row('help opened', 240, 160, 5.2)].filter(({ name }) => !(without as string[]).includes(name))
       return { results: { events, success_total: 310, failure_total: 890, skewed: false, too_many_values: [] } satisfies Correlations }
     },
-    ActorsQuery: ({ source }) =>
-      ['InsightActorsQuery', 'FunnelsActorsQuery', 'FunnelCorrelationActorsQuery'].includes((source as QueryNode | undefined)?.kind ?? '') ? people : undefined,
-  })
+    InsightSqlQuery: () => ({ results: ['SELECT count() FROM events'] }),
+    InsightActorsQueryOptions: () => ({ results: [] }),
+    ActorsQuery: ({ source, select }) =>
+      ['InsightActorsQuery', 'FunnelsActorsQuery', 'FunnelCorrelationActorsQuery'].includes((source as QueryNode | undefined)?.kind ?? '') ? people(select) : undefined,
+  }
+  // Web analytics and others mark their queries, and answer them themselves.
+  const isMarked = ({ tags }: QueryNode) => typeof tags === 'object' && tags !== null && 'productKey' in tags && Boolean(tags.productKey)
+  for (const [kind, reply] of Object.entries(answers)) answers[kind] = (query, teamId) => (isMarked(query) ? undefined : reply(query, teamId))
+  answerQueries(world, 'insights', answers)
 
   const find = (id: string | undefined, deletedToo = false) => {
     const found = state.items.find((item) => (item.short_id === id || String(item.id) === id) && (deletedToo || !item.deleted))
     if (!found) throw fail(404, 'not_found', 'Not found.')
     return found
   }
-  const log = (item: Insight, activity: string, fields: string[]) =>
-    state.history.unshift({
-      id: String(state.history.length + 1),
-      item: item.id,
-      user: ROBIN,
-      activity,
-      detail: { name: item.name, changes: fields.map((field) => ({ field })) },
-      created_at: new Date().toISOString(),
-    })
   return {
-    'GET /api/projects/:team/insights/': (request) => {
-      const { query } = request
+    'GET /api/projects/:team/insights/': ({ query }) => {
       const search = (query.get('search') ?? '').toLowerCase()
       const tags = JSON.parse(query.get('tags') ?? '[]') as string[]
       const order = query.get('order') ?? '-last_modified_at'
-      const key = order.replace(/^-/, '') as 'name' | 'last_modified_at'
+      const key = order.replace(/^-/, '') as 'name' | 'created_by' | 'created_at' | 'last_modified_at' | 'last_viewed_at'
+      const makers = JSON.parse(query.get('created_by') ?? '[]') as number[]
+      const textOf = (item: Insight) => (key === 'created_by' ? (item.created_by?.first_name ?? '') : (item[key] ?? ''))
       const found = state.items
         .filter((item) => !item.deleted)
+        .filter(({ description }) => !query.get('hide_log_alerts') || description !== 'Made for an alert on logs.')
         .filter(({ name, description }) => `${name} ${description}`.toLowerCase().includes(search))
         .filter((item) => !query.get('insight') || typeOf(item.query) === query.get('insight'))
         .filter(({ favorited }) => !query.get('favorited') || favorited)
+        .filter(({ created_by }) => !query.get('user') || created_by?.email === world.user.email)
+        .filter(({ created_by }) => makers.length === 0 || makers.includes(created_by?.id ?? 0))
         .filter((item) => tags.length === 0 || item.tags.some((tag) => tags.includes(tag)))
-        .toSorted((a, b) => String(a[key]).localeCompare(String(b[key])) * (order.startsWith('-') ? -1 : 1))
-      return cursorPage(request, found, Number(query.get('limit') ?? 100))
+        .toSorted((a, b) => textOf(a).localeCompare(textOf(b)) * (order.startsWith('-') ? -1 : 1))
+      const limit = Number(query.get('limit') ?? 100)
+      const offset = Number(query.get('offset') ?? 0)
+      return { count: found.length, next: null, previous: null, results: found.slice(offset, offset + limit) }
     },
     'POST /api/projects/:team/insights/': ({ body }) => {
       if (typeof body.name === 'string' && body.name.length > 400) throw fail(400, 'invalid_input', 'This is too long.', 'name')
       const item = makeInsight(Math.max(...state.items.map(({ id }) => id)) + 1, '', body.query as QueryNode, { ...(body as Partial<Insight>), last_modified_at: new Date().toISOString() })
       state.items.push(item)
-      log(item, 'created', [])
       return Response.json(item, { status: 201 })
     },
     'POST /api/projects/:team/insights/viewed/': () => new Response(null, { status: 201 }),
-    'GET /api/projects/:team/insights/:id/activity/': ({ params }) => {
-      const { id } = find(params.id)
-      return page(state.history.filter(({ item }) => item === id))
-    },
     'GET /api/projects/:team/insights/:id/': ({ params }) => find(params.id),
     'PATCH /api/projects/:team/insights/:id/': ({ params, body }) => {
       const item = find(params.id, body.deleted === false)
       Object.assign(item, body)
-      log(item, body.deleted === undefined ? 'updated' : body.deleted ? 'deleted' : 'restored', Object.keys(body))
       return item
     },
   }

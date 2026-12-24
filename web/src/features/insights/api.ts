@@ -1,6 +1,5 @@
-import { queryOptions } from '@tanstack/react-query'
+import { keepPreviousData, queryOptions } from '@tanstack/react-query'
 
-import { type Pages, usePages } from '@/api/pages'
 import type { QueryNode } from '@/api/query'
 import { type Page, projectPath, request } from '@/api/request'
 
@@ -51,25 +50,39 @@ export interface InsightFilter {
   favorited?: boolean | undefined
   /** Only those of the person who is signed in. */
   mine?: boolean | undefined
-  tag?: string | undefined
+  /** With at least one of these. */
+  tags?: string[] | undefined
+  /** Numbers of the people who made them. */
+  created_by?: number[] | undefined
   /** A column, with `-` for the reverse. */
   order?: string | undefined
 }
 
 const path = (teamId: number, rest = '') => projectPath(teamId, `insights/${rest}`)
 
-export function useInsights(teamId: number, { search, type, favorited, mine, tag, order }: InsightFilter): Pages<Insight> {
+export const PAGE_SIZE = 30
+
+/** One page of the list, from 1. The page before stays in sight until it is there. */
+export const insightsQuery = (teamId: number, { search, type, favorited, mine, tags, created_by, order }: InsightFilter, page: number) => {
   const query = {
     saved: true,
-    limit: 50,
+    // They are on the page of logs, and go with their alert.
+    hide_log_alerts: true,
+    limit: PAGE_SIZE,
+    offset: page > 1 ? (page - 1) * PAGE_SIZE : undefined,
     order: order ?? '-last_modified_at',
     search,
     insight: type,
     favorited: favorited ? true : undefined,
     user: mine ? true : undefined,
-    tags: tag === undefined ? undefined : JSON.stringify([tag]),
+    tags: tags && tags.length > 0 ? JSON.stringify(tags) : undefined,
+    created_by: created_by && created_by.length > 0 && !mine ? JSON.stringify(created_by) : undefined,
   }
-  return usePages<Insight>(['insights', teamId, 'list', query], path(teamId), query)
+  return queryOptions({
+    queryKey: ['insights', teamId, 'list', query],
+    queryFn: ({ signal }) => request<Page<Insight>>('GET', path(teamId), { query, signal }),
+    placeholderData: keepPreviousData,
+  })
 }
 
 export const insightQuery = (teamId: number, shortId: string) =>
@@ -84,23 +97,12 @@ export const createInsight = (teamId: number, body: InsightChanges & { query: Qu
 export const updateInsight = (teamId: number, shortId: string, body: InsightChanges) =>
   request<Insight>('PATCH', path(teamId, `${encodeURIComponent(shortId)}/`), { body })
 
-export const markViewed = (teamId: number, id: number) =>
-  request<void>('POST', path(teamId, 'viewed/'), { body: { insight_ids: [id] } })
-
-export interface HistoryEntry {
-  id: string
-  user: Person | null
-  activity: string
-  detail: { name?: string | null; changes?: { field?: string }[] | null } | null
-  created_at: string
+/** Adds or removes one dashboard. The server takes the whole list, so the newest one is read first. */
+export async function putOnDashboard(teamId: number, id: number, dashboard: number, isOn: boolean): Promise<Insight> {
+  const { dashboards } = await request<Insight>('GET', path(teamId, `${id}/`))
+  const others = dashboards.filter((other) => other !== dashboard)
+  return updateInsight(teamId, String(id), { dashboards: isOn ? [...others, dashboard] : others })
 }
 
-export const historyQuery = (teamId: number, shortId: string) =>
-  queryOptions({
-    queryKey: ['insights', teamId, 'history', shortId],
-    queryFn: ({ signal }) =>
-      request<Pick<Page<HistoryEntry>, 'results'>>('GET', path(teamId, `${encodeURIComponent(shortId)}/activity/`), {
-        query: { limit: 50 },
-        signal,
-      }),
-  })
+export const markViewed = (teamId: number, id: number) =>
+  request<void>('POST', path(teamId, 'viewed/'), { body: { insight_ids: [id] } })

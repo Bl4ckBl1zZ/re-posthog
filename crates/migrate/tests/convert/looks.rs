@@ -60,21 +60,25 @@ fn every_look_of_the_list_is_found() {
 
 #[test]
 fn a_lost_look_has_words_and_stays_in_the_query() {
-    let looks = json!({"pinnedColumns": ["n"]});
-    let query = sql("ActionsTable", json!({}), looks.clone());
-    let result = convert_insight(Some(&query), None);
-    assert_eq!(result.value["tableSettings"], looks);
+    let result = convert_insight(Some(&trends(json!({"metricLineIncreaseColor": "red"}))), None);
+    assert_eq!(
+        result.value["source"]["trendsFilter"]["metricLineIncreaseColor"],
+        "red"
+    );
     let names: Vec<_> = result.looks.iter().map(|look| look.what).collect();
-    assert_eq!(names, ["columns that stay in view"]);
+    assert_eq!(names, ["colours of a single number"]);
 }
 
 #[test]
-fn also_in_the_old_filter_format() {
+fn looks_of_the_old_filter_format_are_drawn() {
     let old = json!({"insight": "TRENDS", "events": [{"id": "order", "type": "events", "order": 0}],
         "show_labels_on_series": true});
     let result = convert_insight(None, Some(&old));
-    let keys: Vec<_> = result.looks.iter().map(|look| look.key.as_str()).collect();
-    assert_eq!(keys, ["TrendsFilter.showLabelsOnSeries"]);
+    assert_eq!(
+        result.value["source"]["trendsFilter"]["showLabelsOnSeries"],
+        true
+    );
+    assert!(result.looks.is_empty());
 }
 
 /// A value of the schema that is none of `same`.

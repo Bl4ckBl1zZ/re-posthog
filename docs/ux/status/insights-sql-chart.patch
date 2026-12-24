@@ -1,0 +1,80 @@
+diff --git a/web/src/features/sql/looks.ts b/web/src/features/sql/looks.ts
+index d8131d1..af59f2c 100644
+--- a/web/src/features/sql/looks.ts
++++ b/web/src/features/sql/looks.ts
+@@ -1,6 +1,7 @@
+ /** The looks of SQL insights: PostHog's `chartSettings` and `tableSettings`, as they are stored. */
+ import { type AxisLook, BREAKDOWN_NULL, type GoalLine, type ResultLook, type TrendResult, type ValueFormat } from '@/charts'
+ import { slotOf } from '@/features/insights/looks'
++import { goalExtras, isLeftOut } from '@/features/insights/sql-extras'
+ 
+ export interface Formatting {
+   style?: 'none' | 'number' | 'short' | 'percent' | undefined
+@@ -259,6 +260,7 @@ export function seriesLook(settings: ColumnSettings | undefined, base: SeriesKin
+     ...(!split && display.trendLine === true && { trend: true }),
+     ...(!split && display.valueLabels === 'show' && { showValues: true }),
+     ...(!split && display.valueLabels === 'hide' && { showValues: false }),
++    ...(isLeftOut(display) && { leftOutOfTotal: true }),
+   }
+ }
+ 
+@@ -300,8 +302,9 @@ export function goalsOf({ goalLines }: ChartLook, results: readonly TrendResult[
+   const left = results.filter((one) => !one.look?.axis)
+   // PostHog multiplies percentages before it draws them, so its fixed lines are 100 times as high.
+   const factor = !isPercent && left[0]?.look?.format?.kind === 'percentage_scaled' ? 0.01 : 1
+-  return records<StoredGoal>(goalLines).flatMap(({ label, value, calculation, scope, displayIfCrossed }): GoalLine[] => {
+-    const more = { ...(displayIfCrossed === true && { displayIfCrossed }) }
++  return records<StoredGoal>(goalLines).flatMap((stored): GoalLine[] => {
++    const { label, value, calculation, scope, displayIfCrossed } = stored
++    const more = { ...goalExtras(stored), ...(displayIfCrossed === true && { displayIfCrossed }) }
+     const name = text(label) ?? 'Goal'
+     const calculate = calculation && CALCULATIONS[calculation]
+     if (!calculate) return typeof value === 'number' && Number.isFinite(value) ? [{ label: name, value: value * factor, ...more }] : []
+diff --git a/web/src/features/sql/sql-chart.tsx b/web/src/features/sql/sql-chart.tsx
+index e5efcdf..2cd440a 100644
+--- a/web/src/features/sql/sql-chart.tsx
++++ b/web/src/features/sql/sql-chart.tsx
+@@ -4,6 +4,7 @@ import type { QueryNode } from '@/api/query'
+ import { type Annotation, BarChart, CategoryChart, type GoalLine, type LegendPosition, PieChart, SingleNumber, TimeSeriesChart } from '@/charts'
+ import { EmptyState } from '@/components/states'
+ import { LEGEND_PLACES } from '@/features/insights/query'
++import { axisExtras, pieExtras } from '@/features/insights/sql-extras'
+ 
+ import { byName, byRow, type Choice, choose, isNumeric, isTime, type Looks, overTime, parts, type Rows, toLabel, typesOf } from './chart-data'
+ import { BoxChart } from './charts/BoxChart'
+@@ -101,7 +102,7 @@ export function SqlChart({ data, choice, display, looks, title, timezone, comput
+   }
+   if (display === 'ActionsPie' || display === 'ActionsDonut') {
+     const format = formatOf(looks.columns[first]?.formatting)
+-    return <PieChart {...common} results={parts(data, choice, { ...looks, kind: 'bar' })} donut={display === 'ActionsDonut'} format={format} />
++    return <PieChart {...common} {...pieExtras(look)} results={parts(data, choice, { ...looks, kind: 'bar' })} donut={display === 'ActionsDonut'} format={format} />
+   }
+   return <Axes {...{ data, choice, display, looks, timezone, computedAt, lines, notes, common }} />
+ }
+@@ -113,6 +114,9 @@ type AxesProps = Pick<SqlChartProps, 'data' | 'choice' | 'looks' | 'timezone' |
+   common: { title: string; height: number; toolbar?: boolean; legend?: boolean; legendPosition: LegendPosition | undefined }
+ }
+ 
++/** Settings that the simple bars do not know. */
++const AXES = ['xAxisTickRotation', 'showXAxisTicks', 'showXAxisBorder', 'showYAxisBorder', 'barGap', 'showTotalRow'] as const
++
+ /** Lines, areas and bars. */
+ function Axes({ data, choice, display, looks, timezone, computedAt, lines, notes, common }: AxesProps) {
+   const { look, columns } = looks
+@@ -134,7 +138,7 @@ function Axes({ data, choice, display, looks, timezone, computedAt, lines, notes
+   const [only] = choice.y
+   // Bars of one column have room for long names, and each can have a colour of its own.
+   const isSimple = choice.y.length === 1 && choice.breakdown === null && results[0]?.look?.display === 'bar'
+-  const hasExtras = lines.length + (look.goalLines?.length ?? 0) > 0 || look.showNullsAsZero === true || axes[0]?.log === true || !!axes[0]?.name || !!look.xAxisLabel || results[0]?.look?.trend === true
++  const hasExtras = lines.length + (look.goalLines?.length ?? 0) > 0 || look.showNullsAsZero === true || AXES.some((key) => look[key] !== undefined) || axes[0]?.log === true || !!axes[0]?.name || !!look.xAxisLabel || results[0]?.look?.trend === true
+   if (isFlat || (labels && isSimple && !hasExtras && !stacked)) {
+     const bars = isFlat ? made : byRow(data, choice, { look, columns, kind })
+     return (
+@@ -145,6 +149,7 @@ function Axes({ data, choice, display, looks, timezone, computedAt, lines, notes
+     )
+   }
+   const extras = {
++    ...axisExtras(look),
+     stacked,
+     percent,
+     display: kind,

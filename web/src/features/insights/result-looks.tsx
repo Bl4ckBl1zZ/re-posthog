@@ -1,15 +1,16 @@
 import { Eye, EyeOff } from 'lucide-react'
 
-import { seriesKey, seriesLabels, type TrendResult } from '@/charts'
+import { breakdownLabel, type FunnelStep, type FunnelStepsResult, seriesKey, seriesLabels, type TrendResult } from '@/charts'
 import { IconButton } from '@/components/button'
 import { Input } from '@/components/field'
 import { Select, type SelectOption } from '@/components/select'
 import { colorLook } from '@/features/sql/looks'
 
 import { ColorMenu } from './color-menu'
-import { customizationsOf, customize, customizeBy, isByPosition, isStacked, slotOf } from './looks'
+import { chosenInFunnel, customizeFunnel } from './funnel-looks'
+import { customizationsOf, customize, customizeBy, isByPosition, isStacked, lookFilter, shownAs, slotOf } from './looks'
 import { Setting } from './parts'
-import { displayOf, type InsightQuery, isTotal } from './query'
+import { type InsightQuery, isTotal } from './query'
 import { useOwnColors } from './themes'
 
 const AXES = [
@@ -19,8 +20,8 @@ const AXES = [
 ]
 
 const WAYS: SelectOption<'value' | 'position'>[] = [
-  { value: 'value', label: 'What it is', description: 'The look stays with the series and value.' },
-  { value: 'position', label: 'Its place', description: 'The first result always has the first look.' },
+  { value: 'value', label: 'By name', description: 'The look stays with the series and value.' },
+  { value: 'position', label: 'By rank', description: 'The first result always has the first look.' },
 ]
 
 /** So many are enough to find what matters, and a breakdown can have hundreds. */
@@ -41,8 +42,8 @@ export function ResultLooks({ query, onChange, results }: ResultLooksProps) {
   const keys = results.map(seriesKey)
   // Two periods of a series look the same.
   const rows = [...new Set(keys)].map((key) => keys.indexOf(key))
-  const display = displayOf(query)
-  const byPosition = isByPosition(query.trendsFilter ?? {})
+  const display = shownAs(query)
+  const byPosition = isByPosition(lookFilter(query))
   const hasAxes = rows.length > 1 && !isTotal(display) && !isStacked(display)
   if (rows.length === 0) return null
   return (
@@ -84,16 +85,52 @@ export function ResultLooks({ query, onChange, results }: ResultLooksProps) {
       })}
       {rows.length > MOST && <p className="text-muted">Only the first {MOST} results can be changed here.</p>}
       {rows.length > 1 && (
-        <Setting label="Looks belong to">
+        <Setting label="Color customization by">
           <Select
             inline
-            aria-label="What looks belong to"
+            aria-label="Color customization by"
             options={WAYS}
             value={byPosition ? 'position' : 'value'}
             onChange={(way) => onChange(customizeBy(query, results, way))}
           />
         </Setting>
       )}
+    </div>
+  )
+}
+
+interface FunnelLooksProps {
+  query: InsightQuery
+  onChange: (query: InsightQuery) => void
+  results: FunnelStepsResult
+}
+
+/** The colour of each value of a funnel's breakdown. */
+export function FunnelLooks({ query, onChange, results }: FunnelLooksProps) {
+  const filter = query.funnelsFilter ?? {}
+  const hasOwnTheme = useOwnColors() !== undefined
+  const lists = (Array.isArray(results[0]) ? results : [results]) as Pick<FunnelStep, 'breakdown' | 'breakdown_value' | 'compare_label'>[][]
+  const values = lists.flatMap((steps) => (steps[0] && steps[0].compare_label !== 'previous' ? [steps[0]] : []))
+  if (values.length < 2) return null
+  return (
+    <div role="group" aria-label="Look of each result" className="flex flex-col gap-1">
+      <span className="text-muted">Colours</span>
+      {values.slice(0, MOST).map((value, position) => {
+        const { color, customColor } = chosenInFunnel(filter, value)
+        const name = breakdownLabel(value.breakdown ?? value.breakdown_value)
+        return (
+          <div key={position} className="flex items-center gap-2">
+            <ColorMenu
+              name={name}
+              slot={slotOf(color, hasOwnTheme) ?? position}
+              color={colorLook(customColor).color}
+              usual={position}
+              onPick={(next) => onChange({ ...query, funnelsFilter: customizeFunnel(filter, value, { color: next, customColor: undefined }) })}
+            />
+            <span className="min-w-0 truncate">{name}</span>
+          </div>
+        )
+      })}
     </div>
   )
 }

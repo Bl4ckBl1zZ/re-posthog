@@ -1,9 +1,11 @@
 import '../charts.css'
-import { use, useRef, useState, type ReactNode } from 'react'
+import { use, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChartCaution } from '../core/caution'
-import { toCsv, type TableData } from '../core/csv'
+import type { TableData } from '../core/csv'
+import { ChartExportsSlot } from '../core/exports'
 import { useSeen, useWidth } from '../core/hooks'
 import { download, toPng } from '../core/png'
+import { saveTable } from '../core/save-rows'
 import type { ChartProps } from '../types'
 import { DataTable } from './DataTable'
 
@@ -35,6 +37,16 @@ export function Frame({ chart, table, legend, notes = [], credit, empty = false,
   const [asTable, setAsTable] = useState(false)
   const [failed, setFailed] = useState(false)
   const caution = use(ChartCaution)
+  const slot = use(ChartExportsSlot)
+  // After every drawing, since the table is that of what is drawn now.
+  useEffect(() => {
+    if (!slot || empty) return
+    const own = { png: () => (root.current ? toPng(root.current, title) : Promise.reject(new Error('There is no chart'))), table }
+    slot.current = own
+    return () => {
+      if (slot.current === own) slot.current = null
+    }
+  })
   const isBeside = legendPosition === 'left' || legendPosition === 'right'
   const aside = legendPosition !== 'top' && !asTable && legend
   const texts = notes.filter((note) => typeof note === 'string')
@@ -61,10 +73,12 @@ export function Frame({ chart, table, legend, notes = [], credit, empty = false,
               <button
                 type="button"
                 aria-label="Download as CSV"
-                // The mark makes Excel read the file as UTF-8.
-                onClick={() => download(new Blob(['\ufeff', toCsv(table(), caution)], { type: 'text/csv' }), title, 'csv')}
+                onClick={() => saveTable('csv', title, table(), caution)}
               >
                 CSV
+              </button>
+              <button type="button" aria-label="Download for Excel" onClick={() => saveTable('xlsx', title, table(), caution)}>
+                XLSX
               </button>
               <button type="button" aria-label="Download as PNG" onClick={exportPng}>
                 PNG

@@ -1,13 +1,15 @@
 import { useState } from 'react'
 
 import { Input } from '@/components/field'
-import { PropertyFilterEditor } from '@/components/property-filter'
+import { FilterBar } from '@/components/filter-bar'
 import { KeyPicker } from '@/components/property-filter/key-picker'
 import { Select } from '@/components/select'
 import { type Entity, EventPicker } from '@/components/series/event-picker'
 import { Switch } from '@/components/switch'
+import type { TaxonomicGroup } from '@/components/taxonomic-picker'
+import { eventLabel } from '@/lib/labels'
 
-import { AggregationSetting, type EditorProps, Goals, NumberBox, Section, Setting } from './parts'
+import { AggregationSetting, type EditorProps, Labelled, NumberBox, Section, Setting } from './parts'
 import { type RetentionEntity, type RetentionFilter, sumsProperty, without } from './query'
 
 const TYPES = [
@@ -23,6 +25,7 @@ const REFERENCES = [
 const MEANS = [
   { value: 'simple', label: 'Every group counts the same' },
   { value: 'weighted', label: 'Large groups count more' },
+  { value: 'none', label: 'No average' },
 ]
 const AMOUNTS = [
   { value: 'count', label: 'People who came back' },
@@ -34,17 +37,8 @@ const WINDOWS = [
   { value: 'strict_calendar_dates', label: 'By the calendar', description: 'A day ends at midnight.' },
   { value: ROLLING, label: 'From the first event', description: 'A day ends 24 hours after the first event of the person.' },
 ]
-const VIEWS = [
-  { value: 'ActionsTable', label: 'Table' },
-  { value: 'ActionsLineGraph', label: 'Lines' },
-]
 
-/** PostHog's names. Without one it is the table. */
-const ON_DASHBOARDS = [
-  { value: 'table_only', label: 'Table' },
-  { value: 'graph_only', label: 'Lines' },
-  { value: 'all', label: 'Lines and table' },
-]
+const SOURCES: TaxonomicGroup[] = ['event_properties', 'person_properties', 'group_properties', 'session_properties', 'cohorts', 'elements', 'sql']
 
 const toEntity = (entity: RetentionEntity | undefined): Entity =>
   entity?.type === 'actions'
@@ -68,136 +62,124 @@ function EntityEditor({ teamId, label, entity, onChange }: { teamId: number; lab
           })
         }
       />
-      <PropertyFilterEditor teamId={teamId} filters={filters} onChange={(properties) => onChange(without({ ...entity, properties: properties.length > 0 ? properties : undefined }))} />
+      <FilterBar groups={SOURCES} filters={filters} eventNames={entity?.type === 'events' && typeof entity.id === 'string' ? [entity.id] : []} onChange={(properties) => onChange(without({ ...entity, properties: properties.length > 0 ? properties : undefined }))} />
     </div>
   )
 }
 
-export function RetentionSettings(props: EditorProps) {
-  const { teamId, query, onChange } = props
+const useRetention = ({ query, onChange }: EditorProps) => {
   const filter = query.retentionFilter ?? {}
-  const change = (next: Partial<RetentionFilter>) => onChange({ ...query, retentionFilter: without({ ...filter, ...next }) })
+  return { filter, change: (next: Partial<RetentionFilter>) => onChange({ ...query, retentionFilter: without({ ...filter, ...next }) }) }
+}
+
+/** Who counts, what they do first, and what coming back means. */
+export function RetentionCondition(props: EditorProps) {
+  const { teamId } = props
+  const { filter, change } = useRetention(props)
   const isRolling = filter.timeWindowMode === ROLLING
-  const amount = filter.aggregationType === 'sum' || filter.aggregationType === 'avg' ? filter.aggregationType : 'count'
-  const isPerson = filter.aggregationPropertyType === 'person'
-  const display = filter.display === 'ActionsLineGraph' ? 'ActionsLineGraph' : 'ActionsTable'
   return (
-    <>
-      <Section title="People who did">
+    <Section title="Retention condition" summary={`${eventLabel(filter.targetEntity?.name ?? 'All events')}, then ${eventLabel(filter.returningEntity?.name ?? 'All events')}`}>
+      <AggregationSetting {...props} />
+      <Labelled label="Who performed">
         <EntityEditor teamId={teamId} label="First event" entity={filter.targetEntity} onChange={(targetEntity) => change({ targetEntity })} />
         <Select aria-label="When people count" options={TYPES} value={filter.retentionType ?? 'retention_first_time'} onChange={(retentionType) => change({ retentionType })} />
-      </Section>
-      <Section title="And came back to do">
+      </Labelled>
+      <Labelled label="And then came back to perform">
         <EntityEditor teamId={teamId} label="Event of coming back" entity={filter.returningEntity} onChange={(returningEntity) => change({ returningEntity })} />
-      </Section>
-      <Section title="Counting">
-        <Setting label="Look at">
-          <NumberBox label="Number of periods" min={1} max={MAX_PERIODS} value={filter.totalIntervals ?? 8} onChange={(totalIntervals) => change({ totalIntervals })} />
-          <Select inline aria-label="Length of a period" options={PERIODS} value={filter.period ?? 'Day'} onChange={(period) => change({ period })} />
-        </Setting>
-        <Brackets sizes={filter.retentionCustomBrackets ?? []} unit={filter.period ?? 'Day'} onChange={(retentionCustomBrackets) => change({ retentionCustomBrackets })} />
-        <AggregationSetting {...props} />
-        <Setting label="Show">
-          <Select
-            inline
-            aria-label="What is shown"
-            options={AMOUNTS}
-            value={amount}
-            onChange={(value) =>
-              change(
-                value === 'count'
-                  ? { aggregationType: undefined, aggregationProperty: undefined, aggregationPropertyType: undefined }
-                  : // The server adds up only by the calendar, and each period for itself.
-                    { aggregationType: value, cumulative: undefined, timeWindowMode: undefined },
-              )
-            }
-          />
-          {amount !== 'count' && (
-            <KeyPicker
-              teamId={teamId}
-              types={['event', 'person']}
-              onlyNumbers
-              label="Property that is added up"
-              placeholder="Property with a number"
-              filter={filter.aggregationProperty ? { type: isPerson ? 'person' : 'event', key: filter.aggregationProperty, operator: 'exact' } : null}
-              onPick={({ type, key }) => change({ aggregationProperty: key, aggregationPropertyType: type === 'person' ? 'person' : 'event' })}
-            />
-          )}
-        </Setting>
-        {amount !== 'count' && !sumsProperty(filter) && <p className="text-xs text-muted">Until a property is chosen, people are counted.</p>}
         {!sumsProperty(filter) && (
-          <>
-            <Setting label="Came back means">
-              <NumberBox
-                label="Least number of events"
-                min={1}
-                max={1000}
-                value={filter.minimumOccurrences ?? 1}
-                onChange={(least) => change({ minimumOccurrences: least === 1 ? undefined : least })}
-              />
-              <span className="text-muted">or more events in the period</span>
-            </Setting>
-            <Setting label="Periods begin">
+          <div className="flex flex-wrap items-center gap-2">
+            <NumberBox label="Least number of events" min={1} max={1000} value={filter.minimumOccurrences ?? 1} onChange={(least) => change({ minimumOccurrences: least === 1 ? undefined : least })} />
+            <span className="text-muted">or more times</span>
+            {!isRolling && (
               <Select
                 inline
-                aria-label="When periods begin"
-                options={WINDOWS}
-                value={isRolling ? ROLLING : 'strict_calendar_dates'}
-                onChange={(value) => change(value === ROLLING ? { timeWindowMode: value, cumulative: undefined } : { timeWindowMode: undefined })}
-              />
-            </Setting>
-            {!isRolling && (
-              <Switch
-                label="Count who came back then or later"
-                checked={filter.cumulative ?? false}
-                onChange={(on) => change({ cumulative: on || undefined })}
+                aria-label="On or after"
+                options={SINCE}
+                value={filter.cumulative ? 'after' : 'on'}
+                onChange={(value) => change({ cumulative: value === 'after' || undefined })}
               />
             )}
-          </>
+          </div>
         )}
-        <Setting label="Percentages">
-          <Select inline aria-label="What percentages mean" options={REFERENCES} value={filter.retentionReference ?? 'total'} onChange={(retentionReference) => change({ retentionReference })} />
-        </Setting>
-        <Setting label="Average">
-          <Select inline aria-label="Average" options={MEANS} value={filter.meanRetentionCalculation === 'weighted' ? 'weighted' : 'simple'} onChange={(meanRetentionCalculation) => change({ meanRetentionCalculation })} />
-        </Setting>
-        <Setting label="View">
-          <Select inline aria-label="View of retention" options={VIEWS} value={display} onChange={(value) => change({ display: value === 'ActionsTable' ? undefined : value })} />
-        </Setting>
-        <Setting label="On dashboards">
-          <Select
-            inline
-            aria-label="View of retention on dashboards"
-            options={ON_DASHBOARDS}
-            value={filter.dashboardDisplay ?? 'table_only'}
-            onChange={(value) => change({ dashboardDisplay: value === 'table_only' ? undefined : value })}
-          />
-        </Setting>
-        <Setting label="Count from">
-          <Select inline aria-label="Number of the first period" options={[0, 1].map((n) => ({ value: String(n), label: `${filter.period ?? 'Day'} ${n}` }))} value={String(filter.cohortLabelStartIndex ?? 0)} onChange={(value) => change({ cohortLabelStartIndex: Number(value) || undefined })} />
-        </Setting>
-        {display === 'ActionsLineGraph' && (
-          <>
-            <Setting label="Show">
-              <Select inline aria-label="Periods in the chart" options={[{ value: ALL_PERIODS, label: 'All periods' }, ...periodNames(filter).map((label, index) => ({ value: String(index), label: `Only ${label}` }))]} value={String(filter.selectedInterval ?? ALL_PERIODS)} onChange={(value) => change({ selectedInterval: value === ALL_PERIODS ? undefined : Number(value) })} />
-            </Setting>
-            {typeof filter.selectedInterval !== 'number' && Object.keys(query.breakdownFilter ?? {}).length === 0 && (
-              <Switch label="Line with the average" checked={filter.showMeanLine ?? false} onChange={(on) => change({ showMeanLine: on || undefined })} />
-            )}
-            <Switch label="Trend lines" checked={filter.showTrendLines ?? false} onChange={(on) => change({ showTrendLines: on || undefined })} />
-          </>
-        )}
-        {display === 'ActionsLineGraph' && <Goals goals={filter.goalLines ?? []} onChange={(goals) => change({ goalLines: goals.length > 0 ? goals : undefined })} />}
-      </Section>
-    </>
+      </Labelled>
+      <Labelled label="Within the next">
+        <div className="flex flex-wrap items-center gap-2">
+          <NumberBox label="Number of periods" min={1} max={MAX_PERIODS} value={filter.totalIntervals ?? 8} onChange={(totalIntervals) => change({ totalIntervals })} />
+          <Select inline aria-label="Length of a period" options={PERIODS} value={filter.period ?? 'Day'} onChange={(period) => change({ period })} />
+        </div>
+      </Labelled>
+      <Brackets sizes={filter.retentionCustomBrackets ?? []} unit={filter.period ?? 'Day'} onChange={(retentionCustomBrackets) => change({ retentionCustomBrackets })} />
+    </Section>
   )
 }
 
-const ALL_PERIODS = 'all'
+const SINCE = [
+  { value: 'on', label: 'on that period' },
+  { value: 'after', label: 'on or after that period' },
+]
+
+/** How the numbers are calculated. */
+export function RetentionOptions(props: EditorProps) {
+  const { teamId } = props
+  const { filter, change } = useRetention(props)
+  const isRolling = filter.timeWindowMode === ROLLING
+  const amount = filter.aggregationType === 'sum' || filter.aggregationType === 'avg' ? filter.aggregationType : 'count'
+  const isPerson = filter.aggregationPropertyType === 'person'
+  return (
+    <Section title="Calculation options" closed summary={[REFERENCES.find(({ value }) => value === (filter.retentionReference ?? 'total'))?.label, isRolling && '24 hour windows'].filter(Boolean).join(', ')}>
+      <Setting label="Calculate as">
+        <Select
+          inline
+          aria-label="What is shown"
+          options={AMOUNTS}
+          value={amount}
+          onChange={(value) =>
+            change(
+              value === 'count'
+                ? { aggregationType: undefined, aggregationProperty: undefined, aggregationPropertyType: undefined }
+                : // The server adds up only by the calendar, and each period for itself.
+                  { aggregationType: value, cumulative: undefined, timeWindowMode: undefined },
+            )
+          }
+        />
+        {amount !== 'count' && (
+          <KeyPicker
+            teamId={teamId}
+            types={['event', 'person']}
+            onlyNumbers
+            label="Property that is added up"
+            placeholder="Property with a number"
+            filter={filter.aggregationProperty ? { type: isPerson ? 'person' : 'event', key: filter.aggregationProperty, operator: 'exact' } : null}
+            onPick={({ type, key }) => change({ aggregationProperty: key, aggregationPropertyType: type === 'person' ? 'person' : 'event' })}
+          />
+        )}
+      </Setting>
+      {amount !== 'count' && !sumsProperty(filter) && <p className="text-xs text-muted">Until a property is chosen, people are counted.</p>}
+      <Setting label="Relative to">
+        <Select inline aria-label="What percentages mean" options={REFERENCES} value={filter.retentionReference ?? 'total'} onChange={(retentionReference) => change({ retentionReference })} />
+      </Setting>
+      <Setting label="Mean">
+        <Select inline aria-label="Average" options={MEANS} value={filter.meanRetentionCalculation ?? 'simple'} onChange={(meanRetentionCalculation) => change({ meanRetentionCalculation })} />
+      </Setting>
+      {!sumsProperty(filter) && (
+        <Setting label="Time window">
+          <Select
+            inline
+            aria-label="When periods begin"
+            options={WINDOWS}
+            value={isRolling ? ROLLING : 'strict_calendar_dates'}
+            onChange={(value) => change(value === ROLLING ? { timeWindowMode: value, cumulative: undefined } : { timeWindowMode: undefined })}
+          />
+        </Setting>
+      )}
+    </Section>
+  )
+}
+
 const MAX_PERIODS = 100
 
 /** As the chart names them: "Day 0", or "Day 2-4" for periods of different lengths. */
-function periodNames({ period = 'Day', totalIntervals = 8, retentionCustomBrackets: sizes, cohortLabelStartIndex: start = 0 }: RetentionFilter): string[] {
+export function periodNames({ period = 'Day', totalIntervals = 8, retentionCustomBrackets: sizes, cohortLabelStartIndex: start = 0 }: RetentionFilter): string[] {
   // A stored query can ask for millions. The server refuses more than these.
   if (!sizes?.length) return Array.from({ length: Math.min(totalIntervals, MAX_PERIODS) }, (_, index) => `${period} ${index + start}`)
   let next = start + 1

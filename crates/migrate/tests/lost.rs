@@ -726,18 +726,19 @@ async fn a_block_one_byte_beyond_its_object_is_cut_short() {
 #[tokio::test(flavor = "multi_thread")]
 async fn looks_that_are_lost_are_counted_by_kind() {
     let fixture = Fixture::new("lost_looks").await;
-    let query = |table: &str| {
+    let query = |display: &str| {
         format!(
             r#"{{"kind": "DataVisualizationNode", "source": {{"kind": "HogQLQuery", "query": "SELECT 1"}},
-            "chartSettings": {{"barGap": 0.5}}, "tableSettings": {table}}}"#
+            "display": "{display}", "chartSettings": {{"yAxis": [{{"column": "n",
+            "settings": {{"display": {{"description": "Sold"}}}}}}]}}}}"#
         )
     };
-    let pinned = query(r#"{"pinnedColumns": ["n"]}"#);
-    let none = query("{}");
+    let slope = query("SlopeGraph");
+    let line = query("ActionsLineGraph");
     fixture
         .sql(&format!(
             "INSERT INTO posthog_dashboarditem (id, team_id, short_id, query, saved, last_modified_at) VALUES \
-             (511, 1, 'pinned', '{pinned}', true, now()), (512, 1, 'none', '{none}', true, now()); \
+             (511, 1, 'slope', '{slope}', true, now()), (512, 1, 'line', '{line}', true, now()); \
              CREATE TABLE posthog_quickfilter (id int PRIMARY KEY); \
              CREATE TABLE posthog_quickfiltercontext (id int PRIMARY KEY, quick_filter_id int, context text); \
              INSERT INTO posthog_quickfilter VALUES (1), (2); \
@@ -749,16 +750,20 @@ async fn looks_that_are_lost_are_counted_by_kind() {
     let same = "Their results are the same";
     expect(
         &report,
-        &["warning insights [gap between bars]", same, "(2)"],
+        &[
+            "warning insights [name of a column in a chart or table]",
+            same,
+            "(2)",
+        ],
     );
     expect(
         &report,
-        &["warning insights [columns that stay in view]", same, "(1)"],
+        &["warning insights [kind of chart that SQL", same, "(1)"],
     );
     let looks = table(&report, "insights", "Lost looks and settings");
     let drawn = looks
         .iter()
-        .find(|row| row[2] == "TableSettings.pinnedColumns");
+        .find(|row| row[2] == "DataVisualizationNode.display");
     assert_eq!(drawn.unwrap()[4], "511");
     expect(&report, &["quick filters of the lists of errors", "(1)"]);
 }

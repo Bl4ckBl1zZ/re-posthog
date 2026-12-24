@@ -2,20 +2,22 @@ import { Plus, X } from 'lucide-react'
 import { useState } from 'react'
 
 import { Button, IconButton } from '@/components/button'
-import { Checkbox, Switch } from '@/components/switch'
+import { Checkbox } from '@/components/switch'
 import { Input } from '@/components/field'
 import { Select } from '@/components/select'
 import { EventPicker } from '@/components/series/event-picker'
 import { isEditableSeries, seriesName } from '@/components/series/series'
 import { SeriesEditor } from '@/components/series/series-editor'
+import { eventLabel } from '@/lib/labels'
 
-import { AggregationSetting, type EditorProps, Drawing, Goals, Notes, NumberBox, Section, Setting } from './parts'
+import { AggregationSetting, type EditorProps, Labelled, NumberBox, Section, Setting } from './parts'
 import { canBeOptional, type Exclusion, type FunnelsFilter, isOptional, without, withOptional } from './query'
+import { SeriesOffers } from './save-as-action'
 
 const VIEWS = [
-  { value: 'steps', label: 'Steps' },
-  { value: 'time_to_convert', label: 'Time to convert' },
-  { value: 'trends', label: 'Conversion over time' },
+  { value: 'steps', label: 'Conversion steps', description: 'How many people get from step to step.' },
+  { value: 'time_to_convert', label: 'Time to convert', description: 'How long people need between two steps.' },
+  { value: 'trends', label: 'Historical trends', description: 'How the conversion changes over time.' },
 ]
 const ORDERS = [
   { value: 'ordered', label: 'In this order', description: 'Other events may happen in between.' },
@@ -26,10 +28,6 @@ const UNITS = ['second', 'minute', 'hour', 'day', 'week', 'month'].map((value) =
 const REFERENCES = [
   { value: 'total', label: 'Share of the first step' },
   { value: 'previous', label: 'Share of the step before' },
-]
-const LAYOUTS = [
-  { value: 'vertical', label: 'Left to right' },
-  { value: 'horizontal', label: 'Top to bottom' },
 ]
 const BY_SIZE = 'size'
 const SORTINGS = [
@@ -45,14 +43,22 @@ const ATTRIBUTIONS = [
   { value: 'step', label: 'One step' },
 ]
 
-export function FunnelSettings(props: EditorProps) {
-  const { teamId, query, onChange } = props
+const useFunnel = ({ query, onChange }: EditorProps) => {
   const series = query.series ?? []
   const filter = query.funnelsFilter ?? {}
-  const change = (next: Partial<FunnelsFilter>) => onChange({ ...query, funnelsFilter: without({ ...filter, ...next }) })
-  const view = filter.funnelVizType ?? 'steps'
-  const steps = series.map((node, index) => ({ value: String(index), label: `${index + 1}. ${seriesName(node)}` }))
-  const hasBreakdown = Object.keys(query.breakdownFilter ?? {}).length > 0
+  return {
+    series,
+    filter,
+    change: (next: Partial<FunnelsFilter>) => onChange({ ...query, funnelsFilter: without({ ...filter, ...next }) }),
+    view: filter.funnelVizType ?? 'steps',
+    steps: series.map((node, index) => ({ value: String(index), label: `${index + 1}. ${eventLabel(seriesName(node))}` })),
+  }
+}
+
+/** The steps, with the kind of funnel beside their title. */
+export function FunnelSteps(props: EditorProps) {
+  const { teamId, query, onChange } = props
+  const { series, filter, change, view, steps } = useFunnel(props)
   /** Exclusions and ranges name steps by their number, which may be gone. */
   const setSeries = (next: typeof series) => {
     const last = next.length - 1
@@ -72,105 +78,91 @@ export function FunnelSettings(props: EditorProps) {
     })
   }
   return (
-    <>
-      <Section title="Steps">
-        <SeriesEditor
-          teamId={teamId}
-          series={series}
-          onChange={setSeries}
-          math="funnel"
-          numbered
-          canCombine
-          addLabel="Add step"
-          extra={(node, index, change) =>
-            // One that is set can always be taken away, as the server refuses it elsewhere.
-            index > 0 && (canBeOptional(filter) || isOptional(node)) ? (
-              <Checkbox label="Optional" hint="Counts too who goes on without this step." checked={isOptional(node)} onChange={(on) => change(withOptional(node, on))} />
-            ) : null
-          }
-        />
-        {steps.length > 1 && (
+    <Section title="Steps" summary={steps.map(({ label }) => label).join(', ')} extra={<Select inline aria-label="View of the funnel" options={VIEWS} value={view} onChange={(funnelVizType) => change({ funnelVizType })} />}>
+      <SeriesEditor
+        teamId={teamId}
+        series={series}
+        onChange={setSeries}
+        math="funnel"
+        numbered
+        canCombine
+        addLabel="Add step"
+        extra={(node, index, change) =>
+          // One that is set can always be taken away, as the server refuses it elsewhere.
+          index > 0 && (canBeOptional(filter) || isOptional(node)) ? (
+            <Checkbox label="Optional" hint="Counts too who goes on without this step." checked={isOptional(node)} onChange={(on) => change(withOptional(node, on))} />
+          ) : null
+        }
+      />
+      <SeriesOffers teamId={teamId} series={series} onChange={setSeries} />
+      {view !== 'steps' && steps.length > 1 && (
+        <Setting label={view === 'trends' ? 'Conversion rate between' : 'Time between'}>
+          <Select inline aria-label="From step" options={steps.slice(0, -1)} value={String(filter.funnelFromStep ?? 0)} onChange={(value) => change({ funnelFromStep: Number(value) })} />
+          <Select inline aria-label="To step" options={steps.slice(1)} value={String(filter.funnelToStep ?? steps.length - 1)} onChange={(value) => change({ funnelToStep: Number(value) })} />
+        </Setting>
+      )}
+    </Section>
+  )
+}
+
+export function FunnelSettings(props: EditorProps) {
+  const { teamId } = props
+  const { filter, change, view, steps } = useFunnel(props)
+  const time = `${filter.funnelWindowInterval ?? 14} ${filter.funnelWindowIntervalUnit ?? 'day'}s`
+  return (
+    <Section title="Funnel settings" closed summary={[time, filter.funnelOrderType && filter.funnelOrderType !== 'ordered' && ORDERS.find(({ value }) => value === filter.funnelOrderType)?.label].filter(Boolean).join(', ')}>
+      <Counted {...props} />
+      <Setting label="Conversion window">
+        <NumberBox label="Time to finish" min={1} max={1000} value={filter.funnelWindowInterval ?? 14} onChange={(funnelWindowInterval) => change({ funnelWindowInterval })} />
+        <Select inline aria-label="Unit of the time to finish" options={UNITS} value={filter.funnelWindowIntervalUnit ?? 'day'} onChange={(funnelWindowIntervalUnit) => change({ funnelWindowIntervalUnit })} />
+      </Setting>
+      <Setting label="Step order">
+        <Select inline aria-label="Order of the steps" options={ORDERS} value={filter.funnelOrderType ?? 'ordered'} onChange={(funnelOrderType) => change({ funnelOrderType })} />
+      </Setting>
+      {view === 'steps' && (
+        <Setting label="Conversion rate">
+          <Select inline aria-label="What percentages mean" options={REFERENCES} value={filter.funnelStepReference ?? 'total'} onChange={(funnelStepReference) => change({ funnelStepReference })} />
+        </Setting>
+      )}
+      {steps.length > 1 && (
+        <Labelled label="Exclusion steps">
           <Exclusions teamId={teamId} steps={steps} exclusions={filter.exclusions ?? []} onChange={(exclusions) => change({ exclusions: exclusions.length > 0 ? exclusions : undefined })} />
+        </Labelled>
+      )}
+    </Section>
+  )
+}
+
+/** From which step the value of the breakdown is taken, and the order of the values. */
+export function Attribution(props: EditorProps) {
+  const { filter, change, view, steps } = useFunnel(props)
+  if (Object.keys(props.query.breakdownFilter ?? {}).length === 0) return null
+  return (
+    <>
+      <Setting label="Breakdown attribution">
+        <Select
+          inline
+          aria-label="Which step decides the breakdown"
+          options={ATTRIBUTIONS}
+          value={filter.breakdownAttributionType ?? 'first_touch'}
+          onChange={(value) => change({ breakdownAttributionType: value, breakdownAttributionValue: value === 'step' ? 0 : undefined })}
+        />
+        {filter.breakdownAttributionType === 'step' && (
+          <Select inline aria-label="Step of the breakdown" options={steps} value={String(filter.breakdownAttributionValue ?? 0)} onChange={(value) => change({ breakdownAttributionValue: Number(value) })} />
         )}
-      </Section>
-      <Section title="Funnel">
-        <Setting label="View">
-          <Select inline aria-label="View of the funnel" options={VIEWS} value={view} onChange={(funnelVizType) => change({ funnelVizType })} />
+      </Setting>
+      {view === 'steps' && (
+        <Setting label="Order of values">
+          <Select
+            inline
+            aria-label="Order of the breakdown values"
+            // The table below the funnel has more, such as the time of a step.
+            options={filter.breakdownSorting && !SORTINGS.some(({ value }) => value === filter.breakdownSorting) ? [...SORTINGS, { value: filter.breakdownSorting, label: 'By a column of the table' }] : SORTINGS}
+            value={filter.breakdownSorting || BY_SIZE}
+            onChange={(value) => change({ breakdownSorting: value === BY_SIZE ? undefined : value })}
+          />
         </Setting>
-        <Setting label="Order">
-          <Select inline aria-label="Order of the steps" options={ORDERS} value={filter.funnelOrderType ?? 'ordered'} onChange={(funnelOrderType) => change({ funnelOrderType })} />
-        </Setting>
-        <Setting label="Time to finish">
-          <NumberBox label="Time to finish" min={1} max={1000} value={filter.funnelWindowInterval ?? 14} onChange={(funnelWindowInterval) => change({ funnelWindowInterval })} />
-          <Select inline aria-label="Unit of the time to finish" options={UNITS} value={filter.funnelWindowIntervalUnit ?? 'day'} onChange={(funnelWindowIntervalUnit) => change({ funnelWindowIntervalUnit })} />
-        </Setting>
-        <Counted {...props} />
-        {view === 'steps' && (
-          <>
-            <Setting label="Percentages">
-              <Select inline aria-label="What percentages mean" options={REFERENCES} value={filter.funnelStepReference ?? 'total'} onChange={(funnelStepReference) => change({ funnelStepReference })} />
-            </Setting>
-            <Setting label="Direction">
-              <Select inline aria-label="Direction of the funnel" options={LAYOUTS} value={filter.layout ?? 'vertical'} onChange={(layout) => change({ layout })} />
-            </Setting>
-            <Switch
-              label="Show the total conversion on dashboards"
-              checked={filter.showSummaryOnDashboards === true}
-              onChange={(on) => change({ showSummaryOnDashboards: on || undefined })}
-            />
-          </>
-        )}
-        {view !== 'steps' && steps.length > 1 && (
-          <Setting label="Between">
-            <Select inline aria-label="From step" options={steps.slice(0, -1)} value={String(filter.funnelFromStep ?? 0)} onChange={(value) => change({ funnelFromStep: Number(value) })} />
-            <Select inline aria-label="To step" options={steps.slice(1)} value={String(filter.funnelToStep ?? steps.length - 1)} onChange={(value) => change({ funnelToStep: Number(value) })} />
-          </Setting>
-        )}
-        {view === 'time_to_convert' && (
-          <Setting label="Bars">
-            <NumberBox label="Number of bars" optional min={1} max={90} placeholder="Auto" value={typeof filter.binCount === 'number' ? filter.binCount : undefined} onChange={(binCount) => change({ binCount })} />
-          </Setting>
-        )}
-        {hasBreakdown && (
-          <Setting label="Breakdown by">
-            <Select
-              inline
-              aria-label="Which step decides the breakdown"
-              options={ATTRIBUTIONS}
-              value={filter.breakdownAttributionType ?? 'first_touch'}
-              onChange={(value) => change({ breakdownAttributionType: value, breakdownAttributionValue: value === 'step' ? 0 : undefined })}
-            />
-            {filter.breakdownAttributionType === 'step' && (
-              <Select inline aria-label="Step of the breakdown" options={steps} value={String(filter.breakdownAttributionValue ?? 0)} onChange={(value) => change({ breakdownAttributionValue: Number(value) })} />
-            )}
-          </Setting>
-        )}
-        {hasBreakdown && view === 'steps' && (
-          <Setting label="Order of values">
-            <Select
-              inline
-              aria-label="Order of the breakdown values"
-              // PostHog has more, such as the time of a step.
-              options={filter.breakdownSorting && !SORTINGS.some(({ value }) => value === filter.breakdownSorting) ? [...SORTINGS, { value: filter.breakdownSorting, label: 'As in PostHog' }] : SORTINGS}
-              value={filter.breakdownSorting || BY_SIZE}
-              onChange={(value) => change({ breakdownSorting: value === BY_SIZE ? undefined : value })}
-            />
-          </Setting>
-        )}
-        {view === 'trends' && (
-          <>
-            <Switch label="Show values on the chart" checked={filter.showValuesOnSeries ?? false} onChange={(on) => change({ showValuesOnSeries: on || undefined })} />
-            <Switch label="Trend lines" checked={filter.showTrendLines ?? false} onChange={(on) => change({ showTrendLines: on || undefined })} />
-          </>
-        )}
-        {view === 'trends' && (
-          <>
-            <Goals goals={filter.goalLines ?? []} onChange={(goals) => change({ goalLines: goals.length > 0 ? goals : undefined })} />
-            <Notes filter={filter} onChange={change} />
-            <Drawing filter={filter} hasLines onChange={change} />
-          </>
-        )}
-      </Section>
+      )}
     </>
   )
 }

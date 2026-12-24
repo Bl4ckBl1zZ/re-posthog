@@ -196,6 +196,13 @@
   inset: 0;
 }
 
+.chart-drag {
+  position: absolute;
+  background: var(--color-accent);
+  opacity: 0.15;
+  pointer-events: none;
+}
+
 .chart-overlay {
   pointer-events: none;
 }
@@ -354,6 +361,26 @@
   font-size: 11px;
   line-height: 16px;
   text-align: center;
+}
+
+.chart-with-marks {
+  position: relative;
+}
+
+.chart-mark {
+  position: absolute;
+  transform: translateX(-50%);
+}
+
+.chart-spot {
+  position: absolute;
+  transform: translateY(-50%);
+}
+
+.chart-note-line {
+  position: absolute;
+  border-left: 1px dashed var(--color-muted);
+  pointer-events: none;
 }
 
 .chart-note {

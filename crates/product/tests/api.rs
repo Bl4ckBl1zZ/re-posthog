@@ -201,7 +201,11 @@ async fn insights_are_saved_found_and_changed() {
         .map(|e| e["activity"].clone())
         .collect();
     assert_eq!(actions, ["restored", "deleted", "updated", "created"]);
-    assert!(!history.to_string().contains("TrendsQuery"), "no values");
+    let renamed = &history["results"][2]["detail"]["changes"];
+    assert_eq!(
+        renamed[0],
+        json!({"field": "name", "before": "Sign-ups", "after": "New"})
+    );
 
     api.ok(
         "POST",
@@ -214,6 +218,21 @@ async fn insights_are_saved_found_and_changed() {
         (seen.as_array().unwrap().len(), &seen[0]["name"]),
         (1, &json!("100%"))
     );
+}
+
+#[tokio::test]
+async fn insights_of_alerts_on_logs_can_be_left_out() {
+    let api = Api::start().await;
+    api.insight("Mine").await;
+    let body = json!({"name": "Errors", "description": "Made for an alert on logs.", "query": trends()});
+    api.ok("POST", "insights/", body).await;
+    let all = api.ok("GET", "insights/", Value::Null).await;
+    assert_eq!(all["count"], 2);
+    let own = api
+        .ok("GET", "insights/?hide_log_alerts=true", Value::Null)
+        .await;
+    assert_eq!(own["count"], 1);
+    assert_eq!(own["results"][0]["name"], "Mine");
 }
 
 #[tokio::test]

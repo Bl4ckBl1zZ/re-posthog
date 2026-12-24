@@ -1,10 +1,15 @@
-import { useMemo } from 'react'
+import { useMemo, type ReactNode } from 'react'
+import { writeDate } from './core/date-pattern'
+import { parseBuckets } from './core/time'
 import type { Display } from './series/layout'
+import { plainAxis } from './series/plainAxis'
 import { SeriesChart, type SeriesExtras } from './series/SeriesChart'
 import { cumulate, toSeries } from './series/trends'
 import { useTimeAxis } from './series/useTimeAxis'
 import type {
   Annotation,
+  AnnotationPlace,
+  AnnotationStyle,
   ChartProps,
   GoalLine,
   Interval,
@@ -33,6 +38,11 @@ export interface TimeSeriesChartProps extends ChartProps, TimeProps, LegendProps
   log?: boolean
   goalLines?: readonly GoalLine[]
   annotations?: readonly Annotation[]
+  annotationStyle?: AnnotationStyle | undefined
+  /** Draws the marks of notes in place of the chart, also below a period without one while the mouse is there. */
+  annotationSlot?: ((place: AnnotationPlace) => ReactNode) | undefined
+  /** The starts of the first and the last period that somebody dragged over. */
+  onZoom?: ((from: string, to: string) => void) | undefined
   format?: ValueFormat
   /** An extra line in the tooltip of one value. */
   detail?: (resultIndex: number, index: number) => string | undefined
@@ -48,6 +58,8 @@ export function TimeSeriesChart({
   cumulative = false,
   goalLines,
   annotations,
+  annotationSlot,
+  onZoom,
   onPointClick,
   ...rest
 }: TimeSeriesChartProps) {
@@ -62,8 +74,16 @@ export function TimeSeriesChart({
       .filter(({ compare_label }) => (compare_label === 'previous') === previous)
       .reduce<string[] | undefined>((longest, { days }) => (days.length > (longest?.length ?? 0) ? days : longest), undefined)
   const previousDays = days(true)
+  const own = days(false) ?? previousDays ?? []
   const time = { timezone, ...(weekStart === undefined ? {} : { weekStart }), ...(computedAt ? { computedAt } : {}) }
-  const { axis, marks } = useTimeAxis(days(false) ?? previousDays ?? [], previousDays, interval, time, rest.locale, annotations)
+  const { axis: usual, marks } = useTimeAxis(own, previousDays, interval, time, rest.locale, annotations)
+  const pattern = rest.bottomAxis?.dates
+  const daysText = own.join('\n')
+  const axis = useMemo(() => {
+    if (!pattern) return usual
+    const labels = parseBuckets(daysText.split('\n'), timezone).map(({ wall }) => writeDate(wall, pattern, rest.locale))
+    return { ...usual, ticks: plainAxis('', labels).ticks }
+  }, [usual, pattern, daysText, timezone, rest.locale])
   return (
     <SeriesChart
       {...rest}
@@ -71,6 +91,8 @@ export function TimeSeriesChart({
       axis={axis}
       annotations={marks}
       goals={goalLines}
+      markSlot={annotationSlot && ((index, title, notes) => annotationSlot({ day: own[index]!, title, notes }))}
+      onZoom={onZoom && ((from, to) => onZoom(own[from]!, own[to]!))}
       onPick={
         onPointClick &&
         ((resultIndex, index) => {

@@ -9,6 +9,7 @@ import {
   describeQuery,
   type InsightQuery,
   KINDS,
+  newQuery,
   runnable,
   sourceOf,
   switchKind,
@@ -42,6 +43,46 @@ test('another kind keeps events, dates and filters', () => {
   const retention = switchKind(trends, 'RetentionQuery')
   expect(retention.retentionFilter?.targetEntity).toMatchObject({ id: 'order placed', type: 'events' })
   expect(switchKind(retention, 'TrendsQuery').series).toEqual([{ kind: 'EventsNode', event: 'order placed' }])
+})
+
+test('another kind keeps the interval, breakdown, comparison and looks that it has too', () => {
+  const rich: InsightQuery = {
+    ...trends,
+    interval: 'week',
+    breakdownFilter: { breakdowns: [{ property: '$browser', type: 'event' }, { property: '$os', type: 'event' }] },
+    compareFilter: { compare: true },
+    trendsFilter: { display: 'ActionsBar', showLegend: true, showValuesOnSeries: true, yAxisScaleType: 'log10' },
+  }
+  const funnel = switchKind(rich, 'FunnelsQuery')
+  expect(funnel).toMatchObject({ interval: 'week', compareFilter: { compare: true }, funnelsFilter: { funnelVizType: 'steps', showLegend: true, showValuesOnSeries: true } })
+  // A funnel takes one property.
+  expect(JSON.stringify(funnel.breakdownFilter)).toContain('$browser')
+  expect(JSON.stringify(funnel.breakdownFilter)).not.toContain('$os')
+  const lifecycle = switchKind(rich, 'LifecycleQuery')
+  expect(lifecycle).toMatchObject({ interval: 'week', lifecycleFilter: { showLegend: true } })
+  expect(lifecycle).not.toHaveProperty('breakdownFilter')
+  expect(lifecycle).not.toHaveProperty('compareFilter')
+  expect(switchKind(rich, 'PathsQuery')).not.toHaveProperty('interval')
+  // Only trends have minutes.
+  expect(switchKind({ ...rich, interval: 'minute' }, 'StickinessQuery').interval).toBe('hour')
+})
+
+test('going back to a kind brings back what only it has', () => {
+  const steps: SeriesNode[] = [{ kind: 'EventsNode', event: 'order placed' }, { kind: 'EventsNode', event: 'paid' }]
+  const funnel: InsightQuery = { ...defaultQuery('FunnelsQuery'), series: steps, funnelsFilter: { funnelVizType: 'steps', funnelWindowInterval: 3 } }
+  const retention = switchKind(funnel, 'RetentionQuery')
+  expect(retention.retentionFilter).toMatchObject({ targetEntity: { id: 'order placed' }, returningEntity: { id: 'paid' } })
+  const back = switchKind({ ...retention, dateRange: { date_from: '-14d' } }, 'FunnelsQuery', funnel)
+  // The one event of retention does not take the second step away.
+  expect(back).toMatchObject({ series: steps, dateRange: { date_from: '-14d' }, funnelsFilter: { funnelWindowInterval: 3 } })
+})
+
+test('a new insight starts with the usual event of the project', () => {
+  expect(defaultQuery('TrendsQuery', '$screen').series).toEqual([{ kind: 'EventsNode', event: '$screen', name: '$screen' }])
+  expect(defaultQuery('TrendsQuery', null).series).toEqual([{ kind: 'EventsNode', event: null, name: 'All events' }])
+  expect(defaultQuery('PathsQuery', null).pathsFilter?.includeEventTypes).toEqual(['custom_event'])
+  expect(newQuery('LifecycleQuery', true).filterTestAccounts).toBe(true)
+  expect(newQuery('LifecycleQuery', false)).not.toHaveProperty('filterTestAccounts')
 })
 
 test('only finished queries run', () => {
@@ -90,6 +131,8 @@ test('the persons behind a value', () => {
   const compared = { ...trends, compareFilter: { compare: true } }
   expect(trendActors(compared, { ...point, result: { ...result, compare_label: 'previous' } })?.source).toMatchObject({ compare: 'previous' })
   expect(trendActors({ ...trends, trendsFilter: { formula: 'A+B' } }, point)).toBeNull()
+  // A formula of one series has the people of that series.
+  expect(trendActors({ ...trends, trendsFilter: { formulaNodes: [{ formula: 'A+A' }, { formula: 'B * 2' }] } }, point)?.source).toMatchObject({ series: 1 })
 
   const funnel = defaultQuery('FunnelsQuery')
   const step = { step: 1, breakdown_value: undefined, compare_label: 'current' as const, count: 5 }
@@ -97,11 +140,13 @@ test('the persons behind a value', () => {
   expect(funnelActors.step(funnel, { ...step, converted: false }).source).toMatchObject({ funnelStep: -2 })
 
   // The third row is the first period of the second value.
-  const row = (breakdown_value: string) => ({ date: '2026-12-01T00:00:00Z', label: 'Day 0', values: [], breakdown_value })
+  const values = [{ label: 'Day 0', count: 4 }, { label: 'Day 1', count: 3 }]
+  const row = (breakdown_value: string) => ({ date: '2026-12-01T00:00:00Z', label: 'Day 0', values, breakdown_value })
   const rows = [row('Mobile'), row('Mobile'), row('Desktop')]
   const actors = retentionActors(rows)(defaultQuery('RetentionQuery'), { result: rows[2]!, cohort: 2, period: 1, count: 3 })
   expect(actors.title).toBe('Started on 2026-12-01 · Desktop')
   expect(actors.source).toMatchObject({ interval: 0, breakdown: 'Desktop' })
+  expect(actors).toMatchObject({ periods: values, period: 1 })
 
   const link = { source: '1_/', target: '2_/pricing', value: 3, average_conversion_time: 1 }
   const paths = pathActors(defaultQuery('PathsQuery'), { kind: 'link', link })
@@ -112,19 +157,18 @@ test('the persons behind a value', () => {
 test('the ways of the people of a funnel step', () => {
   const step: SeriesNode = { kind: 'EventsNode', event: 'order placed' }
   const funnel: InsightQuery = { ...defaultQuery('FunnelsQuery'), series: [step, { ...step, optionalInFunnel: true } as SeriesNode, step] }
-  const around = (place: number, converted: boolean, breakdown_value?: string) =>
-    pathsAround(funnelActors.step(funnel, { step: place, converted, breakdown_value, compare_label: 'current', count: 1 }).source).map(({ query }) => {
+  const around = (place: number) =>
+    pathsAround(funnel, place).map(({ query }) => {
       const { funnelPathType, funnelStep, funnelSource } = query.funnelPathsFilter!
       expect(funnelSource).toEqual(funnel)
       return `${funnelPathType?.replace('funnel_path_', '')} ${funnelStep}`
     })
-  expect(around(0, true)).toEqual(['before_step 1', 'after_step 1'])
-  expect(around(2, true)).toEqual(['before_step 3', 'between_steps 3', 'after_step 3'])
-  expect(around(2, false)).toEqual(['before_step -3', 'after_step -3'])
-  // Nobody knows when an optional step was, and paths know no breakdown.
-  expect(around(1, true)).toEqual([])
-  expect(around(0, true, 'Chrome')).toEqual([])
-  expect(pathsAround(trends)).toEqual([])
+  // Nothing leads to the first step.
+  expect(around(1)).toEqual(['after_step 1'])
+  expect(around(3)).toEqual(['before_step 3', 'between_steps 3', 'after_step 3'])
+  expect(around(-3)).toEqual(['before_step -3', 'after_step -3'])
+  // Nobody knows when an optional step was.
+  expect(around(2)).toEqual([])
 })
 
 /** `crates/api/tests/insights/editor.rs` sends these to the real server. */
@@ -138,7 +182,7 @@ test('the queries that the server is tested with are those of the editor', () =>
   }
   const trend = defaultQuery('TrendsQuery')
   const retention = defaultQuery('RetentionQuery')
-  const [, between] = pathsAround(funnelActors.step(steps, { step: 1, converted: true, breakdown_value: undefined, compare_label: 'current', count: 1 }).source)
+  const between = pathsAround(steps, 2)[1]
   const queries = {
     trends: trend,
     number: withDisplay(trend, 'BoldNumber'),

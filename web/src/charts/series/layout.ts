@@ -4,7 +4,7 @@ import { linearScale, logScale, type Scale } from '../core/scale'
 import type { Tick } from '../core/time'
 import type { AxisLook, GoalLine, ResultLook, ValueFormat, ValueRange } from '../types'
 
-export interface ChartSeries extends Pick<ResultLook, 'color' | 'display' | 'format' | 'trend' | 'showValues'> {
+export interface ChartSeries extends Pick<ResultLook, 'color' | 'display' | 'format' | 'trend' | 'showValues' | 'leftOutOfTotal'> {
   /** The same for a series and its previous period. */
   key: string
   label: string
@@ -45,6 +45,10 @@ export interface LayoutInput {
   footer: number
   measure: (text: string) => number
   ticks: (x: (index: number) => number) => Tick[]
+  /** More room for turned text under the time axis. */
+  tilt?: number
+  /** The part of a period that stays empty between bars, from 0 to 1. */
+  barGap?: number | undefined
   range?: ValueRange | undefined
   overlays?: readonly Overlay[]
   /** Text next to the axes. */
@@ -99,7 +103,7 @@ export interface Layout {
   /** Bars: thickness, and the left edge of a series within a period. */
   barWidth: number
   barX: (series: number, index: number) => number
-  goals: { y: number; label: string }[]
+  goals: { y: number; label: string; color?: string | undefined; hidesLabel?: boolean | undefined; labelAt?: 'start' | 'end' | undefined }[]
   /** Names at the line ends, when they fit. */
   ends: { text: string; y: number }[]
 }
@@ -192,7 +196,7 @@ export function layoutSeries(input: LayoutInput): Layout {
 
   const hasValues = input.showValues || series.some(({ showValues }) => showValues)
   const top = hasValues ? 24 : 10
-  const bottom = Math.max(top + 20, height - 24 - input.footer - (input.names?.x ? 16 : 0))
+  const bottom = Math.max(top + 20, height - 24 - (input.tilt ?? 0) - input.footer - (input.names?.x ? 16 : 0))
   const lines = Math.min(8, Math.max(1, Math.floor((bottom - top) / 48)))
   const scales = spans.map(({ min, max }, a) => {
     const { log, isPercent, range, format, display } = looks[a]!
@@ -252,7 +256,9 @@ export function layoutSeries(input: LayoutInput): Layout {
   const placeOf = (s: number) => (stacks[s] ? `${series[s]!.previous} ${axisOf(s)}` : `${s}`)
   const places = [...new Set([...bars].sort((a, b) => (stacks[a] ? Number(series[a]!.previous) - Number(series[b]!.previous) : 0)).map(placeOf))]
   const groups = series.map((_, s) => (kinds[s] === 'bar' ? places.indexOf(placeOf(s)) : -1))
-  const pitch = Math.min(26, (slot * 0.8) / Math.max(1, places.length))
+  // Without a wish about the gap, a few bars do not become as wide as the chart.
+  const share = 1 - Math.min(0.95, Math.max(0, input.barGap ?? 0.2))
+  const pitch = Math.min(input.barGap === undefined ? 26 : Infinity, (slot * share) / Math.max(1, places.length))
   const barWidth = pitch >= 5 ? pitch - 2 : pitch * 0.9
   const barX = (s: number, index: number) => x(index) + (groups[s]! - places.length / 2) * pitch + (pitch - barWidth) / 2
 
@@ -281,8 +287,11 @@ export function layoutSeries(input: LayoutInput): Layout {
     low,
     barWidth,
     barX,
-    goals: goals.map(({ label, value }) => ({
+    goals: goals.map(({ label, value, color, hidesLabel, labelAt }) => ({
       y: y.at(value),
+      color,
+      hidesLabel,
+      labelAt,
       label: `${label} ${formatValue(value, first.isPercent ? input.format : first.format, { locale })}`,
     })),
     ends,

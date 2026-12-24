@@ -2,6 +2,7 @@
 
 use std::sync::atomic::AtomicUsize;
 
+use app_core::activity::{self, Entry};
 use app_core::auth::Scope;
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
@@ -111,9 +112,14 @@ struct ListQuery {
     /// Changed after this date.
     date_from: Option<String>,
     date_to: Option<String>,
+    /// Without insights that were made only for an alert on logs.
+    hide_log_alerts: Option<String>,
     /// A column, with `-` for the reverse order.
     order: Option<String>,
 }
+
+/// What the page of logs writes as the description of an insight that belongs to an alert there.
+const FOR_LOG_ALERT: &str = "Made for an alert on logs.";
 
 /// For parameters that are on by being there.
 fn is_on(value: Option<&String>) -> bool {
@@ -220,6 +226,7 @@ async fn list(
             AND ($11::bigint[] IS NULL OR NOT EXISTS (SELECT FROM unnest($11) wanted
                 WHERE NOT EXISTS (SELECT FROM dashboard_tiles t
                     WHERE t.dashboard_id = wanted AND t.insight_id = i.id)))
+            AND (NOT $14 OR i.description IS DISTINCT FROM $15)
          ORDER BY {order}, i.id DESC LIMIT $12 OFFSET $13",
         insight_json!()
     );
@@ -242,6 +249,8 @@ async fn list(
         .bind(dashboards)
         .bind(window.limit)
         .bind(window.offset)
+        .bind(is_on(query.hide_log_alerts.as_ref()))
+        .bind(FOR_LOG_ALERT)
         .fetch_all(&context.postgres)
         .await?;
     let count = rows.first().map_or(window.offset, |(_, count)| *count);
@@ -591,6 +600,27 @@ async fn create(
     Ok((StatusCode::CREATED, Json(insight)))
 }
 
+/// What changed, for the history. Whoever can read that can read the insight as well, so it has
+/// the values.
+fn changes(before: &Value, change: &Change, fields: &[&str]) -> Vec<Value> {
+    let mut after = before.clone();
+    let mut set = |name: &str, value: Option<Value>| {
+        if let Some(value) = value {
+            after[name] = value;
+        }
+    };
+    set("name", change.name.as_deref().map(|name| name.trim().into()));
+    set("description", change.description.as_deref().map(Value::from));
+    set("query", change.query.clone());
+    set("favorited", change.favorited.map(Value::from));
+    set("tags", change.tags.as_ref().map(|tags| json!(tags)));
+    const KEPT: [&str; 5] = ["name", "description", "query", "favorited", "tags"];
+    let mut all = activity::changes(before, &after, &KEPT);
+    let others = fields.iter().filter(|field| !KEPT.contains(field));
+    all.extend(others.map(|field| activity::only_name(field)));
+    all
+}
+
 async fn change(
     context: &Context,
     access: &Access,
@@ -599,8 +629,10 @@ async fn change(
 ) -> Result<Value, ApiError> {
     let mut transaction = context.postgres.begin().await?;
     // Only one that is to come back may be a deleted one.
-    let found: Option<(i64, String, bool)> = sqlx::query_as(
-        "SELECT id, name, deleted_at IS NOT NULL FROM insights
+    let found: Option<(i64, String, bool, Value)> = sqlx::query_as(
+        "SELECT id, name, deleted_at IS NOT NULL, jsonb_build_object('name', name,
+            'description', description, 'query', query, 'favorited', favorited, 'tags', tags)
+         FROM insights
          WHERE team_id = $1 AND (short_id = $2 OR id = $3) AND ($4 OR deleted_at IS NULL)
          ORDER BY short_id <> $2 LIMIT 1 FOR UPDATE",
     )
@@ -610,7 +642,7 @@ async fn change(
     .bind(change.deleted == Some(false))
     .fetch_optional(&mut *transaction)
     .await?;
-    let (id, name, was_deleted) = found.ok_or(ApiError::NotFound)?;
+    let (id, name, was_deleted, before) = found.ok_or(ApiError::NotFound)?;
     // A favourite is no change of the insight.
     let is_content = change.fields().iter().any(|field| *field != "favorited");
     sqlx::query(
@@ -650,7 +682,16 @@ async fn change(
     let name = change.name.as_deref().unwrap_or(&name);
     let fields = change.fields();
     if !fields.is_empty() {
-        log(&mut transaction, access, (SCOPE, id), action, name, &fields).await?;
+        let entry = Entry {
+            organization: access.team.organization_id,
+            team: Some(access.owner),
+            user: access.user,
+            scope: SCOPE,
+            item: &id.to_string(),
+            action,
+            detail: json!({"name": name, "changes": changes(&before, &change, &fields)}),
+        };
+        activity::record(&mut transaction, entry).await?;
     }
     transaction.commit().await?;
     find(&context.postgres, access.owner, &id.to_string(), true).await
