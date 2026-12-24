@@ -15,7 +15,10 @@ test("the first visitor sets the server up", async ({ page, shot }) => {
   await expect(page.getByLabel("Password", { exact: true })).toHaveAttribute("aria-invalid", "true");
   await page.getByLabel("Password", { exact: true }).fill("correct horse battery staple 42");
   await page.getByRole("button", { name: "Create account" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "Install and token" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Which products would you like to use?" })).toBeVisible();
+  await page.getByRole("button", { name: /^Product analytics/ }).click();
+  await page.getByRole("button", { name: "Get started" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Install" })).toBeVisible();
   const token = await page.getByText(/phc_\w{20}/).first().textContent();
   await shot("install");
 

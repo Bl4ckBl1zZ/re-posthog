@@ -76,7 +76,7 @@ test('adds, changes and removes a property', async () => {
   const box = screen.getByLabelText('New value of seats')
   await user.clear(box)
   await user.type(box, '7{Enter}')
-  expect(await row(table, /seats 7/)).toBeTruthy()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Change seats' }).textContent).toContain('7'))
   expect(sent(world, 'POST', `${PERSON}update_property/`)).toEqual([{ key: 'seats', value: 7 }])
 
   await user.click(await screen.findByRole('button', { name: 'New property' }))
@@ -84,7 +84,7 @@ test('adds, changes and removes a property', async () => {
   await user.type(dialog.getByLabelText('Key'), 'city')
   await user.type(dialog.getByLabelText('Value'), 'Berlin')
   await user.click(dialog.getByRole('button', { name: 'Save' }))
-  expect(await row(table, /city Berlin/)).toBeTruthy()
+  expect((await screen.findByRole('button', { name: 'Change city' })).textContent).toContain('Berlin')
 
   await user.click(await screen.findByRole('button', { name: 'Delete plan' }))
   await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))

@@ -363,8 +363,8 @@ test('an insight is deleted from its tile, and comes back', async () => {
 
 test('name, description and tags are changed in place, and other settings beside', async () => {
   const { user, world } = renderApp('/project/1/dashboard/1')
-  await heading('Shop overview')
-  await user.click(screen.getByRole('button', { name: 'Edit name' }))
+  // The name itself is what is pressed to change it.
+  await user.click(within(await heading('Shop overview')).getByRole('button'))
   const box = await screen.findByRole('textbox', { name: 'Name' })
   await user.clear(box)
   await user.type(box, 'Shop{Enter}')

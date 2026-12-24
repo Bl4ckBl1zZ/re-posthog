@@ -5,6 +5,8 @@ import { expect, test } from "../fixtures.ts";
 const at = (team: number, sql: string) => `/project/${team}/sql?q=${encodeURIComponent(sql)}`;
 const run = (page: Page) => page.getByRole("button", { name: "Run", exact: true }).click();
 
+const showChart = (page: Page) => page.getByRole("tab", { name: "Visualization", exact: true }).click();
+
 const DAILY = `SELECT toDate(timestamp) AS day, properties.$browser AS browser, count() AS events
 FROM events
 WHERE timestamp > now() - INTERVAL 30 DAY
@@ -29,9 +31,9 @@ test("SQL with suggestions, mistakes and rows", async ({ page, data, shot }) => 
   await page.keyboard.press("ControlOrMeta+Enter");
   await expect(page.getByRole("cell", { name: "$pageview" })).toBeVisible();
   await expect(page.getByText("No mistakes found.")).toBeVisible();
-  await page.getByRole("button", { name: "Show what is in events" }).click();
-  await page.getByRole("button", { name: "Show what is in properties" }).click();
-  await expect(page.getByRole("button", { name: /^\$browser/ })).toBeVisible();
+  await page.getByRole("button", { name: "events", exact: true }).click();
+  await page.getByRole("button", { name: /^properties/ }).first().click();
+  await expect(page.getByRole("button", { name: /^\$browser/ }).first()).toBeVisible();
   await shot("sql");
 });
 
@@ -39,7 +41,7 @@ test("a slow query can be stopped", async ({ page, data }) => {
   const slow = "SELECT count() FROM (SELECT arrayJoin(range(1000000)) AS a) x CROSS JOIN (SELECT arrayJoin(range(1000000)) AS b) y WHERE cityHash64(a, b) = 1";
   await page.goto(at(data.team.id, slow));
   await run(page);
-  await page.getByRole("button", { name: "Stop", exact: true }).first().click();
+  await page.getByRole("button", { name: "Cancel", exact: true }).first().click();
   await expect(page.getByText("The query was stopped before it was done.")).toBeVisible();
 });
 
@@ -48,31 +50,37 @@ test("a chart is saved, opened again and shown as an insight", async ({ page, da
   const team = data.team.id;
   await page.goto(at(team, DAILY));
   await run(page);
+  await showChart(page);
   await page.getByRole("combobox", { name: "Show as" }).click();
-  await page.getByRole("option", { name: "Line chart" }).click();
-  await expect(page.getByRole("combobox", { name: "Split by" })).toHaveText("browser");
+  await page.getByRole("option", { name: "Line chart", exact: true }).click();
+  await expect(page.getByRole("combobox", { name: "Series breakdown" })).toHaveText("browser");
   await shot("sql-chart");
-  await page.getByRole("button", { name: "Save as insight" }).click();
+  await page.getByRole("button", { name: "Save as", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Insight" }).click();
   await page.getByLabel("Name", { exact: true }).fill("Events by browser");
   await page.getByRole("dialog").getByRole("button", { name: "Save" }).click();
-  await expect(page.getByRole("button", { name: "Close Events by browser" })).toBeVisible();
+  await expect(page).toHaveURL(/\/insights\/\w+/);
 
   await page.goto(`/project/${team}/insights`);
   await page.getByRole("link", { name: "Events by browser" }).click();
   await expect(page.getByRole("button", { name: "Firefox" }).or(page.getByText("Firefox")).first()).toBeVisible();
-  await expect(page.getByRole("button", { name: "PNG" })).toBeVisible();
+  await expect(page.getByRole("figure", { name: "Events by browser" }).locator("canvas").first()).toBeVisible();
   await shot("sql-insight");
 
   // Another browser has no tab of it.
   await page.evaluate(() => localStorage.clear());
-  await page.getByRole("link", { name: "Open in the SQL editor" }).click();
+  await page.reload();
+  await page.getByRole("link", { name: "Edit", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "SQL" })).toContainText("INTERVAL 30 DAY");
+  await run(page);
+  await showChart(page);
   await expect(page.getByRole("combobox", { name: "Show as" })).toHaveText("Line chart");
+  await expect(page.getByRole("status").filter({ hasText: /^\d+ rows?/ })).toBeVisible();
   await page.getByRole("combobox", { name: "Show as" }).click();
-  await page.getByRole("option", { name: "Bar chart" }).click();
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(page.getByText("Insight saved")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await page.getByRole("option", { name: "Bar chart", exact: true }).click();
+  await page.getByRole("button", { name: "Update insight" }).click();
+  await expect(page.getByText("Insight updated")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Update insight" })).toBeDisabled();
 });
 
 test("a variable is defined, used and saved", async ({ page, data }) => {
@@ -81,16 +89,21 @@ test("a variable is defined, used and saved", async ({ page, data }) => {
   await page.getByRole("textbox", { name: "SQL" }).click();
   await page.keyboard.type("SELECT count() AS total FROM events WHERE event = ");
   await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "More" }).click();
-  await page.getByRole("menuitem", { name: "New variable" }).click();
-  await page.getByLabel("Name", { exact: true }).fill("Which event");
-  await page.getByLabel("Default value").fill("$pageview");
-  await page.getByRole("button", { name: "Add variable" }).click();
+  await page.getByRole("button", { name: /^Variables/ }).click();
+  await page.getByRole("button", { name: "New variable" }).click();
+  await page.getByRole("menuitem", { name: "String" }).click();
+  const dialog = page.getByRole("dialog", { name: "New String variable" });
+  await dialog.getByLabel("Name", { exact: true }).fill("Which event");
+  await dialog.getByLabel("Default value").fill("$pageview");
+  await dialog.getByRole("button", { name: "Save" }).click();
   await expect(page.getByRole("textbox", { name: "SQL" })).toContainText("{variables.which_event}");
-  await expect(page.getByLabel("Which event")).toHaveValue("$pageview");
+  await page.keyboard.press("Escape");
   await run(page);
-  await expect(page.getByRole("cell", { name: /^[1-9]\d*$/ })).toBeVisible();
-  await page.getByLabel("Which event").fill("nothing");
+  await expect(page.getByRole("cell", { name: /^[1-9]\d*$/ }).last()).toBeVisible();
+  await page.getByRole("button", { name: /^Variables/ }).click();
+  await page.getByRole("button", { name: /^Which event/ }).click();
+  await expect(page.getByLabel("Which event", { exact: true })).toHaveValue("$pageview");
+  await page.getByLabel("Which event", { exact: true }).fill("nothing");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("cell", { name: "0", exact: true })).toBeVisible();
 });
@@ -103,9 +116,10 @@ test("filters stand for {filters}", async ({ page, data }) => {
   await page.goto(at(data.team.id, "SELECT count() AS total FROM events WHERE {filters}"));
   await run(page);
   await expect(page.getByRole("cell", { name: "2", exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "All time" }).click();
-  await page.getByRole("button", { name: "Last 7 days" }).click();
-  await run(page);
+  // A change of the filters runs the query again by itself.
+  await page.getByRole("button", { name: /^Filters/ }).click();
+  await page.getByRole("button", { name: "Date range: All time" }).click();
+  await page.getByRole("button", { name: "Last 7 days", exact: true }).click();
   await expect(page.getByRole("cell", { name: "1", exact: true })).toBeVisible();
 });
 
@@ -116,19 +130,26 @@ test("events are found, filtered, sorted and shown", async ({ page, data, shot }
   // The properties of persons are stored a moment after the events.
   await expect(async () => {
     await page.reload();
-    await expect(page.getByRole("cell", { name: /^Shopper \d+$/ }).first()).toBeVisible({ timeout: 1000 });
+    await expect(page.getByRole("cell", { name: /Shopper \d+/ }).first()).toBeVisible({ timeout: 1000 });
   }).toPass();
   await shot("events");
   await page.getByRole("combobox", { name: "Event or action" }).click();
   await page.getByRole("option", { name: "order completed" }).click();
-  await expect(page.getByRole("cell", { name: "$pageview" })).toHaveCount(0);
-  await expect(page.getByText("All 13 rows")).toBeVisible();
-  await page.getByRole("button", { name: "Person", exact: true }).click();
+  await expect(page.getByRole("cell", { name: "Pageview" })).toHaveCount(0);
+  await expect(page.getByText(/^13 events/).first()).toBeVisible();
+  await page.getByRole("columnheader", { name: "Person" }).getByRole("button").first().click();
+  await page.getByRole("menuitem", { name: "Sort ascending" }).click();
   await expect(page.getByRole("row").nth(1)).toContainText("Shopper 0");
-  await page.getByRole("row").nth(1).getByRole("link").click();
-  const panel = page.getByRole("dialog", { name: "order completed" });
-  await expect(panel.getByRole("list", { name: "Properties of the event" })).toContainText("total");
+  await page.getByRole("row").nth(1).getByRole("button", { name: "Show more" }).click();
+  await expect(page.getByRole("table", { name: "Properties of the event" })).toContainText("total");
   await shot("event");
+
+  // A link to one event opens it in a panel, with its person.
+  const order = (await data.api.events(data.team)).find(({ event }) => event === "order completed")!;
+  const at = new Date(`${order.timestamp.replace(" ", "T")}Z`).toISOString();
+  await page.goto(`/project/${team}/activity/explore?open=${encodeURIComponent(`${at}|${order.uuid}`)}`);
+  const panel = page.getByRole("dialog", { name: "order completed" });
+  await expect(panel.getByRole("table", { name: "Properties of the event" })).toContainText("total");
   await panel.getByRole("tab", { name: "Person" }).click();
   await expect(panel).toContainText("plan");
   await page.reload();
@@ -151,22 +172,23 @@ test("events of an action", async ({ page, data }) => {
   await page.goto(`/project/${data.team.id}/activity/explore`);
   await page.getByRole("combobox", { name: "Event or action" }).click();
   await page.getByRole("option", { name: "Checkout" }).click();
-  await expect(page.getByText("1 row", { exact: true })).toBeVisible();
+  await expect(page.getByText(/^1 event\b/).first()).toBeVisible();
   await expect(page.getByRole("cell", { name: "bought" })).toBeVisible();
 });
 
 test("a refused merge is explained", async ({ page, data, shot }) => {
   await data.capture([{ event: "$identify", distinct_id: "ann", properties: { $anon_distinct_id: "null" } }]);
   await page.goto(`/project/${data.team.id}/data-management/ingestion-warnings`);
-  const warning = page.getByRole("article", { name: "Merge refused: this is no real ID" });
+  const warning = page.getByRole("row", { name: /Merge refused: this is no real ID/ });
   await expect(async () => {
     await page.reload();
     await expect(warning).toBeVisible({ timeout: 1000 });
   }).toPass();
-  await warning.getByText("Last example").click();
+  await warning.getByRole("button", { name: "Show details" }).click();
+  await expect(page.getByRole("heading", { name: "Last example" })).toBeVisible();
   await shot("ingestion-warnings");
-  await warning.getByRole("link", { name: "Open event" }).click();
-  await expect(page.getByRole("dialog", { name: "$identify" })).toBeVisible();
+  await page.getByRole("link", { name: "Open event" }).click();
+  await expect(page.getByRole("dialog", { name: "Identify" })).toBeVisible();
 });
 
 /** How many points of the chart have a colour. */
@@ -243,8 +265,10 @@ test("a copied insight keeps its axes, colours, names, numbers and rules", async
   await expect.poll(() => pointsOf(page, "#0a7a5a")).toBeGreaterThan(50);
   expect(await pointsOf(page, "#0a7a5a")).toBeLessThan(5000);
   await shot("sql-looks-chart");
-  await page.getByRole("figure").getByRole("button", { name: "Table", exact: true }).click();
-  await expect(page.getByRole("figure").getByRole("table")).toContainText("$6,000.00");
+  // The last of the three days, with the numbers as the insight writes them.
+  const box = (await page.getByRole("figure").locator("canvas").first().boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.8, box.y + box.height / 2);
+  await expect(page.getByText("$6,000.00").first()).toBeVisible();
 
   const colored = async () => {
     const cell = (name: string) => page.getByRole("cell", { name, exact: true });
@@ -270,15 +294,21 @@ test("a copied insight keeps its axes, colours, names, numbers and rules", async
   // The editor shows the same, and saves a change next to what was there.
   await page.goto(`/project/${team}/sql?insight=${chart.short_id}`);
   await run(page);
+  await showChart(page);
   await expect.poll(() => pointsOf(page, "#8d4887")).toBeGreaterThan(300);
-  await page.getByText("Colours, names and axes").click();
-  await expect(page.getByRole("combobox", { name: "Axis of income" })).toHaveText("Right axis");
-  await expect(page.getByRole("combobox", { name: "Drawing of income" })).toHaveText("Line");
-  await expect(page.getByRole("group", { name: "Right axis" }).getByRole("switch", { name: "Logarithmic" })).toBeChecked();
-  await page.getByLabel("Name of orders", { exact: true }).fill("Sales");
+  const settings = page.getByRole("complementary", { name: "Visualization settings" });
+  await settings.getByRole("tab", { name: "Display" }).click();
+  await settings.locator("summary", { hasText: "Right Y-axis" }).click();
+  await expect(settings.getByRole("combobox", { name: "Scale of the Right Y-axis" })).toHaveText("Logarithmic");
+  await settings.getByRole("tab", { name: "Series" }).click();
+  // One for each series.
+  for (const at of [0, 1]) await settings.locator("summary", { hasText: "Format and display" }).nth(at).click();
+  await expect(settings.getByRole("combobox", { name: "Y-axis position of income" })).toHaveText("Right");
+  await expect(settings.getByRole("combobox", { name: "Display type of income" })).toHaveText("Line");
+  await settings.getByLabel("Label of orders", { exact: true }).fill("Sales");
   await shot("sql-looks-editor");
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(page.getByText("Insight saved")).toBeVisible();
+  await page.getByRole("button", { name: "Update insight" }).click();
+  await expect(page.getByText("Insight updated")).toBeVisible();
   const stored = await (await page.request.get(`/api/projects/${team}/insights/${chart.id}/`)).json();
   expect(stored.query.chartSettings).toMatchObject({
     yAxis: [{ column: "orders", settings: { display: { color: "#8d4887", label: "Sales" } } }, chart.query.chartSettings.yAxis[1]],
@@ -290,7 +320,8 @@ test("a copied insight keeps its axes, colours, names, numbers and rules", async
   await page.goto(`/project/${team}/sql?insight=${table.short_id}`);
   await run(page);
   await colored();
-  await page.getByText("Names, numbers and colours of cells").click();
-  await page.getByLabel("Value of rule 2").fill("2000");
+  await showChart(page);
+  await settings.getByRole("tab", { name: "Conditional formatting" }).click();
+  await settings.getByLabel("Value of rule 2").fill("2000");
   await expect(page.getByRole("cell", { name: "$1,500", exact: true })).toHaveCSS("background-color", "rgb(255, 173, 173)");
 });

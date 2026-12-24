@@ -42,10 +42,10 @@ test("a flag that is made and turned off reaches the SDKs", async ({ page, data 
 test("a cohort from a list decides about a flag", async ({ page, data }) => {
   await data.shop(8);
   await page.goto(`/project/${data.team.id}/cohorts/new?type=static`);
-  await page.getByRole("textbox", { name: "Name" }).fill("Testers");
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill("Testers");
   const csv = Buffer.from("shopper-1\nshopper-2\nnobody\n");
   await page.getByLabel("CSV file").setInputFiles({ name: "testers.csv", mimeType: "text/csv", buffer: csv });
-  await page.getByRole("button", { name: "Create cohort" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Testers" })).toBeVisible();
   await expect(page.getByText(/1 of the 3 IDs/)).toBeVisible();
   const id = Number(new URL(page.url()).pathname.split("/").at(-1));
@@ -184,16 +184,18 @@ test("logs and traces sent with OpenTelemetry are found", async ({ page, data, s
     await page.goto(`/project/${data.team.id}/logs`);
     await expect(page.getByText("basket opened")).toBeVisible({ timeout: 3000 });
   }).toPass({ timeout: 30_000 });
-  await page.getByRole("textbox", { name: "Search in messages" }).fill("refused");
+  await page.getByRole("searchbox", { name: "Search logs" }).fill("refused");
   await expect(page.getByText("basket opened")).toHaveCount(0);
   await shot("logs");
-  await page.getByRole("row", { name: /payment refused/ }).getByRole("button").click();
-  await page.getByRole("link", { name: trace }).click();
+  await page.getByRole("table", { name: "Logs" }).getByText("payment refused").first().click();
+  await page.getByRole("dialog", { name: "Log details" }).getByRole("button", { name: "View trace" }).click();
+  await expect(page.getByRole("list", { name: "Spans" }).getByText("charge card")).toBeVisible();
+  await page.goto(`/project/${data.team.id}/traces/${trace}`);
   await expect(page.getByRole("heading", { level: 1, name: "POST /orders" })).toBeVisible();
   await expect(page.getByRole("list", { name: "Spans" }).getByText("charge card")).toBeVisible();
   await shot("trace");
   await page.goto(`/project/${data.team.id}/traces`);
-  await expect(page.getByText("POST /orders")).toBeVisible();
+  await expect(page.getByText("POST /orders").first()).toBeVisible();
 });
 
 test("a call to a model is shown with its messages", async ({ page, data, shot }) => {

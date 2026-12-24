@@ -47,30 +47,30 @@ test("recordings are found by person, session and cohort, also with a filter of 
   await expect.poll(async () => Number((await data.api.query(data.team, plans))[0]?.[0]), { timeout: 30_000 }).toBe(3);
 
   const list = `/project/${data.team.id}/replay`;
-  const table = page.getByRole("table", { name: "Recordings" });
+  // Those that still go on have a list of their own above the others.
+  const table = page.getByRole("region", { name: "Recordings: rows" });
   const shows = async (names: string[]) => {
-    for (const { name } of people) await expect(table.getByRole("link", { name: new RegExp(name) })).toHaveCount(names.includes(name) ? 1 : 0, { timeout: 15_000 });
+    for (const { name } of people) await expect(table.getByRole("button", { name: new RegExp(`^${name}@`) })).toHaveCount(names.includes(name) ? 1 : 0, { timeout: 15_000 });
   };
   const open = async (filters: Record<string, unknown>) => {
-    await page.goto(`${list}?${new URLSearchParams(Object.entries(filters).map(([key, value]) => [key, typeof value === "string" ? value : JSON.stringify(value)]))}`);
+    // Short visits are hidden if nobody says how long they have to be.
+    await page.goto(`${list}?min=0&${new URLSearchParams(Object.entries(filters).map(([key, value]) => [key, typeof value === "string" ? value : JSON.stringify(value)]))}`);
   };
 
   await test.step("a property of the person, picked in the form", async () => {
-    await page.goto(list);
+    await open({});
     await shows(["ann", "bob", "eve"]);
     await page.getByRole("button", { name: "Filters", exact: true }).click();
-    await page.getByRole("button", { name: "Add a property or cohort" }).click();
+    await page.getByRole("button", { name: "Add filter" }).click();
+    await expect(page.locator("input:focus")).toBeVisible();
     await page.keyboard.type("plan");
     await page.getByRole("group", { name: "Person properties" }).getByRole("option", { name: "plan", exact: true }).click();
     await page.getByRole("combobox", { name: "Values" }).fill("pro");
     await page.getByRole("option", { name: "pro" }).first().click();
-    await page.keyboard.press("Escape");
-    await shot("replay-filter-form");
-    await page.getByRole("button", { name: "Apply filters" }).click();
+    // Each change counts at once.
     await shows(["ann", "eve"]);
-    await page.getByRole("button", { name: "Filters (1)" }).click();
-    await page.getByRole("checkbox", { name: "Leave out internal and test users" }).click();
-    await page.getByRole("button", { name: "Apply filters" }).click();
+    await shot("replay-filter-form");
+    await page.getByRole("switch", { name: "Leave out internal and test users" }).click();
     await shows(["ann"]);
   });
 
@@ -90,7 +90,7 @@ test("recordings are found by person, session and cohort, also with a filter of 
     // It is counted a moment later.
     await expect(async () => {
       await open({ properties: [{ type: "cohort", key: "id", operator: "in", value: id }] });
-      await expect(table.getByRole("link", { name: /bob/ })).toHaveCount(1, { timeout: 2000 });
+      await expect(table.getByRole("button", { name: /^bob@/ })).toHaveCount(1, { timeout: 2000 });
     }).toPass({ timeout: 30_000 });
     await shows(["bob"]);
   });
@@ -117,12 +117,14 @@ test("recordings are found by person, session and cohort, also with a filter of 
     };
     const made = await page.request.post(`${project}/session_recordings/playlists`, { headers, data: { name: "Chrome orders", filters } });
     expect(made.status(), await made.text()).toBe(201);
-    await page.goto(`${list}/playlists`);
-    await page.getByRole("link", { name: "Chrome orders" }).click();
-    await expect(page.getByText("recording click_count")).toBeVisible();
-    await shot("replay-saved-filter");
-    await page.getByRole("link", { name: "Show the recordings" }).click();
+    await open({});
+    await page.getByRole("button", { name: "Filters", exact: true }).click();
+    await page.getByRole("tab", { name: "Saved filters" }).click();
+    await page.getByRole("button", { name: "Chrome orders" }).click();
+    await expect(page).toHaveURL(/savedFilterId=/);
     await shows(["bob"]);
+    await expect(page.getByRole("group", { name: "Filters that are on" }).getByText("Ordered with Chrome")).toBeVisible();
+    await shot("replay-saved-filter");
   });
 });
 
@@ -130,20 +132,35 @@ test("triggers for recordings reach the SDK", async ({ page, data, shot }) => {
   await data.capture([{ event: "order completed", distinct_id: "ann" }]);
   await data.flags([{ key: "record-me", filters: { groups: [{ properties: [], rollout_percentage: 100 }] } }]);
   await page.goto(`/project/${data.team.id}/replay/settings`);
-  await expect(page.getByRole("switch", { name: "Record sessions" })).toBeChecked();
-  await page.getByLabel("Share of sessions (percent)").fill("12.5");
-  await page.getByLabel("Shortest session (seconds)").fill("2");
-  await page.getByLabel("On these pages", { exact: true }).fill("/checkout");
-  await page.getByLabel("Never on these pages").fill("/admin");
-  await page.getByRole("combobox", { name: "After one of these events" }).click();
-  await page.getByRole("option", { name: "order completed" }).click();
-  await page.getByRole("combobox", { name: "For people with this feature flag" }).click();
+  await expect(page.getByRole("switch", { name: "Record user sessions" })).toBeChecked();
+  // Each condition is closed until somebody wants to change it, and saved at once.
+  const older = page.getByRole("group").filter({ has: page.getByText("Older recording conditions") });
+  const number = async (part: string, label: string, value: string) => {
+    await page.getByText(part, { exact: true }).first().click();
+    await page.getByLabel(label).fill(value);
+    await page.getByLabel(label).press("Enter");
+  };
+  const pattern = async (part: string, label: string, value: string) => {
+    await page.getByText(part, { exact: true }).click();
+    await page.getByRole("button", { name: `Add to: ${label}` }).click();
+    await page.getByRole("textbox", { name: "Regular expression for the address" }).fill(value);
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("button", { name: `Edit ${value}` })).toBeVisible();
+  };
+  await number("Share of sessions", "Share of sessions (percent)", "12.5");
+  await number("Shortest session", "Shortest session (seconds)", "2");
+  await pattern("Address fits", "Start on these pages", "/checkout");
+  await pattern("Blocked addresses", "Pause on these pages", "/admin");
+  await page.getByText("Event sent", { exact: true }).click();
+  await page.getByRole("combobox", { name: "Add an event" }).click();
+  await page.getByRole("option", { name: "order completed" }).first().click();
+  await expect(page.getByRole("button", { name: "Remove order completed" })).toBeVisible();
+  await page.getByText("Feature flag", { exact: true }).click();
+  await page.getByRole("combobox", { name: "Only record when this flag is on" }).click();
   await page.getByRole("option", { name: "record-me" }).click();
-  await page.getByRole("combobox", { name: "Of page, event, flag and share of sessions" }).click();
-  await page.getByRole("option", { name: "One is enough" }).click();
+  await page.getByRole("combobox", { name: "How many conditions must fit" }).click();
+  await page.getByRole("option", { name: "any", exact: true }).click();
   await shot("replay-triggers");
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(page.getByText("Recording settings saved")).toBeVisible();
   await expect(async () => {
     const answer = await page.request.post("/flags/?v=2&config=true", { data: { token: data.team.token, distinct_id: "ann" } });
     const config = await answer.json();
@@ -159,16 +176,22 @@ test("triggers for recordings reach the SDK", async ({ page, data, shot }) => {
     });
   }).toPass({ timeout: 20_000 });
 
-  // As copied from PostHog: SDKs then look at nothing else, so the page has to say so.
+  // As copied from PostHog: SDKs then look at nothing else, so the older conditions are folded away.
   const groups = [{ id: "g", name: "Paying", sampleRate: 0.5, conditions: { matchType: "any", urls: [{ url: "/pay", matching: "regex" }] } }];
   const headers = { authorization: `Bearer ${data.accounts.apiKey}` };
   const settings = { session_recording_trigger_groups: { version: 2, groups } };
   expect((await page.request.patch(`/api/environments/${data.team.id}/`, { headers, data: { settings } })).status()).toBe(200);
   await page.reload();
-  await expect(page.getByText("Paying: 50 % of pages /pay")).toBeVisible();
-  await expect(page.getByLabel("On these pages", { exact: true })).toHaveValue("/checkout");
-  await page.getByRole("button", { name: "Remove the groups" }).click();
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(page.getByText("Paying: 50 % of pages /pay")).toHaveCount(0);
-  await expect(page.getByText("Recording settings saved")).toBeVisible();
+  const group = page.getByRole("article", { name: "Paying" });
+  await expect(group).toContainText("50%");
+  await expect(group).toContainText("/pay");
+  await page.getByText("Older recording conditions").click();
+  await older.getByText("Address fits", { exact: true }).click();
+  await expect(page.getByRole("button", { name: "Edit /checkout" })).toBeVisible();
+  await page.getByRole("button", { name: "Stop using groups" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete all groups" }).click();
+  await expect(group).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("switch", { name: "Record user sessions" })).toBeVisible();
+  await expect(group).toHaveCount(0);
 });

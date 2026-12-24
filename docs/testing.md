@@ -242,7 +242,7 @@ CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="env LD_PRELOAD=$(ls /usr/lib/*/fak
 
 | Test | Skipped | Does it run elsewhere? |
 |---|---|---|
-| `web/e2e/dashboards.spec.ts`, drag and resize a tile | At phone width, where tiles stand below each other | Yes, in both desktop projects |
+| `web/e2e/dashboards.spec.ts`, drag and resize a tile at any time, and take it back | At phone width, where tiles stand below each other | Yes, in both desktop projects |
 | `tests/e2e/specs/setup.spec.ts` | If the server has a user already | Yes: `tools/test/run e2e` starts with an empty database |
 
 `e2e --quick` also leaves out the two tests marked `@slow`; the whole `e2e` has them (run by H2, result to come). All of

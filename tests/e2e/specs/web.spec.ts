@@ -6,6 +6,18 @@ import { seedSession } from "../../../tools/test/lib/seed.ts";
 import { expect, test } from "../watched.ts";
 
 const heading = (page: Page, name: string) => page.getByRole("heading", { level: 1, name });
+/** The menu at the top left, with the entries of the project or organisation whose name is given. */
+async function openPlaces(page: Page, name: string) {
+  await page.getByRole("button", { name: /Change project/ }).click();
+  await page.getByRole("menuitem", { name }).first().click();
+}
+/** The first steps of a new project, up to how to install it. */
+async function startProject(page: Page) {
+  await expect(heading(page, "Which products would you like to use?")).toBeVisible();
+  await page.getByRole("button", { name: /^Product analytics/ }).click();
+  await page.getByRole("button", { name: "Get started" }).click();
+  await expect(heading(page, "Install")).toBeVisible();
+}
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** What an app on a phone shows for the secret. */
@@ -24,26 +36,27 @@ test.beforeEach(({ context, baseURL }) => context.grantPermissions(["clipboard-r
 
 test("a new project shows how to install it until events arrive", async ({ page, data, shot, playwright, baseURL }) => {
   await page.goto(`/project/${data.team.id}`);
-  await page.getByRole("button", { name: /Change project/ }).click();
-  await page.getByRole("option", { name: "New project" }).click();
-  await page.getByLabel("Name").fill("Mobile app");
+  await openPlaces(page, "Shop");
+  await page.getByRole("menuitem", { name: "New project" }).click();
+  await page.getByRole("dialog").getByLabel("Name").fill("Mobile app");
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(heading(page, "Install and token")).toBeVisible();
+  await startProject(page);
   await expect(page.getByText("Waiting for the first event")).toBeVisible();
-  await page.getByRole("button", { name: "Copy token" }).click();
-  const token = await page.evaluate(() => navigator.clipboard.readText());
-  expect(token).toMatch(/^phc_/);
+  const token = (await page.getByText(/phc_\w{20}/).first().textContent())?.match(/phc_\w+/)?.[0];
+  expect(token).not.toBe(data.team.token);
   await shot("web-install");
   const sdk = await playwright.request.newContext({ baseURL });
   expect((await sdk.post("/capture/", { data: { api_key: token, event: "hello", distinct_id: "ann" } })).status()).toBe(200);
   await sdk.dispose();
   await expect(page.getByText("Receiving events")).toBeVisible({ timeout: 20_000 });
   const id = new URL(page.url()).pathname.split("/")[2];
-  await page.goto(`/project/${id}`);
-  await expect(heading(page, "Install and token")).toHaveCount(0);
+  await page.goto(`/project/${id}/settings/install`);
+  await expect(page.getByText("Receiving events")).toBeVisible();
+  await page.getByRole("button", { name: "Copy token" }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(token);
 });
 
-test("project settings are saved, and say what is wrong", async ({ page, data, expected, shot }) => {
+test("project settings are saved, and say what is wrong", async ({ page, data, shot }) => {
   const settings = `/project/${data.team.id}/settings/project`;
   await page.goto(settings);
   await page.getByLabel("Name", { exact: true }).fill("Corner shop");
@@ -52,28 +65,34 @@ test("project settings are saved, and say what is wrong", async ({ page, data, e
   await page.getByRole("combobox", { name: "Time zone" }).click();
   await page.keyboard.type("new york");
   await page.getByRole("option", { name: "America/New York" }).click();
-  expected.add(400);
-  await page.getByLabel("Web addresses of your app").fill("not an address");
-  await page.getByRole("button", { name: "Save changes" }).click();
-  await expect(page.getByLabel("Web addresses of your app")).toHaveAttribute("aria-invalid", "true");
+  // Past events move to other days, so it asks.
+  await page.getByRole("button", { name: "Change time zone" }).click();
+  await expect(page.getByText("Project settings saved")).toBeVisible();
+  const web = `/project/${data.team.id}/settings/web-analytics`;
+  await page.goto(web);
+  await page.getByRole("button", { name: "Add authorized URL" }).click();
+  await page.getByRole("textbox", { name: "Web address" }).fill("not an address");
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
   await shot("web-project-error");
-  expected.clear();
-  await page.getByLabel("Web addresses of your app").fill("https://shop.example.test");
-  await page.getByRole("button", { name: "Save changes" }).click();
+  await page.getByRole("textbox", { name: "Web address" }).fill("https://shop.example.test");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("Project settings saved")).toBeVisible();
   await page.reload();
+  await expect(page.getByRole("list", { name: "Web addresses of your app" })).toContainText("https://shop.example.test");
+  await page.goto(settings);
   await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Corner shop");
   await expect(page.getByRole("combobox", { name: "Time zone" })).toHaveText("America/New York");
-  await expect(page.getByLabel("Web addresses of your app")).toHaveValue("https://shop.example.test");
 });
 
 test("the token can be replaced, and a project deleted", async ({ page, data }) => {
   await page.goto(`/project/${data.team.id}/settings/install`);
-  await page.getByRole("button", { name: "Replace token" }).click();
-  await page.getByRole("alertdialog").getByRole("button", { name: "Replace token" }).click();
+  await expect(page.getByText(data.team.token).first()).toBeVisible();
+  await page.getByRole("button", { name: "Reset project token" }).click();
+  await page.getByRole("alertdialog").getByRole("textbox").fill("RESET");
+  await page.getByRole("alertdialog").getByRole("button", { name: "Reset", exact: true }).click();
   await expect(page.getByText("The project has a new token")).toBeVisible();
   await expect(page.getByText(data.team.token)).toHaveCount(0);
-  await page.goto(`/project/${data.team.id}/settings/project`);
+  await page.goto(`/project/${data.team.id}/settings/danger-zone`);
   await page.getByRole("button", { name: "Delete project" }).click();
   await page.getByRole("alertdialog").getByRole("textbox").fill("Shop");
   await page.getByRole("alertdialog").getByRole("button", { name: "Delete project" }).click();
@@ -83,26 +102,27 @@ test("the token can be replaced, and a project deleted", async ({ page, data }) 
 
 test("keys for people and for servers", async ({ page, data, shot }) => {
   await page.goto(`/project/${data.team.id}/settings/api-keys`);
-  await page.getByRole("button", { name: "New key" }).first().click();
-  await page.getByLabel("Name").fill("Reports");
-  await page.getByRole("combobox", { name: "Access", exact: true }).click();
-  await page.getByRole("option", { name: /Limited/ }).click();
-  await page.getByRole("combobox", { name: "Access to Cohorts" }).click();
-  await page.getByRole("option", { name: "Read", exact: true }).click();
+  await page.getByRole("button", { name: "Create personal API key" }).first().click();
+  await page.getByRole("dialog").getByLabel("Label").fill("Reports");
+  await page.getByRole("searchbox", { name: "Search scopes" }).fill("cohorts");
+  await page.getByRole("radiogroup", { name: "Access to Cohorts" }).getByRole("radio", { name: "Read" }).click();
   await page.getByRole("button", { name: "Create key" }).click();
   await expect(page.getByText(/^phx_\w{20}/)).toBeVisible();
   await page.getByRole("button", { name: "I have copied it" }).click();
-  await expect(page.getByRole("cell", { name: "Cohorts (read)", exact: true })).toBeVisible();
+  await expect(page.getByRole("row", { name: /Reports/ })).toContainText("cohort:read");
   await shot("web-api-keys");
   await page.goto(`/project/${data.team.id}/settings/server-keys`);
-  await page.getByRole("button", { name: "New key" }).first().click();
-  await page.getByLabel("Name").fill("Backend");
+  await page.getByRole("button", { name: "Create project secret API key" }).first().click();
+  await page.getByRole("dialog").getByLabel("Label").fill("Backend");
+  await page.getByRole("combobox", { name: "Preset" }).click();
+  await page.getByRole("option", { name: "Local feature flag evaluation" }).click();
   await page.getByRole("button", { name: "Create key" }).click();
   await expect(page.getByText(/^phs_\w{20}/)).toBeVisible();
   await page.getByRole("button", { name: "I have copied it" }).click();
-  await page.getByRole("button", { name: "Delete Backend" }).click();
+  await page.getByRole("button", { name: "Actions for Backend" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
   await page.getByRole("button", { name: "Delete key" }).click();
-  await expect(page.getByRole("cell", { name: "Backend", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Backend", exact: true })).toHaveCount(0);
 });
 
 test("an invited person joins, and gets a new password", async ({ page, data, browser, baseURL, watch, expected, shot }) => {
@@ -111,10 +131,10 @@ test("an invited person joins, and gets a new password", async ({ page, data, br
   const members = `/project/${data.team.id}/settings/members`;
   const email = `lee-${data.team.id}@example.test`;
   await page.goto(members);
-  await page.getByRole("button", { name: "Invite someone" }).click();
-  await page.getByRole("textbox", { name: "E-mail" }).fill(email);
-  await page.getByRole("button", { name: "Create invite" }).click();
-  const link = (await page.getByText(/\/signup\//).textContent())?.match(/https?:\S+/)?.[0] ?? "";
+  await page.getByRole("button", { name: "Invite team member" }).click();
+  await page.getByRole("textbox", { name: "E-mail address 1" }).fill(email);
+  await page.getByRole("button", { name: "Invite 1 team member" }).click();
+  const link = (await page.getByRole("dialog").getByText(/\/signup\//).first().textContent())?.match(/https?:\S+/)?.[0] ?? "";
   await page.getByRole("button", { name: "Done" }).click();
 
   const context = await browser.newContext({ baseURL });
@@ -130,9 +150,10 @@ test("an invited person joins, and gets a new password", async ({ page, data, br
   await page.reload();
   await expect(page.getByText(email)).toBeVisible();
   await shot("web-members");
-  await page.getByRole("button", { name: "New password for Lee" }).click();
+  await page.getByRole("button", { name: "Actions for Lee" }).click();
+  await page.getByRole("menuitem", { name: "Make a link for a new password" }).click();
   await page.getByRole("button", { name: "Make link" }).click();
-  const reset = (await page.getByText(/\/reset\//).textContent())?.match(/https?:\S+/)?.[0] ?? "";
+  const reset = (await page.getByRole("dialog").getByText(/\/reset\//).first().textContent())?.match(/https?:\S+/)?.[0] ?? "";
   await page.getByRole("button", { name: "Done" }).click();
   await context.clearCookies();
   await other.goto(reset);
@@ -148,8 +169,9 @@ test("an invited person joins, and gets a new password", async ({ page, data, br
   await expect(other.getByRole("button", { name: /Change project/ })).toBeVisible();
   await context.close();
 
-  await page.getByRole("button", { name: "Remove Lee" }).click();
-  await page.getByRole("alertdialog").getByRole("button", { name: "Remove" }).click();
+  await page.getByRole("button", { name: "Actions for Lee" }).click();
+  await page.getByRole("menuitem", { name: "Remove from organisation" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Remove", exact: true }).click();
   await expect(page.getByText(email)).toHaveCount(0);
 });
 
@@ -189,7 +211,7 @@ test("a second factor from set-up to sign-in", async ({ page, data, context, exp
 
 test("name, password and sessions of the account", async ({ page, data, expected }) => {
   await page.goto(`/project/${data.team.id}/settings/account`);
-  await page.getByLabel("Name").fill("Robyn");
+  await page.getByLabel("Name", { exact: true }).fill("Robyn");
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByText("Your name was saved")).toBeVisible();
   expected.add(400);
@@ -202,34 +224,33 @@ test("name, password and sessions of the account", async ({ page, data, expected
   await page.getByRole("button", { name: "Change password" }).click();
   await expect(page.getByText("Password changed")).toBeVisible();
   await page.goto(`/project/${data.team.id}/settings/security`);
-  await expect(page.getByText("This one")).toBeVisible();
+  await expect(page.getByText("This device", { exact: true })).toBeVisible();
 });
 
 test("another organisation is apart from the first", async ({ page, data, playwright, browser, baseURL, watch, shot }) => {
   const { userId, teams } = data.accounts;
   await data.capture([{ event: "of the first", distinct_id: "ann" }]);
   await page.goto(`/project/${data.team.id}/activity/explore`);
-  const choose = async (name: string) => {
-    await page.getByRole("button", { name: /Change project/ }).click();
-    await page.getByRole("option", { name, exact: true }).click();
-  };
-  await page.getByRole("button", { name: /Change project/ }).click();
-  await expect(page.getByRole("option", { name: "New environment" })).toBeVisible();
+  await openPlaces(page, "Shop");
+  await expect(page.getByRole("menuitem", { name: "New environment" })).toBeVisible();
+  await page.reload();
   // Only those who manage the server may.
-  await expect(page.getByRole("option", { name: "New organisation" })).toHaveCount(0);
+  await openPlaces(page, "Test organisation");
+  await expect(page.getByRole("menuitem", { name: "Test organisation" })).toHaveCount(2);
+  await expect(page.getByRole("menuitem", { name: "New organisation" })).toHaveCount(0);
   await data.sql(`UPDATE users SET is_instance_admin = true WHERE id = ${userId};`);
   await page.reload();
-  await choose("New organisation");
+  await openPlaces(page, "Test organisation");
+  await page.getByRole("menuitem", { name: "New organisation" }).click();
   await page.getByLabel("Name of the organisation").fill("Bakery");
   await page.getByLabel("First project").fill("Bread");
   await shot("web-new-organisation");
   await page.getByRole("button", { name: "Create organisation" }).click();
-  await expect(heading(page, "Install and token")).toBeVisible();
+  await startProject(page);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   const id = Number(new URL(page.url()).pathname.split("/")[2]);
   expect(teams.map((team) => team.id)).not.toContain(id);
-  await page.getByRole("button", { name: "Copy token" }).click();
-  const token = await page.evaluate(() => navigator.clipboard.readText());
+  const token = (await page.getByText(/phc_\w{20}/).first().textContent())?.match(/phc_\w+/)?.[0];
   const sdk = await playwright.request.newContext({ baseURL });
   expect((await sdk.post("/capture/", { data: { api_key: token, event: "of the second", distinct_id: "bob" } })).status()).toBe(200);
   await sdk.dispose();
@@ -260,16 +281,17 @@ test("another organisation is apart from the first", async ({ page, data, playwr
   const other = await context.newPage();
   watch(other);
   await other.goto(`/project/${data.team.id}`);
-  await other.getByRole("button", { name: /Change project/ }).click();
-  await expect(other.getByRole("option", { name: "New organisation" })).toBeVisible();
-  await expect(other.getByRole("option", { name: /Bakery|Bread/ })).toHaveCount(0);
+  await openPlaces(other, "Test organisation");
+  await expect(other.getByRole("menuitem", { name: "New organisation" })).toBeVisible();
+  await expect(other.getByRole("menuitem", { name: /Bakery|Bread/ })).toHaveCount(0);
   for (const path of [`environments/${id}/`, `projects/${id}/persons/`, `projects/${id}/insights/`, `organizations/${organization}/`, `organizations/${organization}/members/`]) {
     expect((await context.request.get(`/api/${path}`)).status(), path).toBe(404);
   }
   await context.close();
 
   // And back to the first.
-  await choose("Test organisation");
+  await openPlaces(page, "Bakery");
+  await page.getByRole("menuitem", { name: "Test organisation" }).click();
   await expect(page).toHaveURL(new RegExp(`/project/${data.team.id}(/|$)`));
 });
 
@@ -278,10 +300,11 @@ test("a second environment has its own token, and is deleted", async ({ page, da
   await page.getByRole("button", { name: "New environment" }).click();
   await page.getByRole("dialog").getByLabel("Name").fill("Staging");
   await page.getByRole("button", { name: "Create environment" }).click();
-  await expect(heading(page, "Install and token")).toBeVisible();
+  await startProject(page);
+  await expect(page.getByText(/phc_\w{20}/).first()).toBeVisible();
   await expect(page.getByText(data.team.token)).toHaveCount(0);
-  await page.getByRole("button", { name: /Change project/ }).click();
-  await page.getByRole("option", { name: "Shop", exact: true }).first().click();
+  await openPlaces(page, "Staging");
+  await page.getByRole("menu").last().getByRole("menuitem", { name: "Shop", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/project/${data.team.id}(/|$)`));
   await page.goto(`/project/${data.team.id}/settings/project`);
   await page.getByRole("button", { name: "Delete Staging" }).click();
@@ -295,9 +318,14 @@ test("persons are called by the property that the project chose", async ({ page,
   await data.capture([{ event: "seen", distinct_id: "c-1", properties: { $set: { email: "ann@example.test", company: "Bakery Ltd" } } }]);
   await page.goto(`/project/${data.team.id}/persons`);
   await expect(page.getByRole("link", { name: "ann@example.test", exact: true })).toBeVisible();
-  await page.goto(`/project/${data.team.id}/settings/persons`);
-  await page.getByLabel("Properties for the name").fill("company\nemail");
-  await page.getByRole("button", { name: "Save changes" }).click();
+  await page.goto(`/project/${data.team.id}/settings/product-analytics`);
+  const names = page.getByRole("combobox", { name: "Properties for the name" });
+  for (const name of ["company", "email"]) {
+    await names.fill(name);
+    await page.getByRole("option", { name }).first().click();
+  }
+  await page.keyboard.press("Escape");
+  await page.getByRole("region", { name: "Person display name" }).getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("Project settings saved")).toBeVisible();
   // Every process sees the change within seconds.
   await expect(async () => {
@@ -328,6 +356,7 @@ test("another e-mail address, and the end of an account", async ({ page, data, e
   expect((await login(email)).status()).toBe(400);
   expect((await login(`new-${email}`)).status()).toBe(200);
 
+  await page.goto(`/project/${data.team.id}/settings/account-danger-zone`);
   const remove = async () => {
     await page.getByRole("button", { name: "Delete account" }).click();
     await page.getByLabel("Your password").fill(password);
@@ -352,14 +381,14 @@ test("another e-mail address, and the end of an account", async ({ page, data, e
 
 test("the organisation is renamed", async ({ page, data }) => {
   await page.goto(`/project/${data.team.id}/settings/organization`);
-  await page.getByLabel("Name").fill("Northwind Ltd");
+  await page.getByLabel("Name", { exact: true }).fill("Northwind Ltd");
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByText("Organisation settings saved")).toBeVisible();
 });
 
 test("when the session ends, signing in again goes on with the page", async ({ page, data, context, expected }) => {
   await page.goto(`/project/${data.team.id}/settings/account`);
-  await page.getByLabel("Name").fill("Kept");
+  await page.getByLabel("Name", { exact: true }).fill("Kept");
   await context.clearCookies();
   expected.add(401).add(403);
   await page.getByRole("button", { name: "Save changes" }).click();
@@ -367,7 +396,7 @@ test("when the session ends, signing in again goes on with the page", async ({ p
   await dialog.getByLabel("Password", { exact: true }).fill(data.accounts.password);
   await dialog.getByRole("button", { name: "Sign in" }).click();
   await expect(dialog).toHaveCount(0);
-  const name = page.getByRole("textbox", { name: "Name" });
+  const name = page.getByRole("textbox", { name: "Name", exact: true });
   await expect(name).toHaveValue("Kept");
   // The request that found the session ended goes out again by itself.
   await expect(page.getByText("Your name was saved")).toBeVisible();
@@ -392,7 +421,10 @@ test("a person with everything that is linked", async ({ page, data, shot }) => 
     { event: "order placed", distinct_id: "ann", properties: { $set: { email: "ann@example.test", plan: "pro" } } },
   ]);
   await page.goto(`/project/${data.team.id}/persons`);
-  await page.getByRole("link", { name: "ann@example.test" }).click();
+  // The first click opens a card, and the second one the page.
+  const ann = page.getByRole("link", { name: "ann@example.test" }).first();
+  await ann.click();
+  await ann.click();
   await expect(heading(page, "ann@example.test")).toBeVisible();
   await shot("web-person");
   const tabs = page.getByRole("tab");

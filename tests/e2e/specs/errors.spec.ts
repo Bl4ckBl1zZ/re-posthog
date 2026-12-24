@@ -133,9 +133,9 @@ for (const [name, build] of Object.entries(WAYS)) {
     await page.goto(`/project/${data.team.id}/error_tracking`);
     await page.getByRole("link", { name: "TypeError" }).click();
     await expect(page.getByRole("region", { name: "Code around line 4" })).toContainText("return cart.customer.name + total");
-    await expect(page.getByRole("cell", { name: "shop 1.4.0" })).toBeVisible();
-    await page.goto(`/project/${data.team.id}/error_tracking/source-maps`);
-    await expect(page.getByText("Ready")).toBeVisible();
+    await page.goto(`/project/${data.team.id}/error_tracking/configuration?section=symbol_sets`);
+    await expect(page.getByRole("cell", { name: "shop 1.4.0" }).first()).toBeVisible();
+    await expect(page.getByRole("cell", { name: "Valid", exact: true }).first()).toBeVisible();
     if (name === "posthog-cli") await shot("errors-source-maps");
   });
 }
@@ -149,7 +149,7 @@ test("a wrong key does not upload anything", async ({ data, app }) => {
 
 test("SDKs do not send what a rule suppresses", async ({ page, data, visit, shot }) => {
   test.setTimeout(60_000);
-  await page.goto(`/project/${data.team.id}/error_tracking/rules?kind=suppression_rules`);
+  await page.goto(`/project/${data.team.id}/error_tracking/configuration?section=suppression_rules`);
   await page.getByRole("button", { name: "Add rule" }).click();
   await shot("errors-new-rule");
   await data.sql(`INSERT INTO error_rules (team_id, kind, filters) VALUES (${data.team.id}, 'suppression',
@@ -209,11 +209,11 @@ test("an issue is resolved and opens again", async ({ page, data, shot }) => {
 });
 
 test("the settings for spikes", async ({ page, data, shot }) => {
-  await page.goto(`/project/${data.team.id}/error_tracking/rules?kind=spikes`);
-  await page.getByRole("textbox", { name: "At least this many in five minutes" }).fill("50");
-  await page.getByRole("button", { name: "Save" }).click();
+  await page.goto(`/project/${data.team.id}/error_tracking/configuration?section=spikes`);
+  await page.getByRole("textbox", { name: "Minimum" }).fill("50");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("Saved")).toBeVisible();
   await page.reload();
-  await expect(page.getByRole("textbox", { name: "At least this many in five minutes" })).toHaveValue("50");
+  await expect(page.getByRole("textbox", { name: "Minimum" })).toHaveValue("50");
   await shot("errors-spikes");
 });
