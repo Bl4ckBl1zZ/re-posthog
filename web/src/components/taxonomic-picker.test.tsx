@@ -138,6 +138,23 @@ test('a filter counts only when it has a value', async () => {
   expect(screen.getByRole('list', { name: 'Filters' })).toBeTruthy()
 })
 
+test.each([
+  ['a question', (item: TaxonomicItem) => item.groupTypeIndex === undefined && item.name !== 'seats'],
+  ['a list', ['plan', 'email']],
+])('%s limits what can be picked, also when a chip changes', async (_, accept) => {
+  const plan: PropertyFilter = { type: 'person', key: 'plan', operator: 'exact', value: ['team'] }
+  const { user } = renderWithData(<FilterBar teamId={1} groups={['person_properties', 'group_properties']} filters={[plan]} onChange={() => undefined} accept={accept} />)
+  await user.click(screen.getByRole('button', { name: 'Filter' }))
+  await screen.findByRole('option', { name: 'plan' })
+  expect(screen.queryByRole('option', { name: 'seats' })).toBeNull()
+  expect(screen.queryByRole('option', { name: 'industry' })).toBeNull()
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: /^plan/ }))
+  await user.click(await screen.findByRole('combobox', { name: 'Property of person' }))
+  await screen.findByRole('option', { name: 'plan' })
+  expect(screen.queryByRole('option', { name: 'seats' })).toBeNull()
+})
+
 test('a filter without a value goes away again, and a chip is taken away by its cross', async () => {
   const onChange = vi.fn()
   const chrome: PropertyFilter = { type: 'event', key: '$browser', operator: 'exact', value: ['Chrome'] }

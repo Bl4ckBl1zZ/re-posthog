@@ -1,7 +1,7 @@
 import { propertyLabel } from '@/lib/labels'
 
 import { PickerButton } from '../taxonomic/button'
-import { filterOf, groupsOf, itemOf, type TaxonomicItem, withShortcutGroups } from '../taxonomic/groups'
+import { type Accept, filterOf, groupsOf, itemOf, type TaxonomicItem, toTest, withShortcutGroups } from '../taxonomic/groups'
 import { TaxonomicPanel } from '../taxonomic/panel'
 import { PickerPopover } from '../taxonomic-picker'
 import { type GroupType, useGroupTypes } from './api'
@@ -22,6 +22,8 @@ interface KeyPickerProps {
   eventNames?: readonly string[]
   /** Also offers addresses of pages, screens and email addresses, which give a filter that has its value already. */
   withShortcuts?: boolean
+  /** Leaves out what cannot be used here. */
+  accept?: Accept
 }
 
 const isNumber = ({ propertyType }: TaxonomicItem) => !propertyType || propertyType === 'Numeric' || propertyType === 'Duration'
@@ -38,8 +40,10 @@ export function KeyPicker({
   onlyNumbers = false,
   eventNames,
   withShortcuts = false,
+  accept,
 }: KeyPickerProps) {
   const groupTypes = useGroupTypes(teamId)
+  const isFine = toTest(accept)
   const origin = filter ? originOf(filter, groupTypes.data ?? []) : ''
   return (
     <PickerPopover
@@ -62,7 +66,7 @@ export function KeyPicker({
           value={filter ? (itemOf(filter) ?? undefined) : undefined}
           inputRef={input}
           {...(eventNames && { eventNames })}
-          {...(onlyNumbers && { accept: isNumber })}
+          accept={(item) => isFine(item) && (!onlyNumbers || isNumber(item))}
           onPick={({ item }) => {
             close()
             const next = filterOf(item)

@@ -25,7 +25,7 @@ import { Menu, MenuChoice, MenuItem, MenuSeparator } from '../menu'
 import { useGroupTypes } from '../property-filter/api'
 import { EntryCard } from './card'
 import { isSlow, labelOf, toEntry, useEntries, useKept } from './data'
-import { categoriesOf, type Category, type Entry, entryId, searchLabel, type TaxonomicGroup, type TaxonomicItem } from './groups'
+import { type Accept, categoriesOf, type Category, type Entry, entryId, searchLabel, type TaxonomicGroup, type TaxonomicItem, toTest } from './groups'
 
 /** How many of each group stand in the list of all groups. */
 const TOP = 10
@@ -47,7 +47,7 @@ interface TaxonomicPanelProps {
   /** Makes something to pick out of a text that was not found. */
   custom?: (text: string) => Entry
   /** Leaves out what cannot be used here. */
-  accept?: (item: TaxonomicItem) => boolean
+  accept?: Accept
   inputRef?: RefObject<HTMLInputElement | null>
 }
 
@@ -80,10 +80,11 @@ export function TaxonomicPanel({
   placeholder,
   top = [],
   custom,
-  accept = () => true,
+  accept: limit,
   inputRef,
 }: TaxonomicPanelProps) {
   const base = useId()
+  const accept = toTest(limit)
   const groupTypes = useGroupTypes(teamId)
   const categories = useMemo(() => categoriesOf(groups, groupTypes.data ?? []), [groups, groupTypes.data])
   const { recent, pinned, isPinned, remember, togglePin } = useKept(teamId)

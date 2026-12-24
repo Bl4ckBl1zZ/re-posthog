@@ -8,6 +8,7 @@ import { Input } from '../field'
 import { useCohortChoices } from '../property-filter/api'
 import type { FilterType, PropertyFilter } from '../property-filter/filter'
 import { KeyPicker } from '../property-filter/key-picker'
+import type { TaxonomicItem } from '../taxonomic/groups'
 import {
   type Breakdown,
   type BreakdownFilter,
@@ -28,7 +29,9 @@ interface BreakdownPickerProps {
   eventNames?: readonly string[]
 }
 
-const PICKABLE = ['event', 'person', 'feature', 'event_metadata', 'group', 'session', 'hogql'] as const
+const PICKABLE = ['event', 'person', 'feature', 'event_metadata', 'group', 'element', 'session', 'hogql'] as const
+/** The server knows no selector of a click as a value. */
+const isPossible = ({ group, value }: TaxonomicItem) => group !== 'elements' || value !== 'selector'
 type Pickable = Exclude<(typeof PICKABLE)[number], 'feature'>
 const isPickable = (item: Breakdown): item is Breakdown & { type: Exclude<Pickable, 'hogql'> } =>
   item.type !== 'hogql' && (PICKABLE as readonly string[]).includes(item.type)
@@ -77,6 +80,7 @@ export function BreakdownPicker({ teamId, value, onChange, max = 3, eventNames }
                     label="Break down by"
                     placeholder="Property"
                     filter={toFilter(item)}
+                    accept={isPossible}
                     {...(eventNames && { eventNames })}
                     onPick={(filter) => {
                       const next = fromFilter(filter)
@@ -126,6 +130,7 @@ export function BreakdownPicker({ teamId, value, onChange, max = 3, eventNames }
             placeholder={types.includes('cohort') ? 'Property or cohort' : 'Property'}
             filter={null}
             defaultOpen
+            accept={isPossible}
             {...(eventNames && { eventNames })}
             onPick={add}
           />
@@ -154,7 +159,7 @@ const isSame = (a: Breakdown, b: Breakdown) =>
 
 function fromFilter(filter: PropertyFilter): Breakdown | null {
   if (filter.type === 'feature') return { property: filter.key, type: 'event' }
-  if (filter.type === 'event' || filter.type === 'person' || filter.type === 'session' || filter.type === 'event_metadata' || filter.type === 'hogql') {
+  if (filter.type === 'event' || filter.type === 'person' || filter.type === 'session' || filter.type === 'event_metadata' || filter.type === 'element' || filter.type === 'hogql') {
     return { property: filter.key, type: filter.type }
   }
   if (filter.type === 'group') return { property: filter.key, type: 'group', group_type_index: filter.group_type_index }

@@ -206,6 +206,17 @@ test('Escape closes the list and keeps the values, also when it is closed alread
   expect(screen.getByRole('button', { name: 'Remove Firefox' })).toBeTruthy()
 })
 
+test('the list of values can be asked for again, and stays open', async () => {
+  const { user, world } = renderWithData(<Editor start={[{ type: 'event', key: '$browser', operator: 'exact' }]} />)
+  await user.click(screen.getByRole('combobox', { name: 'Values' }))
+  await screen.findByRole('option', { name: 'Firefox' })
+  const asked = () => world.requests.filter(({ path }) => path.endsWith('/events/values/')).length
+  const before = asked()
+  await user.click(screen.getByRole('button', { name: 'Refresh values' }))
+  await vi.waitFor(() => expect(asked()).toBe(before + 1))
+  expect(await screen.findByRole('option', { name: 'Firefox' })).toBeTruthy()
+})
+
 test('filters of insights take the address of a page or an email address at once', async () => {
   const { user } = renderWithData(<Editor start={[]} types={INSIGHT_TYPES} />)
   await user.click(screen.getByRole('button', { name: 'Add filter' }))

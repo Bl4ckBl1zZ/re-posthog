@@ -9,7 +9,7 @@ import { POPUP } from './popup'
 import { describeFilter, type FilterType, isComplete, type PropertyFilter } from './property-filter/filter'
 import { canEdit, FilterRow } from './property-filter/filter-row'
 import { Select } from './select'
-import { filterOf, type TaxonomicGroup, TaxonomicPicker } from './taxonomic-picker'
+import { type Accept, filterOf, type TaxonomicGroup, TaxonomicPicker } from './taxonomic-picker'
 
 interface FilterBarProps {
   /** What can be filtered by, in the order of the picker. */
@@ -21,6 +21,8 @@ interface FilterBarProps {
   /** With it, people can choose whether all or any must be true. */
   onMatch?: (match: 'AND' | 'OR') => void
   eventNames?: string[]
+  /** Leaves out what cannot be used here, such as properties of another kind of group. Also when a chip gets another property. */
+  accept?: Accept
   /** More controls in the same row, before the filters. */
   children?: ReactNode
   /** That of the page if missing. */
@@ -36,14 +38,14 @@ function BarOfPage(props: Omit<FilterBarProps, 'teamId'>) {
   return <Bar {...props} teamId={useTeamId()} />
 }
 
-function Bar({ teamId, groups, filters, onChange, match = 'AND', onMatch, eventNames, children }: FilterBarProps & { teamId: number }) {
+function Bar({ teamId, groups, filters, onChange, match = 'AND', onMatch, eventNames, accept, children }: FilterBarProps & { teamId: number }) {
   /** Picked, but still without a value. Nobody else knows about it until it is finished. */
   const [draft, setDraft] = useState<PropertyFilter | null>(null)
   // What stands in the groups of the picker can also take the place of the property in a chip.
   const types: FilterType[] = [
     ...new Set(groups.flatMap((group) => filterOf({ group, name: '', value: '' })?.type ?? []).filter((type): type is FilterType => type !== 'person_metadata')),
   ]
-  const chip = { teamId, types, eventNames }
+  const chip = { teamId, types, eventNames, accept }
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       {children}
@@ -86,6 +88,7 @@ function Bar({ teamId, groups, filters, onChange, match = 'AND', onMatch, eventN
         teamId={teamId}
         groups={groups}
         {...(eventNames && { eventNames })}
+        {...(accept && { accept })}
         trigger={
           <Button icon={<Plus size={14} aria-hidden />}>
             Filter
@@ -128,11 +131,12 @@ interface FilterChipProps {
   /** Gets the last state when the popup closes. `null` if it was removed. */
   onClose?: (filter: PropertyFilter | null) => void
   eventNames?: string[] | undefined
+  accept?: Accept | undefined
   defaultOpen?: boolean
 }
 
 /** One condition in a round box. A click opens it for changes, the cross takes it away. */
-export function FilterChip({ teamId, types, filter, onChange, onRemove, onClose, eventNames, defaultOpen = false }: FilterChipProps) {
+export function FilterChip({ teamId, types, filter, onChange, onRemove, onClose, eventNames, accept, defaultOpen = false }: FilterChipProps) {
   const [open, setOpen] = useState(defaultOpen)
   /** What is in the boxes, which can be unfinished while the chip still shows the last state that counts. */
   const [edited, setEdited] = useState<PropertyFilter | null>(null)
@@ -179,7 +183,7 @@ export function FilterChip({ teamId, types, filter, onChange, onRemove, onClose,
                     close()
                   }}
                 >
-                  <FilterRow teamId={teamId} types={types} filter={shown} onChange={change} eventNames={eventNames} />
+                  <FilterRow teamId={teamId} types={types} filter={shown} onChange={change} eventNames={eventNames} accept={accept} />
                   <Button type="submit" variant="primary">
                     Done
                   </Button>

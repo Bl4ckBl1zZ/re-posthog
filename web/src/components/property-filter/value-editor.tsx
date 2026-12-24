@@ -5,7 +5,7 @@ import { useSettled } from '@/lib/use-settled'
 import { MultiCombobox } from '../combobox'
 import { Input } from '../field'
 import { Select } from '../select'
-import { usePropertyValues } from './api'
+import { hasValues, usePropertyValues } from './api'
 import type { CohortFilter, FilterValue, OtherFilter, PropertyFilter } from './filter'
 import { OPERATORS, type PropertyKind } from './operators'
 
@@ -138,7 +138,15 @@ function ManyValues({ teamId, filter, onChange, eventNames }: Omit<ValueEditorPr
       // Numbers and booleans that were there stay what they are.
       onChange={(next) => onChange(next.map((text) => stored.find((item) => String(item) === text) ?? text))}
       onSearch={setSearch}
-      loading={values.isPending}
+      loading={values.isLoading}
+      {...(hasValues(filter.type, filter.key) && {
+        refresh: {
+          title: filter.type === 'person' || filter.type === 'group' ? 'Suggested values' : 'Suggested values (last 7 days)',
+          label: 'Refresh values',
+          isRunning: values.isFetching,
+          run: () => void values.refetch(),
+        },
+      })}
     />
   )
 }

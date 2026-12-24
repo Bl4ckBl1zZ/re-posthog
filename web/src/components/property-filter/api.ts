@@ -69,7 +69,7 @@ const VALUE_PATHS: Partial<Record<FilterType, string>> = {
 /** The only part of a clicked element whose values the server can list, and its name there. */
 const ELEMENT_VALUES: Record<string, string> = { text: '$el_text' }
 /** Every event has another time, so a list of them helps nobody. */
-const hasValues = (type: FilterType, key: string) =>
+export const hasValues = (type: FilterType, key: string) =>
   type === 'element' ? key in ELEMENT_VALUES : type === 'event_metadata' ? key === 'distinct_id' : type in VALUE_PATHS
 
 /** Values that were seen for a property, to pick from while typing. */

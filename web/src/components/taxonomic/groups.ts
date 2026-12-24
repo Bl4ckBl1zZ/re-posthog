@@ -41,6 +41,11 @@ export interface TaxonomicItem {
   propertyType?: PropertyKind | null
 }
 
+/** Limits what can be picked: a question for each entry, or a list of the values that are fine. */
+export type Accept = ((item: TaxonomicItem) => boolean) | readonly (string | number)[]
+export const toTest = (accept: Accept | undefined): ((item: TaxonomicItem) => boolean) =>
+  accept === undefined ? () => true : typeof accept === 'function' ? accept : ({ value }) => accept.includes(value)
+
 /** One line of a picker. */
 export interface Entry {
   /** Unique in all groups. */

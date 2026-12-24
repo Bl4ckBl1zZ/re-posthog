@@ -4,10 +4,10 @@ import { type ReactElement, type ReactNode, type RefObject, useRef, useState } f
 import { useTeamId } from '@/app/session'
 
 import { POPUP } from './popup'
-import type { TaxonomicGroup, TaxonomicItem } from './taxonomic/groups'
+import type { Accept, TaxonomicGroup, TaxonomicItem } from './taxonomic/groups'
 import { TaxonomicPanel } from './taxonomic/panel'
 
-export { filterOf, itemOf, type TaxonomicGroup, type TaxonomicItem } from './taxonomic/groups'
+export { type Accept, filterOf, itemOf, type TaxonomicGroup, type TaxonomicItem } from './taxonomic/groups'
 
 interface TaxonomicPickerProps {
   groups: TaxonomicGroup[]
@@ -24,7 +24,8 @@ interface TaxonomicPickerProps {
   defaultOpen?: boolean
   onOpenChange?: (open: boolean) => void
   align?: 'start' | 'end'
-  accept?: (item: TaxonomicItem) => boolean
+  /** Leaves out what cannot be used here: a question for each entry, or a list of values. */
+  accept?: Accept
 }
 
 /**
