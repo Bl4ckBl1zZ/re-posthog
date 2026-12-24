@@ -1,5 +1,5 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { insights, makeInsight } from '@/features/insights/mock'
 import { fail } from '@/testing/mock'
@@ -15,6 +15,22 @@ const run = async (user: ReturnType<typeof renderApp>['user']) => user.click(awa
 /** Tables with a height only draw the rows that fit, and here nothing has a size. */
 const rowCount = () => screen.getByRole('table', { name: 'Rows' }).getAttribute('aria-rowcount')
 
+beforeEach(() => {
+  // Browsers tell about a new selection a moment later, happy-dom at once, in the middle of an update of the editor.
+  const dispatch = document.dispatchEvent.bind(document)
+  let isTold = false
+  vi.spyOn(document, 'dispatchEvent').mockImplementation((event) => {
+    if (event.type !== 'selectionchange') return dispatch(event)
+    // The editor may set the same selection again, which is no change.
+    if (isTold) return true
+    isTold = true
+    queueMicrotask(() => {
+      dispatch(event)
+      isTold = false
+    })
+    return true
+  })
+})
 afterEach(() => {
   vi.restoreAllMocks()
 })
