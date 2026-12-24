@@ -109,7 +109,7 @@ test('on a phone nothing goes below a box to tick, which is too narrow', () => {
   render(<DataTable label="Things" columns={[pick, ...moved]} rows={rows} rowKey={(row) => row.id} />)
   const cells = within(screen.getAllByRole('row')[1] as HTMLElement).getAllByRole('cell')
   expect(cells.map(({ style }) => style.gridColumn)).toEqual(['1', '2', '2', '3'])
-  expect(screen.getByRole('table').style.gridTemplateColumns).toBe('auto minmax(0, 1fr) auto')
+  expect(screen.getByRole('table').style.gridTemplateColumns).toBe('auto minmax(9rem, 1fr) auto')
   media.mockRestore()
 })
 

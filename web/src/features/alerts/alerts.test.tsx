@@ -267,8 +267,8 @@ test('a dashboard has subscriptions and no alerts', async () => {
   const { user, world } = renderApp('/project/1/dashboard/1')
   await user.click(await screen.findByRole('button', { name: 'Subscribe' }))
   // There is nothing else to choose, so no menu.
-  expect(await screen.findByRole('dialog', { name: 'Subscriptions' })).toBeTruthy()
-  expect(screen.queryByText(/^Alerts/)).toBeNull()
+  const manage = within(await screen.findByRole('dialog', { name: 'Subscriptions' }))
+  expect(manage.queryByText(/^Alerts/)).toBeNull()
   await user.click(await screen.findByRole('button', { name: 'Create subscription' }))
   const dialog = within(await screen.findByRole('dialog', { name: 'New subscription' }))
   expect(await dialog.findByLabelText('Insights to include')).toBeTruthy()

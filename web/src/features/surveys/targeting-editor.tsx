@@ -97,12 +97,15 @@ export function UrlField(props: PartProps) {
   const match = conditions.urlMatchType ?? 'icontains'
   const isWrong = match.endsWith('regex') && !isPattern(conditions.url ?? '')
   return (
-    <Field label="Page address" hint="Empty shows it on every page." error={isWrong ? 'This is no valid pattern, so it would never fit.' : undefined}>
-      <div className="grid gap-2 sm:grid-cols-[auto_1fr]">
+    <div className="grid gap-2 sm:grid-cols-[auto_1fr]">
+      {/* Beside the field and not in it, or its label would belong to both. */}
+      <div className="sm:pt-6">
         <Select aria-label="Compare the address" options={URL_MATCHES} value={match} onChange={(urlMatchType) => edit({ urlMatchType })} />
-        <Input value={conditions.url ?? ''} placeholder="/pricing" onValueChange={(url) => edit({ url, urlMatchType: match })} />
       </div>
-    </Field>
+      <Field label="Page address" hint="Empty shows it on every page." error={isWrong ? 'This is no valid pattern, so it would never fit.' : undefined}>
+        <Input value={conditions.url ?? ''} placeholder="/pricing" onValueChange={(url) => edit({ url, urlMatchType: match })} />
+      </Field>
+    </div>
   )
 }
 

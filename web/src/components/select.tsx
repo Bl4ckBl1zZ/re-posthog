@@ -50,8 +50,6 @@ export function Select<T extends string>({
     >
       <Base.Trigger
         aria-label={ariaLabel}
-        // Beside another control in a `Field`, both would have the name of the field.
-        {...(ariaLabel !== undefined && { 'aria-labelledby': undefined })}
         className={cx(CONTROL, 'flex items-center justify-between gap-2 text-left', inline ? 'w-auto shrink-0' : 'w-full')}
       >
         <Base.Value placeholder={placeholder} className="truncate data-placeholder:text-muted" />

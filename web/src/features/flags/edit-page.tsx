@@ -1,5 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
+import { ArrowLeft } from 'lucide-react'
 
 import { useMutation } from '@/api/mutation'
 import { useMe, useTeamId } from '@/app/session'
