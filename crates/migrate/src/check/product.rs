@@ -151,8 +151,7 @@ pub async fn insights(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
     let tiles: Vec<(i64,)> = ctx.pg("posthog_dashboardtile", tiles).all().await?;
     let tiles: BTreeSet<i64> = tiles.into_iter().map(|row| row.0).collect();
     let warehouse = warehouse_tables(ctx, section).await?;
-    let names = &ctx.config.left_out_events;
-    let with_names = left_out::actions(ctx, names).await?;
+    let left_out = left_out::Users::load(ctx).await?;
     let mut users = Vec::new();
 
     let columns = ["id", "name", "filters", "query", "saved", "deleted"];
@@ -221,7 +220,7 @@ pub async fn insights(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
             };
             let is_new = query["kind"].is_string();
             let used = if is_new { &query } else { &old };
-            if let Some(how) = left_out::used_in(used, names, &with_names) {
+            if let Some(how) = left_out.find(used) {
                 users.push((id, name(), how));
             }
             let has_old = old.get("insight").is_some()
@@ -1025,7 +1024,8 @@ fn users_of_left_out(
     }
     let reason = "count events that are left out on the user's order (MIGRATE_LEAVE_OUT_EVENTS), so \
                   they show less of the time before the move. A table in this part lists them by \
-                  name";
+                  name. Not found: a use only by the filter for test accounts, or by the length of \
+                  sessions";
     section.warn(
         entity,
         "",
@@ -1041,32 +1041,14 @@ fn users_of_left_out(
 
 /// Cohorts by behaviour that ask for an event that the user does not want.
 async fn cohorts_of_left_out(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
-    let names = &ctx.config.left_out_events;
-    if names.is_empty() {
+    if ctx.config.left_out_events.is_empty() {
         return Ok(());
     }
-    let actions = left_out::actions(ctx, names).await?;
-    let groups = if ctx.schema.has("posthog_cohort", "groups") {
-        "groups::text"
-    } else {
-        "NULL::text"
-    };
-    let sql = format!(
-        "SELECT id::bigint, coalesce(name::text, ''), filters::text, {groups} FROM posthog_cohort \
-         WHERE NOT coalesce(deleted, false) AND NOT is_static ORDER BY id"
-    );
-    type Stored = (i64, String, Option<String>, Option<String>);
-    let stored: Vec<Stored> = ctx.pg("posthog_cohort", sql).all().await?;
-    let users = stored
-        .into_iter()
-        .filter_map(|(id, name, filters, groups)| {
-            let read = |text: Option<String>| -> Value {
-                text.and_then(|text| serde_json::from_str(&text).ok())
-                    .unwrap_or_default()
-            };
-            let used = left_out::used_in(&json!([read(filters), read(groups)]), names, &actions)?;
-            Some((id, name, used))
-        });
+    let left_out = left_out::Users::load(ctx).await?;
+    let users = { left_out::cohorts(ctx).await?.into_iter() }.filter_map(|(id, name, criteria)| {
+        let how = left_out.find(&criteria)?;
+        Some((id, name, how))
+    });
     users_of_left_out(section, "cohorts", users.collect());
     Ok(())
 }

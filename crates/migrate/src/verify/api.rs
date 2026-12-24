@@ -414,9 +414,8 @@ pub async fn insights(
     say: &Say,
 ) -> Result<(), CopyError> {
     const ENTITY: &str = "insight numbers";
-    let names = &ctx.config.left_out_events;
-    let actions = left_out::actions(ctx, names).await?;
-    let is_less = |row: &Saved| left_out::used_in(&row.query, names, &actions).is_some();
+    let left_out = left_out::Users::load(ctx).await?;
+    let is_less = |row: &Saved| left_out.find(&row.query).is_some();
     let (less, saved): (Vec<Saved>, Vec<Saved>) = saved.into_iter().partition(is_less);
     let reason = "were not compared: they count events that are left out on the user's order \
                   (MIGRATE_LEAVE_OUT_EVENTS), so they show less than at the source. `migrate check` \

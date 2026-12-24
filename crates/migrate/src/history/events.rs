@@ -26,7 +26,7 @@ use crate::progress::{Finding, Fingerprint, Progress as _, Severity, Unit, UnitI
 use crate::report::Section;
 use crate::schema::ChTable;
 use crate::source::SourceError;
-use crate::source::paging::{EventCursor, EventPage, EventPages, Hexed, LateDay};
+use crate::source::paging::{EventCursor, EventPage, EventPages, Hexed, LateDay, Without};
 
 pub const STEP: &str = "copy events";
 /// One unit per day: `<environment>/<day>`.
@@ -392,26 +392,42 @@ async fn live(
     Ok(found)
 }
 
-pub fn pages(table: &ChTable, columns: String, size: usize, without: &[String]) -> EventPages {
+pub fn pages(
+    table: &ChTable,
+    columns: String,
+    size: usize,
+    without: Option<Without>,
+) -> EventPages {
     EventPages {
         table: table.path(),
         columns,
         size,
-        without: without.to_vec(),
+        without,
     }
 }
 
+fn marker<'a>(history: &'a History<'_>) -> Option<&'a str> {
+    let mirror = history.target.mirror.as_ref()?;
+    (!mirror.marker.is_empty()).then_some(mirror.marker.as_str())
+}
+
+/// What the user does not want to have. Events that the apps sent here first are still looked
+/// at: one that is there and not here is lost.
+pub fn without(history: &History<'_>) -> Option<Without> {
+    let names = &history.config.left_out_events;
+    (!names.is_empty()).then(|| Without {
+        names: names.clone(),
+        marker: marker(history).map(str::to_owned),
+    })
+}
+
 /// How many events of a day at the source have a name that the user does not want, by name.
-/// Without those that we have sent there: they are here.
+/// Without those that we have sent there.
 pub async fn left_out(
     history: &History<'_>,
     (team, here): (i64, TeamId),
     day: &str,
 ) -> Result<BTreeMap<String, i64>> {
-    #[derive(Deserialize)]
-    struct Ours {
-        count: u64,
-    }
     #[derive(Deserialize)]
     struct Row {
         name: String,
@@ -421,25 +437,13 @@ pub async fn left_out(
     if names.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let mirror = history.target.mirror.as_ref();
-    let mut marker = mirror.map_or("", |mirror| mirror.marker.as_str());
-    if !marker.is_empty() {
-        // The marker is in the properties, which are much to read for nothing.
-        let ours = history.clickhouse.statement(
-            "SELECT count() AS count FROM events WHERE team_id = {team:Int64} \
-             AND toDate(timestamp) = {day:Date} AND version > 0 AND event IN {names:Array(String)}",
-        );
-        let ours = ours.param("team", here).param("day", day);
-        let ours: Vec<Ours> = ours.param_array("names", names).rows().await?;
-        if ours.iter().all(|ours| ours.count == 0) {
-            marker = "";
-        }
-    }
+    // Those that we sent there are looked at like all others: `without`.
+    let marker = marker(history);
     let table = history.events()?;
-    let theirs = if marker.is_empty() {
-        ""
-    } else {
+    let theirs = if marker.is_some() {
         "AND JSONExtractString(properties, '$mirrored_by') != {marker:String}"
+    } else {
+        ""
     };
     let sql = format!(
         "SELECT event AS name, toInt64(uniqExact(cityHash64(distinct_id), cityHash64(uuid))) AS count \
@@ -450,7 +454,7 @@ pub async fn left_out(
     let query = history.source.clickhouse.query(sql);
     let mut query = query.param("team", team).param("day", day);
     query = query.param_array("names", names.iter().cloned());
-    if !marker.is_empty() {
+    if let Some(marker) = marker {
         query = query.param("marker", marker);
     }
     let rows: Vec<Row> = query.all().await?;
@@ -535,7 +539,7 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
         table,
         columns(table, history.target.mirror.is_some(), true),
         PAGE,
-        &history.config.left_out_events,
+        without(history),
     );
     app_core::migration::open(&history.postgres).await?;
     // The server does this too, but looks only every five minutes: a short migration can be

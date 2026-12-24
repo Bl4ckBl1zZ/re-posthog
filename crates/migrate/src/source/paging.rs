@@ -216,6 +216,34 @@ pub struct EventCursor {
     pub uuid_hash: u64,
 }
 
+/// Events that are not read.
+#[derive(Debug, Clone)]
+pub struct Without {
+    pub names: Vec<String>,
+    /// Those with this `$mirrored_by` are read all the same.
+    pub marker: Option<String>,
+}
+
+impl Without {
+    /// A condition for the events that are read.
+    pub fn sql(&self) -> &'static str {
+        if self.marker.is_some() {
+            "AND (event NOT IN {without:Array(String)} \
+             OR JSONExtractString(properties, '$mirrored_by') = {marker:String})"
+        } else {
+            "AND event NOT IN {without:Array(String)}"
+        }
+    }
+
+    pub fn bind<'a>(&self, query: ChQuery<'a>) -> ChQuery<'a> {
+        let query = query.param_array("without", self.names.iter().cloned());
+        match &self.marker {
+            Some(marker) => query.param("marker", marker),
+            None => query,
+        }
+    }
+}
+
 /// Events of one team and one day in the order of the sort key, one row per key:
 /// of several versions only the one with the highest `_timestamp`.
 #[derive(Debug, Clone)]
@@ -226,8 +254,7 @@ pub struct EventPages {
     /// of a column: everything else in the query still means the column.
     pub columns: String,
     pub size: usize,
-    /// Names of events that are not read.
-    pub without: Vec<String>,
+    pub without: Option<Without>,
 }
 
 #[derive(Deserialize)]
@@ -410,11 +437,7 @@ impl EventPages {
         rest: &str,
         key: &EventCursor,
     ) -> ChQuery<'a> {
-        let without = if self.without.is_empty() {
-            ""
-        } else {
-            "AND event NOT IN {without:Array(String)}"
-        };
+        let without = self.without.as_ref().map_or("", Without::sql);
         let sql = format!(
             "SELECT hex(event) AS __event, cityHash64(distinct_id) AS __h1, \
              cityHash64(uuid) AS __h2, toInt64(toUnixTimestamp(_timestamp)) AS __version, \
@@ -423,8 +446,8 @@ impl EventPages {
             self.table
         );
         let mut query = day.source.query(sql);
-        if !self.without.is_empty() {
-            query = query.param_array("without", self.without.iter().cloned());
+        if let Some(without) = &self.without {
+            query = without.bind(query);
         }
         query
             .param("team", day.team)

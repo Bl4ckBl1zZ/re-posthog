@@ -309,7 +309,7 @@ async fn events_with_null_and_bytes_that_are_not_text() {
         // Null in both rows, of which only one can be read.
         columns: "distinct_id, nullIf(event, event) AS nothing".into(),
         size: 100,
-        without: Vec::new(),
+        without: None,
     };
     let first = EventCursor::default();
     let page = pages.page::<Value>(&source.clickhouse, 1, "2026-04-03", &first);
@@ -950,7 +950,7 @@ async fn days_with_late_events() {
         table: "sharded_events".into(),
         columns: "uuid".into(),
         size: 100,
-        without: Vec::new(),
+        without: None,
     };
     let overlap = Duration::from_secs(0);
     let late = async |since: Option<&str>, overlap| {

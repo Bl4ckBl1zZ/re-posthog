@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 use crate::check::Ctx;
 use crate::source::SourceError;
@@ -26,35 +26,200 @@ pub fn names(setting: &str) -> Option<Vec<String>> {
     (!names.iter().any(is_ai)).then(|| names.into_iter().collect())
 }
 
-/// Actions with a step that asks for one of the events.
-pub async fn actions(ctx: &Ctx<'_>, names: &[String]) -> Result<BTreeSet<i64>, SourceError> {
-    let mut found = BTreeSet::new();
-    if names.is_empty() {
-        return Ok(found);
-    }
-    if ctx.schema.has("posthog_action", "steps_json") {
-        let sql = "SELECT id::bigint, steps_json::text FROM posthog_action \
-                   WHERE NOT coalesce(deleted, false) AND steps_json IS NOT NULL";
-        let rows: Vec<(i64, String)> = ctx.pg("posthog_action", sql).all().await?;
-        let rows = rows.into_iter().filter(|(_, steps)| {
-            let steps: Value = serde_json::from_str(steps).unwrap_or_default();
-            let mut steps = steps.as_array().into_iter().flatten();
-            steps.any(|step| is_one(&step["event"], names))
-        });
-        found.extend(rows.map(|(id, _)| id));
-    }
-    if ctx.has_table("posthog_actionstep") {
-        let sql = "SELECT DISTINCT action_id::bigint FROM posthog_actionstep WHERE event = ANY($1)";
-        let query = ctx.pg("posthog_actionstep", sql).bind(names.to_vec());
-        let rows: Vec<(i64,)> = query.all().await?;
-        found.extend(rows.into_iter().map(|row| row.0));
-    }
-    Ok(found)
+/// What uses the events: itself, or through an action or a cohort.
+pub struct Users<'a> {
+    names: &'a [String],
+    actions: BTreeSet<i64>,
+    cohorts: BTreeSet<i64>,
 }
 
-fn is_one(value: &Value, names: &[String]) -> bool {
-    let text = value.as_str();
-    text.is_some_and(|text| names.iter().any(|name| name == text))
+impl<'a> Users<'a> {
+    pub async fn load(ctx: &Ctx<'a>) -> Result<Self, SourceError> {
+        let mut users = Self {
+            names: &ctx.config.left_out_events,
+            actions: BTreeSet::new(),
+            cohorts: BTreeSet::new(),
+        };
+        if users.names.is_empty() {
+            return Ok(users);
+        }
+        let actions = actions(ctx).await?;
+        let cohorts: Vec<(i64, Value)> = { cohorts(ctx).await?.into_iter() }
+            .map(|(id, _, criteria)| (id, criteria))
+            .collect();
+        users.follow(&actions, &cohorts);
+        Ok(users)
+    }
+
+    /// Cohorts can be made of cohorts, and a step can ask for one.
+    fn follow(&mut self, actions: &[(i64, Value)], cohorts: &[(i64, Value)]) {
+        loop {
+            let before = self.actions.len() + self.cohorts.len();
+            for (id, steps) in actions {
+                if self.has_step(steps) || self.find(steps).is_some() {
+                    self.actions.insert(*id);
+                }
+            }
+            for (id, criteria) in cohorts {
+                if self.find(criteria).is_some() {
+                    self.cohorts.insert(*id);
+                }
+            }
+            if self.actions.len() + self.cohorts.len() == before {
+                return;
+            }
+        }
+    }
+
+    /// An action without steps, and a step without an event, take events of any name.
+    fn has_step(&self, steps: &Value) -> bool {
+        let steps = steps.as_array().map_or(&[][..], Vec::as_slice);
+        steps.is_empty()
+            || steps.iter().any(|step| {
+                let event = step["event"].as_str().unwrap_or_default();
+                event.is_empty() || self.names.iter().any(|name| name == event)
+            })
+    }
+
+    /// The clearest use in a value, which can have the form of any version.
+    pub fn find(&self, value: &Value) -> Option<Use> {
+        if self.names.is_empty() {
+            return None;
+        }
+        self.find_in(value, "")
+    }
+
+    /// `list`: the name of the field that has the value.
+    fn find_in(&self, value: &Value, list: &str) -> Option<Use> {
+        match value {
+            Value::String(text) => {
+                let is_there = |name: &String| {
+                    text == name || {
+                        let name = name.replace('\'', "\\'");
+                        ['\'', '"']
+                            .iter()
+                            .any(|q| text.contains(&format!("{q}{name}{q}")))
+                    }
+                };
+                self.names.iter().any(is_there).then_some(Use::Name)
+            }
+            Value::Array(items) => {
+                let items = items.iter().filter_map(|item| self.find_in(item, list));
+                items.max()
+            }
+            Value::Object(map) => {
+                let inner = map
+                    .iter()
+                    // Results of another time, and what people wrote.
+                    .filter(|(name, _)| {
+                        !["response", "name", "custom_name"].contains(&name.as_str())
+                    })
+                    .filter_map(|(name, item)| self.find_in(item, name));
+                inner.max().max(self.own(map, list))
+            }
+            _ => None,
+        }
+    }
+
+    fn own(&self, map: &Map<String, Value>, list: &str) -> Option<Use> {
+        let text = |name: &str| map.get(name).and_then(Value::as_str).unwrap_or_default();
+        let nothing = |name: &str| {
+            let value = map.get(name);
+            value.is_none_or(|value| value.is_null() || value.as_str() == Some(""))
+        };
+        let has = |ids: &BTreeSet<i64>, name: &str| {
+            let ids_in = |value: &Value| value.as_i64().or_else(|| value.as_str()?.parse().ok());
+            match map.get(name) {
+                Some(Value::Array(list)) => {
+                    list.iter().filter_map(ids_in).any(|id| ids.contains(&id))
+                }
+                Some(value) => ids_in(value).is_some_and(|id| ids.contains(&id)),
+                None => false,
+            }
+        };
+        let (kind, sort) = (text("kind"), text("type"));
+        let is_action = kind == "ActionsNode"
+            || sort == "actions"
+            // Lists of old forms whose entries do not say what they are.
+            || kind.is_empty() && sort.is_empty() && matches!(list, "actions" | "series");
+        if is_action && has(&self.actions, "id")
+            || text("event_type") == "actions" && has(&self.actions, "key")
+            || text("seq_event_type") == "actions" && has(&self.actions, "seq_event")
+            || has(&self.actions, "action_id")
+        {
+            return Some(Use::Action);
+        }
+        let is_cohort = matches!(sort, "cohort" | "static-cohort" | "precalculated-cohort");
+        if is_cohort && has(&self.cohorts, "value")
+            || text("breakdown_type") == "cohort" && has(&self.cohorts, "breakdown")
+            || sort == "cohort" && has(&self.cohorts, "property")
+        {
+            return Some(Use::Cohort);
+        }
+        let is_all = matches!(kind, "EventsNode" | "EventsQuery") && nothing("event")
+            || sort == "events" && nothing("id") && nothing("event")
+            || kind.is_empty()
+                && sort.is_empty()
+                && matches!(list, "events" | "series")
+                && nothing("id")
+                && nothing("event")
+            || kind == "PathsQuery"
+            || text("insight").eq_ignore_ascii_case("PATHS");
+        if is_all {
+            return Some(Use::All);
+        }
+        (kind == "HogQLQuery" && reads_events(text("query"))).then_some(Use::Sql)
+    }
+}
+
+/// Every action with its steps, from the new place or the old table.
+async fn actions(ctx: &Ctx<'_>) -> Result<Vec<(i64, Value)>, SourceError> {
+    let steps = if ctx.schema.has("posthog_action", "steps_json") {
+        "steps_json::text"
+    } else {
+        "NULL::text"
+    };
+    let sql = format!(
+        "SELECT id::bigint, {steps} FROM posthog_action WHERE NOT coalesce(deleted, false)"
+    );
+    let rows: Vec<(i64, Option<String>)> = ctx.pg("posthog_action", sql).all().await?;
+    let mut old: BTreeMap<i64, Vec<Value>> = BTreeMap::new();
+    if ctx.has_table("posthog_actionstep") {
+        let sql = "SELECT action_id::bigint, event::text FROM posthog_actionstep";
+        let rows: Vec<(i64, Option<String>)> = ctx.pg("posthog_actionstep", sql).all().await?;
+        for (id, event) in rows {
+            old.entry(id).or_default().push(json!({"event": event}));
+        }
+    }
+    let rows = rows.into_iter().map(|(id, steps)| {
+        let steps = steps.and_then(|steps| serde_json::from_str(&steps).ok());
+        let steps = steps.filter(|steps: &Value| !steps.is_null());
+        (id, steps.unwrap_or_else(|| json!(old.remove(&id))))
+    });
+    Ok(rows.collect())
+}
+
+/// Every cohort that is calculated: id, name and criteria.
+pub async fn cohorts(ctx: &Ctx<'_>) -> Result<Vec<(i64, String, Value)>, SourceError> {
+    type Stored = (i64, String, Option<String>, Option<String>);
+    let groups = if ctx.schema.has("posthog_cohort", "groups") {
+        "groups::text"
+    } else {
+        "NULL::text"
+    };
+    let sql = format!(
+        "SELECT id::bigint, coalesce(name::text, ''), filters::text, {groups} FROM posthog_cohort \
+         WHERE NOT coalesce(deleted, false) AND NOT is_static ORDER BY id"
+    );
+    let stored: Vec<Stored> = ctx.pg("posthog_cohort", sql).all().await?;
+    let read = |text: Option<String>| -> Value {
+        text.and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    };
+    let rows = stored.into_iter();
+    let rows =
+        rows.map(|(id, name, filters, groups)| (id, name, json!([read(filters), read(groups)])));
+    Ok(rows.collect())
 }
 
 /// Why a query or the criteria of a cohort give other results without these events.
@@ -63,6 +228,7 @@ pub enum Use {
     /// It cannot be told from the text of the SQL.
     Sql,
     All,
+    Cohort,
     Action,
     Name,
 }
@@ -72,68 +238,19 @@ impl Use {
         match self {
             Self::Sql => "SQL over events without a name of one of them: look at it",
             Self::All => "counts all events",
-            Self::Action => "uses an action with one of them",
+            Self::Cohort => "uses a cohort that uses one of them",
+            Self::Action => "uses an action that one of them can match",
             Self::Name => "names one of them",
         }
     }
 }
 
-/// The clearest use in a value, which can have the form of any version.
-pub fn used_in(value: &Value, names: &[String], actions: &BTreeSet<i64>) -> Option<Use> {
-    if names.is_empty() {
-        return None;
-    }
-    match value {
-        Value::String(text) => {
-            let is_quoted = |name: &String| {
-                ['\'', '"'].iter().any(|quote| {
-                    let name = name.replace('\'', "\\'");
-                    text.contains(&format!("{quote}{name}{quote}"))
-                })
-            };
-            (is_one(value, names) || names.iter().any(is_quoted)).then_some(Use::Name)
-        }
-        Value::Array(items) => {
-            let items = items
-                .iter()
-                .filter_map(|item| used_in(item, names, actions));
-            items.max()
-        }
-        Value::Object(map) => {
-            let text = |name: &str| map.get(name).and_then(Value::as_str).unwrap_or_default();
-            let nothing = |name: &str| map.get(name).is_none_or(Value::is_null);
-            let id = map.get("id").or_else(|| map.get("key"));
-            let id = id.and_then(|id| id.as_i64().or_else(|| id.as_str()?.parse().ok()));
-            let is_action = text("kind") == "ActionsNode"
-                || text("type") == "actions"
-                || text("event_type") == "actions";
-            let is_all = text("kind") == "EventsNode" && nothing("event")
-                || text("type") == "events" && map.contains_key("id") && nothing("id")
-                || text("kind") == "PathsQuery"
-                || text("insight").eq_ignore_ascii_case("PATHS");
-            let own = if is_action && id.is_some_and(|id| actions.contains(&id)) {
-                Some(Use::Action)
-            } else if is_all {
-                Some(Use::All)
-            } else if text("kind") == "HogQLQuery" && reads_events(text("query")) {
-                Some(Use::Sql)
-            } else {
-                None
-            };
-            let inner = map
-                .iter()
-                // Results of another time, and what people wrote.
-                .filter(|(name, _)| !["response", "name", "custom_name"].contains(&name.as_str()))
-                .filter_map(|(_, item)| used_in(item, names, actions));
-            inner.max().max(own)
-        }
-        _ => None,
-    }
-}
-
 fn reads_events(sql: &str) -> bool {
     let mut words = sql.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'));
-    words.any(|word| word.eq_ignore_ascii_case("events"))
+    words.any(|word| {
+        let word = word.to_ascii_lowercase();
+        word == "events" || word.ends_with(".events")
+    })
 }
 
 /// Adds one count for each name.
@@ -166,62 +283,97 @@ mod tests {
     #[test]
     fn finds_what_uses_an_event() {
         let names = ["app log".to_owned()];
-        let actions = BTreeSet::from([7]);
-        for (value, want) in [
+        let mut users = Users {
+            names: &names,
+            actions: BTreeSet::new(),
+            cohorts: BTreeSet::new(),
+        };
+        let actions = [
+            (6, json!([{"event": "other"}])),
+            (7, json!([{"event": "other"}, {"event": "app log"}])),
+            // These take events of any name.
+            (8, json!([{"event": null, "url": "/x"}])),
+            (9, Value::Null),
             (
-                json!({"kind": "EventsNode", "event": "app log"}),
-                Some(Use::Name),
+                10,
+                json!([{"event": "other", "properties": [{"type": "cohort", "value": 3}]}]),
             ),
+        ];
+        let cohorts = [
+            // Of a cohort that comes later.
+            (2, json!([{"type": "cohort", "key": "id", "value": 3}])),
+            (3, json!([{"type": "behavioral", "key": "app log"}])),
+            (4, json!([{"type": "person", "key": "plan"}])),
+        ];
+        users.follow(&actions, &cohorts);
+        assert_eq!(users.actions, BTreeSet::from([7, 8, 9, 10]));
+        assert_eq!(users.cohorts, BTreeSet::from([2, 3]));
+        let (name, all) = (Some(Use::Name), Some(Use::All));
+        let (action, cohort) = (Some(Use::Action), Some(Use::Cohort));
+        let sql = |text: &str| json!({"kind": "HogQLQuery", "query": text});
+        for (value, want) in [
+            (json!({"kind": "EventsNode", "event": "app log"}), name),
             (
                 json!({"events": [{"id": "app log", "type": "events"}]}),
-                Some(Use::Name),
+                name,
+            ),
+            (json!({"type": "behavioral", "key": "app log"}), name),
+            (
+                json!({"seq_event_type": "events", "seq_event": "app log"}),
+                name,
+            ),
+            (json!([{"event_id": "app log", "days": 7}]), name),
+            (sql("select 1 from events where event = 'app log'"), name),
+            (sql("select count() from events"), Some(Use::Sql)),
+            (sql("select count() from posthog.events"), Some(Use::Sql)),
+            (sql("select 1 from persons"), None),
+            (json!({"kind": "ActionsNode", "id": 7}), action),
+            (json!({"kind": "ActionsNode", "id": 6}), None),
+            (json!({"actions": [{"id": "7", "type": "actions"}]}), action),
+            (json!({"actions": [{"id": 7}]}), action),
+            (json!({"series": [{"id": 7}]}), action),
+            (json!({"event_type": "actions", "key": 7}), action),
+            (json!({"seq_event_type": "actions", "seq_event": 7}), action),
+            (json!([{"action_id": 7, "days": 7}]), action),
+            (
+                json!({"properties": [{"type": "cohort", "value": 2}]}),
+                cohort,
             ),
             (
-                json!({"type": "behavioral", "key": "app log"}),
-                Some(Use::Name),
-            ),
-            (
-                json!({"kind": "HogQLQuery", "query": "select 1 from events where event = 'app log'"}),
-                Some(Use::Name),
-            ),
-            (
-                json!({"kind": "HogQLQuery", "query": "select count() from events"}),
-                Some(Use::Sql),
-            ),
-            (
-                json!({"kind": "HogQLQuery", "query": "select 1 from persons"}),
+                json!({"properties": [{"type": "cohort", "value": 4}]}),
                 None,
             ),
-            (json!({"kind": "ActionsNode", "id": 7}), Some(Use::Action)),
             (
-                json!({"actions": [{"id": "7", "type": "actions"}]}),
-                Some(Use::Action),
+                json!({"breakdown_type": "cohort", "breakdown": ["all", 3]}),
+                cohort,
             ),
             (
-                json!({"event_type": "actions", "key": 7}),
-                Some(Use::Action),
+                json!({"breakdowns": [{"type": "cohort", "property": 3}]}),
+                cohort,
             ),
-            (json!({"kind": "ActionsNode", "id": 8}), None),
+            (json!({"source": {"series": [{"kind": "EventsNode"}]}}), all),
+            (json!({"series": [{}]}), all),
             (
-                json!({"source": {"series": [{"kind": "EventsNode"}]}}),
-                Some(Use::All),
+                json!({"kind": "DataTableNode", "source": {"kind": "EventsQuery"}}),
+                all,
             ),
-            (
-                json!({"events": [{"id": null, "type": "events"}]}),
-                Some(Use::All),
-            ),
-            (json!({"insight": "PATHS"}), Some(Use::All)),
+            (json!({"kind": "EventsQuery", "event": "other"}), None),
+            (json!({"events": [{"id": null, "type": "events"}]}), all),
+            (json!({"events": [{"id": null}]}), all),
+            (json!({"events": [{"id": "other"}]}), None),
+            (json!({"insight": "PATHS"}), all),
             (
                 json!({"kind": "EventsNode", "event": "other", "name": "app log"}),
                 None,
             ),
             (
                 json!([{"kind": "EventsNode", "event": null}, {"event": "app log"}]),
-                Some(Use::Name),
+                name,
             ),
         ] {
-            assert_eq!(used_in(&value, &names, &actions), want, "{value}");
-            assert_eq!(used_in(&value, &[], &actions), None, "{value}");
+            assert_eq!(users.find(&value), want, "{value}");
         }
+        users.names = &[];
+        assert_eq!(users.find(&json!({"event": "app log"})), None);
     }
 }

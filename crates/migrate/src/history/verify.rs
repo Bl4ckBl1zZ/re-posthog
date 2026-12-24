@@ -18,7 +18,7 @@ use super::events::{self, Filter, Pass, SourceEvent, columns, pages};
 use super::{History, HistoryError, Notes, Result, Tally, ai, overrides};
 use crate::progress::{Progress as _, Severity, Unit, UnitId};
 use crate::report::Section;
-use crate::source::paging::{EventCursor, EventPages};
+use crate::source::paging::{EventCursor, EventPages, Without};
 
 pub const STEP: &str = "verify events";
 const TEAMS: &str = "verify_events";
@@ -138,13 +138,8 @@ impl Hashes {
 
 /// The same text for both sides, so that both mean the same. `newest` decides between
 /// versions of an event. AI events are apart, since the texts were added to them here.
-/// `without`: whether there are names in the parameter of this name, which are not read.
-fn sums_of(table: &str, hashes: &Hashes, newest: &str, copied: &str, without: bool) -> String {
-    let without = if without {
-        "AND event NOT IN {without:Array(String)}"
-    } else {
-        ""
-    };
+/// `without`: a condition for the events that are read.
+fn sums_of(table: &str, hashes: &Hashes, newest: &str, copied: &str, without: &str) -> String {
     let part = |filter: &str, properties: &str| {
         format!(
             "SELECT event, cityHash64(cityHash64(distinct_id), cityHash64(uuid)) AS key, \
@@ -226,21 +221,36 @@ pub async fn events(history: &History<'_>) -> Result<Section> {
     }
     let has_mirror = history.target.mirror.is_some();
     let names = &history.config.left_out_events;
-    let is_less = !names.is_empty();
-    let pages = pages(table, columns(table, has_mirror, false), PAGE, names);
+    let without = events::without(history);
+    let pages = pages(
+        table,
+        columns(table, has_mirror, false),
+        PAGE,
+        without.clone(),
+    );
     let deletes = Deletes::load(history, pass.deletes_since()).await?;
     let filter = Filter {
         history,
         deletes: &deletes,
     };
     let there = Hashes::new(|column| table.has(column));
-    let sql = sums_of(&table.path(), &there, "_timestamp", "toUInt64(1)", is_less);
+    let sql = sums_of(
+        &table.path(),
+        &there,
+        "_timestamp",
+        "toUInt64(1)",
+        without.as_ref().map_or("", Without::sql),
+    );
     let here_sql = sums_of(
         "events FINAL",
         &Hashes::new(|_| true),
         "version",
         "toUInt64(version = 0)",
-        is_less,
+        // Those that came here directly are compared like all others.
+        match &without {
+            Some(_) => "AND (event NOT IN {without:Array(String)} OR version > 0)",
+            None => "",
+        },
     );
     let mut again: BTreeSet<String> = BTreeSet::new();
     let mut section = Section::new("events", "Events");
@@ -261,15 +271,15 @@ pub async fn events(history: &History<'_>) -> Result<Section> {
         for day in &days {
             let source = history.source.clickhouse.query(sql.clone());
             let mut source = source.param("team", team).param("day", day);
-            if is_less {
-                source = source.param_array("without", names.iter().cloned());
+            if let Some(without) = &without {
+                source = without.bind(source);
                 let more = events::left_out(history, (*team, *here), day).await?;
                 crate::left_out::add(&mut left_out, &more);
             }
             let source = to_sums(source.all().await?);
             let target = history.clickhouse.statement(here_sql.clone());
             let mut target = target.param("team", here).param("day", day);
-            if is_less {
+            if without.is_some() {
                 target = target.param_array("without", names);
             }
             let target = target.setting("max_block_size", history.rows_at_once(*here, day).await?);
@@ -543,7 +553,9 @@ async fn look_at(
             }
         }
         for ((name, ..), ours) in here {
-            if ours.newest == 0 && names.contains(&name) {
+            // Copied before the user did not want them: `BEFORE`.
+            let is_left_out = history.config.left_out_events.contains(&text_of(&name));
+            if ours.newest == 0 && names.contains(&name) && !is_left_out {
                 found.entry(name).or_default().changed += 1;
                 tally.add(GONE, ours.id);
             }

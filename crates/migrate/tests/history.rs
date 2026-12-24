@@ -1458,6 +1458,34 @@ async fn large_events_that_come_together_are_stored_in_several_inserts() {
     history.end().await;
 }
 
+/// The apps sent some of them here first, and we passed them on. Those are no history.
+#[tokio::test]
+async fn an_event_that_we_sent_there_is_never_left_out_silently() {
+    let mut history = History::new("history_left_out_mirror").await;
+    history
+        .fixture
+        .set("MIRROR_URL", "https://old.example.test");
+    history.fixture.set("MIRROR_MARKER", "fixture-1");
+    history.fixture.set("MIGRATE_LEAVE_OUT_EVENTS", "$pageview");
+    history.live_events().await;
+    history.report(&["check"]).await;
+    for args in [["copy", "--events"], ["verify", "--events"]] {
+        let (code, report) = history.report(&args).await;
+        assert_eq!(code, 4, "{:#?}", findings(&report));
+        for text in [
+            "info events [environment 2, $pageview] left out on the user's order",
+            // f05, which has that name.
+            "blocker events [environment 2] we have sent them there, but they are not here",
+        ] {
+            assert!(has(&report, text), "{text}: {:#?}", findings(&report));
+        }
+    }
+    let copied = history.copied(TWO).await;
+    let direct = ids("f06 f07 f08 f09 f10");
+    assert!(copied.is_disjoint(&direct), "{copied:?}");
+    history.end().await;
+}
+
 /// Two kinds of events that the user does not want to have.
 #[tokio::test]
 async fn events_that_the_user_does_not_want_are_left_out_and_counted() {
