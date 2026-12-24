@@ -366,8 +366,8 @@ fn cases() -> Vec<Case> {
     ]
 }
 
-/// Tested in `login`, because they work without credentials or need more steps.
-const ELSEWHERE: [(&str, &str); 16] = [
+/// Tested in `login` and others, because they work without credentials or need more steps.
+const ELSEWHERE: [(&str, &str); 19] = [
     ("GET", "/_preflight/"),
     ("POST", "/api/signup/"),
     ("GET", "/api/signup/{token}/"),
@@ -379,6 +379,10 @@ const ELSEWHERE: [(&str, &str); 16] = [
     ("POST", "/api/reset/check/"),
     ("POST", "/api/reset/complete/"),
     ("DELETE", "/api/users/{user}/"),
+    // In `invites`.
+    ("GET", "/api/users/{user}/invites/"),
+    ("POST", "/api/users/{user}/invites/{invite}/"),
+    ("DELETE", "/api/users/{user}/invites/{invite}/"),
     ("POST", "/api/users/{user}/request_email_verification/"),
     ("POST", "/api/users/{user}/verify_email/"),
     ("POST", "/api/users/{user}/two_factor_validate/"),

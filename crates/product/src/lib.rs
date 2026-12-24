@@ -2,13 +2,16 @@
 //! search over everything, and the home page. The calculation itself is in `app-query`.
 
 mod dashboards;
+mod folders;
 mod home;
+mod notices;
 mod http;
 mod insights;
 mod looks;
 mod results;
 mod search;
 mod sharing;
+mod sidebar;
 mod templates;
 mod tiles;
 mod variables;
@@ -30,10 +33,17 @@ pub fn routes() -> OpenApiRouter<Context> {
         .merge(variables::routes())
         .merge(search::routes())
         .merge(home::routes())
+        .merge(sidebar::routes())
+        .merge(folders::routes())
+        .merge(notices::routes())
 }
 
 pub fn jobs() -> Vec<Arc<dyn JobHandler>> {
-    vec![Arc::new(results::CleanUp)]
+    vec![
+        Arc::new(results::CleanUp),
+        Arc::new(notices::Look),
+        Arc::new(notices::Send),
+    ]
 }
 
 /// All work is in requests and jobs.

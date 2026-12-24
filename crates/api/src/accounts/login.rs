@@ -246,7 +246,7 @@ impl Accounts {
     }
 
     /// Whether someone who is signed in may accept an invite for `email`.
-    async fn may_join(
+    pub async fn may_join(
         &self,
         db: &mut PgConnection,
         user_id: i64,

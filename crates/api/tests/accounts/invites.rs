@@ -1,0 +1,78 @@
+//! Invites that someone who is signed in sees in the app.
+
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::support::{Person, Server};
+
+const MINE: &str = "/api/users/@me/invites/";
+
+async fn confirm(server: &Server, person: &Person) {
+    let confirm = sqlx::query("UPDATE users SET email_verified_at = now() WHERE id = $1");
+    let confirm = confirm.bind(person.id).execute(&server.pool);
+    confirm.await.unwrap();
+}
+
+/// Its id.
+async fn invite(server: &Server, organization: Uuid, host: &Person, email: &str) -> String {
+    let path = format!("/api/organizations/{organization}/invites/");
+    let body = json!({ "target_email": email, "level": 8 });
+    let made = server.post(&host.cookie, &path, body).await.expect(201);
+    made.body["id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn an_invite_is_seen_and_accepted_in_the_app() {
+    let server = Server::new(false).await;
+    let organization = server.organization().await;
+    let host = server.member(organization, 15).await;
+    let guest = server.member(server.organization().await, 15).await;
+    let other = server.person().await;
+    confirm(&server, &other).await;
+    let id = invite(&server, organization, &host, &guest.email.to_uppercase()).await;
+
+    // Nobody knows yet that the address is theirs.
+    let mine = server.get(&guest.cookie, MINE).await.expect(200);
+    assert_eq!(mine.body, json!([]));
+    let path = format!("{MINE}{id}/");
+    server.post(&guest.cookie, &path, Value::Null).await.expect(404);
+
+    confirm(&server, &guest).await;
+    let mine = server.get(&guest.cookie, MINE).await.expect(200).body;
+    assert_eq!((&mine[0]["id"], &mine[0]["level"]), (&json!(id), &json!(8)));
+    assert_eq!(mine[0]["organization_id"], json!(organization));
+    assert_eq!(server.get(&other.cookie, MINE).await.body, json!([]));
+    server.post(&other.cookie, &path, Value::Null).await.expect(404);
+    server.call(&other.cookie, "DELETE", &path, Value::Null).await.expect(404);
+
+    server.post(&guest.cookie, &path, Value::Null).await.expect(200);
+    let me = server.get(&guest.cookie, "/api/users/@me/").await.expect(200);
+    assert_eq!(me.body["organization"]["id"], json!(organization));
+    assert_eq!(me.body["organization"]["membership_level"], 8);
+    // It works once.
+    server.post(&guest.cookie, &path, Value::Null).await.expect(404);
+    assert_eq!(server.get(&guest.cookie, MINE).await.body, json!([]));
+}
+
+#[tokio::test]
+async fn an_invite_can_be_declined_and_ends() {
+    let server = Server::new(false).await;
+    let organization = server.organization().await;
+    let host = server.member(organization, 15).await;
+    let guest = server.person().await;
+    confirm(&server, &guest).await;
+    let id = invite(&server, organization, &host, &guest.email).await;
+    let path = format!("{MINE}{id}/");
+    server.call(&guest.cookie, "DELETE", &path, Value::Null).await.expect(204);
+    server.post(&guest.cookie, &path, Value::Null).await.expect(404);
+
+    let id = invite(&server, organization, &host, &guest.email).await;
+    sqlx::query("UPDATE organization_invites SET expires_at = now() WHERE id = $1::uuid")
+        .bind(&id)
+        .execute(&server.pool)
+        .await
+        .unwrap();
+    assert_eq!(server.get(&guest.cookie, MINE).await.body, json!([]));
+    let path = format!("{MINE}{id}/");
+    server.post(&guest.cookie, &path, Value::Null).await.expect(404);
+}
