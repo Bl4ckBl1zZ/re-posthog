@@ -36,14 +36,35 @@ export interface Question extends QuestionTexts {
   shuffleOptions?: boolean
   skipSubmitButton?: boolean
   branching?: Branching | null
+  /** Of open questions. */
+  validation?: Rule[] | null
   translations?: Record<string, QuestionTexts>
+}
+
+export interface Rule {
+  type: string
+  value?: number
 }
 
 export type Appearance = Record<string, string | number | boolean | null | undefined>
 
 export interface EventTrigger {
   name: string
+  /** By name of the property. SDKs compare texts, and know one condition for each property. */
+  propertyFilters?: Record<string, { values: string[]; operator: string }>
 }
+
+/** Operators of posthog-js for properties of events. */
+export const TRIGGER_OPERATORS = [
+  { value: 'exact', label: 'is' },
+  { value: 'is_not', label: 'is not' },
+  { value: 'icontains', label: 'contains' },
+  { value: 'not_icontains', label: 'does not contain' },
+  { value: 'regex', label: 'matches the pattern' },
+  { value: 'not_regex', label: 'does not match the pattern' },
+  { value: 'gt', label: 'is more than' },
+  { value: 'lt', label: 'is less than' },
+] as const
 
 export interface ActionTrigger {
   id: number
@@ -59,6 +80,8 @@ export interface Conditions {
   deviceTypesMatchType?: string
   linkedFlagVariant?: string
   events?: { repeatedActivation?: boolean; values: EventTrigger[] } | null
+  /** During the wait before the survey opens, one of these stops it. */
+  cancelEvents?: { values: EventTrigger[] } | null
   actions?: { values: ActionTrigger[] } | null
 }
 
@@ -72,6 +95,13 @@ export interface TargetFilters {
 }
 
 export type SurveyType = 'popover' | 'widget' | 'api' | 'external_survey'
+/** Where people meet a survey. */
+export const TYPES: Record<SurveyType, string> = {
+  popover: 'Popover',
+  widget: 'Feedback button',
+  external_survey: 'Hosted page',
+  api: 'API',
+}
 export type PaceUnit = 'day' | 'week' | 'month'
 export type Schedule = 'once' | 'recurring' | 'always'
 
@@ -181,11 +211,11 @@ export const statusOf = (survey: Pick<Survey, 'start_date' | 'end_date'>): Statu
 // --- Questions -----------------------------------------------------------------------
 
 export const QUESTION_TYPES: { value: QuestionType; label: string }[] = [
-  { value: 'open', label: 'Open text' },
+  { value: 'open', label: 'Freeform text' },
   { value: 'rating', label: 'Rating' },
-  { value: 'single_choice', label: 'One choice' },
-  { value: 'multiple_choice', label: 'Several choices' },
-  { value: 'link', label: 'Link or notice' },
+  { value: 'single_choice', label: 'Single choice' },
+  { value: 'multiple_choice', label: 'Multiple choice' },
+  { value: 'link', label: 'Link or notification' },
 ]
 
 export const isChoice = ({ type }: Question) => type === 'single_choice' || type === 'multiple_choice'
@@ -348,7 +378,33 @@ export function withoutEmpty(draft: Partial<Draft>): Partial<Draft> {
   }
 }
 
-// --- Templates -----------------------------------------------------------------------
+/** Adds each line of a pasted text as a choice. Marks of lists in front of it go away, as do empty lines and choices that are there. */
+export function readChoices(text: string, before: readonly string[] = []): string[] {
+  const lines = text
+    .split(/\r?\n|\t/)
+    .map((line) => line.replace(/^\s*(?:[-*•‣–]|\d{1,3}[.)])\s+/, '').trim())
+    .filter((line) => line !== '')
+  return [...new Set(lines)].filter((line) => !before.includes(line))
+}
+
+/** The longest and shortest answer that an open question takes. */
+export const lengthOf = ({ validation }: Question, type: 'min_length' | 'max_length') =>
+  validation?.find((rule) => rule.type === type)?.value ?? null
+
+export function withLength(question: Question, type: 'min_length' | 'max_length', value: number | null): Question {
+  const others = (question.validation ?? []).filter((rule) => rule.type !== type)
+  return { ...question, validation: value === null ? others : [...others, { type, value }] }
+}
+
+/** Whether an answer can be sent by the click that chooses it. */
+export const canSkipSubmit = (question: Question) =>
+  question.type === 'rating' || (question.type === 'single_choice' && question.hasOpenChoice !== true)
+
+/** An intro without any text is not shown, as in the SDKs. */
+export const hasIntro = ({ displayIntroScreen, introScreenHeader, introScreenDescription }: Appearance) =>
+  displayIntroScreen === true && Boolean(introScreenHeader || introScreenDescription)
+
+// --- Looks ---------------------------------------------------------------------------
 
 /** The look of posthog-js without any settings. */
 export const DEFAULT_LOOK = {
@@ -360,83 +416,42 @@ export const DEFAULT_LOOK = {
   ratingButtonActiveColor: '#000000',
 } as const
 
-const EMPTY: Draft = {
-  name: '',
-  description: '',
-  type: 'popover',
-  questions: [{ type: 'open', question: 'What can we do to improve our product?' }],
-  conditions: {},
-  appearance: {
-    ...DEFAULT_LOOK,
-    position: 'right',
-    submitButtonText: 'Submit',
-    placeholder: 'Start typing...',
-    displayThankYouMessage: true,
-    thankYouMessageHeader: 'Thank you for your feedback!',
-  },
-  translations: {},
-  base_language: 'en',
-  linked_flag_id: null,
-  targeting: null,
-  schedule: 'once',
-  iteration_count: null,
-  iteration_frequency_days: null,
-  repeat_until_stopped: false,
-  enable_partial_responses: true,
-  responses_limit: null,
-  response_sampling_limit: null,
-  response_sampling_interval: null,
-  response_sampling_interval_type: null,
-  enable_iframe_embedding: false,
-}
-
-export interface Template {
+export interface Theme {
   id: string
-  title: string
-  description: string
-  draft: Draft
+  name: string
+  look: Appearance
 }
 
-const template = (id: string, title: string, description: string, questions: Question[]): Template => ({
-  id,
-  title,
-  description,
-  draft: { ...EMPTY, ...(id !== 'blank' && { name: title }), questions },
+const theme = (
+  name: string,
+  [background, text, border, button, buttonText, rating, active, input]: [string, string, string, string, string, string, string, string],
+): Theme => ({
+  id: name.toLowerCase(),
+  name,
+  look: {
+    backgroundColor: background,
+    textColor: text,
+    borderColor: border,
+    submitButtonColor: button,
+    submitButtonTextColor: buttonText,
+    ratingButtonColor: rating,
+    ratingButtonActiveColor: active,
+    inputBackground: input,
+    inputTextColor: text,
+  },
 })
 
-export const TEMPLATES: readonly Template[] = [
-  template('blank', 'Blank survey', 'Start with one open question.', EMPTY.questions),
-  template('nps', 'Net promoter score', 'How likely people are to recommend you.', [
-    {
-      type: 'rating',
-      question: 'How likely are you to recommend us to a friend?',
-      display: 'number',
-      scale: 10,
-      isNpsQuestion: true,
-      lowerBoundLabel: 'Unlikely',
-      upperBoundLabel: 'Very likely',
-    },
-    { type: 'open', question: 'What is the reason for your score?', optional: true },
-  ]),
-  template('csat', 'Customer satisfaction', 'How satisfied people are with something they did.', [
-    {
-      type: 'rating',
-      question: 'How satisfied are you with it?',
-      display: 'emoji',
-      scale: 5,
-      lowerBoundLabel: 'Very dissatisfied',
-      upperBoundLabel: 'Very satisfied',
-    },
-    { type: 'open', question: 'What could be better?', optional: true },
-  ]),
-  template('pmf', 'Product-market fit', 'Whether people would miss your product.', [
-    {
-      type: 'single_choice',
-      question: 'How would you feel if you could no longer use our product?',
-      choices: ['Not disappointed', 'Somewhat disappointed', 'Very disappointed'],
-    },
-  ]),
-  template('interview', 'User interview', 'Invites people to book a call.', [
-    { type: 'link', question: 'Would you talk to us for 30 minutes?', buttonText: 'Book a call', link: 'https://example.com' },
-  ]),
+/** Ready sets of colours. Each part can still be changed. */
+export const THEMES: readonly Theme[] = [
+  { id: 'classic', name: 'Classic', look: { ...DEFAULT_LOOK, textColor: '', inputBackground: '#ffffff', inputTextColor: '' } },
+  theme('Paper', ['#ffffff', '#1a1a1a', '#dcdcdc', '#1a1a1a', '#ffffff', '#f2f2f2', '#1a1a1a', '#ffffff']),
+  theme('Lagoon', ['#eef7fa', '#123b4a', '#a9d3df', '#0f7490', '#ffffff', '#d5ebf1', '#0f7490', '#ffffff']),
+  theme('Dusk', ['#fff4ec', '#57291a', '#f1c3a5', '#c2410c', '#ffffff', '#fde2d0', '#c2410c', '#ffffff']),
+  theme('Moss', ['#f1f7ee', '#25391f', '#b9d3ad', '#3f6b2f', '#ffffff', '#dcebd5', '#3f6b2f', '#ffffff']),
+  theme('Graphite', ['#26282c', '#f3f4f6', '#454950', '#f3f4f6', '#26282c', '#3a3d43', '#f3f4f6', '#33363b']),
+  theme('Night', ['#10172b', '#e4eafc', '#2b3860', '#6d8bff', '#0b1020', '#1d2847', '#6d8bff', '#18213c']),
 ]
+
+/** The theme with all of these colours, if there is one. */
+export const themeOf = (appearance: Appearance) =>
+  THEMES.find(({ look }) => Object.entries(look).every(([name, value]) => (appearance[name] ?? '') === value))

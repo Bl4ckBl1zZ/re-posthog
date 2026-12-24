@@ -1,149 +1,185 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
-import { type ReactNode, useState } from 'react'
+import { getRouteApi, useNavigate } from '@tanstack/react-router'
+import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { useTeamId } from '@/app/session'
-import { Button, LinkButton } from '@/components/button'
-import { Form } from '@/components/form'
-import { PageHeader, Panel } from '@/components/page'
 import { ErrorState, LoadingState } from '@/components/states'
 import { toast } from '@/components/toast'
 import { UnsavedGuard } from '@/components/unsaved-guard'
+import { isBoolean, useStored } from '@/lib/stored'
 import { useEdits } from '@/lib/use-edits'
 
-import { createSurvey, surveyQuery, surveysKey, updateSurvey } from './api'
-import { AppearanceEditor, DetailsEditor, LimitsEditor, TranslationsEditor } from './editor-parts'
-import { type Draft, type Survey, type Template, TEMPLATES, toBody, toDraft, withoutEmpty } from './model'
-import { SurveyPreview } from './preview'
-import { QuestionsEditor } from './question-editor'
-import { TargetingEditor } from './targeting-editor'
+import { createSurvey, surveyQuery, surveySettingsQuery, surveysKey, surveysQuery, updateSurvey } from './api'
+import { FullEditor } from './full-editor'
+import { Launched } from './launched'
+import { type Draft, type Survey, toBody, toDraft, withoutEmpty } from './model'
+import type { Editor, EditorSearch, Step } from './routes'
+import { LaunchDialog } from './survey-actions'
+import { TemplatePicker } from './template-picker'
+import { BLANK, draftOf, freeName, TEMPLATES } from './templates'
+import { Wizard } from './wizard'
+
+/** Whether somebody last used the guide or the full editor. */
+function useEditorChoice(search: EditorSearch): [Editor, (next: Editor) => void] {
+  const [isFull, setFull] = useStored('surveys.full-editor', isBoolean, false)
+  return [search.editor ?? (isFull ? 'full' : 'guided'), (next) => setFull(next === 'full')]
+}
+
+const newRoute = getRouteApi('/signed-in/project/$teamId/surveys/new')
 
 export function NewSurveyPage() {
   const teamId = useTeamId()
-  const [template, setTemplate] = useState<Template | null>(null)
-  if (template) return <SurveyEditor key={template.id} initial={template.draft} survey={null} />
+  const search = newRoute.useSearch()
+  const navigate = newRoute.useNavigate()
+  const [editor, rememberEditor] = useEditorChoice(search)
+  const settings = useQuery(surveySettingsQuery(teamId))
+  const others = useQuery(surveysQuery(teamId, '', false))
+  const template = search.template === BLANK.id ? BLANK : TEMPLATES.find(({ id }) => id === search.template)
+  if (!template) {
+    return (
+      <TemplatePicker
+        editor={editor}
+        onEditor={(next) => {
+          rememberEditor(next)
+          void navigate({ search: (before) => ({ ...before, editor: next }), replace: true })
+        }}
+        onPick={(id) => void navigate({ search: { template: id, editor, step: undefined } })}
+      />
+    )
+  }
+  // The look of new surveys. Without an answer the usual one does it as well.
+  if (settings.isPending || others.isPending) return <LoadingState />
+  const draft = draftOf(template, settings.data?.look)
+  const name = freeName(draft.name, (others.data ?? []).map((survey) => survey.name))
   return (
-    <>
-      <PageHeader title="New survey" description="Pick something to start with. You can change all of it." back={<BackToList teamId={teamId} />} />
-      <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {TEMPLATES.map((item) => (
-          <li key={item.id}>
-            <button
-              type="button"
-              onClick={() => setTemplate(item)}
-              className="flex h-full w-full flex-col gap-1 rounded-lg border border-line bg-surface p-4 text-left hover:border-accent"
-            >
-              <span className="text-base font-semibold">{item.title}</span>
-              <span className="text-muted">{item.description}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
-    </>
+    <SurveyEditor
+      key={template.id}
+      initial={{ ...draft, name }}
+      saved={null}
+      editor={editor}
+      step={search.step ?? 'questions'}
+      onEditor={(next) => {
+        rememberEditor(next)
+        void navigate({ search: (before) => ({ ...before, editor: next }), replace: true })
+      }}
+      onStep={(step) => void navigate({ search: (before) => ({ ...before, step }), replace: true })}
+      onBack={() => void navigate({ search: { template: undefined, editor, step: undefined } })}
+    />
   )
 }
 
-const route = getRouteApi('/signed-in/project/$teamId/surveys/$surveyId/edit')
+const editRoute = getRouteApi('/signed-in/project/$teamId/surveys/$surveyId/edit')
 
 export function EditSurveyPage() {
   const teamId = useTeamId()
-  const { surveyId } = route.useParams()
+  const { surveyId } = editRoute.useParams()
+  const search = editRoute.useSearch()
+  const navigate = editRoute.useNavigate()
+  const [editor, rememberEditor] = useEditorChoice(search)
   const survey = useQuery(surveyQuery(teamId, surveyId))
-  if (survey.data) return <SurveyEditor key={surveyId} initial={toDraft(survey.data)} survey={survey.data} />
-  if (survey.error) return <ErrorState isPage error={survey.error} onRetry={() => void survey.refetch()} />
-  return <LoadingState />
-}
-
-function BackToList({ teamId }: { teamId: number }): ReactNode {
+  if (!survey.data) {
+    return survey.error ? <ErrorState isPage error={survey.error} onRetry={() => void survey.refetch()} /> : <LoadingState />
+  }
   return (
-    <Link to="/project/$teamId/surveys" params={{ teamId }} className="hover:text-text">
-      Surveys
-    </Link>
+    <SurveyEditor
+      key={surveyId}
+      initial={toDraft(survey.data)}
+      saved={survey.data}
+      editor={editor}
+      step={search.step ?? 'questions'}
+      onEditor={(next) => {
+        rememberEditor(next)
+        void navigate({ search: (before) => ({ ...before, editor: next }), replace: true })
+      }}
+      onStep={(step) => void navigate({ search: (before) => ({ ...before, step }), replace: true })}
+      onBack={() => void navigate({ to: '/project/$teamId/surveys/$surveyId', params: { teamId, surveyId } })}
+    />
   )
 }
 
+/** What both editors get: the same edits, so that one can go from one to the other. */
+export interface EditorProps {
+  draft: Draft
+  onEdit: (change: Partial<Draft>) => void
+  /** Null until it is saved for the first time. */
+  survey: Survey | null
+  isDirty: boolean
+  isSaving: boolean
+  error: Error | null
+  onSave: () => void
+  /** Saves it and asks before it starts. */
+  onLaunch: () => void
+  onEditor: (editor: Editor) => void
+  onBack: () => void
+}
+
+interface SurveyEditorProps {
+  initial: Draft
+  saved: Survey | null
+  editor: Editor
+  step: Step
+  onEditor: (editor: Editor) => void
+  onStep: (step: Step) => void
+  onBack: () => void
+}
+
 /** Without a survey, it makes a new one. */
-function SurveyEditor({ initial, survey }: { initial: Draft; survey: Survey | null }) {
+function SurveyEditor({ initial, saved, editor, step, onEditor, onStep, onBack }: SurveyEditorProps) {
   const teamId = useTeamId()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
-  const { values, changed, isDirty, edit, onSaved } = useEdits<Draft>(initial)
-  const [question, setQuestion] = useState(0)
-  const [language, setLanguage] = useState<string | null>(null)
+  // A new one exists as soon as it is saved, also when somebody then does not launch it.
+  const [made, setMade] = useState<Survey | null>(null)
+  const survey = made ?? saved
+  const { values, changed, isDirty, edit, onSaved } = useEdits<Draft>(made ? toDraft(made) : initial)
+  const [launching, setLaunching] = useState<Survey | null>(null)
+  const [launched, setLaunched] = useState<Survey | null>(null)
   const save = useMutation({
-    mutationFn: (sent: Partial<Draft>) => {
+    mutationFn: async ({ sent }: { sent: Partial<Draft>; launch: boolean }) => {
       const body = toBody(withoutEmpty(sent))
-      return survey ? updateSurvey(teamId, survey.id, body) : createSurvey(teamId, body)
+      if (!survey) return createSurvey(teamId, body)
+      // Nothing to save, but it can still be launched.
+      return Object.keys(sent).length === 0 ? survey : updateSurvey(teamId, survey.id, body)
     },
-    onSuccess: async (saved, sent) => {
-      queryClient.setQueryData(surveyQuery(teamId, saved.id).queryKey, saved)
+    onSuccess: async (result, { sent, launch }) => {
+      queryClient.setQueryData(surveyQuery(teamId, result.id).queryKey, result)
       onSaved(sent)
-      toast.success(survey ? 'Survey saved' : 'Survey created')
-      await navigate({
-        to: '/project/$teamId/surveys/$surveyId',
-        params: { teamId, surveyId: saved.id },
-        ignoreBlocker: true,
-      })
+      setMade(result)
+      if (launch) {
+        setLaunching(result)
+      } else {
+        toast.success(survey ? 'Survey saved' : 'Survey created')
+        await navigate({ to: '/project/$teamId/surveys/$surveyId', params: { teamId, surveyId: result.id }, ignoreBlocker: true })
+      }
       await queryClient.invalidateQueries({ queryKey: surveysKey(teamId) })
     },
   })
-  const part = { draft: values, onEdit: edit }
+  const send = (launch: boolean) => save.mutate({ sent: survey ? changed : values, launch })
+  if (launched) return <Launched survey={launched} />
+  const props: EditorProps = {
+    draft: values,
+    onEdit: edit,
+    survey,
+    isDirty,
+    isSaving: save.isPending,
+    error: save.error,
+    onSave: () => send(false),
+    onLaunch: () => send(true),
+    onEditor,
+    onBack,
+  }
   return (
-    <Form onSubmit={() => save.mutate(survey ? changed : values)} error={save.error}>
+    <>
       <UnsavedGuard when={isDirty && !save.isPending} />
-      <PageHeader
-        title={survey ? `Edit ${survey.name}` : 'New survey'}
-        back={<BackToList teamId={teamId} />}
-        actions={
-          <>
-            {survey ? (
-              <LinkButton to="/project/$teamId/surveys/$surveyId" params={{ teamId, surveyId: survey.id }}>
-                Cancel
-              </LinkButton>
-            ) : (
-              <LinkButton to="/project/$teamId/surveys" params={{ teamId }}>
-                Cancel
-              </LinkButton>
-            )}
-            <Button type="submit" variant="primary" loading={save.isPending} disabled={survey !== null && !isDirty}>
-              {survey ? 'Save' : 'Save as draft'}
-            </Button>
-          </>
-        }
-      />
-      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
-        <div className="flex min-w-0 flex-col gap-4">
-          <Panel title="Survey">
-            <DetailsEditor {...part} />
-          </Panel>
-          <Panel title="Questions">
-            <QuestionsEditor
-              questions={values.questions}
-              onChange={(questions) => edit({ questions })}
-              selected={question}
-              onSelect={setQuestion}
-            />
-          </Panel>
-          <Panel title="Appearance">
-            <AppearanceEditor {...part} />
-          </Panel>
-          {values.type !== 'external_survey' && (
-            <Panel title="Who sees it, and where" description="All of these must fit.">
-              <TargetingEditor {...part} teamId={teamId} linkedFlag={survey?.linked_flag ?? null} />
-            </Panel>
-          )}
-          <Panel title="How often, and until when">
-            <LimitsEditor {...part} />
-          </Panel>
-          <Panel title="Translations">
-            <TranslationsEditor {...part} language={language} onLanguageChange={setLanguage} />
-          </Panel>
-        </div>
-        <div className="order-first lg:sticky lg:top-4 lg:order-none">
-          <SurveyPreview survey={values} language={language} index={question} onIndexChange={setQuestion} />
-        </div>
-      </div>
-    </Form>
+      {editor === 'full' ? <FullEditor {...props} /> : <Wizard {...props} step={step} onStep={onStep} />}
+      {launching && (
+        <LaunchDialog
+          survey={launching}
+          onClose={() => setLaunching(null)}
+          onDone={() => setLaunched(launching)}
+        />
+      )}
+    </>
   )
 }

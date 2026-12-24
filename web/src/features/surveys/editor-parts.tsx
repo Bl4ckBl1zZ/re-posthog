@@ -2,202 +2,14 @@ import { Plus } from 'lucide-react'
 import { useState } from 'react'
 
 import { Button } from '@/components/button'
-import { Field, Input, TextArea, TextField } from '@/components/field'
+import { Field, TextArea, TextField } from '@/components/field'
 import { RadioGroup } from '@/components/radio-group'
 import { Select } from '@/components/select'
 import { Switch } from '@/components/switch'
 
-import {
-  type Appearance,
-  DEFAULT_LOOK,
-  type Draft,
-  isChoice,
-  isLanguage,
-  languageName,
-  languagesOf,
-  type QuestionTexts,
-  toLanguage,
-} from './model'
-import { CountField } from './targeting-editor'
-
-interface PartProps {
-  draft: Draft
-  onEdit: (change: Partial<Draft>) => void
-}
-
-const POSITIONS = [
-  { value: 'top_left', label: 'Top left' },
-  { value: 'top_center', label: 'Top centre' },
-  { value: 'top_right', label: 'Top right' },
-  { value: 'middle_left', label: 'Middle left' },
-  { value: 'middle_center', label: 'Middle' },
-  { value: 'middle_right', label: 'Middle right' },
-  { value: 'left', label: 'Bottom left' },
-  { value: 'center', label: 'Bottom centre' },
-  { value: 'right', label: 'Bottom right' },
-]
-const COLOURS: [keyof typeof DEFAULT_LOOK, string][] = [
-  ['backgroundColor', 'Background'],
-  ['borderColor', 'Border'],
-  ['submitButtonColor', 'Button'],
-  ['submitButtonTextColor', 'Text of the button'],
-  ['ratingButtonColor', 'Ratings'],
-  ['ratingButtonActiveColor', 'Chosen rating'],
-]
-
-const textOf = (appearance: Appearance, name: string) => {
-  const value = appearance[name]
-  return typeof value === 'string' ? value : ''
-}
-
-/** How it is shown, and its look. */
-export function AppearanceEditor({ draft, onEdit }: PartProps) {
-  const { appearance, type } = draft
-  const edit = (change: Appearance) => onEdit({ appearance: { ...appearance, ...change } })
-  const text = (name: string) => textOf(appearance, name)
-  const branches = draft.questions.some(({ branching }) => branching)
-  return (
-    <div className="flex flex-col gap-5">
-      <RadioGroup
-        label="Shown as"
-        name="type"
-        value={type}
-        onChange={(next) =>
-          onEdit({
-            type: next,
-            // A page knows nothing about who opens it, so nothing can be asked for.
-            ...(next === 'external_survey' && { conditions: {}, linked_flag_id: null, targeting: null }),
-            ...(next === 'widget' &&
-              !appearance.widgetType && {
-                appearance: { ...appearance, widgetType: 'tab', widgetLabel: 'Feedback', widgetColor: '#000000' },
-              }),
-          })
-        }
-        options={[
-          { value: 'popover', label: 'Pop-up', hint: 'Opens by itself when the conditions fit.' },
-          { value: 'widget', label: 'Feedback button', hint: 'Opens when people click a button on the page.' },
-          { value: 'external_survey', label: 'Page of its own', hint: 'Anybody with the link can answer.' },
-          { value: 'api', label: 'API', hint: 'Your own code shows it and sends the answers.' },
-        ]}
-      />
-      {type === 'external_survey' && (
-        <Switch
-          label="Other sites can show it inside their pages"
-          checked={draft.enable_iframe_embedding}
-          onChange={(on) => onEdit({ enable_iframe_embedding: on })}
-        />
-      )}
-      {type === 'widget' && (
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Button">
-            <Select
-              options={[
-                { value: 'tab', label: 'A tab at the edge' },
-                { value: 'selector', label: 'An element of the page' },
-              ]}
-              value={text('widgetType') || 'tab'}
-              onChange={(widgetType) => edit({ widgetType })}
-            />
-          </Field>
-          {text('widgetType') === 'selector' ? (
-            <TextField
-              label="CSS selector"
-              mono
-              value={text('widgetSelector')}
-              onValueChange={(widgetSelector) => edit({ widgetSelector })}
-            />
-          ) : (
-            <>
-              <TextField label="Label" value={text('widgetLabel')} onValueChange={(widgetLabel) => edit({ widgetLabel })} />
-              <Colour label="Colour" value={text('widgetColor') || '#000000'} onChange={(widgetColor) => edit({ widgetColor })} />
-            </>
-          )}
-        </div>
-      )}
-      {type !== 'api' && (
-        <>
-          <div className="grid gap-4 sm:grid-cols-2">
-            {type !== 'external_survey' && (
-              <Field label="Position">
-                <Select options={POSITIONS} value={text('position') || 'right'} onChange={(position) => edit({ position })} />
-              </Field>
-            )}
-            {type === 'popover' && (
-              <CountField
-                label="Wait before it opens, in seconds"
-                value={typeof appearance.surveyPopupDelaySeconds === 'number' ? appearance.surveyPopupDelaySeconds : null}
-                onChange={(surveyPopupDelaySeconds) => edit({ surveyPopupDelaySeconds })}
-              />
-            )}
-            {COLOURS.map(([name, label]) => (
-              <Colour key={name} label={label} value={text(name) || DEFAULT_LOOK[name]} onChange={(value) => edit({ [name]: value })} />
-            ))}
-            <TextField
-              label="Placeholder of open questions"
-              value={text('placeholder')}
-              onValueChange={(placeholder) => edit({ placeholder })}
-            />
-            <TextField
-              label="Text of the button"
-              value={text('submitButtonText')}
-              onValueChange={(submitButtonText) => edit({ submitButtonText })}
-            />
-          </div>
-          <Switch
-            label="Thank people at the end"
-            checked={appearance.displayThankYouMessage !== false}
-            onChange={(displayThankYouMessage) => edit({ displayThankYouMessage })}
-          />
-          {appearance.displayThankYouMessage !== false && (
-            <div className="grid gap-4 sm:grid-cols-2">
-              <TextField
-                label="Thank-you title"
-                value={text('thankYouMessageHeader')}
-                onValueChange={(thankYouMessageHeader) => edit({ thankYouMessageHeader })}
-              />
-              <TextField
-                label="Thank-you text"
-                value={text('thankYouMessageDescription')}
-                onValueChange={(thankYouMessageDescription) => edit({ thankYouMessageDescription })}
-              />
-            </div>
-          )}
-          <Switch
-            label="Shuffle the questions"
-            hint={branches ? 'Not possible while a question leads somewhere else than to the next one.' : undefined}
-            disabled={branches && appearance.shuffleQuestions !== true}
-            checked={appearance.shuffleQuestions === true}
-            onChange={(shuffleQuestions) => edit({ shuffleQuestions })}
-          />
-          <Switch
-            label="Hide “Survey by PostHog”"
-            checked={appearance.whiteLabel === true}
-            onChange={(whiteLabel) => edit({ whiteLabel })}
-          />
-        </>
-      )}
-    </div>
-  )
-}
-
-/** A colour, by eye or as any CSS colour. */
-function Colour({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
-  const isHex = /^#[\da-f]{6}$/i.test(value)
-  return (
-    <Field label={label}>
-      <div className="flex items-center gap-2">
-        <input
-          type="color"
-          aria-label={`Pick: ${label}`}
-          value={isHex ? value : '#000000'}
-          onChange={(event) => onChange(event.target.value)}
-          className="h-8 w-10 shrink-0 rounded-md border border-control bg-surface p-1"
-        />
-        <Input mono value={value} onValueChange={onChange} />
-      </div>
-    </Field>
-  )
-}
+import { CountField } from './count-field'
+import type { PartProps } from './look-editor'
+import { isChoice, isLanguage, languageName, languagesOf, type QuestionTexts, toLanguage } from './model'
 
 const PACE_UNITS = [
   { value: 'day', label: 'Days' },
@@ -205,9 +17,8 @@ const PACE_UNITS = [
   { value: 'month', label: 'Months of 30 days' },
 ] as const
 
-/** How often it is shown, and when it ends. */
-export function LimitsEditor({ draft, onEdit }: PartProps) {
-  const unit = draft.response_sampling_interval_type ?? 'week'
+/** How often one person sees it. */
+export function RepeatEditor({ draft, onEdit }: PartProps) {
   return (
     <div className="flex flex-col gap-5">
       {draft.type !== 'external_survey' && (
@@ -252,6 +63,15 @@ export function LimitsEditor({ draft, onEdit }: PartProps) {
           />
         </div>
       )}
+    </div>
+  )
+}
+
+/** When it ends. */
+export function LimitsEditor({ draft, onEdit }: PartProps) {
+  const unit = draft.response_sampling_interval_type ?? 'week'
+  return (
+    <div className="flex flex-col gap-5">
       <CountField
         label="Stop after this many responses"
         hint="Checked every two minutes, so a few more can arrive. Empty is no limit."
@@ -302,8 +122,14 @@ export function LimitsEditor({ draft, onEdit }: PartProps) {
 
 const SURVEY_TEXTS: [string, string][] = [
   ['submitButtonText', 'Text of the button'],
+  ['introScreenHeader', 'Intro title'],
+  ['introScreenDescription', 'Intro text'],
+  ['introScreenButtonText', 'Text of the button that begins'],
+  ['backButtonText', 'Text of the button that goes back'],
+  ['skipButtonText', 'Text of the button that skips'],
   ['thankYouMessageHeader', 'Thank-you title'],
   ['thankYouMessageDescription', 'Thank-you text'],
+  ['thankYouMessageCloseButtonText', 'Text of the button that closes it'],
 ]
 const QUESTION_TEXTS: ['question' | 'description' | 'buttonText' | 'lowerBoundLabel' | 'upperBoundLabel', string][] = [
   ['question', 'Question'],
