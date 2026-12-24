@@ -1,45 +1,150 @@
 import { useQuery } from '@tanstack/react-query'
-import { SlidersHorizontal, Split } from 'lucide-react'
+import { Ellipsis, Palette, Settings, SlidersHorizontal, Split } from 'lucide-react'
 
 import { useTeamId } from '@/app/session'
-import { Button } from '@/components/button'
-import { DateRangePicker } from '@/components/date-range-picker'
+import { Button, LinkButton } from '@/components/button'
 import { Field, Input } from '@/components/field'
 import { Popover } from '@/components/popover'
-import { isComplete, PropertyFilterEditor } from '@/components/property-filter'
-import { breakdownsOf, cohortsOf } from '@/components/series/breakdown'
+import { describeFilter, isComplete, PropertyFilterEditor } from '@/components/property-filter'
+import { type BreakdownFilter, breakdownsOf, cohortsOf } from '@/components/series/breakdown'
 import { BreakdownPicker } from '@/components/series/breakdown-picker'
+import { Select } from '@/components/select'
 import { VariableInput } from '@/features/sql/variable-input'
+import { propertyLabel } from '@/lib/labels'
 
 import { type DashboardFilters, type QueryVariable, type Tile, variablesQuery, type VariableValues } from './api'
+import { DatesPicker, describeDates } from './dates-picker'
+import { conditionsOf } from './insight-info'
 import { innerQuery } from './names'
 
-export function DatesPicker({ filters, onChange }: { filters: DashboardFilters; onChange: (filters: DashboardFilters) => void }) {
-  const { date_from = null, date_to = null } = filters
-  const isSet = date_from !== null || date_to !== null
+type Filters = { filters: DashboardFilters; onChange: (filters: DashboardFilters) => void }
+
+export function DashboardDates({ filters, onChange, ...open }: Filters & { open?: boolean; onOpenChange?: (open: boolean) => void }) {
+  return <DatesPicker value={filters} placeholder="Dates of each insight" onChange={(dates) => onChange({ ...filters, ...dates })} {...open} />
+}
+
+export const INTERVALS = ['hour', 'day', 'week', 'month'] as const
+/** An own one stays in the list, such as minutes. */
+const withOwn = (options: { value: string; label: string }[], value: string) => (options.some((option) => option.value === value) ? options : [...options, { value, label: value }])
+
+/** Hours, days, weeks or months for all insights over time. */
+export function IntervalPicker({ filters, onChange }: Filters) {
+  const value = filters.interval ?? INHERIT
   return (
-    <div className="flex items-center gap-1">
-      <DateRangePicker
-        value={{ date_from, date_to }}
-        placeholder="Dates of each insight"
-        // These belong to the range before.
-        onChange={(range) => onChange({ ...filters, explicitDate: undefined, ...range })}
+    <span className="inline-flex items-center gap-2">
+      <span className="text-muted">grouped by</span>
+      <Select
+        inline
+        aria-label="Grouped by"
+        value={value}
+        options={withOwn([{ value: INHERIT, label: 'each insight’s interval' }, ...INTERVALS.map((interval) => ({ value: interval, label: interval }))], value)}
+        onChange={(next) => onChange({ ...filters, interval: next === INHERIT ? null : next })}
       />
-      {isSet && (
-        <Button size="sm" variant="ghost" onClick={() => onChange({ ...filters, explicitDate: undefined, date_from: null, date_to: null })}>
-          Clear dates
-        </Button>
-      )}
+    </span>
+  )
+}
+
+const INHERIT = 'inherit'
+
+/** Test users: as each insight has it, always without them, or always with them. */
+export function TestUsersPicker({ value, onChange, inherit }: { value: boolean | null | undefined; onChange: (value: boolean | null) => void; inherit: string }) {
+  const teamId = useTeamId()
+  const now = value === true ? 'without' : value === false ? 'with' : INHERIT
+  return (
+    <div className="flex items-end gap-1">
+      <div className="min-w-0 flex-1">
+        <Field label="Internal and test users">
+          <Select
+            value={now}
+            options={[
+              { value: INHERIT, label: inherit },
+              { value: 'without', label: 'Filter out' },
+              { value: 'with', label: 'Include' },
+            ]}
+            onChange={(next) => onChange(next === INHERIT ? null : next === 'without')}
+          />
+        </Field>
+      </div>
+      <LinkButton
+        variant="ghost"
+        aria-label="Settings of internal and test users"
+        title="Settings of internal and test users"
+        icon={<Settings size={14} aria-hidden />}
+        to="/project/$teamId/settings/filters"
+        params={{ teamId }}
+      />
     </div>
   )
 }
 
-export function FiltersPicker({ filters, onChange }: { filters: DashboardFilters; onChange: (filters: DashboardFilters) => void }) {
+const NO_COMPARISON = 'none'
+const PREVIOUS = 'previous'
+const EARLIER = ['-1d', '-1w', '-1m', '-1y'] as const
+const EARLIER_LABELS: Record<string, string> = { '-1d': '1 day earlier', '-1w': '1 week earlier', '-1m': '1 month earlier', '-1y': '1 year earlier' }
+
+function ComparisonPicker({ filters, onChange }: Filters) {
+  const { compareFilter } = filters
+  const value = !compareFilter ? INHERIT : compareFilter.compare !== true ? NO_COMPARISON : (compareFilter.compare_to ?? PREVIOUS)
+  return (
+    <Field label="Comparison">
+      <Select
+        value={value}
+        options={withOwn(
+          [
+            { value: INHERIT, label: 'Each insight’s comparison' },
+            { value: NO_COMPARISON, label: 'No comparison' },
+            { value: PREVIOUS, label: 'Previous period' },
+            ...EARLIER.map((earlier) => ({ value: earlier, label: EARLIER_LABELS[earlier]! })),
+          ],
+          value,
+        )}
+        onChange={(next) =>
+          onChange({
+            ...filters,
+            compareFilter:
+              next === INHERIT ? null : next === NO_COMPARISON ? { compare: false } : next === PREVIOUS ? { compare: true } : { compare: true, compare_to: next },
+          })
+        }
+      />
+    </Field>
+  )
+}
+
+/** What is used less often, behind three dots. */
+export function AdvancedFilters({ filters, onChange, onColors }: Filters & { onColors?: (() => void) | undefined }) {
+  const count = Number(typeof filters.filterTestAccounts === 'boolean') + Number(Boolean(filters.compareFilter))
+  return (
+    <Popover
+      label="More filters"
+      trigger={
+        <Button icon={<Ellipsis size={16} aria-hidden />} aria-label={count > 0 ? `More filters, ${count} set` : 'More filters'}>
+          {count > 0 && <span className="rounded-sm bg-accent-soft px-1 text-xs text-accent tabular-nums">{count}</span>}
+        </Button>
+      }
+    >
+      <div className="flex w-[min(22rem,calc(100vw-2rem))] flex-col gap-3 p-3">
+        <p className="text-muted">Replaces what the insights of this dashboard have.</p>
+        <TestUsersPicker inherit="As each insight has it" value={filters.filterTestAccounts} onChange={(filterTestAccounts) => onChange({ ...filters, filterTestAccounts })} />
+        <ComparisonPicker filters={filters} onChange={onChange} />
+        {onColors && (
+          <div>
+            <Button size="sm" icon={<Palette size={14} aria-hidden />} onClick={onColors}>
+              Colours of breakdowns
+            </Button>
+          </div>
+        )}
+      </div>
+    </Popover>
+  )
+}
+
+export function FiltersPicker({ filters, onChange, ...open }: Filters & { open?: boolean; onOpenChange?: (open: boolean) => void }) {
   const teamId = useTeamId()
   const properties = filters.properties ?? []
   return (
     <Popover
       label="Filters"
+      {...open}
       trigger={
         <Button icon={<SlidersHorizontal size={14} className="text-muted" aria-hidden />}>
           {properties.length === 0 ? 'Filters' : `Filters (${properties.length})`}
@@ -53,11 +158,14 @@ export function FiltersPicker({ filters, onChange }: { filters: DashboardFilters
   )
 }
 
+/** As people read them: "Browser" and not "$browser". */
+const namesOf = (filter: BreakdownFilter) => breakdownsOf(filter).map(({ property, type }) => (type === 'hogql' ? String(property) : propertyLabel(String(property), type)))
+
 /** One breakdown for all insights that can have one, in place of their own. */
-export function DashboardBreakdown({ filters, onChange }: { filters: DashboardFilters; onChange: (filters: DashboardFilters) => void }) {
+export function DashboardBreakdown({ filters, onChange }: Filters) {
   const teamId = useTeamId()
   const value = filters.breakdown_filter ?? {}
-  const properties = breakdownsOf(value).map(({ property }) => property)
+  const properties = namesOf(value)
   const isByCohort = cohortsOf(value).length > 0
   const by = isByCohort ? 'cohorts' : properties.join(', ')
   return (
@@ -90,9 +198,46 @@ export function DashboardBreakdown({ filters, onChange }: { filters: DashboardFi
 /** What can be sent: without rows that are not finished. */
 export function completeFilters(filters: DashboardFilters): DashboardFilters {
   const { properties, ...rest } = filters
+  // Those that came from PostHog can be groups, which are finished.
+  if (properties && !Array.isArray(properties)) return { ...completeFilters(rest), properties }
   const complete = (properties ?? []).filter(isComplete)
   const others = Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== null && value !== undefined))
   return { ...others, ...(complete.length > 0 && { properties: complete }) }
+}
+
+const NAMES: Record<string, string> = { interval: 'Interval', properties: 'Filters', breakdown_filter: 'Breakdown', filterTestAccounts: 'Internal and test users', compareFilter: 'Comparison' }
+
+function describe(key: string, filters: DashboardFilters): string {
+  switch (key) {
+    case 'dates':
+      return filters.date_from || filters.date_to ? describeDates(filters) : 'of each insight'
+    case 'interval':
+      return filters.interval ?? 'of each insight'
+    case 'properties':
+      return conditionsOf(filters.properties).map((condition) => describeFilter(condition)).join(', ') || 'none'
+    case 'breakdown_filter': {
+      const by = namesOf(filters.breakdown_filter ?? {})
+      return by.length > 0 ? by.join(', ') : cohortsOf(filters.breakdown_filter ?? {}).length > 0 ? 'cohorts' : 'of each insight'
+    }
+    case 'filterTestAccounts':
+      return filters.filterTestAccounts === true ? 'filtered out' : filters.filterTestAccounts === false ? 'included' : 'as each insight has it'
+    case 'compareFilter':
+      return !filters.compareFilter ? 'of each insight' : filters.compareFilter.compare ? (EARLIER_LABELS[filters.compareFilter.compare_to ?? ''] ?? 'previous period') : 'none'
+    default:
+      return 'changed'
+  }
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+/** What differs from the dashboard as it is saved, one line for each filter. */
+export function unsavedFilters(now: { filters: DashboardFilters; variables: VariableValues }, saved: { filters: DashboardFilters; variables: VariableValues }): string[] {
+  const [a, b] = [completeFilters(now.filters), completeFilters(saved.filters)]
+  const isDate = (key: string) => ['date_from', 'date_to', 'explicitDate'].includes(key)
+  const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((key) => !same(a[key], b[key]))
+  const lines = [...new Set(keys.map((key) => (isDate(key) ? 'dates' : key)))].map((key) => `${key === 'dates' ? 'Dates' : (NAMES[key] ?? key)}: ${describe(key, a)}`)
+  const ids = [...new Set([...Object.keys(now.variables), ...Object.keys(saved.variables)])].filter((id) => !same(now.variables[id], saved.variables[id]))
+  return [...lines, ...ids.map((id) => `${(now.variables[id] ?? saved.variables[id])?.code_name ?? 'Variable'}: ${now.variables[id] ? show(now.variables[id].value) : 'as it was'}`)]
 }
 
 /** The variables of all SQL insights on the dashboard, by id. */

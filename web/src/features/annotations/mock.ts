@@ -26,6 +26,7 @@ export const annotations = mockState(() => ({
     note(2, 'Winter sale', { scope: 'organization' }),
     note(3, 'New question in the form', { scope: 'dashboard_item', dashboard_item: 99, insight_short_id: 'abc123', insight_name: 'Sign-ups' }),
   ],
+  deleted: [] as Annotation[],
 }))
 
 export const mock: MockFeature = (world) => {
@@ -45,14 +46,24 @@ export const mock: MockFeature = (world) => {
       return cursorPage(request, request.params.team === '1' ? found : [], 100)
     },
     'POST /api/projects/:team/annotations/': ({ body }) => {
-      const created = note(state.items.length + 1, '', body)
+      const created = note(state.items.length + state.deleted.length + 1, '', body)
       state.items.unshift(created)
       return Response.json(created, { status: 201 })
     },
-    'PATCH /api/projects/:team/annotations/:id/': ({ params, body }) => Object.assign(find(params.id), body),
+    'GET /api/projects/:team/annotations/:id/': ({ params }) => find(params.id),
+    'PATCH /api/projects/:team/annotations/:id/': ({ params, body }) => {
+      const gone = state.deleted.find(({ id }) => id === Number(params.id))
+      if (gone && body.deleted === false) {
+        state.deleted = state.deleted.filter((item) => item !== gone)
+        state.items.push(gone)
+        return gone
+      }
+      return Object.assign(find(params.id), body)
+    },
     'DELETE /api/projects/:team/annotations/:id/': ({ params }) => {
       const gone = find(params.id)
       state.items = state.items.filter((item) => item !== gone)
+      state.deleted.push(gone)
     },
   }
 }

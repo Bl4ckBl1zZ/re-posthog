@@ -78,7 +78,8 @@ macro_rules! select {
             user_json!("a.created_by"),
             " AS created_by FROM annotations a LEFT JOIN insights i ON i.id = a.insight_id ",
             "LEFT JOIN dashboards d ON d.id = a.dashboard_id ",
-            "WHERE a.organization_id = $1 AND (a.project_id = $2 OR a.project_id IS NULL)"
+            "WHERE a.organization_id = $1 AND (a.project_id = $2 OR a.project_id IS NULL) ",
+            "AND a.deleted_at IS NULL"
         )
     };
 }
@@ -205,7 +206,7 @@ pub struct AnnotationChange {
     #[schema(value_type = Option<String>)]
     emoji: Option<Option<String>>,
     hidden_in_user_interface: Option<bool>,
-    /// True deletes the note for good.
+    /// True deletes the note. For a day, false brings it back.
     deleted: Option<bool>,
 }
 
@@ -352,6 +353,9 @@ pub async fn update(
     let access = context.auth.team(&headers, TeamId(team), WRITE).await?;
     change.check()?;
     let mut transaction = context.postgres.begin().await?;
+    if change.deleted == Some(false) {
+        restore(&mut transaction, &access, id).await?;
+    }
     let old = one(&mut *transaction, &access, id).await?;
     if change.deleted == Some(true) {
         remove(&mut transaction, &access, id).await?;
@@ -394,12 +398,37 @@ pub async fn update(
 
 /// After the check that it is visible.
 async fn remove(db: &mut PgConnection, access: &TeamAccess, id: i64) -> Result<(), ApiError> {
-    sqlx::query("DELETE FROM annotations WHERE id = $1 AND organization_id = $2")
+    sqlx::query("UPDATE annotations SET deleted_at = now() WHERE id = $1 AND organization_id = $2")
         .bind(id)
         .bind(access.team.organization_id)
         .execute(&mut *db)
         .await?;
+    // Those that nobody has wanted back.
+    sqlx::query(
+        "DELETE FROM annotations
+         WHERE organization_id = $1 AND deleted_at < now() - interval '1 day'",
+    )
+    .bind(access.team.organization_id)
+    .execute(&mut *db)
+    .await?;
     log(db, access, id, "deleted").await
+}
+
+/// One that is not deleted stays as it is.
+async fn restore(db: &mut PgConnection, access: &TeamAccess, id: i64) -> Result<(), ApiError> {
+    let restored = sqlx::query(
+        "UPDATE annotations SET deleted_at = NULL WHERE id = $1 AND organization_id = $2
+            AND (project_id = $3 OR project_id IS NULL) AND deleted_at IS NOT NULL",
+    )
+    .bind(id)
+    .bind(access.team.organization_id)
+    .bind(access.team.project_id)
+    .execute(&mut *db)
+    .await?;
+    match restored.rows_affected() {
+        0 => Ok(()),
+        _ => log(db, access, id, "restored").await,
+    }
 }
 
 #[utoipa::path(delete, path = "/api/projects/{team_id}/annotations/{id}",

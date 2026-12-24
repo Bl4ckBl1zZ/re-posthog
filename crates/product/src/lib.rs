@@ -15,6 +15,7 @@ mod sidebar;
 mod tags;
 mod templates;
 mod tiles;
+mod uploads;
 mod variables;
 mod versions;
 
@@ -32,6 +33,7 @@ pub fn routes() -> OpenApiRouter<Context> {
         .merge(dashboards::routes())
         .merge(looks::routes())
         .merge(templates::routes())
+        .merge(uploads::routes())
         .merge(sharing::routes())
         .merge(variables::routes())
         .merge(search::routes())

@@ -20,6 +20,13 @@ export interface DashboardFilters {
   date_to?: string | null
   properties?: PropertyFilter[] | null
   breakdown_filter?: BreakdownFilter | null
+  /** `hour`, `day`, `week` or `month`, in place of that of each insight. */
+  interval?: string | null
+  compareFilter?: { compare?: boolean; compare_to?: string | null } | null
+  /** Missing: as each insight has it. */
+  filterTestAccounts?: boolean | null
+  /** The dates have a time of day that counts. */
+  explicitDate?: boolean | null
   /** Only on a tile: it shows its insight as it is. */
   ignoreDashboardFilters?: boolean
   [key: string]: unknown
@@ -62,6 +69,13 @@ export interface TileInsight extends InsightAnswer {
   description: string
   query: QueryNode
   import_loss?: ImportLoss
+  /** Not on public pages. */
+  created_by?: Pick<Person, 'first_name' | 'email'> | null
+  created_at?: string | null
+  last_modified_by?: Pick<Person, 'first_name' | 'email'> | null
+  last_modified_at?: string | null
+  /** Every dashboard that shows it. */
+  dashboard_tiles?: { id: number; dashboard_id: number }[]
 }
 
 export interface TileButton {
@@ -107,9 +121,16 @@ export interface TileGroup {
   color?: string | null
 }
 
+const SPACINGS = ['tight', 'condensed', 'standard', 'relaxed', 'wide'] as const
+export type Spacing = (typeof SPACINGS)[number]
+/** What happens to the other tiles when one is moved: they close gaps to the top or the left, or stay. */
+export type Compaction = 'vertical' | 'horizontal' | 'stable'
+
 export interface Customization {
   group_display?: string
   groups?: Record<string, TileGroup>
+  tile_spacing?: string
+  layout_compaction?: string
 }
 
 export interface DashboardSummary {
@@ -122,6 +143,8 @@ export interface DashboardSummary {
   created_at: string
   created_by: Person | null
   last_accessed_at: string | null
+  /** When the one who asks has opened it. */
+  last_viewed_at?: string | null
   deleted_at?: string | null
 }
 
@@ -159,6 +182,8 @@ export type DashboardChange = Partial<
   /** Replaces all groups. */
   groups?: Record<string, TileGroup>
   group_display?: 'sections' | 'tabs'
+  grid_spacing?: Spacing
+  layout_compaction?: Compaction
   deleted?: boolean
   delete_insights?: boolean
 }
@@ -231,11 +256,48 @@ export const moveTile = (teamId: number, from: number, tile: number, to: number)
 export const copyTile = (teamId: number, from: number, tile: number, to: number) =>
   request<Dashboard>('POST', path(teamId, `${to}/copy_tile/`), { body: { from_dashboard_id: from, tile_id: tile } })
 
+/** Puts a copy of a tile below it. A copy of an insight is an insight of its own. */
+export const duplicateTile = (teamId: number, dashboard: number, tile: number) =>
+  request<Dashboard>('POST', path(teamId, `${dashboard}/duplicate_tile/`), { body: { tile_id: tile } })
+
+/** The answer is the new dashboard, in the other project. */
+export const copyDashboardToProject = (teamId: number, dashboard: number, project: number) =>
+  request<Dashboard>('POST', path(teamId, `${dashboard}/copy_to_project/`), { body: { to_project: project } })
+
+/** Pictures that a text tile can show without asking another server. */
+export const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp']
+export const MOST_BYTES = 4 * 1024 * 1024
+
+export interface UploadedPicture {
+  id: string
+  name: string
+  content_type: string
+  image_location: string
+}
+
+export const uploadPicture = (teamId: number, name: string, data: string) =>
+  request<UploadedPicture>('POST', projectPath(teamId, 'uploaded_media/'), { body: { name, data } })
+
+/** Without a tile again, but with everything that it had. The way back from a removal. */
+export function asNewTile({ layouts, color, show_description, filters_overrides, text, insight, button_tile, widget, group_key, transparent_background, badge }: Tile): TileChange {
+  return {
+    layouts,
+    color,
+    ...(show_description !== undefined && { show_description }),
+    ...(filters_overrides && { filters_overrides }),
+    ...(group_key != null && { group_key }),
+    ...(transparent_background !== undefined && { transparent_background }),
+    ...(badge != null && { badge }),
+    ...(insight ? { insight: insight.id } : button_tile ? { button_tile } : widget ? { widget } : { text: { body: text?.body ?? '' } }),
+  }
+}
+
 export interface TemplateVariable {
   id: string
   name: string
   description?: string
-  default?: { event?: string }
+  /** The event with how it is counted. */
+  default?: { event?: string; [key: string]: unknown }
 }
 
 export interface DashboardTemplate {
@@ -244,8 +306,15 @@ export interface DashboardTemplate {
   dashboard_description: string
   variables: TemplateVariable[] | null
   tiles: unknown[]
-  scope: 'team' | 'global'
+  tags?: string[] | null
+  scope: TemplateScope
+  /** Made in this project. Only there it can be changed. */
+  is_own?: boolean
+  created_by?: Person | null
+  created_at?: string | null
 }
+/** Who can use it: this project, all of the organisation, or everybody on the server. */
+export type TemplateScope = 'team' | 'organization' | 'global'
 
 const templatePath = (teamId: number, rest = '') => projectPath(teamId, `dashboard_templates/${rest}`)
 export const templatesQuery = (teamId: number) =>
@@ -254,19 +323,62 @@ export const templatesQuery = (teamId: number) =>
     queryFn: ({ signal }) => request<Page<DashboardTemplate>>('GET', templatePath(teamId), { signal }),
   })
 
-export const saveTemplate = (teamId: number, dashboard: Dashboard, name: string) =>
+export interface TemplateDraft {
+  template_name: string
+  dashboard_description: string
+  tags: string[]
+  variables: TemplateVariable[]
+  scope: 'team' | 'organization'
+}
+
+type EventNode = { event?: string; [key: string]: unknown }
+const isEventNode = (value: object): value is EventNode => {
+  const { kind, event } = value as { kind?: unknown; event?: unknown }
+  return kind === 'EventsNode' && typeof event === 'string' && event !== ''
+}
+
+/** Every different event of the insights, with how it is counted. A template can ask for another one in its place. */
+export function eventNodes({ tiles }: Pick<Dashboard, 'tiles'>): EventNode[] {
+  const found = new Map<string, EventNode>()
+  const look = (value: unknown) => {
+    if (Array.isArray(value)) value.forEach(look)
+    else if (typeof value === 'object' && value !== null) {
+      if (isEventNode(value)) found.set(JSON.stringify(value), value)
+      else Object.values(value).forEach(look)
+    }
+  }
+  for (const { insight } of tiles) if (insight) look(insight.query)
+  return [...found.values()]
+}
+
+/** The events that somebody picks later become `{SIGN_UP}`, as in PostHog. */
+export function withVariables(query: unknown, variables: readonly TemplateVariable[]): unknown {
+  if (Array.isArray(query)) return query.map((item) => withVariables(item, variables))
+  if (typeof query !== 'object' || query === null) return query
+  const text = JSON.stringify(query)
+  const variable = isEventNode(query) ? variables.find(({ default: usual }) => JSON.stringify(usual) === text) : undefined
+  if (variable) return `{${variable.id}}`
+  return Object.fromEntries(Object.entries(query).map(([key, value]) => [key, withVariables(value, variables)]))
+}
+
+export const saveTemplate = (teamId: number, dashboard: Dashboard, draft: TemplateDraft) =>
   request<DashboardTemplate>('POST', templatePath(teamId), {
     body: {
-      template_name: name,
-      dashboard_description: dashboard.description,
+      ...draft,
       dashboard_filters: dashboard.filters,
-      tags: dashboard.tags,
-      variables: [],
       customization: dashboard.customization ?? {},
-      tiles: dashboard.tiles.map(({ insight, text, button_tile, widget, layouts, color, group_key = null }) => {
-        const common = { layouts, color, group_key }
+      tiles: dashboard.tiles.map(({ insight, text, button_tile, widget, layouts, color, group_key = null, transparent_background, show_description, filters_overrides }) => {
+        const common = { layouts, color, group_key, ...(transparent_background && { transparent_background }) }
         if (insight) {
-          return { type: 'INSIGHT', name: insight.name, description: insight.description, query: insight.query, ...common }
+          return {
+            type: 'INSIGHT',
+            name: insight.name,
+            description: insight.description,
+            query: withVariables(insight.query, draft.variables),
+            ...common,
+            ...(show_description && { show_description }),
+            ...(filters_overrides && Object.keys(filters_overrides).length > 0 && { filters_overrides }),
+          }
         }
         if (button_tile) return { type: 'BUTTON', button_tile, ...common }
         if (widget) return { type: 'WIDGET', widget, ...common }
@@ -274,6 +386,12 @@ export const saveTemplate = (teamId: number, dashboard: Dashboard, name: string)
       }),
     },
   })
+
+export const updateTemplate = (teamId: number, id: string, body: Partial<TemplateDraft>) =>
+  request<DashboardTemplate>('PATCH', templatePath(teamId, `${id}/`), { body })
+
+export const copyTemplate = (teamId: number, id: string, project: number) =>
+  request<DashboardTemplate>('POST', templatePath(teamId, `${id}/copy/`), { body: { to_project: project } })
 
 export const deleteTemplate = (teamId: number, id: string) => request<void>('DELETE', templatePath(teamId, `${id}/`))
 
@@ -316,7 +434,11 @@ export const variablesQuery = (teamId: number) =>
   })
 
 export interface Home {
+  /** The one that is shown: one's own choice, or else that of the project. */
   primary_dashboard: number | null
+  /** `null` also without a choice. */
+  own_dashboard?: number | null
+  project_dashboard?: number | null
   dashboards: Pick<DashboardSummary, 'id' | 'name' | 'pinned' | 'last_accessed_at'>[]
   recent_insights: InsightSummary[]
   favorite_insights: InsightSummary[]
@@ -328,22 +450,13 @@ export const homeQuery = (teamId: number) =>
     queryFn: ({ signal }) => request<Home>('GET', projectPath(teamId, 'home/'), { signal }),
   })
 
+/** Only for the one who asks. `null` shows none. */
 export const setHomeDashboard = (teamId: number, id: number | null) =>
   request<Home>('PATCH', projectPath(teamId, 'home/'), { body: { primary_dashboard: id } })
 
-export interface SearchHit {
-  type: string
-  result_id: string
-  extra_fields: { name?: string | null; key?: string; type?: number }
-}
-
-export const searchQuery = (teamId: number, text: string) =>
-  queryOptions({
-    queryKey: ['search', teamId, text],
-    queryFn: ({ signal }) =>
-      request<{ results: SearchHit[] }>('GET', projectPath(teamId, 'search/'), { query: { q: text }, signal }),
-    enabled: text !== '',
-  })
+/** For everybody who has not chosen another one. */
+export const setProjectDashboard = (teamId: number, id: number | null) =>
+  request<Home>('PATCH', projectPath(teamId, 'home/'), { body: { project_dashboard: id } })
 
 /** What a link can show. Insights go by their short id. */
 export type Shareable = { kind: 'dashboards'; id: number } | { kind: 'insights'; id: string }
@@ -441,12 +554,44 @@ export const toInsightAnswer = ({ results, columns, types, hasMore, last_refresh
   last_refresh,
 })
 
-/** The filters of a dashboard with those of one tile on top. The server has the same rule. */
+type Condition = Record<string, unknown>
+const DATES = ['date_from', 'date_to', 'explicitDate'] as const
+const isEmpty = (value: unknown) => value === null || value === undefined
+
+/** Two conditions on one property that no value can meet both. */
+function excludes(tile: Condition, dashboard: Condition): boolean {
+  const same = (['key', 'type', 'group_type_index'] as const).every((name) => (tile[name] ?? null) === (dashboard[name] ?? null))
+  const isExact = ({ operator }: Condition) => isEmpty(operator) || operator === 'exact'
+  if (!same || !isExact(tile) || !isExact(dashboard)) return false
+  const list = ({ value }: Condition) => (Array.isArray(value) ? value : [value]).map(String)
+  const wanted = list(tile)
+  return !list(dashboard).some((value) => wanted.includes(value))
+}
+
+/** The conditions of a list or a group. A group with "or" stays one part, as it means something else in pieces. */
+export function conditionParts(properties: unknown): unknown[] {
+  if (Array.isArray(properties)) return properties
+  if (typeof properties !== 'object' || properties === null) return []
+  const { type, values } = properties as { type?: unknown; values?: unknown }
+  if (!Array.isArray(values)) return []
+  return type === 'OR' ? [properties] : values.flatMap((value) => (typeof value === 'object' && value !== null && 'values' in value ? conditionParts(value) : [value]))
+}
+
+/**
+ * The filters of a dashboard with those of one tile on top, as in PostHog: its dates replace all dates, its conditions
+ * come on top, and everything else replaces its counterpart. The server has the same rule.
+ */
 export function tileFilters(dashboard: DashboardFilters, tile: DashboardFilters = {}): DashboardFilters {
-  const { ignoreDashboardFilters, ...own } = tile
-  const all = { ...(ignoreDashboardFilters ? {} : dashboard), ...own }
-  for (const [key, value] of Object.entries(own)) if (value === null) all[key] = dashboard[key]
-  return Object.fromEntries(Object.entries(all).filter(([, value]) => value !== null && value !== undefined))
+  const { ignoreDashboardFilters, properties: own, ...rest } = tile
+  const all: DashboardFilters = ignoreDashboardFilters ? {} : { ...dashboard }
+  if (!isEmpty(rest.date_from) || !isEmpty(rest.date_to)) for (const key of DATES) delete all[key]
+  for (const [key, value] of Object.entries(rest)) if (!isEmpty(value)) all[key] = value
+  const added = conditionParts(own)
+  if (added.length > 0) {
+    const before = conditionParts(all.properties).filter((condition) => !added.some((item) => excludes(item as Condition, condition as Condition)))
+    all.properties = [...before, ...added] as PropertyFilter[]
+  }
+  return Object.fromEntries(Object.entries(all).filter(([, value]) => !isEmpty(value)))
 }
 
 export function tileSpec(tile: Tile, filters: DashboardFilters, variables: VariableValues): QuerySpec | null {

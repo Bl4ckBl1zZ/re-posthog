@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 
-import { bandsOf, groupOf, stack } from './groups'
+import { bandsOf, groupOf, moveBand, stack } from './groups'
 
 const box = (id: number, x: number, y: number, w = 6, h = 2) => ({ id, x, y, w, h })
 const tiles = [
@@ -36,4 +36,18 @@ test('groups that are not known, or stored in another way', () => {
   expect(groupOf(undefined, 'x').title).toBe('Untitled group')
   expect(groupOf({ groups: {} }, 'constructor').title).toBe('Untitled group')
   expect(groupOf({ groups: { a: { title: 5, collapsed: 'yes', color: 3 } as never } }, 'a')).toEqual({ title: 'Untitled group', collapsed: false, color: null })
+})
+
+test('groups without tiles are shown where tiles can be put into them', () => {
+  expect(ids(bandsOf(places, tiles, false, ['a', 'b']))).toEqual([[null, [1]], ['a', [2, 4]], [null, [3]], ['b', []]])
+  expect(stack(bandsOf([], [], false, ['b']))).toEqual([])
+})
+
+test('a group goes up and down as a whole', () => {
+  const bands = bandsOf(places, tiles)
+  const up = moveBand(bands, 'group a', -1)
+  expect(ids(up)).toEqual([['a', [2, 4]], [null, [1]], [null, [3]]])
+  expect(stack(up).find(({ id }) => id === 1)?.y).toBe(6)
+  // There is nothing above the first.
+  expect(moveBand(up, 'group a', -1)).toEqual(up)
 })

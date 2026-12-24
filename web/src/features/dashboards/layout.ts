@@ -1,8 +1,18 @@
-import type { Box, Tile } from './api'
+import type { Box, Compaction, Customization, Spacing, Tile } from './api'
 
 export const COLUMNS = 12
 export const ROW_HEIGHT = 80
 export const GAP = 16
+/** Between two tiles, in pixels, by PostHog's names. */
+export const GAPS: Record<Spacing, number> = { tight: 8, condensed: 12, standard: 16, relaxed: 32, wide: 48 }
+export const spacingOf = (customization: Customization | undefined): Spacing => {
+  const name = customization?.tile_spacing
+  return name !== undefined && Object.hasOwn(GAPS, name) ? (name as Spacing) : 'standard'
+}
+export const compactionOf = (customization: Customization | undefined): Compaction => {
+  const name = customization?.layout_compaction
+  return name === 'horizontal' || name === 'stable' ? name : 'vertical'
+}
 const DEFAULT = { w: 6, h: 5 }
 
 export interface Placed extends Box {
@@ -43,7 +53,29 @@ export function placeTiles(tiles: readonly Pick<Tile, 'id' | 'layouts' | 'text' 
 /** From the top left to the bottom right, as they are read. */
 export const inOrder = (boxes: readonly Placed[]) => boxes.toSorted((a, b) => a.y - b.y || a.x - b.x || a.id - b.id)
 
-export const heightOf = (rows: number) => rows * ROW_HEIGHT + (rows - 1) * GAP
+export const heightOf = (rows: number, gap = GAP) => rows * ROW_HEIGHT + (rows - 1) * gap
+
+const isSameBox = (a: Box, b: Box) => a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h
+
+/** Those of `after` that do not stand where they stood in `before`. */
+export function changedPlaces(before: readonly Placed[], after: readonly Placed[]): Placed[] {
+  const known = new Map(before.map((place) => [place.id, place]))
+  return after.filter((place) => {
+    const old = known.get(place.id)
+    return !old || !isSameBox(old, place)
+  })
+}
+
+/** Tiles go up until they touch another one or the top, as they do while somebody drags. */
+export function closeGaps(boxes: readonly Placed[]): Placed[] {
+  const done: Placed[] = []
+  for (const box of inOrder(boxes)) {
+    let next = box
+    while (next.y > 0 && !done.some((other) => overlap(other, { ...next, y: next.y - 1 }))) next = { ...next, y: next.y - 1 }
+    done.push(next)
+  }
+  return done
+}
 
 /** For those who cannot drag: makes one tile larger or smaller, or swaps it with its neighbour. */
 export function nudge(boxes: readonly Placed[], id: number, change: 'earlier' | 'later' | Partial<Pick<Box, 'w' | 'h'>>): Placed[] {

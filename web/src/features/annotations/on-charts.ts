@@ -44,7 +44,7 @@ export function notesFor(notes: readonly Annotation[], query: QueryNode, { insig
 }
 
 /** The newest ones of the project, once for all charts of a page. */
-const notesQuery = (teamId: number) =>
+export const notesQuery = (teamId: number) =>
   queryOptions({
     queryKey: [...annotationsKey(teamId), 'on charts'],
     queryFn: async ({ signal }) => (await request<Page<Annotation>>('GET', projectPath(teamId, 'annotations/'), { query: { limit: 1000 }, signal })).results,

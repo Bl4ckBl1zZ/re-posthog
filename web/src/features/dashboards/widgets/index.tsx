@@ -24,6 +24,8 @@ const WIDGETS: Record<string, ComponentType<WidgetProps>> = {
 /** Its code comes when somebody opens it. */
 export const WidgetDialog = lazy(async () => ({ default: (await import('./edit')).WidgetDialog }))
 
+export const AddWidgetsDialog = lazy(async () => ({ default: (await import('./edit')).AddWidgetsDialog }))
+
 export const hasList = (kind: string) => Object.hasOwn(WIDGETS, kind)
 
 export function Widget(props: WidgetProps) {

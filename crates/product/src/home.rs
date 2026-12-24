@@ -22,14 +22,24 @@ pub fn routes() -> OpenApiRouter<Context> {
 
 async fn home(context: &Context, access: &Access) -> Result<Value, ApiError> {
     // The key is the column of PostHog's team.
-    let primary: Option<i64> = sqlx::query_scalar(
-        "SELECT d.id FROM teams t JOIN dashboards d ON d.team_id = t.id
-            AND d.id::text = t.settings ->> 'primary_dashboard_id' AND d.deleted_at IS NULL
+    let places: Option<(Option<i64>, bool, Option<i64>)> = sqlx::query_as(
+        "SELECT project.id, own.user_id IS NOT NULL AND own.dashboard_id IS NULL, mine.id
+         FROM teams t
+         LEFT JOIN dashboards project ON project.team_id = t.id
+            AND project.id::text = t.settings ->> 'primary_dashboard_id'
+            AND project.deleted_at IS NULL
+         LEFT JOIN home_dashboards own ON own.team_id = t.id AND own.user_id = $2
+         LEFT JOIN dashboards mine ON mine.id = own.dashboard_id AND mine.team_id = t.id
+            AND mine.deleted_at IS NULL
          WHERE t.id = $1",
     )
     .bind(access.owner)
+    .bind(access.user)
     .fetch_optional(&context.postgres)
     .await?;
+    let (project, wants_none, mine) = places.unwrap_or_default();
+    // One that was deleted does not count, so the dashboard of the project is back.
+    let primary = if wants_none { None } else { mine.or(project) };
     let dashboards: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id', id, 'name', name, 'pinned', pinned,
             'last_accessed_at', last_accessed_at)
@@ -51,6 +61,8 @@ async fn home(context: &Context, access: &Access) -> Result<Value, ApiError> {
         .await?;
     Ok(json!({
         "primary_dashboard": primary,
+        "own_dashboard": mine,
+        "project_dashboard": project,
         "dashboards": dashboards,
         "recent_insights": recent(&context.postgres, access, 8).await?,
         "favorite_insights": favorites.into_iter().map(complete).collect::<Vec<_>>(),
@@ -70,7 +82,36 @@ async fn get(
     Ok(Json(home(&context, &access).await?))
 }
 
-/// Chooses the dashboard of the home page: `primary_dashboard`, or null for none.
+/// A dashboard of the project, or null for none.
+async fn chosen(
+    context: &Context,
+    access: &Access,
+    body: &Body,
+    key: &str,
+) -> Result<Option<Option<i64>>, ApiError> {
+    let Some(value) = body.0.get(key) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(Some(None));
+    }
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM dashboards
+            WHERE team_id = $1 AND id = $2 AND deleted_at IS NULL)",
+    )
+    .bind(access.owner)
+    .bind(value.as_i64())
+    .fetch_one(&context.postgres)
+    .await?;
+    match exists {
+        true => Ok(Some(value.as_i64())),
+        false => Err(ApiError::invalid(key, "Dashboard not found.")),
+    }
+}
+
+/// Chooses the dashboard on the home page of the caller: `primary_dashboard`, null for none.
+/// `project_dashboard` is the one of all who have not chosen one, and `use_project` goes back
+/// to it.
 #[utoipa::path(patch, path = "/api/projects/{team_id}/home/", operation_id = "updateHome",
     tag = "home", params(("team_id" = i64, Path)), request_body = Object,
     responses((status = 200, body = Object), (status = 400, body = ErrorBody)))]
@@ -81,22 +122,44 @@ async fn update(
     body: Body,
 ) -> Result<Json<Value>, ApiError> {
     let access = access(&context, &headers, team, WRITE).await?;
-    if let Some(chosen) = body.0.get("primary_dashboard") {
-        let done = sqlx::query(
-            "UPDATE teams SET settings = settings || jsonb_build_object('primary_dashboard_id', $2)
-             WHERE id = $1 AND ($2::bigint IS NULL OR EXISTS (SELECT FROM dashboards
-                WHERE team_id = $1 AND id = $2 AND deleted_at IS NULL))",
+    let mut project = chosen(&context, &access, &body, "project_dashboard").await?;
+    let own = chosen(&context, &access, &body, "primary_dashboard").await?;
+    let use_project = body.flag("use_project")? == Some(true);
+    let mut transaction = context.postgres.begin().await?;
+    match (access.user, own) {
+        (Some(user), _) if use_project => {
+            sqlx::query("DELETE FROM home_dashboards WHERE user_id = $1 AND team_id = $2")
+                .bind(user)
+                .bind(access.owner)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        (Some(user), Some(dashboard)) => {
+            sqlx::query(
+                "INSERT INTO home_dashboards (user_id, team_id, dashboard_id)
+                 VALUES ($1, $2, $3)
+                 ON CONFLICT (user_id, team_id) DO UPDATE SET dashboard_id = excluded.dashboard_id",
+            )
+            .bind(user)
+            .bind(access.owner)
+            .bind(dashboard)
+            .execute(&mut *transaction)
+            .await?;
+        }
+        // A key of the project has no home page of its own.
+        (None, Some(dashboard)) if project.is_none() => project = Some(dashboard),
+        _ => {}
+    }
+    if let Some(dashboard) = project {
+        sqlx::query(
+            "UPDATE teams SET settings = settings || jsonb_build_object('primary_dashboard_id', $2::bigint)
+             WHERE id = $1",
         )
         .bind(access.owner)
-        .bind(chosen.as_i64())
-        .execute(&context.postgres)
+        .bind(dashboard)
+        .execute(&mut *transaction)
         .await?;
-        if done.rows_affected() == 0 || (chosen.as_i64().is_none() && !chosen.is_null()) {
-            return Err(ApiError::invalid(
-                "primary_dashboard",
-                "Dashboard not found.",
-            ));
-        }
     }
+    transaction.commit().await?;
     Ok(Json(home(&context, &access).await?))
 }

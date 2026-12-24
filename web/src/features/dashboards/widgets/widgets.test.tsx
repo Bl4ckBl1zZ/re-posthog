@@ -161,21 +161,40 @@ test('kinds with the same settings and no name of their own do not get each othe
 
 const CHANGES = '/api/projects/1/dashboards/2/'
 
-test('a list is added with its settings', async () => {
-  const { user, world } = renderApp(PAGE)
+/** Puts one list of this kind on the dashboard. */
+const addWidget = async (user: ReturnType<typeof renderApp>['user'], kind: string) => {
   await user.click(await screen.findByRole('button', { name: 'Add' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'List of recordings, errors and more' }))
-  await user.click(await screen.findByRole('combobox', { name: 'List' }, SLOW))
-  await user.click(await screen.findByRole('option', { name: /^Top issues/ }))
-  await user.type(screen.getByRole('textbox', { name: 'Name' }), 'Worst bugs')
+  await user.click(await screen.findByRole('menuitem', { name: 'Widget' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Add widgets' }, SLOW)
+  await user.click(within(dialog).getByRole('checkbox', { name: new RegExp(`^${kind}`) }))
+  await user.click(within(dialog).getByRole('button', { name: 'Add widget' }))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add widgets' })).toBeNull())
+}
+/** An empty dashboard has no menu "Add". */
+const WITH_ONE = withWidgets({ Later: { type: 'made_up_later' } })
+
+test('several lists are added at once, and set up afterwards', async () => {
+  const { user, world } = renderApp(PAGE, WITH_ONE)
+  await user.click(await screen.findByRole('button', { name: 'Add' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Widget' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Add widgets' }, SLOW)
+  await user.click(within(dialog).getByRole('checkbox', { name: /^Top issues/ }))
+  await user.click(within(dialog).getByRole('checkbox', { name: /^Recent recordings/ }))
+  await user.click(within(dialog).getByRole('button', { name: 'Add 2 widgets' }))
+  await waitFor(() => expect(sent(world, 'PATCH', CHANGES)).toHaveLength(1))
+  const [added] = sent(world, 'PATCH', CHANGES) as { tiles: { widget: { widget_type: string } }[] }[]
+  expect(added?.tiles.map(({ widget }) => widget.widget_type).toSorted()).toEqual(['error_tracking_list', 'session_replay_list'])
+
+  await user.click(await screen.findByRole('button', { name: 'Options of Top issues' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Edit settings' }))
+  await user.type(await screen.findByRole('textbox', { name: 'Name' }, SLOW), 'Worst bugs')
   await user.click(screen.getByRole('combobox', { name: 'Sort by' }))
   await user.click(await screen.findByRole('option', { name: 'Severity' }))
   await user.click(screen.getByRole('combobox', { name: 'Rows' }))
   await user.click(await screen.findByRole('option', { name: '5' }))
-  await user.click(screen.getByRole('button', { name: 'Add list' }))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
   await screen.findByRole('table', { name: 'Worst bugs' }, SLOW)
-  const config = { orderBy: 'severity', limit: 5 }
-  expect(sent(world, 'PATCH', CHANGES)).toEqual([{ tiles: [{ widget: { widget_type: 'error_tracking_list', name: 'Worst bugs', description: '', config } }] }])
+  expect(sent(world, 'PATCH', CHANGES).at(-1)).toMatchObject({ tiles: [{ widget: { widget_type: 'error_tracking_list', name: 'Worst bugs', config: { orderBy: 'severity', limit: 5 } } }] })
   expect(sent(world, 'POST', '/api/projects/1/error_tracking/issues/query').at(-1)).toMatchObject({ order_by: 'severity', limit: 5 })
 })
 
@@ -217,10 +236,9 @@ test.each([
   ['Survey results', 'Survey'],
   ['Recent logs', 'Saved view'],
 ])('the settings of %s can be opened', async (kind, field) => {
-  const { user } = renderApp(PAGE)
-  await user.click(await screen.findByRole('button', { name: 'Add' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'List of recordings, errors and more' }))
-  await user.click(await screen.findByRole('combobox', { name: 'List' }, SLOW))
-  await user.click(await screen.findByRole('option', { name: new RegExp(`^${kind}`) }))
-  await screen.findByRole('combobox', { name: field })
+  const { user } = renderApp(PAGE, WITH_ONE)
+  await addWidget(user, kind)
+  await user.click(await screen.findByRole('button', { name: `Options of ${kind}` }, SLOW))
+  await user.click(await screen.findByRole('menuitem', { name: 'Edit settings' }))
+  await screen.findByRole('combobox', { name: field }, SLOW)
 })

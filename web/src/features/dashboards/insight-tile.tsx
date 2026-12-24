@@ -1,18 +1,19 @@
-import { useEffect, useMemo } from 'react'
-
 import { useIsFetching, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { RefreshCw } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { describeRun, explainQueryError, type QuerySpec, refreshQuery, useQueryRun } from '@/api/query'
+import { cachedAnswer, describeRun, explainQueryError, type QueryNode, type QuerySpec, refreshQuery, useQueryRun } from '@/api/query'
 import { useCurrentProject } from '@/app/session'
 import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
 import { ErrorState, Skeleton } from '@/components/states'
 import { TimeAgo } from '@/components/time'
-import type { Annotation, GoalLine } from '@/charts'
+import { type Annotation, type ChartExports, ChartExportsSlot, type GoalLine } from '@/charts'
 import { useAlertLines } from '@/features/alerts/lines'
+import type { Annotation as Note } from '@/features/annotations/api'
+import { type NotePlace, NotesMark } from '@/features/annotations/chart-notes'
+import { NoteDialog, type NoteStart } from '@/features/annotations/note-dialog'
 import { useNotes } from '@/features/annotations/on-charts'
 import type { Actors } from '@/features/insights/actors'
 import { InsightResult } from '@/features/insights/insight-result'
@@ -20,49 +21,117 @@ import { useKeptActors } from '@/features/insights/kept-actors'
 import { LossMark } from '@/features/insights/loss'
 import { PersonsPanel } from '@/features/insights/persons-panel'
 
-import { type InsightAnswer, type Tile, toInsightAnswer } from './api'
-import { drawnQuery, insightName } from './names'
+import { type DashboardFilters, type InsightAnswer, type Tile, toInsightAnswer } from './api'
+import { hidesLegend } from './display-options'
+import { InsightInfo } from './insight-info'
+import { drawnQuery, innerQuery, insightName } from './names'
+import type { ResultFilter } from './result-filter'
+import { ResultMenu } from './result-menu'
 import { TileFrame, useWasSeen } from './tile'
+import { tableOf, type TileTools } from './tile-tools'
 import { widgetsKey } from './widgets/key'
+import { zoomedDates } from './zoom'
 
 interface InsightTileProps {
   tile: Tile & { insight: NonNullable<Tile['insight']> }
   spec: QuerySpec
-  dashboardId: number
+  dashboard: { id: number; name: string }
   /** Whether the stored result was made with these filters. */
   isStoredFor: boolean
-  actions?: ReactNode
+  /** The menu, which can ask the tile for its picture and its rows. */
+  actions?: ((tools: TileTools) => ReactNode) | undefined
   movable?: boolean
+  marked?: boolean
+  /** Somebody has dragged over a time on the chart. */
+  onZoom?: ((dates: Pick<DashboardFilters, 'date_from' | 'date_to' | 'explicitDate'>) => void) | undefined
+  /** The result of this tile that filters the others. */
+  resultFilter?: ResultFilter | undefined
+  onResultFilter?: ((filter: ResultFilter | null) => void) | undefined
+  /** Without it, name and description are only shown. */
+  onDescribe?: ((change: { name?: string; description?: string }) => Promise<unknown>) | undefined
+}
+
+interface ResultPoint {
+  x: number
+  y: number
+  actors: Actors | null
 }
 
 /** An insight on a dashboard. Calculates it once it comes into sight. */
-export function InsightTile({ tile, spec, dashboardId, isStoredFor, actions, movable = false }: InsightTileProps) {
+export function InsightTile({ tile, spec, dashboard, isStoredFor, actions, movable = false, marked = false, onZoom, resultFilter, onResultFilter, onDescribe }: InsightTileProps) {
   const { team } = useCurrentProject()
   const { ref, seen } = useWasSeen()
   const run = useQueryRun(team.id, seen ? spec : null)
   const [actors, setActors] = useKeptActors(`tile ${tile.id}`)
+  const frame = useRef<HTMLElement>(null)
+  const chart = useRef<ChartExports | null>(null)
+  /** While a right click asks what is under the mouse, the answer goes here and opens no list. */
+  const asked = useRef<{ actors: Actors | null } | null>(null)
+  const [point, setPoint] = useState<ResultPoint | null>(null)
+  const [writing, setWriting] = useState<{ note: Note | null; start: NoteStart } | null>(null)
   const { insight } = tile
   const query = drawnQuery(insight.query, spec.filtersOverride)
   const lines = useAlertLines(team.id, seen ? { id: insight.id, query } : null)
-  const notes = useNotes(team.id, seen ? query : null, { insight: insight.id, dashboards: [dashboardId] })
+  const notes = useNotes(team.id, seen ? query : null, { insight: insight.id, dashboards: [dashboard.id] })
   const stored = isStoredFor && insight.last_refresh ? insight : null
   const answer: InsightAnswer | null = run.data ? toInsightAnswer(run.data) : stored
   const name = insightName(insight)
   const { query: _, ...overrides } = spec
+
+  const pick = (next: Actors) => {
+    if (asked.current) asked.current.actors = next
+    else setActors(next)
+  }
+  const openMenu = (event: { clientX: number; clientY: number; preventDefault: () => void }) => {
+    const { target } = event as unknown as MouseEvent<HTMLElement>
+    // Links and boxes keep the menu of the browser.
+    if (!(target instanceof Element) || target.closest('a,input,textarea') || !frame.current?.querySelector('.dashboard-tile-result')?.contains(target)) return
+    asked.current = { actors: null }
+    // The charts know what is under the mouse when somebody clicks, so this is a click that opens nothing.
+    target.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, clientX: event.clientX, clientY: event.clientY }))
+    const found = asked.current.actors
+    asked.current = null
+    if (!found && innerQuery(insight.query).kind !== 'HogQLQuery') return
+    event.preventDefault()
+    setPoint({ x: event.clientX, y: event.clientY, actors: found })
+  }
+  const place = { insight: { id: insight.id, name }, dashboard: { id: dashboard.id, name: dashboard.name || 'Untitled' } }
+  const interval = innerQuery(query).interval
+  const zoom =
+    onZoom &&
+    ((from: string, to: string) => {
+      const dates = zoomedDates(from, to, typeof interval === 'string' ? interval : 'day')
+      if (dates) onZoom(dates)
+    })
+  const tools: TileTools = {
+    name,
+    element: () => frame.current,
+    table: () => tableOf(chart.current, answer),
+    refresh: run.refresh,
+    isRunning: run.isRunning,
+  }
   return (
     <div ref={ref} className="h-full">
       <TileFrame
+        frameRef={frame}
         color={tile.color}
         badge={tile.badge}
         movable={movable}
+        marked={marked}
+        onContextMenu={actions ? openMenu : undefined}
         description={tile.show_description ? insight.description : undefined}
-        actions={actions}
+        actions={
+          <span data-no-export className="flex items-center">
+            {actions && <InsightInfo insight={insight} filters={spec.filtersOverride} onChange={onDescribe} />}
+            {actions?.(tools)}
+          </span>
+        }
         title={
           <Link
             to="/project/$teamId/insights/$shortId"
             params={{ teamId: team.id, shortId: insight.short_id }}
             // Or the page would show other numbers than this tile.
-            search={overrides.filtersOverride || overrides.variablesOverride ? { dashboard: overrides } : {}}
+            search={{ dashboard: { ...overrides, id: dashboard.id } }}
             className="hover:underline"
           >
             {name}
@@ -86,11 +155,46 @@ export function InsightTile({ tile, spec, dashboardId, isStoredFor, actions, mov
                 </>
               )
             )}
+            {Object.keys(tile.filters_overrides ?? {}).length > 0 && <span className="ml-auto">Own filters</span>}
           </div>
         }
       >
-        {(height) => <TileResult answer={answer} error={run.error} isStopped={run.isCancelled} onRetry={run.refresh} insight={{ query }} lines={lines} notes={notes} name={name} height={height} timezone={team.timezone} onPick={setActors} />}
+        {(height) => (
+          <ChartExportsSlot value={chart}>
+            <TileResult
+              answer={answer}
+              error={run.error}
+              isStopped={run.isCancelled}
+              onRetry={run.refresh}
+              insight={{ query }}
+              lines={lines}
+              notes={notes}
+              name={name}
+              height={height}
+              timezone={team.timezone}
+              onPick={pick}
+              onZoom={zoom}
+              noteSlot={(at) => (
+                <NotesMark place={at} onNew={(day) => setWriting({ note: null, start: { ...place, day } })} onEdit={(note) => setWriting({ note, start: place })} />
+              )}
+            />
+          </ChartExportsSlot>
+        )}
       </TileFrame>
+      {point && (
+        <ResultMenu
+          key={`${point.x} ${point.y}`}
+          at={point}
+          actors={point.actors}
+          query={query}
+          filters={spec.filtersOverride}
+          isFiltered={resultFilter !== undefined && resultFilter.title === point.actors?.title}
+          onFilter={onResultFilter && ((filter) => onResultFilter(filter && { ...filter, tile: tile.id }))}
+          onPeople={setActors}
+          onClose={() => setPoint(null)}
+        />
+      )}
+      {writing && <NoteDialog {...writing} onClose={() => setWriting(null)} />}
       <PersonsPanel teamId={team.id} actors={actors} onClose={() => setActors(null)} overrides={overrides} />
     </div>
   )
@@ -103,7 +207,7 @@ interface TileResultProps {
   error: Error | null
   isStopped?: boolean
   onRetry?: () => void
-  insight: { query: InsightTileProps['tile']['insight']['query'] }
+  insight: { query: QueryNode }
   name: string
   height: number
   timezone: string
@@ -113,13 +217,16 @@ interface TileResultProps {
   onPick?: ((actors: Actors) => void) | undefined
   legend?: boolean | undefined
   detailed?: boolean | undefined
+  onZoom?: ((from: string, to: string) => void) | undefined
+  /** Draws the marks of annotations, with what can be done with them. */
+  noteSlot?: ((place: NotePlace) => ReactNode) | undefined
 }
 
-export function TileResult({ answer, error, isStopped = false, onRetry, insight, name, height, timezone, lines = NO_LINES, notes, onPick, legend, detailed }: TileResultProps) {
+export function TileResult({ answer, error, isStopped = false, onRetry, insight, name, height, timezone, lines = NO_LINES, notes, onPick, legend, detailed, onZoom, noteSlot }: TileResultProps) {
   const problem = error && explainQueryError(error)
   if (answer) {
     return (
-      <div className="px-2 pb-1">
+      <div className="dashboard-tile-result px-2 pb-1">
         {problem && <Banner tone="warning">Could not refresh: {problem.detail}</Banner>}
         <InsightResult
           query={insight.query}
@@ -134,9 +241,11 @@ export function TileResult({ answer, error, isStopped = false, onRetry, insight,
           toolbar={false}
           lines={lines}
           {...(notes && { notes })}
-          legend={legend}
+          legend={legend ?? (hidesLegend(insight.query) ? false : undefined)}
           detailed={detailed}
           onPick={onPick}
+          onZoom={onZoom}
+          noteSlot={noteSlot}
         />
       </div>
     )
@@ -153,27 +262,52 @@ export function TileResult({ answer, error, isStopped = false, onRetry, insight,
   )
 }
 
+export interface RefreshAll {
+  refreshAll: () => void
+  /** Stops everything that runs, also what is loaded for the first time. */
+  cancel: () => void
+  isRefreshing: boolean
+  /** Of the last "refresh all". */
+  progress: { done: number; total: number } | null
+  /** When the oldest of the shown results was calculated. */
+  lastRefresh: string | null
+}
+
+const AT_ONCE = 4
+
 /** "Refresh all", by hand and every few minutes. The server runs a few at a time and lets the others wait. */
-export function useRefreshAll(teamId: number, specs: readonly QuerySpec[], minutes: number | undefined) {
+export function useRefreshAll(teamId: number, specs: readonly QuerySpec[], minutes: number | undefined): RefreshAll {
   const client = useQueryClient()
   const running = useIsFetching({ queryKey: ['query', teamId] }) + useIsFetching({ queryKey: widgetsKey(teamId) })
-  const isRefreshing = running > 0
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
+  /** Counts up with each round, so that one that was stopped ends. */
+  const round = useRef(0)
   const key = JSON.stringify(specs)
-  const refreshAll = useMemo(() => {
-    const all = JSON.parse(key) as QuerySpec[]
-    return () => {
-      const waiting = [...all]
-      const next = async (): Promise<void> => {
-        const spec = waiting.shift()
-        if (!spec) return
-        await refreshQuery(client, teamId, spec)
-        return next()
-      }
-      for (let at = 0; at < 4; at++) void next()
-      // Those that nobody has seen yet load when they are.
-      void client.invalidateQueries({ queryKey: widgetsKey(teamId) })
+  const all = useMemo(() => JSON.parse(key) as QuerySpec[], [key])
+  const refreshAll = useCallback(() => {
+    const mine = ++round.current
+    const waiting = [...all]
+    let done = 0
+    setProgress({ done, total: all.length })
+    const next = async (): Promise<void> => {
+      const spec = waiting.shift()
+      if (!spec || mine !== round.current) return
+      await refreshQuery(client, teamId, spec)
+      if (mine !== round.current) return
+      done += 1
+      setProgress({ done, total: all.length })
+      return next()
     }
-  }, [client, key, teamId])
+    void Promise.all(Array.from({ length: AT_ONCE }, next)).then(() => mine === round.current && setProgress(null))
+    // Those that nobody has seen yet load when they are.
+    void client.invalidateQueries({ queryKey: widgetsKey(teamId) })
+  }, [client, all, teamId])
+  const cancel = useCallback(() => {
+    round.current += 1
+    setProgress(null)
+    void client.cancelQueries({ queryKey: ['query', teamId] })
+    void client.cancelQueries({ queryKey: widgetsKey(teamId) })
+  }, [client, teamId])
   useEffect(() => {
     if (minutes === undefined || !(minutes >= 1)) return
     const timer = setInterval(() => {
@@ -182,5 +316,6 @@ export function useRefreshAll(teamId: number, specs: readonly QuerySpec[], minut
     }, minutes * 60_000)
     return () => clearInterval(timer)
   }, [minutes, refreshAll])
-  return { refreshAll, isRefreshing }
+  const times = all.flatMap((spec) => cachedAnswer(client, teamId, spec)?.last_refresh ?? [])
+  return { refreshAll, cancel, isRefreshing: running > 0 || progress !== null, progress, lastRefresh: times.toSorted().at(0) ?? null }
 }

@@ -635,6 +635,23 @@ async fn annotations() {
     api.denied("PATCH", &path, json!({"content": "x"})).await;
     assert_eq!(api.call("DELETE", &path, Value::Null).await.0, 204);
     assert_eq!(api.call("GET", &path, Value::Null).await.0, 404);
+    assert_eq!(count("").await, 3);
+    // Undo.
+    api.denied("PATCH", &path, json!({"deleted": false})).await;
+    let (status, back) = api.call("PATCH", &path, json!({"deleted": false})).await;
+    assert_eq!((status, &back["content"]), (200, &json!("New")));
+    // One that was deleted long ago is gone for good with the next one.
+    let id = row["id"].as_i64().unwrap();
+    assert_eq!(api.call("DELETE", &path, Value::Null).await.0, 204);
+    api.sql(&format!(
+        "UPDATE annotations SET deleted_at = now() - interval '2 days' WHERE id = {id}"
+    ))
+    .await;
+    let other = api.get(&format!("annotations?search={mark}")).await["results"][0]["id"].clone();
+    api.call("DELETE", &format!("annotations/{other}"), Value::Null)
+        .await;
+    let (status, _) = api.call("PATCH", &path, json!({"deleted": false})).await;
+    assert_eq!(status, 404);
 }
 
 #[tokio::test]
