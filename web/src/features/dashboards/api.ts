@@ -458,20 +458,6 @@ export const setHomeDashboard = (teamId: number, id: number | null) =>
 export const setProjectDashboard = (teamId: number, id: number | null) =>
   request<Home>('PATCH', projectPath(teamId, 'home/'), { body: { project_dashboard: id } })
 
-export interface SearchHit {
-  type: string
-  result_id: string
-  extra_fields: { name?: string | null; key?: string; type?: number }
-}
-
-export const searchQuery = (teamId: number, text: string) =>
-  queryOptions({
-    queryKey: ['search', teamId, text],
-    queryFn: ({ signal }) =>
-      request<{ results: SearchHit[] }>('GET', projectPath(teamId, 'search/'), { query: { q: text }, signal }),
-    enabled: text !== '',
-  })
-
 /** What a link can show. Insights go by their short id. */
 export type Shareable = { kind: 'dashboards'; id: number } | { kind: 'insights'; id: string }
 

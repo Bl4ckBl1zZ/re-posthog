@@ -6,10 +6,11 @@ import { Button, LinkButton } from '@/components/button'
 import { Field, Input } from '@/components/field'
 import { Popover } from '@/components/popover'
 import { describeFilter, isComplete, PropertyFilterEditor } from '@/components/property-filter'
-import { breakdownsOf, cohortsOf } from '@/components/series/breakdown'
+import { type BreakdownFilter, breakdownsOf, cohortsOf } from '@/components/series/breakdown'
 import { BreakdownPicker } from '@/components/series/breakdown-picker'
 import { Select } from '@/components/select'
 import { VariableInput } from '@/features/sql/variable-input'
+import { propertyLabel } from '@/lib/labels'
 
 import { type DashboardFilters, type QueryVariable, type Tile, variablesQuery, type VariableValues } from './api'
 import { DatesPicker, describeDates } from './dates-picker'
@@ -157,11 +158,14 @@ export function FiltersPicker({ filters, onChange, ...open }: Filters & { open?:
   )
 }
 
+/** As people read them: "Browser" and not "$browser". */
+const namesOf = (filter: BreakdownFilter) => breakdownsOf(filter).map(({ property, type }) => (type === 'hogql' ? String(property) : propertyLabel(String(property), type)))
+
 /** One breakdown for all insights that can have one, in place of their own. */
 export function DashboardBreakdown({ filters, onChange }: Filters) {
   const teamId = useTeamId()
   const value = filters.breakdown_filter ?? {}
-  const properties = breakdownsOf(value).map(({ property }) => property)
+  const properties = namesOf(value)
   const isByCohort = cohortsOf(value).length > 0
   const by = isByCohort ? 'cohorts' : properties.join(', ')
   return (
@@ -212,7 +216,7 @@ function describe(key: string, filters: DashboardFilters): string {
     case 'properties':
       return conditionsOf(filters.properties).map((condition) => describeFilter(condition)).join(', ') || 'none'
     case 'breakdown_filter': {
-      const by = breakdownsOf(filters.breakdown_filter ?? {}).map(({ property }) => property)
+      const by = namesOf(filters.breakdown_filter ?? {})
       return by.length > 0 ? by.join(', ') : cohortsOf(filters.breakdown_filter ?? {}).length > 0 ? 'cohorts' : 'of each insight'
     }
     case 'filterTestAccounts':
