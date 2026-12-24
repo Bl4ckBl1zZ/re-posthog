@@ -57,6 +57,7 @@ export interface Filters {
   /** At least this many. */
   clicks?: number | undefined
   keys?: number | undefined
+  mouse?: number | undefined
   source?: Source | undefined
   /** Text in a console message. */
   console?: string | undefined
@@ -134,6 +135,7 @@ export function readFilters(search: Record<string, unknown>): Filters {
     levels: levels.length > 0 ? levels : undefined,
     clicks: searchNumber(search.clicks),
     keys: searchNumber(search.keys),
+    mouse: searchNumber(search.mouse),
     source: searchOneOf(search.source, SOURCES),
     console: searchText(search.console),
     commented: searchFlag(search.commented) || undefined,

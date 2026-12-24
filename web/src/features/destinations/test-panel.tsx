@@ -9,15 +9,20 @@ import { Field, TextArea } from '@/components/field'
 import { ErrorState, LoadingState } from '@/components/states'
 import { Switch } from '@/components/switch'
 
-import { type DestinationFilters, getSample, type Inputs, type TestEvent, testDestination, type TestResult } from './api'
+import { type DestinationFilters, getSample, type Inputs, type Mapping, type TestEvent, testDestination, type TestResult } from './api'
 import { completeFilters } from './filters'
+
+interface Contents {
+  inputs: Inputs
+  mappings: Mapping[]
+}
 
 interface TestPanelProps {
   id: string | undefined
   templateId: string
   filters: DestinationFilters
   /** What stands in the form, saved or not. `null` if it has mistakes, which are shown then. */
-  read: () => Inputs | null
+  read: () => Contents | null
 }
 
 const show = (event: TestEvent) => JSON.stringify(event, null, 2)
@@ -50,12 +55,12 @@ export function TestPanel({ id, templateId, filters, read }: TestPanelProps) {
     },
   })
   const test = useMutation({
-    mutationFn: ({ inputs, event }: { inputs: Inputs; event: string }) =>
-      testDestination(teamId, { template_id: templateId, inputs, filters: completeFilters(filters), event: readEvent(event), pretend: !isReal, ...(id !== undefined && { id }) }),
+    mutationFn: ({ event, ...contents }: Contents & { event: string }) =>
+      testDestination(teamId, { template_id: templateId, ...contents, filters: completeFilters(filters), event: readEvent(event), pretend: !isReal, ...(id !== undefined && { id }) }),
   })
   const run = () => {
-    const inputs = read()
-    if (inputs && text !== null) test.mutate({ inputs, event: text })
+    const contents = read()
+    if (contents && text !== null) test.mutate({ ...contents, event: text })
   }
   const isOpen = text !== null || sample.isPending || sample.error !== null
   return (

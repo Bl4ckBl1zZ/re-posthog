@@ -14,7 +14,7 @@ The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run
 | 57 search traces | done | Better here, kept. Searches while somebody types, no Enter needed |
 | 58 table of generations | done | |
 | 59 click on an error | done | Shows its traces |
-| 60 click on a tool | partly | Shows its generations, over time, and which tools are used together. The order in which tools are called is not there |
+| 60 click on a tool | done | Shows its generations, over time, which tools are used together, and what comes before and after it. PostHog draws the order as paths; here it is a table |
 | 61 sessions | done | |
 | 62 users of AI | done | |
 | 63 read a trace | done | Spans, thread, timeline, search, copy, save. Of very long traces, what was said is loaded for the first 300 steps |
@@ -38,15 +38,15 @@ The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run
 | 81 delete a destination | done | At once, with "Undo". The server can bring it back for one hour |
 | 82 test a destination | done | With an event that can be changed, and without sending |
 | 83 metrics of a destination | partly | Events that the filters or the trigger options left out are not counted |
-| 84 past deliveries | partly | Filters, chart, bulk and filtered re-run. Inputs and logs of a run are not stored, only its error and facts. A bar is pressed, not a range dragged |
-| 85 filters of a destination | partly | Conditions per event, trigger options, expected volume. No other content per event, and no "until N events" |
+| 84 past deliveries | partly | Filters, chart, bulk and filtered re-run. A bar is pressed or a range dragged. Inputs and logs of a run are not stored, only its error and facts |
+| 85 filters of a destination | done | Conditions per event, trigger options with "Or until" so many events, expected volume, "Mappings" with another content for some events. In PostHog each mapping sends for itself; here the first that fits counts, and an event is sent once |
 | 86 duplicate and history | done | |
 | 87 batch exports | partly | Weekly, time zone, end, filters, compression, encryption, metrics, retry, cancel, backfills. Only events (no persons or sessions), only S3, no tab "Logs" |
 | 88 Slack | not | Needs a Slack app of ours. The address of an incoming webhook stays |
 | 89 revenue definitions | partly | Its old addresses say what to do instead. There is no revenue page |
 | 90 old addresses of missing products | done | One page, `missing/<product>` |
 
-39 entries: 26 done, 6 partly, 7 not. Of the 7, four wait for the owner (64, 65, 75, 77).
+39 entries: 28 done, 4 partly, 7 not. Of the 7, four wait for the owner (64, 65, 75, 77).
 
 ## Asked for by other lanes
 
@@ -71,7 +71,7 @@ Compared by reading the source of PostHog, not side by side in a browser.
 | Page | Still different |
 |---|---|
 | AI dashboard | Fixed boxes. The one that can be changed is a normal dashboard |
-| Traces, generations, users, errors, tools | No order of tools. "Feedback" is a tab of ours |
+| Traces, generations, users, errors, tools | The order of tools is a table. "Feedback" is a tab of ours |
 | Trace | In the panel the tree is beside the step, and above it if somebody makes the panel narrow |
 | Prompts, prompt | - |
 | New destination | Fewer kinds, own signs instead of logos |

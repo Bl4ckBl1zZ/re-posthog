@@ -49,7 +49,7 @@ The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run
 | 41 | Keys in a trace | done | j k, ← →, Esc; fold and unfold all |
 | 42 | Details of a span | done | Attributes, Query, Logs, Operations, Raw; filter and column |
 | 43 | Call tree | done | "Flame graph": equal calls added up, as rows with bars |
-| 44 | Compare two times | partly | Table with changes and states. A row opens the operation; PostHog opens two flame graphs beside each other |
+| 44 | Compare two times | done | Table with changes and states. A row opens two flame graphs beside each other, from three usual traces of each time; the name opens the operation |
 | 45 | Chart of traces | done | Zoom, heatmap with an area, duration distribution when sorted by duration |
 | 46 | Columns of spans | done | Also attributes; order, width; remembered |
 | 47 | Sort traces | done | Header of time and duration, both ways |

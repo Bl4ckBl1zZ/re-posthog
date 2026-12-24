@@ -35,6 +35,12 @@ const ISSUE_EVENTS: readonly (readonly [id: string, label: string])[] = [
 ]
 const isIssueEvent = (id: string | null) => ISSUE_EVENTS.some(([name]) => name === id)
 
+/** Whether something of error tracking is sent. */
+export const hasIssues = ({ events = [] }: DestinationFilters) => events.some(({ id }) => isIssueEvent(id))
+
+/** What a matcher is called. */
+export const nameOf = (id: string | null) => ISSUE_EVENTS.find(([name]) => name === id)?.[1] ?? (id === null ? 'All events' : eventLabel(id))
+
 /** Whether nothing but events of error tracking is sent. */
 export const isOnlyIssues = ({ events = [], actions = [] }: DestinationFilters) =>
   events.length > 0 && actions.length === 0 && events.every(({ id }) => isIssueEvent(id))
@@ -45,8 +51,15 @@ interface FiltersEditorProps {
   onChange: (filters: DestinationFilters) => void
 }
 
-/** Which events are sent. */
-export function FiltersEditor({ teamId, filters, onChange }: FiltersEditorProps) {
+interface MatchersProps extends FiltersEditorProps {
+  /** Name of the list. */
+  label: string
+  /** Without any. */
+  empty: string
+}
+
+/** Events and actions, each with conditions of its own. */
+export function Matchers({ teamId, filters, onChange, label, empty }: MatchersProps) {
   const [adding, setAdding] = useState(false)
   const events = filters.events ?? []
   const actions = filters.actions ?? []
@@ -68,7 +81,7 @@ export function FiltersEditor({ teamId, filters, onChange }: FiltersEditorProps)
         ? []
         : {
             key: `event ${String(event.id)}`,
-            name: event.id === null ? 'All events' : eventLabel(event.id),
+            name: nameOf(event.id),
             note: null,
             properties: event.properties ?? [],
             events: event.id === null ? [] : [event.id],
@@ -87,6 +100,61 @@ export function FiltersEditor({ teamId, filters, onChange }: FiltersEditorProps)
     })),
   ]
   return (
+    <div className="flex flex-col items-start gap-2">
+      <h3 className="font-medium">Match events and actions</h3>
+      {events.length + actions.length === 0 && !adding && <p className="text-muted">{empty}</p>}
+      {chosen.length > 0 && (
+        <ul aria-label={label} className="flex w-full flex-col gap-2">
+          {chosen.map(({ key, ...one }) => (
+            <Matcher key={key} teamId={teamId} {...one} />
+          ))}
+        </ul>
+      )}
+      {adding ? (
+        <div className="w-full max-w-sm">
+          <EventPicker teamId={teamId} value={null} onChange={add} onlyNamed defaultOpen />
+        </div>
+      ) : (
+        <Button size="sm" icon={<Plus size={14} aria-hidden />} onClick={() => setAdding(true)}>
+          Add event matcher
+        </Button>
+      )}
+    </div>
+  )
+}
+
+/** What the server itself says about errors. */
+export function IssueEvents({ filters, onChange, hint }: Omit<FiltersEditorProps, 'teamId'> & { hint?: string }) {
+  const events = filters.events ?? []
+  return (
+    <div role="group" aria-label="From error tracking" className="flex flex-col gap-2">
+      <h3 className="font-medium">From error tracking</h3>
+      {ISSUE_EVENTS.map(([id, label]) => (
+        <Checkbox
+          key={id}
+          label={label}
+          checked={events.some((event) => event.id === id)}
+          onChange={(checked) =>
+            onChange({
+              ...filters,
+              events: checked ? [...events, { id, name: id, type: 'events' }] : events.filter((event) => event.id !== id),
+            })
+          }
+        />
+      ))}
+      {hint !== undefined && <p className="text-xs text-muted">{hint}</p>}
+    </div>
+  )
+}
+
+/** Conditions that count for all events and actions. */
+export function Conditions({ teamId, filters, onChange }: FiltersEditorProps) {
+  return <FilterBar teamId={teamId} groups={GROUPS} filters={filters.properties ?? []} onChange={(properties) => onChange({ ...filters, properties })} />
+}
+
+/** Which events are sent. */
+export function FiltersEditor({ teamId, filters, onChange }: FiltersEditorProps) {
+  return (
     <div className="flex flex-col gap-4">
       <Switch
         label="Leave out internal and test users"
@@ -94,51 +162,12 @@ export function FiltersEditor({ teamId, filters, onChange }: FiltersEditorProps)
         checked={filters.filter_test_accounts ?? false}
         onChange={(checked) => onChange({ ...filters, filter_test_accounts: checked })}
       />
-      <div className="flex flex-col items-start gap-2">
-        <h3 className="font-medium">Match events and actions</h3>
-        {events.length + actions.length === 0 && !adding && <p className="text-muted">Every event is sent. Pick some to send only those.</p>}
-        {chosen.length > 0 && (
-          <ul aria-label="Events that are sent" className="flex w-full flex-col gap-2">
-            {chosen.map(({ key, ...one }) => (
-              <Matcher key={key} teamId={teamId} {...one} />
-            ))}
-          </ul>
-        )}
-        {adding ? (
-          <div className="w-full max-w-sm">
-            <EventPicker teamId={teamId} value={null} onChange={add} onlyNamed defaultOpen />
-          </div>
-        ) : (
-          <Button size="sm" icon={<Plus size={14} aria-hidden />} onClick={() => setAdding(true)}>
-            Add event matcher
-          </Button>
-        )}
-      </div>
-      <div role="group" aria-label="From error tracking" className="flex flex-col gap-2">
-        <h3 className="font-medium">From error tracking</h3>
-        {ISSUE_EVENTS.map(([id, label]) => (
-          <Checkbox
-            key={id}
-            label={label}
-            checked={events.some((event) => event.id === id)}
-            onChange={(checked) =>
-              onChange({
-                ...filters,
-                events: checked
-                  ? [...events, { id, name: id, type: 'events' }]
-                  : events.filter((event) => event.id !== id),
-              })
-            }
-          />
-        ))}
-        <p className="text-xs text-muted">
-          Sent only if ticked here. They have no person, so conditions on persons do not match them.
-        </p>
-      </div>
+      <Matchers teamId={teamId} filters={filters} onChange={onChange} label="Events that are sent" empty="Every event is sent. Pick some to send only those." />
+      <IssueEvents filters={filters} onChange={onChange} hint="Sent only if ticked here. They have no person, so conditions on persons do not match them." />
       <div className="flex flex-col gap-2">
         <h3 className="font-medium">Filters</h3>
         <p className="text-muted">Only events that fit all of these are sent.</p>
-        <FilterBar teamId={teamId} groups={GROUPS} filters={filters.properties ?? []} onChange={(properties) => onChange({ ...filters, properties })} />
+        <Conditions teamId={teamId} filters={filters} onChange={onChange} />
         {usesPersons(filters) && (
           <Banner tone="warning">Persons are looked at as they were when the event came. What changes later counts only for later events.</Banner>
         )}

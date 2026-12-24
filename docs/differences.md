@@ -95,7 +95,7 @@ These are others:
 | Insights cannot use tables of a data warehouse | No data warehouse | Such a series is an error | Send the data as events |
 | Shared pages do not draw the limits of alerts | Visitors may not read alerts | The chart without the lines | A goal line at the limit |
 | The choice to leave out test users is remembered for insights only | Each list has it in its address | A list starts with what the project says, or without | "Enable this filter on all new insights" (Settings, Customization) |
-| SQL insights: horizontal bars have no goal lines and no form of dates, and several columns are bars below each other. Bars with a colour for each category ignore the settings of the axes. A pie puts more than eight parts together | Rarely used | Our own looks in these places. The settings are kept | - |
+| SQL insights: bars with a colour for each category ignore the settings of the axes | Rarely used | Our own looks in this place. The settings are kept | - |
 | In the SQL editor, "back" in the browser leaves the page and does not undo a change of the text. The name of a saved insight is stored at once, and "Save as" offers only an insight | Simple. Saved views and endpoints belong to a data warehouse | PostHog waits with the name for "Update insight" | Undo with Ctrl+Z |
 | The colour of a single number does not follow its direction | Rarely used | One colour. The page of the insight names it, and the setting is kept | - |
 | Funnels show what goes with success or failure | PostHog has taken this view away and gives SQL for it. Ours follows the rules of that SQL, but for people who entered more than once it takes the attempt that the funnel reports | One view more. What you leave out there is kept in your browser: PostHog's old setting (`correlation_config`) has no use any more and is not copied | - |
@@ -136,6 +136,7 @@ These are others:
 | Destinations: webhook, HTTP request, Slack, Discord, Teams, Mattermost, Telegram, ntfy and e-mail | Others need their own logins and programs | No ready template for CRMs, ads or data stores | "HTTP request" with a template |
 | Slack and Teams are the address of an incoming webhook, for destinations, alerts and subscriptions | There is no app of ours that a project could be connected to | No list of channels. Copied ones for Slack are off until somebody enters the address | [migration.md](migration.md#do-these-things-by-hand-after-the-move) |
 | No Hog programs in destinations, and no filters by SQL, group, session or element | Not built | An error when saving; copied ones are left out and listed | Filter by event or person, and compute in the receiver |
+| Mappings of a destination: the first that fits gives the content, and an event is sent once | Nobody gets the same event twice by mistake | In PostHog each mapping sends for itself | Two destinations |
 | Destinations do not send an event with millions of small values (over 96 MB of memory for its properties, person and groups) | It could end the server | The delivery is "skipped" and says why. Usual large events, up to 12 MB of texts or stacks, are sent. In a template, `jsonParse` refuses text with over 32 MB of values with a message | Fewer values in one event |
 | The log of a destination has the error of a delivery and its facts, not its content. What the filters or trigger options left out is not counted | It would store each event again | No "filtered" in the numbers, and no input next to a delivery | "Test" shows a whole request |
 | A deleted destination or export keeps its secrets, encrypted, for up to one hour | So that "Undo" works | It works at once after "Undo" | - |
@@ -158,7 +159,7 @@ These are others:
 | No bundles of Java and Kotlin sources | Not built | Class, method and line are readable with the ProGuard mapping, but no lines of code are next to them | - |
 | `posthog-cli login` does not work | It needs a login page for programs, which is not built | The browser shows "not found" | Set `POSTHOG_CLI_HOST`, `POSTHOG_CLI_PROJECT_ID` and `POSTHOG_CLI_API_KEY` |
 | `TracesQuery`, `TraceQuery` and `SessionQuery`: if the prompts and answers of all traces asked for need more than 1 GB of memory, the events come without them | A small server | `$ai_texts_left_out` is true in their properties, and `inputState` and `outputState` can be missing. Costs, tokens, names and errors are all there | Fewer traces at once (`limit`), or the event itself, on the page of the trace |
-| AI observability: no evaluations, data sets, clusters, playground, sentiment and reviews, and not the order in which tools are called | Not built | Their addresses lead to a page that says what to use instead | [ai.md](ai.md) |
+| AI observability: no evaluations, data sets, clusters, playground, sentiment and reviews. The order in which tools are called is a table, not drawn as paths | Not built | Their addresses lead to a page that says what to use instead | [ai.md](ai.md) |
 | `$ai_` costs come from a price list in the program | No download | New models have no cost until an update | Send `$ai_input_token_price` |
 | The MCP server has no sessions, so no `switch-project`. An MCP client that runs inside of a browser cannot connect | Simpler. No other site may send requests with the token of a person | Each tool takes a `project_id`, and the page for signing in asks for the project | - |
 | 35 tools of PostHog's MCP server are not here though we have the product, or nearly | Not built | An assistant is told that the tool does not exist | [The list](compat/mcp.md), or `execute-sql` |
@@ -170,13 +171,12 @@ These are others:
 | `trace_id` and `span_id` of logs in SQL are upper-case hex, and not Base64 | The same as on the pages | Copied queries with such an id find nothing | Write the id in hex |
 | Patterns of logs are made when somebody looks | Not built as a job | From 10,000 logs on the numbers are estimates | - |
 | A sampling rule chooses by the id of the row if a log has no trace | PostHog chooses by chance | While both run, they keep different logs, and `migrate verify --logs` warns | - |
-| Two times of traces are compared as a table, without flame graphs beside each other | Not built | A row opens the operation | - |
 | Quick filters are on dashboards and the list of errors, not on logs | Logs have saved views | Those for logs are copied and stay unused | A saved view |
 | A shared link that needs a password and has none lets in nobody | What was protected must not become open | The page says so. The link opens to everyone only when somebody switches the password off | Add a password |
 | Widgets on dashboards for metrics, notebooks, support tickets and canvas apps show no content | Those products do not exist here | The name of the widget and that it cannot be shown. Its settings are kept | - |
 | A widget with a setting that does not exist here shows no list. Such are the error status `archived` and `pending_release`, issues of a role, experiments with frozen exposure, and some parts of saved recording filters | A list without its filter would be wrong | The widget names the setting | "Edit settings" can remove it |
 | A widget whose saved filter or view does not exist says so | PostHog then shows everything, and nobody notices | No list | Open the page of the product |
-| Text tiles are written as Markdown, with a preview beside it | Simple | Not one box that shows the formatting. Buttons and keys put the signs in | - |
+| Text tiles are stored as Markdown | Simple | The box shows the text as it will look, and the signs where the cursor is | - |
 | A click on a result filters the dashboard by it only if it is a value of a property | No simple condition stands for a cohort, a range of numbers or a cleaned address | "Filter by this" is missing there | The filters of the dashboard |
 | The picture of a tile can be seen by whoever knows its address, as in PostHog | Public dashboards show it | The address is long and random | No pictures that nobody else may see |
 | Deleting a folder of the sidebar keeps what is in it | Safer | The things are still in their lists | Delete them there |
@@ -195,7 +195,7 @@ These are others:
 | No "read-only MCP" | What MCP may do depends on its key | `migrate check` stops if it was on | A key with scopes that only read |
 | Whoever connects an app by signing in gives it an own token for the chosen rights and projects. Signing in with a client secret does not exist | OAuth 2.1 with public clients only | A new password disconnects all apps, and so does an old token that somebody uses again | Settings, Connected apps, or a personal API key: [oauth.md](oauth.md) |
 | A key sees the names of things in recents, stars and folders only with the scope for their kind | Else a narrow key would list the names of everything | Fewer rows than in the app | A key with these scopes |
-| The activity log has no file for Excel and cannot be sent to a destination. Nobody is told of exposed keys | Not built | CSV only | - |
+| The activity log cannot be sent to a destination. Nobody is told of exposed keys | Not built | CSV and Excel | - |
 | Some settings of products are missing: data attributes of autocapture, bots of your own, time of recalculation and smallest effect of experiments, required tags and a question before a change of flags, usual look of surveys | Nothing here would use them, and a switch without effect misleads | They are missing | - |
 | Comments were not copied from PostHog | They came with v0.2.0, after the move | Discussions start empty | - |
 | Sessions end after 14 days without use, and after 90 days in any case | One rule for all | `migrate check` warns if an organisation had a shorter time | - |

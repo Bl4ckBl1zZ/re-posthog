@@ -123,16 +123,40 @@ test('members read why they cannot make a key', async () => {
   expect(button.getAttribute('aria-disabled')).toBe('true')
 })
 
-test('keys of the project have no expiry and few scopes', async () => {
+test('keys of the project have few scopes, an end, and say who made them', async () => {
   const { user, world } = renderApp(settings('server-keys'))
   await user.click(await screen.findByRole('button', { name: 'Create project secret API key' }))
   const dialog = within(await screen.findByRole('dialog'))
-  expect(dialog.queryByRole('combobox', { name: 'Expiration' })).toBeNull()
   const persons = within(dialog.getByRole('radiogroup', { name: 'Access to Persons' }))
   expect(persons.getByRole('radio', { name: 'Read' }).getAttribute('aria-disabled')).toBe('true')
   await user.type(dialog.getByLabelText('Label'), 'Backend')
   await pick(user, 'Preset', 'Local feature flag evaluation')
+  await pick(user, 'Expiration', '90 days')
   await user.click(dialog.getByRole('button', { name: 'Create key' }))
   await screen.findByText(/phs_example_value_shown_once/)
-  expect(sent(world, 'POST', '/api/environments/1/project_secret_api_keys/')).toEqual([{ label: 'Backend', scopes: ['feature_flag:read'] }])
+  expect(sent(world, 'POST', '/api/environments/1/project_secret_api_keys/')).toEqual([{ label: 'Backend', scopes: ['feature_flag:read'], expires_at: expect.any(String) }])
+  await user.click(screen.getByRole('button', { name: 'I have copied it' }))
+  const row = (await screen.findByRole('button', { name: 'Backend' })).closest('tr') as HTMLElement
+  expect(within(row).getByText('Active')).toBeTruthy()
+  expect(within(row).getByTitle(world.user.name)).toBeTruthy()
+  // A new value, and a new end before it.
+  await user.click(within(row).getByRole('button', { name: 'Actions for Backend' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Roll' }))
+  await pick(user, 'New key expires', 'Never')
+  await user.click(screen.getByRole('button', { name: 'Roll' }))
+  await screen.findByText(/value_shown_once/)
+  const changed = world.requests.filter(({ method, path }) => method !== 'GET' && /project_secret_api_keys\/.+/.test(path))
+  expect(changed.map(({ method, body }) => [method, body])).toMatchObject([['PATCH', { expires_at: null }], ['POST', {}]])
+})
+
+test('a key of the project that has ended says so', async () => {
+  renderApp(settings('server-keys'), (world) => {
+    world.intercept = ({ method, path }) =>
+      method === 'GET' && path.endsWith('/project_secret_api_keys/')
+        ? Response.json([
+            { id: 'k9', label: 'Old server', mask_value: 'phs_...z1', scopes: ['feature_flag:read'], created_at: '2026-01-01T00:00:00Z', last_used_at: null, expires_at: '2026-02-01T00:00:00Z', created_by: null, last_rolled_at: null },
+          ])
+        : undefined
+  })
+  expect(await screen.findByText('Expired')).toBeTruthy()
 })

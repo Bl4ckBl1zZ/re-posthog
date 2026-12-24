@@ -1,7 +1,7 @@
 import { fail, type MockFeature } from '@/testing/mock'
 import { mockState } from '@/testing/state'
 
-import type { ArchivedPrompt, ErrorUse, EventDetail, EventRow, Overview, Preview, Prompt, PromptDetail, Session, ToolUse, Trace, TraceEvent, UserUse } from './api'
+import type { ArchivedPrompt, ErrorUse, EventDetail, EventRow, Overview, Preview, Prompt, PromptDetail, Session, ToolStep, ToolUse, Trace, TraceEvent, UserUse } from './api'
 
 const DAYS = ['2026-12-16', '2026-12-17', '2026-12-18', '2026-12-20', '2026-12-21', '2026-12-22']
 
@@ -45,6 +45,14 @@ const errors: ErrorUse[] = [
 const tools: ToolUse[] = [
   { tool: 'search_orders', calls: 120, results: 110, failures: 11, traces: 88, users: 30, sessions: 61, alone: 0.75, days: 6, ...SEEN },
   { tool: 'send_mail', calls: 14, results: 0, failures: 0, traces: 14, users: 9, sessions: 12, alone: 0, days: 4, ...SEEN },
+]
+
+const toolSteps: ToolStep[] = [
+  { before: null, after: 'search_orders', count: 80, traces: 80 },
+  { before: 'search_orders', after: 'send_mail', count: 14, traces: 14 },
+  { before: 'send_mail', after: null, count: 14, traces: 14 },
+  { before: 'search_orders', after: null, count: 66, traces: 66 },
+  { before: null, after: 'read_page', count: 9, traces: 5 },
 ]
 
 const sessions: Session[] = [
@@ -162,6 +170,10 @@ export const mock: MockFeature = (world) => {
     'GET /api/projects/:team/ai/overview/': () => overview,
     'GET /api/projects/:team/ai/users/': ({ query }) => page(users, query),
     'GET /api/projects/:team/ai/errors/': ({ query }) => page(errors, query),
+    'GET /api/projects/:team/ai/tools/order/': ({ query }) => {
+      const tool = query.get('tool')
+      return page(toolSteps.filter(({ before, after }) => tool === null || before === tool || after === tool), query)
+    },
     'GET /api/projects/:team/ai/tools/': ({ query }) => page(tools, query),
     'GET /api/projects/:team/ai/previews/': ({ query }) => {
       const ids = JSON.parse(query.get('traces') ?? query.get('events') ?? '[]') as string[]

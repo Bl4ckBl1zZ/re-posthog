@@ -342,3 +342,24 @@ test('leaves out test users if the project says so, until somebody wants to see 
   await user.click(leaveOut)
   await waitFor(() => expect(asked()).not.toContain('filter_test_accounts'))
 })
+
+test('says which tool came after which, of all and around one', async () => {
+  const { user, world } = renderApp('/project/1/ai?view=tools')
+  await user.click(await screen.findByRole('button', { name: 'Order of tools' }))
+  const all = within(await screen.findByRole('dialog', { name: 'Order of tools' }))
+  expect(await all.findByText('read_page')).toBeTruthy()
+  await user.click(all.getByRole('button', { name: 'Traces' }))
+  const last = () => world.requests.filter(({ path }) => path.endsWith('/ai/tools/order/')).at(-1)?.query ?? ''
+  await waitFor(() => expect(last()).toContain('sort=traces'))
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  const row = (await screen.findByRole('button', { name: 'send_mail' })).closest('tr') as HTMLElement
+  await user.click(within(row).getByRole('button', { name: 'More' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Show what comes before and after' }))
+  const one = within(await screen.findByRole('dialog', { name: 'Before and after send_mail' }))
+  expect(await one.findByText('search_orders')).toBeTruthy()
+  expect(one.getByText('End of the trace')).toBeTruthy()
+  expect(one.queryByText('read_page')).toBeNull()
+  expect(last()).toContain('tool=send_mail')
+})

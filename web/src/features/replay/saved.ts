@@ -88,6 +88,7 @@ function partOf(leaf: Fields): Part | null {
       const least = operator === 'gt' ? count + 1 : count
       if (key === 'click_count') return { search: { clicks: least } }
       if (key === 'keypress_count') return { search: { keys: least } }
+      if (key === 'mouse_activity_count') return { search: { mouse: least } }
     }
     return null
   }

@@ -223,7 +223,7 @@ export const mock: MockFeature = (world) => {
     },
     'GET /api/environments/:team/project_secret_api_keys/': ({ params }) => serverKeys.get(params.team) ?? [],
     'POST /api/environments/:team/project_secret_api_keys/': ({ params, body }) => {
-      const key = createKey(body, 'phs')
+      const key = { ...createKey(body, 'phs'), created_by: { ...me(), picture: null }, last_rolled_at: null }
       serverKeys.set(params.team, [...(serverKeys.get(params.team) ?? []), stored(key)])
       return key
     },
@@ -231,7 +231,11 @@ export const mock: MockFeature = (world) => {
       serverKeys.set(params.team, (serverKeys.get(params.team) ?? []).filter(({ id }) => id !== params.id))
     },
     'PATCH /api/environments/:team/project_secret_api_keys/:id/': ({ params, body }) => changeKey(serverKeys.get(params.team) ?? [], params.id, body),
-    'POST /api/environments/:team/project_secret_api_keys/:id/roll/': ({ params }) => rollKey(serverKeys.get(params.team) ?? [], params.id, 'phs'),
+    'POST /api/environments/:team/project_secret_api_keys/:id/roll/': ({ params }) => {
+      const keys = serverKeys.get(params.team) ?? []
+      changeKey(keys, params.id, { last_rolled_at: new Date().toISOString() })
+      return rollKey(keys, params.id, 'phs')
+    },
     // The names and how many of each arrived.
     'POST /api/projects/:team/event_filter/try/': ({ body }) => {
       const events = [

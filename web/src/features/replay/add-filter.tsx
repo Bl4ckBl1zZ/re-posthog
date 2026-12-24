@@ -12,9 +12,6 @@ import { addFilters, type Filters } from './filters'
 /** What has no value yet, and so cannot be asked for. */
 type Open = { key: string; filter: PropertyFilter }
 
-/** A fact of a recording that the list cannot be asked for. */
-const NOT_HERE = 'mouse_activity_count'
-
 /** What was picked, as filters that count at once, or as one that still needs a value. */
 export function fromItem(item: TaxonomicItem): { filters: Partial<Filters> } | { open: PropertyFilter } | null {
   const { group, name, value } = item
@@ -44,6 +41,8 @@ function ofRecording(name: string): ReturnType<typeof fromItem> {
       return { filters: { clicks: 1 } }
     case 'keypress_count':
       return { filters: { keys: 1 } }
+    case 'mouse_activity_count':
+      return { filters: { mouse: 1 } }
     case 'snapshot_source':
       return { filters: { source: 'mobile' } }
     default:
@@ -106,7 +105,6 @@ export function AddFilter({ filters, onChange }: AddFilterProps) {
         'elements',
         'sql',
       ]}
-      accept={(item) => !(item.group === 'recordings' && item.value === NOT_HERE)}
       placeholder="Search for events, people, pages…"
       onPick={(item) => {
         const picked = fromItem(item)

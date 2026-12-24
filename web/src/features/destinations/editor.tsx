@@ -14,6 +14,7 @@ import { UnsavedGuard } from '@/components/unsaved-guard'
 import { createDestination, type Destination, destinationKeys, destinationQuery, type DestinationFilters, type Template, updateDestination } from './api'
 import { completeFilters, FiltersEditor, isOnlyIssues } from './filters'
 import { findMistakes, InputFields, swapDefaults, toInputs, toTexts } from './inputs'
+import { draftsOf, findMappingMistakes, MappingsEditor, toMappings } from './mappings'
 import { TestPanel } from './test-panel'
 import { TriggerOptions } from './trigger-options'
 import { Volume } from './volume'
@@ -25,6 +26,7 @@ const draftOf = (template: Template, saved: Destination | null, filters: Destina
     texts: !saved && isOnlyIssues(filters) ? swapDefaults(template.inputs, texts, true) : texts,
     filters: saved?.filters ?? filters,
     masking: saved?.masking ?? null,
+    mappings: draftsOf(template.inputs, saved?.mappings ?? []),
   }
 }
 type Draft = ReturnType<typeof draftOf>
@@ -59,12 +61,16 @@ export function Editor({ template, saved, about, filters: first, toggle }: Edito
   }
   const isDirty = JSON.stringify(draft) !== JSON.stringify(start)
   const mistakes = findMistakes(template.inputs, draft.texts)
-  const hasMistakes = Object.keys(mistakes).length > 0
-  const readInputs = () => toInputs(template.inputs, draft.texts, saved?.inputs ?? null)
+  const wrongMappings = findMappingMistakes(template.inputs, draft.mappings)
+  const hasMistakes = Object.keys(mistakes).length + Object.keys(wrongMappings).length > 0
+  const readContents = () => ({
+    inputs: toInputs(template.inputs, draft.texts, saved?.inputs ?? null),
+    mappings: toMappings(template.inputs, draft.mappings),
+  })
 
   const save = useMutation({
     mutationFn: () => {
-      const body = { inputs: readInputs(), filters: completeFilters(draft.filters), masking: draft.masking }
+      const body = { ...readContents(), filters: completeFilters(draft.filters), masking: draft.masking }
       return saved
         ? updateDestination(teamId, saved.id, body)
         : createDestination(teamId, { ...body, name: about?.name ?? template.name, description: about?.description ?? '', template_id: template.id, enabled })
@@ -124,6 +130,15 @@ export function Editor({ template, saved, about, filters: first, toggle }: Edito
                 <TemplateHelp />
               </div>
             </Panel>
+            <MappingsEditor
+              teamId={teamId}
+              fields={template.inputs}
+              texts={draft.texts}
+              mappings={draft.mappings}
+              filters={draft.filters}
+              mistakes={showMistakes ? wrongMappings : {}}
+              onChange={(mappings) => edit({ mappings })}
+            />
             <TestPanel
               id={saved?.id}
               templateId={template.id}
@@ -132,7 +147,7 @@ export function Editor({ template, saved, about, filters: first, toggle }: Edito
                 setShowMistakes(hasMistakes)
                 // Boxes that must not be empty say so themselves.
                 const isComplete = box.current?.querySelector('form')?.reportValidity() ?? true
-                return hasMistakes || !isComplete ? null : readInputs()
+                return hasMistakes || !isComplete ? null : readContents()
               }}
             />
           </div>

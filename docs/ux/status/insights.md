@@ -78,9 +78,9 @@ The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run
 | 78, pages | done | 30 each, in the address |
 | 79, keys | done | Ctrl+Alt+N, Ctrl+Alt+1 to 7, `e` to edit, save, refresh. The others are by `shell`, where SQL is `s q` and not `s q l` |
 | 91, edit an SQL insight | done | Leads to the full editor |
-| 95, looks of SQL charts | partly | The SQL page uses the looks of the charts. Goal lines and forms of dates do not work on horizontal bars |
+| 95, looks of SQL charts | done | The SQL page uses the looks of the charts, also goal lines and forms of dates on horizontal bars |
 
-Of entries 1 to 79, 10 belong to `parts`. Of the other 69, all are done, 32 by `parts`. 91 is done, 95 is partly done.
+Of entries 1 to 79, 10 belong to `parts`. Of the other 69, all are done, 32 by `parts`. 91 and 95 are done.
 
 ## Compared with PostHog's layout
 

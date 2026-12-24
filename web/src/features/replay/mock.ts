@@ -293,6 +293,7 @@ export const mock: MockFeature = (world) => {
             (query.get('distinct_id') ?? item.distinct_id) === item.distinct_id &&
             item.click_count >= number('click_count_min', 0) &&
             item.keypress_count >= number('keypress_count_min', 0) &&
+            item.mouse_activity_count >= number('mouse_activity_count_min', 0) &&
             (query.get('commented') !== 'true' || commented().includes(item.id)) &&
             (!query.has('comment_text') || commented(query.get('comment_text') ?? '').includes(item.id)) &&
             !(query.get('hide_viewed') === 'mine' && item.viewed) &&

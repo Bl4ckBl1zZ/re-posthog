@@ -222,6 +222,8 @@ test('saved filters of old and new kinds', () => {
   // One of them is enough.
   const either = { type: 'OR', values: [{ type: 'events', id: 'paid' }, { type: 'recording', key: 'click_count', operator: 'gt', value: 3 }] }
   expect(read({ filter_group: either })).toMatchObject({ search: { match: 'any', events: ['paid'], clicks: 4 }, missing: [] })
+  const moved = { type: 'recording', key: 'mouse_activity_count', operator: 'gte', value: 40 }
+  expect(read({ filter_group: moved })).toMatchObject({ search: { mouse: 40 }, missing: [] })
   // But not as a part of others.
   const inside = { type: 'AND', values: [{ type: 'events', id: 'left' }, either] }
   expect(read({ filter_group: inside })?.missing).toEqual(['event paid or recording click_count'])

@@ -39,7 +39,18 @@ export interface Masking {
   by: 'all' | 'person' | 'person_event'
   /** `null`: once in a day in UTC. */
   seconds: number | null
+  /** After so many events the next one is sent, also before the time is over. */
+  events?: number | null
 }
+
+/** Another content for some of the events. The first that fits counts. */
+export interface Mapping {
+  filters: DestinationFilters
+  /** Those that are missing are the same as for all events. Never an address or a secret. */
+  inputs: Inputs
+}
+
+export const MAX_MAPPINGS = 20
 
 export interface Author {
   id: number
@@ -63,6 +74,7 @@ export interface Destination {
   filters: DestinationFilters
   /** `null`: every event is sent. */
   masking: Masking | null
+  mappings: Mapping[]
   enabled: boolean
   disabled_reason: string | null
   /** Why one that was moved from PostHog is off, and what to do. */
@@ -77,7 +89,7 @@ export interface Destination {
   last_week?: DayCount[]
 }
 
-export type DestinationInput = Pick<Destination, 'name' | 'description' | 'template_id' | 'inputs' | 'filters' | 'masking'>
+export type DestinationInput = Pick<Destination, 'name' | 'description' | 'template_id' | 'inputs' | 'filters' | 'masking'> & Partial<Pick<Destination, 'mappings'>>
 
 /** An event as a person can change it for a test. */
 export interface TestEvent {
@@ -309,7 +321,7 @@ export const metricsQuery = (teamId: number, id: string, range: MetricRange) =>
 
 export const testDestination = (
   teamId: number,
-  body: Pick<DestinationInput, 'template_id' | 'inputs' | 'filters'> & { id?: string; event?: TestEvent; pretend?: boolean },
+  body: Pick<DestinationInput, 'template_id' | 'inputs' | 'filters' | 'mappings'> & { id?: string; event?: TestEvent; pretend?: boolean },
 ) => request<TestResult>('POST', projectPath(teamId, 'destinations/test'), { body })
 
 export const getDeliveries = (teamId: number, id: string, filters: DeliveryFilters, before: number | null, signal: AbortSignal) =>

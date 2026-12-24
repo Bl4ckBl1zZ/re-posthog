@@ -221,6 +221,17 @@ interface Lists {
   users: UserUse
   errors: ErrorUse
   tools: ToolUse
+  'tools/order': ToolStep
+}
+
+/** One tool right after another in a trace. */
+export interface ToolStep {
+  /** Null: the start of the trace. */
+  before: string | null
+  /** Null: the end of the trace. */
+  after: string | null
+  count: number
+  traces: number
 }
 
 /** The server gives no more than this, so that nobody pages through millions. */

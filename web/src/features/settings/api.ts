@@ -154,9 +154,12 @@ export interface ApiKey {
   scopes: string[]
   created_at: string
   last_used_at?: string | null
+  expires_at?: string | null
+  /** The next two are only there for keys of a project. Null: made before this was kept, or by somebody who has left. */
+  created_by?: { uuid: string; name: string; email: string; picture: string | null } | null
+  last_rolled_at?: string | null
   /** The rest is only there for personal keys. */
   description?: string
-  expires_at?: string | null
   /** Environments. Null: all that the person can open. */
   scoped_teams?: number[] | null
   scoped_organizations?: string[] | null
@@ -193,7 +196,11 @@ export const listServerKeys = (teamId: number, signal: AbortSignal) => request<A
 export const createServerKey = (teamId: number, body: KeyValues) => request<ApiKey>('POST', serverKeys(teamId), { body })
 export const updateServerKey = (teamId: number, id: string, body: Partial<KeyValues>) =>
   request<ApiKey>('PATCH', serverKeys(teamId, `${id}/`), { body })
-export const rollServerKey = (teamId: number, id: string) => request<ApiKey>('POST', serverKeys(teamId, `${id}/roll/`))
+export const rollServerKey = async (teamId: number, id: string, expires_at?: string | null) => {
+  // As for personal keys: a new value does not change when the key ends.
+  if (expires_at !== undefined) await updateServerKey(teamId, id, { expires_at })
+  return request<ApiKey>('POST', serverKeys(teamId, `${id}/roll/`))
+}
 export const deleteServerKey = (teamId: number, id: string) => request<void>('DELETE', serverKeys(teamId, `${id}/`))
 
 // --- Organisation --------------------------------------------------------------------

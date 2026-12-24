@@ -47,9 +47,12 @@ export function describeLength(filters: Filters): string {
 
 const without = <Item,>(list: readonly Item[], index: number) => (list.length > 1 ? list.toSpliced(index, 1) : undefined)
 
+const atLeast = (name: 'clicks' | 'keys' | 'mouse', least: number | undefined): Partial<Filters> =>
+  name === 'clicks' ? { clicks: least } : name === 'keys' ? { keys: least } : { mouse: least }
+
 /** Each filter that is set, besides the dates. */
 export function chipsOf(filters: Filters, names: { person?: string | undefined } = {}): Chip[] {
-  const { min, max, person, distinct_id, events = [], event_filters = [], properties = [], errors, levels, console, commented, comment, clicks, keys, source, url } = filters
+  const { min, max, person, distinct_id, events = [], event_filters = [], properties = [], errors, levels, console, commented, comment, clicks, keys, mouse, source, url } = filters
   const chips: Chip[] = []
   if (min !== undefined || max !== undefined) {
     chips.push({
@@ -162,13 +165,14 @@ export function chipsOf(filters: Filters, names: { person?: string | undefined }
   for (const [name, value, label] of [
     ['clicks', clicks, 'clicks'],
     ['keys', keys, 'keys'],
+    ['mouse', mouse, 'mouse events'],
   ] as const) {
     if (value === undefined) continue
     chips.push({
       key: name,
       icon: <Hash {...icon} />,
       text: `At least ${value} ${label}`,
-      remove: name === 'clicks' ? { clicks: undefined } : { keys: undefined },
+      remove: atLeast(name, undefined),
       editor: (change) => (
         <TextEditor
           type="number"
@@ -176,7 +180,7 @@ export function chipsOf(filters: Filters, names: { person?: string | undefined }
           value={String(value)}
           onChange={(next) => {
             const least = next === undefined ? undefined : Math.max(0, Math.round(Number(next)) || 0)
-            change(name === 'clicks' ? { clicks: least } : { keys: least })
+            change(atLeast(name, least))
           }}
         />
       ),
