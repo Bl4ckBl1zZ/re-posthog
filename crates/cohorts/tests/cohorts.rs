@@ -823,6 +823,193 @@ async fn shows_the_events_that_an_action_would_match() {
     let none = json!({"steps": [{"event": "nobody does this"}]});
     let none = api.ok("POST", "actions/preview", none).await;
     assert_eq!(none, json!({"count": 0, "results": []}));
+    // Less far back, and more or fewer rows.
+    let last = json!({"steps": [{"event": null}], "hours": 1, "limit": 1});
+    let last = api.ok("POST", "actions/preview", last).await;
+    assert!(last["count"].as_i64().unwrap() <= total);
+    assert!(last["results"].as_array().unwrap().len() <= 1);
+    for wrong in [json!({"hours": 0}), json!({"hours": 169}), json!({"limit": 101})] {
+        let mut body = json!({"steps": [{"event": null}]});
+        body.as_object_mut()
+            .unwrap()
+            .extend(wrong.as_object().unwrap().clone());
+        api.refused("POST", "actions/preview", body).await;
+    }
+}
+
+#[tokio::test]
+async fn shows_what_uses_an_action() {
+    let api = Api::new().await;
+    let action = json!({"name": "Buys", "steps": [{"event": "buy"}]});
+    let id = api.ok("POST", "actions", action).await["id"].clone();
+    let other = json!({"name": "Views", "steps": [{"event": "view"}]});
+    let other = api.ok("POST", "actions", other).await["id"].clone();
+    let path = format!("actions/{id}/references");
+    assert_eq!(api.get(&path).await, json!({"results": []}));
+    let series = |actions: &[&Value]| {
+        let series = actions.iter();
+        let series = series.map(|id| json!({"kind": "ActionsNode", "id": id}));
+        json!({"kind": "InsightVizNode", "source": {"kind": "TrendsQuery",
+            "series": series.collect::<Vec<_>>()}})
+    };
+    // Its id at something else must not count.
+    let mixed = json!({"source": {"series": [{"kind": "ActionsNode", "id": other},
+        {"kind": "EventsNode", "event": "x", "id": id}]}});
+    let sql = |id: &Value| {
+        let query = format!("SELECT count() FROM events WHERE matchesAction( {id} )");
+        json!({"kind": "DataVisualizationNode", "source": {"kind": "HogQLQuery", "query": query}})
+    };
+    let retention = json!({"source": {"retentionFilter":
+        {"returningEntity": {"type": "actions", "id": id.to_string()}}}});
+    for (name, query) in [
+        ("Series", series(&[&other, &id])),
+        ("Other series", series(&[&other])),
+        ("Mixed", mixed),
+        ("SQL", sql(&id)),
+        ("Other SQL", sql(&json!(format!("{id}0").parse::<i64>().unwrap()))),
+        ("Retention", retention),
+    ] {
+        sqlx::query("INSERT INTO insights (team_id, short_id, name, query) VALUES ($1, $2, $2, $3)")
+            .bind(api.team.id)
+            .bind(name)
+            .bind(query)
+            .execute(&api.context.postgres)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO destinations (team_id, name, template_id, filters)
+         VALUES ($1, 'Hook', 'webhook', $2), ($1, 'All', 'webhook', '{}')",
+    )
+    .bind(api.team.id)
+    .bind(json!({"actions": [{"id": id, "type": "actions"}]}))
+    .execute(&api.context.postgres)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO surveys (id, team_id, name, conditions) VALUES ($1, $2, 'Asks', $3)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(api.team.id)
+    .bind(json!({"actions": {"values": [{"id": id}]}}))
+    .execute(&api.context.postgres)
+    .await
+    .unwrap();
+    let buyers = did(
+        "performed_event",
+        json!({"event_type": "actions", "key": id}),
+    );
+    api.dynamic("Buyers", "AND", json!([buyers])).await;
+    let found = api.get(&path).await;
+    let found = found["results"].as_array().unwrap().iter();
+    let mut found: Vec<String> = found
+        .map(|row| {
+            let text = |key: &str| row[key].as_str().unwrap().to_owned();
+            format!("{} {}", text("type"), text("name"))
+        })
+        .collect();
+    found.sort();
+    let expected = [
+        "cohort Buyers",
+        "destination Hook",
+        "insight Retention",
+        "insight SQL",
+        "insight Series",
+        "survey Asks",
+    ];
+    assert_eq!(found, expected);
+    api.denied("GET", &path, Value::Null).await;
+}
+
+/// PostHog calls it a one-time snapshot.
+#[tokio::test]
+async fn static_cohorts_can_come_from_criteria() {
+    let api = Api::new().await;
+    let filters = json!({"properties": {"type": "OR", "values": [
+        {"type": "AND", "values": [plan("pro")]}]}});
+    let body = json!({"name": "Pro then", "is_static": true, "filters": filters});
+    let made = api.ok("POST", "cohorts", body.clone()).await;
+    assert_eq!(
+        (&made["is_static"], &made["filters"], &made["is_calculating"]),
+        (&json!(true), &filters, &json!(true))
+    );
+    api.work().await;
+    let id = &made["id"];
+    let members = api.members(id).await;
+    let dynamic = api.dynamic("Pro now", "AND", json!([plan("pro")])).await;
+    api.work().await;
+    assert_eq!(members, api.members(&dynamic).await);
+    assert!(!members.is_empty());
+
+    // Who is taken out stays out: the criteria are not used again.
+    let gone = api.persons[members[0]];
+    let path = format!("cohorts/{id}/remove_person_from_static_cohort");
+    api.ok("PATCH", &path, json!({"person_id": gone})).await;
+    api.ok("POST", &format!("cohorts/{id}/recalculate"), json!({}))
+        .await;
+    api.work().await;
+    assert_eq!(api.members(id).await, members[1..]);
+
+    let mut wrong = body.clone();
+    wrong["filters"] = json!({"properties": {"type": "AND", "values": [
+        {"type": "cohort", "key": "id", "value": MISSING}]}});
+    api.refused("POST", "cohorts", wrong).await;
+    // A list wins, and empty groups count as nothing.
+    for filters in [
+        filters.clone(),
+        json!({"properties": {"type": "OR", "values": [{"type": "OR", "values": []}]}}),
+    ] {
+        let list = json!({"name": "List", "is_static": true, "filters": filters,
+            "_create_static_person_ids": [api.persons["bob"]]});
+        let list = api.ok("POST", "cohorts", list).await;
+        api.work().await;
+        assert_eq!(api.members(&list["id"]).await, ["bob"]);
+        assert_eq!(list["filters"], json!({}));
+    }
+
+    // Which of some persons are in it.
+    let all = members.iter().map(|name| api.persons[name].to_string());
+    let all: Vec<_> = all.collect();
+    let path = format!("cohorts/{id}/persons?person_ids={}", all.join(","));
+    assert_eq!(api.get(&path).await["count"], members.len() - 1);
+    api.refused(
+        "GET",
+        &format!("cohorts/{id}/persons?person_ids=x"),
+        Value::Null,
+    )
+    .await;
+    let path = format!("cohorts/{dynamic}/persons?person_ids={}", all[0]);
+    api.refused("GET", &path, Value::Null).await;
+}
+
+#[tokio::test]
+async fn experiments_keep_a_cohort() {
+    let api = Api::new().await;
+    let pro = api.dynamic("Pro", "AND", json!([plan("pro")])).await;
+    let flag = json!({"key": "exp", "filters": {"groups": []}});
+    let flag = api.ok("POST", "feature_flags/", flag).await["id"].clone();
+    let property = json!({"key": "id", "type": "cohort", "operator": "in", "value": pro});
+    let metrics = json!([{"source": {"kind": "EventsNode", "event": "buy",
+        "properties": [property]}}]);
+    sqlx::query(
+        "INSERT INTO experiments (team_id, feature_flag_id, name, metrics)
+         VALUES ($1, $2, 'Price', $3)",
+    )
+    .bind(api.team.id)
+    .bind(flag.as_i64())
+    .bind(metrics)
+    .execute(&api.context.postgres)
+    .await
+    .unwrap();
+    let used = api.get(&format!("cohorts/{pro}/used_in")).await;
+    assert_eq!(
+        (&used["experiments"]["total"], &used["experiments"]["results"][0]["name"]),
+        (&json!(1), &json!("Price"))
+    );
+    let detail = api
+        .refused("DELETE", &format!("cohorts/{pro}"), Value::Null)
+        .await;
+    assert_eq!(detail, "The cohort is used by experiments 'Price'.");
 }
 
 #[tokio::test]

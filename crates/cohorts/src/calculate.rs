@@ -116,13 +116,18 @@ fn retry(error: ApiError) -> JobError {
 struct Cohort {
     is_static: bool,
     is_deleted: bool,
+    name: String,
+    /// Of a static one: criteria that were used once.
+    #[sqlx(try_from = "Document")]
+    filters: Value,
     #[sqlx(try_from = "Document")]
     query: Option<Value>,
 }
 
 async fn find(postgres: &PgPool, project: ProjectId, id: i64) -> Result<Option<Cohort>, ApiError> {
     let row = sqlx::query_as(
-        "SELECT is_static, deleted_at IS NOT NULL AS is_deleted, coalesce(query, 'null') AS query
+        "SELECT is_static, deleted_at IS NOT NULL AS is_deleted, name, filters,
+             coalesce(query, 'null') AS query
          FROM cohorts
          WHERE project_id = $1 AND id = $2",
     );
@@ -216,7 +221,10 @@ pub async fn calculate(context: &Context, team: TeamId, cohort: i64) -> Result<(
         true => copy(context, team_id, cohort)
             .await
             .map(|members| (members, None)),
-        false => search(context, team, cohort).await,
+        false => match Known::load(postgres, project).await {
+            Ok(known) => search(context, team, &known, cohort).await,
+            Err(error) => Err(error.into()),
+        },
     };
     let result = async {
         let (members, warning) = result?;
@@ -380,9 +388,9 @@ fn fingerprint(members: &[Uuid]) -> i64 {
 async fn search(
     context: &Context,
     team: Arc<Team>,
+    known: &Known,
     cohort: i64,
 ) -> Result<(Vec<Uuid>, Option<String>), Failure> {
-    let known = Known::load(&context.postgres, team.project_id).await?;
     let target = load_target(&context.postgres, &*context.persons, team).await?;
     let limits = Limits {
         timeout: POLITE,
@@ -394,7 +402,7 @@ async fn search(
         priority: 2,
         ..Limits::default()
     };
-    let made = plan::members(&target, &known, cohort);
+    let made = plan::members(&target, known, cohort);
     let (query, missing) = made.map_err(QueryError::from)?;
     let missing: Vec<String> = missing.iter().map(ToString::to_string).collect();
     let warning = (!missing.is_empty()).then(|| {
@@ -524,7 +532,8 @@ async fn forget(
     }
 }
 
-/// Runs the query of a static cohort and adds the persons in its results.
+/// Runs the query of a static cohort, or looks for those who match its criteria, and adds the
+/// persons that were found.
 pub struct Fill;
 
 #[async_trait]
@@ -551,12 +560,18 @@ impl JobHandler for Fill {
         };
         let postgres = &context.postgres;
         let cohort = find(postgres, team.project_id, id).await.map_err(retry)?;
-        let query = cohort.filter(|cohort| cohort.is_static && !cohort.is_deleted);
-        let Some(query) = query.and_then(|cohort| cohort.query) else {
+        let cohort = cohort.filter(|cohort| cohort.is_static && !cohort.is_deleted);
+        let Some(cohort) = cohort else {
             return Ok(());
         };
+        if cohort.query.is_none() && cohort.filters == json!({}) {
+            return Ok(());
+        }
         let filled = async {
-            let ids = persons_of(context, team.id, &query).await?;
+            let ids = match &cohort.query {
+                Some(query) => persons_of(context, team.id, query).await?,
+                None => matching(context, &team, id, &cohort).await?,
+            };
             let added = import::add(postgres, team.id, id, ids).await?;
             import::remember(postgres, team.id, id, added).await
         };
@@ -584,6 +599,25 @@ impl JobHandler for Fill {
             }
             Err(error) => Err(retry(error)),
         }
+    }
+}
+
+/// Those who match the criteria of a static cohort now, as if it were a dynamic one.
+async fn matching(
+    context: &Context,
+    team: &Arc<Team>,
+    id: i64,
+    cohort: &Cohort,
+) -> Result<Ids, ApiError> {
+    let mut known = Known::load(&context.postgres, team.project_id).await?;
+    known.replace(id, &cohort.name, &cohort.filters);
+    match search(context, team.clone(), &known, id).await {
+        Ok((members, _)) => Ok(Ids {
+            column: Column::Person,
+            ids: members.iter().map(Uuid::to_string).collect(),
+        }),
+        Err(Failure::Criteria(text)) => Err(ApiError::invalid("filters", text)),
+        Err(Failure::Later(error)) => Err(error),
     }
 }
 
