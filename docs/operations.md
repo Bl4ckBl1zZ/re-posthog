@@ -742,6 +742,11 @@ however old they are, and until then queries read the events. Another one compar
 days with the events once a day. If it repairs something, the log says `sessions differed from
 their events and are made again`.
 
+Known limit: if ClickHouse is killed in the very moment in which it stores a batch, a session can miss
+events of that batch, although the events are there. The daily check repairs this for events of the last
+three days. For events with an older date the session stays wrong until all of it is made again with
+`/analytics sessions rebuild`, see below, or a migration ends.
+
 After an update from a version without the table, or with an older form of it, and after a migration
 from PostHog, the server fills it in the background, day by day. Until that is done, queries read
 the events and are slower. While a migration is open, from the first copy until `cutover --finish`,
