@@ -1,6 +1,8 @@
 //! Projects, their members, and environments (teams).
 
-use app_core::activity::{Entry, record};
+use std::collections::{BTreeMap, BTreeSet};
+
+use app_core::activity::{self, Entry, record, record_all};
 use app_core::auth::{Level, Scope};
 use app_core::error::{ApiError, ErrorBody};
 use app_core::event_filter::{self, EventFilter};
@@ -17,6 +19,7 @@ use uuid::Uuid;
 
 use super::Accounts;
 use super::access::{Caller, Reach, Which};
+use super::activity::record_in_organization;
 use super::change::Hold;
 use super::crypto::random_token;
 use super::http::{Body, Ids, Page, Paging, Params, Service, nullable};
@@ -71,6 +74,10 @@ pub struct Project {
     /// Only project members and admins of the organisation have access.
     is_private: bool,
     created_at: DateTime<Utc>,
+    /// Counts up with each new logo. Null without one.
+    picture: Option<i32>,
+    /// For grouping the list of projects.
+    tags: Vec<String>,
     /// 1 member, 8 admin, 15 owner. Admin for project admins as well.
     effective_membership_level: i16,
     /// Token of the first environment.
@@ -94,6 +101,8 @@ impl Accounts {
                 name: row.name,
                 is_private: row.is_private,
                 created_at: row.created_at,
+                picture: row.picture,
+                tags: row.tags,
                 effective_membership_level: level as i16,
                 api_token: None,
                 environments: Vec::new(),
@@ -386,6 +395,33 @@ pub async fn retrieve(
 pub struct UpdateProject {
     name: Option<String>,
     is_private: Option<bool>,
+    /// All of them. At most 20.
+    tags: Option<Vec<String>>,
+}
+
+fn clean_tags(tags: Vec<String>) -> Result<Vec<String>, ApiError> {
+    let mut clean: Vec<String> = Vec::new();
+    for tag in tags {
+        let tag = tag.trim().to_owned();
+        if tag.is_empty() || tag.chars().count() > 60 || tag.chars().any(char::is_control) {
+            let detail = "Each tag needs a text of at most 60 characters.";
+            return Err(ApiError::invalid("tags", detail));
+        }
+        let lower = tag.to_lowercase();
+        if !clean.iter().any(|known| known.to_lowercase() == lower) {
+            clean.push(tag);
+        }
+    }
+    if clean.len() > 20 {
+        return Err(ApiError::invalid("tags", "Use at most 20 tags."));
+    }
+    Ok(clean)
+}
+
+/// Old and new values for the activity log.
+async fn project_values(db: &mut PgConnection, id: i64) -> Result<Value, sqlx::Error> {
+    let query = "SELECT to_jsonb(p) FROM projects p WHERE id = $1";
+    sqlx::query_scalar(query).bind(id).fetch_one(db).await
 }
 
 /// Needs an admin of the project, and a session to open a private one to everybody.
@@ -407,20 +443,28 @@ pub async fn update(
     if input.is_private == Some(false) {
         reach.caller.needs_session()?;
     }
-    let changes = json!({ "name": name.is_some(), "is_private": input.is_private });
+    let tags = input.tags.map(clean_tags).transpose()?;
     let (mut db, reach) = accounts.change_project(reach, Hold::Changed).await?;
+    let item = reach.project_id;
+    let before = project_values(&mut db, item).await?;
     sqlx::query(
-        "UPDATE projects SET name = coalesce($2, name), is_private = coalesce($3, is_private)
+        "UPDATE projects SET name = coalesce($2, name), is_private = coalesce($3, is_private),
+             tags = coalesce($4, tags)
          WHERE id = $1",
     )
-    .bind(reach.project_id)
+    .bind(item)
     .bind(name)
     .bind(input.is_private)
+    .bind(tags)
     .execute(&mut *db)
     .await?;
-    let item = reach.project_id;
-    let entry = reach.record(&mut db, None, "Project", item, "updated", changes);
-    entry.await?;
+    let after = project_values(&mut db, item).await?;
+    let changes = activity::changes(&before, &after, &["name", "is_private", "tags"]);
+    if !changes.is_empty() {
+        let detail = json!({ "name": after["name"], "changes": changes });
+        let entry = reach.record(&mut db, None, "Project", item, "updated", detail);
+        entry.await?;
+    }
     db.commit().await?;
     accounts.one_project(&reach.caller, reach.project_id).await
 }
@@ -458,6 +502,100 @@ pub async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize, ToSchema)]
+pub struct MoveProject {
+    /// Id of the organisation that gets the project.
+    organization_id: Uuid,
+}
+
+/// Gives the project with all its data to another organisation. Its members there keep their
+/// access, all others lose it, and invites no longer lead to it. Needs an admin of both
+/// organisations with a session.
+#[utoipa::path(post, path = "/api/projects/{project}/move/", operation_id = "moveProject",
+    tag = "projects", params(("project" = String, Path, description = "Id, or `@current`")),
+    request_body = MoveProject,
+    responses((status = 200, body = Project), (status = "4XX", body = ErrorBody)))]
+pub async fn move_project(
+    Service(accounts): Service,
+    Ids(id): Ids<String>,
+    headers: HeaderMap,
+    Body(input): Body<MoveProject>,
+) -> Result<Json<Project>, ApiError> {
+    let scope = Scope::write("project");
+    let reach = accounts.project_access(&headers, &id, scope, Level::Admin);
+    let reach = reach.await?;
+    reach.caller.needs_session()?;
+    if reach.organization_level < Level::Admin {
+        return Err(ApiError::Forbidden);
+    }
+    let target = input.organization_id.to_string();
+    let target = accounts.organization(&headers, &target, scope, Level::Admin);
+    let target = target.await.map_err(|error| match error {
+        // That of the project was found. This one is in the body.
+        ApiError::NotFound | ApiError::Forbidden => ApiError::invalid(
+            "organization_id",
+            "You must be an administrator of the other organization too.",
+        ),
+        error => error,
+    })?;
+    if target.id == reach.organization_id {
+        let detail = "The project is in this organization already.";
+        return Err(ApiError::invalid("organization_id", detail));
+    }
+    let (mut db, reach, target) = accounts.change_both(reach, target).await?;
+    if reach.organization_level < Level::Admin {
+        return Err(ApiError::Forbidden);
+    }
+    let (project, from, to) = (reach.project_id, reach.organization_id, target.id);
+    // They go through the membership of the old organisation, so they cannot stay as they are.
+    let members: Vec<(i64, bool)> = sqlx::query_as(
+        "DELETE FROM project_members WHERE project_id = $1 RETURNING user_id, is_admin",
+    )
+    .bind(project)
+    .fetch_all(&mut *db)
+    .await?;
+    let (users, admins): (Vec<i64>, Vec<bool>) = members.into_iter().unzip();
+    for query in [
+        "DELETE FROM organization_invite_projects WHERE project_id = $1 AND $2 <> $3",
+        "UPDATE projects SET organization_id = $3 WHERE id = $1 AND organization_id = $2",
+        "UPDATE annotations SET organization_id = $3
+         WHERE project_id = $1 AND organization_id = $2",
+        // The history of its things goes along.
+        "UPDATE activity_log SET organization_id = $3 WHERE organization_id = $2
+             AND team_id IN (SELECT id FROM teams WHERE project_id = $1)",
+    ] {
+        sqlx::query(query)
+            .bind(project)
+            .bind(from)
+            .bind(to)
+            .execute(&mut *db)
+            .await?;
+    }
+    sqlx::query(
+        "INSERT INTO project_members (project_id, organization_id, user_id, is_admin)
+         SELECT $1, $2, m.user_id, old.is_admin
+         FROM unnest($3::bigint[], $4::boolean[]) AS old (user_id, is_admin)
+         JOIN organization_members m ON m.organization_id = $2 AND m.user_id = old.user_id",
+    )
+    .bind(project)
+    .bind(to)
+    .bind(users)
+    .bind(admins)
+    .execute(&mut *db)
+    .await?;
+    let values = project_values(&mut db, project).await?;
+    let user = reach.caller.user_id;
+    for (organization, action) in [(from, "moved_away"), (to, "moved_here")] {
+        let detail = json!({ "name": values["name"] });
+        let kind = "Project";
+        record_in_organization(&mut db, organization, user, kind, project, action, detail).await?;
+    }
+    let teams = accounts.team_tokens(&mut *db, Some(project), None).await?;
+    db.commit().await?;
+    accounts.forget_teams(&teams).await;
+    accounts.one_project(&target.caller, project).await
+}
+
 #[derive(Serialize, ToSchema, sqlx::FromRow)]
 pub struct ProjectMember {
     #[sqlx(flatten)]
@@ -484,7 +622,7 @@ pub async fn list_members(
     let scope = Scope::read("project");
     let reach = accounts.project_access(&headers, &id, scope, Level::Member);
     let results = sqlx::query_as(
-        "SELECT u.uuid, u.name, u.email, m.is_admin
+        "SELECT u.uuid, u.name, u.email, u.picture, m.is_admin
          FROM project_members m JOIN users u ON u.id = m.user_id
          WHERE m.project_id = $1 ORDER BY lower(u.email)",
     )
@@ -930,6 +1068,45 @@ impl UpdateEnvironment {
     }
 }
 
+/// Settings whose values are in the activity log. None of them is a secret.
+const KNOWN_SETTINGS: &[&str] = &[
+    "autocapture_exceptions_opt_in",
+    "autocapture_opt_out",
+    "autocapture_web_vitals_allowed_metrics",
+    "autocapture_web_vitals_opt_in",
+    "base_currency",
+    "capture_console_log_opt_in",
+    "capture_dead_clicks",
+    "capture_performance_opt_in",
+    "data_attributes",
+    "default_data_theme",
+    "default_experiment_confidence_level",
+    "default_experiment_stats_method",
+    "default_only_count_matured_users",
+    "feature_flag_confirmation_enabled",
+    "feature_flag_confirmation_message",
+    "flags_persistence_default",
+    "heatmaps_opt_in",
+    "human_friendly_comparison_periods",
+    "logs_settings",
+    "modifiers",
+    "person_display_name_properties",
+    "recording_domains",
+    "session_recording_event_trigger_config",
+    "session_recording_linked_flag",
+    "session_recording_masking_config",
+    "session_recording_minimum_duration_milliseconds",
+    "session_recording_sample_rate",
+    "session_recording_trigger_groups",
+    "session_recording_trigger_match_type_config",
+    "session_recording_url_blocklist_config",
+    "session_recording_url_trigger_config",
+    "session_replay_config",
+    "survey_config",
+    "surveys_opt_in",
+    "test_account_filters_default_checked",
+];
+
 /// Bytes instead of characters, since the tables for those are not built in.
 fn is_regex(text: &str) -> bool {
     let mut parser = regex_syntax::ParserBuilder::new();
@@ -975,6 +1152,28 @@ fn check_known(settings: &Map<String, Value>) -> Result<(), ApiError> {
                 && (variant.is_null() || variant.is_string())
         }
         "session_recording_trigger_groups" => value["groups"].is_array(),
+        "human_friendly_comparison_periods"
+        | "flags_persistence_default"
+        | "surveys_opt_in"
+        | "default_only_count_matured_users"
+        | "feature_flag_confirmation_enabled" => value.is_boolean(),
+        "base_currency" => value
+            .as_str()
+            .is_some_and(|code| code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase())),
+        "default_experiment_stats_method" => value == "bayesian" || value == "frequentist",
+        "default_experiment_confidence_level" => {
+            let text = value.as_str().and_then(|text| text.parse().ok());
+            let level: Option<f64> = value.as_f64().or(text);
+            level.is_some_and(|level| (0.5..1.0).contains(&level))
+        }
+        "feature_flag_confirmation_message" => {
+            value.as_str().is_some_and(|text| text.chars().count() <= 1000)
+        }
+        "survey_config" => value.is_object(),
+        "modifiers" => {
+            let rules = &value["customChannelTypeRules"];
+            value.is_object() && (rules.is_null() || is_list(rules, is_channel_rule))
+        }
         event_filter::SETTING => EventFilter::parse(value).is_some(),
         _ => true,
     };
@@ -986,6 +1185,19 @@ fn check_known(settings: &Map<String, Value>) -> Result<(), ApiError> {
         }
         None => Ok(()),
     }
+}
+
+/// `{id, channel_type, combiner, items: [{id, key, op, value}]}`, as PostHog stores it. The
+/// query engine leaves out what it cannot read, so a wrong one would do nothing.
+fn is_channel_rule(rule: &Value) -> bool {
+    let has_name = rule["channel_type"].as_str().is_some_and(|name| {
+        let length = name.trim().chars().count();
+        (1..=100).contains(&length)
+    });
+    let is_combined = rule["combiner"] == "AND" || rule["combiner"] == "OR";
+    let is_item = |item: &Value| item["key"].is_string() && item["op"].is_string();
+    let has_items = rule["items"].as_array();
+    has_name && is_combined && has_items.is_some_and(|items| items.iter().all(is_item))
 }
 
 fn check_json(attr: &str, value: &Value) -> Result<(), ApiError> {
@@ -1017,6 +1229,7 @@ pub async fn update_environment(
     let (id, reach) = access.await?;
     let (mut db, reach) = accounts.change_project(reach, Hold::Changed).await?;
     let mut new = environment(&mut db, id, &reach).await?;
+    let before = json!(new);
     let changed = input.apply(&mut new)?;
     // Those that may be unreadable are only written if they were sent.
     let sent = |name| changed.contains(&name);
@@ -1056,12 +1269,115 @@ pub async fn update_environment(
     .bind(new.event_retention_days)
     .execute(&mut *db)
     .await?;
-    let detail = json!({ "fields": changed });
-    let entry = reach.record(&mut db, Some(id), "Team", id, "updated", detail);
-    entry.await?;
+    let changes = changes_of(&before, &json!(new), &changed);
+    if !changes.is_empty() {
+        let detail = json!({ "name": new.name, "changes": changes });
+        let entry = reach.record(&mut db, Some(id), "Team", id, "updated", detail);
+        entry.await?;
+    }
     db.commit().await?;
     accounts.directory.forget(id, &[&new.api_token]).await;
     Ok(Json(new))
+}
+
+/// With old and new values, and each setting for itself. Of settings that this server does not
+/// know, such as the address of a webhook, only the name.
+fn changes_of(before: &Value, after: &Value, fields: &[&str]) -> Vec<Value> {
+    let own: Vec<&str> = fields.iter().copied().filter(|f| *f != "settings").collect();
+    let mut changes = activity::changes(before, after, &own);
+    let settings = |value: &Value| value["settings"].as_object().cloned().unwrap_or_default();
+    let (before, after) = (settings(before), settings(after));
+    let names: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+    for name in names {
+        let value = |all: &Map<String, Value>| all.get(name).cloned().unwrap_or_default();
+        let (old, new) = (value(&before), value(&after));
+        if old == new {
+            continue;
+        }
+        let is_known = KNOWN_SETTINGS.contains(&name.as_str());
+        let change = is_known.then(|| activity::change(name, &old, &new)).flatten();
+        changes.push(change.unwrap_or_else(|| activity::only_name(name)));
+    }
+    changes
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct ApplyFilter {
+    enabled: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Applied {
+    /// Insights that were set to the other value before.
+    changed: usize,
+}
+
+/// Turns the filter for internal and test users on or off in every insight of the project that
+/// has one. SQL has none. Needs an admin of the project.
+#[utoipa::path(post, path = "/api/environments/{environment}/apply_test_account_filter/",
+    operation_id = "applyTestAccountFilter", tag = "environments",
+    params(("environment" = String, Path, description = "Id, or `@current`")),
+    request_body = ApplyFilter,
+    responses((status = 200, body = Applied), (status = "4XX", body = ErrorBody)))]
+pub async fn apply_test_account_filter(
+    Service(accounts): Service,
+    Ids(id): Ids<String>,
+    headers: HeaderMap,
+    Body(input): Body<ApplyFilter>,
+) -> Result<Json<Applied>, ApiError> {
+    let scope = Scope::write("project");
+    let access = accounts.environment_access(&headers, &id, scope, Level::Admin);
+    let (id, reach) = access.await?;
+    let (mut db, reach) = accounts.change_project(reach, Hold::Changed).await?;
+    // Those of all environments: they share their insights.
+    let changed: Vec<(i64, i64)> = sqlx::query_as(
+        "UPDATE insights SET
+             query = jsonb_set(query, '{source,filterTestAccounts}', to_jsonb($2::boolean))
+         WHERE team_id IN (SELECT id FROM teams WHERE project_id = $1) AND deleted_at IS NULL
+             AND query->>'kind' = 'InsightVizNode'
+             AND query#>>'{source,kind}' = ANY($3)
+             AND coalesce(query#>>'{source,filterTestAccounts}' = 'true', false) <> $2
+         RETURNING team_id, id",
+    )
+    .bind(reach.project_id)
+    .bind(input.enabled)
+    .bind([
+        "TrendsQuery",
+        "FunnelsQuery",
+        "RetentionQuery",
+        "PathsQuery",
+        "StickinessQuery",
+        "LifecycleQuery",
+    ])
+    .fetch_all(&mut *db)
+    .await?;
+    let mut teams: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    for (team, insight) in &changed {
+        teams.entry(*team).or_default().push(insight.to_string());
+    }
+    let change = json!({
+        "field": "filterTestAccounts", "before": !input.enabled, "after": input.enabled,
+    });
+    for (team, insights) in teams {
+        let entry = Entry {
+            organization: reach.organization_id,
+            team: Some(TeamId(team)),
+            user: Some(UserId(reach.caller.user_id)),
+            scope: "Insight",
+            item: "",
+            action: "updated",
+            detail: json!({ "changes": [change] }),
+        };
+        record_all(&mut db, entry, &insights).await?;
+    }
+    let detail = json!({ "enabled": input.enabled, "insights": changed.len() });
+    let action = "test_filter_applied";
+    let entry = reach.record(&mut db, Some(id), "Team", id, action, detail);
+    entry.await?;
+    db.commit().await?;
+    Ok(Json(Applied {
+        changed: changed.len(),
+    }))
 }
 
 /// Needs an admin of the organisation. It is gone at once, and its data is deleted after

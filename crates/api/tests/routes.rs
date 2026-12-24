@@ -116,7 +116,8 @@ const OPEN: [&str; 3] = [
 ];
 
 /// Change nothing, so a key that may only read can use them.
-const READS: [&str; 25] = [
+const READS: [&str; 26] = [
+    "POST /api/projects/{team_id}/event_filter/try",
     "POST /api/projects/{team_id}/persons/batch_by_distinct_ids",
     "POST /api/projects/{team_id}/persons/batch_by_uuids",
     "POST /api/projects/{team_id}/logs/query",
@@ -180,6 +181,9 @@ fn body_for(route: &str) -> Option<Value> {
         "POST /api/projects/{team_id}/actions" => {
             json!({ "name": "An action", "steps": [{ "event": "$pageview" }] })
         }
+        "POST /api/projects/{team_id}/event_filter/try" => json!({ "filter": {
+            "type": "condition", "field": "event_name", "operator": "exact", "value": "x",
+        } }),
         "POST /api/projects/{team_id}/annotations" => json!({ "content": "A note" }),
         "POST /api/projects/{team_id}/cohorts" => json!({ "name": "A list", "is_static": true }),
         "POST /api/projects/{team_id}/logs/sampling_rules" => json!({

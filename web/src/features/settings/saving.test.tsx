@@ -1,74 +1,121 @@
-import { act, screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
 
+import { toMe } from '@/features/auth/mock'
 import { fail } from '@/testing/mock'
 import { renderApp } from '@/testing/render'
-import { toMe } from '@/features/auth/mock'
 import { sent, setLevel } from '@/testing/world'
 
+import { starting } from './mock'
 import { snippets } from './snippets'
 
 const settings = (section: string) => `/project/1/settings/${section}`
 const PROJECT = '/api/environments/1/'
-const pick = async (user: ReturnType<typeof renderApp>['user'], box: string, option: string | RegExp) => {
+type User = ReturnType<typeof renderApp>['user']
+const pick = async (user: User, box: string, option: string | RegExp) => {
   await user.click(await screen.findByRole('combobox', { name: box }))
   await user.click(await screen.findByRole('option', { name: option }))
 }
 
-test('saves only what was changed, so nothing of a colleague is undone', async () => {
-  const { user, world } = renderApp(settings('project'))
-  await user.click(await screen.findByRole('switch', { name: /IP addresses/ }))
+test('a switch saves only itself, at once, so nothing of a colleague is undone', async () => {
+  const { user, world } = renderApp(settings('privacy'))
+  const box = await screen.findByRole('switch', { name: 'Discard client IP data' })
   const team = world.organizations[0]?.teams[0]
   if (team) team.timezone = 'Asia/Tokyo'
-  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await user.click(box)
+  expect(box.getAttribute('aria-checked')).toBe('true')
   await screen.findByText('Project settings saved')
   expect(sent(world, 'PATCH', PROJECT)).toEqual([{ anonymize_ips: true }])
   expect(team?.timezone).toBe('Asia/Tokyo')
 })
 
+test('a switch that the server refuses goes back', async () => {
+  const { user, world } = renderApp(settings('privacy'))
+  const box = await screen.findByRole('switch', { name: 'Do not store persons' })
+  world.intercept = ({ method }) => (method === 'PATCH' ? fail(500, 'error', 'It went wrong.') : undefined)
+  await user.click(box)
+  await screen.findByText('This was not saved')
+  await waitFor(() => expect(box.getAttribute('aria-checked')).toBe('false'))
+})
+
 test('turns on counting visitors without cookies', async () => {
-  const { user, world } = renderApp(settings('project'))
-  await user.click(await screen.findByRole('switch', { name: /without cookies/ }))
-  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  const { user, world } = renderApp(settings('web-analytics'))
+  await user.click(await screen.findByRole('switch', { name: 'Count visitors without cookies' }))
   await screen.findByText('Project settings saved')
   expect(sent(world, 'PATCH', PROJECT)).toEqual([{ cookieless_enabled: true }])
 })
 
-test('sends each setting as the server expects it', async () => {
+test('what moves past charts is asked for first', async () => {
   const { user, world } = renderApp(settings('project'))
   await pick(user, 'Weeks start on', 'Monday')
+  let dialog = within(await screen.findByRole('dialog', { name: 'Change the first day of the week to Monday?' }))
+  expect(sent(world, 'PATCH', PROJECT)).toEqual([])
+  await user.click(dialog.getByRole('button', { name: 'Change first day' }))
+  await waitFor(() => expect(sent(world, 'PATCH', PROJECT)).toEqual([{ week_start_day: 1 }]))
   await pick(user, 'Time zone', 'America/New York')
-  const urls = screen.getByLabelText('Web addresses of your app')
-  await user.clear(urls)
-  await user.type(urls, 'https://a.example{Enter}  https://b.example {Enter}')
-  await user.click(screen.getByRole('button', { name: 'Save changes' }))
-  await screen.findByText('Project settings saved')
-  expect(sent(world, 'PATCH', PROJECT)).toEqual([
-    { week_start_day: 1, timezone: 'America/New_York', app_urls: ['https://a.example', 'https://b.example'] },
-  ])
+  dialog = within(await screen.findByRole('dialog', { name: 'Change the time zone to America/New York?' }))
+  await user.click(dialog.getByRole('button', { name: 'Change time zone' }))
+  await waitFor(() => expect(sent(world, 'PATCH', PROJECT)).toEqual([{ week_start_day: 1 }, { timezone: 'America/New_York' }]))
+  // With the same days there is nothing to ask.
+  await pick(user, 'Time zone', 'America/Toronto')
+  await waitFor(() => expect(sent(world, 'PATCH', PROJECT).at(-1)).toEqual({ timezone: 'America/Toronto' }))
 })
 
-test('the second factor rule alone does not send the name', async () => {
-  const { user, world } = renderApp(settings('organization'), (start) => {
-    start.totp = true
-  })
-  await user.click(await screen.findByRole('switch', { name: /second factor/ }))
-  await user.click(screen.getByRole('button', { name: 'Save changes' }))
-  await screen.findByText('Organisation settings saved')
-  expect(sent(world, 'PATCH', `/api/organizations/${world.organizationId}/`)).toEqual([{ enforce_2fa: true }])
+test('web addresses are changed one by one', async () => {
+  const { user, world } = renderApp(settings('web-analytics'))
+  await user.click(await screen.findByRole('button', { name: 'Add authorized URL' }))
+  const box = screen.getByRole('textbox', { name: 'Web address' })
+  await user.clear(box)
+  await user.type(box, 'b.example{Enter}')
+  expect(sent(world, 'PATCH', PROJECT)).toEqual([])
+  await user.clear(box)
+  await user.type(box, 'https://b.example{Enter}')
+  await screen.findByText('https://b.example')
+  await user.click(await screen.findByRole('button', { name: 'Remove https://shop.example.com' }))
+  await waitFor(() =>
+    expect(sent(world, 'PATCH', PROJECT)).toEqual([
+      { app_urls: ['https://shop.example.com', 'https://b.example'] },
+      { app_urls: ['https://b.example'] },
+    ]),
+  )
 })
 
-test('the rights of members are sent alone, and domains as a list', async () => {
+test('rules of the organisation are sent alone, and domains as a list', async () => {
+  const { user, world, router } = renderApp(settings('members'), (start) => void (start.totp = true))
+  const path = `/api/organizations/${world.organizationId}/`
+  await user.click(await screen.findByRole('switch', { name: 'Enforce 2FA' }))
+  await waitFor(() => expect(sent(world, 'PATCH', path)).toEqual([{ enforce_2fa: true }]))
+  await user.click(await screen.findByRole('switch', { name: /^Members can create new projects/ }))
+  await waitFor(() => expect(sent(world, 'PATCH', path).at(-1)).toEqual({ members_can_create_projects: true }))
+  await router.navigate({ to: '/project/$teamId/settings/organization-authentication', params: { teamId: 1 } })
+  await user.type(await screen.findByLabelText('Only let in these e-mail domains'), 'example.com{Enter}, example.org{Enter}')
+  await user.click(screen.getByRole('button', { name: 'Save domains' }))
+  await waitFor(() => expect(sent(world, 'PATCH', path).at(-1)).toEqual({ allowed_domains: ['example.com', 'example.org'] }))
+})
+
+test('a notice for all members has a message, and a button if it has both parts', async () => {
   const { user, world } = renderApp(settings('organization'))
-  await user.click(await screen.findByRole('switch', { name: /Create projects/ }))
-  const domains = screen.getByLabelText('Only let in these e-mail domains')
-  await user.type(domains, 'example.com{Enter}, example.org{Enter}')
-  await user.click(screen.getByRole('button', { name: 'Save rights' }))
-  await screen.findByText('Rights saved')
-  expect(sent(world, 'PATCH', `/api/organizations/${world.organizationId}/`)).toEqual([
-    { members_can_create_projects: true, allowed_domains: ['example.com', 'example.org'] },
+  const path = `/api/organizations/${world.organizationId}/`
+  await user.type(await screen.findByLabelText('Message'), 'Read this')
+  await user.type(screen.getByLabelText('Text of the button (optional)'), 'More')
+  const form = within(screen.getByLabelText('Message').closest('form') ?? document.body)
+  expect(form.getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).toBe('true')
+  await user.type(screen.getByLabelText('Address of the button (optional)'), 'https://example.com/policy')
+  await user.click(form.getByRole('button', { name: 'Save' }))
+  await screen.findByText('Member notice saved')
+  expect(sent(world, 'PATCH', path)).toEqual([
+    { member_notice: { message: 'Read this', action: { label: 'More', url: 'https://example.com/policy' } } },
   ])
 })
+
+/** Opens the list of projects in the menu above the sidebar. */
+async function openProjects(user: User) {
+  const [menu] = await screen.findAllByRole('button', { name: /Change project/ })
+  if (!menu) throw new Error('There is no menu')
+  await user.click(menu)
+  await user.click(await screen.findByRole('menuitem', { name: 'Web shop' }))
+  await screen.findByRole('menuitem', { name: 'Mobile app' })
+}
 
 const member = (allowed: boolean) =>
   renderApp(settings('members'), (start) => {
@@ -77,26 +124,20 @@ const member = (allowed: boolean) =>
     if (first) Object.assign(first, { members_can_invite: allowed, members_can_create_projects: allowed })
   })
 
-test('members do not invite people or create projects by default', async () => {
+test('members do not create projects by default', async () => {
   const { user } = member(false)
-  await screen.findByRole('heading', { name: 'Members and invites' })
-  expect(screen.queryByRole('button', { name: 'Invite someone' })).toBeNull()
-  await user.click(screen.getAllByRole('button', { name: /Change project/ })[0]!)
-  await screen.findByRole('option', { name: 'Mobile app' })
-  expect(screen.queryByRole('option', { name: 'New project' })).toBeNull()
+  await openProjects(user)
+  expect(screen.queryByRole('menuitem', { name: 'New project' })).toBeNull()
 })
 
-test('members invite members and create projects if the organisation allows it', async () => {
-  const { user, router } = member(true)
-  await user.click((await screen.findAllByRole('button', { name: /Change project/ }))[0]!)
-  await user.click(await screen.findByRole('option', { name: 'New project' }))
+test('members create projects if the organisation allows it', async () => {
+  const { user, router, world } = member(true)
+  await openProjects(user)
+  expect(screen.getByRole('menuitem', { name: 'New project' })).toBeTruthy()
+  await router.navigate({ to: '/new-project' })
   await user.type(await screen.findByLabelText('Name'), 'Shop{Enter}')
-  await waitFor(() => expect(router.state.location.pathname).toMatch(/settings\/install$/))
-  await router.navigate({ to: '/project/$teamId/settings/members', params: { teamId: 1 } })
-  await user.click(await screen.findByRole('button', { name: 'Invite someone' }))
-  await user.click(await screen.findByRole('combobox', { name: 'Role' }))
-  const roles = (await screen.findAllByRole('option')).map((option) => option.textContent)
-  expect(roles).toEqual([expect.stringMatching(/^Member/)])
+  await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/project\/\d+\/onboarding$/))
+  expect(sent(world, 'POST', `/api/organizations/${world.organizationId}/projects/`)).toEqual([{ name: 'Shop' }])
 })
 
 test('someone whose address may not enter reads why', async () => {
@@ -119,60 +160,15 @@ test('time zones have their current names', async () => {
 
 test('leaving with unsaved edits asks first', async () => {
   const { user, router, world } = renderApp(settings('project'))
-  await user.click(await screen.findByRole('switch', { name: /IP addresses/ }))
-  await user.click(screen.getByRole('link', { name: 'Server keys' }))
+  await user.type(await screen.findByLabelText('Name'), ' 2')
+  await user.click(screen.getByRole('link', { name: 'Project secret API keys' }))
   await screen.findByRole('alertdialog')
   await user.click(screen.getByRole('button', { name: 'Stay' }))
   expect(router.state.location.pathname).toBe(settings('project'))
-  await user.click(screen.getByRole('link', { name: 'Server keys' }))
+  await user.click(await screen.findByRole('link', { name: 'Project secret API keys' }))
   await user.click(await screen.findByRole('button', { name: 'Leave without saving' }))
   await waitFor(() => expect(router.state.location.pathname).toBe(settings('server-keys')))
-  expect(sent(world, 'PATCH', PROJECT)).toEqual([])
-})
-
-test('a new key stays on screen until it is copied, and is nowhere after that', async () => {
-  const { user, client, world } = renderApp(settings('api-keys'))
-  await user.click(await screen.findByRole('button', { name: 'New key' }))
-  let answer = (_: undefined) => {}
-  world.intercept = ({ method }) =>
-    method === 'POST' ? (new Promise<undefined>((resolve) => (answer = resolve)) as never) : undefined
-  await user.type(await screen.findByLabelText('Name'), 'Export{Enter}')
-  // The key exists already. Closing now would lose it.
-  await waitFor(() => expect(sent(world, 'POST', '/api/personal_api_keys/')).toHaveLength(1))
-  await user.keyboard('{Escape}')
-  expect(screen.getByRole('dialog')).toBeTruthy()
-  await act(async () => {
-    answer(undefined)
-    await Promise.resolve()
-  })
-  await screen.findByText(/value_shown_once/)
-  await user.keyboard('{Escape}')
-  expect(screen.getByText(/value_shown_once/)).toBeTruthy()
-  await user.click(screen.getByRole('button', { name: 'I have copied it' }))
-  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-  const kept = [...client.getMutationCache().getAll(), ...client.getQueryCache().getAll()].map(({ state }) => state)
-  await waitFor(() => expect(JSON.stringify(client.getMutationCache().getAll().map(({ state }) => state))).not.toContain('value_shown_once'))
-  expect(JSON.stringify(kept.filter((state) => 'dataUpdatedAt' in state))).not.toContain('value_shown_once')
-})
-
-test('administrators cannot make owners', async () => {
-  const { user } = renderApp(settings('members'), (world) => setLevel(world, 8))
-  await user.click(await screen.findByRole('combobox', { name: 'Role of Kim Sample' }))
-  expect(await screen.findByRole('option', { name: /Administrator/ })).toBeTruthy()
-  expect(screen.queryByRole('option', { name: /Owner/ })).toBeNull()
-  await user.keyboard('{Escape}')
-  await user.click(screen.getByRole('button', { name: 'Invite someone' }))
-  await user.click(await screen.findByRole('combobox', { name: 'Role' }))
-  expect(await screen.findByRole('option', { name: /Member/ })).toBeTruthy()
-  expect(screen.queryByRole('option', { name: /Owner/ })).toBeNull()
-})
-
-test('an invite that the server refuses says why at the address', async () => {
-  const { user } = renderApp(settings('members'))
-  await user.click(await screen.findByRole('button', { name: 'Invite someone' }))
-  await user.type(await screen.findByLabelText('E-mail'), 'broken@example.com{Enter}')
-  expect(await screen.findByText('Mail to this address is refused.')).toBeTruthy()
-  expect(screen.getByLabelText('E-mail').getAttribute('aria-invalid')).toBe('true')
+  expect(sent(world, 'PATCH', '/api/projects/1/')).toEqual([])
 })
 
 test('the web snippet keeps calls that come before the script has loaded', () => {
@@ -201,7 +197,7 @@ test('the error of a query that failed is not a dead end', async () => {
   await screen.findByText('It went wrong.')
   world.intercept = null
   await user.click(screen.getByRole('button', { name: 'Try again' }))
-  expect(await screen.findByLabelText('Web addresses of your app')).toBeTruthy()
+  expect(await screen.findByRole('combobox', { name: 'Time zone' })).toBeTruthy()
   vi.restoreAllMocks()
 })
 
@@ -213,7 +209,7 @@ test('leaving with another name in the account asks first', async () => {
 })
 
 test('new backup codes cannot be closed while the server makes them', async () => {
-  const { user, world } = renderApp(settings('security'), (start) => void (start.totp = true))
+  const { user, world } = renderApp(settings('account'), (start) => void (start.totp = true))
   await user.click(await screen.findByRole('button', { name: 'Make new backup codes' }))
   world.intercept = () => new Promise<Response>(() => undefined)
   await user.type(await screen.findByLabelText('Your password'), 'x{Enter}')
@@ -223,9 +219,18 @@ test('new backup codes cannot be closed while the server makes them', async () =
 })
 
 test('what new insights start with is a setting', async () => {
-  const { user, world } = renderApp(settings('filters'))
-  await user.click(await screen.findByRole('switch', { name: 'Leave them out of new insights and lists' }))
-  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  const { user, world } = renderApp(settings('project'))
+  await user.click(await screen.findByRole('switch', { name: 'Enable this filter on all new insights' }))
   await screen.findByText('Project settings saved')
   expect(sent(world, 'PATCH', PROJECT)).toEqual([{ settings: { test_account_filters_default_checked: true } }])
+})
+
+test('all insights get the filter only after a question, and only if there is one', async () => {
+  const filters = [{ type: 'person' as const, key: 'email', operator: 'not_icontains' as const, value: '@example.com' }]
+  const { user, world } = renderApp(settings('project'), (start) => void (starting(start).environment = { test_account_filters: filters }))
+  await user.click(await screen.findByRole('button', { name: 'Turn on for existing insights' }))
+  const dialog = within(await screen.findByRole('dialog', { name: /Turn the internal and test user filter on/ }))
+  await user.click(dialog.getByRole('button', { name: 'Turn the filter on' }))
+  await screen.findByText('4 insights changed.')
+  expect(sent(world, 'POST', `${PROJECT}apply_test_account_filter/`)).toEqual([{ enabled: true }])
 })

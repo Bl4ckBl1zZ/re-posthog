@@ -1,14 +1,28 @@
 import { LEVELS, type Level } from '@/features/auth/api'
-import { INVITE_TOKEN, needsConfirmed, RESET_TOKEN, resetLink } from '@/features/auth/mock'
+import { INVITE_TOKEN, needsConfirmed, ownSettings, RESET_TOKEN, resetLink } from '@/features/auth/mock'
 import { fail, type MockFeature, page } from '@/testing/mock'
+import { mockState } from '@/testing/state'
 import { TEST_CODE } from '@/testing/world'
 
-import type { Activity, ApiKey, EnvironmentSettings, LoginSession, Member, PendingInvite } from './api'
+import type { ApiKey, Belongings, EnvironmentSettings, Invitee, KeyValues, LoginSession, Member, PendingInvite } from './api'
+import { drops, type FilterNode } from './event-filter'
+import type { Listed } from './project-access'
 
 const HOUR = 3_600_000
 const ago = (hours: number) => new Date(Date.now() - hours * HOUR).toISOString()
 
+/** Tests change these. */
+export const membership = mockState(() => ({
+  /** Who is listed in which project. */
+  listed: [] as Listed[],
+  belongings: { shared: [], subscriptions: [], api_keys: [] } as Belongings,
+}))
+
+/** What each environment has at the start. Tests change it before the app asks. */
+export const starting = mockState(() => ({ environment: {} as Partial<EnvironmentSettings> }))
+
 export const mock: MockFeature = (world) => {
+  const me = () => ({ uuid: world.user.uuid, name: world.user.name, email: world.user.email, picture: ownSettings(world).picture })
   let nextId = 100
   const settings = new Map<number, Partial<EnvironmentSettings>>()
   const others: Member[] = [
@@ -19,6 +33,8 @@ export const mock: MockFeature = (world) => {
       joined_at: ago(24 * 90),
       is_2fa_enabled: true,
       user: { uuid: 'u2', name: 'Kim Sample', email: 'kim@example.com' },
+      last_login_at: ago(26),
+      is_email_verified: true,
     },
     {
       id: 'm3',
@@ -27,6 +43,8 @@ export const mock: MockFeature = (world) => {
       joined_at: ago(24 * 12),
       is_2fa_enabled: false,
       user: { uuid: 'u3', name: 'Alex Placeholder', email: 'alex@example.com' },
+      last_login_at: null,
+      is_email_verified: false,
     },
   ]
   let invites: PendingInvite[] = [
@@ -45,14 +63,18 @@ export const mock: MockFeature = (world) => {
       label: 'Nightly export',
       mask_value: 'phx_...x7Qa',
       scopes: ['insight:read', 'query:read'],
+      description: '',
+      expires_at: null,
+      scoped_teams: null,
+      scoped_organizations: null,
       created_at: ago(24 * 40),
       last_used_at: ago(9),
     },
   ]
   const serverKeys = new Map<string | undefined, ApiKey[]>()
   let sessions: LoginSession[] = [
-    { id: 's1', created_at: ago(30), last_seen_at: ago(0), user_agent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36', is_current: true },
-    { id: 's2', created_at: ago(24 * 6), last_seen_at: ago(20), user_agent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1', is_current: false },
+    { id: 's1', created_at: ago(30), last_seen_at: ago(0), user_agent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36', is_current: true, place: 'Berlin, Germany', method: 'password' },
+    { id: 's2', created_at: ago(24 * 6), last_seen_at: ago(20), user_agent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1', is_current: false, place: 'Hamburg, Germany', method: 'two_factor' },
     { id: 's3', created_at: ago(24 * 20), last_seen_at: ago(24 * 8), user_agent: 'Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0', is_current: false },
   ]
   let backupCodes = 0
@@ -98,8 +120,9 @@ export const mock: MockFeature = (world) => {
       test_account_filters: [],
       path_cleaning_filters: [],
       app_urls: [team.id === 1 ? 'https://shop.example.com' : `https://app${team.id}.example.com`],
-      settings: {},
+      ...starting(world).environment,
       ...settings.get(team.id),
+      settings: { ...starting(world).environment.settings, ...settings.get(team.id)?.settings },
       id: team.id,
       name: team.name,
       api_token: team.api_token,
@@ -107,17 +130,26 @@ export const mock: MockFeature = (world) => {
       ingested_event: !world.newTeams.has(team.id),
     }
   }
-  const createKey = (body: Record<string, unknown>, prefix: string): ApiKey => {
+  const newValue = (prefix: string) => {
     const id = String(nextId++)
-    return {
-      id: `k${id}`,
-      label: String(body.label),
-      mask_value: `${prefix}_...z${id}`,
-      scopes: body.scopes as string[],
-      created_at: new Date().toISOString(),
-      last_used_at: null,
-      value: `${prefix}_example_value_shown_once_z${id}`,
-    }
+    return { mask_value: `${prefix}_...z${id}`, value: `${prefix}_example_value_shown_once_z${id}` }
+  }
+  const createKey = (body: Record<string, unknown>, prefix: string): ApiKey => ({
+    id: `k${nextId++}`,
+    created_at: new Date().toISOString(),
+    last_used_at: null,
+    ...(body as unknown as KeyValues),
+    ...newValue(prefix),
+  })
+  /** Changes one of a list and answers with it, or with nothing found. */
+  const changeKey = (keys: ApiKey[], id: string | undefined, change: object) => {
+    const key = keys.find((one) => one.id === id)
+    if (!key) throw fail(404, 'not_found', 'Not found.')
+    return Object.assign(key, change)
+  }
+  const rollKey = (keys: ApiKey[], id: string | undefined, prefix: string) => {
+    const { value, mask_value } = newValue(prefix)
+    return { ...changeKey(keys, id, { mask_value }), value }
   }
   /** As stored: the value is only in the first answer. */
   const stored = ({ value: _value, ...key }: ApiKey): ApiKey => key
@@ -126,7 +158,7 @@ export const mock: MockFeature = (world) => {
     'PATCH /api/projects/:project/': ({ params, body }) => {
       for (const { projects } of world.organizations) {
         const project = projects.find(({ id }) => id === Number(params.project))
-        if (project) return Object.assign(project, { name: body.name })
+        if (project) return Object.assign(project, body)
       }
       throw fail(404, 'not_found', 'Not found.')
     },
@@ -194,15 +226,71 @@ export const mock: MockFeature = (world) => {
     'DELETE /api/environments/:team/project_secret_api_keys/:id/': ({ params }) => {
       serverKeys.set(params.team, (serverKeys.get(params.team) ?? []).filter(({ id }) => id !== params.id))
     },
+    'PATCH /api/environments/:team/project_secret_api_keys/:id/': ({ params, body }) => changeKey(serverKeys.get(params.team) ?? [], params.id, body),
+    'POST /api/environments/:team/project_secret_api_keys/:id/roll/': ({ params }) => rollKey(serverKeys.get(params.team) ?? [], params.id, 'phs'),
+    // The names and how many of each arrived.
+    'POST /api/projects/:team/event_filter/try/': ({ body }) => {
+      const events = [
+        { event: '$pageview', distinct_id: 'ann', total: 700 },
+        { event: '$autocapture', distinct_id: 'ann', total: 250 },
+        { event: 'health check', distinct_id: 'robot-7', total: 50 },
+      ].map(({ event, distinct_id, total }) => ({ event, total, dropped: drops(body.filter as FilterNode, { event_name: event, distinct_id }) ? total : 0 }))
+      const dropped = events.filter((one) => one.dropped > 0).sort((a, b) => b.dropped - a.dropped)
+      return { total: 1000, dropped: dropped.reduce((sum, one) => sum + one.dropped, 0), events: dropped }
+    },
+    'POST /api/environments/:team/apply_test_account_filter/': () => ({ changed: 4 }),
     'GET /api/personal_api_keys/': () => personalKeys,
     'POST /api/personal_api_keys/': ({ body }) => {
       const key = createKey(body, 'phx')
       personalKeys = [...personalKeys, stored(key)]
       return key
     },
+    'PATCH /api/personal_api_keys/:id/': ({ params, body }) => changeKey(personalKeys, params.id, body),
+    'POST /api/personal_api_keys/:id/roll/': ({ params }) => rollKey(personalKeys, params.id, 'phx'),
     'DELETE /api/personal_api_keys/:id/': ({ params }) => {
       personalKeys = personalKeys.filter(({ id }) => id !== params.id)
     },
+    'GET /api/organizations/:id/': ({ params }) => organization(params.id),
+    'GET /api/organizations/:id/project_members/': ({ params }) => {
+      requireAdmin(organization(params.id).membership_level)
+      return { results: membership(world).listed }
+    },
+    'GET /api/projects/:project/members/': ({ params }) => {
+      const people = [me(), ...others.map(({ user }) => user)]
+      const listed = membership(world).listed.filter(({ project_id }) => project_id === Number(params.project))
+      return page(listed.flatMap(({ user, is_admin }) => people.filter(({ uuid }) => uuid === user).map((one) => ({ user: one, is_admin }))))
+    },
+    'PUT /api/projects/:project/members/:user/': ({ params, body }) => {
+      const state = membership(world)
+      const project_id = Number(params.project)
+      state.listed = [
+        ...state.listed.filter((one) => one.project_id !== project_id || one.user !== params.user),
+        { project_id, user: params.user ?? '', is_admin: body.is_admin === true },
+      ]
+    },
+    'DELETE /api/projects/:project/members/:user/': ({ params }) => {
+      const state = membership(world)
+      state.listed = state.listed.filter((one) => one.project_id !== Number(params.project) || one.user !== params.user)
+    },
+    'POST /api/projects/:project/move/': ({ params, body }) => {
+      const id = Number(params.project)
+      const from = world.organizations.find(({ projects }) => projects.some((project) => project.id === id))
+      const to = organization(String(body.organization_id))
+      const project = from?.projects.find((one) => one.id === id)
+      if (!from || !project) throw fail(404, 'not_found', 'Not found.')
+      from.projects = from.projects.filter((one) => one !== project)
+      from.teams = from.teams.filter(({ project_id }) => project_id !== id)
+      to.projects.push(project)
+      to.teams.push(...project.environments)
+      return project
+    },
+    'PUT /api/users/@me/picture/': () => {
+      const own = ownSettings(world)
+      own.picture = (own.picture ?? 0) + 1
+      return { picture: own.picture }
+    },
+    'DELETE /api/users/@me/picture/': () => void (ownSettings(world).picture = null),
+    'GET /api/organizations/:id/members/:user/belongings/': () => membership(world).belongings,
     'PATCH /api/organizations/:id/': ({ params, body }) => {
       const found = organization(params.id)
       requireAdmin(found.membership_level)
@@ -242,14 +330,15 @@ export const mock: MockFeature = (world) => {
       return project
     },
     'GET /api/organizations/:id/members/': ({ params }) => {
-      const { password: _password, id: user_id, ...user } = world.user
       const self: Member = {
         id: 'm1',
-        user_id,
+        user_id: world.user.id,
         level: organization(params.id).membership_level,
         joined_at: ago(24 * 300),
         is_2fa_enabled: world.totp,
-        user,
+        last_login_at: ago(1),
+        is_email_verified: world.emailVerified,
+        user: me(),
       }
       return page([self, ...others])
     },
@@ -272,46 +361,37 @@ export const mock: MockFeature = (world) => {
       const index = others.findIndex(({ user }) => user.uuid === params.user)
       if (index >= 0) others.splice(index, 1)
     },
-    'GET /api/organizations/:id/activity_log/': ({ params, query }) => {
-      const { id, membership_level } = organization(params.id)
-      requireAdmin(membership_level)
-      const before = Number(query.get('before') ?? Infinity)
-      const all = Array.from({ length: 60 }, (_, index): Activity => {
-        const entry = {
-          id: 60 - index,
-          organization_id: id,
-          created_at: ago(index * 7 + 1),
-          user: index % 3 === 0 ? { uuid: 'u2', name: 'Kim Sample', email: 'kim@example.com' } : null,
-        }
-        return index % 2 === 0
-          ? { ...entry, scope: 'Team', item_id: '1', team_id: 1, activity: 'updated', detail: { fields: ['timezone', 'app_urls'] } }
-          : { ...entry, scope: 'Project', item_id: '1', team_id: null, activity: 'created', detail: {} }
-      })
-      const scope = query.get('scope')
-      const found = all.filter((entry) => entry.id < before && (scope === null || entry.scope === scope))
-      return { results: found.slice(0, Number(query.get('limit') ?? 100)) }
-    },
     'GET /api/organizations/:id/invites/': () => page(invites),
-    'POST /api/organizations/:id/invites/': ({ body }) => {
-      if (body.target_email === 'broken@example.com') throw fail(400, 'invalid_recipient', 'Mail to this address is refused.', 'target_email')
-      if (others.some(({ user }) => user.email === body.target_email)) {
-        throw fail(400, 'invalid_input', 'This person is already a member.', 'target_email')
-      }
-      const invite: PendingInvite = {
-        id: `i${nextId++}`,
-        target_email: String(body.target_email),
-        level: body.level as Level,
-        created_at: new Date().toISOString(),
-        is_expired: false,
-        expires_at: ago(-72),
-      }
-      invites = [...invites, invite]
-      const sent = world.preflight.email_service_available && body.send_email !== false
-      return {
-        ...invite,
-        emailing_attempt_made: sent,
-        invite_link: sent ? null : `https://analytics.example/signup/${INVITE_TOKEN}`,
-      }
+    'POST /api/organizations/:id/invites/bulk/': ({ params, body }) => {
+      const { membership_level, members_can_invite } = organization(params.id)
+      if (!members_can_invite) requireAdmin(membership_level)
+      const asked = body.invites as Invitee[]
+      asked.forEach(({ target_email }, index) => {
+        const attr = `invites.${index}.target_email`
+        if (target_email === 'broken@example.com') throw fail(400, 'invalid_recipient', 'Mail to this address is refused.', attr)
+        if (others.some(({ user }) => user.email === target_email)) throw fail(400, 'invalid_input', 'This person is already a member.', attr)
+      })
+      const isMailed = world.preflight.email_service_available && body.send_email !== false
+      return asked.map((one) => {
+        const invite: PendingInvite = {
+          id: `i${nextId++}`,
+          ...one,
+          created_at: new Date().toISOString(),
+          created_by: me(),
+          is_expired: false,
+          expires_at: ago(-72),
+          invite_link: isMailed ? null : `https://analytics.example/signup/${INVITE_TOKEN}`,
+        }
+        invites = [...invites.filter((old) => old.target_email !== one.target_email), invite]
+        return { ...invite, emailing_attempt_made: isMailed }
+      })
+    },
+    'POST /api/organizations/:id/invites/:invite/resend/': ({ params }) => {
+      const invite = invites.find(({ id }) => id === params.invite)
+      if (!invite) throw fail(404, 'not_found', 'Not found.')
+      const isMailed = world.preflight.email_service_available
+      Object.assign(invite, { is_expired: false, expires_at: ago(-72), invite_link: isMailed ? null : `https://analytics.example/signup/${INVITE_TOKEN}` })
+      return { ...invite, emailing_attempt_made: isMailed }
     },
     'DELETE /api/organizations/:id/invites/:invite/': ({ params }) => {
       invites = invites.filter(({ id }) => id !== params.invite)

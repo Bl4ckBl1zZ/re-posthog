@@ -1,5 +1,6 @@
 //! Organisations, their members and invites.
 
+use app_core::activity::changes;
 use app_core::auth::{Level, Scope};
 use app_core::error::{ApiError, ErrorBody};
 use app_deletion::What;
@@ -7,7 +8,7 @@ use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sqlx::{PgConnection, PgExecutor, Postgres, Transaction};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -17,7 +18,7 @@ use super::access::{Caller, OrganizationAccess, Which, level, rules_of};
 use super::activity::record_in_organization;
 use super::change::Hold;
 use super::crypto::{random_token, sha256};
-use super::http::{Body, Ids, OptionalBody, Page, Paging, Params, Service};
+use super::http::{Body, Ids, OptionalBody, Page, Paging, Params, Service, nullable};
 use super::login::{
     LinkData, MAILED, PASSWORD_RESET, clean_email, clean_name, create_link, level_input,
 };
@@ -27,6 +28,9 @@ use super::projects::{EnvironmentBasic, Project, insert_project};
 /// As in PostHog.
 const INVITE_DAYS: i32 = 3;
 const MAX_DOMAINS: usize = 50;
+/// As in PostHog.
+const MAX_INVITES: usize = 20;
+const MAX_MESSAGE: usize = 1000;
 
 #[derive(Serialize, ToSchema, sqlx::FromRow)]
 pub struct OrganizationBasic {
@@ -35,6 +39,23 @@ pub struct OrganizationBasic {
     slug: String,
     /// 1 member, 8 admin, 15 owner.
     membership_level: i16,
+    /// Counts up with each new logo. Null without one.
+    picture: Option<i32>,
+}
+
+/// Above each page, for all members.
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+pub struct MemberNotice {
+    message: String,
+    #[serde(default)]
+    action: Option<NoticeAction>,
+}
+
+/// A button.
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+pub struct NoticeAction {
+    label: String,
+    url: String,
 }
 
 #[derive(Serialize, ToSchema, sqlx::FromRow)]
@@ -62,6 +83,10 @@ pub struct Organization {
     /// Only people with an address of these domains get in. Empty: everybody can. With a mail
     /// server, invites then only go out by mail. Without one nobody proves an address.
     allowed_domains: Vec<String>,
+    /// Counts up with each new logo. Null without one.
+    picture: Option<i32>,
+    #[sqlx(json(nullable))]
+    member_notice: Option<MemberNotice>,
     member_count: i64,
     /// Those that the caller can see.
     #[sqlx(skip)]
@@ -88,7 +113,7 @@ impl Accounts {
         caller: &Caller,
     ) -> Result<Vec<OrganizationBasic>, ApiError> {
         let mut all: Vec<OrganizationBasic> = sqlx::query_as(
-            "SELECT o.id, o.name, o.slug, m.level AS membership_level
+            "SELECT o.id, o.name, o.slug, o.picture, m.level AS membership_level
              FROM organization_members m JOIN organizations o ON o.id = m.organization_id
              WHERE m.user_id = $1 AND o.deletion_requested_at IS NULL
              ORDER BY o.name, o.id",
@@ -119,7 +144,7 @@ impl Accounts {
                  o.members_can_use_personal_api_keys, o.members_can_see_org_members,
                  o.allow_publicly_shared_resources, o.default_anonymize_ips,
                  coalesce(o.allowed_domains, '{}') AS allowed_domains,
-                 m.level AS membership_level,
+                 m.level AS membership_level, o.picture, o.member_notice,
                  (SELECT count(*) FROM organization_members
                   WHERE organization_id = o.id) AS member_count
              FROM organizations o
@@ -281,7 +306,56 @@ pub struct UpdateOrganization {
     /// Such as `example.com`, which does not include `mail.example.com`. Has to include that
     /// of the caller. Empty: everybody can get in.
     allowed_domains: Option<Vec<String>>,
+    /// Null removes it.
+    #[serde(default, deserialize_with = "nullable")]
+    #[schema(value_type = Option<MemberNotice>)]
+    member_notice: Option<Option<MemberNotice>>,
 }
+
+fn clean_notice(notice: MemberNotice) -> Result<MemberNotice, ApiError> {
+    let invalid = |detail: &str| ApiError::invalid("member_notice", detail);
+    let is_bad = |text: &str| text.chars().any(|c| c.is_control() && c != '\n');
+    let message = notice.message.trim().to_owned();
+    if message.is_empty() || message.chars().count() > MAX_MESSAGE || is_bad(&message) {
+        return Err(invalid("Write a message of at most 1,000 characters."));
+    }
+    let action = notice.action.map(|action| {
+        let label = action.label.trim().to_owned();
+        let url = action.url.trim().to_owned();
+        if label.is_empty() || label.chars().count() > 40 || is_bad(&label) {
+            return Err(invalid("The button needs a text of at most 40 characters."));
+        }
+        // Anything else, such as `javascript:`, would run for each member.
+        let lower = url.to_ascii_lowercase();
+        let is_web = lower.starts_with("https://") || lower.starts_with("http://");
+        if !is_web || url.len() > 2000 || url.chars().any(|c| c.is_control() || c == ' ') {
+            return Err(invalid("The link must start with http:// or https://."));
+        }
+        Ok(NoticeAction { label, url })
+    });
+    let action = action.transpose()?;
+    Ok(MemberNotice { message, action })
+}
+
+/// Old and new values for the activity log.
+async fn settings_of(db: &mut PgConnection, id: Uuid) -> Result<Value, sqlx::Error> {
+    let query = "SELECT to_jsonb(o) FROM organizations o WHERE id = $1";
+    sqlx::query_scalar(query).bind(id).fetch_one(db).await
+}
+
+const LOGGED: [&str; 11] = [
+    "name",
+    "enforce_2fa",
+    "members_can_create_projects",
+    "members_can_invite",
+    "members_can_use_personal_api_keys",
+    "members_can_see_org_members",
+    "allow_publicly_shared_resources",
+    "default_anonymize_ips",
+    "allowed_domains",
+    "member_notice",
+    "slug",
+];
 
 /// Lower case, sorted, and each one once.
 fn clean_domains(domains: Vec<String>) -> Result<Vec<String>, ApiError> {
@@ -332,6 +406,9 @@ pub async fn update(
         return Err(ApiError::invalid("enforce_2fa", detail));
     }
     let domains = input.allowed_domains.map(clean_domains).transpose()?;
+    let notice = input.member_notice;
+    let notice = notice.map(|notice| notice.map(clean_notice).transpose());
+    let notice = notice.transpose()?;
     let settings = json!({
         "enforce_2fa": input.enforce_2fa,
         "members_can_create_projects": input.members_can_create_projects,
@@ -342,14 +419,13 @@ pub async fn update(
         "default_anonymize_ips": input.default_anonymize_ips,
         "allowed_domains": domains,
     });
-    let mut changes = Map::new();
-    if let Value::Object(settings) = settings {
-        changes.extend(settings.into_iter().filter(|(_, value)| !value.is_null()));
-    }
-    if !changes.is_empty() {
+    let is_sent = |settings: &Value| {
+        let all = settings.as_object();
+        all.is_some_and(|all| all.values().any(|value| !value.is_null()))
+    };
+    if is_sent(&settings) || notice.is_some() {
         access.caller.needs_session()?;
     }
-    changes.insert("name".into(), name.is_some().into());
     let (mut db, access) = accounts.change_organization(access, Hold::Changed).await?;
     let user = access.caller.user_id;
     if let Some(domains) = domains.as_ref().filter(|domains| !domains.is_empty()) {
@@ -362,6 +438,7 @@ pub async fn update(
             return Err(ApiError::invalid("allowed_domains", detail));
         }
     }
+    let before = settings_of(&mut db, access.id).await?;
     sqlx::query(
         "UPDATE organizations SET name = coalesce($2, name),
              enforce_2fa = coalesce($3, enforce_2fa),
@@ -373,7 +450,8 @@ pub async fn update(
              allow_publicly_shared_resources = coalesce($8, allow_publicly_shared_resources),
              allowed_domains = CASE WHEN $9::text[] IS NULL THEN allowed_domains
                  ELSE nullif($9, '{}') END,
-             default_anonymize_ips = coalesce($10, default_anonymize_ips)
+             default_anonymize_ips = coalesce($10, default_anonymize_ips),
+             member_notice = CASE WHEN $11 THEN $12 ELSE member_notice END
          WHERE id = $1",
     )
     .bind(access.id)
@@ -386,6 +464,8 @@ pub async fn update(
     .bind(input.allow_publicly_shared_resources)
     .bind(domains)
     .bind(input.default_anonymize_ips)
+    .bind(notice.is_some())
+    .bind(notice.flatten().map(|notice| json!(notice)))
     .execute(&mut *db)
     .await?;
     if input.members_can_invite == Some(false) {
@@ -399,8 +479,12 @@ pub async fn update(
         .await?;
     }
     let (id, kind) = (access.id, "Organization");
-    let changes = changes.into();
-    record_in_organization(&mut db, id, user, kind, id, "updated", changes).await?;
+    let after = settings_of(&mut db, id).await?;
+    let changed = changes(&before, &after, &LOGGED);
+    if !changed.is_empty() {
+        let detail = json!({ "name": after["name"], "changes": changed });
+        record_in_organization(&mut db, id, user, kind, id, "updated", detail).await?;
+    }
     db.commit().await?;
     let organization = accounts.organization_details(&access.caller, access.id);
     organization.await?.map(Json).ok_or(ApiError::NotFound)
@@ -440,6 +524,9 @@ pub struct UserBasic {
     pub uuid: Uuid,
     pub name: String,
     pub email: String,
+    /// Counts up with each new picture. Null without one.
+    #[serde(default)]
+    pub picture: Option<i32>,
 }
 
 #[derive(Serialize, ToSchema, sqlx::FromRow)]
@@ -453,6 +540,9 @@ pub struct Member {
     level: i16,
     joined_at: DateTime<Utc>,
     is_2fa_enabled: bool,
+    /// Null if they have not signed in since the server keeps it.
+    last_login_at: Option<DateTime<Utc>>,
+    is_email_verified: bool,
 }
 
 /// For `seen_by` only those whom that member can see if members cannot see each other:
@@ -464,7 +554,8 @@ async fn members(
     seen_by: Option<i64>,
 ) -> Result<Vec<Member>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT m.id, m.user_id, u.uuid, u.name, u.email, m.level, m.joined_at,
+        "SELECT m.id, m.user_id, u.uuid, u.name, u.email, u.picture, m.level, m.joined_at,
+             u.last_login_at, u.email_verified_at IS NOT NULL AS is_email_verified,
              EXISTS (SELECT 1 FROM totp_devices d
                  WHERE d.user_id = u.id AND d.confirmed_at IS NOT NULL) AS is_2fa_enabled
          FROM organization_members m JOIN users u ON u.id = m.user_id
@@ -522,7 +613,7 @@ pub async fn member_level(
 }
 
 /// Id of the user behind `@me` or a uuid, with the level in the organisation.
-async fn find_member(
+pub async fn find_member(
     db: &mut PgConnection,
     organization: Uuid,
     caller: i64,
@@ -586,6 +677,12 @@ pub async fn trim_invites(
     .execute(db)
     .await?;
     Ok(())
+}
+
+/// For the activity log. Empty if there is only an address, which does not belong there.
+pub async fn person_name(db: &mut PgConnection, user: i64) -> Result<String, sqlx::Error> {
+    let name = "SELECT name FROM users WHERE id = $1";
+    sqlx::query_scalar(name).bind(user).fetch_one(db).await
 }
 
 pub async fn end_membership(
@@ -657,7 +754,9 @@ pub async fn update_member(
     .execute(&mut *db)
     .await?;
     trim_invites(&mut db, access.id, user, Some(new)).await?;
-    let detail = json!({ "level": new as i16, "before": old as i16 });
+    let changed = json!({ "field": "level", "before": old as i16, "after": new as i16 });
+    let name = person_name(&mut db, user).await?;
+    let detail = json!({ "name": name, "changes": [changed] });
     let kind = "OrganizationMembership";
     record_in_organization(&mut db, access.id, caller, kind, user, "updated", detail).await?;
     db.commit().await?;
@@ -692,10 +791,11 @@ pub async fn remove_member(
     if level == Level::Owner {
         check_other_owner(&mut db, access.id, user).await?;
     }
+    let detail = json!({ "name": person_name(&mut db, user).await? });
     end_membership(&mut db, access.id, user).await?;
     let action = if user == caller { "left" } else { "removed" };
     let kind = "OrganizationMembership";
-    record_in_organization(&mut db, access.id, caller, kind, user, action, json!({})).await?;
+    record_in_organization(&mut db, access.id, caller, kind, user, action, detail).await?;
     db.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -805,11 +905,22 @@ pub async fn reset_member_password(
     Ok(Json(ResetLink { link: Some(link) }))
 }
 
+/// A project that the person is added to when they accept.
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+pub struct InviteProject {
+    id: i64,
+    /// May change the project and its members.
+    #[serde(default)]
+    is_admin: bool,
+}
+
 #[derive(Serialize, ToSchema, sqlx::FromRow)]
 pub struct Invite {
     id: Uuid,
     #[sqlx(rename = "email")]
     target_email: String,
+    /// Of the person. Empty if nobody has given it.
+    name: String,
     /// 1 member, 8 admin, 15 owner.
     level: i16,
     #[sqlx(json(nullable))]
@@ -817,6 +928,14 @@ pub struct Invite {
     created_at: DateTime<Utc>,
     expires_at: DateTime<Utc>,
     is_expired: bool,
+    #[sqlx(json)]
+    projects: Vec<InviteProject>,
+    /// To be passed on. Null if it went out by mail: who has that link has shown that the
+    /// address is theirs, so nobody else gets to see it. Only for a session.
+    #[sqlx(skip)]
+    invite_link: Option<String>,
+    #[serde(skip)]
+    sealed_token: Option<Vec<u8>>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -825,33 +944,54 @@ pub struct NewInvite {
     invite: Invite,
     /// A mail server has accepted the mail.
     emailing_attempt_made: bool,
-    /// Only if no mail was sent on purpose, and only now. For the admin to pass on.
-    invite_link: Option<String>,
 }
 
-async fn invites(
-    pool: &sqlx::PgPool,
-    organization: Uuid,
-    max: Level,
-    id: Option<Uuid>,
-    by: Option<i64>,
-) -> Result<Vec<Invite>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT i.id, i.email, i.level, i.created_at, i.expires_at,
-             i.expires_at <= now() AS is_expired,
-             CASE WHEN u.id IS NOT NULL THEN jsonb_build_object(
-                 'uuid', u.uuid, 'name', u.name, 'email', u.email) END AS created_by
-         FROM organization_invites i LEFT JOIN users u ON u.id = i.created_by
-         WHERE i.organization_id = $1 AND i.level <= $2 AND ($3::uuid IS NULL OR i.id = $3)
-             AND ($4::bigint IS NULL OR i.created_by = $4)
-         ORDER BY i.created_at DESC, i.id",
-    )
-    .bind(organization)
-    .bind(max as i16)
-    .bind(id)
-    .bind(by)
-    .fetch_all(pool)
-    .await
+fn invite_purpose(id: Uuid) -> String {
+    format!("invite:{id}")
+}
+
+impl Accounts {
+    /// `shown`: with the links that may be passed on.
+    async fn invites(
+        &self,
+        access: &OrganizationAccess,
+        ids: Option<&[Uuid]>,
+        by: Option<i64>,
+        shown: bool,
+    ) -> Result<Vec<Invite>, ApiError> {
+        let mut all: Vec<Invite> = sqlx::query_as(
+            "SELECT i.id, i.email, i.name, i.level, i.created_at, i.expires_at, i.sealed_token,
+                 i.expires_at <= now() AS is_expired,
+                 CASE WHEN u.id IS NOT NULL THEN jsonb_build_object(
+                     'uuid', u.uuid, 'name', u.name, 'email', u.email,
+                     'picture', u.picture) END AS created_by,
+                 coalesce((SELECT jsonb_agg(jsonb_build_object('id', p.project_id,
+                         'is_admin', p.is_admin) ORDER BY p.project_id)
+                     FROM organization_invite_projects p WHERE p.invite_id = i.id), '[]')
+                     AS projects
+             FROM organization_invites i LEFT JOIN users u ON u.id = i.created_by
+             WHERE i.organization_id = $1 AND i.level <= $2
+                 AND ($3::uuid[] IS NULL OR i.id = ANY($3))
+                 AND ($4::bigint IS NULL OR i.created_by = $4)
+             ORDER BY i.created_at DESC, i.id",
+        )
+        .bind(access.id)
+        .bind(access.level as i16)
+        .bind(ids)
+        .bind(by)
+        .fetch_all(&self.pool)
+        .await?;
+        for invite in all.iter_mut().filter(|_| shown) {
+            let Some(sealed) = invite.sealed_token.take().filter(|_| !invite.is_expired) else {
+                continue;
+            };
+            // One from before another key of the server cannot be read, and is just not shown.
+            let token = self.secrets.open(&invite_purpose(invite.id), &sealed).ok();
+            let token = token.and_then(|token| String::from_utf8(token).ok());
+            invite.invite_link = token.map(|token| format!("{}/signup/{token}", self.site));
+        }
+        Ok(all)
+    }
 }
 
 /// Members can only invite, and look after what they sent, if the organisation allows it.
@@ -892,7 +1032,9 @@ pub async fn list_invites(
         .organization(&headers, &id, scope, Level::Member)
         .await?;
     let by = may_invite(&accounts.pool, &access).await?;
-    let all = invites(&accounts.pool, access.id, access.level, None, by).await?;
+    // Making one needs a session too.
+    let shown = access.caller.needs_session().is_ok();
+    let all = accounts.invites(&access, None, by, shown).await?;
     let base = &accounts.site;
     let url = format!("{base}/api/organizations/{}/invites/", access.id);
     Ok(Page::new(all, &paging, &url))
@@ -906,14 +1048,41 @@ const fn yes() -> bool {
     true
 }
 
+/// Somebody to invite.
 #[derive(Deserialize, ToSchema)]
-pub struct CreateInvite {
+pub struct Invitee {
     target_email: String,
+    #[serde(default)]
+    name: String,
     /// 1 member, 8 admin, 15 owner. Not above the caller's own. Default 1.
     #[serde(default = "member")]
     level: i16,
+    /// The caller has to be an admin of each.
+    #[serde(default)]
+    projects: Vec<InviteProject>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct CreateInvite {
+    #[serde(flatten)]
+    invitee: Invitee,
+    /// Stands in the mail.
+    #[serde(default)]
+    message: String,
     /// Default true. With false the answer has the link. Not possible if the organisation
     /// has `allowed_domains`, as only the mail shows that the address is theirs.
+    #[serde(default = "yes")]
+    send_email: bool,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct CreateInvites {
+    /// At most 20. If one is refused, none is made.
+    invites: Vec<Invitee>,
+    /// Stands in each mail.
+    #[serde(default)]
+    message: String,
+    /// As for a single one.
     #[serde(default = "yes")]
     send_email: bool,
 }
@@ -931,124 +1100,387 @@ pub async fn create_invite(
     headers: HeaderMap,
     Body(input): Body<CreateInvite>,
 ) -> Result<(StatusCode, Json<NewInvite>), ApiError> {
+    let invites = vec![input.invitee];
+    let new = accounts.invite_all(&headers, &id, invites, &input.message, input.send_email);
+    // The fields are not in a list here.
+    let new = new.await.map_err(|error| match error {
+        ApiError::Invalid { code, detail, attr } => ApiError::Invalid {
+            code,
+            detail,
+            attr: attr.map(|attr| attr.trim_start_matches("invites.0.").to_owned()),
+        },
+        error => error,
+    })?;
+    let new = new.into_iter().next().ok_or(ApiError::NotFound)?;
+    Ok((StatusCode::CREATED, Json(new)))
+}
+
+/// Up to 20 people at once, with one message for all. The same rules as for a single one.
+#[utoipa::path(post, path = "/api/organizations/{organization}/invites/bulk/",
+    operation_id = "createInvites", tag = "organizations",
+    params(("organization" = String, Path, description = "Id, or `@current`")),
+    request_body = CreateInvites,
+    responses((status = 201, body = Vec<NewInvite>), (status = "4XX", body = ErrorBody)))]
+pub async fn create_invites(
+    Service(accounts): Service,
+    Ids(id): Ids<String>,
+    headers: HeaderMap,
+    Body(input): Body<CreateInvites>,
+) -> Result<(StatusCode, Json<Vec<NewInvite>>), ApiError> {
+    let CreateInvites {
+        invites,
+        message,
+        send_email,
+    } = input;
+    let new = accounts.invite_all(&headers, &id, invites, &message, send_email);
+    Ok((StatusCode::CREATED, Json(new.await?)))
+}
+
+/// Says at which one of a list it is.
+fn at(index: usize, field: &str) -> String {
+    format!("invites.{index}.{field}")
+}
+
+/// What stands in a mail to somebody who is invited.
+struct Invitation<'a> {
+    organization: &'a str,
+    /// Empty if the person has no name.
+    from: &'a str,
+    name: &'a str,
+    message: &'a str,
+    link: &'a str,
+}
+
+impl Invitation<'_> {
+    fn text(&self) -> String {
+        let hello = match self.name {
+            "" => String::new(),
+            name => format!("Hello {name},\n\n"),
+        };
+        let organization = self.organization;
+        let invited = match self.from {
+            "" => format!("You are invited to join {organization}."),
+            from => format!("{from} invites you to join {organization}."),
+        };
+        let message = match self.message {
+            "" => String::new(),
+            message => format!("\n\n{message}"),
+        };
+        let link = self.link;
+        format!(
+            "{hello}{invited}{message}\n\nOpen this link to accept:\n\n{link}\n\n\
+             It works once, within {INVITE_DAYS} days.\n"
+        )
+    }
+}
+
+impl Accounts {
+    async fn invite_all(
+        &self,
+        headers: &HeaderMap,
+        organization: &str,
+        invites: Vec<Invitee>,
+        message: &str,
+        send_email: bool,
+    ) -> Result<Vec<NewInvite>, ApiError> {
+        let scope = Scope::write("organization_member");
+        let access = self.organization(headers, organization, scope, Level::Member);
+        let access = access.await?;
+        access.caller.needs_session()?;
+        may_invite(&self.pool, &access).await?;
+        if invites.is_empty() || invites.len() > MAX_INVITES {
+            let detail = format!("Invite 1 to {MAX_INVITES} people at once.");
+            return Err(ApiError::invalid("invites", detail));
+        }
+        let message = message.trim();
+        let is_bad = |c: char| c.is_control() && c != '\n';
+        if message.chars().count() > MAX_MESSAGE || message.chars().any(is_bad) {
+            let detail = "Use at most 1,000 characters of plain text.";
+            return Err(ApiError::invalid("message", detail));
+        }
+        let mut people: Vec<(Invitee, String)> = Vec::new();
+        for (index, invitee) in invites.into_iter().enumerate() {
+            let attr = at(index, "target_email");
+            let email = clean_email(&attr, &invitee.target_email)?;
+            let is_same = |(_, other): &(_, String)| other.eq_ignore_ascii_case(&email);
+            if people.iter().any(is_same) {
+                return Err(ApiError::invalid(&attr, "This address is there twice."));
+            }
+            if !invitee.name.trim().is_empty() {
+                clean_name(&at(index, "name"), &invitee.name)?;
+            }
+            self.limits.mail.check(access.caller.user_id)?;
+            people.push((invitee, email));
+        }
+        let mailer = self.mailer.as_ref().filter(|_| send_email);
+
+        let (mut db, access) = self.change_organization(access, Hold::Changed).await?;
+        let by = may_invite(&mut *db, &access).await?;
+        let mut made = Vec::new();
+        for (index, (invitee, email)) in people.iter().enumerate() {
+            let person = (index, invitee, email.as_str());
+            let how = (message, mailer.is_some());
+            let new = self.insert_invite(&mut db, &access, by, person, how);
+            made.push(new.await?);
+        }
+        let (name, from): (String, String) = sqlx::query_as(
+            "SELECT o.name, u.name FROM organizations o, users u WHERE o.id = $1 AND u.id = $2",
+        )
+        .bind(access.id)
+        .bind(access.caller.user_id)
+        .fetch_one(&mut *db)
+        .await?;
+        db.commit().await?;
+
+        let mails = made.iter().zip(&people).map(|((id, token), (invitee, email))| {
+            let link = format!("{}/signup/{token}", self.site);
+            let text = Invitation {
+                organization: &name,
+                from: &from,
+                name: invitee.name.trim(),
+                message,
+                link: &link,
+            };
+            let mail = Mail {
+                to: email.clone(),
+                subject: format!("Invitation to {name}"),
+                text: text.text(),
+                html: None,
+            };
+            async move {
+                let Some(mailer) = mailer else {
+                    return (*id, false);
+                };
+                let sent = mailer.send(mail).await;
+                if let Err(error) = &sent {
+                    tracing::error!(%error, "an invite was not sent");
+                }
+                (*id, sent.is_ok())
+            }
+        });
+        let sent = futures::future::join_all(mails).await;
+        let ids: Vec<Uuid> = sent.iter().map(|(id, _)| *id).collect();
+        let mut stored = self.invites(&access, Some(&ids), None, true).await?;
+        // In the order in which they were asked for.
+        let new = sent.into_iter().filter_map(|(id, sent)| {
+            let index = stored.iter().position(|invite| invite.id == id)?;
+            Some(NewInvite {
+                invite: stored.swap_remove(index),
+                emailing_attempt_made: sent,
+            })
+        });
+        Ok(new.collect())
+    }
+
+    /// Returns the id and the token of the link.
+    async fn insert_invite(
+        &self,
+        db: &mut Transaction<'_, Postgres>,
+        access: &OrganizationAccess,
+        by: Option<i64>,
+        (index, invitee, email): (usize, &Invitee, &str),
+        (message, is_mailed): (&str, bool),
+    ) -> Result<(Uuid, String), ApiError> {
+        let (caller, own) = (access.caller.user_id, access.level);
+        let level = level_input(invitee.level, own)?;
+        let attr = at(index, "target_email");
+        let fits = "SELECT address_allowed($2, allowed_domains), allowed_domains IS NOT NULL
+             FROM organizations WHERE id = $1";
+        let fits = sqlx::query_as(fits).bind(access.id).bind(email);
+        let (fits, is_limited): (bool, bool) = fits.fetch_one(&mut **db).await?;
+        if !fits {
+            let detail =
+                "This organization only lets in people with an address of its own domains.";
+            return Err(ApiError::invalid(&attr, detail));
+        }
+        // Whoever has the link can sign up with the address. So the mail is the only proof that
+        // it is theirs, and without a mail server there is none.
+        if is_limited && !is_mailed && self.mailer.is_some() {
+            let detail = "This organization only lets in people with an address of its own \
+                          domains, so the invitation has to go to that address by e-mail.";
+            return Err(ApiError::invalid("send_email", detail));
+        }
+        let is_member: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM organization_members m JOIN users u ON u.id = m.user_id
+                 WHERE m.organization_id = $1 AND lower(u.email) = lower($2))",
+        )
+        .bind(access.id)
+        .bind(email)
+        .fetch_one(&mut **db)
+        .await?;
+        if is_member {
+            return Err(ApiError::Invalid {
+                code: "existing_member",
+                detail: "This person is already a member.".into(),
+                attr: Some(attr),
+            });
+        }
+        sqlx::query(
+            "DELETE FROM organization_invites
+             WHERE organization_id = $1 AND lower(email) = lower($2) AND level <= $3
+                 AND ($4::bigint IS NULL OR created_by = $4)",
+        )
+        .bind(access.id)
+        .bind(email)
+        .bind(own as i16)
+        .bind(by)
+        .execute(&mut **db)
+        .await?;
+        if by.is_some() {
+            let is_invited: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM organization_invites
+                     WHERE organization_id = $1 AND lower(email) = lower($2)
+                         AND expires_at > now())",
+            )
+            .bind(access.id)
+            .bind(email)
+            .fetch_one(&mut **db)
+            .await?;
+            if is_invited {
+                let detail = format!("Somebody else has already invited {email}.");
+                return Err(ApiError::Conflict(detail));
+            }
+        }
+        self.check_projects(db, access, index, &invitee.projects)
+            .await?;
+        let id = Uuid::new_v4();
+        let token = random_token(if is_mailed { MAILED } else { "l" });
+        let sealed = self.secrets.seal(&invite_purpose(id), token.as_bytes());
+        sqlx::query(
+            "INSERT INTO organization_invites (id, organization_id, email, level, token_hash,
+                 created_by, expires_at, name, sealed_token, message)
+             VALUES ($1, $2, $3, $4, $5, $6, now() + make_interval(days => $7), $8, $9, $10)",
+        )
+        .bind(id)
+        .bind(access.id)
+        .bind(email)
+        .bind(level as i16)
+        .bind(sha256(&token))
+        .bind(caller)
+        .bind(INVITE_DAYS)
+        .bind(invitee.name.trim())
+        .bind((!is_mailed).then_some(sealed))
+        .bind(message)
+        .execute(&mut **db)
+        .await?;
+        let projects = &invitee.projects;
+        sqlx::query(
+            "INSERT INTO organization_invite_projects (invite_id, project_id, is_admin)
+             SELECT $1, * FROM unnest($2::bigint[], $3::boolean[]) ON CONFLICT DO NOTHING",
+        )
+        .bind(id)
+        .bind(projects.iter().map(|one| one.id).collect::<Vec<_>>())
+        .bind(projects.iter().map(|one| one.is_admin).collect::<Vec<_>>())
+        .execute(&mut **db)
+        .await?;
+        let detail = json!({ "level": level as i16 });
+        let kind = "OrganizationInvite";
+        record_in_organization(db, access.id, caller, kind, id, "created", detail).await?;
+        Ok((id, token))
+    }
+
+    /// Nobody lets others into a project whose members they may not change.
+    async fn check_projects(
+        &self,
+        db: &mut Transaction<'_, Postgres>,
+        access: &OrganizationAccess,
+        index: usize,
+        projects: &[InviteProject],
+    ) -> Result<(), ApiError> {
+        if projects.is_empty() {
+            return Ok(());
+        }
+        let which = Which {
+            organization: Some(access.id),
+            ..Which::default()
+        };
+        let rows = self.project_rows(&mut **db, &access.caller, which).await?;
+        let may = |project: &InviteProject| {
+            let row = rows.iter().find(|row| row.id == project.id);
+            row.and_then(|row| row.level_of(&access.caller)) >= Some(Level::Admin)
+        };
+        if projects.iter().all(may) {
+            return Ok(());
+        }
+        let detail = "Choose projects of this organization that you are an administrator of.";
+        Err(ApiError::invalid(&at(index, "projects"), detail))
+    }
+}
+
+/// Sends the invite again, with a new link that works for 3 days from now. The old link stops.
+/// Needs an admin, or `members_can_invite` for one's own, a session, and a mail server.
+#[utoipa::path(post, path = "/api/organizations/{organization}/invites/{invite}/resend/",
+    operation_id = "resendInvite", tag = "organizations",
+    params(("organization" = String, Path, description = "Id, or `@current`"),
+        ("invite" = Uuid, Path)),
+    responses((status = 200, body = NewInvite), (status = "4XX", body = ErrorBody)))]
+pub async fn resend_invite(
+    Service(accounts): Service,
+    Ids((id, invite)): Ids<(String, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<NewInvite>, ApiError> {
     let scope = Scope::write("organization_member");
     let access = accounts
         .organization(&headers, &id, scope, Level::Member)
         .await?;
     access.caller.needs_session()?;
-    may_invite(&accounts.pool, &access).await?;
-    let email = clean_email("target_email", &input.target_email)?;
-    let mailer = accounts.mailer.as_ref().filter(|_| input.send_email);
-    accounts.limits.mail.check(access.caller.user_id)?;
-
     let (mut db, access) = accounts.change_organization(access, Hold::Changed).await?;
-    let (caller, own) = (access.caller.user_id, access.level);
     let by = may_invite(&mut *db, &access).await?;
-    let level = level_input(input.level, own)?;
-    let fits = "SELECT address_allowed($2, allowed_domains), allowed_domains IS NOT NULL
-         FROM organizations WHERE id = $1";
-    let fits = sqlx::query_as(fits).bind(access.id).bind(&email);
-    let (fits, is_limited): (bool, bool) = fits.fetch_one(&mut *db).await?;
-    if !fits {
-        let detail = "This organization only lets in people with an address of its own domains.";
-        return Err(ApiError::invalid("target_email", detail));
-    }
-    // Whoever has the link can sign up with the address. So the mail is the only proof that
-    // it is theirs, and without a mail server there is none.
-    if is_limited && mailer.is_none() && accounts.mailer.is_some() {
-        let detail = "This organization only lets in people with an address of its own domains, \
-                      so the invitation has to go to that address by e-mail.";
-        return Err(ApiError::invalid("send_email", detail));
-    }
-    let is_member: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM organization_members m JOIN users u ON u.id = m.user_id
-             WHERE m.organization_id = $1 AND lower(u.email) = lower($2))",
+    let token = random_token(MAILED);
+    // Whoever sends it answers for it from now on: it ends when they lose their rights.
+    let updated: Option<(String, String, String, String, String)> = sqlx::query_as(
+        "UPDATE organization_invites i SET token_hash = $5, sealed_token = NULL,
+             expires_at = now() + make_interval(days => $6), created_by = $7
+         FROM organizations o, users u
+         WHERE i.id = $1 AND i.organization_id = $2 AND i.level <= $3
+             AND ($4::bigint IS NULL OR i.created_by = $4)
+             AND o.id = i.organization_id AND u.id = $7
+             AND address_allowed(i.email, o.allowed_domains)
+         RETURNING i.email, i.name, i.message, o.name, u.name",
     )
+    .bind(invite)
     .bind(access.id)
-    .bind(&email)
-    .fetch_one(&mut *db)
-    .await?;
-    if is_member {
-        return Err(ApiError::Invalid {
-            code: "existing_member",
-            detail: "This person is already a member.".into(),
-            attr: Some("target_email".into()),
-        });
-    }
-    sqlx::query(
-        "DELETE FROM organization_invites
-         WHERE organization_id = $1 AND lower(email) = lower($2) AND level <= $3
-             AND ($4::bigint IS NULL OR created_by = $4)",
-    )
-    .bind(access.id)
-    .bind(&email)
-    .bind(own as i16)
+    .bind(access.level as i16)
     .bind(by)
-    .execute(&mut *db)
-    .await?;
-    if by.is_some() {
-        let is_invited: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM organization_invites
-                 WHERE organization_id = $1 AND lower(email) = lower($2) AND expires_at > now())",
-        )
-        .bind(access.id)
-        .bind(&email)
-        .fetch_one(&mut *db)
-        .await?;
-        if is_invited {
-            return Err(ApiError::Conflict(
-                "Somebody else has already invited this person.".into(),
-            ));
-        }
-    }
-    let token = random_token(if mailer.is_some() { MAILED } else { "l" });
-    let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO organization_invites
-             (organization_id, email, level, token_hash, created_by, expires_at)
-         VALUES ($1, $2, $3, $4, $5, now() + make_interval(days => $6)) RETURNING id",
-    )
-    .bind(access.id)
-    .bind(&email)
-    .bind(level as i16)
     .bind(sha256(&token))
-    .bind(caller)
     .bind(INVITE_DAYS)
-    .fetch_one(&mut *db)
+    .bind(access.caller.user_id)
+    .fetch_optional(&mut *db)
     .await?;
-    let detail = json!({ "level": level as i16 });
-    let kind = "OrganizationInvite";
-    record_in_organization(&mut db, access.id, caller, kind, id, "created", detail).await?;
-    let organization: String = sqlx::query_scalar("SELECT name FROM organizations WHERE id = $1")
-        .bind(access.id)
-        .fetch_one(&mut *db)
-        .await?;
-    db.commit().await?;
-
-    let link = format!("{}/signup/{token}", accounts.site);
-    let mut sent = false;
-    if let Some(mailer) = mailer {
-        let mail = Mail {
-            to: email,
-            subject: format!("Invitation to {organization}"),
-            text: format!(
-                "You are invited to join {organization}. Open this link to accept:\n\n{link}\n\n\
-                 It works once, within {INVITE_DAYS} days.\n"
-            ),
-            html: None,
-        };
-        match mailer.send(mail).await {
-            Ok(()) => sent = true,
-            Err(error) => tracing::error!(%error, "an invite was not sent"),
-        }
-    }
-    let invite = invites(&accounts.pool, access.id, own, Some(id), None).await?;
-    let invite = invite.into_iter().next().ok_or(ApiError::NotFound)?;
-    let new = NewInvite {
-        invite,
-        emailing_attempt_made: sent,
-        invite_link: mailer.is_none().then_some(link),
+    let (email, name, message, organization, from) = updated.ok_or(ApiError::NotFound)?;
+    let Some(mailer) = &accounts.mailer else {
+        let detail = "This server cannot send mail. Make a new invite and pass its link on.";
+        return Err(ApiError::Conflict(detail.into()));
     };
-    Ok((StatusCode::CREATED, Json(new)))
+    accounts.limits.mail.check(access.caller.user_id)?;
+    let (user, kind) = (access.caller.user_id, "OrganizationInvite");
+    let detail = json!({});
+    record_in_organization(&mut db, access.id, user, kind, invite, "sent_again", detail).await?;
+    db.commit().await?;
+    let link = format!("{}/signup/{token}", accounts.site);
+    let text = Invitation {
+        organization: &organization,
+        from: &from,
+        name: &name,
+        message: &message,
+        link: &link,
+    };
+    let mail = Mail {
+        to: email,
+        subject: format!("Invitation to {organization}"),
+        text: text.text(),
+        html: None,
+    };
+    let sent = mailer.send(mail).await;
+    if let Err(error) = &sent {
+        tracing::error!(%error, "an invite was not sent");
+    }
+    let found = accounts.invites(&access, Some(&[invite]), None, true);
+    let invite = found.await?.pop().ok_or(ApiError::NotFound)?;
+    Ok(Json(NewInvite {
+        invite,
+        emailing_attempt_made: sent.is_ok(),
+    }))
 }
 
 /// Needs an admin, or `members_can_invite`: then only one's own. An invite above the

@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { getRouteApi, Link, useNavigate, useRouter } from '@tanstack/react-router'
+import { getRouteApi, Link, useRouter } from '@tanstack/react-router'
 import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
@@ -14,7 +14,7 @@ import { Field, TextField } from '@/components/field'
 import { Form } from '@/components/form'
 import { Select } from '@/components/select'
 import { Skeleton } from '@/components/states'
-import { createProject } from '@/features/settings/api'
+import { ProjectNameField, useCreateProject } from '@/features/settings/new-project-dialog'
 import { TwoFactorSetup } from '@/features/settings/two-factor-setup'
 
 import {
@@ -79,7 +79,7 @@ export function LoginPage() {
 export function SetupPage() {
   const enter = useEnter()
   const preflight = useQuery(preflightQuery)
-  const create = useMutation({ mutationFn: signUp, onSuccess: () => enter('/settings/install') })
+  const create = useMutation({ mutationFn: signUp, onSuccess: () => enter('/onboarding') })
   if (preflight.data?.initiated) {
     return (
       <AuthLayout title="Already set up" description="This server has an account. Ask its owner for an invite.">
@@ -315,16 +315,8 @@ export function RequiredTwoFactorPage() {
 
 export function NewProjectPage() {
   const me = useMe()
-  const queryClient = useQueryClient()
-  const navigate = useNavigate()
   const { organization } = me
-  const create = useMutation({
-    mutationFn: ({ name }: { name: string }) => createProject(organization?.id ?? '', name),
-    onSuccess: async (project) => {
-      await queryClient.fetchQuery({ ...meQuery, staleTime: 0 })
-      await navigate({ to: '/project/$teamId/settings/install', params: { teamId: project.environments[0]?.id ?? project.id } })
-    },
-  })
+  const create = useCreateProject(organization?.id ?? '')
   const allowed = organization && (organization.membership_level >= LEVELS.admin || organization.members_can_create_projects)
   const back = me.team && (
     <Link to="/" className={TEXT_LINK}>
@@ -355,7 +347,7 @@ export function NewProjectPage() {
       footer={back}
     >
       <Form<{ name: string }> onSubmit={create.mutate} error={create.error}>
-        <TextField label="Name" name="name" required autoFocus maxLength={64} autoComplete="off" />
+        <ProjectNameField organization={organization} />
         <Button type="submit" variant="primary" loading={create.isPending}>
           Create project
         </Button>

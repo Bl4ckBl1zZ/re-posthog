@@ -4,13 +4,14 @@
 use std::collections::HashSet;
 use std::hash::Hash;
 
+use app_core::activity::change;
 use app_core::auth::{Level, Scope};
 use app_core::error::{ApiError, ErrorBody};
 use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -108,6 +109,16 @@ fn is_personal_scope(scope: &str) -> bool {
         })
 }
 
+fn clean_description(text: &str) -> Result<String, ApiError> {
+    let text = text.trim();
+    let is_bad = |c: char| c.is_control() && c != '\n';
+    if text.chars().count() > 1000 || text.chars().any(is_bad) {
+        let detail = "Use at most 1,000 characters of plain text.";
+        return Err(ApiError::invalid("description", detail));
+    }
+    Ok(text.to_owned())
+}
+
 fn check_expiry(expires_at: Option<DateTime<Utc>>) -> Result<(), ApiError> {
     if expires_at.is_some_and(|time| time <= Utc::now()) {
         let detail = "Expiry date must be in the future.";
@@ -120,6 +131,8 @@ fn check_expiry(expires_at: Option<DateTime<Utc>>) -> Result<(), ApiError> {
 pub struct PersonalKey {
     id: String,
     label: String,
+    /// What it is for, and where. May be empty.
+    description: String,
     /// The key itself, only in the answer that creates it.
     #[sqlx(skip)]
     value: Option<String>,
@@ -142,7 +155,7 @@ async fn personal_keys(
     id: Option<&str>,
 ) -> Result<Vec<PersonalKey>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT id, label, mask_value, created_at, last_used_at, expires_at, scopes,
+        "SELECT id, label, description, mask_value, created_at, last_used_at, expires_at, scopes,
              scoped_teams, scoped_organizations
          FROM personal_api_keys WHERE user_id = $1 AND ($2::text IS NULL OR id = $2)
          ORDER BY created_at DESC, id",
@@ -204,6 +217,8 @@ pub async fn list_personal(
 #[derive(Deserialize, ToSchema)]
 pub struct CreatePersonalKey {
     label: String,
+    #[serde(default)]
+    description: String,
     scopes: Vec<String>,
     /// Ids of environments. None or empty: no limit.
     #[serde(default)]
@@ -227,6 +242,7 @@ pub async fn create_personal(
 ) -> Result<(StatusCode, Json<PersonalKey>), ApiError> {
     let mut caller = accounts.signed_in(&headers, true).await?;
     let label = clean_name("label", &input.label)?;
+    let description = clean_description(&input.description)?;
     let scopes = check_scopes(input.scopes, is_personal_scope)?;
     check_expiry(input.expires_at)?;
     let limits = accounts.check_limits(&caller, input.scoped_teams, input.scoped_organizations);
@@ -242,8 +258,8 @@ pub async fn create_personal(
     let key = random_token(PERSONAL_KEY_PREFIX);
     let id: String = sqlx::query_scalar(
         "INSERT INTO personal_api_keys (user_id, label, secure_value, mask_value, scopes,
-             scoped_teams, scoped_organizations, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+             scoped_teams, scoped_organizations, expires_at, description)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
     )
     .bind(caller.user_id)
     .bind(label)
@@ -253,6 +269,7 @@ pub async fn create_personal(
     .bind(teams)
     .bind(organizations)
     .bind(input.expires_at)
+    .bind(description)
     .fetch_one(&mut *own.db)
     .await?;
     let key = finish(own, &id, "created", Some(key)).await?;
@@ -280,6 +297,7 @@ pub async fn get_personal(
 #[derive(Deserialize, ToSchema)]
 pub struct UpdatePersonalKey {
     label: Option<String>,
+    description: Option<String>,
     scopes: Option<Vec<String>>,
     /// Null or empty: no limit.
     #[serde(default, deserialize_with = "nullable")]
@@ -310,6 +328,8 @@ pub async fn update_personal(
     let user_id = caller.user_id;
     let label = input.label.map(|label| clean_name("label", &label));
     let label = label.transpose()?;
+    let description = input.description.as_deref().map(clean_description);
+    let description = description.transpose()?;
     let scopes = input.scopes;
     let scopes = scopes.map(|scopes| check_scopes(scopes, is_personal_scope));
     let scopes = scopes.transpose()?;
@@ -324,7 +344,8 @@ pub async fn update_personal(
         "UPDATE personal_api_keys SET label = coalesce($3, label), scopes = coalesce($4, scopes),
              scoped_teams = CASE WHEN $5 THEN $6 ELSE scoped_teams END,
              scoped_organizations = CASE WHEN $7 THEN $8 ELSE scoped_organizations END,
-             expires_at = CASE WHEN $9 THEN $10 ELSE expires_at END
+             expires_at = CASE WHEN $9 THEN $10 ELSE expires_at END,
+             description = coalesce($11, description)
          WHERE id = $1 AND user_id = $2",
     )
     .bind(&id)
@@ -337,6 +358,7 @@ pub async fn update_personal(
     .bind(organizations)
     .bind(input.expires_at.is_some())
     .bind(input.expires_at.flatten())
+    .bind(description)
     .execute(&mut *own.db)
     .await?;
     if updated.rows_affected() == 0 {
@@ -357,7 +379,8 @@ async fn finish(
     let mut key = key.ok_or(ApiError::NotFound)?;
     key.value = value;
     own.only(key.scoped_organizations.as_deref());
-    own.record("PersonalAPIKey", id, action, json!({})).await?;
+    let detail = json!({ "name": key.label });
+    own.record("PersonalAPIKey", id, action, detail).await?;
     own.db.commit().await?;
     Ok(Json(key))
 }
@@ -496,13 +519,115 @@ pub async fn create_secret(
     .bind(scopes)
     .fetch_one(&mut *db)
     .await?;
-    let detail = json!({ "scopes": new.scopes });
+    let detail = json!({ "name": new.label, "scopes": new.scopes });
     let kind = "ProjectSecretAPIKey";
     let entry = reach.record(&mut db, Some(team), kind, new.id, "created", detail);
     entry.await?;
     db.commit().await?;
     new.value = Some(key);
     Ok((StatusCode::CREATED, Json(new)))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct UpdateSecretKey {
+    label: Option<String>,
+    scopes: Option<Vec<String>>,
+}
+
+/// Changes only what is sent. Needs an admin of the project with a session.
+#[utoipa::path(patch, path = "/api/environments/{environment}/project_secret_api_keys/{key}/",
+    operation_id = "updateSecretKey", tag = "api keys",
+    params(("environment" = String, Path, description = "Id, or `@current`"),
+        ("key" = Uuid, Path)),
+    request_body = UpdateSecretKey,
+    responses((status = 200, body = SecretKey), (status = "4XX", body = ErrorBody)))]
+pub async fn update_secret(
+    Service(accounts): Service,
+    Ids((id, key)): Ids<(String, Uuid)>,
+    headers: HeaderMap,
+    Body(input): Body<UpdateSecretKey>,
+) -> Result<Json<SecretKey>, ApiError> {
+    let scope = Scope::write("project");
+    let access = accounts.environment_access(&headers, &id, scope, Level::Admin);
+    let (team, reach) = access.await?;
+    reach.caller.needs_session()?;
+    let label = input.label.map(|label| clean_name("label", &label));
+    let label = label.transpose()?;
+    let check = |scopes| check_scopes(scopes, |scope| TEAM_KEY_SCOPES.contains(&scope));
+    let scopes = input.scopes.map(check).transpose()?;
+    let (mut db, reach) = accounts.change_project(reach, Hold::Changed).await?;
+    let old: Option<(String, Vec<String>)> = sqlx::query_as(
+        "SELECT label, scopes FROM team_secret_keys
+         WHERE id = $1 AND team_id = $2 AND revoked_at IS NULL",
+    )
+    .bind(key)
+    .bind(team)
+    .fetch_optional(&mut *db)
+    .await?;
+    let (old_label, old_scopes) = old.ok_or(ApiError::NotFound)?;
+    let new: SecretKey = sqlx::query_as(
+        "UPDATE team_secret_keys SET label = coalesce($2, label), scopes = coalesce($3, scopes)
+         WHERE id = $1
+         RETURNING id, label, mask_value, scopes, created_at, last_used_at",
+    )
+    .bind(key)
+    .bind(label)
+    .bind(scopes)
+    .fetch_one(&mut *db)
+    .await?;
+    let changes: Vec<Value> = [
+        change("label", &json!(old_label), &json!(new.label)),
+        change("scopes", &json!(old_scopes), &json!(new.scopes)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let detail = json!({ "name": new.label, "changes": changes });
+    let kind = "ProjectSecretAPIKey";
+    let entry = reach.record(&mut db, Some(team), kind, key, "updated", detail);
+    entry.await?;
+    db.commit().await?;
+    Ok(Json(new))
+}
+
+/// Gives the key a new value. The old one stops working at once. Needs an admin of the project
+/// with a session.
+#[utoipa::path(post,
+    path = "/api/environments/{environment}/project_secret_api_keys/{key}/roll/",
+    operation_id = "rollSecretKey", tag = "api keys",
+    params(("environment" = String, Path, description = "Id, or `@current`"),
+        ("key" = Uuid, Path)),
+    responses((status = 200, body = SecretKey), (status = "4XX", body = ErrorBody)))]
+pub async fn roll_secret(
+    Service(accounts): Service,
+    Ids((id, key)): Ids<(String, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<SecretKey>, ApiError> {
+    let scope = Scope::write("project");
+    let access = accounts.environment_access(&headers, &id, scope, Level::Admin);
+    let (team, reach) = access.await?;
+    reach.caller.needs_session()?;
+    let value = random_token(TEAM_KEY_PREFIX);
+    let (mut db, reach) = accounts.change_project(reach, Hold::Changed).await?;
+    let new: Option<SecretKey> = sqlx::query_as(
+        "UPDATE team_secret_keys SET secure_value = $3, mask_value = $4, last_used_at = NULL
+         WHERE id = $1 AND team_id = $2 AND revoked_at IS NULL
+         RETURNING id, label, mask_value, scopes, created_at, last_used_at",
+    )
+    .bind(key)
+    .bind(team)
+    .bind(key_hash(&value))
+    .bind(mask(&value))
+    .fetch_optional(&mut *db)
+    .await?;
+    let mut new = new.ok_or(ApiError::NotFound)?;
+    let detail = json!({ "name": new.label });
+    let kind = "ProjectSecretAPIKey";
+    let entry = reach.record(&mut db, Some(team), kind, key, "rolled", detail);
+    entry.await?;
+    db.commit().await?;
+    new.value = Some(value);
+    Ok(Json(new))
 }
 
 /// The key stops working at once. Needs an admin of the project with a session.
@@ -522,19 +647,17 @@ pub async fn revoke_secret(
     reach.caller.needs_session()?;
     let (mut db, reach) = accounts.change_project(reach, Hold::Changed).await?;
     // Kept as revoked, so that a second migration run does not bring it back.
-    let revoked = sqlx::query(
+    let revoked: Option<String> = sqlx::query_scalar(
         "UPDATE team_secret_keys SET revoked_at = now()
-         WHERE id = $1 AND team_id = $2 AND revoked_at IS NULL",
+         WHERE id = $1 AND team_id = $2 AND revoked_at IS NULL RETURNING label",
     )
     .bind(key)
     .bind(team)
-    .execute(&mut *db)
+    .fetch_optional(&mut *db)
     .await?;
-    if revoked.rows_affected() == 0 {
-        return Err(ApiError::NotFound);
-    }
+    let detail = json!({ "name": revoked.ok_or(ApiError::NotFound)? });
     let kind = "ProjectSecretAPIKey";
-    let entry = reach.record(&mut db, Some(team), kind, key, "revoked", json!({}));
+    let entry = reach.record(&mut db, Some(team), kind, key, "revoked", detail);
     entry.await?;
     db.commit().await?;
     Ok(StatusCode::NO_CONTENT)

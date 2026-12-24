@@ -1,9 +1,12 @@
-import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
+import { queryOptions } from '@tanstack/react-query'
 
 import { api, unwrap } from '@/api/client'
+import { environmentPath, projectPath, request } from '@/api/request'
 import type { components } from '@/api/schema'
 import type { PropertyFilter } from '@/components/property-filter'
-import type { Level, Me, Organization, ProjectSummary } from '@/features/auth/api'
+import type { Level, Me, MemberNotice, Organization, ProjectSummary } from '@/features/auth/api'
+
+import type { FilterNode } from './event-filter'
 
 type Schemas = components['schemas']
 
@@ -87,54 +90,150 @@ export const deleteEnvironment = (teamId: number) =>
   unwrap(api.DELETE('/api/environments/{environment}/', { params: environmentOf(teamId) }))
 
 /** Takes the id of the project, which can differ from that of the environment. */
-export const updateProject = (project: number, body: { name: string }): Promise<ProjectSummary> =>
-  unwrap(api.PATCH('/api/projects/{project}/', { params: { path: { project: String(project) } }, body }))
+export const updateProject = (project: number, body: { name?: string; tags?: string[] }) =>
+  request<ProjectSummary>('PATCH', `/api/projects/${project}/`, { body })
+
+/** With all its data. Needs an administrator of both organisations. */
+export const moveProject = (project: number, organizationId: string) =>
+  request<ProjectSummary>('POST', `/api/projects/${project}/move/`, { body: { organization_id: organizationId } })
+
+/** Turns the filter for internal and test users on or off for every insight that has one. */
+export const applyTestAccountFilter = (teamId: number, enabled: boolean) =>
+  request<{ changed: number }>('POST', environmentPath(teamId, 'apply_test_account_filter/'), { body: { enabled } })
+
+/** What a filter would have dropped of the events that arrived in the last 24 hours. Changes nothing. */
+export interface FilterTrial {
+  total: number
+  dropped: number
+  /** The names with the most of them. */
+  events: { event: string; total: number; dropped: number }[]
+}
+
+export const tryEventFilter = (teamId: number, filter: FilterNode, signal?: AbortSignal) =>
+  request<FilterTrial>('POST', projectPath(teamId, 'event_filter/try/'), { body: { filter }, ...(signal && { signal }) })
+
+/** How many events were dropped by a filter, for each of the last days in UTC. */
+export const droppedQuery = (teamId: number, days: number) =>
+  queryOptions({
+    queryKey: ['ingestion-warnings', teamId, 'event_filter', days],
+    queryFn: async ({ signal }) => {
+      const { results } = await request<{ results: { type: string; count: number; per_day: number[] }[] }>(
+        'GET',
+        projectPath(teamId, 'ingestion_warnings/'),
+        { query: { days }, signal },
+      )
+      return results.find(({ type }) => type === 'event_filter') ?? { count: 0, per_day: Array.from({ length: days }, () => 0) }
+    },
+  })
 
 export const deleteProject = (project: number) =>
   unwrap(api.DELETE('/api/projects/{project}/', { params: { path: { project: String(project) } } }))
 
+// --- Pictures ------------------------------------------------------------------------
+
+/** Of the person who is signed in, of an organisation or of a project. */
+export type PictureOf = { kind: 'user' } | { kind: 'organization'; id: string } | { kind: 'project'; id: number }
+
+const picturePath = (of: PictureOf) =>
+  of.kind === 'user' ? '/api/users/@me/picture/' : `/api/${of.kind}s/${of.id}/picture/`
+
+/** `data` is a small PNG, JPEG or WebP in base64. */
+export const savePicture = (of: PictureOf, data: string) =>
+  request<{ picture: number }>('PUT', picturePath(of), { body: { data } })
+export const deletePicture = (of: PictureOf) => request<void>('DELETE', picturePath(of))
+
 // --- Keys ----------------------------------------------------------------------------
 
-/** `value` is only in the answer that creates the key. It is never shown again. The scope `*` is everything. */
-export type ApiKey = Schemas['SecretKey']
+/** `value` is only in the answer that creates or renews the key. It is never shown again. The scope `*` is everything. */
+export interface ApiKey {
+  id: string
+  label: string
+  value?: string | null
+  mask_value: string
+  scopes: string[]
+  created_at: string
+  last_used_at?: string | null
+  /** The rest is only there for personal keys. */
+  description?: string
+  expires_at?: string | null
+  /** Environments. Null: all that the person can open. */
+  scoped_teams?: number[] | null
+  scoped_organizations?: string[] | null
+}
 
-export const listPersonalKeys = (signal: AbortSignal): Promise<ApiKey[]> =>
-  unwrap(api.GET('/api/personal_api_keys/', { signal }))
+/** A limit that is null is taken away, and so is an expiry. */
+export interface KeyValues {
+  label: string
+  scopes: string[]
+  description?: string
+  expires_at?: string | null
+  scoped_teams?: number[] | null
+  scoped_organizations?: string[] | null
+}
 
-export const createPersonalKey = (body: { label: string; scopes: string[] }): Promise<ApiKey> =>
-  unwrap(api.POST('/api/personal_api_keys/', { body }))
+const PERSONAL_KEYS = '/api/personal_api_keys/'
 
-export const deletePersonalKey = (id: string) =>
-  unwrap(api.DELETE('/api/personal_api_keys/{id}/', { params: { path: { id } } }))
+export const listPersonalKeys = (signal: AbortSignal) => request<ApiKey[]>('GET', PERSONAL_KEYS, { signal })
+export const createPersonalKey = (body: KeyValues) => request<ApiKey>('POST', PERSONAL_KEYS, { body })
+export const updatePersonalKey = (id: string, body: Partial<KeyValues>) =>
+  request<ApiKey>('PATCH', `${PERSONAL_KEYS}${id}/`, { body })
+/** The old value stops working at once. Without `expires_at` it stays as it is. */
+export const rollPersonalKey = async (id: string, expires_at?: string | null) => {
+  // An expired key cannot be renewed with its old date, so that comes first.
+  if (expires_at !== undefined) await updatePersonalKey(id, { expires_at })
+  return request<ApiKey>('POST', `${PERSONAL_KEYS}${id}/roll/`)
+}
+export const deletePersonalKey = (id: string) => request<void>('DELETE', `${PERSONAL_KEYS}${id}/`)
 
 /** Keys of the project for server SDKs. Admins only. */
-export const listServerKeys = (teamId: number, signal: AbortSignal) =>
-  unwrap(
-    api.GET('/api/environments/{environment}/project_secret_api_keys/', { params: environmentOf(teamId), signal }),
-  )
+const serverKeys = (teamId: number, rest = '') => environmentPath(teamId, `project_secret_api_keys/${rest}`)
 
-export const createServerKey = (teamId: number, body: { label: string; scopes: string[] }) =>
-  unwrap(api.POST('/api/environments/{environment}/project_secret_api_keys/', { params: environmentOf(teamId), body }))
-
-export const deleteServerKey = (teamId: number, key: string) =>
-  unwrap(
-    api.DELETE('/api/environments/{environment}/project_secret_api_keys/{key}/', {
-      params: { path: { environment: String(teamId), key } },
-    }),
-  )
+export const listServerKeys = (teamId: number, signal: AbortSignal) => request<ApiKey[]>('GET', serverKeys(teamId), { signal })
+export const createServerKey = (teamId: number, body: KeyValues) => request<ApiKey>('POST', serverKeys(teamId), { body })
+export const updateServerKey = (teamId: number, id: string, body: Partial<KeyValues>) =>
+  request<ApiKey>('PATCH', serverKeys(teamId, `${id}/`), { body })
+export const rollServerKey = (teamId: number, id: string) => request<ApiKey>('POST', serverKeys(teamId, `${id}/roll/`))
+export const deleteServerKey = (teamId: number, id: string) => request<void>('DELETE', serverKeys(teamId, `${id}/`))
 
 // --- Organisation --------------------------------------------------------------------
 
-export const updateOrganization = (id: string, body: Schemas['UpdateOrganization']): Promise<Organization> =>
-  unwrap(api.PATCH('/api/organizations/{organization}/', { params: organizationOf(id), body }))
+export type OrganizationChange = Schemas['UpdateOrganization'] & { member_notice?: MemberNotice | null }
+
+export const updateOrganization = (id: string, body: OrganizationChange) =>
+  request<Organization>('PATCH', `/api/organizations/${id}/`, { body })
 
 export const deleteOrganization = (id: string) =>
   unwrap(api.DELETE('/api/organizations/{organization}/', { params: organizationOf(id) }))
 
-export type Member = Schemas['Member']
-export type PendingInvite = Schemas['Invite']
-/** `invite_link` is there only if no e-mail was meant to go out, and only in this answer. */
-export type NewInvite = Schemas['NewInvite']
+export interface MemberUser {
+  uuid: string
+  name: string
+  email: string
+  /** Counts up with each new picture. Null without one. */
+  picture?: number | null
+}
+
+export type Member = Omit<Schemas['Member'], 'user'> & {
+  user: MemberUser
+  /** Null if they have not signed in since the server keeps it. */
+  last_login_at?: string | null
+  is_email_verified?: boolean
+}
+
+/** A project that somebody can open as soon as they join. */
+export interface InviteProject {
+  id: number
+  is_admin: boolean
+}
+
+export type PendingInvite = Omit<Schemas['Invite'], 'created_by'> & {
+  name?: string
+  created_by?: MemberUser | null
+  projects?: InviteProject[]
+  /** Null if it went out by mail: who has that link has shown that the address is theirs. */
+  invite_link?: string | null
+}
+export type NewInvite = PendingInvite & { emailing_attempt_made: boolean }
 
 const PEOPLE = { limit: 500 }
 
@@ -195,27 +294,63 @@ export const invitesQuery = (organizationId: string) =>
     },
   })
 
-/** `detail` has ids and the names of fields, never values. */
-export type Activity = Omit<Schemas['Activity'], 'detail'> & { detail: Record<string, unknown> }
+export interface Invitee {
+  target_email: string
+  name: string
+  level: Level
+  projects: InviteProject[]
+}
 
-const ACTIVITY_PAGE = 50
+/** At most 20. If one is refused none is made, and the error has `invites.<index>.<field>`. */
+export const createInvites = (organizationId: string, body: { invites: Invitee[]; message: string; send_email: boolean }) =>
+  request<NewInvite[]>('POST', `/api/organizations/${organizationId}/invites/bulk/`, { body })
 
-/** Newest first. Admins only. */
-export const activityQuery = (organizationId: string, scope: string | null) =>
-  infiniteQueryOptions({
-    queryKey: ['activity', organizationId, scope],
-    queryFn: async ({ pageParam, signal }) => {
-      const query = { limit: ACTIVITY_PAGE, ...(scope !== null && { scope }), ...(pageParam !== null && { before: pageParam }) }
-      const params = { ...organizationOf(organizationId), query }
-      const list = await unwrap(api.GET('/api/organizations/{organization}/activity_log/', { params, signal }))
-      return list.results as unknown as Activity[]
-    },
-    initialPageParam: null as number | null,
-    getNextPageParam: (last) => (last.length < ACTIVITY_PAGE ? null : (last.at(-1)?.id ?? null)),
+/** Makes a new link that is good for three days again. The old one stops working. */
+export const resendInvite = (organizationId: string, invite: string) =>
+  request<NewInvite>('POST', `/api/organizations/${organizationId}/invites/${invite}/resend/`)
+
+/** Who is listed in which project. Administrators of the organisation can open all. */
+export const projectAccessQuery = (organizationId: string) =>
+  queryOptions({
+    queryKey: ['project-access', organizationId],
+    queryFn: async ({ signal }) =>
+      (
+        await request<{ results: { project_id: number; user: string; is_admin: boolean }[] }>(
+          'GET',
+          `/api/organizations/${organizationId}/project_members/`,
+          { signal },
+        )
+      ).results,
   })
 
-export const createInvite = (organizationId: string, body: Schemas['CreateInvite']) =>
-  unwrap(api.POST('/api/organizations/{organization}/invites/', { params: organizationOf(organizationId), body }))
+export interface Belonging {
+  team_id: number
+  project_name: string
+  scope: 'Insight' | 'Dashboard' | 'Replay' | 'Subscription'
+  item_id: string
+  name: string
+  created_at: string
+}
+export interface Belongings {
+  shared: Belonging[]
+  subscriptions: Belonging[]
+  api_keys: { label: string; mask_value: string; last_used_at?: string | null }[]
+}
+
+/** What to know before somebody leaves. */
+export const belongingsQuery = (organizationId: string, userUuid: string) =>
+  queryOptions({
+    queryKey: ['belongings', organizationId, userUuid],
+    queryFn: ({ signal }) =>
+      request<Belongings>('GET', `/api/organizations/${organizationId}/members/${userUuid}/belongings/`, { signal }),
+    staleTime: 0,
+  })
+
+/** Lets a member open a private project, or makes them an administrator of one. */
+export const setProjectMember = (project: number, userUuid: string, is_admin: boolean) =>
+  request<void>('PUT', `/api/projects/${project}/members/${userUuid}/`, { body: { is_admin } })
+export const removeProjectMember = (project: number, userUuid: string) =>
+  request<void>('DELETE', `/api/projects/${project}/members/${userUuid}/`)
 
 export const deleteInvite = (organization: string, invite: string) =>
   unwrap(api.DELETE('/api/organizations/{organization}/invites/{invite}/', { params: { path: { organization, invite } } }))
@@ -225,7 +360,12 @@ export const deleteInvite = (organization: string, invite: string) =>
 export const updateMe = (body: Schemas['UpdateUser']): Promise<Me> =>
   unwrap(api.PATCH('/api/users/{user}/', { params: ME, body }))
 
-export type LoginSession = Pick<Schemas['Session'], 'id' | 'created_at' | 'last_seen_at' | 'user_agent' | 'is_current'>
+export type LoginSession = Pick<Schemas['Session'], 'id' | 'created_at' | 'last_seen_at' | 'user_agent' | 'is_current'> & {
+  /** Such as `Berlin, Germany`. Null if it is not known. */
+  place?: string | null
+  /** `password`, `two_factor`, `invite` or `signup`. */
+  method?: string | null
+}
 
 export const sessionsQuery = queryOptions({
   queryKey: ['login-sessions'],

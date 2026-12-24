@@ -1,21 +1,22 @@
 import { type QueryKey, useQuery, useQueryClient } from '@tanstack/react-query'
-import { KeyRound, Plus, Trash2 } from 'lucide-react'
+import { Ellipsis, Plus } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
-import { useCurrentProject } from '@/app/session'
+import { useCurrentProject, useMe } from '@/app/session'
+import { Badge } from '@/components/badge'
 import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
-import { CodeBlock, CopyField } from '@/components/code-block'
-import { ConfirmDialog, Dialog, DialogActions } from '@/components/dialog'
-import { TextField } from '@/components/field'
-import { Form } from '@/components/form'
-import { PageHeader, Panel } from '@/components/page'
-import { Select } from '@/components/select'
+import { CodeBlock } from '@/components/code-block'
+import { ConfirmDialog } from '@/components/dialog'
+import { Menu, MenuItem } from '@/components/menu'
 import { EmptyState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
 import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
+import { Tooltip } from '@/components/tooltip'
+import { cx } from '@/lib/cx'
+import { formatDateTime } from '@/lib/format'
 
 import {
   type ApiKey,
@@ -23,106 +24,154 @@ import {
   createServerKey,
   deletePersonalKey,
   deleteServerKey,
+  type KeyValues,
   listPersonalKeys,
   listServerKeys,
+  rollPersonalKey,
+  rollServerKey,
+  updatePersonalKey,
+  updateServerKey,
 } from './api'
-import { type Access, describeScopes, SCOPE_OBJECTS, toScopes } from './scopes'
+import { KeyDialog, type KeyKind, KeyReadyDialog, KIND_NAMES, RollDialog, usePlaces } from './key-dialogs'
+import { isExpired } from './key-expiry'
+import { Setting, SettingsPage } from './setting'
 
 export function ApiKeysPage() {
-  const { team } = useCurrentProject()
+  const { organization, team, isAdmin } = useCurrentProject()
   const example = `curl ${window.location.origin}/api/projects/${team.id}/insights/ \\
   -H 'Authorization: Bearer <your key>'`
+  const mayUse = isAdmin || organization.members_can_use_personal_api_keys
   return (
-    <>
-      <PageHeader title="Personal API keys" description="Let scripts and tools use the API in your name." />
-      <div className="flex flex-col gap-5">
-        <KeyList
-          title="Your keys"
+    <SettingsPage title="Personal API keys">
+      <Setting
+        id="personal-api-keys"
+        description="These keys let scripts and other tools use the API in your name. A key can do at most what you can do. Anyone who has it can act as you, so treat it like a password."
+      >
+        <Keys
+          kind="personal"
           queryKey={['personal-api-keys']}
-          load={listPersonalKeys}
-          onCreate={createPersonalKey}
-          onDelete={deletePersonalKey}
-          renderScopes={(value, onChange) => <PersonalScopes value={value} onChange={onChange} />}
-          initialScopes={['*']}
-          about="A key can do at most what you can do. Anyone who has it can act as you."
+          list={listPersonalKeys}
+          create={createPersonalKey}
+          update={updatePersonalKey}
+          roll={rollPersonalKey}
+          remove={deletePersonalKey}
+          {...(!mayUse && { blocked: `${organization.name} does not let members use personal API keys.` })}
         />
-        <Panel title="How to use a key">
+        <div className="mt-6 max-w-160">
+          <p className="mb-2 font-medium">How to use a key</p>
           <CodeBlock code={example} label="Example" />
-        </Panel>
-      </div>
-    </>
+        </div>
+      </Setting>
+    </SettingsPage>
   )
 }
-
-/** Local evaluation and remote configuration are all that a server SDK reads. */
-const SERVER_SCOPES = ['feature_flag:read']
 
 export function ServerKeysPage() {
   const { team, isProjectAdmin } = useCurrentProject()
   return (
-    <>
-      <PageHeader
-        title="Server keys"
-        description="Let your servers load feature flag rules and evaluate flags themselves. A server key belongs to the project, not to a person."
-      />
-      {isProjectAdmin ? (
-        <KeyList
-          key={team.id}
-          title="Keys of this project"
-          queryKey={['server-keys', team.id]}
-          load={(signal) => listServerKeys(team.id, signal)}
-          onCreate={(body) => createServerKey(team.id, body)}
-          onDelete={(id) => deleteServerKey(team.id, id)}
-          initialScopes={SERVER_SCOPES}
-          about="The key can read all feature flags of this project. Never put it in a web page or an app."
-        />
-      ) : (
-        <Banner>Only administrators can see and make server keys.</Banner>
-      )}
-    </>
+    <SettingsPage title="Project secret API keys">
+      <Setting
+        id="environment-secret-api-keys"
+        description="These keys allow a very limited set of things, such as to load the rules of feature flags in your servers. Unlike personal API keys, they belong to the project and not to a person. Keep them secret: they can give access to its data."
+      >
+        {isProjectAdmin ? (
+          <Keys
+            key={team.id}
+            kind="secret"
+            queryKey={['server-keys', team.id]}
+            list={(signal) => listServerKeys(team.id, signal)}
+            create={(body) => createServerKey(team.id, body)}
+            update={(id, body) => updateServerKey(team.id, id, body)}
+            roll={(id) => rollServerKey(team.id, id)}
+            remove={(id) => deleteServerKey(team.id, id)}
+          />
+        ) : (
+          <Banner>Only administrators can see and make project secret API keys.</Banner>
+        )}
+      </Setting>
+    </SettingsPage>
   )
 }
 
-interface KeyListProps {
-  title: string
+interface KeysProps {
+  kind: KeyKind
   queryKey: QueryKey
-  load: (signal: AbortSignal) => Promise<ApiKey[]>
-  onCreate: (body: { label: string; scopes: string[] }) => Promise<ApiKey>
-  onDelete: (id: string) => Promise<unknown>
-  initialScopes: string[]
-  renderScopes?: (scopes: string[], onChange: (scopes: string[]) => void) => ReactNode
-  about: string
+  list: (signal: AbortSignal) => Promise<ApiKey[]>
+  create: (body: KeyValues) => Promise<ApiKey>
+  update: (id: string, body: Partial<KeyValues>) => Promise<ApiKey>
+  roll: (id: string, expires_at?: string | null) => Promise<ApiKey>
+  remove: (id: string) => Promise<unknown>
+  /** Why no new one can be made. */
+  blocked?: string
 }
 
-function KeyList({ title, queryKey, load, onCreate, onDelete, initialScopes, renderScopes, about }: KeyListProps) {
+type Open = { dialog: 'new' } | { dialog: 'edit' | 'roll' | 'delete'; apiKey: ApiKey } | { dialog: 'ready'; apiKey: ApiKey; old: string | null }
+
+function Keys({ kind, queryKey, list, create, update, roll, remove, blocked }: KeysProps) {
   const queryClient = useQueryClient()
-  const keys = useQuery({ queryKey, queryFn: ({ signal }) => load(signal) })
-  const [creating, setCreating] = useState(false)
-  const [deleting, setDeleting] = useState<ApiKey | null>(null)
+  const keys = useQuery({ queryKey, queryFn: ({ signal }) => list(signal) })
+  const [open, setOpen] = useState<Open | null>(null)
   const refresh = () => queryClient.invalidateQueries({ queryKey })
-  const remove = useMutation({
-    mutationFn: onDelete,
+  const isPersonal = kind === 'personal'
+  const noun = KIND_NAMES[kind]
+  const capital = noun.charAt(0).toUpperCase() + noun.slice(1)
+  const deletion = useMutation({
+    mutationFn: remove,
     onSuccess: async () => {
       await refresh()
-      setDeleting(null)
-      toast.success('Key deleted')
+      setOpen(null)
+      toast.success(`${capital} deleted`)
     },
   })
+  const edit = (apiKey: ApiKey) => setOpen({ dialog: 'edit', apiKey })
 
   const columns: Column<ApiKey>[] = [
     {
       id: 'label',
-      header: 'Name',
-      cell: (key) => <span className="font-medium">{key.label}</span>,
+      header: 'Label',
       sortValue: (key) => key.label,
+      cell: (key) => (
+        <span className={cx('flex flex-col items-start', isExpired(key.expires_at) && 'opacity-60')}>
+          <button type="button" className="text-left font-semibold wrap-anywhere hover:text-accent" onClick={() => edit(key)}>
+            {key.label}
+          </button>
+          {key.description && (
+            <Tooltip content={key.description}>
+              <span tabIndex={0} className="max-w-60 truncate text-xs text-muted">
+                {key.description}
+              </span>
+            </Tooltip>
+          )}
+        </span>
+      ),
     },
-    { id: 'mask', header: 'Key', belowOnPhone: true, cell: (key) => <code className="font-mono text-xs">{key.mask_value}</code> },
+    ...(isPersonal ? [{ id: 'status', belowOnPhone: true, header: 'Status', cell: (key: ApiKey) => <Status apiKey={key} blocked={blocked} /> }] : []),
+    { id: 'mask', belowOnPhone: true, header: 'Secret key', cell: (key) => <code className="font-mono text-xs">{key.mask_value}</code> },
     {
       id: 'scopes',
       belowOnPhone: true,
-      header: 'Access',
-      cell: (key) => <span className="line-clamp-2 min-w-40">{describeScopes(key.scopes)}</span>,
+      header: 'Scopes',
+      cell: (key) => (key.scopes.includes('*') ? <Badge tone="warning">All access</Badge> : <Tags names={key.scopes} onMore={() => edit(key)} />),
     },
+    ...(isPersonal
+      ? [
+          {
+            id: 'places',
+            belowOnPhone: true,
+            header: 'Org & project access',
+            cell: (key: ApiKey) => <Places apiKey={key} onMore={() => edit(key)} />,
+          },
+          {
+            id: 'expires',
+            belowOnPhone: true,
+            header: 'Expires',
+            // Those that never end come last.
+            sortValue: (key: ApiKey) => key.expires_at,
+            cell: (key: ApiKey) =>
+              key.expires_at ? <span className="whitespace-nowrap">{formatDateTime(key.expires_at)}</span> : <span className="text-muted">Never</span>,
+          },
+        ]
+      : []),
     {
       id: 'used',
       belowOnPhone: true,
@@ -138,177 +187,142 @@ function KeyList({ title, queryKey, load, onCreate, onDelete, initialScopes, ren
       sortValue: (key) => key.created_at,
     },
     {
-      id: 'delete',
-      header: 'Delete',
+      id: 'actions',
+      header: 'Actions',
       hideHeader: true,
       align: 'right',
       cell: (key) => (
-        <IconButton
-          label={`Delete ${key.label}`}
-          size="sm"
-          icon={<Trash2 size={14} aria-hidden />}
-          onClick={() => {
-            remove.reset()
-            setDeleting(key)
-          }}
-        />
+        <Menu align="end" trigger={<IconButton size="sm" label={`Actions for ${key.label}`} icon={<Ellipsis size={14} aria-hidden />} />}>
+          <MenuItem onSelect={() => edit(key)}>Edit</MenuItem>
+          <MenuItem onSelect={() => setOpen({ dialog: 'roll', apiKey: key })}>Roll</MenuItem>
+          <MenuItem
+            danger
+            onSelect={() => {
+              deletion.reset()
+              setOpen({ dialog: 'delete', apiKey: key })
+            }}
+          >
+            Delete
+          </MenuItem>
+        </Menu>
       ),
     },
   ]
 
+  const close = () => setOpen(null)
   return (
-    <Panel
-      title={title}
-      flush
-      actions={
-        <Button icon={<Plus size={14} aria-hidden />} onClick={() => setCreating(true)}>
-          New key
-        </Button>
-      }
-    >
-      <DataTable
-        label={title}
-        columns={columns}
-        rows={keys.data}
-        rowKey={(key) => key.id}
-        error={keys.error}
-        onRetry={() => void keys.refetch()}
-        defaultSort={{ column: 'created', descending: true }}
-        empty={
-          <EmptyState icon={<KeyRound size={20} aria-hidden />} title="No keys yet">
-            {about}
-          </EmptyState>
-        }
-      />
-      {creating && (
-        <CreateKeyDialog
-          about={about}
-          initialScopes={initialScopes}
-          {...(renderScopes && { renderScopes })}
-          onCreate={onCreate}
-          onCreated={() => void refresh()}
-          onClose={() => setCreating(false)}
+    <>
+      <Button variant="primary" icon={<Plus size={14} aria-hidden />} onClick={() => setOpen({ dialog: 'new' })} disabledReason={blocked}>
+        Create {noun}
+      </Button>
+      <div className="mt-4 rounded-md border border-line bg-surface">
+        <DataTable
+          label={`${capital}s`}
+          columns={columns}
+          rows={keys.data}
+          rowKey={(key) => key.id}
+          error={keys.error}
+          onRetry={() => void keys.refetch()}
+          defaultSort={{ column: 'created', descending: true }}
+          empty={<EmptyState title={`No ${noun}s yet`}>Make one for each script or tool, so that you can take it away alone.</EmptyState>}
+        />
+      </div>
+      {open?.dialog === 'new' && (
+        <KeyDialog
+          kind={kind}
+          saved={null}
+          save={create}
+          onSaved={(apiKey) => {
+            setOpen({ dialog: 'ready', apiKey, old: null })
+            return refresh()
+          }}
+          onClose={close}
         />
       )}
+      {open?.dialog === 'edit' && (
+        <KeyDialog
+          kind={kind}
+          saved={open.apiKey}
+          save={(body) => update(open.apiKey.id, body)}
+          onSaved={async () => {
+            await refresh()
+            close()
+            toast.success(`${capital} saved`)
+          }}
+          onClose={close}
+        />
+      )}
+      {open?.dialog === 'roll' && (
+        <RollDialog
+          apiKey={open.apiKey}
+          hasExpiry={isPersonal}
+          roll={(expires_at) => roll(open.apiKey.id, expires_at)}
+          onRolled={(apiKey) => {
+            setOpen({ dialog: 'ready', apiKey, old: open.apiKey.mask_value })
+            return refresh()
+          }}
+          onClose={close}
+        />
+      )}
+      {open?.dialog === 'ready' && <KeyReadyDialog kind={kind} apiKey={open.apiKey} old={open.old} onClose={close} />}
       <ConfirmDialog
-        open={deleting !== null}
-        onOpenChange={(open) => !open && setDeleting(null)}
-        title={`Delete ${deleting?.label ?? 'key'}?`}
+        open={open?.dialog === 'delete'}
+        onOpenChange={(next) => !next && close()}
+        title={`Delete key “${open?.dialog === 'delete' ? open.apiKey.label : ''}”?`}
         confirmLabel="Delete key"
-        onConfirm={() => deleting && remove.mutate(deleting.id)}
-        pending={remove.isPending}
-        error={remove.error}
+        onConfirm={() => open?.dialog === 'delete' && deletion.mutate(open.apiKey.id)}
+        pending={deletion.isPending}
+        error={deletion.error}
       >
-        Everything that uses this key loses access at once. This cannot be undone.
+        This cannot be undone. Make sure that nothing uses the key any more: it stops working at once.
       </ConfirmDialog>
-    </Panel>
+    </>
   )
 }
 
-interface CreateKeyDialogProps extends Pick<KeyListProps, 'about' | 'initialScopes' | 'renderScopes' | 'onCreate'> {
-  onCreated: () => void
-  onClose: () => void
-}
-
-function CreateKeyDialog({ about, initialScopes, renderScopes, onCreate, onCreated, onClose }: CreateKeyDialogProps) {
-  const [scopes, setScopes] = useState(initialScopes)
-  // The value stays in this dialog only, and is gone when it closes.
-  const create = useMutation({
-    mutationFn: ({ label }: { label: string }) => onCreate({ label, scopes }),
-    onSuccess: onCreated,
-    gcTime: 0,
-  })
-  if (create.data) {
-    return (
-      <Dialog open sticky onOpenChange={(open) => !open && onClose()} title="Copy your key now">
-        <div className="flex flex-col gap-4">
-          <Banner tone="warning">This is the only time you can see it. If you lose it, make a new one.</Banner>
-          <CopyField value={create.data.value ?? ''} label="key" />
-          <DialogActions>
-            <Button variant="primary" onClick={onClose}>
-              I have copied it
-            </Button>
-          </DialogActions>
-        </div>
-      </Dialog>
-    )
-  }
-  return (
-    <Dialog
-      open
-      // The key may exist already. Closing now would lose it.
-      closable={!create.isPending}
-      onOpenChange={(open) => !open && onClose()}
-      title="New key"
-      description={about}
-    >
-      <Form<{ label: string }> onSubmit={create.mutate} error={create.error}>
-        <TextField
-          label="Name"
-          name="label"
-          required
-          maxLength={40}
-          autoComplete="off"
-          hint="What it is for, such as “Nightly export”."
-        />
-        {renderScopes?.(scopes, setScopes)}
-        <DialogActions>
-          <Button onClick={onClose} disabled={create.isPending}>
-            Cancel
-          </Button>
-          <Button type="submit" variant="primary" loading={create.isPending} disabled={scopes.length === 0}>
-            Create key
-          </Button>
-        </DialogActions>
-      </Form>
-    </Dialog>
+function Status({ apiKey, blocked }: { apiKey: ApiKey; blocked: string | undefined }) {
+  const help = (tone: 'danger' | 'warning', label: string, content: ReactNode) => (
+    <Tooltip content={content}>
+      <span tabIndex={0} className="rounded-sm">
+        <Badge tone={tone}>{label}</Badge>
+      </span>
+    </Tooltip>
   )
+  if (isExpired(apiKey.expires_at)) return help('danger', 'Expired', 'This key has expired and no longer works. Edit it to set a new expiry, or delete it.')
+  // Other organisations can still let it in.
+  if (blocked !== undefined) return help('warning', 'Partial restrictions', blocked)
+  return <Badge tone="success">Active</Badge>
 }
 
-const ACCESS: { value: Access; label: string }[] = [
-  { value: 'none', label: 'No access' },
-  { value: 'read', label: 'Read' },
-  { value: 'write', label: 'Read and write' },
-]
+/** So many stand in the table. */
+const SHOWN = 4
 
-function PersonalScopes({ value, onChange }: { value: string[]; onChange: (scopes: string[]) => void }) {
-  const [access, setAccess] = useState<Record<string, Access>>({})
-  const full = value.includes('*')
+function Tags({ names, onMore }: { names: readonly string[]; onMore: () => void }) {
   return (
-    <div className="flex flex-col gap-2">
-      <p className="font-medium">Access</p>
-      <Select
-        aria-label="Access"
-        options={[
-          { value: 'full', label: 'Full access', description: 'All that you can do, except changing who has access' },
-          { value: 'limited', label: 'Limited', description: 'Only what you choose' },
-        ]}
-        value={full ? 'full' : 'limited'}
-        onChange={(next) => onChange(next === 'full' ? ['*'] : toScopes(access))}
-      />
-      {!full && (
-        <ul className="max-h-72 overflow-y-auto rounded-md border border-line p-1" aria-label="Access by area">
-          {SCOPE_OBJECTS.map(({ object, label, note }) => (
-            <li key={object} className="flex items-center justify-between gap-3 py-0.5 pl-2">
-              <span className="flex min-w-0 flex-col">
-                {label}
-                {note && <span className="text-xs text-muted">{note}</span>}
-              </span>
-              <Select
-                aria-label={`Access to ${label}`}
-                inline
-                options={ACCESS}
-                value={access[object] ?? 'none'}
-                onChange={(level) => {
-                  const next = { ...access, [object]: level }
-                  setAccess(next)
-                  onChange(toScopes(next))
-                }}
-              />
-            </li>
-          ))}
-        </ul>
+    <span className="flex min-w-40 flex-wrap items-center gap-1">
+      {names.slice(0, SHOWN).map((name) => (
+        <Badge key={name}>{name}</Badge>
+      ))}
+      {names.length > SHOWN && (
+        <Tooltip content={names.slice(SHOWN).join(', ')}>
+          <button type="button" onClick={onMore} className="text-xs font-medium text-accent">
+            +{names.length - SHOWN} more
+          </button>
+        </Tooltip>
       )}
-    </div>
+    </span>
   )
+}
+
+function Places({ apiKey, onMore }: { apiKey: ApiKey; onMore: () => void }) {
+  const me = useMe()
+  const teams = apiKey.scoped_teams ?? []
+  const organizations = apiKey.scoped_organizations ?? []
+  const places = usePlaces(teams.length > 0)
+  if (teams.length + organizations.length === 0) return <Badge tone="warning">All access</Badge>
+  const names = [
+    ...organizations.map((id) => me.organizations.find((one) => one.id === id)?.name ?? 'An organisation that you have left'),
+    ...teams.map((id) => places.find((one) => one.id === id)?.label ?? `Project ${id}`),
+  ]
+  return <Tags names={names} onMore={onMore} />
 }

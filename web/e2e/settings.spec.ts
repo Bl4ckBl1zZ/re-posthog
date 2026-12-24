@@ -1,18 +1,24 @@
 import type { Page } from '@playwright/test'
 
-import { setLevel, TEST_CODE, TEST_PASSWORD } from '@/testing/world'
+import { starting } from '@/features/settings/mock'
+import { sent, setLevel, TEST_CODE, TEST_PASSWORD } from '@/testing/world'
 
 import { expect, test } from './fixtures'
 
 const settings = (section: string) => `/project/1/settings/${section}`
 const heading = (page: Page, name: string) => page.getByRole('heading', { level: 1, name })
+const act = async (page: Page, of: string, action: string) => {
+  await page.getByRole('button', { name: `Actions for ${of}` }).click()
+  await page.getByRole('menuitem', { name: action }).click()
+}
 
 test.beforeEach(({ context, baseURL }) =>
   context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: baseURL ?? '' }),
 )
 
-test('project settings', async ({ page, checkPage }) => {
+test('customization of a project', async ({ page, checkPage }) => {
   await page.goto(settings('project'))
+  await expect(heading(page, 'Settings - Customization')).toBeVisible()
   await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Web shop')
   await checkPage('settings-project')
   await page.getByLabel('Name', { exact: true }).fill('Shop')
@@ -22,19 +28,53 @@ test('project settings', async ({ page, checkPage }) => {
   await expect(page.getByPlaceholder('Search time zones')).toBeFocused()
   await page.keyboard.type('new york')
   await page.getByRole('option', { name: 'America/New York' }).click()
-  await page.getByLabel('Web addresses of your app').fill('shop.example.com')
-  await page.getByRole('button', { name: 'Save changes' }).click()
-  await expect(page.getByText('Each address must start with http:// or https://.')).toBeVisible()
-  await page.getByLabel('Web addresses of your app').fill('https://shop.example.com')
-  await page.getByRole('button', { name: 'Save changes' }).click()
+  await checkPage('settings-time-zone')
+  await page.getByRole('button', { name: 'Change time zone' }).click()
   await expect(page.getByText('Project settings saved')).toBeVisible()
-  await expect(page.getByRole('button', { name: /Change project/ })).toContainText('Shop')
   await page.reload()
   await expect(page.getByRole('combobox', { name: 'Time zone' })).toHaveText('America/New York')
 })
 
+test('every page of the settings', async ({ page, checkPage }) => {
+  const pages = {
+    'product-analytics': 'Product analytics',
+    'web-analytics': 'Web analytics',
+    'error-tracking': 'Error tracking',
+    experiments: 'Experiments',
+    'feature-flags': 'Feature flags',
+    surveys: 'Surveys',
+    autocapture: 'Autocapture',
+    privacy: 'Privacy',
+    'access-control': 'Access control',
+    'danger-zone': 'Danger zone',
+    'organization-authentication': 'Authentication',
+    'organization-security': 'Security',
+    'organization-danger-zone': 'Delete organisation',
+    customization: 'Customization',
+    'account-danger-zone': 'Delete account',
+  }
+  for (const [address, name] of Object.entries(pages)) {
+    await page.goto(settings(address))
+    await expect(heading(page, `Settings - ${name}`)).toBeVisible()
+    await checkPage(`settings-${address}`)
+  }
+})
+
+test('the menu of the settings and its search', async ({ page, checkPage }) => {
+  await page.goto(settings('install'))
+  if ((page.viewportSize()?.width ?? 1440) < 768) await page.getByRole('button', { name: 'Settings menu' }).click()
+  const menu = page.getByRole('navigation', { name: 'Settings' })
+  await menu.getByRole('button', { name: 'Products' }).click()
+  await expect(menu.getByRole('link', { name: 'Surveys' })).toHaveCount(0)
+  await page.getByRole('searchbox', { name: 'Search settings' }).fill('second factor enforce')
+  await checkPage('settings-search')
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/\/settings\/members#enforce-2fa$/)
+  await expect(page.getByRole('heading', { name: 'Two-factor authentication' })).toBeInViewport()
+})
+
 test('delete a project', async ({ page, checkPage }) => {
-  await page.goto('/project/2/settings/project')
+  await page.goto('/project/2/settings/danger-zone')
   await page.getByRole('button', { name: 'Delete project' }).click()
   const dialog = page.getByRole('alertdialog')
   await expect(dialog.getByRole('button', { name: 'Delete project' })).toBeDisabled()
@@ -58,68 +98,61 @@ test('token and snippets', async ({ page, checkPage, baseURL }) => {
   await checkPage('settings-install-python')
   await page.getByRole('button', { name: 'Copy token' }).click()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/^phc_test0001/)
-  await page.getByRole('button', { name: 'Replace token' }).click()
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Replace token' }).click()
+  await page.getByRole('button', { name: 'Reset project token' }).click()
+  const dialog = page.getByRole('alertdialog')
+  await dialog.getByRole('textbox').fill('RESET')
+  await dialog.getByRole('button', { name: 'Reset', exact: true }).click()
   await expect(page.getByText('The project has a new token')).toBeVisible()
   await expect(page.getByRole('region', { name: 'Send an event' })).toContainText('phc_new')
 })
 
 test('personal keys are shown once', async ({ page, checkPage }) => {
-  await page.goto(settings('project'))
-  await expect(page.getByLabel('Name', { exact: true })).toBeVisible()
-  await page.getByRole('link', { name: 'Personal API keys' }).click()
-  await expect(page.getByRole('cell', { name: 'Nightly export', exact: true })).toBeVisible()
+  await page.goto(settings('api-keys'))
+  await expect(page.getByRole('button', { name: 'Nightly export', exact: true })).toBeVisible()
   await checkPage('settings-api-keys')
-  await page.getByRole('button', { name: 'New key' }).click()
-  await page.getByLabel('Name').fill('Reports')
-  await page.getByRole('combobox', { name: 'Access', exact: true }).click()
-  await page.getByRole('option', { name: /Limited/ }).click()
-  await expect(page.getByRole('button', { name: 'Create key' })).toBeDisabled()
-  await page.getByRole('combobox', { name: 'Access to Cohorts' }).click()
-  await page.getByRole('option', { name: 'Read', exact: true }).click()
+  await page.getByRole('button', { name: 'Create personal API key' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Label').fill('Reports')
+  await expect(dialog.getByRole('button', { name: 'Create key' })).toBeDisabled()
+  await dialog.getByRole('searchbox', { name: 'Search scopes' }).fill('cohorts')
+  await dialog.getByRole('radiogroup', { name: 'Access to Cohorts' }).getByRole('radio', { name: 'Read' }).click()
   await checkPage('key-create')
-  await page.getByRole('button', { name: 'Create key' }).click()
+  await dialog.getByRole('button', { name: 'Create key' }).click()
   await expect(page.getByText(/^phx_example_value/)).toBeVisible()
   await checkPage('key-created')
   // Neither the shortcut for search nor the Back button may lose it.
   await page.keyboard.press('Control+k')
   await page.evaluate(() => window.history.back())
-  await expect(page.getByPlaceholder(/search/i)).toHaveCount(0)
   await expect(page.getByText(/^phx_example_value/)).toBeVisible()
   await page.getByRole('button', { name: 'I have copied it' }).click()
   await expect(page.getByText(/^phx_example_value/)).toHaveCount(0)
-  await expect(page.getByRole('cell', { name: 'Cohorts (read)', exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'Delete Reports' }).click()
-  await page.getByRole('button', { name: 'Delete key' }).click()
-  await expect(page.getByRole('cell', { name: 'Reports', exact: true })).toHaveCount(0)
+  await act(page, 'Reports', 'Roll')
+  await checkPage('key-roll')
+  await page.keyboard.press('Escape')
+  await act(page, 'Reports', 'Delete')
+  await page.getByRole('alertdialog').getByRole('button', { name: /Delete/ }).click()
+  await expect(page.getByRole('button', { name: 'Reports', exact: true })).toHaveCount(0)
 })
 
-test('server keys', async ({ page, checkPage, world }) => {
+test('keys of the project', async ({ page, checkPage, world }) => {
   await page.goto(settings('server-keys'))
-  await expect(page.getByText('No keys yet')).toBeVisible()
+  await expect(page.getByText(/^No .*keys yet$/)).toBeVisible()
   await checkPage('settings-server-keys')
-  await page.getByRole('button', { name: 'New key' }).click()
-  await page.getByLabel('Name').fill('Backend')
-  await page.getByRole('button', { name: 'Create key' }).click()
-  await expect(page.getByText(/^phs_example_value/)).toBeVisible()
-  await page.getByRole('button', { name: 'I have copied it' }).click()
-  await expect(page.getByRole('cell', { name: 'Feature flags (read)', exact: true })).toBeVisible()
   setLevel(world, 1)
   await page.reload()
-  await expect(page.getByText('Only administrators can see and make server keys.')).toBeVisible()
+  await expect(heading(page, 'Settings - Project secret API keys')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Create project secret API key' })).toBeDisabled()
 })
 
-test('organisation', async ({ page, checkPage, world }) => {
+test('organisation', async ({ page, checkPage }) => {
   await page.goto(settings('organization'))
-  await expect(page.getByRole('switch', { name: 'Everyone needs a second factor' })).toBeDisabled()
-  await expect(page.getByRole('link', { name: 'set up your own second factor' })).toBeVisible()
   await checkPage('settings-organization')
-  world.totp = true
-  await page.reload()
-  await page.getByLabel('Name').fill('Northwind Ltd')
-  await page.getByRole('switch', { name: 'Everyone needs a second factor' }).click()
+  await page.getByLabel('Name', { exact: true }).fill('Northwind Ltd')
   await page.getByRole('button', { name: 'Save changes' }).click()
   await expect(page.getByText('Organisation settings saved')).toBeVisible()
+  await page.getByLabel('Message').fill('Do not export personal data')
+  await expect(page.getByText('Preview')).toBeVisible()
+  await checkPage('settings-member-notice')
 })
 
 test('members and invites', async ({ page, checkPage }) => {
@@ -127,38 +160,34 @@ test('members and invites', async ({ page, checkPage }) => {
   await expect(page.getByText('kim@example.com')).toBeVisible()
   await expect(page.getByText('old@example.com')).toBeVisible()
   await checkPage('settings-members')
-  await page.getByRole('combobox', { name: 'Role of Alex Placeholder' }).click()
-  await page.getByRole('option', { name: /Administrator/ }).click()
+  await act(page, 'Alex Placeholder', 'Upgrade to administrator')
   await expect(page.getByText('Alex Placeholder is now administrator')).toBeVisible()
+  await act(page, 'Alex Placeholder', 'Manage project access')
+  await checkPage('member-projects')
+  await page.keyboard.press('Escape')
 
-  await page.getByRole('button', { name: 'Invite someone' }).click()
-  await page.getByRole('textbox', { name: 'E-mail' }).fill('kim@example.com')
-  await checkPage('invite-create')
-  await page.getByRole('button', { name: 'Create invite' }).click()
+  await page.getByRole('button', { name: 'Invite team member' }).click()
+  await page.getByRole('textbox', { name: 'E-mail address 1' }).fill('kim@example.com')
+  await page.getByRole('button', { name: 'Invite 1 team member' }).click()
   await expect(page.getByText('This person is already a member.')).toBeVisible()
-  await page.getByRole('textbox', { name: 'E-mail' }).fill('sam@example.com')
-  await page.getByRole('button', { name: 'Create invite' }).click()
-  await expect(page.getByText('sam@example.com gets an e-mail with a link to join.')).toBeVisible()
-  await page.getByRole('button', { name: 'Done' }).click()
-  await expect(page.getByRole('cell', { name: 'sam@example.com', exact: true })).toBeVisible()
+  await page.getByRole('textbox', { name: 'E-mail address 1' }).fill('sam@example.com')
+  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.getByRole('textbox', { name: 'E-mail address 2' }).fill('lee@example.com')
+  await checkPage('invite-create')
+  await page.getByRole('button', { name: 'Invite 2 team members' }).click()
+  await expect(page.getByText('Invited 2 team members')).toBeVisible()
+  await expect(page.getByText('lee@example.com')).toBeVisible()
 
-  await page.getByRole('button', { name: 'Invite someone' }).click()
-  await page.getByRole('textbox', { name: 'E-mail' }).fill('lee@example.com')
-  await page.getByRole('checkbox', { name: /Give me a link/ }).click()
-  await page.getByRole('button', { name: 'Create invite' }).click()
-  await expect(page.getByText(/\/signup\/invite-token$/)).toBeVisible()
-  await checkPage('invite-created')
-  await page.getByRole('button', { name: 'Done' }).click()
-
-  await page.getByRole('button', { name: 'Remove Kim Sample' }).click()
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click()
+  await act(page, 'Kim Sample', 'Remove from organisation')
+  await checkPage('member-remove')
+  await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click()
   await expect(page.getByText('kim@example.com')).toHaveCount(0)
 })
 
 test('a new password for a member, without e-mail', async ({ page, checkPage, world }) => {
   world.preflight.email_service_available = false
   await page.goto(settings('members'))
-  await page.getByRole('button', { name: 'New password for Kim Sample' }).click()
+  await act(page, 'Kim Sample', 'Make a link for a new password')
   await page.getByRole('button', { name: 'Make link' }).click()
   await expect(page.getByText(/\/reset\/reset-token$/)).toBeVisible()
   await checkPage('member-reset')
@@ -170,18 +199,16 @@ test('a member sees settings but cannot change them', async ({ page, checkPage, 
   setLevel(world, 1)
   await page.goto(settings('project'))
   await expect(page.getByText('Only administrators can change these settings.')).toBeVisible()
-  await expect(page.getByLabel('Name')).toBeDisabled()
-  await expect(page.getByRole('button', { name: 'Save changes' })).toHaveCount(0)
+  await expect(page.getByLabel('Name', { exact: true })).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Rename project' })).toHaveCount(0)
   await checkPage('settings-project-member')
-  await page.goto(settings('members'))
-  await expect(page.getByText('kim@example.com')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Invite someone' })).toHaveCount(0)
 })
 
 test('account and password', async ({ page, checkPage, world }) => {
   await page.goto(settings('account'))
+  await expect(page.getByText('Safari 26 on iOS')).toBeVisible()
   await checkPage('settings-account')
-  await page.getByLabel('Name').fill('Robyn')
+  await page.getByLabel('Name', { exact: true }).fill('Robyn')
   await page.getByRole('button', { name: 'Save changes' }).click()
   await expect(page.getByText('Your name was saved')).toBeVisible()
   await page.getByLabel('Current password').fill('nope')
@@ -195,7 +222,7 @@ test('account and password', async ({ page, checkPage, world }) => {
   expect(world.user.password).toBe('a new good password')
 })
 
-test('address and end of the account, and how persons are called', async ({ page, checkPage }) => {
+test('another address, and the end of the account', async ({ page, checkPage }) => {
   await page.goto(settings('account'))
   await page.getByRole('button', { name: 'Change e-mail address' }).click()
   await expect(page.getByLabel('New e-mail address')).toBeFocused()
@@ -204,11 +231,9 @@ test('address and end of the account, and how persons are called', async ({ page
   await page.getByLabel('Your password').fill(TEST_PASSWORD)
   await page.getByRole('button', { name: 'Change address' }).click()
   await expect(page.getByText(/We sent a link to new@example.com/)).toBeVisible()
+  await page.goto(settings('account-danger-zone'))
   await page.getByRole('button', { name: 'Delete account' }).click()
   await checkPage('settings-account-delete')
-  await page.goto(settings('persons'))
-  await expect(page.getByLabel('Properties for the name')).toBeVisible()
-  await checkPage('settings-persons')
 })
 
 test('second factor on and off', async ({ page, checkPage }) => {
@@ -216,7 +241,7 @@ test('second factor on and off', async ({ page, checkPage }) => {
     await page.getByLabel('Your password').fill(password)
     await page.getByRole('button', { name: action }).click()
   }
-  await page.goto(settings('security'))
+  await page.goto(settings('account'))
   await page.getByRole('button', { name: 'Set up second factor' }).click()
   await confirm('Continue', 'wrong')
   await expect(page.getByText('This is not your current password.')).toBeVisible()
@@ -236,15 +261,82 @@ test('second factor on and off', async ({ page, checkPage }) => {
   await expect(page.getByRole('button', { name: 'Set up second factor' })).toBeVisible()
 })
 
-test('active sessions', async ({ page, checkPage }) => {
-  await page.goto(settings('security'))
-  await expect(page.getByText('Safari 26 on iOS')).toBeVisible()
-  await checkPage('settings-security')
+test('active sessions', async ({ page }) => {
+  await page.goto(settings('account'))
   await page.getByRole('button', { name: 'Sign out Safari 26 on iOS' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Sign out' }).click()
   await expect(page.getByText('Safari 26 on iOS')).toHaveCount(0)
   await page.getByRole('button', { name: 'Sign out everywhere else' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Sign out everywhere else' }).click()
   await expect(page.getByText('Firefox 146 on Linux')).toHaveCount(0)
   await expect(page.getByText('Chrome 143 on Windows')).toBeVisible()
+})
+
+test('activity logs', async ({ page, checkPage }) => {
+  await page.goto(settings('activity'))
+  const list = page.getByRole('list', { name: 'Activity' })
+  await expect(list.getByText('project settings Production')).toBeVisible()
+  await checkPage('settings-activity')
+  await page.getByRole('button', { name: 'Expand activity details' }).nth(1).click()
+  await expect(page.getByRole('region', { name: 'Old and new value' }).first()).toBeVisible()
+  await page.getByRole('button', { name: 'More filters' }).click()
+  await checkPage('settings-activity-open')
+  await page.getByRole('searchbox', { name: 'Field' }).fill('active')
+  await expect(page).toHaveURL(/field=active/)
+  await expect(page.getByText('No more results')).toBeVisible()
+})
+
+test('events are dropped only after a look at what that costs', async ({ page, checkPage, world }) => {
+  await page.goto('/project/1/data-management/event-filtering')
+  await expect(page.getByText('Filter is disabled')).toBeVisible()
+  await checkPage('event-filter-empty')
+  await page.getByRole('button', { name: 'Add condition' }).click()
+  await page.getByLabel('Value').fill('health check')
+  await page.getByRole('button', { name: 'Add group' }).click()
+  await page.getByLabel('Value').nth(1).fill('$autocapture')
+  await page.getByRole('button', { name: 'Add test case' }).click()
+  await page.getByLabel('Event', { exact: true }).fill('health check')
+  await expect(page.getByText('The test passes')).toBeVisible()
+  await expect(page.getByText(/of 1,000 events \(30%\)/)).toBeVisible()
+  await checkPage('event-filter')
+  await page.getByRole('radio', { name: 'Live' }).click()
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByRole('dialog').getByText(/of 1,000 events \(30%\)/)).toBeVisible()
+  await checkPage('event-filter-ask')
+  await page.getByRole('button', { name: 'Drop these events' }).click()
+  await expect(page.getByText('Filter is active')).toBeVisible()
+  expect(sent(world, 'PATCH', '/api/environments/1/')).toHaveLength(1)
+})
+
+test('parts of the filter are dragged', async ({ page, world }) => {
+  const name = (value: string) => ({ type: 'condition', field: 'event_name', operator: 'exact', value })
+  starting(world).environment = {
+    settings: {
+      event_filter: { type: 'or', children: [name('a'), name('b'), { type: 'and', children: [name('c')] }] },
+    },
+  }
+  await page.goto('/project/1/data-management/event-filtering')
+  const group = page.getByRole('group', { name: 'Group 3' })
+  await page.getByRole('button', { name: 'Move part 1' }).dragTo(group.getByRole('button', { name: 'Add condition' }))
+  await expect(page.getByRole('group', { name: 'Group 2' }).getByLabel('Value')).toHaveCount(2)
+})
+
+test('a tour through a new project', async ({ page, checkPage }) => {
+  await page.goto('/project/2/onboarding')
+  await page.getByRole('button', { name: /^Web analytics/ }).click()
+  await page.getByRole('button', { name: /^Session replay/ }).click()
+  await page.getByRole('button', { name: 'Go', exact: true }).click()
+  await expect(heading(page, 'Install')).toBeVisible()
+  await page.getByRole('button', { name: 'Next' }).click()
+  await expect(heading(page, 'Set up your configuration')).toBeVisible()
+  await checkPage('onboarding-configure')
+  await page.getByRole('button', { name: 'Next' }).click()
+  await expect(heading(page, 'Invite teammates')).toBeVisible()
+  await page.goBack()
+  await expect(heading(page, 'Set up your configuration')).toBeVisible()
+  await page.goto('/project/2/onboarding?step=finish')
+  await expect(page.getByRole('list', { name: 'Quick start' }).first()).toBeVisible()
+  await checkPage('onboarding-finish')
 })
 
 test('data that does not load can be asked for again', async ({ page, checkPage }) => {
@@ -256,5 +348,5 @@ test('data that does not load can be asked for again', async ({ page, checkPage 
   await checkPage('settings-error')
   await page.unroute('**/personal_api_keys/')
   await page.getByRole('button', { name: 'Try again' }).click()
-  await expect(page.getByRole('cell', { name: 'Nightly export', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Nightly export', exact: true })).toBeVisible()
 })

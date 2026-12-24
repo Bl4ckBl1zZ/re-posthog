@@ -1,6 +1,7 @@
 //! First set-up, invites, login, logout and password reset.
 
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use app_core::auth::Level;
@@ -24,7 +25,7 @@ use super::http::{self, Client, Form, Ids, SUCCESS, Service, Success};
 use super::limits::{Place, Shared, place};
 use super::mail::{Mail, is_address};
 use super::organizations::{
-    check_other_owner, end_membership, insert_organization, may_reset, member_level,
+    check_other_owner, end_membership, insert_organization, may_reset, member_level, person_name,
 };
 use super::projects::insert_project;
 
@@ -171,9 +172,24 @@ impl Accounts {
         &self,
         headers: &HeaderMap,
         token: &str,
+        (address, method): (IpAddr, &str),
         body: impl IntoResponse,
     ) -> Result<Response, ApiError> {
         self.end_session_of(headers).await?;
+        // Not in the transaction of the login: that holds the user, as another login of the
+        // same moment does, and both would wait for each other here.
+        sqlx::query(
+            "WITH new AS (
+                 UPDATE sessions SET address = $2, method = $3 WHERE token_hash = $1
+                 RETURNING user_id, verified_at)
+             UPDATE users SET last_login_at = now() FROM new
+             WHERE users.id = new.user_id AND new.verified_at IS NOT NULL",
+        )
+        .bind(sha256(token))
+        .bind(address.to_string())
+        .bind(method)
+        .execute(&self.pool)
+        .await?;
         let cookie = [(header::SET_COOKIE, self.session_cookie(Some(token)))];
         Ok((cookie, body).into_response())
     }
@@ -524,7 +540,7 @@ pub async fn sign_up(
     }
     let body = (StatusCode::CREATED, SUCCESS);
     accounts
-        .signed_in_response(&headers, &session.token, body)
+        .signed_in_response(&headers, &session.token, (address, "signup"), body)
         .await
 }
 
@@ -537,6 +553,7 @@ fn optional_name(name: &str) -> Result<String, ApiError> {
 
 #[derive(sqlx::FromRow)]
 struct InviteRow {
+    id: Uuid,
     organization_id: Uuid,
     organization_name: String,
     email: String,
@@ -576,7 +593,7 @@ pub async fn show_invite(
 
 async fn find_invite(db: impl sqlx::PgExecutor<'_>, token: &str) -> Result<InviteRow, ApiError> {
     let invite = sqlx::query_as(
-        "SELECT i.organization_id, o.name AS organization_name, i.email, i.level,
+        "SELECT i.id, i.organization_id, o.name AS organization_name, i.email, i.level,
              EXISTS (SELECT 1 FROM users u WHERE lower(u.email) = lower(i.email)) AS has_account
          FROM organization_invites i JOIN organizations o ON o.id = i.organization_id
          WHERE i.token_hash = $1 AND i.expires_at > now()
@@ -657,6 +674,7 @@ pub async fn accept_invite(
             "This organization only lets in people with an address of its own domains.",
         ));
     }
+    let projects = projects_of_invite(&mut db, invite.id).await?;
     // The second of two requests waits here and then finds nothing.
     let used = sqlx::query("DELETE FROM organization_invites WHERE token_hash = $1")
         .bind(sha256(&token))
@@ -696,23 +714,142 @@ pub async fn accept_invite(
     if joined.rows_affected() == 0 {
         return Err(ApiError::Conflict("You are already a member.".into()));
     }
+    join_projects(&mut db, invite.organization_id, user_id, projects).await?;
     sqlx::query("UPDATE users SET last_organization_id = $1, last_team_id = NULL WHERE id = $2")
         .bind(invite.organization_id)
         .bind(user_id)
         .execute(&mut *db)
         .await?;
     let (id, kind) = (invite.organization_id, "OrganizationMembership");
-    let detail = json!({ "level": invite.level });
+    let detail = json!({
+        "name": person_name(&mut db, user_id).await?,
+        "level": invite.level,
+    });
     record_in_organization(&mut db, id, user_id, kind, user_id, "joined", detail).await?;
     db.commit().await?;
+    accounts.tell_of_new_member(id, user_id);
     let body = (StatusCode::CREATED, SUCCESS);
     match session {
         Some(new) => {
             accounts
-                .signed_in_response(&headers, &new.token, body)
+                .signed_in_response(&headers, &new.token, (address, "invite"), body)
                 .await
         }
         None => Ok(body.into_response()),
+    }
+}
+
+/// Members of a larger organisation do not all want to know, and it would hold up other mails.
+const MAX_TOLD: i64 = 100;
+
+/// The projects that come with an invite, before it is deleted, and whether as an admin. Only
+/// those whose members the person who sent it may still change.
+pub async fn projects_of_invite(
+    db: &mut PgConnection,
+    invite: Uuid,
+) -> Result<Vec<(i64, bool)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT ip.project_id, ip.is_admin
+         FROM organization_invites i
+         JOIN organization_invite_projects ip ON ip.invite_id = i.id
+         JOIN projects p ON p.id = ip.project_id AND p.organization_id = i.organization_id
+         JOIN organization_members m
+             ON m.organization_id = i.organization_id AND m.user_id = i.created_by
+         LEFT JOIN project_members own ON own.project_id = p.id AND own.user_id = m.user_id
+         WHERE i.id = $1 AND p.deletion_requested_at IS NULL AND (m.level >= 8 OR own.is_admin)
+         ORDER BY ip.project_id",
+    )
+    .bind(invite)
+    .fetch_all(db)
+    .await
+}
+
+/// After the person has become a member of the organisation.
+pub async fn join_projects(
+    db: &mut PgConnection,
+    organization: Uuid,
+    user: i64,
+    projects: Vec<(i64, bool)>,
+) -> Result<(), sqlx::Error> {
+    let (projects, admins): (Vec<i64>, Vec<bool>) = projects.into_iter().unzip();
+    sqlx::query(
+        "INSERT INTO project_members (project_id, organization_id, user_id, is_admin)
+         SELECT t.project, $1, $2, t.is_admin
+         FROM unnest($3::bigint[], $4::boolean[]) AS t (project, is_admin)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(organization)
+    .bind(user)
+    .bind(projects)
+    .bind(admins)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+impl Accounts {
+    /// Tells the others who can see the new member, unless they turned these mails off. In the
+    /// background.
+    pub fn tell_of_new_member(self: &Arc<Self>, organization: Uuid, user: i64) {
+        if self.mailer.is_none() {
+            return;
+        }
+        let accounts = self.clone();
+        tokio::spawn(async move {
+            if let Err(error) = accounts.mail_new_member(organization, user).await {
+                tracing::error!(%error, "a mail about a new member was not sent");
+            }
+        });
+    }
+
+    async fn mail_new_member(&self, organization: Uuid, user: i64) -> Result<(), ApiError> {
+        let new: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT o.name, u.name, u.email
+             FROM organization_members m
+             JOIN organizations o ON o.id = m.organization_id
+             JOIN users u ON u.id = m.user_id
+             WHERE m.organization_id = $1 AND m.user_id = $2",
+        )
+        .bind(organization)
+        .bind(user)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((organization_name, name, email)) = new else {
+            return Ok(());
+        };
+        let to: Vec<String> = sqlx::query_scalar(
+            "SELECT u.email FROM organization_members m
+             JOIN organizations o ON o.id = m.organization_id
+             JOIN users u ON u.id = m.user_id
+             WHERE m.organization_id = $1 AND u.id <> $2 AND u.is_active
+                 AND (m.level >= 8 OR o.members_can_see_org_members)
+                 AND address_allowed(u.email, o.allowed_domains)
+                 AND u.email_verified_at IS NOT NULL
+                 AND NOT coalesce(u.settings #> '{notifications,member_joined_off}', '[]')
+                     @> to_jsonb($1::text)
+             ORDER BY m.level DESC, m.joined_at LIMIT $3",
+        )
+        .bind(organization)
+        .bind(user)
+        .bind(MAX_TOLD)
+        .fetch_all(&self.pool)
+        .await?;
+        let who = match name.as_str() {
+            "" => email,
+            name => format!("{name} ({email})"),
+        };
+        let site = &self.site;
+        let subject = format!("{who} joined {organization_name}");
+        let text = format!(
+            "{who} accepted an invite and is a member of {organization_name} now.\n\n\
+             See all members, and remove who does not belong there:\n\
+             {site}/settings/organization-members\n\n\
+             You can turn these mails off in the settings of your account.\n"
+        );
+        for to in to {
+            self.mail(to, &subject, text.clone()).await?;
+        }
+        Ok(())
     }
 }
 
@@ -766,10 +903,12 @@ pub async fn login(
     if !verified {
         let detail = "2FA is required.";
         let body = http::error(StatusCode::UNAUTHORIZED, "2fa_required", detail);
-        return accounts.signed_in_response(&headers, &token, body).await;
+        let how = (address, "password");
+        return accounts.signed_in_response(&headers, &token, how, body).await;
     }
     accounts.known.insert(place(&account, address), ()).await;
-    accounts.signed_in_response(&headers, &token, SUCCESS).await
+    let how = (address, "password");
+    accounts.signed_in_response(&headers, &token, how, SUCCESS).await
 }
 
 /// Waits first, so that all failed logins take the same time.
@@ -836,7 +975,7 @@ pub async fn second_factor(
     let session = session.ok_or(ApiError::NotAuthenticated)?;
     accounts.known.insert(place(&account, address), ()).await;
     accounts
-        .signed_in_response(&headers, &session.token, SUCCESS)
+        .signed_in_response(&headers, &session.token, (address, "two_factor"), SUCCESS)
         .await
 }
 

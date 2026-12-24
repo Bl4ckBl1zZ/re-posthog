@@ -241,6 +241,37 @@ impl Accounts {
     }
 }
 
+impl Accounts {
+    /// For moving a project: both organisations and the project with its environments.
+    pub async fn change_both(
+        &self,
+        reach: Reach,
+        target: OrganizationAccess,
+    ) -> Result<(Transaction<'static, Postgres>, Reach, OrganizationAccess), ApiError> {
+        let mut db = self.pool.begin().await?;
+        let mut organizations = [reach.organization_id, target.id];
+        organizations.sort_unstable();
+        for id in organizations {
+            lock_organization(&mut db, id, Hold::Changed).await?;
+        }
+        lock_projects!(db, reach.project_id, "id = $1", "UPDATE");
+        let mut caller = reach.caller;
+        hold_caller(&mut db, &mut caller, false).await?;
+        let (which, scope, min) = (reach.which, reach.scope, reach.min);
+        let from = reach.organization_id;
+        let reach = self.reach(&mut *db, caller.clone(), which, scope, min);
+        let reach = reach.await?;
+        // Somebody else was faster, and another organisation is locked than the one it is in.
+        if reach.organization_id != from {
+            return Err(ApiError::Conflict("The project was just moved.".into()));
+        }
+        let (scope, min) = (target.scope, target.min);
+        let target = self.organization_as(&mut *db, caller, target.id, scope, min);
+        let target = target.await?;
+        Ok((db, reach, target))
+    }
+}
+
 /// `own`: the account itself changes. That waits for all others that hold the user.
 async fn lock_user(db: &mut PgConnection, user_id: i64, own: bool) -> Result<(), ApiError> {
     let query = if own {

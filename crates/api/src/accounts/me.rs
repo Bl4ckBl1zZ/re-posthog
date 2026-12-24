@@ -1,9 +1,13 @@
 //! The user's own account: profile, password, second factor, sessions.
 
+use std::net::IpAddr;
+
 use app_core::auth::{Level, Scope};
+use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::ids::UserId;
 use axum::Json;
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use chrono::{DateTime, Utc};
@@ -55,6 +59,8 @@ pub struct User {
     /// Kept for the web app.
     #[schema(value_type = Object)]
     settings: Value,
+    /// Counts up with each new picture. Null without one.
+    picture: Option<i32>,
     /// The one opened last. Null without one, or if it asks for a second factor
     /// that the user does not have yet.
     #[sqlx(skip)]
@@ -106,7 +112,8 @@ impl Accounts {
                  (SELECT data->>'email' FROM one_time_tokens WHERE user_id = $1
                       AND purpose = $3 AND expires_at > now() LIMIT 1) AS pending_email,
                  coalesce(password_hash NOT LIKE '!%', false) AS has_password,
-                 $2::boolean AS is_2fa_enabled, created_at AS date_joined, settings
+                 $2::boolean AS is_2fa_enabled, created_at AS date_joined, settings,
+                 picture
              FROM users WHERE id = $1",
         )
         .bind(caller.user_id)
@@ -528,9 +535,31 @@ pub async fn change_email(
     Ok(Json(EmailChange { is_pending }))
 }
 
+/// The link that was sent to the new address stops working.
+#[utoipa::path(post, path = "/api/users/{user}/change_email/cancel/",
+    operation_id = "cancelEmailChange", tag = "users",
+    params(("user" = String, Path, description = "`@me`")),
+    responses((status = 200, body = Success), (status = "4XX", body = ErrorBody)))]
+pub async fn cancel_email_change(
+    Service(accounts): Service,
+    Ids(id): Ids<String>,
+    headers: HeaderMap,
+) -> Result<Json<Success>, ApiError> {
+    let (mut caller, _) = session_of(&accounts, &headers, &id, true).await?;
+    let user = caller.user_id;
+    let mut own = accounts.change_own(&mut caller, None).await?;
+    sqlx::query("DELETE FROM one_time_tokens WHERE user_id = $1 AND purpose = $2")
+        .bind(user)
+        .bind(CHANGE_EMAIL.name)
+        .execute(&mut *own.db)
+        .await?;
+    own.db.commit().await?;
+    Ok(SUCCESS)
+}
+
 /// Removes what names a user and does not go with the row of the account. The log of
-/// activities has only ids. An address that nobody has confirmed can be that of somebody
-/// else, so it only counts in the user's own organisations.
+/// activities has the name in what happened to the membership. An address that nobody has
+/// confirmed can be that of somebody else, so it only counts in the user's own organisations.
 async fn forget(
     db: &mut PgConnection,
     user: i64,
@@ -540,6 +569,13 @@ async fn forget(
 ) -> Result<(), ApiError> {
     let among = (!is_verified).then_some(organizations);
     app_alerts::forget_address(&mut *db, address, among).await?;
+    sqlx::query(
+        "UPDATE activity_log SET detail = detail - 'name'
+         WHERE scope IN ('OrganizationMembership', 'User') AND item_id = $1::text",
+    )
+    .bind(user.to_string())
+    .execute(&mut *db)
+    .await?;
     sqlx::query(
         "DELETE FROM organization_invites
          WHERE lower(email) = $1 AND ($2::uuid[] IS NULL OR organization_id = ANY($2))",
@@ -946,6 +982,13 @@ pub struct Session {
     /// The hash of a random token. It cannot be used to sign in.
     id: String,
     user_agent: String,
+    /// Where the sign-in came from.
+    address: Option<String>,
+    /// Place of the address, such as `Berlin, Germany`. Null if it is not known.
+    #[sqlx(skip)]
+    place: Option<String>,
+    /// How: `password`, `two_factor`, `invite` or `signup`.
+    method: Option<String>,
     created_at: DateTime<Utc>,
     /// Correct to a few minutes.
     last_seen_at: DateTime<Utc>,
@@ -958,14 +1001,15 @@ pub struct Session {
     tag = "users", params(("user" = String, Path, description = "`@me`")),
     responses((status = 200, body = Vec<Session>), (status = "4XX", body = ErrorBody)))]
 pub async fn list_sessions(
+    State(context): State<Context>,
     Service(accounts): Service,
     Ids(id): Ids<String>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<Session>>, ApiError> {
     let (caller, current) = session_of(&accounts, &headers, &id, false).await?;
-    let sessions = sqlx::query_as(
-        "SELECT encode(token_hash, 'hex') AS id, user_agent, created_at, last_seen_at,
-             expires_at, token_hash = $2 AS is_current
+    let mut sessions: Vec<Session> = sqlx::query_as(
+        "SELECT encode(token_hash, 'hex') AS id, user_agent, address, method, created_at,
+             last_seen_at, expires_at, token_hash = $2 AS is_current
          FROM sessions
          WHERE user_id = $1 AND verified_at IS NOT NULL AND expires_at > now()
          ORDER BY last_seen_at DESC, created_at DESC",
@@ -974,7 +1018,21 @@ pub async fn list_sessions(
     .bind(current)
     .fetch_all(&accounts.pool)
     .await?;
+    for session in &mut sessions {
+        let address = session.address.as_ref().and_then(|text| text.parse().ok());
+        session.place = address.and_then(|address| place_of(&context, address));
+    }
     Ok(Json(sessions))
+}
+
+fn place_of(context: &Context, address: IpAddr) -> Option<String> {
+    let place = context.geoip.properties(address);
+    let text = |name: &str| place.get(name).and_then(Value::as_str);
+    let (city, country) = (text("$geoip_city_name"), text("$geoip_country_name"));
+    match (city, country) {
+        (Some(city), Some(country)) => Some(format!("{city}, {country}")),
+        (city, country) => city.or(country).map(str::to_owned),
+    }
 }
 
 /// Signs one browser out.

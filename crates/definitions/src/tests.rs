@@ -407,6 +407,73 @@ async fn ingestion_warnings() {
 }
 
 #[tokio::test]
+async fn a_filter_is_tried_before_it_drops_events() {
+    let api = Api::new().await;
+    let now = chrono::Utc::now();
+    let row = |team: app_core::ids::TeamId, n: i64, event: &str, id: &str, arrived: i64| {
+        let time = |hours: i64| {
+            let time = now - chrono::Duration::hours(hours);
+            time.format("%Y-%m-%d %H:%M:%S").to_string()
+        };
+        json!({"team_id": team, "uuid": format!("0197c5a0-0000-7000-8000-{n:012}"),
+            "event": event, "distinct_id": id, "timestamp": time(arrived + 48),
+            "created_at": time(arrived), "version": 1, "properties": "{}"})
+        .to_string()
+    };
+    let rows = [
+        row(api.team.id, 1, "noise", "ann", 1),
+        row(api.team.id, 2, "noise", "robot-7", 2),
+        row(api.team.id, 3, "sale", "it's a \\robot-8", 3),
+        row(api.team.id, 4, "sale", "ann", 4),
+        // Arrived earlier, or elsewhere.
+        row(api.team.id, 5, "noise", "ann", 30),
+        row(api.other.id, 6, "noise", "ann", 1),
+    ];
+    let insert = "INSERT INTO events FORMAT JSONEachRow";
+    let insert = api.context.clickhouse.statement(insert);
+    insert.insert(rows.join("\n").into(), None).await.unwrap();
+
+    let one = |field: &str, operator: &str, value: &str| {
+        json!({"type": "condition", "field": field, "operator": operator, "value": value})
+    };
+    let path = "event_filter/try/";
+    let noise = one("event_name", "exact", "noise");
+    let robots = one("distinct_id", "contains", "robot-");
+    for (filter, dropped, events) in [
+        (noise.clone(), 2, json!([["noise", 2, 2]])),
+        (robots.clone(), 2, json!([["noise", 2, 1], ["sale", 2, 1]])),
+        (json!({"type": "or", "children": [noise, robots]}), 3, json!([["noise", 2, 2], ["sale", 2, 1]])),
+        (json!({"type": "and", "children": [noise, robots]}), 1, json!([["noise", 2, 1]])),
+        (json!({"type": "not", "child": noise}), 2, json!([["sale", 2, 2]])),
+        (one("distinct_id", "exact", "it's a \\robot-8"), 1, json!([["sale", 2, 1]])),
+        (one("event_name", "exact", "nothing"), 0, json!([])),
+    ] {
+        let (status, body) = api.call("POST", path, json!({"filter": filter})).await;
+        assert_eq!(status, 200, "{filter}: {body}");
+        assert_eq!((&body["total"], &body["dropped"]), (&json!(4), &json!(dropped)), "{filter}");
+        let found: Vec<_> = body["events"].as_array().unwrap().iter()
+            .map(|one| json!([one["event"], one["total"], one["dropped"]]))
+            .collect();
+        assert_eq!(json!(found), events, "{filter}");
+    }
+    let many: Vec<_> = (0..101).map(|n| one("event_name", "exact", &n.to_string())).collect();
+    for wrong in [
+        Value::Null,
+        json!({"type": "or", "children": []}),
+        one("event_name", "exact", ""),
+        one("event_name", "exact", &"x".repeat(15_001)),
+        json!({"type": "or", "children": many}),
+    ] {
+        let (status, body) = api.call("POST", path, json!({"filter": wrong})).await;
+        assert_eq!((status, &body["attr"]), (400, &json!("filter")), "{body}");
+    }
+    let body = json!({"filter": noise});
+    assert_eq!(api.send(None, "POST", path, body.clone()).await.0, 401);
+    let other = format!("Test {}", api.other.id);
+    assert_eq!(api.send(Some(&other), "POST", path, body).await.0, 404);
+}
+
+#[tokio::test]
 async fn stored_events() {
     let api = Api::new().await;
     let (team, other) = (api.team.id, api.other.id);

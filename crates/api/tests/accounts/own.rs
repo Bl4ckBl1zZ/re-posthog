@@ -185,6 +185,25 @@ async fn another_address_counts_once_its_link_is_opened() {
 }
 
 #[tokio::test]
+async fn another_address_is_given_up_before_its_link_is_opened() {
+    let server = Server::new(true).await;
+    let person = server.member(server.organization().await, 1).await;
+    let email = format!("{}@example.org", random());
+    let asked = server.post(&person.cookie, EMAIL, change(&email)).await;
+    asked.expect(200);
+    let token = link_token(&server.mail_to(&email).await.text);
+    let cancel = format!("{EMAIL}cancel/");
+    server.post(&person.cookie, &cancel, Value::Null).await.expect(200);
+    let me = server.get(&person.cookie, ME).await.expect(200).body;
+    assert_eq!(me["pending_email"], Value::Null);
+    let verify = "/api/users/@me/verify_email/";
+    let late = json!({ "token": token });
+    server.post(&person.cookie, verify, late).await.expect(400);
+    let me = server.get(&person.cookie, ME).await.expect(200).body;
+    assert_eq!(me["email"], json!(person.email));
+}
+
+#[tokio::test]
 async fn an_address_that_somebody_has() {
     let server = Server::new(true).await;
     let person = server.member(server.organization().await, 1).await;
