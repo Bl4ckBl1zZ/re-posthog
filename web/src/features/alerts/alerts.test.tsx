@@ -223,6 +223,20 @@ test('a report that went to a channel at PostHog asks for the address and starts
   await waitFor(() => expect(screen.queryByText(/It went to #general/)).toBeNull())
 })
 
+test('an alert on logs opens in the form of logs', async () => {
+  const { router } = renderApp('/project/1/alerts', (created) => {
+    const [first] = alerts(created).alerts
+    if (first) first.config = { type: 'HogQLAlertConfig', logs: { filter: {}, trigger: {} } }
+  })
+  const list = await screen.findByRole('table', { name: 'Alerts' })
+  const link = await within(list).findByRole('link', { name: /^Too few views/ })
+  const path = link.getAttribute('href') ?? ''
+  expect(path).toMatch(/^\/project\/1\/logs\/alerts\/0195cccc-/)
+  // Mails that were sent before lead to the list.
+  await router.navigate({ to: '/project/$teamId/alerts', params: { teamId: 1 }, search: { alert: path.split('/').at(-1) } })
+  await waitFor(() => expect(router.state.location.pathname).toBe(path))
+})
+
 test('an insight shows its alerts over the page', async () => {
   const { user, router } = renderApp('/project/1/insights')
   await user.click(await screen.findByRole('link', { name: /Visits per day/ }))

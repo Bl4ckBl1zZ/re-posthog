@@ -186,7 +186,15 @@ export const createAlert = (teamId: number, body: AlertInput) => request<Alert>(
 /** `snoozed_until` is a time or a length such as `2h`. Null ends it. */
 export const updateAlert = (teamId: number, id: string, body: Partial<AlertInput> & { snoozed_until?: string | null }) =>
   request<Alert>('PATCH', alertPath(teamId, id), { body })
-export const deleteAlert = (teamId: number, id: string) => request<unknown>('DELETE', alertPath(teamId, id))
+/** Made by the page of logs, which keeps its own form in the settings and an insight that only this alert uses. */
+export const isOnLogs = ({ config }: Pick<Alert, 'config'>) => typeof config?.logs === 'object' && config.logs !== null
+
+export async function deleteAlert(teamId: number, alert: Alert): Promise<void> {
+  await request<unknown>('DELETE', alertPath(teamId, alert.id))
+  if (!isOnLogs(alert)) return
+  // The alert is gone, and an insight that stays does no harm.
+  await request('PATCH', projectPath(teamId, `insights/${alert.insight.id}/`), { body: { deleted: true } }).catch(() => undefined)
+}
 export const testAlert = (teamId: number, id: string) =>
   request<{ failed_delivery_channels: string[] }>('POST', alertPath(teamId, id, 'test-delivery/'))
 

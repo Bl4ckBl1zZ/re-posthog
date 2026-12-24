@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { useState } from 'react'
 
 import { useTeamId } from '@/app/session'
@@ -11,7 +11,7 @@ import { toast } from '@/components/toast'
 import { plural } from '@/lib/format'
 
 import { AlertDialog } from './alert-form'
-import { type Alert, alertsKey, insightAlertsQuery, watchedInsightQuery } from './api'
+import { type Alert, alertsKey, insightAlertsQuery, isOnLogs, watchedInsightQuery } from './api'
 import { StateBadge } from './status'
 import { describeAlert } from './summary'
 import { SummaryView } from './summary-view'
@@ -32,6 +32,7 @@ export function ManageAlerts({ insightId, onClose, start, onOpen }: ManageAlerts
   const client = useQueryClient()
   const alerts = useQuery(insightAlertsQuery(teamId, insightId))
   const insight = useQuery(watchedInsightQuery(teamId, insightId))
+  const navigate = useNavigate()
   const [open, setOpen] = useState(start)
   const show = (next: string | undefined) => {
     setOpen(next)
@@ -88,7 +89,11 @@ export function ManageAlerts({ insightId, onClose, start, onOpen }: ManageAlerts
             <ul aria-label="Alerts" className="flex flex-col gap-2">
               {alerts.data.map((item) => (
                 <li key={item.id}>
-                  <AlertCard alert={item} onOpen={() => show(item.id)} />
+                  <AlertCard alert={item} onOpen={() => {
+                      // It has a form of its own, which knows the filters of the logs.
+                      if (isOnLogs(item)) void navigate({ to: '/project/$teamId/logs/alerts/$alertId', params: { teamId, alertId: item.id } })
+                      else show(item.id)
+                    }} />
                 </li>
               ))}
             </ul>

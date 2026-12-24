@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { getRouteApi, Link, linkOptions } from '@tanstack/react-router'
+import { getRouteApi, Link, linkOptions, Navigate } from '@tanstack/react-router'
 import { Ellipsis, Plus, Send, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 
@@ -20,7 +20,7 @@ import { useListMemory } from '@/lib/list-memory'
 import { useSettled } from '@/lib/use-settled'
 
 import { AlertDialog } from './alert-form'
-import { type Alert, alertQuery, alertsKey, alertsPath, deleteAlert, intervalOf, testAlert, updateAlert } from './api'
+import { type Alert, alertQuery, alertsKey, alertsPath, deleteAlert, intervalOf, isOnLogs, testAlert, updateAlert } from './api'
 import { CreatedBy, ListFilters } from './created-by'
 import type { AlertsSearch } from './routes'
 import { StateBadge } from './status'
@@ -77,7 +77,7 @@ export function AlertsPage() {
     onError: failed,
   })
   const remove = useMutation({
-    mutationFn: (id: string) => deleteAlert(teamId, id),
+    mutationFn: (alert: Alert) => deleteAlert(teamId, alert),
     onSuccess: async () => {
       setDeleting(null)
       await refresh()
@@ -168,6 +168,9 @@ export function AlertsPage() {
     },
   ]
 
+  // Changes here would leave the form on the page of logs behind.
+  if (opened && isOnLogs(opened)) return <Navigate to="/project/$teamId/logs/alerts/$alertId" params={{ teamId, alertId: opened.id }} replace />
+
   return (
     <>
       <PageHeader
@@ -212,7 +215,11 @@ export function AlertsPage() {
           onSortChange={({ column, descending }) =>
             void navigate({ search: { ...search, order: `${descending ? '-' : ''}${column}` as AlertsSearch['order'] } })
           }
-          rowLink={({ id }) => linkOptions({ to: '/project/$teamId/alerts', params: { teamId }, search: { ...search, alert: id } })}
+          rowLink={(alert) =>
+            isOnLogs(alert)
+              ? linkOptions({ to: '/project/$teamId/logs/alerts/$alertId', params: { teamId, alertId: alert.id } })
+              : linkOptions({ to: '/project/$teamId/alerts', params: { teamId }, search: { ...search, alert: alert.id } })
+          }
           empty={
             isFiltering ? (
               <EmptyState title="No alerts match your filters" />
@@ -271,7 +278,7 @@ export function AlertsPage() {
         }}
         title={`Delete "${deleting ? nameOf(deleting) : ''}"?`}
         confirmLabel="Delete"
-        onConfirm={() => deleting && remove.mutate(deleting.id)}
+        onConfirm={() => deleting && remove.mutate(deleting)}
         pending={remove.isPending}
         error={remove.error}
       >

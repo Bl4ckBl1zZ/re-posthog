@@ -185,7 +185,13 @@ pub fn notice(
         _ => format!("Alert \"{title}\" is firing"),
     };
     let url = link(context, team, &format!("insights/{}", insight.short_id));
-    let alert_url = link(context, team, &format!("alerts?alert={}", alert.id));
+    // Alerts on logs have a form of their own.
+    let is_on_logs = alert.config.as_ref().is_some_and(|config| config["logs"].is_object());
+    let page = match is_on_logs {
+        true => format!("logs/alerts/{}", alert.id),
+        false => format!("alerts?alert={}", alert.id),
+    };
+    let alert_url = link(context, team, &page);
     // The names of PostHog's `$insight_alert_firing`.
     let data = json!({
         "event": match state {

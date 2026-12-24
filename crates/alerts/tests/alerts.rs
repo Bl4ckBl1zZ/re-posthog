@@ -434,6 +434,32 @@ async fn an_alert_can_tell_that_it_has_ended() {
 }
 
 #[tokio::test]
+async fn an_alert_on_logs_tells_its_end_and_leads_to_its_own_page() {
+    let server = Server::new().await;
+    // As the page of logs saves it, only on another kind of insight.
+    let config = json!({"type": "TrendsAlertConfig", "series_index": 0, "once": true,
+        "cooldown_minutes": 0, "notify_on_end": true,
+        "logs": {"filter": {"searchTerm": "timeout"}, "trigger": {"threshold": 100}}});
+    let id = server.new_alert(json!({"config": config})).await;
+    let check = async |upper: i64| {
+        let sql = "UPDATE alerts SET threshold = jsonb_set(threshold,
+             '{configuration,bounds,upper}', to_jsonb($2::bigint)) WHERE id::text = $1";
+        let done = sqlx::query(sql).bind(&id).bind(upper);
+        done.execute(&server.context.postgres).await.unwrap();
+        server.make_due("alerts", "next_check_at", &id).await;
+        server.check(&id).await;
+        server.take("alerts.send").len()
+    };
+    assert_eq!(check(15).await, 1);
+    // It still fires, and was told once.
+    assert_eq!(check(15).await, 0);
+    assert_eq!(check(100).await, 1);
+    let (subject, text, _) = server.written().await;
+    assert_eq!(subject, "Alert \"Many views\" has ended");
+    assert!(text.contains(&format!("logs/alerts/{id}")), "{text}");
+}
+
+#[tokio::test]
 async fn a_new_alert_brings_its_chats() {
     let server = Server::new().await;
     let hook = MockServer::start().await;

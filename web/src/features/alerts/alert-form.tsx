@@ -289,7 +289,7 @@ function EditAlert({ alert, source, onClose, onSaved, onDeleted }: Omit<AlertDia
     onError: (error) => void toast.error(error.message),
   })
   const remove = useMutation({
-    mutationFn: () => deleteAlert(team.id, alert.id),
+    mutationFn: () => deleteAlert(team.id, alert),
     onSuccess: () => {
       void refresh()
       toast.success('Alert deleted')
