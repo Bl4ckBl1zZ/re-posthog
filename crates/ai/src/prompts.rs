@@ -34,6 +34,8 @@ pub fn routes() -> OpenApiRouter<Context> {
         .routes(routes!(resolve))
         .routes(routes!(set_label, remove_label))
         .routes(routes!(duplicate))
+        .routes(routes!(archived))
+        .routes(routes!(restore))
         .routes(routes!(archive));
     // Without the slash, and the older address, which the SDKs use.
     let old = "/api/environments/{team_id}/llm_prompts";
@@ -51,6 +53,8 @@ pub fn routes() -> OpenApiRouter<Context> {
                 put(set_label).delete(remove_label),
             )
             .route(&format!("{name}/duplicate{slash}"), post(duplicate))
+            .route(&format!("{base}/archived{slash}"), get(archived))
+            .route(&format!("{name}/restore{slash}"), post(restore))
             .route(&format!("{name}/archive{slash}"), post(archive));
     }
     router.layer(axum::middleware::from_fn(app_core::http::weigh_json))
@@ -82,12 +86,38 @@ struct Prompt {
     version_description: Option<String>,
     /// Labels on this version.
     labels: Vec<String>,
+    /// All labels of the prompt, each with the version that has it.
+    #[schema(value_type = Vec<PlacedLabel>)]
+    all_labels: sqlx::types::Json<Vec<PlacedLabel>>,
     /// `id`, `first_name` and `email`.
     #[schema(value_type = Option<Object>)]
     created_by: Option<Value>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     first_version_created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+struct PlacedLabel {
+    name: String,
+    version: i32,
+}
+
+/// The newest version of a prompt that was archived.
+#[derive(Debug, Serialize, ToSchema, sqlx::FromRow)]
+struct ArchivedPrompt {
+    name: String,
+    /// The first 160 characters.
+    prompt_preview: String,
+    version: i32,
+    version_count: i32,
+    /// `id`, `first_name` and `email`.
+    #[schema(value_type = Option<Object>)]
+    created_by: Option<Value>,
+    created_at: DateTime<Utc>,
+    archived_at: DateTime<Utc>,
+    /// `false` if there is a prompt with this name again.
+    can_restore: bool,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -188,6 +218,8 @@ struct Filters {
     label: Option<String>,
     /// `full` (as if left out), `preview` or `none`: how much of the text to give.
     content: Option<String>,
+    /// Id of a user: only prompts whose newest version is theirs.
+    created_by: Option<i64>,
     /// `false` leaves references as they are.
     resolve: Option<bool>,
     /// 1000 at most, and if left out.
@@ -270,6 +302,10 @@ const COLUMNS: &str = "p.id, p.name, p.version, \
     ARRAY(SELECT label FROM ai_prompt_labels l WHERE l.prompt_id = p.id ORDER BY label) AS labels, \
     CASE WHEN u.id IS NOT NULL THEN \
         jsonb_build_object('id', u.id, 'first_name', u.name, 'email', u.email) END AS created_by, \
+    (SELECT coalesce(jsonb_agg(jsonb_build_object('name', l.label, 'version', v.version) \
+            ORDER BY l.label), '[]') \
+        FROM ai_prompt_labels l JOIN ai_prompts v ON v.id = l.prompt_id \
+        WHERE l.team_id = p.team_id AND l.prompt_name = p.name) AS all_labels, \
     p.created_at, p.created_at AS updated_at, \
     min(p.created_at) OVER (PARTITION BY p.name) AS first_version_created_at";
 
@@ -296,6 +332,8 @@ async fn select(
 
 struct Listed<'a> {
     search: Option<&'a str>,
+    /// Who made the version.
+    author: Option<i64>,
     /// With the start of the texts.
     preview: bool,
     limit: i64,
@@ -306,6 +344,7 @@ impl Default for Listed<'_> {
     fn default() -> Self {
         Self {
             search: None,
+            author: None,
             preview: false,
             limit: 2,
             offset: 0,
@@ -321,13 +360,16 @@ async fn page(
     pick: Pick<'_>,
     listed: Listed<'_>,
 ) -> Result<(Vec<Prompt>, i64), ApiError> {
+    let author = listed.author.map_or(String::new(), |id| {
+        format!(" AND created_by ->> 'id' = '{id}'")
+    });
     let chosen = format!(
         "FROM (SELECT {COLUMNS} FROM ai_prompts p LEFT JOIN users u ON u.id = p.created_by \
              WHERE p.team_id = $1 AND p.archived_at IS NULL AND ($2::text IS NULL OR p.name = $2)) one \
          WHERE ($3::int IS NULL OR version = $3) AND (NOT $4 OR is_latest) \
              AND ($5::text IS NULL OR $5 = ANY(labels)) \
              AND ($6::text IS NULL OR name ILIKE $6 \
-                 OR (SELECT t.prompt #>> '{{}}' FROM ai_prompts t WHERE t.id = one.id) ILIKE $6)"
+                 OR (SELECT t.prompt #>> '{{}}' FROM ai_prompts t WHERE t.id = one.id) ILIKE $6){author}"
     );
     let (version, label) = match pick {
         Pick::Version(version) => (Some(version), None),
@@ -427,6 +469,7 @@ async fn list(
     let pick = filters.label.as_deref().map_or(Pick::Newest, Pick::Label);
     let listed = Listed {
         search: filters.search.as_deref().filter(|text| !text.is_empty()),
+        author: filters.created_by,
         preview: content == "preview",
         limit: pages.limit,
         offset: pages.offset,
@@ -927,4 +970,77 @@ async fn archive(
         0 => Err(ApiError::NotFound),
         _ => Ok(StatusCode::NO_CONTENT.into_response()),
     }
+}
+
+/// Prompts that were archived, the last first. A name that was archived several times is there
+/// once, with its last text.
+#[utoipa::path(get, path = "/api/projects/{team_id}/llm_prompts/archived/",
+    operation_id = "listArchivedAiPrompts", params(("team_id" = i64, Path)),
+    responses((status = 200, body = Vec<ArchivedPrompt>), (status = 401, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+async fn archived(
+    State(context): State<Context>,
+    Path(team): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ArchivedPrompt>>, ApiError> {
+    let access = access(&context, &headers, &team, None, false).await?;
+    let rows = sqlx::query_as(
+        "SELECT one.name, left(p.prompt #>> '{}', 160) AS prompt_preview, one.version, \
+             (SELECT count(*)::int FROM ai_prompts all_of WHERE all_of.team_id = $1 \
+                 AND all_of.name = one.name AND all_of.archived_at = one.archived_at) AS version_count, \
+             CASE WHEN u.id IS NOT NULL THEN jsonb_build_object( \
+                 'id', u.id, 'first_name', u.name, 'email', u.email) END AS created_by, \
+             one.created_at, one.archived_at, \
+             NOT EXISTS (SELECT FROM ai_prompts live WHERE live.team_id = $1 \
+                 AND live.name = one.name AND live.archived_at IS NULL) AS can_restore \
+         FROM (SELECT DISTINCT ON (name) id, name, version, created_by, created_at, archived_at \
+             FROM ai_prompts WHERE team_id = $1 AND archived_at IS NOT NULL \
+             ORDER BY name, archived_at DESC, version DESC) one \
+         JOIN ai_prompts p ON p.id = one.id LEFT JOIN users u ON u.id = one.created_by \
+         ORDER BY one.archived_at DESC, one.name LIMIT 1000",
+    )
+    .bind(access.team.id)
+    .fetch_all(&context.postgres)
+    .await?;
+    Ok(Json(rows))
+}
+
+/// Brings back what was archived last under this name, with all its versions. Its labels are
+/// gone: programs must not get another text because somebody has restored something.
+#[utoipa::path(post, path = "/api/projects/{team_id}/llm_prompts/name/{name}/restore/",
+    operation_id = "restoreAiPrompt",
+    params(("team_id" = i64, Path), ("name" = String, Path)),
+    responses((status = 200, body = Prompt), (status = 401, body = ErrorBody),
+        (status = 404, body = ErrorBody), (status = 409, body = ErrorBody)))]
+async fn restore(
+    State(context): State<Context>,
+    Path((team, name)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<Prompt>, ApiError> {
+    let access = access(&context, &headers, &team, None, true).await?;
+    let team = access.team.id;
+    let mut transaction = context.postgres.begin().await?;
+    references::lock(&mut transaction, team).await?;
+    if select(&mut transaction, team, &name, Pick::Newest)
+        .await?
+        .is_some()
+    {
+        let text = "There is a prompt with this name again. Archive that first.";
+        return Err(ApiError::Conflict(text.into()));
+    }
+    let done = sqlx::query(
+        "UPDATE ai_prompts SET archived_at = NULL WHERE team_id = $1 AND name = $2 \
+         AND archived_at = (SELECT max(archived_at) FROM ai_prompts \
+             WHERE team_id = $1 AND name = $2)",
+    )
+    .bind(team)
+    .bind(&name)
+    .execute(&mut *transaction)
+    .await?;
+    if done.rows_affected() == 0 {
+        return Err(ApiError::NotFound);
+    }
+    let prompt = select(&mut transaction, team, &name, Pick::Newest).await?;
+    transaction.commit().await?;
+    prompt.map(Json).ok_or(ApiError::NotFound)
 }

@@ -172,7 +172,7 @@ async fn both_formats_arrive_whole_and_only_once() {
         let (from, to) = (hour(10), hour(11));
         let id = async || {
             let mut db = world.context.postgres.acquire().await.unwrap();
-            let added = export::add_run(&world.context, &mut db, export.id, from, to).await;
+            let added = export::add_run(&world.context, &mut db, export.id, from, to, None).await;
             added.unwrap()
         };
         let empty = id().await;
@@ -286,7 +286,7 @@ async fn a_server_that_stops_takes_its_parts_away() {
     let export = make(&world, "jsonl", &address).await;
     let mut db = world.context.postgres.acquire().await.unwrap();
     let to = Utc::now() + chrono::Duration::days(1);
-    let id = export::add_run(&world.context, &mut db, export.id, hour(0), to).await;
+    let id = export::add_run(&world.context, &mut db, export.id, hour(0), to, None).await;
     let id = id.unwrap();
     let stop = CancellationToken::new();
     let run = export::Run.run(&world.context, json!({"run": id}), stop.clone());

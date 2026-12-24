@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use crate::events::{Event, Stored, encoded};
 use crate::filters::Members;
+use crate::mask::{Candidate, let_through};
 use crate::reader::{COUNTERS, active};
 use crate::store::deliver_job;
 
@@ -150,12 +151,27 @@ async fn send(context: &Context, team: &Team, payload: Payload) -> Result<(), Ap
         let filter = &destination.filter;
         filter.is_named(&event.event) && filter.matches(&event, &members)
     });
-    let ids: Vec<Uuid> = wanted.map(|destination| destination.id).collect();
-    if ids.is_empty() {
+    let candidates: Vec<Candidate> = wanted
+        .map(|destination| Candidate {
+            destination: destination.id,
+            masking: destination.masking,
+            key: destination
+                .masking
+                .map(|masking| masking.key(&event))
+                .unwrap_or_default(),
+        })
+        .collect();
+    if candidates.is_empty() {
         return Ok(());
     }
     let data = json!({"distinct_id": event.distinct_id, "properties": event.properties});
     let mut transaction = context.postgres.begin().await?;
+    let goes = let_through(&mut transaction, &candidates, Utc::now()).await?;
+    let ids: Vec<Uuid> = candidates
+        .iter()
+        .zip(goes)
+        .filter_map(|(one, goes)| goes.then_some(one.destination))
+        .collect();
     let added = sqlx::query(
         "INSERT INTO destination_deliveries
              (destination_id, event_uuid, event, event_timestamp, event_data)

@@ -26,6 +26,7 @@ use uuid::Uuid;
 use crate::events::{self, EventRef, Loaded, Stored};
 use crate::filters::{self, Filter, FilterError};
 use crate::internal;
+use crate::mask::{Candidate, Masking, let_through};
 use crate::store::{deliver_job, switch_off};
 
 /// Of one read of the log.
@@ -65,6 +66,7 @@ impl LogRecord for Head {}
 pub struct Active {
     pub id: Uuid,
     pub filter: Filter,
+    pub masking: Option<Masking>,
 }
 
 pub struct Reader {
@@ -223,8 +225,8 @@ pub async fn active(
     context: &Context,
     team: Option<TeamId>,
 ) -> Result<HashMap<TeamId, Vec<Active>>, ApiError> {
-    let rows: Vec<(Uuid, TeamId, Value)> = sqlx::query_as(
-        "SELECT id, team_id, filters FROM destinations
+    let rows: Vec<(Uuid, TeamId, Value, Option<Value>)> = sqlx::query_as(
+        "SELECT id, team_id, filters, masking FROM destinations
          WHERE enabled AND deleted_at IS NULL AND ($1::bigint IS NULL OR team_id = $1)
              AND team_id IN (SELECT id FROM live_teams)",
     )
@@ -232,7 +234,8 @@ pub async fn active(
     .fetch_all(&context.postgres)
     .await?;
     let mut found: HashMap<TeamId, Vec<Active>> = HashMap::new();
-    for (id, team, filters) in rows {
+    for (id, team, filters, masking) in rows {
+        let masking = masking.and_then(|masking| serde_json::from_value(masking).ok());
         let Some(team) = context.teams.by_id(team).await? else {
             continue;
         };
@@ -240,7 +243,11 @@ pub async fn active(
             Ok(filter) => found
                 .entry(team.id)
                 .or_default()
-                .push(Active { id, filter }),
+                .push(Active {
+                    id,
+                    filter,
+                    masking,
+                }),
             Err(FilterError::Wrong(why)) => {
                 let why = format!("The filters do not work any more. {why}");
                 switch_off(&context.postgres, id, &why).await?;
@@ -293,9 +300,8 @@ async fn add(
     let persons = stored.values().map(|one| one.event.person_id).collect();
     let members = filters::members(context, team, &cohorts, &persons).await?;
 
-    let mut destinations = vec![];
-    let (mut uuids, mut names, mut times) = (vec![], vec![], vec![]);
-    let mut woken = BTreeSet::new();
+    let mut candidates = vec![];
+    let (mut uuids, mut names, mut times, mut people) = (vec![], vec![], vec![], vec![]);
     for one in refs.iter().filter_map(|it| stored.get(&it.uuid)) {
         let event = &one.event;
         if !seen.insert(event.uuid) {
@@ -312,29 +318,48 @@ async fn add(
             active.iter().filter(fits).collect()
         };
         for active in wanted {
-            destinations.push(active.id);
+            candidates.push(Candidate {
+                destination: active.id,
+                masking: active.masking,
+                key: active
+                    .masking
+                    .map(|masking| masking.key(event))
+                    .unwrap_or_default(),
+            });
             uuids.push(event.uuid);
+            people.push(event.distinct_id.replace('\0', "\u{fffd}"));
             // Postgres text has no NUL.
             names.push(event.event.replace('\0', "\u{fffd}"));
             times.push(event.timestamp);
-            woken.insert(active.id);
         }
         tokio::task::yield_now().await;
     }
-    if !destinations.is_empty() {
+    if !candidates.is_empty() {
         let mut transaction = context.postgres.begin().await?;
+        let goes = let_through(&mut transaction, &candidates, Utc::now()).await?;
+        let destinations: Vec<Uuid> = candidates.iter().map(|one| one.destination).collect();
+        let woken: BTreeSet<Uuid> = destinations
+            .iter()
+            .zip(&goes)
+            .filter_map(|(id, goes)| goes.then_some(*id))
+            .collect();
         // One that was deleted a moment ago is left out.
         let added = sqlx::query(
-            "INSERT INTO destination_deliveries (destination_id, event_uuid, event, event_timestamp)
-             SELECT n.* FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::timestamptz[])
-                 AS n (destination, uuid, event, time)
-             WHERE EXISTS (SELECT FROM destinations d WHERE d.id = n.destination)
+            "INSERT INTO destination_deliveries
+                 (destination_id, event_uuid, event, event_timestamp, distinct_id)
+             SELECT n.destination, n.uuid, n.event, n.time, n.person
+             FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::timestamptz[], $5::text[],
+                     $6::boolean[])
+                 AS n (destination, uuid, event, time, person, goes)
+             WHERE n.goes AND EXISTS (SELECT FROM destinations d WHERE d.id = n.destination)
              ON CONFLICT DO NOTHING",
         )
         .bind(&destinations)
         .bind(&uuids)
         .bind(&names)
         .bind(&times)
+        .bind(&people)
+        .bind(&goes)
         .execute(&mut *transaction)
         .await?;
         for id in woken {

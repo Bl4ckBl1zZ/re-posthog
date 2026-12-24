@@ -1,4 +1,4 @@
-//! Batch exports: the events of each hour or day as one file in S3.
+//! Batch exports: the events of each hour, day or week as one file in S3.
 //!
 //! An hour is about when events were received, not when they happened, so late events are
 //! in the file of the hour in which they came. A run starts once ingestion has stored
@@ -15,13 +15,16 @@ use app_core::ids::TeamId;
 use app_core::jobs::{JobError, JobHandler, NewJob};
 use app_core::network::{Client, PRIVATE, Redirects, is_refused};
 use app_core::secrets::Secrets;
+use app_query::filters::Scope;
+use app_query::hogql::{self, ParamValue, Params};
+use app_query::engine;
 use async_trait::async_trait;
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike as _, Days, NaiveDate, NaiveTime, TimeZone as _, Utc};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use http_body_util::{BodyExt as _, Limited};
-use object_store::aws::{AmazonS3, AmazonS3Builder};
+use object_store::aws::{AmazonS3, AmazonS3Builder, AmazonS3ConfigKey};
 use object_store::client::{
     HttpClient, HttpConnector, HttpError, HttpErrorKind, HttpRequest, HttpResponse,
     HttpResponseBody, HttpService,
@@ -64,10 +67,21 @@ pub struct Export {
     pub id: Uuid,
     pub team_id: TeamId,
     pub name: String,
-    /// `hour` or `day`.
+    /// `hour`, `day` or `week`.
     pub interval: String,
+    /// When days and weeks begin: in this zone, at this hour, and on this day from 0, Sunday.
+    pub timezone: String,
+    pub start_hour: i16,
+    pub start_day: i16,
+    /// Nothing that was received from then on is exported.
+    pub ends_at: Option<DateTime<Utc>>,
     /// `parquet` or `jsonl`.
     pub format: String,
+    /// See [`compressions`]. `None`: the first of them.
+    pub compression: Option<String>,
+    /// `AES256` or `aws:kms`.
+    pub encryption: Option<String>,
+    pub kms_key_id: Option<String>,
     pub bucket: String,
     pub region: String,
     pub endpoint: Option<String>,
@@ -75,18 +89,33 @@ pub struct Export {
     pub credentials: String,
     pub include_events: Vec<String>,
     pub exclude_events: Vec<String>,
+    /// Property filters, as a list.
+    pub filters: Value,
     pub enabled: bool,
     pub disabled_reason: Option<String>,
     /// Why one that was moved from PostHog is off, and what to check.
     pub moved_note: Option<String>,
     pub exported_until: DateTime<Utc>,
+    /// `id`, `first_name` and `email`.
+    pub created_by: Option<Value>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
-pub const COLUMNS: &str = "id, team_id, name, interval, format, bucket, region, endpoint, prefix, \
-    credentials, include_events, exclude_events, enabled, disabled_reason, moved_note, exported_until, \
+pub const COLUMNS: &str = "id, team_id, name, interval, timezone, start_hour, start_day, ends_at, \
+    format, compression, encryption, kms_key_id, bucket, region, endpoint, prefix, credentials, \
+    include_events, exclude_events, filters, enabled, disabled_reason, moved_note, exported_until, \
+    (SELECT jsonb_build_object('id', u.id, 'first_name', u.name, 'email', u.email) \
+        FROM users u WHERE u.id = batch_exports.created_by) AS created_by, \
     created_at, updated_at";
+
+/// What a format can be compressed with, the usual one first.
+pub fn compressions(format: &str) -> &'static [&'static str] {
+    match format {
+        "parquet" => &["zstd", "snappy", "gzip", "lz4", "brotli", "none"],
+        _ => &["gzip", "none"],
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Credentials {
@@ -115,18 +144,60 @@ impl Credentials {
     }
 }
 
-pub fn length(interval: &str) -> chrono::Duration {
-    match interval {
-        "hour" => chrono::Duration::hours(1),
-        _ => chrono::Duration::days(1),
+impl Export {
+    fn compression(&self) -> &str {
+        let usual = compressions(&self.format).first().copied();
+        self.compression
+            .as_deref()
+            .unwrap_or(usual.unwrap_or("none"))
     }
-}
 
-/// The start of the hour or day, in UTC.
-pub fn floor(time: DateTime<Utc>, interval: &str) -> DateTime<Utc> {
-    let seconds = length(interval).num_seconds();
-    let start = time.timestamp().div_euclid(seconds) * seconds;
-    DateTime::from_timestamp(start, 0).unwrap_or(time)
+    /// The day in the zone of the export, at the hour when its files begin. An hour that a
+    /// change of the clock leaves out is the next one.
+    fn at(&self, day: NaiveDate) -> DateTime<Utc> {
+        let zone: chrono_tz::Tz = self.timezone.parse().unwrap_or(chrono_tz::UTC);
+        let hour = u32::try_from(self.start_hour).unwrap_or_default();
+        let time = NaiveTime::from_hms_opt(hour, 0, 0).unwrap_or_default();
+        let local = day.and_time(time);
+        let found = zone.from_local_datetime(&local).earliest();
+        let found = found.or_else(|| {
+            let later = local + chrono::Duration::hours(1);
+            zone.from_local_datetime(&later).earliest()
+        });
+        found.map_or_else(|| local.and_utc(), |time| time.with_timezone(&Utc))
+    }
+
+    /// The start of the hour, day or week in which this time is.
+    pub fn floor(&self, time: DateTime<Utc>) -> DateTime<Utc> {
+        if self.interval == "hour" {
+            let start = time.timestamp().div_euclid(3600) * 3600;
+            return DateTime::from_timestamp(start, 0).unwrap_or(time);
+        }
+        let zone: chrono_tz::Tz = self.timezone.parse().unwrap_or(chrono_tz::UTC);
+        let mut day = time.with_timezone(&zone).date_naive();
+        let mut step = 1;
+        if self.interval == "week" {
+            let first = u64::try_from(self.start_day).unwrap_or_default();
+            let since = u64::from(day.weekday().num_days_from_sunday()) + 7 - first;
+            day = day - Days::new(since % 7);
+            step = 7;
+        }
+        match self.at(day) {
+            start if start > time => self.at(day - Days::new(step)),
+            start => start,
+        }
+    }
+
+    /// The end of the hour, day or week in which this time is. A day can have 23 hours.
+    pub fn next(&self, time: DateTime<Utc>) -> DateTime<Utc> {
+        let start = self.floor(time);
+        if self.interval == "hour" {
+            return start + chrono::Duration::hours(1);
+        }
+        let zone: chrono_tz::Tz = self.timezone.parse().unwrap_or(chrono_tz::UTC);
+        let step = if self.interval == "week" { 7 } else { 1 };
+        self.at(start.with_timezone(&zone).date_naive() + Days::new(step))
+    }
 }
 
 /// Refuses private addresses, like all requests to places that users choose.
@@ -183,6 +254,14 @@ pub fn store(
             retry_timeout: Duration::from_secs(60),
             ..RetryConfig::default()
         });
+    match (export.encryption.as_deref(), &export.kms_key_id) {
+        (Some("aws:kms"), Some(id)) => builder = builder.with_sse_kms_encryption(id),
+        (Some(kind), _) => {
+            let key = "aws_server_side_encryption".parse::<AmazonS3ConfigKey>();
+            builder = builder.with_config(key.map_err(|error| describe(&error))?, kind);
+        }
+        (None, _) => {}
+    }
     if let Some(endpoint) = endpoint {
         builder = builder
             .with_endpoint(endpoint)
@@ -224,6 +303,7 @@ pub fn file_name(export: &Export, from: DateTime<Utc>, to: DateTime<Utc>) -> Str
     let format = "%Y-%m-%dT%H-%M-%SZ";
     let ending = match export.format.as_str() {
         "parquet" => "parquet",
+        _ if export.compression() == "none" => "jsonl",
         _ => "jsonl.gz",
     };
     let name = format!(
@@ -288,14 +368,22 @@ pub async fn schedule(context: &Context, now: DateTime<Utc>) -> Result<(), ApiEr
     let lag = app_ingest::metrics(&*context.log).await.ingest.seconds;
     let stored = now - chrono::Duration::seconds(lag.min(1 << 32) as i64) - MARGIN;
     for export in due {
-        let length = length(&export.interval);
         let mut from = export.exported_until;
         let mut transaction = context.postgres.begin().await?;
         let mut count = 0;
-        while from + length <= stored && count < MOST_RUNS {
-            add_run(context, &mut transaction, export.id, from, from + length).await?;
-            from += length;
+        // The last one is that in which it ends.
+        let is_over = |from: DateTime<Utc>| export.ends_at.is_some_and(|end| from >= end);
+        while count < MOST_RUNS && !is_over(from) {
+            let to = export.next(from);
+            if to > stored {
+                break;
+            }
+            add_run(context, &mut transaction, export.id, from, to, None).await?;
+            from = to;
             count += 1;
+        }
+        if count == 0 {
+            continue;
         }
         // Not if the interval was changed in the meantime.
         let moved = sqlx::query(
@@ -322,16 +410,20 @@ pub async fn add_run(
     export: Uuid,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
+    backfill: Option<i64>,
 ) -> Result<i64, ApiError> {
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO batch_export_runs (export_id, data_from, data_to) VALUES ($1, $2, $3)
+        "INSERT INTO batch_export_runs (export_id, data_from, data_to, backfill_id)
+         VALUES ($1, $2, $3, $4)
          ON CONFLICT (export_id, data_from, data_to) DO UPDATE
-             SET status = 'waiting', attempts = 0, error = NULL, finished_at = NULL
+             SET status = 'waiting', attempts = 0, error = NULL, finished_at = NULL,
+                 backfill_id = coalesce(excluded.backfill_id, batch_export_runs.backfill_id)
          RETURNING id",
     )
     .bind(export)
     .bind(from)
     .bind(to)
+    .bind(backfill)
     .fetch_one(&mut *db)
     .await?;
     context.jobs.enqueue_in(db, run_job(id)).await?;
@@ -367,7 +459,7 @@ async fn run(context: &Context, id: i64, stop: &CancellationToken) -> Result<(),
     let postgres = &context.postgres;
     let started: Option<(Uuid, DateTime<Utc>, DateTime<Utc>, i32)> = sqlx::query_as(
         "UPDATE batch_export_runs SET status = 'running', attempts = attempts + 1
-         WHERE id = $1 AND status <> 'done' RETURNING export_id, data_from, data_to, attempts",
+         WHERE id = $1 AND status NOT IN ('done', 'cancelled') RETURNING export_id, data_from, data_to, attempts",
     )
     .bind(id)
     .fetch_optional(postgres)
@@ -385,12 +477,19 @@ async fn run(context: &Context, id: i64, stop: &CancellationToken) -> Result<(),
     let Some(export) = export else {
         return Ok(());
     };
-    let error = match write(context, &export, from, to, PART_ROWS, stop).await {
+    let own = stop.child_token();
+    let work = write(context, &export, from, to, PART_ROWS, &own);
+    let result = tokio::select! {
+        result = work => result,
+        // `write` has to take away what is half done, so it is told and not dropped.
+        () = cancelled(context, id, &own) => Err(stopped()),
+    };
+    let error = match result {
         Ok(written) => {
             COUNTERS.done.fetch_add(1, Relaxed);
             sqlx::query(
                 "UPDATE batch_export_runs SET status = 'done', rows = $2, bytes = $3, file = $4,
-                     error = NULL, finished_at = now() WHERE id = $1",
+                     error = NULL, finished_at = now() WHERE id = $1 AND status = 'running'",
             )
             .bind(id)
             .bind(written.rows as i64)
@@ -406,7 +505,8 @@ async fn run(context: &Context, id: i64, stop: &CancellationToken) -> Result<(),
     if stop.is_cancelled() {
         // It is not to blame for that.
         sqlx::query(
-            "UPDATE batch_export_runs SET status = 'waiting', attempts = attempts - 1 WHERE id = $1",
+            "UPDATE batch_export_runs SET status = 'waiting', attempts = attempts - 1
+             WHERE id = $1 AND status = 'running'",
         )
         .bind(id)
         .execute(postgres)
@@ -416,9 +516,10 @@ async fn run(context: &Context, id: i64, stop: &CancellationToken) -> Result<(),
     }
     COUNTERS.failed.fetch_add(1, Relaxed);
     let is_last = attempts >= MOST_ATTEMPTS;
-    sqlx::query(
+    let marked = sqlx::query(
         "UPDATE batch_export_runs SET status = CASE WHEN $3 THEN 'failed' ELSE 'waiting' END,
-             error = $2, finished_at = CASE WHEN $3 THEN now() END WHERE id = $1",
+             error = $2, finished_at = CASE WHEN $3 THEN now() END
+         WHERE id = $1 AND status = 'running'",
     )
     .bind(id)
     .bind(&error)
@@ -426,6 +527,10 @@ async fn run(context: &Context, id: i64, stop: &CancellationToken) -> Result<(),
     .execute(postgres)
     .await
     .map_err(retry)?;
+    if marked.rows_affected() == 0 {
+        // Somebody has cancelled it.
+        return Ok(());
+    }
     if !is_last {
         return Err(retry("the export failed"));
     }
@@ -446,6 +551,24 @@ async fn run(context: &Context, id: i64, stop: &CancellationToken) -> Result<(),
     Err(JobError::Fatal("the export failed too often".into()))
 }
 
+/// Tells the work of a run to stop when somebody has cancelled the run. Never ends itself, so
+/// that the work can clean up.
+async fn cancelled(context: &Context, id: i64, own: &CancellationToken) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let status = sqlx::query_scalar("SELECT status FROM batch_export_runs WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&context.postgres)
+            .await;
+        // A database that does not answer now says nothing about the run.
+        let status: Option<String> = status.unwrap_or_default();
+        if status.is_some_and(|status| status == "cancelled") {
+            own.cancel();
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
 pub struct Written {
     pub rows: u64,
     pub bytes: u64,
@@ -458,10 +581,50 @@ const CONDITION: &str = "team_id = {team:Int64} \
     AND (empty({include:Array(String)}) OR event IN {include:Array(String)}) \
     AND event NOT IN {exclude:Array(String)}";
 
+/// The property filters of an export as a query that finds the events, with its values. They
+/// are compiled for each run, as cohorts and settings change. The error is for people.
+pub struct Chosen(Option<(String, Params)>);
+
+impl Chosen {
+    pub async fn new(
+        context: &Context,
+        team: std::sync::Arc<app_core::teams::Team>,
+        filters: &Value,
+        (from, to): Span,
+    ) -> Result<Self, ApiError> {
+        /// Only there because each query has a limit.
+        const ALL: u64 = 1_000_000_000_000;
+        if filters.as_array().is_none_or(Vec::is_empty) {
+            return Ok(Self(None));
+        }
+        let wrong = |error: hogql::Error| ApiError::invalid("filters", error.message);
+        let target = engine::target(context, team).await?;
+        let condition = target.filter("events", Scope::Event, filters);
+        let condition = condition.map_err(wrong)?;
+        let time = |time: DateTime<Utc>| time.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+        let query = format!(
+            "SELECT uuid FROM events WHERE created_at >= toDateTime64('{}', 6, 'UTC') \
+             AND created_at < toDateTime64('{}', 6, 'UTC') AND ({condition})",
+            time(from),
+            time(to)
+        );
+        let query = hogql::parse_query(&query).map_err(wrong)?;
+        let options = hogql::Options {
+            default_limit: ALL,
+            max_limit: ALL,
+            ..hogql::Options::default()
+        };
+        let compiled = hogql::compile(&query, &target.environment, &options).map_err(wrong)?;
+        Ok(Self(Some((compiled.sql, compiled.params))))
+    }
+}
+
 /// The events table as it is, with JSON as text. Copied events are left out: they are not
 /// new, and have the time when the old instance received them.
-fn select(columns: &str) -> String {
-    format!("SELECT {columns} FROM events WHERE {CONDITION} AND NOT historical_migration")
+fn select(columns: &str, chosen: &Chosen) -> String {
+    let only = chosen.0.as_ref();
+    let only = only.map_or(String::new(), |(sql, _)| format!(" AND uuid IN ({sql})"));
+    format!("SELECT {columns} FROM events WHERE {CONDITION} AND NOT historical_migration{only}")
 }
 
 /// From a time to just before another.
@@ -472,6 +635,7 @@ type Span = (DateTime<Utc>, DateTime<Utc>);
 async fn parts(
     context: &Context,
     export: &Export,
+    chosen: &Chosen,
     (from, to): Span,
     most: u64,
 ) -> Result<(Vec<Span>, u64), app_core::clickhouse::Error> {
@@ -481,8 +645,8 @@ async fn parts(
         events: u64,
     }
     let columns = "toUnixTimestamp(toStartOfMinute(created_at)) AS minute, count() AS events";
-    let sql = format!("{} GROUP BY minute ORDER BY minute", select(columns));
-    let statement = ask(context, export, (from, to), sql);
+    let sql = format!("{} GROUP BY minute ORDER BY minute", select(columns, chosen));
+    let statement = ask(context, export, chosen, (from, to), sql);
     let statement = statement.setting("output_format_json_quote_64bit_integers", 0);
     let mut parts = vec![];
     let (mut start, mut in_part, mut rows) = (from, 0, 0);
@@ -499,10 +663,23 @@ async fn parts(
     Ok((parts, rows))
 }
 
-fn ask<'a>(context: &'a Context, export: &Export, (from, to): Span, sql: String) -> Statement<'a> {
-    context
-        .clickhouse_read
-        .statement(sql)
+fn ask<'a>(
+    context: &'a Context,
+    export: &Export,
+    chosen: &Chosen,
+    (from, to): Span,
+    sql: String,
+) -> Statement<'a> {
+    let mut statement = context.clickhouse_read.statement(sql);
+    let params = chosen.0.iter().flat_map(|(_, params)| &params.0);
+    for (index, param) in params.enumerate() {
+        let name = format!("p{index}");
+        statement = match &param.value {
+            ParamValue::Text(text) => statement.param(&name, text),
+            ParamValue::List(list) => statement.param_array(&name, list),
+        };
+    }
+    statement
         .param("team", export.team_id)
         .param("from", from.timestamp_micros())
         .param("to", to.timestamp_micros())
@@ -535,7 +712,14 @@ pub async fn write(
     let credentials = Credentials::open(&context.secrets, export)?;
     let store = store(context, export, &credentials)?;
     let name = file_name(export, from, to);
-    let parts = parts(context, export, (from, to), part_rows);
+    let team = context.teams.by_id(export.team_id).await;
+    let team = team
+        .ok()
+        .flatten()
+        .ok_or("The project cannot be read now. It is tried again.")?;
+    let chosen = Chosen::new(context, team, &export.filters, (from, to)).await;
+    let chosen = &chosen.map_err(|error| format!("The filters do not work: {error}"))?;
+    let parts = parts(context, export, chosen, (from, to), part_rows);
     let parts = stop.run_until_cancelled(parts).await.ok_or_else(stopped)?;
     let (parts, rows) = parts.map_err(|error| unreadable(export, &error))?;
     let mut file = name.clone();
@@ -546,13 +730,13 @@ pub async fn write(
                 0 => name.clone(),
                 _ => part_name(&name, index + 1),
             };
-            bytes += write_file(context, export, &store, &name, &[*part], stop).await?;
+            bytes += write_file(context, export, chosen, &store, &name, &[*part], stop).await?;
         }
         if parts.len() > 1 {
             file = format!("{name} and {} more", parts.len() - 1);
         }
     } else {
-        bytes = write_file(context, export, &store, &name, &parts, stop).await?;
+        bytes = write_file(context, export, chosen, &store, &name, &parts, stop).await?;
     }
     Ok(Written { rows, bytes, file })
 }
@@ -567,6 +751,7 @@ fn part_name(name: &str, number: usize) -> String {
 async fn write_file(
     context: &Context,
     export: &Export,
+    chosen: &Chosen,
     store: &AmazonS3,
     name: &str,
     parts: &[Span],
@@ -578,7 +763,7 @@ async fn write_file(
     // Parts of a file that is never finished stay in the store, and cost money. An upload
     // aborts only when it is told to, so every way out does that.
     let mut upload = WriteMultipart::new_with_chunk_size(upload, PART);
-    let filled = stop.run_until_cancelled(fill(context, export, &mut upload, parts));
+    let filled = stop.run_until_cancelled(fill(context, export, chosen, &mut upload, parts));
     let filled = filled.await.unwrap_or_else(|| Err(stopped()));
     match filled {
         Ok(bytes) => {
@@ -596,6 +781,7 @@ async fn write_file(
 async fn fill(
     context: &Context,
     export: &Export,
+    chosen: &Chosen,
     upload: &mut WriteMultipart,
     parts: &[Span],
 ) -> Result<u64, String> {
@@ -609,18 +795,19 @@ async fn fill(
     let sql = format!(
         "{} LIMIT 1 BY toDate(events.timestamp), events.event, cityHash64(events.distinct_id), \
          events.uuid FORMAT {format}",
-        select(columns)
+        select(columns, chosen)
     );
+    let compression = export.compression();
     let broken = |_| "The file cannot be compressed.".to_owned();
     let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
     let mut bytes = 0;
     for part in parts {
-        let statement = ask(context, export, *part, sql.clone());
+        let statement = ask(context, export, chosen, *part, sql.clone());
         let statement = match is_parquet {
             true => statement
                 .setting("output_format_parquet_string_as_string", 1)
                 .setting("output_format_parquet_row_group_size_bytes", 64 << 20)
-                .setting("output_format_parquet_compression_method", "zstd"),
+                .setting("output_format_parquet_compression_method", compression),
             false => statement
                 .setting("output_format_json_quote_64bit_integers", 0)
                 .setting("date_time_output_format", "iso"),
@@ -634,7 +821,7 @@ async fn fill(
             .await
             .map_err(|error| unreadable(export, &error))?
         {
-            let data = if is_parquet {
+            let data = if is_parquet || compression == "none" {
                 data
             } else {
                 gzip.write_all(&data).map_err(broken)?;
@@ -646,7 +833,7 @@ async fn fill(
             room.map_err(|error| describe(&error))?;
         }
     }
-    if !is_parquet {
+    if !is_parquet && compression != "none" {
         let rest = gzip.finish().map_err(broken)?;
         bytes += rest.len() as u64;
         upload.write(&rest);

@@ -258,6 +258,49 @@ async fn traces() {
         (&json!("s1"), &json!(0.25))
     );
 
+    // Filters of the page. A trace that fits in one event keeps its numbers of all.
+    assert_eq!(ids("sort=started&ascending=true").await, ["t1", "t2"]);
+    assert_eq!(ids("session=s1").await, ["t1"]);
+    assert_eq!(ids("tool=read").await, ["t1"]);
+    assert_eq!(ids("error=Overloaded%20%3CN%3E").await, ["t2"]);
+    assert_eq!(ids("error=other").await, [""; 0]);
+    let named = "[%7B%22key%22:%22$ai_span_name%22,%22value%22:%5B%22step%22%5D,\
+        %22operator%22:%22exact%22,%22type%22:%22event%22%7D]";
+    let page = api.get(&format!("ai/traces/?properties={named}")).await;
+    let one = &page["results"][0];
+    assert_eq!((&one["id"], &one["events"]), (&json!("t1"), &json!(5)));
+    assert_eq!(one["tools"], json!(["read", "search"]));
+    let cheap = api.get("ai/events/?sort=cost&ascending=true").await;
+    assert_eq!(cheap["results"][0]["model"], "gpt-4o");
+    assert_eq!(cheap["results"][0]["tools"], json!(["search", "read"]));
+
+    let users = api.get("ai/users/?sort=traces&ascending=true").await;
+    assert_eq!(users["results"].as_array().unwrap().len(), 2);
+    let users = api.get("ai/users/?limit=1").await;
+    assert_eq!(
+        (&users["results"][0]["distinct_id"], &users["has_more"]),
+        (&json!("bob"), &json!(true))
+    );
+    let errors = api.get("ai/errors/").await;
+    let error = &errors["results"][0];
+    assert_eq!(
+        (&error["message"], &error["generations"], &error["days"]),
+        (&json!("Overloaded <N>"), &json!(1), &json!(1))
+    );
+    let tools = api.get("ai/tools/?sort=users").await;
+    let tool = &tools["results"][0];
+    assert_eq!(
+        (&tool["tool"], &tool["calls"], &tool["alone"]),
+        (&json!("read"), &json!(1), &json!(0.0))
+    );
+    let texts = api.get("ai/previews/?traces=[%22t1%22,%22t2%22]").await;
+    assert_eq!(texts["results"].as_array().unwrap().len(), 2);
+    assert_eq!(texts["results"][0]["input"], "Hi");
+    let texts = api
+        .get(&format!("ai/previews/?events=[%22{first}%22]&length=1"))
+        .await;
+    assert_eq!(texts["results"][0]["input"], "H");
+
     // Other projects, nobody, and wrong input.
     let own = format!("ai/events/{}/", foreign.0);
     for path in ["ai/traces/t9/", "ai/traces/none/", "ai/events/x/", &own] {
@@ -270,6 +313,10 @@ async fn traces() {
         "ai/traces/t1/",
         "ai/events/",
         "ai/sessions/",
+        "ai/users/",
+        "ai/errors/",
+        "ai/tools/",
+        "ai/previews/?traces=[%22t1%22]",
     ] {
         assert_eq!(
             api.send(&stranger, "GET", path, Value::Null).await.0,
@@ -288,6 +335,11 @@ async fn traces() {
         "ai/traces/?limit=x",
         "ai/events/?event=$pageview",
         "ai/sessions/?offset=999999",
+        "ai/users/?sort=x",
+        "ai/traces/?properties=x",
+        "ai/traces/?properties=%7B%7D",
+        "ai/previews/",
+        "ai/previews/?events=[%22x%22]",
     ] {
         assert_eq!(api.call("GET", path, Value::Null).await.0, 400, "{path}");
     }
@@ -484,6 +536,22 @@ async fn prompts() {
         204
     );
     assert_eq!(api.call("GET", path, Value::Null).await.0, 404);
+    let archived = api.get("llm_prompts/archived/").await;
+    assert_eq!(
+        (&archived[0]["name"], &archived[0]["version_count"]),
+        (&json!("greeting"), &json!(3)),
+        "{archived}"
+    );
+    let restore = format!("{path}restore/");
+    assert_eq!(api.send(&reader, "POST", &restore, Value::Null).await.0, 403);
+    let (status, prompt) = api.call("POST", &restore, Value::Null).await;
+    assert_eq!((status, &prompt["version"]), (200, &json!(3)), "{prompt}");
+    assert_eq!(prompt["all_labels"], json!([]), "labels do not come back");
+    assert_eq!(api.call("POST", &restore, Value::Null).await.0, 409);
+    assert_eq!(api.get("llm_prompts/?created_by=1").await["count"], 2);
+    assert_eq!(api.get("llm_prompts/?created_by=0").await["count"], 0);
+    let archive = format!("{path}archive/");
+    assert_eq!(api.call("POST", &archive, Value::Null).await.0, 204);
     let again = json!({"name": "greeting", "prompt": "x"});
     let (status, prompt) = api.call("POST", "llm_prompts/", again).await;
     assert_eq!(

@@ -17,6 +17,7 @@ use axum::routing::get;
 use chrono::Utc;
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use serde_json::value::RawValue;
 use tokio::sync::Semaphore;
 use utoipa::{IntoParams, ToSchema};
@@ -43,8 +44,16 @@ pub fn routes() -> OpenApiRouter<Context> {
         .routes(routes!(event))
         .routes(routes!(events))
         .routes(routes!(sessions))
+        .routes(routes!(users))
+        .routes(routes!(errors))
+        .routes(routes!(tools))
+        .routes(routes!(previews))
         .route(&format!("{base}/events"), get(events))
         .route(&format!("{base}/sessions"), get(sessions))
+        .route(&format!("{base}/users"), get(users))
+        .route(&format!("{base}/errors"), get(errors))
+        .route(&format!("{base}/tools"), get(tools))
+        .route(&format!("{base}/previews"), get(previews))
         .route(&format!("{base}/overview"), get(overview))
         .route(&format!("{base}/traces"), get(traces))
         .route(&format!("{base}/traces/{{trace_id}}"), get(trace))
@@ -66,6 +75,13 @@ struct Filters {
     /// Only with an error.
     #[serde(default)]
     errors: bool,
+    /// Property filters as in insights, as JSON: `[{"key": "plan", "value": ["pro"],
+    /// "operator": "exact", "type": "person"}]`.
+    properties: Option<String>,
+    /// Only with this error, as the list of errors writes it.
+    error: Option<String>,
+    /// Only where a model asked for this tool.
+    tool: Option<String>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -81,10 +97,22 @@ struct TraceFilters {
     filter_test_accounts: bool,
     #[serde(default)]
     errors: bool,
+    /// Property filters as in insights, as JSON: `[{"key": "plan", "value": ["pro"],
+    /// "operator": "exact", "type": "person"}]`.
+    properties: Option<String>,
+    /// Only with this error, as the list of errors writes it.
+    error: Option<String>,
+    /// Only where a model asked for this tool.
+    tool: Option<String>,
+    /// Only of this session.
+    session: Option<String>,
     /// Part of the name or the id of a trace or session.
     search: Option<String>,
     /// `started`, `cost`, `latency` or `tokens`. The largest come first.
     sort: Option<String>,
+    /// The smallest first.
+    #[serde(default)]
+    ascending: bool,
     limit: Option<u32>,
     offset: Option<u32>,
 }
@@ -185,6 +213,8 @@ struct Trace {
     generations: u64,
     errors: u64,
     models: Vec<String>,
+    /// Tools that models asked for, at most 20.
+    tools: Vec<String>,
     cost: f64,
     input_tokens: f64,
     output_tokens: f64,
@@ -271,27 +301,48 @@ fn query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiError> {
     Ok(query.0)
 }
 
-/// The query that finds the AI events which the filter for test accounts lets through. It can
-/// ask for anything that insights can, such as persons and cohorts.
-async fn others(
+/// The query that finds the AI events which the filter for test accounts and the filters of
+/// the page let through. They can ask for anything that insights can, such as persons and
+/// cohorts.
+async fn matching(
     context: &Context,
     access: &TeamAccess,
     from: &str,
     to: &str,
+    filters: &Filters,
 ) -> Result<Option<(String, Params)>, ApiError> {
-    let filters = access.team.test_account_filters.as_array();
-    if filters.is_none_or(Vec::is_empty) {
+    let own = access.team.test_account_filters.as_array();
+    let without_own = filters.filter_test_accounts && own.is_some_and(|all| !all.is_empty());
+    let properties = filters.properties.as_deref().filter(|text| !text.is_empty());
+    let properties = properties.unwrap_or("[]");
+    let properties: Value = serde_json::from_str(properties)
+        .map_err(|_| ApiError::invalid("properties", "Must be JSON."))?;
+    let chosen = properties
+        .as_array()
+        .ok_or_else(|| ApiError::invalid("properties", "Must be a list of filters."))?;
+    if chosen.is_empty() && !without_own {
         return Ok(None);
     }
-    let wrong = |error: hogql::Error| ApiError::invalid("filter_test_accounts", error.message);
+    let attr = match chosen.is_empty() {
+        true => "filter_test_accounts",
+        false => "properties",
+    };
+    let wrong = |error: hogql::Error| ApiError::invalid(attr, error.message);
     let target = engine::target(context, access.team.clone()).await?;
-    let condition = target
-        .without_test_accounts("events", Of::Event)
-        .map_err(wrong)?;
+    let mut conditions = Vec::new();
+    if without_own {
+        let condition = target.without_test_accounts("events", Of::Event);
+        conditions.push(format!("({})", condition.map_err(wrong)?));
+    }
+    if !chosen.is_empty() {
+        let condition = target.filter("events", Of::Event, &properties);
+        conditions.push(format!("({})", condition.map_err(wrong)?));
+    }
     let query = format!(
         "SELECT uuid FROM events WHERE startsWith(event, '$ai_') \
          AND timestamp >= toDateTime64('{from}', 6, 'UTC') \
-         AND timestamp <= toDateTime64('{to}', 6, 'UTC') AND ({condition})"
+         AND timestamp <= toDateTime64('{to}', 6, 'UTC') AND {}",
+        conditions.join(" AND ")
     );
     let query = hogql::parse_query(&query).map_err(wrong)?;
     // All of them: the limit is only there because each query has one.
@@ -304,6 +355,11 @@ async fn others(
     Ok(Some((compiled.sql, compiled.params)))
 }
 
+/// The AI events of the project in the time that is asked for.
+const PERIOD: &str = "team_id = {team:Int64} AND startsWith(event, '$ai_') \
+    AND events.timestamp >= {from:DateTime64(6, 'UTC')} \
+    AND events.timestamp <= {to:DateTime64(6, 'UTC')}";
+
 /// The condition of all queries, and its values.
 struct Range {
     team: TeamId,
@@ -312,8 +368,13 @@ struct Range {
     to: String,
     model: String,
     user: String,
-    /// Finds the events that are not of the project's own people.
-    others: Option<(String, Params)>,
+    error: String,
+    tool: String,
+    errors: bool,
+    /// Finds the events that the property filters let through.
+    matching: Option<(String, Params)>,
+    /// Whether there are filters of the page besides that for test accounts.
+    is_filtered: bool,
 }
 
 impl Range {
@@ -339,44 +400,77 @@ impl Range {
         };
         let from = time(range.from, "1970-01-01 00:00:00");
         let to = time(range.to, "2149-01-01 00:00:00");
-        let others = match filters.filter_test_accounts {
-            true => others(context, access, &from, &to).await?,
-            false => None,
-        };
+        let matching = matching(context, access, &from, &to, filters).await?;
+        let properties = filters.properties.as_deref().unwrap_or_default().trim();
         Ok(Self {
             team: team.id,
             timezone: clock.timezone.name().to_owned(),
             from,
             to,
-            others,
+            matching,
+            is_filtered: !["", "[]"].contains(&properties),
+            errors: filters.errors,
+            error: filters.error.clone().unwrap_or_default(),
+            tool: filters.tool.clone().unwrap_or_default(),
             model: filters.model.clone().unwrap_or_default(),
             user: filters.user.clone().unwrap_or_default(),
         })
     }
 
-    /// Without the model and the person, which a trace has on some events only.
-    fn within(&self) -> String {
-        let own = "team_id = {team:Int64} AND startsWith(event, '$ai_') \
-         AND events.timestamp >= {from:DateTime64(6, 'UTC')} \
-         AND events.timestamp <= {to:DateTime64(6, 'UTC')}";
-        match &self.others {
-            Some((sql, _)) => format!("{own} AND uuid IN ({sql})"),
-            None => own.to_owned(),
+    /// The property filters, for single events.
+    fn matches(&self) -> String {
+        let sql = self.matching.as_ref().map(|(sql, _)| sql);
+        sql.map_or(String::new(), |sql| format!(" AND uuid IN ({sql})"))
+    }
+
+    fn has_error(&self) -> String {
+        match self.error.as_str() {
+            "" => String::new(),
+            _ => format!(" AND ai_is_error AND {} = {{error:String}}", message()),
         }
     }
 
-    fn condition(&self, only_errors: bool) -> String {
-        let errors = if only_errors { " AND ai_is_error" } else { "" };
+    fn has_tool(&self) -> String {
+        match self.tool.as_str() {
+            "" => String::new(),
+            _ => format!(" AND has({TOOLS}, {{tool:String}})"),
+        }
+    }
+
+    /// The events of traces. Without the model and the person, which a trace has on some
+    /// events only. A trace that has what is looked for in one event is there with all its
+    /// events, or its numbers would be wrong.
+    fn within(&self) -> String {
+        if !self.is_filtered && self.error.is_empty() && self.tool.is_empty() {
+            return format!("{PERIOD}{}", self.matches());
+        }
+        let mut within = PERIOD.to_owned();
+        for condition in [self.matches(), self.has_error(), self.has_tool()] {
+            if !condition.is_empty() {
+                within.push_str(&format!(
+                    " AND ai_trace_id IN (SELECT ai_trace_id FROM events WHERE {PERIOD} \
+                     AND ai_trace_id != ''{condition})"
+                ));
+            }
+        }
+        within
+    }
+
+    /// Single events.
+    fn condition(&self) -> String {
+        let errors = if self.errors { " AND ai_is_error" } else { "" };
         format!(
-            "{} AND ({{model:String}} = '' OR ai_model = {{model:String}}) \
-             AND ({{user:String}} = '' OR distinct_id = {{user:String}}){errors}",
-            self.within()
+            "{PERIOD} AND ({{model:String}} = '' OR ai_model = {{model:String}}) \
+             AND ({{user:String}} = '' OR distinct_id = {{user:String}}){}{}{}{errors}",
+            self.matches(),
+            self.has_error(),
+            self.has_tool(),
         )
     }
 
     fn statement<'a>(&self, context: &'a Context, sql: String) -> Statement<'a> {
         let mut statement = statement(context, sql);
-        let params = self.others.iter().flat_map(|(_, params)| &params.0);
+        let params = self.matching.iter().flat_map(|(_, params)| &params.0);
         for (index, param) in params.enumerate() {
             let name = format!("p{index}");
             statement = match &param.value {
@@ -391,6 +485,8 @@ impl Range {
             .param("to", &self.to)
             .param("model", &self.model)
             .param("user", &self.user)
+            .param("error", &self.error)
+            .param("tool", &self.tool)
     }
 
     async fn rows<T: DeserializeOwned>(
@@ -427,6 +523,10 @@ async fn access(
     context.auth.team(headers, TeamId(team), READ).await
 }
 
+fn direction(ascending: bool) -> &'static str {
+    if ascending { "ASC" } else { "DESC" }
+}
+
 fn iso(column: &str) -> String {
     format!("formatDateTime({column}, '%Y-%m-%dT%H:%i:%S.%fZ', 'UTC')")
 }
@@ -445,7 +545,7 @@ async fn overview(
     let access = access(&context, &headers, &team).await?;
     let filters = query(filters)?;
     let range = Range::new(&context, &access, &filters).await?;
-    let condition = range.condition(filters.errors);
+    let condition = range.condition();
     let sums = format!(
         "countIf({CALLS}) AS generations, countIf(ai_is_error) AS errors, \
          sumIf(ifNull(ai_cost, 0), {CALLS}) AS cost, \
@@ -491,11 +591,9 @@ async fn overview(
     let errors = range.rows(
         &context,
         format!(
-            "SELECT if(JSONExtractString(p_dollar, '$ai_error_normalized') != '', \
-                 JSONExtractString(p_dollar, '$ai_error_normalized'), \
-                 substringUTF8({ERROR}, 1, 300)) AS message, \
-             count() AS count, {last} AS last_seen, any(ai_trace_id) AS trace_id \
-             {from} AND ai_is_error GROUP BY message ORDER BY count DESC, message LIMIT 50"
+            "SELECT {message} AS message, count() AS count, {last} AS last_seen, any(ai_trace_id) AS trace_id \
+             {from} AND ai_is_error GROUP BY message ORDER BY count DESC, message LIMIT 50",
+            message = message()
         ),
     );
     let tools = range.rows(
@@ -532,6 +630,16 @@ const ERROR: &str = "multiIf(JSONType(p_dollar, '$ai_error') = 'String', \
     JSONExtractRaw(p_dollar, '$ai_error') IN ('', 'null'), 'Unknown error', \
     JSONExtractRaw(p_dollar, '$ai_error'))";
 
+/// The error as lists show it: without numbers and ids, if the ingestion found some.
+fn message() -> String {
+    let normalized = "JSONExtractString(p_dollar, '$ai_error_normalized')";
+    format!("if({normalized} != '', {normalized}, substringUTF8({ERROR}, 1, 300))")
+}
+
+/// The names of the tools that a model asked for, with repetitions.
+const TOOLS: &str = "arrayFilter(name -> name != '', \
+    splitByChar(',', JSONExtractString(p_dollar, '$ai_tools_called')))";
+
 /// The first name that is there.
 const NAME: &str = "coalesce(nullIf(JSONExtractString(p_dollar, '$ai_span_name'), ''), \
     nullIf(JSONExtractString(p_dollar, '$ai_trace_name'), ''), '')";
@@ -548,6 +656,7 @@ fn trace_columns() -> String {
          argMin(person, timestamp) AS distinct_id, {started} AS started_at, \
          count() AS events, countIf({CALLS}) AS generations, countIf(ai_is_error) AS errors, \
          arraySort(groupUniqArrayIf(20)(ai_model, ai_model != '')) AS models, \
+         arraySlice(arraySort(arrayDistinct(arrayFlatten(groupArray(asked)))), 1, 20) AS tools, \
          sumIf(ifNull(ai_cost, 0), {CALLS}) AS cost, \
          sumIf(ifNull(ai_input_tokens, 0), {CALLS}) AS input_tokens, \
          sumIf(ifNull(ai_output_tokens, 0), {CALLS}) AS output_tokens, \
@@ -595,28 +704,35 @@ async fn traces(
             user: filters.user,
             filter_test_accounts: filters.filter_test_accounts,
             errors: filters.errors,
+            properties: filters.properties,
+            error: filters.error,
+            tool: filters.tool,
         },
     )
     .await?;
     // Of the whole trace, also if only one of its events is what is looked for.
     let errors = if filters.errors { "AND errors > 0" } else { "" };
+    let order = direction(filters.ascending);
     let sql = format!(
         "SELECT {columns} FROM (SELECT event, timestamp, p_ai_parent_id, ai_trace_id, ai_session_id, ai_model, ai_cost, \
-             ai_input_tokens, ai_output_tokens, ai_latency, ai_is_error, {NAME} AS called, distinct_id AS person \
+             ai_input_tokens, ai_output_tokens, ai_latency, ai_is_error, {NAME} AS called, {TOOLS} AS asked, distinct_id AS person \
              FROM events FINAL WHERE {within} AND ai_trace_id != '') \
          GROUP BY ai_trace_id \
          HAVING ({{model:String}} = '' OR has(models, {{model:String}})) \
              AND ({{user:String}} = '' OR countIf(person = {{user:String}}) > 0) {errors} \
+             AND ({{session:String}} = '' OR session_id = {{session:String}}) \
              AND ({{search:String}} = '' \
                  OR positionCaseInsensitiveUTF8(name, {{search:String}}) > 0 \
                  OR id = {{search:String}} OR session_id = {{search:String}}) \
-         ORDER BY {sort} DESC, id LIMIT {more} OFFSET {offset}",
+         ORDER BY {sort} {order}, id LIMIT {more} OFFSET {offset}",
         columns = trace_columns(),
         within = range.within(),
         more = limit + 1,
     );
     let statement = range.statement(&context, sql);
-    let statement = statement.param("search", filters.search.unwrap_or_default().trim());
+    let statement = statement
+        .param("search", filters.search.unwrap_or_default().trim())
+        .param("session", filters.session.unwrap_or_default());
     let mut results: Vec<Trace> = rows(statement).await?;
     let has_more = results.len() > limit as usize;
     results.truncate(limit as usize);
@@ -642,7 +758,7 @@ async fn trace(
         AND p_ai_trace_id = {id:String}";
     let summary = format!(
         "SELECT {} FROM (SELECT event, timestamp, p_ai_parent_id, ai_trace_id, ai_session_id, ai_model, ai_cost, \
-             ai_input_tokens, ai_output_tokens, ai_latency, ai_is_error, {NAME} AS called, distinct_id AS person \
+             ai_input_tokens, ai_output_tokens, ai_latency, ai_is_error, {NAME} AS called, {TOOLS} AS asked, distinct_id AS person \
              FROM events FINAL WHERE {condition}) GROUP BY ai_trace_id",
         trace_columns()
     );
@@ -720,8 +836,20 @@ struct EventFilters {
     errors: bool,
     /// `$ai_generation` if left out. Also `$ai_feedback` and `$ai_metric`.
     event: Option<String>,
+    /// Property filters as in insights, as JSON: `[{"key": "plan", "value": ["pro"],
+    /// "operator": "exact", "type": "person"}]`.
+    properties: Option<String>,
+    /// Only with this error, as the list of errors writes it.
+    error: Option<String>,
+    /// Only where a model asked for this tool.
+    tool: Option<String>,
     /// Of one trace.
     trace_id: Option<String>,
+    /// `time`, `cost`, `latency`, `tokens` or `model`. The largest come first.
+    sort: Option<String>,
+    /// The smallest first.
+    #[serde(default)]
+    ascending: bool,
     limit: Option<u32>,
     offset: Option<u32>,
 }
@@ -741,6 +869,9 @@ struct EventRow {
     output_tokens: Option<f64>,
     latency: Option<f64>,
     is_error: bool,
+    error: String,
+    /// Tools that the model asked for.
+    tools: Vec<String>,
     /// The text of `$ai_feedback`, or name and value of `$ai_metric`.
     text: String,
 }
@@ -777,6 +908,19 @@ async fn events(
     if !name.starts_with("$ai_") {
         return Err(ApiError::invalid("event", "Must start with $ai_."));
     }
+    let sort = match filters.sort.as_deref() {
+        None | Some("time") => "events.timestamp",
+        // Unknown ones last, in both directions.
+        Some("cost") => "ai_cost",
+        Some("latency") => "ai_latency",
+        Some("tokens") => "ifNull(ai_input_tokens, 0) + ifNull(ai_output_tokens, 0)",
+        Some("model") => "ai_model",
+        Some(_) => {
+            let text = "Must be time, cost, latency, tokens or model.";
+            return Err(ApiError::invalid("sort", text));
+        }
+    };
+    let order = direction(filters.ascending);
     let range = Range::new(
         &context,
         &access,
@@ -787,6 +931,9 @@ async fn events(
             user: filters.user,
             filter_test_accounts: filters.filter_test_accounts,
             errors: filters.errors,
+            properties: filters.properties,
+            error: filters.error,
+            tool: filters.tool,
         },
     )
     .await?;
@@ -797,16 +944,18 @@ async fn events(
              distinct_id, ai_model AS model, ai_provider AS provider, ai_cost AS cost, \
              ai_input_tokens AS input_tokens, ai_output_tokens AS output_tokens, \
              ai_latency AS latency, ai_is_error AS is_error, \
+             if(ai_is_error, substringUTF8({ERROR}, 1, 2000), '') AS error, {TOOLS} AS tools, \
              multiIf(event = '$ai_feedback', {feedback}, event = '$ai_metric', \
                  concat({metric}, ': ', trim(BOTH '\"' FROM JSONExtractRaw(p_dollar, '$ai_metric_value'))), \
                  '') AS text \
          FROM events FINAL WHERE {condition} AND event = {{event:String}} \
              AND ({{trace:String}} = '' OR ai_trace_id = {{trace:String}}) \
-         ORDER BY events.timestamp DESC, uuid LIMIT {more} OFFSET {offset}",
+         ORDER BY {sort} {order} NULLS LAST, events.timestamp DESC, uuid \
+         LIMIT {more} OFFSET {offset}",
         time = iso("events.timestamp"),
         feedback = text("$ai_feedback_text"),
         metric = text("$ai_metric_name"),
-        condition = range.condition(filters.errors),
+        condition = range.condition(),
         more = limit + 1,
     );
     let statement = range.statement(&context, sql).param("event", name);
@@ -828,12 +977,28 @@ struct SessionFilters {
     /// Without the project's own people, as its filter for test accounts says.
     #[serde(default)]
     filter_test_accounts: bool,
+    /// Only with an error.
+    #[serde(default)]
+    errors: bool,
+    /// Property filters as in insights, as JSON: `[{"key": "plan", "value": ["pro"],
+    /// "operator": "exact", "type": "person"}]`.
+    properties: Option<String>,
+    /// Only with this error, as the list of errors writes it.
+    error: Option<String>,
+    /// Only where a model asked for this tool.
+    tool: Option<String>,
+    /// Only this session.
+    session: Option<String>,
     limit: Option<u32>,
     offset: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 struct Session {
+    /// The name of its first trace that has one.
+    name: String,
+    /// Seconds, of all its traces.
+    latency: f64,
     id: String,
     distinct_id: String,
     traces: u64,
@@ -873,33 +1038,439 @@ async fn sessions(
             model: filters.model,
             user: filters.user,
             filter_test_accounts: filters.filter_test_accounts,
-            errors: false,
+            errors: filters.errors,
+            properties: filters.properties,
+            error: filters.error,
+            tool: filters.tool,
         },
     )
     .await?;
     // Often only one event of a trace has the session, so traces come first.
     let sql = format!(
-        "SELECT session AS id, argMin(person, first) AS distinct_id, count() AS traces, \
+        "SELECT session AS id, argMinIf(called, first, called != '') AS name, \
+             sum(took) AS latency, argMin(person, first) AS distinct_id, count() AS traces, \
              sum(calls) AS generations, sum(failed) AS errors, sum(spent) AS cost, \
              {started} AS started_at, {ended} AS last_seen \
          FROM (SELECT anyIf(ai_session_id, ai_session_id != '') AS session, \
                  argMin(distinct_id, timestamp) AS person, min(timestamp) AS first, \
                  max(timestamp) AS last, countIf({CALLS}) AS calls, \
-                 countIf(ai_is_error) AS failed, sumIf(ifNull(ai_cost, 0), {CALLS}) AS spent \
+                 countIf(ai_is_error) AS failed, sumIf(ifNull(ai_cost, 0), {CALLS}) AS spent, \
+                 argMinIf({NAME}, (event != '$ai_trace', timestamp), {NAME} != '') AS called, \
+                 if(maxIf(ifNull(ai_latency, 0), event = '$ai_trace') > 0, \
+                    maxIf(ifNull(ai_latency, 0), event = '$ai_trace'), \
+                    sumIf(ifNull(ai_latency, 0), \
+                        ifNull(p_ai_parent_id, '') IN ('', ai_trace_id))) AS took \
              FROM events FINAL WHERE {within} AND ai_trace_id != '' GROUP BY ai_trace_id \
              HAVING session != '' AND ({{model:String}} = '' \
                  OR countIf(ai_model = {{model:String}}) > 0)) \
-         GROUP BY session HAVING {{user:String}} = '' OR distinct_id = {{user:String}} \
+         GROUP BY session HAVING ({{user:String}} = '' OR distinct_id = {{user:String}}) \
+             AND ({{session:String}} = '' OR id = {{session:String}}){errors} \
          ORDER BY max(last) DESC, id LIMIT {more} OFFSET {offset}",
         started = iso("min(first)"),
         ended = iso("max(last)"),
         within = range.within(),
+        errors = if range.errors { " AND errors > 0" } else { "" },
         more = limit + 1,
     );
-    let mut results: Vec<Session> = range.rows(&context, sql).await?;
+    let statement = range.statement(&context, sql);
+    let statement = statement.param("session", filters.session.unwrap_or_default());
+    let mut results: Vec<Session> = rows(statement).await?;
     let has_more = results.len() > limit as usize;
     results.truncate(limit as usize);
     Ok(Json(SessionPage { results, has_more }))
+}
+
+/// How the lists of users, errors and tools are sorted and cut, besides [`Filters`].
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct ListFilters {
+    date_from: Option<String>,
+    date_to: Option<String>,
+    model: Option<String>,
+    /// Distinct id.
+    user: Option<String>,
+    /// Without the project's own people, as its filter for test accounts says.
+    #[serde(default)]
+    filter_test_accounts: bool,
+    /// Only with an error.
+    #[serde(default)]
+    errors: bool,
+    /// Property filters as in insights, as JSON: `[{"key": "plan", "value": ["pro"],
+    /// "operator": "exact", "type": "person"}]`.
+    properties: Option<String>,
+    /// Only with this error, as the list of errors writes it.
+    error: Option<String>,
+    /// Only where a model asked for this tool.
+    tool: Option<String>,
+    /// One of the numbers or times of a row. The largest come first.
+    sort: Option<String>,
+    /// The smallest first.
+    #[serde(default)]
+    ascending: bool,
+    limit: Option<u32>,
+    offset: Option<u32>,
+}
+
+/// The range, the order and the page of a list. `columns` can be sorted by, and the first of
+/// them is the order that is used if none is given.
+async fn listed(
+    context: &Context,
+    access: &TeamAccess,
+    filters: ListFilters,
+    columns: &[&str],
+) -> Result<(Range, String, usize), ApiError> {
+    let (limit, offset) = place(filters.limit, filters.offset)?;
+    let sort = filters.sort.as_deref().unwrap_or(columns.first().copied().unwrap_or("key"));
+    if !columns.contains(&sort) {
+        let text = format!("Must be one of {}.", columns.join(", "));
+        return Err(ApiError::invalid("sort", text));
+    }
+    let order = direction(filters.ascending);
+    let tail = format!(
+        "ORDER BY {sort} {order}, key LIMIT {} OFFSET {offset}",
+        limit + 1
+    );
+    let filters = Filters {
+        date_from: filters.date_from,
+        date_to: filters.date_to,
+        model: filters.model,
+        user: filters.user,
+        filter_test_accounts: filters.filter_test_accounts,
+        errors: filters.errors,
+        properties: filters.properties,
+        error: filters.error,
+        tool: filters.tool,
+    };
+    let range = Range::new(context, access, &filters).await?;
+    Ok((range, tail, limit as usize))
+}
+
+fn cut<T>(mut rows: Vec<T>, limit: usize) -> (Vec<T>, bool) {
+    let has_more = rows.len() > limit;
+    rows.truncate(limit);
+    (rows, has_more)
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+struct AiUser {
+    distinct_id: String,
+    traces: u64,
+    generations: u64,
+    errors: u64,
+    /// US dollars.
+    cost: f64,
+    first_seen: String,
+    last_seen: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct AiUserPage {
+    results: Vec<AiUser>,
+    has_more: bool,
+}
+
+/// People with AI events, the most expensive first.
+#[utoipa::path(get, path = "/api/projects/{team_id}/ai/users/", operation_id = "listAiUsers",
+    params(("team_id" = i64, Path), ListFilters),
+    responses((status = 200, body = AiUserPage), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 404, body = ErrorBody)))]
+async fn users(
+    State(context): State<Context>,
+    Path(team): Path<String>,
+    filters: Result<Query<ListFilters>, QueryRejection>,
+    headers: HeaderMap,
+) -> Result<Json<AiUserPage>, ApiError> {
+    let access = access(&context, &headers, &team).await?;
+    let columns = [
+        "cost",
+        "traces",
+        "generations",
+        "errors",
+        "first_seen",
+        "last_seen",
+    ];
+    let (range, tail, limit) = listed(&context, &access, query(filters)?, &columns).await?;
+    let sql = format!(
+        "SELECT distinct_id, distinct_id AS key, \
+             uniqExactIf(ai_trace_id, ai_trace_id != '') AS traces, \
+             countIf({CALLS}) AS generations, countIf(ai_is_error) AS errors, \
+             sumIf(ifNull(ai_cost, 0), {CALLS}) AS cost, \
+             {first} AS first_seen, {last} AS last_seen \
+         FROM events FINAL WHERE {condition} GROUP BY distinct_id {tail}",
+        first = iso("min(timestamp)"),
+        last = iso("max(timestamp)"),
+        condition = range.condition(),
+    );
+    let (results, has_more) = cut(range.rows(&context, sql).await?, limit);
+    Ok(Json(AiUserPage { results, has_more }))
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+struct AiError {
+    message: String,
+    count: u64,
+    traces: u64,
+    generations: u64,
+    spans: u64,
+    embeddings: u64,
+    sessions: u64,
+    users: u64,
+    /// On how many days, in the time zone of the project.
+    days: u64,
+    first_seen: String,
+    last_seen: String,
+    /// One trace that has it.
+    trace_id: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct AiErrorPage {
+    results: Vec<AiError>,
+    has_more: bool,
+}
+
+/// Errors of AI events, the most frequent first.
+#[utoipa::path(get, path = "/api/projects/{team_id}/ai/errors/", operation_id = "listAiErrors",
+    params(("team_id" = i64, Path), ListFilters),
+    responses((status = 200, body = AiErrorPage), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 404, body = ErrorBody)))]
+async fn errors(
+    State(context): State<Context>,
+    Path(team): Path<String>,
+    filters: Result<Query<ListFilters>, QueryRejection>,
+    headers: HeaderMap,
+) -> Result<Json<AiErrorPage>, ApiError> {
+    let access = access(&context, &headers, &team).await?;
+    let columns = [
+        "count",
+        "traces",
+        "generations",
+        "spans",
+        "embeddings",
+        "sessions",
+        "users",
+        "days",
+        "first_seen",
+        "last_seen",
+    ];
+    let (range, tail, limit) = listed(&context, &access, query(filters)?, &columns).await?;
+    let sql = format!(
+        "SELECT {message} AS message, message AS key, count() AS count, \
+             uniqExactIf(ai_trace_id, ai_trace_id != '') AS traces, \
+             countIf(event = '$ai_generation') AS generations, countIf(event = '$ai_span') AS spans, \
+             countIf(event = '$ai_embedding') AS embeddings, \
+             uniqExactIf(ai_session_id, ai_session_id != '') AS sessions, \
+             uniqExact(distinct_id) AS users, \
+             uniqExact(toDate(timestamp, {{timezone:String}})) AS days, \
+             {first} AS first_seen, {last} AS last_seen, any(ai_trace_id) AS trace_id \
+         FROM events FINAL WHERE {condition} AND ai_is_error GROUP BY message {tail}",
+        message = message(),
+        first = iso("min(timestamp)"),
+        last = iso("max(timestamp)"),
+        condition = range.condition(),
+    );
+    let (results, has_more) = cut(range.rows(&context, sql).await?, limit);
+    Ok(Json(AiErrorPage { results, has_more }))
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+struct AiTool {
+    tool: String,
+    /// How often a model asked for it.
+    calls: u64,
+    /// Spans with the name of the tool, and those of them that failed.
+    results: u64,
+    failures: u64,
+    traces: u64,
+    users: u64,
+    sessions: u64,
+    /// Part of the calls where the model asked for no other tool, from 0 to 1.
+    alone: f64,
+    days: u64,
+    first_seen: String,
+    last_seen: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct AiToolPage {
+    results: Vec<AiTool>,
+    has_more: bool,
+}
+
+/// Tools that models asked for, the most used first.
+#[utoipa::path(get, path = "/api/projects/{team_id}/ai/tools/", operation_id = "listAiTools",
+    params(("team_id" = i64, Path), ListFilters),
+    responses((status = 200, body = AiToolPage), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 404, body = ErrorBody)))]
+async fn tools(
+    State(context): State<Context>,
+    Path(team): Path<String>,
+    filters: Result<Query<ListFilters>, QueryRejection>,
+    headers: HeaderMap,
+) -> Result<Json<AiToolPage>, ApiError> {
+    let access = access(&context, &headers, &team).await?;
+    let columns = [
+        "calls",
+        "results",
+        "failures",
+        "traces",
+        "users",
+        "sessions",
+        "alone",
+        "days",
+        "first_seen",
+        "last_seen",
+    ];
+    let (range, tail, limit) = listed(&context, &access, query(filters)?, &columns).await?;
+    // The model says which tool it wants, and what ran it is a span of its own.
+    let sql = format!(
+        "SELECT tool, tool AS key, countIf(is_call) AS calls, countIf(NOT is_call) AS results, \
+             countIf(NOT is_call AND failed) AS failures, \
+             uniqExactIf(trace, is_call AND trace != '') AS traces, \
+             uniqExactIf(person, is_call) AS users, \
+             uniqExactIf(session, is_call AND session != '') AS sessions, \
+             countIf(is_call AND others = 0) / calls AS alone, \
+             uniqExactIf(toDate(at, {{timezone:String}}), is_call) AS days, \
+             {first} AS first_seen, {last} AS last_seen \
+         FROM (SELECT if(event = '$ai_generation', arrayDistinct({TOOLS}), [{NAME}]) AS names, \
+                 arrayJoin(names) AS tool, event = '$ai_generation' AS is_call, \
+                 length(names) - 1 AS others, ai_is_error AS failed, ai_trace_id AS trace, \
+                 distinct_id AS person, ai_session_id AS session, events.timestamp AS at \
+             FROM events FINAL WHERE {condition} AND event IN ('$ai_generation', '$ai_span')) \
+         WHERE tool != '' GROUP BY tool HAVING calls > 0 {tail}",
+        first = iso("minIf(at, is_call)"),
+        last = iso("maxIf(at, is_call)"),
+        condition = range.condition(),
+    );
+    let (results, has_more) = cut(range.rows(&context, sql).await?, limit);
+    Ok(Json(AiToolPage { results, has_more }))
+}
+
+const MAX_PREVIEWS: usize = 200;
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct PreviewFilters {
+    /// Ids of traces, as a JSON list of at most 200.
+    traces: Option<String>,
+    /// Ids of events, as a JSON list, instead of `traces`.
+    events: Option<String>,
+    /// How many characters of a text to give: 200 if left out, at most 5000.
+    length: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+struct Preview {
+    /// Of the trace or the event.
+    id: String,
+    /// The last thing that a person has said in the first call of the trace, or in this call.
+    input: String,
+    /// What the last call of the trace has answered, or this call.
+    output: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct Previews {
+    /// Those without a text are left out.
+    results: Vec<Preview>,
+}
+
+/// The text of a message, also if it is made of parts or wrapped as `{"message": …}`.
+fn said(message: &str) -> String {
+    let text = |message: &str| {
+        format!(
+            "if(JSONType({message}, 'content') = 'Array', \
+                 arrayStringConcat(arrayFilter(text -> text != '', \
+                     arrayMap(part -> JSONExtractString(part, 'text'), \
+                         JSONExtractArrayRaw({message}, 'content'))), ' '), \
+                 JSONExtractString({message}, 'content'))"
+        )
+    };
+    let (own, inner) = (
+        text(message),
+        text(&format!("JSONExtractRaw({message}, 'message')")),
+    );
+    format!("if({own} != '', {own}, {inner})")
+}
+
+/// The start of what was asked and answered, for lists of traces or generations. It is an
+/// endpoint of its own, so that the numbers do not wait for the long texts.
+#[utoipa::path(get, path = "/api/projects/{team_id}/ai/previews/", operation_id = "listAiPreviews",
+    params(("team_id" = i64, Path), PreviewFilters),
+    responses((status = 200, body = Previews), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 404, body = ErrorBody)))]
+async fn previews(
+    State(context): State<Context>,
+    Path(team): Path<String>,
+    filters: Result<Query<PreviewFilters>, QueryRejection>,
+    headers: HeaderMap,
+) -> Result<Json<Previews>, ApiError> {
+    let access = access(&context, &headers, &team).await?;
+    let filters = query(filters)?;
+    let list = |attr: &'static str, text: &str| -> Result<Vec<String>, ApiError> {
+        let wrong = || ApiError::invalid(attr, "Must be a JSON list of at most 200 ids.");
+        let ids: Vec<String> = serde_json::from_str(text).map_err(|_| wrong())?;
+        if ids.len() > MAX_PREVIEWS {
+            return Err(wrong());
+        }
+        Ok(ids)
+    };
+    let (ids, of_events) = match (&filters.traces, &filters.events) {
+        (Some(traces), None) => (list("traces", traces)?, false),
+        (None, Some(events)) => {
+            let ids = list("events", events)?;
+            if ids.iter().any(|id| id.parse::<Uuid>().is_err()) {
+                return Err(ApiError::invalid("events", "Must be ids of events."));
+            }
+            (ids, true)
+        }
+        _ => return Err(ApiError::invalid("traces", "Give traces or events.")),
+    };
+    if ids.is_empty() {
+        return Ok(Json(Previews { results: vec![] }));
+    }
+    let length = filters.length.unwrap_or(200).clamp(1, 5000);
+    // First which events to read, from small columns, and then only their texts.
+    let which = "team_id = {team:Int64} AND event = '$ai_generation'";
+    let (key, chosen) = match of_events {
+        true => (
+            "toString(uuid)",
+            format!("{which} AND uuid IN {{ids:Array(UUID)}}"),
+        ),
+        false => (
+            "ai_trace_id",
+            format!(
+                "{which} AND p_ai_trace_id IN {{ids:Array(String)}} AND uuid IN ( \
+                     SELECT arrayJoin([argMin(uuid, events.timestamp), argMax(uuid, events.timestamp)]) \
+                     FROM events WHERE {which} AND p_ai_trace_id IN {{ids:Array(String)}} \
+                     GROUP BY ai_trace_id)"
+            ),
+        ),
+    };
+    let asked = "arrayLast(one -> JSONExtractString(one, 'role') = 'user', \
+        JSONExtractArrayRaw(properties, '$ai_input'))";
+    let choices = "if(JSONType(properties, '$ai_output_choices') = 'Object', \
+        JSONExtractArrayRaw(properties, '$ai_output_choices', 'choices'), \
+        JSONExtractArrayRaw(properties, '$ai_output_choices'))[1]";
+    let sql = format!(
+        "SELECT id, argMin(asked, at) AS input, argMax(answered, at) AS output FROM ( \
+             SELECT {key} AS id, events.timestamp AS at, \
+                 substringUTF8(if(JSONType(properties, '$ai_input') = 'String', \
+                     JSONExtractString(properties, '$ai_input'), {asked}), 1, {length}) AS asked, \
+                 substringUTF8(multiIf(JSONType(properties, '$ai_output_choices') = 'String', \
+                     JSONExtractString(properties, '$ai_output_choices'), \
+                     JSONType(properties, '$ai_output') = 'String', \
+                     JSONExtractString(properties, '$ai_output'), {answered}), 1, {length}) AS answered \
+             FROM events WHERE {chosen}) \
+         GROUP BY id HAVING input != '' OR output != ''",
+        asked = said(asked),
+        answered = said(choices),
+    );
+    let statement = statement(&context, sql)
+        .param("team", access.team.id.0)
+        .param_array("ids", &ids);
+    let results = rows(statement).await?;
+    Ok(Json(Previews { results }))
 }
 
 #[cfg(test)]

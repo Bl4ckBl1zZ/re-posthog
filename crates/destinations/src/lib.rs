@@ -7,6 +7,7 @@ mod export_http;
 pub mod filters;
 mod http;
 mod internal;
+mod mask;
 mod reader;
 mod store;
 pub mod template;

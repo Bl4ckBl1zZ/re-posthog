@@ -114,6 +114,15 @@ impl Plan {
         }
     }
 
+    /// What would be sent.
+    pub async fn preview(&self, context: &Context, stored: &Stored) -> Result<Message, String> {
+        let message = self.message(context, stored).await;
+        message.map_err(|unsent| match unsent {
+            Unsent::TooLarge => TOO_LARGE.to_owned(),
+            Unsent::Failed(failure) => failure.message,
+        })
+    }
+
     /// Nothing of the event is left as values after this.
     async fn message(&self, context: &Context, stored: &Stored) -> Result<Message, Unsent> {
         if stored.is_too_large() {
@@ -459,18 +468,44 @@ impl JobHandler for CleanUp {
     ) -> Result<(), JobError> {
         // In parts, so that no statement takes long.
         while !stop.is_cancelled() {
-            let deleted = sqlx::query(
-                "DELETE FROM destination_deliveries WHERE id IN (
-                     SELECT id FROM destination_deliveries
-                     WHERE created_at < now() - make_interval(days => $1) LIMIT 10000)",
+            // Their numbers stay. One that has waited so long was never sent.
+            let deleted: i64 = sqlx::query_scalar(
+                "WITH gone AS (
+                     DELETE FROM destination_deliveries WHERE id IN (
+                         SELECT id FROM destination_deliveries
+                         WHERE created_at < now() - make_interval(days => $1) LIMIT 10000)
+                     RETURNING destination_id, created_at, status
+                 ), counted AS (
+                     INSERT INTO destination_hours (destination_id, hour, status, count)
+                     SELECT destination_id, date_trunc('hour', created_at, 'UTC'),
+                         CASE status WHEN 'pending' THEN 'skipped' ELSE status END, count(*)
+                     FROM gone GROUP BY 1, 2, 3
+                     ON CONFLICT (destination_id, hour, status)
+                         DO UPDATE SET count = destination_hours.count + excluded.count
+                 )
+                 SELECT count(*) FROM gone",
             )
             .bind(KEPT_DAYS)
-            .execute(&context.postgres)
+            .fetch_one(&context.postgres)
             .await
             .map_err(retry)?;
-            if deleted.rows_affected() == 0 {
+            if deleted == 0 {
                 break;
             }
+        }
+        for old in [
+            "DELETE FROM destination_hours WHERE hour < now() - interval '400 days'",
+            "DELETE FROM destination_masks WHERE until < now()",
+            // Until then somebody can bring them back, see `UNDO`.
+            "UPDATE destinations SET secret_inputs = NULL, enabled = false
+             WHERE deleted_at < now() - interval '1 hour' AND secret_inputs IS NOT NULL",
+            "UPDATE batch_exports SET credentials = '', enabled = false
+             WHERE deleted_at < now() - interval '1 hour' AND credentials <> ''",
+        ] {
+            sqlx::query(old)
+                .execute(&context.postgres)
+                .await
+                .map_err(retry)?;
         }
         // Deliveries whose job was lost, for example because it failed too often.
         let waiting: Vec<Uuid> = sqlx::query_scalar(

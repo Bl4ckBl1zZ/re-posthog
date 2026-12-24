@@ -6,9 +6,11 @@ use app_core::activity;
 use app_core::auth::{Scope, TeamAccess};
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
-use app_core::http::with_slash;
+use app_core::http::{contains_pattern, with_slash};
 use app_core::ids::TeamId;
-use app_core::outgoing::{Failure, Outcome};
+use app_core::outgoing::{Failure, Message, Outcome};
+use app_core::teams::Team;
+use app_query::dates::Clock;
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -22,9 +24,10 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
 use crate::deliver::Plan;
-use crate::events;
+use crate::events::{self, Stored};
 use crate::filters::{self, Filter, FilterError, Members, unavailable};
 use crate::internal;
+use crate::mask::Masking;
 use crate::store::{COLUMNS, Destination, deliver_job, seal};
 use crate::templates::{self, Template};
 
@@ -38,7 +41,11 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(list_templates),
         routes!(list, create),
         routes!(test),
+        routes!(sample),
         routes!(get, update, delete),
+        routes!(restore),
+        routes!(duplicate),
+        routes!(metrics),
         routes!(deliveries),
         routes!(retry),
     ];
@@ -129,12 +136,56 @@ async fn list_templates(
     Ok(Json(templates::all()))
 }
 
+/// What the page sends for a time: `-24h`, `-7d`, a date, or a time with its zone.
+pub fn times(
+    team: &Team,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Result<(Option<DateTime<Utc>>, Option<DateTime<Utc>>), ApiError> {
+    let clock = Clock {
+        now: Utc::now(),
+        timezone: team.timezone.parse().unwrap_or(chrono_tz::UTC),
+        week_starts_monday: team.week_starts_monday,
+    };
+    let given = |text: &&str| !text.is_empty();
+    let range = clock.range(from.filter(given), to.filter(given), false);
+    let range =
+        range.map_err(|text| ApiError::invalid("date_from", format!("`{text}` is not a date.")))?;
+    Ok((range.from, range.to))
+}
+
+/// The zone of the project, as Postgres takes it.
+pub fn zone(team: &Team) -> String {
+    let zone: chrono_tz::Tz = team.timezone.parse().unwrap_or(chrono_tz::UTC);
+    zone.name().to_owned()
+}
+
 /// Deliveries of the last 24 hours.
 #[derive(Debug, Default, Clone, Serialize, ToSchema)]
 pub struct DeliveryCounts {
     sent: i64,
     failed: i64,
     pending: i64,
+}
+
+/// Finished deliveries of a day in UTC, for the small chart of a list.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DayCount {
+    pub day: chrono::NaiveDate,
+    pub sent: i64,
+    pub failed: i64,
+}
+
+/// The last 7 days without gaps, today last.
+pub fn week(rows: &[(chrono::NaiveDate, i64, i64)]) -> Vec<DayCount> {
+    let today = Utc::now().date_naive();
+    let day = |ago: u64| {
+        let day = today - chrono::Days::new(ago);
+        let row = rows.iter().find(|(one, ..)| *one == day);
+        let (_, sent, failed) = row.copied().unwrap_or((day, 0, 0));
+        DayCount { day, sent, failed }
+    };
+    (0..7).rev().map(day).collect()
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -148,6 +199,8 @@ pub struct DestinationView {
     inputs: Map<String, Value>,
     #[schema(value_type = Object)]
     filters: Value,
+    /// Absent or null: it runs for each event.
+    masking: Option<Masking>,
     enabled: bool,
     /// Why it was switched off by itself.
     disabled_reason: Option<String>,
@@ -156,9 +209,15 @@ pub struct DestinationView {
     /// Failed attempts since the last one that worked.
     failures: i32,
     failing_since: Option<DateTime<Utc>>,
+    /// `id`, `first_name` and `email`.
+    #[schema(value_type = Option<Object>)]
+    created_by: Option<Value>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     last_day: DeliveryCounts,
+    /// Only in the list, where each row has a small chart.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    last_week: Vec<DayCount>,
 }
 
 fn view(context: &Context, row: Destination, last_day: DeliveryCounts) -> DestinationView {
@@ -174,14 +233,19 @@ fn view(context: &Context, row: Destination, last_day: DeliveryCounts) -> Destin
         template_id: row.template_id,
         inputs,
         filters: row.filters,
+        masking: row
+            .masking
+            .and_then(|masking| serde_json::from_value(masking).ok()),
         enabled: row.enabled,
         disabled_reason: row.disabled_reason,
         moved_note: row.moved_note,
         failures: row.failures,
         failing_since: row.failing_since,
+        created_by: row.created_by,
         created_at: row.created_at,
         updated_at: row.updated_at,
         last_day,
+        last_week: vec![],
     }
 }
 
@@ -223,6 +287,27 @@ async fn counts(
     Ok(found)
 }
 
+type Days = BTreeMap<Uuid, Vec<(chrono::NaiveDate, i64, i64)>>;
+
+/// By destination, for [`week`].
+async fn last_weeks(context: &Context, ids: &[Uuid]) -> Result<Days, ApiError> {
+    let rows: Vec<(Uuid, chrono::NaiveDate, i64, i64)> = sqlx::query_as(
+        "SELECT destination_id, (created_at AT TIME ZONE 'UTC')::date,
+             count(*) FILTER (WHERE status = 'sent'), count(*) FILTER (WHERE status = 'failed')
+         FROM destination_deliveries
+         WHERE destination_id = ANY($1) AND created_at > now() - interval '7 days'
+         GROUP BY 1, 2",
+    )
+    .bind(ids)
+    .fetch_all(&context.postgres)
+    .await?;
+    let mut found = Days::new();
+    for (id, day, sent, failed) in rows {
+        found.entry(id).or_default().push((day, sent, failed));
+    }
+    Ok(found)
+}
+
 #[utoipa::path(get, path = "/api/projects/{team_id}/destinations",
     operation_id = "listDestinations", tag = TAG, params(("team_id" = i64, Path)),
     responses((status = 200, body = Vec<DestinationView>), (status = 401, body = ErrorBody),
@@ -247,9 +332,14 @@ async fn list(
         .await?;
     let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
     let mut counts = counts(&context, &ids).await?;
+    let weeks = last_weeks(&context, &ids).await?;
     let views = rows.into_iter().map(|row| {
         let last_day = counts.remove(&row.id).unwrap_or_default();
-        view(&context, row, last_day)
+        let last_week = week(weeks.get(&row.id).map_or(&[], Vec::as_slice));
+        DestinationView {
+            last_week,
+            ..view(&context, row, last_day)
+        }
     });
     Ok(Json(views.collect()))
 }
@@ -287,6 +377,10 @@ struct NewDestination {
     #[serde(default)]
     #[schema(value_type = Object)]
     filters: Map<String, Value>,
+    /// To run only once in some time.
+    #[serde(default)]
+    #[schema(value_type = Option<Masking>)]
+    masking: Value,
     #[serde(default = "yes")]
     enabled: bool,
 }
@@ -307,7 +401,16 @@ struct DestinationChange {
     inputs: Option<Map<String, Value>>,
     #[schema(value_type = Option<Object>)]
     filters: Option<Map<String, Value>>,
+    /// Null: it runs for each event.
+    #[serde(deserialize_with = "given")]
+    #[schema(value_type = Option<Masking>)]
+    masking: Option<Value>,
     enabled: Option<bool>,
+}
+
+/// So that null is not the same as nothing.
+fn given<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(value).map(Some)
 }
 
 fn template(id: &str) -> Result<Template, ApiError> {
@@ -397,6 +500,20 @@ async fn check_filters(
     })
 }
 
+async fn has_room(context: &Context, team: TeamId) -> Result<(), ApiError> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM destinations WHERE team_id = $1 AND deleted_at IS NULL",
+    )
+    .bind(team)
+    .fetch_one(&context.postgres)
+    .await?;
+    if count >= MOST {
+        let detail = format!("A project can have {MOST} destinations.");
+        return Err(ApiError::invalid("name", detail));
+    }
+    Ok(())
+}
+
 #[utoipa::path(post, path = "/api/projects/{team_id}/destinations",
     operation_id = "createDestination", tag = TAG, params(("team_id" = i64, Path)),
     request_body = NewDestination,
@@ -419,22 +536,14 @@ async fn create(
     let template = template(&new.template_id)?;
     let (inputs, secrets) = prepare(&context, &template, new.inputs, None)?;
     check_filters(&context, &access, &new.filters).await?;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM destinations WHERE team_id = $1 AND deleted_at IS NULL",
-    )
-    .bind(team)
-    .fetch_one(&context.postgres)
-    .await?;
-    if count >= MOST {
-        let detail = format!("A project can have {MOST} destinations.");
-        return Err(ApiError::invalid("name", detail));
-    }
+    let masking = Masking::read(new.masking)?;
+    has_room(&context, team).await?;
     let id = Uuid::new_v4();
     let mut transaction = context.postgres.begin().await?;
     sqlx::query(
         "INSERT INTO destinations (id, team_id, name, description, template_id, inputs,
-             secret_inputs, filters, enabled, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+             secret_inputs, filters, enabled, created_by, masking)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
     )
     .bind(id)
     .bind(team)
@@ -446,6 +555,7 @@ async fn create(
     .bind(Value::from(new.filters))
     .bind(new.enabled)
     .bind(access.user_id)
+    .bind(masking.map(|masking| json!(masking)))
     .execute(&mut *transaction)
     .await?;
     log(
@@ -485,6 +595,7 @@ async fn update(
     if let Some(filters) = &change.filters {
         check_filters(&context, &access, filters).await?;
     }
+    let masking = change.masking.map(Masking::read).transpose()?;
     let mut transaction = context.postgres.begin().await?;
     sqlx::query("SELECT FROM destinations WHERE id = $1 AND team_id = $2 FOR UPDATE")
         .bind(id)
@@ -506,6 +617,7 @@ async fn update(
         ("name", name.is_some()),
         ("description", change.description.is_some()),
         ("filters", change.filters.is_some()),
+        ("masking", masking.is_some()),
         ("enabled", change.enabled.is_some()),
     ] {
         if is_changed {
@@ -533,6 +645,7 @@ async fn update(
              failures = CASE WHEN $8 THEN 0 ELSE failures END,
              failing_since = CASE WHEN $8 THEN NULL ELSE failing_since END,
              paused_until = CASE WHEN $8 OR $9 THEN NULL ELSE paused_until END,
+             masking = CASE WHEN $10 THEN $11 ELSE masking END,
              updated_at = now()
          WHERE id = $1",
     )
@@ -546,6 +659,8 @@ async fn update(
     .bind(is_switched_on)
     // It can be another address now.
     .bind(fields.contains(&"inputs"))
+    .bind(masking.is_some())
+    .bind(masking.flatten().map(|masking| json!(masking)))
     .execute(&mut *transaction)
     .await?;
     if is_switched_on {
@@ -560,6 +675,114 @@ async fn update(
         id,
         "updated",
         detail,
+    )
+    .await?;
+    transaction.commit().await?;
+    let row = find(&context.postgres, team, id).await?;
+    let last_day = counts(&context, &[id]).await?.remove(&id);
+    Ok(Json(view(&context, row, last_day.unwrap_or_default())))
+}
+
+/// The start of a name that is as long as names can be.
+fn copy_of(name: &str) -> String {
+    let name: String = name.chars().take(390).collect();
+    format!("{name} (copy)")
+}
+
+/// A copy with the same secrets. It is switched off, or both would send the same.
+#[utoipa::path(post, path = "/api/projects/{team_id}/destinations/{id}/duplicate",
+    operation_id = "duplicateDestination", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = Uuid, Path)),
+    responses((status = 201, body = DestinationView), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+async fn duplicate(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    ids: Result<Path<(TeamId, Uuid)>, PathRejection>,
+) -> Result<(StatusCode, Json<DestinationView>), ApiError> {
+    let (team, id) = path(ids)?;
+    let access = context
+        .auth
+        .team(&headers, team, Scope::write(SCOPE))
+        .await?;
+    let old = find(&context.postgres, team, id).await?;
+    has_room(&context, team).await?;
+    // Unreadable ones have to be entered again, also in the copy.
+    let secrets = old.secrets(&context.secrets).unwrap_or_default();
+    let new = Uuid::new_v4();
+    let mut transaction = context.postgres.begin().await?;
+    sqlx::query(
+        "INSERT INTO destinations (id, team_id, name, description, template_id, inputs,
+             secret_inputs, filters, masking, enabled, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, false, $10)",
+    )
+    .bind(new)
+    .bind(team)
+    .bind(copy_of(&old.name))
+    .bind(old.description)
+    .bind(old.template_id)
+    .bind(old.inputs)
+    .bind(seal(&context.secrets, new, &secrets))
+    .bind(old.filters)
+    .bind(old.masking)
+    .bind(access.user_id)
+    .execute(&mut *transaction)
+    .await?;
+    let detail = json!({"copy_of": id});
+    log(
+        &mut transaction,
+        &access,
+        "HogFunction",
+        new,
+        "created",
+        detail,
+    )
+    .await?;
+    transaction.commit().await?;
+    let row = find(&context.postgres, team, new).await?;
+    let view = view(&context, row, DeliveryCounts::default());
+    Ok((StatusCode::CREATED, Json(view)))
+}
+
+/// Brings back a deleted one, as it was, with what has waited. After an hour it is gone, as its
+/// secrets are not kept longer.
+#[utoipa::path(post, path = "/api/projects/{team_id}/destinations/{id}/restore",
+    operation_id = "restoreDestination", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = Uuid, Path)),
+    responses((status = 200, body = DestinationView), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
+async fn restore(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    ids: Result<Path<(TeamId, Uuid)>, PathRejection>,
+) -> Result<Json<DestinationView>, ApiError> {
+    let (team, id) = path(ids)?;
+    let access = context
+        .auth
+        .team(&headers, team, Scope::write(SCOPE))
+        .await?;
+    let mut transaction = context.postgres.begin().await?;
+    let restored = sqlx::query(
+        "UPDATE destinations SET deleted_at = NULL, updated_at = now()
+         WHERE id = $1 AND team_id = $2 AND deleted_at > now() - interval '1 hour'",
+    )
+    .bind(id)
+    .bind(team)
+    .execute(&mut *transaction)
+    .await?;
+    if restored.rows_affected() == 0 {
+        return Err(ApiError::NotFound);
+    }
+    let job = deliver_job(id, None);
+    context.jobs.enqueue_in(&mut transaction, job).await?;
+    log(
+        &mut transaction,
+        &access,
+        "HogFunction",
+        id,
+        "restored",
+        json!({}),
     )
     .await?;
     transaction.commit().await?;
@@ -584,9 +807,9 @@ async fn delete(
         .team(&headers, team, Scope::write(SCOPE))
         .await?;
     let mut transaction = context.postgres.begin().await?;
-    // Secrets are not kept. The deliveries go with the clean-up.
+    // The clean-up takes its secrets after an hour. Until then it can be restored.
     let deleted = sqlx::query(
-        "UPDATE destinations SET deleted_at = now(), enabled = false, secret_inputs = NULL
+        "UPDATE destinations SET deleted_at = now()
          WHERE id = $1 AND team_id = $2 AND deleted_at IS NULL",
     )
     .bind(id)
@@ -609,6 +832,144 @@ async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// An event as a person can edit it for a test.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+struct TestEvent {
+    #[serde(default)]
+    uuid: Option<Uuid>,
+    event: String,
+    #[serde(default)]
+    distinct_id: String,
+    #[serde(default)]
+    timestamp: Option<DateTime<Utc>>,
+    #[serde(default)]
+    #[schema(value_type = Object)]
+    properties: Map<String, Value>,
+    #[serde(default)]
+    person: TestPerson,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
+struct TestPerson {
+    #[serde(default)]
+    id: Option<Uuid>,
+    #[serde(default)]
+    #[schema(value_type = Object)]
+    properties: Map<String, Value>,
+}
+
+impl From<events::Event> for TestEvent {
+    fn from(event: events::Event) -> Self {
+        Self {
+            uuid: Some(event.uuid),
+            event: event.event,
+            distinct_id: event.distinct_id,
+            timestamp: Some(event.timestamp),
+            properties: event.properties,
+            person: TestPerson {
+                id: Some(event.person_id),
+                properties: event.person_properties,
+            },
+        }
+    }
+}
+
+impl From<TestEvent> for events::Event {
+    fn from(event: TestEvent) -> Self {
+        let now = Utc::now();
+        Self {
+            uuid: event.uuid.unwrap_or_else(Uuid::new_v4),
+            event: event.event,
+            distinct_id: event.distinct_id,
+            timestamp: event.timestamp.unwrap_or(now),
+            properties: event.properties,
+            elements_chain: String::new(),
+            person_id: event.person.id.unwrap_or_default(),
+            person_created_at: now,
+            person_properties: event.person.properties,
+            groups: Default::default(),
+        }
+    }
+}
+
+/// The newest events that match, without the first `skip` of them. Without one, an example.
+/// The second value says which of the two it is.
+async fn newest(
+    context: &Context,
+    team: TeamId,
+    filter: &Filter,
+    mut skip: usize,
+) -> Result<(Stored, bool), ApiError> {
+    let names = filter.names();
+    let latest = events::latest(&context.clickhouse, team, names.as_ref()).await;
+    let latest = latest.map_err(unavailable)?;
+    let persons = latest.iter().map(|one| one.event.person_id).collect();
+    let members: Members = filters::members(context, team, &filter.cohorts(), &persons).await?;
+    for one in latest {
+        if internal::is_internal(&one.event.event) || one.is_too_large() {
+            continue;
+        }
+        let turn = one.turn(false).await;
+        let fits = filter.matches(&one.read(), &members);
+        drop(turn);
+        if fits && skip == 0 {
+            return Ok((one, false));
+        }
+        skip = skip.saturating_sub(usize::from(fits));
+    }
+    let name = names.as_ref().and_then(|names| names.first());
+    let example = match name {
+        Some(name) if internal::is_internal(name) => internal::example(name),
+        name => events::example(name.map(String::as_str)),
+    };
+    Ok((example.into(), true))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+struct SampleQuery {
+    #[serde(default)]
+    #[schema(value_type = Object)]
+    filters: Map<String, Value>,
+    /// To get another one: how many of the newest to pass over.
+    #[serde(default)]
+    skip: usize,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct Sample {
+    event: TestEvent,
+    /// No event of the last 7 days matches the filters, or `skip` is larger than their number.
+    is_example: bool,
+}
+
+/// An event that fits the filters, to edit it and test with it.
+#[utoipa::path(post, path = "/api/projects/{team_id}/destinations/sample",
+    operation_id = "sampleDestinationEvent", tag = TAG, params(("team_id" = i64, Path)),
+    request_body = SampleQuery,
+    responses((status = 200, body = Sample), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+async fn sample(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    team: Result<Path<TeamId>, PathRejection>,
+    body: Body,
+) -> Result<Json<Sample>, ApiError> {
+    let team = path(team)?;
+    let access = context
+        .auth
+        .team(&headers, team, Scope::write(SCOPE))
+        .await?;
+    let input: SampleQuery = read(body)?;
+    let filter = check_filters(&context, &access, &input.filters).await?;
+    let (found, is_example) = newest(&context, team, &filter, input.skip).await?;
+    let _turn = found.turn(false).await;
+    Ok(Json(Sample {
+        event: found.read().into(),
+        is_example,
+    }))
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 struct DestinationTest {
     /// A saved one, whose secrets are used where none are given.
@@ -620,6 +981,11 @@ struct DestinationTest {
     #[serde(default)]
     #[schema(value_type = Object)]
     filters: Map<String, Value>,
+    /// The newest one that fits the filters, if this is absent.
+    event: Option<TestEvent>,
+    /// Only says what would be sent.
+    #[serde(default)]
+    pretend: bool,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -633,9 +999,14 @@ struct TestResult {
     event: String,
     /// No event of the last 7 days matches the filters, so this one was made up.
     is_example: bool,
+    /// The event does not fit the filters. Nothing was sent.
+    is_skipped: bool,
+    /// Nothing was sent, as asked.
+    is_pretended: bool,
+    request: Option<SentMessage>,
 }
 
-/// Sends the newest event that matches, without saving anything.
+/// Sends an event that is given, or the newest that matches, without saving anything.
 #[utoipa::path(post, path = "/api/projects/{team_id}/destinations/test",
     operation_id = "testDestination", tag = TAG, params(("team_id" = i64, Path)),
     request_body = DestinationTest,
@@ -664,43 +1035,117 @@ async fn test(
     inputs.extend(secrets);
     let filter = check_filters(&context, &access, &input.filters).await?;
 
-    let names = filter.names();
-    let latest = events::latest(&context.clickhouse, team, names.as_ref()).await;
-    let latest = latest.map_err(unavailable)?;
-    let persons = latest.iter().map(|one| one.event.person_id).collect();
-    let members: Members = filters::members(&context, team, &filter.cohorts(), &persons).await?;
-    let mut found = None;
-    for one in latest {
-        if internal::is_internal(&one.event.event) || one.is_too_large() {
-            continue;
-        }
-        let turn = one.turn(false).await;
-        let fits = filter.matches(&one.read(), &members);
-        drop(turn);
-        if fits {
-            found = Some(one);
-            break;
-        }
-    }
-    let is_example = found.is_none();
-    let name = names.as_ref().and_then(|names| names.first());
-    let event = found.unwrap_or_else(|| match name {
-        Some(name) if internal::is_internal(name) => internal::example(name).into(),
-        name => events::example(name.map(String::as_str)).into(),
-    });
+    let (event, is_example) = match input.event {
+        Some(event) => (events::Event::from(event).into(), false),
+        None => newest(&context, team, &filter, 0).await?,
+    };
+    // Its own newest one fits, but somebody can have changed the one that is given.
+    let fits = {
+        let persons = [event.event.person_id].into_iter().collect();
+        let members: Members =
+            filters::members(&context, team, &filter.cohorts(), &persons).await?;
+        let _turn = event.turn(false).await;
+        is_example || event.is_too_large() || filter.matches(&event.read(), &members)
+    };
 
     let (id, title) = old.map_or((Uuid::new_v4(), "Test".into()), |old| (old.id, old.name));
+    // For people to read, without the secrets.
+    let shown = Plan::new(
+        access.team.clone(),
+        id,
+        title.clone(),
+        template.clone(),
+        masked(&template, &inputs),
+    );
+    let shown = shown.preview(&context, &event).await;
+    let mut result = TestResult {
+        ok: false,
+        error: None,
+        status_code: None,
+        answer: String::new(),
+        event: event.event.event.clone(),
+        is_example,
+        is_skipped: !fits,
+        is_pretended: input.pretend,
+        request: None,
+    };
+    if !fits {
+        let why = "The event does not fit the filters, so nothing was sent.";
+        result.error = Some(why.into());
+        return Ok(Json(result));
+    }
+    match shown {
+        Ok(message) => result.request = Some(message.into()),
+        Err(why) => {
+            result.error = Some(why);
+            return Ok(Json(result));
+        }
+    }
+    if input.pretend {
+        result.ok = true;
+        return Ok(Json(result));
+    }
     let plan = Plan::new(access.team.clone(), id, title, template, inputs);
     let outcome = plan.send(&context, &event).await;
     let outcome: Outcome = outcome.unwrap_or_else(|why| Failure::lasting(why).into());
-    Ok(Json(TestResult {
-        ok: outcome.error.is_none(),
-        error: outcome.error.map(|error| error.message),
-        status_code: outcome.status_code,
-        answer: outcome.body,
-        event: event.event.event,
-        is_example,
-    }))
+    result.ok = outcome.error.is_none();
+    result.error = outcome.error.map(|error| error.message);
+    result.status_code = outcome.status_code;
+    result.answer = outcome.body;
+    Ok(Json(result))
+}
+
+/// What a test has sent, or would send. Secrets are not in it.
+#[derive(Debug, Serialize, ToSchema)]
+struct SentMessage {
+    /// Absent for a mail.
+    method: Option<String>,
+    /// The address, or the people who get the mail.
+    to: String,
+    /// Pairs of a name and a value.
+    #[schema(value_type = Vec<Vec<String>>)]
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl From<Message> for SentMessage {
+    fn from(message: Message) -> Self {
+        match message {
+            Message::Http(request) => Self {
+                method: Some(request.method),
+                to: request.url,
+                headers: request.headers,
+                body: request.body,
+            },
+            Message::Mail(letter) => Self {
+                method: None,
+                to: letter.to.join(", "),
+                headers: vec![("Subject".into(), letter.subject)],
+                body: letter.text,
+            },
+        }
+    }
+}
+
+const HIDDEN: &str = "(secret)";
+
+/// The inputs with another text in the place of each secret.
+fn masked(template: &Template, inputs: &Inputs) -> Inputs {
+    let mut shown = inputs.clone();
+    for field in template.inputs.iter().filter(|field| field.secret) {
+        let hidden = match shown.get(field.key) {
+            // It would be read as a key, and its signature shows nothing.
+            _ if field.key == "signing_secret" => Value::Null,
+            Some(Value::Object(items)) => {
+                let items = items.keys().map(|key| (key.clone(), json!(HIDDEN)));
+                Value::Object(items.collect())
+            }
+            Some(Value::Null) | None => continue,
+            Some(_) => json!(HIDDEN),
+        };
+        shown.insert(field.key.to_owned(), hidden);
+    }
+    shown
 }
 
 #[derive(Debug, Serialize, ToSchema, sqlx::FromRow)]
@@ -709,6 +1154,8 @@ struct DeliveryView {
     event_uuid: Uuid,
     event: String,
     event_timestamp: DateTime<Utc>,
+    /// Absent for events of the server itself, and for old ones.
+    distinct_id: Option<String>,
     /// `pending`, `sent`, `failed`, or `skipped` if the event was deleted or is too large.
     status: String,
     attempts: i32,
@@ -726,21 +1173,93 @@ struct DeliveryPage {
     results: Vec<DeliveryView>,
     /// Pass as `before` for the next page.
     next: Option<i64>,
+    count: Option<i64>,
 }
 
-#[derive(Debug, Deserialize, IntoParams)]
+/// Which deliveries.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(default)]
+struct DeliveryFilter {
+    /// `pending`, `sent`, `failed` or `skipped`, or several with commas between them.
+    status: Option<String>,
+    /// When the event came: `-24h`, a date, or a time.
+    date_from: Option<String>,
+    date_to: Option<String>,
+    /// Distinct id.
+    person: Option<String>,
+    /// The id of a delivery or of an event, or a part of the name of the event or of the error.
+    search: Option<String>,
+}
+
+/// The place of a delivery in [`DeliveryFilter`], from `$2` on. `$1` is the destination.
+const WANTED: &str = "destination_id = $1
+    AND ($2::text[] IS NULL OR status = ANY($2))
+    AND ($3::timestamptz IS NULL OR created_at >= $3)
+    AND ($4::timestamptz IS NULL OR created_at <= $4)
+    AND ($5::text IS NULL OR distinct_id = $5)
+    AND ($6::text IS NULL OR id::text = $6 OR event_uuid::text = lower($6)
+        OR event ILIKE $7 OR error ILIKE $7)";
+
+struct Wanted {
+    states: Option<Vec<String>>,
+    from: Option<DateTime<Utc>>,
+    to: Option<DateTime<Utc>>,
+    person: Option<String>,
+    search: Option<String>,
+    pattern: Option<String>,
+}
+
+impl DeliveryFilter {
+    fn read(self, team: &Team) -> Result<Wanted, ApiError> {
+        let given = |text: Option<String>| {
+            let text = text.map(|text| text.trim().to_owned());
+            text.filter(|text| !text.is_empty())
+        };
+        let states = given(self.status)
+            .map(|states| -> Vec<String> { states.split(',').map(str::to_owned).collect() });
+        let choices = ["pending", "sent", "failed", "skipped"];
+        let is_known = |state: &String| choices.contains(&state.as_str());
+        if states.as_ref().is_some_and(|all| !all.iter().all(is_known)) {
+            let detail = "This is not one of the choices.";
+            return Err(ApiError::invalid("status", detail));
+        }
+        let (from, to) = times(team, self.date_from.as_deref(), self.date_to.as_deref())?;
+        let search = given(self.search);
+        Ok(Wanted {
+            states,
+            from,
+            to,
+            person: given(self.person),
+            pattern: search.as_deref().map(contains_pattern),
+            search,
+        })
+    }
+}
+
+#[derive(Debug, Default, Deserialize, IntoParams)]
+#[serde(default)]
 #[into_params(parameter_in = Query)]
 struct DeliveryQuery {
+    /// `pending`, `sent`, `failed` or `skipped`, or several with commas between them.
     status: Option<String>,
+    /// When the event came: `-24h`, a date, or a time.
+    date_from: Option<String>,
+    date_to: Option<String>,
+    /// Distinct id.
+    person: Option<String>,
+    /// The id of a delivery or of an event, or a part of the name of the event or of the error.
+    search: Option<String>,
     before: Option<i64>,
+    /// Also says how many there are in all.
+    count: bool,
 }
 
 /// What was sent, newest first. Kept for 7 days.
 #[utoipa::path(get, path = "/api/projects/{team_id}/destinations/{id}/deliveries",
     operation_id = "listDeliveries", tag = TAG,
     params(("team_id" = i64, Path), ("id" = Uuid, Path), DeliveryQuery),
-    responses((status = 200, body = DeliveryPage), (status = 401, body = ErrorBody),
-        (status = 404, body = ErrorBody)))]
+    responses((status = 200, body = DeliveryPage), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 404, body = ErrorBody)))]
 async fn deliveries(
     State(context): State<Context>,
     headers: HeaderMap,
@@ -749,48 +1268,70 @@ async fn deliveries(
 ) -> Result<Json<DeliveryPage>, ApiError> {
     const PAGE: usize = 100;
     let (team, id) = path(ids)?;
-    context
+    let access = context
         .auth
         .team(&headers, team, Scope::read(SCOPE))
         .await?;
     find(&context.postgres, team, id).await?;
-    let filter = query(filter)?;
-    let states = ["pending", "sent", "failed", "skipped"];
-    if filter
-        .status
-        .as_deref()
-        .is_some_and(|status| !states.contains(&status))
-    {
-        return Err(ApiError::invalid(
-            "status",
-            "This is not one of the choices.",
-        ));
-    }
-    let results: Vec<DeliveryView> = sqlx::query_as(
-        "SELECT id, event_uuid, event, event_timestamp, status, attempts, next_at, status_code,
-             error, duration_ms, created_at, finished_at
+    let input = query(filter)?;
+    let wanted = DeliveryFilter {
+        status: input.status,
+        date_from: input.date_from,
+        date_to: input.date_to,
+        person: input.person,
+        search: input.search,
+    };
+    let wanted = wanted.read(&access.team)?;
+    let sql = format!(
+        "SELECT id, event_uuid, event, event_timestamp, distinct_id, status, attempts, next_at,
+             status_code, error, duration_ms, created_at, finished_at
          FROM destination_deliveries
-         WHERE destination_id = $1 AND ($2::text IS NULL OR status = $2)
-             AND ($3::bigint IS NULL OR id < $3)
-         ORDER BY id DESC LIMIT $4",
-    )
-    .bind(id)
-    .bind(filter.status)
-    .bind(filter.before)
-    .bind(PAGE as i64)
-    .fetch_all(&context.postgres)
-    .await?;
+         WHERE {WANTED} AND ($8::bigint IS NULL OR id < $8) ORDER BY id DESC LIMIT $9"
+    );
+    let results: Vec<DeliveryView> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .bind(&wanted.states)
+        .bind(wanted.from)
+        .bind(wanted.to)
+        .bind(&wanted.person)
+        .bind(&wanted.search)
+        .bind(&wanted.pattern)
+        .bind(input.before)
+        .bind(PAGE as i64)
+        .fetch_all(&context.postgres)
+        .await?;
+    let count = match input.count {
+        true => {
+            let sql = format!("SELECT count(*) FROM destination_deliveries WHERE {WANTED}");
+            let count = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                .bind(id)
+                .bind(&wanted.states)
+                .bind(wanted.from)
+                .bind(wanted.to)
+                .bind(&wanted.person)
+                .bind(&wanted.search)
+                .bind(&wanted.pattern)
+                .fetch_one(&context.postgres)
+                .await?;
+            Some(count)
+        }
+        false => None,
+    };
     let next = (results.len() == PAGE).then(|| results.last().map(|last| last.id));
     Ok(Json(DeliveryPage {
         results,
         next: next.flatten(),
+        count,
     }))
 }
 
-#[derive(Debug, Deserialize, ToSchema)]
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(default)]
 struct RetryDeliveries {
-    /// All that failed, if this is absent.
     ids: Option<Vec<i64>>,
+    /// Instead of `ids`: all of these that are not waiting anyway. All that failed, if both are
+    /// absent.
+    filter: Option<DeliveryFilter>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -812,31 +1353,122 @@ async fn retry(
     body: Body,
 ) -> Result<Json<Retried>, ApiError> {
     let (team, id) = path(ids)?;
-    context
+    let access = context
         .auth
         .team(&headers, team, Scope::write(SCOPE))
         .await?;
     let input: RetryDeliveries = read(body)?;
+    let filter = input.filter.unwrap_or_else(|| DeliveryFilter {
+        status: input.ids.is_none().then(|| "failed".into()),
+        ..DeliveryFilter::default()
+    });
+    let wanted = filter.read(&access.team)?;
     if !find(&context.postgres, team, id).await?.enabled {
         return Err(ApiError::Conflict(
             "The destination is switched off.".into(),
         ));
     }
     let mut transaction = context.postgres.begin().await?;
-    let changed = sqlx::query(
+    let sql = format!(
         "UPDATE destination_deliveries SET status = 'pending', attempts = 0, next_at = now(),
              finished_at = NULL
-         WHERE destination_id = $1
-             AND CASE WHEN $2::bigint[] IS NULL THEN status = 'failed' ELSE id = ANY($2) END",
-    )
-    .bind(id)
-    .bind(input.ids)
-    .execute(&mut *transaction)
-    .await?;
+         WHERE {WANTED} AND ($8::bigint[] IS NULL OR id = ANY($8))
+             AND (status <> 'pending' OR $8 IS NOT NULL)"
+    );
+    let changed = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .bind(wanted.states)
+        .bind(wanted.from)
+        .bind(wanted.to)
+        .bind(wanted.person)
+        .bind(wanted.search)
+        .bind(wanted.pattern)
+        .bind(input.ids)
+        .execute(&mut *transaction)
+        .await?;
     let job = deliver_job(id, None);
     context.jobs.enqueue_in(&mut transaction, job).await?;
     transaction.commit().await?;
     Ok(Json(Retried {
         count: changed.rows_affected(),
     }))
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct MetricQuery {
+    /// `-7d` if left out.
+    date_from: Option<String>,
+    date_to: Option<String>,
+    /// `hour`, `day` (if left out) or `week`, in the time zone of the project.
+    interval: Option<String>,
+}
+
+impl MetricQuery {
+    /// From, to, and the unit.
+    pub fn read(self, team: &Team) -> Result<(DateTime<Utc>, DateTime<Utc>, String), ApiError> {
+        let interval = self.interval.unwrap_or_else(|| "day".into());
+        if !["hour", "day", "week"].contains(&interval.as_str()) {
+            return Err(ApiError::invalid("interval", "Must be hour, day or week."));
+        }
+        let from = self.date_from.as_deref().unwrap_or("-7d");
+        let (from, to) = times(team, Some(from), self.date_to.as_deref())?;
+        let first = DateTime::from_timestamp(0, 0).unwrap_or_default();
+        Ok((
+            from.unwrap_or(first),
+            to.unwrap_or_else(Utc::now),
+            interval,
+        ))
+    }
+}
+
+/// Times without deliveries are left out.
+#[derive(Debug, Serialize, ToSchema, sqlx::FromRow)]
+struct MetricPoint {
+    at: DateTime<Utc>,
+    sent: i64,
+    failed: i64,
+    skipped: i64,
+    pending: i64,
+}
+
+/// How many events were sent, by the time when they came. Kept for 400 days.
+#[utoipa::path(get, path = "/api/projects/{team_id}/destinations/{id}/metrics",
+    operation_id = "getDestinationMetrics", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = Uuid, Path), MetricQuery),
+    responses((status = 200, body = Vec<MetricPoint>), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 404, body = ErrorBody)))]
+async fn metrics(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    ids: Result<Path<(TeamId, Uuid)>, PathRejection>,
+    filter: Result<Query<MetricQuery>, QueryRejection>,
+) -> Result<Json<Vec<MetricPoint>>, ApiError> {
+    let (team, id) = path(ids)?;
+    let access = context
+        .auth
+        .team(&headers, team, Scope::read(SCOPE))
+        .await?;
+    find(&context.postgres, team, id).await?;
+    let (from, to, interval) = query(filter)?.read(&access.team)?;
+    let points = sqlx::query_as(
+        "SELECT date_trunc($4, at, $5) AS at,
+             coalesce(sum(count) FILTER (WHERE status = 'sent'), 0)::bigint AS sent,
+             coalesce(sum(count) FILTER (WHERE status = 'failed'), 0)::bigint AS failed,
+             coalesce(sum(count) FILTER (WHERE status = 'skipped'), 0)::bigint AS skipped,
+             coalesce(sum(count) FILTER (WHERE status = 'pending'), 0)::bigint AS pending
+         FROM (SELECT hour AS at, status, count FROM destination_hours
+                 WHERE destination_id = $1 AND hour >= $2 AND hour <= $3
+             UNION ALL SELECT created_at, status, 1 FROM destination_deliveries
+                 WHERE destination_id = $1 AND created_at >= $2 AND created_at <= $3) AS counted
+         GROUP BY 1 ORDER BY 1 LIMIT 5000",
+    )
+    .bind(id)
+    .bind(from)
+    .bind(to)
+    .bind(interval)
+    .bind(zone(&access.team))
+    .fetch_all(&context.postgres)
+    .await?;
+    Ok(Json(points))
 }
