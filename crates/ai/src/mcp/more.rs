@@ -3,8 +3,8 @@
 //! see `crates/api/src/compat`, the arguments stand here.
 
 use super::tools::{
-    DATES, DELETE, Does, Fields, GET, LIMIT, OFFSET, PATCH, POST, PROPERTIES, SERIES, TEST, Tool,
-    open, query, tool,
+    DATES, DELETE, Does, Fields, GET, LIMIT, OFFSET, PATCH, POST, PROPERTIES, TEST, Tool, open,
+    query, tool,
 };
 
 const FLAG: Fields = &[("id*", "integer", "Id of the flag, not its key")];

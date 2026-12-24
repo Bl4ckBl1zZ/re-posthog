@@ -319,7 +319,8 @@ async fn entity(asked: &Asked, base: &str, query: &Value) -> Result<Entity, Box<
 
 /// A `RecordingsQuery`, which is the list of recordings here.
 pub(super) async fn recordings(asked: &Asked, team: &str) -> Answer {
-    let answer = asked.get(&recordings_path(team, &asked.body["query"]));
+    let path = recordings_path(team, &asked.body["query"]);
+    let answer = asked.get(&path);
     let answer = answer.await?;
     Ok(json!({
         "results": answer["results"],
