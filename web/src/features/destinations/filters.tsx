@@ -1,18 +1,31 @@
-import { Plus, X } from 'lucide-react'
+import { Funnel, Plus, X } from 'lucide-react'
 import { useState } from 'react'
 
+import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
-import { isComplete, PropertyFilterEditor } from '@/components/property-filter'
+import { FilterBar } from '@/components/filter-bar'
+import { isComplete, type PropertyFilter } from '@/components/property-filter'
 import { type Entity, EventPicker } from '@/components/series/event-picker'
 import { Checkbox, Switch } from '@/components/switch'
+import type { TaxonomicGroup } from '@/components/taxonomic-picker'
+import { eventLabel } from '@/lib/labels'
 
 import type { DestinationFilters } from './api'
 
 /** Without rows that are not finished. */
 export const completeFilters = (filters: DestinationFilters): DestinationFilters => ({
   ...filters,
+  ...(filters.events && { events: filters.events.map(withCompleteOnes) }),
+  ...(filters.actions && { actions: filters.actions.map(withCompleteOnes) }),
   properties: (filters.properties ?? []).filter(isComplete),
 })
+
+const withCompleteOnes = <Part extends { properties?: PropertyFilter[] }>(part: Part): Part =>
+  part.properties ? { ...part, properties: part.properties.filter(isComplete) } : part
+
+/** Properties of persons change, and the ones that count are those of the moment when the event came. */
+export const usesPersons = ({ events = [], actions = [], properties = [] }: DestinationFilters) =>
+  [properties, ...[...events, ...actions].map((part) => part.properties ?? [])].flat().some(({ type }) => type === 'person' || type === 'cohort')
 
 /** The server sends these itself. They have no person. */
 const ISSUE_EVENTS: readonly (readonly [id: string, label: string])[] = [
@@ -32,7 +45,7 @@ interface FiltersEditorProps {
   onChange: (filters: DestinationFilters) => void
 }
 
-/** Which events are sent. Conditions that were saved for a single event are kept. */
+/** Which events are sent. */
 export function FiltersEditor({ teamId, filters, onChange }: FiltersEditorProps) {
   const [adding, setAdding] = useState(false)
   const events = filters.events ?? []
@@ -49,14 +62,17 @@ export function FiltersEditor({ teamId, filters, onChange }: FiltersEditorProps)
       })
     }
   }
-  const chosen = [
+  const chosen: { key: string; name: string; note: string | null; properties: PropertyFilter[]; change: (properties: PropertyFilter[]) => void; remove: () => void; events: string[] }[] = [
     ...events.flatMap((event, index) =>
       isIssueEvent(event.id)
         ? []
         : {
             key: `event ${String(event.id)}`,
-            name: event.id ?? 'All events',
-            note: event.properties?.length ? 'with conditions of its own' : null,
+            name: event.id === null ? 'All events' : eventLabel(event.id),
+            note: null,
+            properties: event.properties ?? [],
+            events: event.id === null ? [] : [event.id],
+            change: (properties: PropertyFilter[]) => onChange({ ...filters, events: events.with(index, { ...event, properties }) }),
             remove: () => onChange({ ...filters, events: events.toSpliced(index, 1) }),
           },
     ),
@@ -64,24 +80,27 @@ export function FiltersEditor({ teamId, filters, onChange }: FiltersEditorProps)
       key: `action ${action.id}`,
       name: action.name ?? `Action ${action.id}`,
       note: 'action',
+      properties: action.properties ?? [],
+      events: [],
+      change: (properties: PropertyFilter[]) => onChange({ ...filters, actions: actions.with(index, { ...action, properties }) }),
       remove: () => onChange({ ...filters, actions: actions.toSpliced(index, 1) }),
     })),
   ]
   return (
     <div className="flex flex-col gap-4">
+      <Switch
+        label="Leave out internal and test users"
+        hint="With the filters from the settings of the project."
+        checked={filters.filter_test_accounts ?? false}
+        onChange={(checked) => onChange({ ...filters, filter_test_accounts: checked })}
+      />
       <div className="flex flex-col items-start gap-2">
-        <h3 className="font-medium">Events</h3>
-        {events.length + actions.length === 0 && !adding && (
-          <p className="text-muted">Every event is sent. Pick some to send only those.</p>
-        )}
+        <h3 className="font-medium">Match events and actions</h3>
+        {events.length + actions.length === 0 && !adding && <p className="text-muted">Every event is sent. Pick some to send only those.</p>}
         {chosen.length > 0 && (
-          <ul aria-label="Events that are sent" className="flex flex-wrap gap-2">
-            {chosen.map(({ key, name, note, remove }) => (
-              <li key={key} className="flex min-w-0 items-center gap-1 rounded-md border border-line pl-2">
-                <span className="truncate">{name}</span>
-                {note !== null && <span className="text-xs text-muted">{note}</span>}
-                <IconButton label={`Remove ${name}`} icon={<X size={14} aria-hidden />} onClick={remove} size="sm" />
-              </li>
+          <ul aria-label="Events that are sent" className="flex w-full flex-col gap-2">
+            {chosen.map((one) => (
+              <Matcher key={one.key} teamId={teamId} {...one} />
             ))}
           </ul>
         )}
@@ -91,7 +110,7 @@ export function FiltersEditor({ teamId, filters, onChange }: FiltersEditorProps)
           </div>
         ) : (
           <Button size="sm" icon={<Plus size={14} aria-hidden />} onClick={() => setAdding(true)}>
-            Add event
+            Add event matcher
           </Button>
         )}
       </div>
@@ -117,21 +136,52 @@ export function FiltersEditor({ teamId, filters, onChange }: FiltersEditorProps)
         </p>
       </div>
       <div className="flex flex-col gap-2">
-        <h3 className="font-medium">Conditions</h3>
-        <PropertyFilterEditor
-          teamId={teamId}
-          filters={filters.properties ?? []}
-          onChange={(properties) => onChange({ ...filters, properties })}
-          types={['event', 'person', 'cohort']}
-          addLabel="Add condition"
-        />
+        <h3 className="font-medium">Filters</h3>
+        <p className="text-muted">Only events that fit all of these are sent.</p>
+        <FilterBar teamId={teamId} groups={GROUPS} filters={filters.properties ?? []} onChange={(properties) => onChange({ ...filters, properties })} />
+        {usesPersons(filters) && (
+          <Banner tone="warning">Persons are looked at as they were when the event came. What changes later counts only for later events.</Banner>
+        )}
       </div>
-      <Switch
-        label="Leave out internal and test users"
-        hint="With the filters from the settings of the project."
-        checked={filters.filter_test_accounts ?? false}
-        onChange={(checked) => onChange({ ...filters, filter_test_accounts: checked })}
-      />
     </div>
+  )
+}
+
+const GROUPS: TaxonomicGroup[] = ['event_properties', 'person_properties', 'cohorts']
+
+interface MatcherProps {
+  teamId: number
+  name: string
+  note: string | null
+  properties: PropertyFilter[]
+  events: string[]
+  change: (properties: PropertyFilter[]) => void
+  remove: () => void
+}
+
+/** An event with conditions that count for it alone. */
+function Matcher({ teamId, name, note, properties, events, change, remove }: MatcherProps) {
+  const [open, setOpen] = useState(properties.length > 0)
+  return (
+    <li className="flex w-full min-w-0 flex-col gap-2 rounded-md border border-line px-2 py-1">
+      <span className="flex w-full items-center gap-1">
+        <span className="min-w-0 flex-1 truncate">
+          {name} {note !== null && <span className="text-xs text-muted">{note}</span>}
+        </span>
+        <IconButton
+          size="sm"
+          label={open ? `Hide the conditions of ${name}` : `Conditions of ${name}`}
+          aria-expanded={open}
+          icon={<Funnel size={14} aria-hidden className={properties.length > 0 ? 'text-accent' : undefined} />}
+          onClick={() => setOpen(!open)}
+        />
+        <IconButton size="sm" label={`Remove ${name}`} icon={<X size={14} aria-hidden />} onClick={remove} />
+      </span>
+      {open && (
+        <div role="group" aria-label={`Conditions of ${name}`} className="pb-1">
+          <FilterBar teamId={teamId} groups={GROUPS} eventNames={events} filters={properties} onChange={change} />
+        </div>
+      )}
+    </li>
   )
 }

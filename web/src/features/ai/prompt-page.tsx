@@ -6,7 +6,7 @@ import { useState } from 'react'
 import { useMutation } from '@/api/mutation'
 import { useQueryRun } from '@/api/query'
 import { useCurrentProject } from '@/app/session'
-import { useRecent } from '@/app/star'
+import { StarButton, useRecent } from '@/app/star'
 import { TimeSeriesChart, type TrendResult } from '@/charts'
 import { AppLink } from '@/components/app-link'
 import { BackLink } from '@/components/back-link'
@@ -85,6 +85,7 @@ export function PromptPage() {
           shown &&
           !editing && (
             <>
+              <StarButton type="prompt" ref={name} name={name} href={`/project/${team.id}/ai/prompts/${encodeURIComponent(name)}`} />
               <Menu align="end" trigger={<IconButton label="More" icon={<Ellipsis size={16} aria-hidden />} />}>
                 <MenuItem icon={<Copy size={14} aria-hidden />} onSelect={() => setCopying(true)}>
                   Duplicate

@@ -4,8 +4,15 @@ import { expect, test } from 'vitest'
 import { renderApp } from '@/testing/render'
 import type { World } from '@/testing/world'
 
+import { findRedirect } from '@/app/redirects'
+
+import { formatBytes } from './bytes'
 import { findMistakes, toInputs, toTexts } from './inputs'
+import { withGaps } from './metrics'
 import { destinations } from './mock'
+import { redirects } from './redirects'
+import { readEvent } from './test-panel'
+import { volumeQuery } from './volume'
 
 /** Renders and gives the state of the fake server. */
 function open(path: string) {
@@ -20,8 +27,48 @@ test('lists what there is and why one is off', async () => {
   const { user } = open('/project/1/destinations')
   const row = (await screen.findByText('Orders to the shop')).closest('tr') as HTMLElement
   expect(within(row).getByText('Switched off')).toBeTruthy()
+  expect(within(row).getByRole('link', { name: /41 failed/ }).getAttribute('href')).toContain('tab=metrics')
+  await user.click(screen.getByRole('checkbox', { name: 'Show paused' }))
+  await waitFor(() => expect(screen.queryByText('Orders to the shop')).toBeNull())
+  await user.type(screen.getByLabelText('Search'), 'nothing')
+  expect(await screen.findByText('Nothing matches these filters')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+  expect(await screen.findByText('Orders to the shop')).toBeTruthy()
   await user.click(screen.getByRole('tab', { name: 'Batch exports' }))
   expect(await screen.findByText('Data lake')).toBeTruthy()
+})
+
+test('pauses and deletes in the list, and takes it back', async () => {
+  const { user, state } = open('/project/1/destinations')
+  const menu = async () => {
+    const row = (await screen.findByText('New customers')).closest('tr') as HTMLElement
+    await user.click(within(row).getByRole('button', { name: 'More' }))
+  }
+  await menu()
+  await user.click(await screen.findByRole('menuitem', { name: 'Pause' }))
+  await waitFor(() => expect(state().items[0]?.enabled).toBe(false))
+  await menu()
+  await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
+  await waitFor(() => expect(state().items).toHaveLength(1))
+  await user.click(await screen.findByRole('button', { name: 'Undo' }))
+  await waitFor(() => expect(state().items).toHaveLength(2))
+  expect(await screen.findByText('New customers')).toBeTruthy()
+})
+
+test('starts with the action and the event of the address', async () => {
+  const { user, state } = open('/project/1/destinations/new?action=31&event=order%20completed')
+  await user.click(await screen.findByRole('link', { name: /Webhook/ }))
+  const list = await screen.findByRole('list', { name: 'Events that are sent' })
+  expect(within(list).getAllByRole('listitem')).toHaveLength(2)
+  expect(within(list).getByText('order completed')).toBeTruthy()
+  await user.type(screen.getByRole('textbox', { name: 'Address' }), 'https://a.example/x')
+  await user.click(screen.getByRole('switch', { name: 'Enable destination' }))
+  await user.click(screen.getByRole('button', { name: 'Create destination' }))
+  await waitFor(() => expect(state().items).toHaveLength(3))
+  const made = state().items.at(-1)
+  expect(made?.filters.events?.map(({ id }) => id)).toEqual(['order completed'])
+  expect(made?.filters.actions?.map(({ id }) => id)).toEqual([31])
+  expect(made?.enabled).toBe(false)
 })
 
 test('makes a webhook, after a mistake', async () => {
@@ -62,32 +109,76 @@ test('sends new errors, with a text for them', async () => {
 })
 
 test('sends a test and saves a change without touching the secret', async () => {
-  const { user, state } = open('/project/1/destinations/a1')
+  const { user, state, world } = open('/project/1/destinations/a1')
   const text = await screen.findByRole('textbox', { name: 'Message' })
   await user.clear(text)
   await user.type(text, 'Hello')
+  await user.click(screen.getByRole('button', { name: 'Start testing' }))
+  const event = await screen.findByLabelText<HTMLTextAreaElement>('Event to test with')
+  expect(event.value).toContain('"signed_up"')
+  await user.click(screen.getByRole('switch', { name: 'Make real HTTP requests' }))
   await user.click(screen.getByRole('button', { name: 'Send a test' }))
-  expect(await screen.findByText(/It worked with the last "signed_up" event/)).toBeTruthy()
+  expect(await screen.findByText('“signed_up” fits, and this would be sent.')).toBeTruthy()
+  expect(screen.getByRole('region', { name: 'Request' }).textContent).toContain('POST https://shop.example.com')
+  expect(world.requests.findLast(({ path }) => path.endsWith('/destinations/test'))?.body).toMatchObject({ pretend: true, id: 'a1', event: { event: 'signed_up' } })
+  await user.click(screen.getByRole('button', { name: 'Clear test result' }))
+  await user.click(screen.getByRole('button', { name: 'Load another event' }))
+  await waitFor(() => expect(screen.getByLabelText<HTMLTextAreaElement>('Event to test with').value).toContain('"number": 1'))
   await user.click(screen.getByRole('button', { name: 'Save' }))
   await waitFor(() => expect(state().items[0]?.inputs).toEqual({ url: { secret: true }, text: 'Hello' }))
+})
+
+test('sends once per person if somebody wants that', async () => {
+  const { user, state } = open('/project/1/destinations/a1')
+  await user.click(await screen.findByRole('combobox', { name: 'Trigger options' }))
+  await user.click(await screen.findByRole('option', { name: 'Run once per person per interval' }))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(state().items[0]?.masking).toEqual({ by: 'person', seconds: 1800 }))
 })
 
 test('shows deliveries and sends failed ones again', async () => {
   const { user, state } = open('/project/1/destinations/a1?tab=deliveries&status=failed')
   expect(await screen.findByText('The other side refused it: status 404.')).toBeTruthy()
-  await user.click(screen.getByRole('button', { name: 'Send all failed again' }))
+  await user.click(screen.getByRole('button', { name: 'Re-run…' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Re-run invocations' }))
+  expect(await dialog.findByText('1 event will be sent again.')).toBeTruthy()
+  await user.click(dialog.getByRole('button', { name: 'Re-run 1' }))
   expect(await screen.findByText('1 event will be sent again')).toBeTruthy()
   expect(state().deliveries.filter(({ status }) => status === 'pending')).toHaveLength(1)
 })
 
-test('switches one on again and deletes it', async () => {
+test('sends the chosen deliveries again', async () => {
+  const { user, state } = open('/project/1/destinations/a1?tab=deliveries')
+  await user.click((await screen.findAllByRole('checkbox', { name: 'Select this row' }))[0] as HTMLElement)
+  await user.click(screen.getByRole('button', { name: 'Re-run 1' }))
+  await waitFor(() => expect(state().deliveries.map(({ status }) => status)).toEqual(['pending', 'failed', 'sent']))
+})
+
+test('shows what was sent over time', async () => {
+  open('/project/1/destinations/a1?tab=metrics')
+  expect((await screen.findAllByText('222')).length).toBeGreaterThan(0)
+  // The day between them has a 0, or the bars would stand side by side.
+  expect(withGaps([{ at: '2026-12-19T23:00:00Z' }, { at: '2026-12-21T23:00:00Z' }], 'day', 'Europe/Berlin').map(({ day, point }) => [day, point !== undefined])).toEqual([
+    ['2026-12-20', true],
+    ['2026-12-21', false],
+    ['2026-12-22', true],
+  ])
+  expect(withGaps([{ at: '2026-12-21T23:00:00Z' }], 'hour', 'UTC')[0]?.day).toBe('2026-12-21 23:00:00')
+  expect(withGaps([], 'day', 'UTC')).toEqual([])
+})
+
+test('switches one on again, duplicates and deletes it', async () => {
   const { user, state } = open('/project/1/destinations/b2')
   expect(await screen.findByText(/The last 50 attempts failed/)).toBeTruthy()
-  await user.click(screen.getByRole('button', { name: 'Switch on' }))
-  expect(await screen.findByRole('button', { name: 'Switch off' })).toBeTruthy()
-  await user.click(screen.getByRole('button', { name: 'Delete' }))
-  await user.click(await screen.findByRole('button', { name: 'Delete destination' }))
-  await waitFor(() => expect(state().items).toHaveLength(1))
+  await user.click(screen.getByRole('switch', { name: 'Enable destination' }))
+  await waitFor(() => expect(state().items[1]?.enabled).toBe(true))
+  await user.click(screen.getByRole('button', { name: 'More' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Duplicate' }))
+  expect(await screen.findByText('Orders to the shop (copy)')).toBeTruthy()
+  expect(state().items.at(-1)?.enabled).toBe(false)
+  await user.click(screen.getByRole('button', { name: 'More' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
+  await waitFor(() => expect(state().items).toHaveLength(2))
   expect(await screen.findByRole('heading', { name: 'Destinations', level: 1 })).toBeTruthy()
 })
 
@@ -101,7 +192,66 @@ test('tests and makes a batch export', async () => {
   expect(await screen.findByText('The bucket does not exist.')).toBeTruthy()
   await user.click(screen.getByRole('button', { name: 'Create export' }))
   expect(await screen.findByRole('heading', { name: 'Archive', level: 1 })).toBeTruthy()
-  expect(state().exports.at(-1)).toMatchObject({ bucket: 'missing', interval: 'day', format: 'parquet' })
+  expect(state().exports.at(-1)).toMatchObject({ bucket: 'missing', interval: 'day', format: 'parquet', enabled: true, ends_at: null })
+})
+
+test('writes older files with a backfill, and stops it', async () => {
+  const { user, state } = open('/project/1/batch_exports/e1?tab=backfills')
+  await user.click(await screen.findByRole('button', { name: 'Start backfill' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Start backfill' }))
+  await user.type(dialog.getByLabelText('Start date'), '2026-12-01')
+  await user.type(dialog.getByLabelText('End date'), '2026-12-10')
+  await user.click(dialog.getByRole('button', { name: 'Schedule runs' }))
+  expect(await screen.findByText('(0/10 runs)')).toBeTruthy()
+  // The last day is part of it.
+  expect(state().backfills[0]).toMatchObject({ data_from: '2026-12-01T00:00:00.000Z', data_to: '2026-12-11T00:00:00.000Z' })
+  await user.click(screen.getByRole('button', { name: 'Cancel backfill' }))
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Cancel backfill' }))
+  await waitFor(() => expect(state().backfills[0]?.status).toBe('cancelled'))
+})
+
+test('retries and cancels runs', async () => {
+  const { user, state } = open('/project/1/batch_exports/e1?tab=runs')
+  const table = await screen.findByRole('table', { name: 'Files' })
+  expect(within(table).getByText('The store refused it: SlowDown.')).toBeTruthy()
+  await user.click(within(table).getByRole('button', { name: 'Cancel run' }))
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Cancel run' }))
+  await waitFor(() => expect(state().runs.find(({ id }) => id === 3)?.status).toBe('cancelled'))
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  await user.click(within(table).getAllByRole('button', { name: 'Retry export' }).at(-1) as HTMLElement)
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Retry' }))
+  await waitFor(() => expect(state().runs.find(({ id }) => id === 2)?.status).toBe('waiting'))
+})
+
+test('old addresses lead to destinations and exports', async () => {
+  const to = (path: string) => findRedirect(path, redirects)
+  expect(to('functions/abc')).toBe('destinations/abc')
+  expect(to('functions/new/template-slack')).toBe('destinations/new')
+  expect(to('pipeline/batch-exports/1/runs')).toBe('batch_exports/1')
+  expect(to('pipeline/new/destination')).toBe('destinations/new')
+  expect(to('pipeline/new/destination/template-webhook')).toBe('destinations/new')
+  expect(to('data-management/destinations')).toBe('destinations')
+  const { router } = open('/project/1/destinations/hog-a1')
+  await waitFor(() => expect(router.state.location.pathname).toBe('/project/1/destinations/a1'))
+})
+
+test('asks about the past with the same filters', () => {
+  const plan = { type: 'event' as const, key: 'plan', operator: 'exact' as const, value: ['pro'] }
+  expect(volumeQuery({ events: [{ id: 'a', properties: [plan] }], actions: [{ id: 3, name: 'Buys' }], filter_test_accounts: true })).toMatchObject({
+    filterTestAccounts: true,
+    series: [
+      { kind: 'EventsNode', event: 'a', properties: [plan] },
+      { kind: 'ActionsNode', id: 3 },
+    ],
+  })
+  expect(volumeQuery({}).series).toEqual([{ kind: 'EventsNode', event: null, name: 'All events' }])
+})
+
+test('reads the event of a test, and says what is wrong with it', () => {
+  expect(readEvent('{"event":"a"}')).toEqual({ event: 'a', distinct_id: '', properties: {}, person: { properties: {} } })
+  expect(() => readEvent('{')).toThrow('not valid JSON')
+  expect(() => readEvent('null')).toThrow('needs a name')
+  expect([0, 999, 1500, 9_812_334].map(formatBytes)).toEqual(['0 B', '999 B', '1.5 KB', '9.8 MB'])
 })
 
 test('inputs become text and back', () => {

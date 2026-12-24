@@ -52,6 +52,48 @@ test("a destination sends each new event", async ({ page, data, hook, shot }) =>
   await shot("destination");
 });
 
+test("somebody tries a destination with an event of theirs before it runs", async ({ page, data, hook, shot }) => {
+  test.setTimeout(60_000);
+  await data.capture([{ event: "order completed", distinct_id: "ann", properties: { total: 12 } }]);
+  await page.goto(`/project/${data.team.id}/destinations/new?template=webhook&event=order%20completed`);
+  await expect(page.getByRole("list", { name: "Events that are sent" })).toContainText("order completed");
+  await page.getByRole("textbox", { name: "Address" }).fill(`${hook.url}/test`);
+  const event = page.getByLabel("Event to test with");
+  // It may take a moment until the event is stored.
+  await expect(async () => {
+    if (await event.isVisible()) await page.getByRole("button", { name: "Close", exact: true }).click();
+    await page.getByRole("button", { name: "Start testing" }).click();
+    await expect(event).toHaveValue(/"total": 12/, { timeout: 5000 });
+  }).toPass({ timeout: 30_000 });
+  await event.fill((await event.inputValue()).replace('"total": 12', '"total": 99'));
+
+  // First only a look at it.
+  await page.getByRole("switch", { name: "Make real HTTP requests" }).click();
+  await page.getByRole("button", { name: "Send a test" }).click();
+  await expect(page.getByText("this would be sent")).toBeVisible();
+  expect(await hook.received()).toEqual([]);
+  await page.getByRole("switch", { name: "Make real HTTP requests" }).click();
+  await page.getByRole("button", { name: "Send a test" }).click();
+  await expect(page.getByText("It worked with “order completed”.")).toBeVisible();
+  const received = await hook.received();
+  expect(received).toHaveLength(1);
+  expect(JSON.parse(received[0].body).event.properties).toMatchObject({ total: 99 });
+  await shot("destination-test");
+
+  // It starts switched off, and nothing is sent.
+  await page.getByRole("switch", { name: "Enable destination" }).click();
+  await page.getByRole("button", { name: "Create destination" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Webhook" })).toBeVisible();
+  await page.goto(`/project/${data.team.id}/destinations`);
+  const row = page.getByRole("row", { name: /Webhook/ });
+  await expect(row.getByText("Paused")).toBeVisible();
+  await row.getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  await expect(row).toHaveCount(0);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(row).toBeVisible();
+});
+
 test("an alert fires and tells a webhook", async ({ page, data, hook, shot }) => {
   test.setTimeout(90_000);
   const headers = { authorization: `Bearer ${data.accounts.apiKey}` };
