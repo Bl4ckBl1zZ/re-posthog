@@ -224,7 +224,7 @@ pub async fn delete_user(
 ) -> Result<StatusCode, ApiError> {
     let (mut caller, _) = super::me::session_of(&accounts, &headers, &id, true).await?;
     let mut own = accounts.change_own(&mut caller, None).await?;
-    store(&mut own.db, Owner::User(caller.user_id), None).await?;
+    let _ = store(&mut own.db, Owner::User(caller.user_id), None).await?;
     own.db.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -270,7 +270,7 @@ pub async fn delete_organization(
     ids: Ids<String>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
-    change_organization(service, ids, headers, None).await?;
+    let _ = change_organization(service, ids, headers, None).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -335,7 +335,7 @@ pub async fn delete_project(
     ids: Ids<String>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
-    change_project(service, ids, headers, None).await?;
+    let _ = change_project(service, ids, headers, None).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

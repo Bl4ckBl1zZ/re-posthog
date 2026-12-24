@@ -8,8 +8,6 @@ use uuid::Uuid;
 
 use super::{Answer, Asked, encoded, invalid, only, refuse, rows};
 
-type Refused = Box<axum::response::Response>;
-
 /// Of events that are read before an experiment is made.
 const DAYS: u32 = 14;
 const LIBS: usize = 10;

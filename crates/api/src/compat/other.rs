@@ -5,7 +5,7 @@ use axum::http::Method;
 use axum::response::Response;
 use serde_json::{Value, json};
 
-use super::{Answer, Asked, encoded, invalid, not_found, page, refuse, refused, rows};
+use super::{Answer, Asked, encoded, invalid, is_number, not_found, page, refuse, refused, rows};
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Plan {
@@ -91,7 +91,7 @@ pub(super) async fn run(asked: &Asked, team: &str, plan: Plan) -> Answer {
         Plan::Template(id) => {
             let all = rows(asked.get(&format!("{base}/dashboard_templates/")).await?);
             let mut all = all.into_iter();
-            all.find(|one| one["id"] == *id || one["id"].to_string() == id)
+            all.find(|one| one["id"] == *id || is_number(&one["id"], &id))
                 .ok_or_else(not_found)
         }
         Plan::PersonCohorts => {

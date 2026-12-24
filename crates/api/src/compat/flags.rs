@@ -5,7 +5,7 @@ use axum::http::{Method, StatusCode};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
-use super::{Answer, Asked, invalid, not_found, only, refused};
+use super::{Answer, Asked, invalid, is_number, not_found, only, refused};
 
 /// Of one request, as in PostHog.
 const MOST: usize = 100;
@@ -84,7 +84,7 @@ pub(super) async fn run(asked: &Asked, team: &str, plan: Plan) -> Answer {
         Plan::Version(id, version) => {
             // It says whether the caller may see the flag at all.
             let flag = asked.get(&one(&id)).await?;
-            if flag["version"].to_string() == version {
+            if is_number(&flag["version"], &version) {
                 return Ok(as_version(flag, None, None));
             }
             let (context, access) = asked.access(team, Scope::read("feature_flag")).await?;

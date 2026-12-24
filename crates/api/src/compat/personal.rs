@@ -7,7 +7,9 @@ use axum::response::Response;
 use chrono::{Months, Utc};
 use serde_json::{Map, Value, json};
 
-use super::{Answer, Asked, encoded, invalid, not_found, only, page, part, refused, rows};
+use super::{
+    Answer, Asked, encoded, invalid, is_number, not_found, only, page, part, refused, rows,
+};
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Plan {
@@ -237,7 +239,7 @@ pub(super) async fn run_own(asked: &Asked, plan: Own) -> Answer {
 
 async fn reminder(asked: &Asked, all: &str, id: &str) -> Answer {
     let mut all = rows(asked.get(all).await?).into_iter();
-    all.find(|one| one["id"].to_string() == id)
+    all.find(|one| is_number(&one["id"], id))
         .ok_or_else(not_found)
 }
 
