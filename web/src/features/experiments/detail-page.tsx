@@ -1,59 +1,36 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { getRouteApi, Link } from '@tanstack/react-router'
-import { Plus, Settings2 } from 'lucide-react'
-import { type ReactNode, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { getRouteApi } from '@tanstack/react-router'
+import { FlaskConical, Pencil, Play, Square } from 'lucide-react'
+import type { ReactNode } from 'react'
 
-import { useMutation } from '@/api/mutation'
+import { FolderOf } from '@/app/folders'
 import { useCurrentProject } from '@/app/session'
+import { StarButton, useRecent } from '@/app/star'
+import { BackLink } from '@/components/back-link'
 import { Banner } from '@/components/banner'
-import { Button } from '@/components/button'
-import { ConfirmDialog } from '@/components/dialog'
-import { Menu, MenuItem, MenuSeparator } from '@/components/menu'
-import { PageHeader, Panel } from '@/components/page'
+import { Button, IconButton } from '@/components/button'
+import { Menu, MenuItems } from '@/components/menu'
+import { SceneHeader, ScenePanel, ScenePanelAction, ScenePanelSection } from '@/components/scene'
 import { ErrorState, LoadingState } from '@/components/states'
-import { toast } from '@/components/toast'
-import { formatDateTime } from '@/lib/format'
+import { Tabs } from '@/components/tabs'
+import { TagEditor } from '@/components/tag-editor'
+import { Discussion, History } from '@/features/discussion'
 
-import {
-  type Action,
-  actOn,
-  deleteExperiment,
-  type Experiment,
-  type ExperimentChange,
-  experimentQuery,
-  healthQuery,
-  keys,
-  type AnyMetric,
-  type Role,
-  sharedMetricsQuery,
-  updateExperiment,
-  variantsOf,
-} from './api'
-import { ExposuresPanel } from './exposures'
+import { type Experiment, experimentQuery, healthQuery } from './api'
+import { isLive, useChange, useExperimentActions } from './experiment-actions'
 import { Findings } from './findings'
-import { Lifecycle } from './lifecycle'
-import { isOld, metricName } from './metric'
-import { MetricDialog } from './metric-dialog'
-import { MetricCard } from './metric-results'
-import { PlanningPanel } from './planning'
-import { SettingsDialog } from './settings-dialog'
-import { conclusionLabel, StatusBadge } from './status'
+import { isOld } from './metric'
+import { placedMetrics } from './metric-lists'
+import { MetaBar } from './meta-bar'
+import { MetricResults } from './metric-results'
+import { MetricsTab } from './metrics-tab'
+import { CodeTab, FeedbackTab, RecordingsTab } from './other-tabs'
+import type { TABS } from './routes'
+import { SettingsTab } from './settings-tab'
+import { VariantsTab } from './variants-tab'
 
 const route = getRouteApi('/signed-in/project/$teamId/experiments/$experimentId')
-
-const DONE: Record<Action['action'], string> = {
-  launch: 'Experiment launched',
-  pause: 'Experiment paused',
-  resume: 'Experiment resumed',
-  freeze_exposure: 'Nobody new comes in',
-  unfreeze_exposure: 'New people come in again',
-  end: 'Experiment ended',
-  ship_variant: 'Variant shipped',
-  archive: 'Experiment archived',
-  unarchive: 'Experiment is back',
-  reset: 'Experiment is a draft again',
-  duplicate: 'Copy created',
-}
+type ExperimentTab = (typeof TABS)[number]
 
 export function ExperimentPage() {
   const { team } = useCurrentProject()
@@ -66,219 +43,155 @@ export function ExperimentPage() {
   return <LoadingState />
 }
 
-const FIELD = { primary: 'metrics', secondary: 'metrics_secondary' } as const
-
 function Detail({ experiment }: { experiment: Experiment }) {
   const { team } = useCurrentProject()
-  const client = useQueryClient()
-  const [settings, setSettings] = useState(false)
+  const { tab = 'metrics' } = route.useSearch()
+  const navigate = route.useNavigate()
   const health = useQuery(healthQuery(team.id, experiment))
-  const changed = async (next: Experiment) => {
-    client.setQueryData(experimentQuery(team.id, next.id).queryKey, next)
-    await client.invalidateQueries({ queryKey: keys.all(team.id) })
-  }
-  const act = useMutation({
-    mutationFn: (action: Action) => actOn(team.id, experiment.id, action),
-    onSuccess: async (next, { action }) => {
-      await changed(next)
-      toast.success(DONE[action])
-    },
+  const change = useChange(experiment)
+  const actions = useExperimentActions({
+    onDeleted: () => void navigate({ to: '/project/$teamId/experiments', params: { teamId: team.id }, search: {} }),
   })
-  const update = useMutation({
-    mutationFn: (change: ExperimentChange) => updateExperiment(team.id, experiment, change),
-    onSuccess: async (next) => {
-      await changed(next)
-      setSettings(false)
-      toast.success('Experiment saved')
-    },
-  })
-  const remove = useMutation({
-    mutationFn: () => deleteExperiment(team.id, experiment.id),
-    onSuccess: () => client.invalidateQueries({ queryKey: [...keys.all(team.id), 'list'] }),
-  })
-  const { start_date: start, end_date: end, conclusion, conclusion_comment: comment, holdout } = experiment
-  const time = (value: string) => formatDateTime(value, team.timezone)
+  const ref = String(experiment.id)
+  const href = `/project/${team.id}/experiments/${ref}`
+  useRecent('experiment', ref, experiment.name)
+  const setTab = (next: ExperimentTab) => void navigate({ search: next === 'metrics' ? {} : { tab: next } })
+
+  const tabs: { value: ExperimentTab; label: string; content: ReactNode }[] = [
+    { value: 'metrics', label: 'Metrics', content: <Metrics experiment={experiment} /> },
+    { value: 'settings', label: 'Settings', content: <SettingsTab experiment={experiment} /> },
+    { value: 'code', label: 'Code', content: <CodeTab experiment={experiment} /> },
+    { value: 'variants', label: 'Variants', content: <VariantsTab experiment={experiment} /> },
+    { value: 'recordings', label: 'Recordings', content: <RecordingsTab experiment={experiment} /> },
+    { value: 'feedback', label: 'User feedback', content: <FeedbackTab experiment={experiment} /> },
+    { value: 'history', label: 'History', content: <History scope="Experiment" itemId={ref} /> },
+  ]
+  // The banner says that a paused one has a disabled flag.
+  const findings = (health.data?.findings ?? []).filter(({ code }) => experiment.status !== 'paused' || code !== 'flag_off_while_running')
   return (
     <>
-      <PageHeader
-        title={experiment.name}
-        description={experiment.description}
+      <SceneHeader
+        name={experiment.name}
+        onRename={(name) => change.mutateAsync({ name })}
+        icon={<FlaskConical size={16} />}
         back={
-          <Link to="/project/$teamId/experiments" params={{ teamId: team.id }} className="hover:underline">
+          <BackLink to="/project/$teamId/experiments" memoryKey="experiments">
             Experiments
-          </Link>
+          </BackLink>
         }
         actions={
           <>
-            <Button
-              icon={<Settings2 size={14} aria-hidden />}
-              onClick={() => {
-                update.reset()
-                setSettings(true)
-              }}
-            >
-              Settings
-            </Button>
-            <Lifecycle experiment={experiment} act={act} remove={remove} />
+            <StarButton type="experiment" ref={ref} name={experiment.name} href={href} />
+            <Menu align="end" trigger={<Button>Actions</Button>}>
+              <MenuItems items={actions.menu(experiment)} />
+            </Menu>
+            {experiment.status === 'draft' && (
+              <Button variant="primary" icon={<Play size={14} aria-hidden />} loading={actions.isPending} onClick={() => actions.launch(experiment)}>
+                Launch
+              </Button>
+            )}
+            {isLive(experiment) && (
+              <Button variant="primary" icon={<Square size={14} aria-hidden />} onClick={() => actions.ask('end', experiment)}>
+                End experiment
+              </Button>
+            )}
           </>
         }
       />
-      <div className="flex flex-col gap-5">
-        <Panel>
-          <dl className="flex flex-wrap gap-x-10 gap-y-3">
-            <Fact label="Status">
-              <StatusBadge experiment={experiment} />
-            </Fact>
-            <Fact label="Feature flag">
-              <span className="font-mono text-xs">{experiment.feature_flag_key}</span>
-            </Fact>
-            <Fact label="Variants">
-              {variantsOf(experiment).map(({ key, rollout_percentage: share }) => `${key} ${share}%`).join(', ')}
-            </Fact>
-            {start && <Fact label="Started">{time(start)}</Fact>}
-            {end && <Fact label="Ended">{time(end)}</Fact>}
-            {holdout && <Fact label="Holdout">{holdout.name}</Fact>}
-            {conclusion && <Fact label="Conclusion">{conclusionLabel(conclusion)}</Fact>}
-          </dl>
-          {comment && <p className="mt-3 max-w-2xl whitespace-pre-wrap">{comment}</p>}
-        </Panel>
+      <ScenePanel>
+        <ScenePanelSection title="Tags">
+          <TagEditor tags={experiment.tags} onChange={(tags) => change.mutateAsync({ tags })} />
+        </ScenePanelSection>
+        <ScenePanelSection title="Folder">
+          <FolderOf type="experiment" ref={ref} name={experiment.name} href={href} />
+        </ScenePanelSection>
+        {actions.sections(experiment).map((group, index) => (
+          <ScenePanelSection key={index}>
+            {group.map(({ label, icon, onSelect, href: to, danger, disabledReason }) => (
+              <ScenePanelAction
+                key={String(label)}
+                icon={icon}
+                label={String(label)}
+                {...(to !== undefined ? { href: to } : onSelect && { onClick: onSelect })}
+                {...(danger && { danger })}
+                {...(disabledReason !== undefined && { disabledReason })}
+              />
+            ))}
+          </ScenePanelSection>
+        ))}
+        <ScenePanelSection title="Discussion">
+          <Discussion scope="Experiment" itemId={ref} />
+        </ScenePanelSection>
+      </ScenePanel>
+      <div className="flex flex-col gap-4 pb-4">
+        {experiment.archived && <Banner>This experiment is archived. It is hidden from the list.</Banner>}
         {experiment.status === 'paused' && (
-          <Banner tone="warning">The flag is disabled, so nobody gets a variant until you resume.</Banner>
+          <Banner tone="warning">
+            <WithButton label="Resume experiment" onClick={() => actions.ask('resume', experiment)}>
+              The flag is disabled, so nobody gets a variant until you resume.
+            </WithButton>
+          </Banner>
         )}
-        {experiment.status === 'exposure_frozen' && <Banner>Nobody new gets a variant. Those who have one keep it, and still count.</Banner>}
-        {/* The banner above says that a paused one has a disabled flag. */}
-        <Findings findings={(health.data?.findings ?? []).filter(({ code }) => experiment.status !== 'paused' || code !== 'flag_off_while_running')} />
-        {start !== null && <ExposuresPanel experiment={experiment} />}
-        {end === null && <PlanningPanel experiment={experiment} />}
-        <Metrics role="primary" title="Goal metrics" experiment={experiment} onChanged={changed} />
-        <Metrics role="secondary" title="Secondary metrics" experiment={experiment} onChanged={changed} />
+        {experiment.status === 'exposure_frozen' && (
+          <Banner>
+            <WithButton label="Unfreeze exposure" onClick={() => actions.ask('unfreeze', experiment)}>
+              Exposure is frozen. Nobody new gets a variant. Those who have one keep it, and still count.
+            </WithButton>
+          </Banner>
+        )}
+        <Findings findings={findings} />
+        <MetaBar experiment={experiment} />
+        {experiment.end_date !== null && experiment.conclusion !== null && (
+          <section aria-label="Conclusion" className="rounded-lg border border-line bg-surface px-4 py-3">
+            <div className="flex items-center gap-1">
+              <h2 className="font-semibold">Conclusion</h2>
+              <IconButton size="sm" label="Edit the conclusion" icon={<Pencil size={14} aria-hidden />} onClick={() => actions.ask('conclusion', experiment)} />
+            </div>
+            {experiment.conclusion_comment ? (
+              <p className="whitespace-pre-wrap wrap-anywhere">{experiment.conclusion_comment}</p>
+            ) : (
+              <p className="text-muted">Add a note about why this experiment ended</p>
+            )}
+          </section>
+        )}
+        {experiment.end_date !== null && experiment.conclusion === null && (
+          <Banner>
+            <WithButton label="Add a conclusion" onClick={() => actions.ask('conclusion', experiment)}>
+              The experiment ended without a conclusion.
+            </WithButton>
+          </Banner>
+        )}
       </div>
-      <SettingsDialog
-        open={settings}
-        onOpenChange={setSettings}
-        experiment={experiment}
-        onSave={update.mutate}
-        pending={update.isPending}
-        error={update.error}
-      />
+      <Tabs<ExperimentTab> label="Parts of this experiment" value={tab} onChange={setTab} tabs={tabs} />
+      {actions.dialogs}
     </>
   )
 }
 
-function Fact({ label, children }: { label: string; children: ReactNode }) {
+function WithButton({ label, onClick, children }: { label: string; onClick: () => void; children: ReactNode }) {
   return (
-    <div className="min-w-0">
-      <dt className="text-xs text-muted">{label}</dt>
-      <dd className="wrap-anywhere">{children}</dd>
-    </div>
+    <span className="flex flex-wrap items-center gap-2">
+      <span className="min-w-0 flex-1">{children}</span>
+      <Button size="sm" onClick={onClick}>
+        {label}
+      </Button>
+    </span>
   )
 }
 
-interface MetricsProps {
-  role: Role
-  title: string
-  experiment: Experiment
-  onChanged: (experiment: Experiment) => Promise<void>
-}
-
-type Removing = { kind: 'own'; index: number; name: string } | { kind: 'shared'; id: number; name: string }
-
-function Metrics({ role, title, experiment, onChanged }: MetricsProps) {
-  const { team } = useCurrentProject()
-  const [editing, setEditing] = useState<number | 'new' | null>(null)
-  const [removing, setRemoving] = useState<Removing | null>(null)
-  const shared = useQuery(sharedMetricsQuery(team.id))
-  const own = experiment[FIELD[role]]
-  const links = experiment.saved_metrics.filter(({ metadata }) => metadata.type === role)
-  const save = useMutation({
-    mutationFn: (change: ExperimentChange) => updateExperiment(team.id, experiment, change),
-    onSuccess: async (next) => {
-      await onChanged(next)
-      setEditing(null)
-      setRemoving(null)
-    },
-  })
-  const setOwn = (metrics: AnyMetric[]) => save.mutate(role === 'primary' ? { metrics } : { metrics_secondary: metrics })
-  const setLinks = (next: { id: number; role: Role }[]) =>
-    save.mutate({ saved_metrics_ids: next.map(({ id, role: type }) => ({ id, metadata: { type } })) })
-  const linked = experiment.saved_metrics.map(({ saved_metric: id, metadata }) => ({ id, role: metadata.type }))
-  const free = (shared.data?.results ?? []).filter(({ id }) => !linked.some((link) => link.id === id))
-  const open = (next: number | 'new') => {
-    save.reset()
-    setEditing(next)
-  }
-  const edited = typeof editing === 'number' ? (own[editing] ?? null) : null
-  const isEmpty = own.length + links.length === 0
+/** With a single primary metric, all about it stands below the table. */
+function Metrics({ experiment }: { experiment: Experiment }) {
+  const [first, ...others] = placedMetrics(experiment, 'primary')
+  const only = first && others.length === 0 && !isOld(first.metric) ? first.metric : null
   return (
-    <section aria-label={title} className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="flex-1 text-base font-semibold">{title}</h2>
-        <Menu
-          align="end"
-          trigger={
-            <Button size="sm" icon={<Plus size={14} aria-hidden />} aria-label={`Add to ${title.toLowerCase()}`}>
-              Add metric
-            </Button>
-          }
-        >
-          <MenuItem onSelect={() => open('new')}>New metric</MenuItem>
-          {free.length > 0 && <MenuSeparator />}
-          {free.map(({ id, name }) => (
-            <MenuItem key={id} onSelect={() => setLinks([...linked, { id, role }])}>
-              {name}
-            </MenuItem>
-          ))}
-        </Menu>
-      </div>
-      {save.error && editing === null && removing === null && <Banner tone="danger">{save.error.message}</Banner>}
-      {isEmpty && (
-        <p className="rounded-lg border border-line bg-surface p-4 text-muted">
-          {role === 'primary' ? 'What should get better? Add a metric for it.' : 'What should not get worse? Watch it with a metric here.'}
-        </p>
+    <div className="flex flex-col gap-6">
+      <MetricsTab experiment={experiment} />
+      {only && experiment.start_date !== null && (
+        <section aria-label="Details of the primary metric" className="rounded-lg border border-line bg-surface">
+          <h2 className="border-b border-line px-4 py-3 text-base font-semibold">Details of the primary metric</h2>
+          <MetricResults experiment={experiment} metric={only} />
+        </section>
       )}
-      {own.map((metric, index) => (
-        <MetricCard
-          key={metric.uuid ?? index}
-          experiment={experiment}
-          metric={metric}
-          shared={false}
-          onEdit={() => open(index)}
-          onRemove={() => setRemoving({ kind: 'own', index, name: metricName(metric) })}
-        />
-      ))}
-      {links.map(({ id, saved_metric: metric, name, query }) => (
-        <MetricCard
-          key={id}
-          experiment={experiment}
-          metric={{ ...query, name }}
-          shared
-          onEdit={() => undefined}
-          onRemove={() => setRemoving({ kind: 'shared', id: metric, name })}
-        />
-      ))}
-      <MetricDialog
-        open={editing !== null}
-        onOpenChange={(next) => !next && setEditing(null)}
-        title={edited === null ? 'New metric' : isOld(edited) ? 'Replace metric' : 'Edit metric'}
-        metric={edited}
-        onSave={(metric) => setOwn(typeof editing === 'number' ? own.with(editing, metric) : [...own, metric])}
-        pending={save.isPending}
-        error={save.error}
-      />
-      <ConfirmDialog
-        open={removing !== null}
-        onOpenChange={(next) => !next && setRemoving(null)}
-        title={`Remove ${removing?.name ?? 'metric'}?`}
-        confirmLabel="Remove metric"
-        pending={save.isPending}
-        error={save.error}
-        onConfirm={() => {
-          if (removing?.kind === 'own') setOwn(own.toSpliced(removing.index, 1))
-          if (removing?.kind === 'shared') setLinks(linked.filter(({ id }) => id !== removing.id))
-        }}
-      >
-        {removing?.kind === 'shared' ? 'The shared metric itself stays.' : 'Its definition is lost. The events stay, so you can add it again.'}
-      </ConfirmDialog>
-    </section>
+    </div>
   )
 }

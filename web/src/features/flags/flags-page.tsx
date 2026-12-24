@@ -1,56 +1,90 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, linkOptions, useNavigate } from '@tanstack/react-router'
-import { Archive, Copy, Flag, MoreHorizontal, Pencil, Plus, Search, Trash2, Undo2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import {
+  Braces,
+  ChevronDown,
+  CirclePercent,
+  Crosshair,
+  Lock,
+  Plus,
+  Settings,
+  Shuffle,
+  TestTubeDiagonal,
+  UsersRound,
+} from 'lucide-react'
+import { type ReactNode, useEffect, useState } from 'react'
 
-import { useMutation } from '@/api/mutation'
-import { usePages } from '@/api/pages'
-import { useTeamId } from '@/app/session'
+import { type Page, request } from '@/api/request'
+import { useCurrentProject, useTeamId } from '@/app/session'
 import { Badge } from '@/components/badge'
 import { Button, IconButton, LinkButton } from '@/components/button'
-import { ConfirmDialog } from '@/components/dialog'
 import { Input } from '@/components/field'
-import { Menu, MenuItem, MenuLink } from '@/components/menu'
-import { PageHeader, Panel } from '@/components/page'
+import { Menu, MenuItem, MenuSeparator } from '@/components/menu'
+import { Panel } from '@/components/page'
+import { describeFilter } from '@/components/property-filter'
+import { useGroupTypes } from '@/components/property-filter/api'
+import { SceneHeader } from '@/components/scene'
 import { Select } from '@/components/select'
-import { EmptyState } from '@/components/states'
-import { Switch } from '@/components/switch'
 import { type Column, DataTable, type Sort } from '@/components/table'
+import { Tabs } from '@/components/tabs'
+import { useProjectTags } from '@/components/tag-editor'
 import { TimeAgo } from '@/components/time'
-import { toast } from '@/components/toast'
+import { Tooltip } from '@/components/tooltip'
+import { displayName } from '@/features/auth/api'
+import { History } from '@/features/discussion'
+import { membersQuery } from '@/features/settings/api'
+import { useListMemory } from '@/lib/list-memory'
+import { useShortcut } from '@/lib/shortcuts'
 import { useSettled } from '@/lib/use-settled'
 
-import { type FeatureFlag, type FlagChange, flagsKey, flagsPath, updateFlag } from './api'
-import { describeRollout, kindOf, variantsOf } from './model'
-import { type FlagsSearch, ORDERS } from './routes'
+import { type FeatureFlag, flagsKey, flagsPath, type FlagsQuery } from './api'
+import { FlagBulkBar } from './bulk'
+import { ActiveSwitch, useFlagActions } from './flag-actions'
+import { describeRollout, groupOf, TEMPLATES, variantsOf } from './model'
+import { PageCount, Pager } from './pager'
+import { PickMany } from './pick-many'
+import { ProjectsGrid } from './projects-grid'
+import { type FlagsSearch, type LIST_TABS, ORDERS } from './routes'
+import { FlagSettingsDialog } from './settings-dialog'
 
 const route = getRouteApi('/signed-in/project/$teamId/feature_flags')
 
-const ALL = 'all'
+const PAGE = 100
+const ALL = '\0'
+const TYPE_OPTIONS = [
+  { value: ALL, label: 'All' },
+  { value: 'boolean', label: 'Boolean' },
+  { value: 'multivariant', label: 'Multiple variants' },
+  { value: 'experiment', label: 'Experiment' },
+  { value: 'remote_config', label: 'Remote config' },
+] as const
 const STATE_OPTIONS = [
-  { value: ALL, label: 'All states' },
-  { value: 'on', label: 'On' },
-  { value: 'off', label: 'Off' },
-  { value: 'stale', label: 'Stale', description: 'On for over 30 days, with the same result for everybody' },
+  { value: ALL, label: 'All' },
+  { value: 'on', label: 'Enabled' },
+  { value: 'off', label: 'Disabled' },
+  { value: 'stale', label: 'Stale', description: 'Enabled for over 30 days, with the same result for everybody' },
   { value: 'archived', label: 'Archived' },
   { value: 'deleted', label: 'Deleted' },
 ] as const
-const TYPE_OPTIONS = [
-  { value: ALL, label: 'All types' },
-  { value: 'boolean', label: 'On or off' },
-  { value: 'multivariant', label: 'Variants' },
-  { value: 'experiment', label: 'Used by an experiment' },
-  { value: 'remote_config', label: 'Remote config' },
+const RUNTIME_OPTIONS = [
+  { value: ALL, label: 'Any' },
+  { value: 'all', label: 'All' },
+  { value: 'client', label: 'Client' },
+  { value: 'server', label: 'Server' },
 ] as const
+const RUNTIME_LABELS = { all: 'All', client: 'Client', server: 'Server' }
 
-const toQuery = ({ search, state, type, tag, order }: FlagsSearch) => ({
+const list = (values: readonly (string | number)[] | undefined) => (values === undefined ? undefined : JSON.stringify(values))
+const toQuery = ({ search, state, type, by, tags, without, runtime }: FlagsSearch): FlagsQuery => ({
   search,
   type,
-  order,
   active: state === 'on' ? 'true' : state === 'off' ? 'false' : state === 'stale' ? 'STALE' : undefined,
   archived: state === 'archived' ? true : undefined,
   deleted: state === 'deleted' ? true : undefined,
-  tags: tag === undefined ? undefined : JSON.stringify([tag]),
+  created_by_id: list(by),
+  tags: list(tags),
+  excluded_tags: list(without),
+  evaluation_runtime: runtime,
 })
 
 function toSort(order: FlagsSearch['order']): Sort {
@@ -59,56 +93,189 @@ function toSort(order: FlagsSearch['order']): Sort {
 }
 
 export function FlagsPage() {
+  const { tab = 'overview' } = route.useSearch()
   const teamId = useTeamId()
+  const navigate = route.useNavigate()
+  const goto = useNavigate()
+  const [hasSettings, setHasSettings] = useState(false)
+  useShortcut('mod+n', 'New feature flag', () => void goto({ to: '/project/$teamId/feature_flags/templates', params: { teamId } }), {
+    group: 'Feature flags',
+  })
+  return (
+    <>
+      <SceneHeader
+        name="Feature flags"
+        description="Use feature flags to safely deploy and roll back new features in an easy-to-manage way. Roll variants out to certain groups, a percentage of users, or everyone all at once."
+        actions={
+          <>
+            <IconButton label="Feature flag settings" icon={<Settings size={16} aria-hidden />} onClick={() => setHasSettings(true)} />
+            <NewFlag />
+          </>
+        }
+      />
+      <Tabs<(typeof LIST_TABS)[number]>
+        label="Feature flags"
+        value={tab}
+        onChange={(next) => void navigate({ search: (before) => ({ ...before, tab: next === 'overview' ? undefined : next }) })}
+        tabs={[
+          { value: 'overview', label: 'Overview', content: <Overview /> },
+          { value: 'projects', label: 'Projects', content: <ProjectsGrid /> },
+          { value: 'history', label: 'History', content: <History scope="FeatureFlag" /> },
+        ]}
+      />
+      {hasSettings && <FlagSettingsDialog onClose={() => setHasSettings(false)} />}
+    </>
+  )
+}
+
+const TEMPLATE_ICONS: Record<string, ReactNode> = {
+  simple: <CirclePercent size={16} aria-hidden />,
+  targeted: <Crosshair size={16} aria-hidden />,
+  multivariate: <Shuffle size={16} aria-hidden />,
+  'targeted-multivariate': <UsersRound size={16} aria-hidden />,
+  'remote-config': <Braces size={16} aria-hidden />,
+}
+export const templateIcon = (id: string) => TEMPLATE_ICONS[id]
+
+function Entry({ name, children }: { name: string; children: ReactNode }) {
+  return (
+    <span className="flex flex-col">
+      <strong className="font-medium">{name}</strong>
+      <span className="text-xs text-muted">{children}</span>
+    </span>
+  )
+}
+
+/** "New" leads to all templates, and its arrow lists them. */
+function NewFlag() {
+  const teamId = useTeamId()
+  const navigate = useNavigate()
+  const start = (template: string) =>
+    void navigate({ to: '/project/$teamId/feature_flags/new', params: { teamId }, search: { template } })
+  return (
+    <span className="flex">
+      <span className="[&>*]:rounded-r-none">
+        <LinkButton variant="primary" icon={<Plus size={14} aria-hidden />} to="/project/$teamId/feature_flags/templates" params={{ teamId }}>
+          New
+        </LinkButton>
+      </span>
+      <span className="border-l border-surface/40 [&>*]:rounded-l-none">
+        <Menu align="end" trigger={<IconButton variant="primary" label="New from a template" icon={<ChevronDown size={14} aria-hidden />} />}>
+          {TEMPLATES.filter(({ id }) => id !== 'remote-config').map(({ id, name, description }) => (
+            <MenuItem key={id} icon={templateIcon(id)} onSelect={() => start(id)}>
+              <Entry name={name}>{description}</Entry>
+            </MenuItem>
+          ))}
+          <MenuSeparator />
+          <MenuItem icon={templateIcon('remote-config')} onSelect={() => start('remote-config')}>
+            <Entry name="Remote config">Deliver configuration values to your app</Entry>
+          </MenuItem>
+          <MenuSeparator />
+          <MenuItem
+            icon={<TestTubeDiagonal size={16} aria-hidden />}
+            onSelect={() => void navigate({ to: '/project/$teamId/experiments/new', params: { teamId } })}
+          >
+            <Entry name="Experiment">Run A/B tests with statistical analysis</Entry>
+          </MenuItem>
+        </Menu>
+      </span>
+    </span>
+  )
+}
+
+const FILTERS = ['search', 'state', 'type', 'by', 'tags', 'without', 'runtime'] as const
+
+function Overview() {
+  const { team, organization } = useCurrentProject()
+  const teamId = team.id
+  const queryClient = useQueryClient()
   const search = route.useSearch()
   const navigate = route.useNavigate()
+  const page = Math.max(1, Math.floor(search.page ?? 1))
   const [text, setText] = useState(search.search ?? '')
   const settled = useSettled(text.trim())
+  const [selected, setSelected] = useState<Set<string>>(new Set())
   const setSearch = (next: FlagsSearch) =>
-    void navigate({ search: (before) => ({ ...before, ...next }), replace: true })
+    void navigate({ search: (before) => ({ ...before, page: undefined, ...next }), replace: true })
+  useListMemory({
+    key: 'flags',
+    search,
+    navigate: (next) => {
+      setText(next.search ?? '')
+      void navigate({ search: next, replace: true })
+    },
+    keep: [...FILTERS, 'order'],
+  })
   useEffect(() => {
-    void navigate({ search: (before) => ({ ...before, search: settled === '' ? undefined : settled }), replace: true })
+    const next = settled === '' ? undefined : settled
+    void navigate({
+      search: (before) => (before.search === next ? before : { ...before, search: next, page: undefined }),
+      replace: true,
+    })
   }, [settled, navigate])
 
   const query = toQuery(search)
-  const flags = usePages<FeatureFlag>([...flagsKey(teamId), 'list', query], flagsPath(teamId), query)
-  const isFiltered = Object.entries(search).some(([name, value]) => name !== 'order' && value !== undefined)
+  const all = { ...query, order: search.order, limit: PAGE, offset: (page - 1) * PAGE }
+  const flags = useQuery({
+    queryKey: [...flagsKey(teamId), 'list', all],
+    queryFn: ({ signal }) => request<Page<FeatureFlag>>('GET', flagsPath(teamId), { query: all, signal }),
+    placeholderData: keepPreviousData,
+  })
+  const count = flags.data?.count ?? 0
+  const isFiltered = FILTERS.some((name) => search[name] !== undefined)
+  const members = useQuery(membersQuery(organization.id))
+  const tags = useProjectTags(teamId)
+  const types = useGroupTypes(teamId)
+  const audienceOf = (index: number | null) => {
+    const type = types.data?.find((item) => item.group_type_index === index)
+    return index === null ? 'users' : (type?.name_plural ?? type?.group_type ?? 'groups').toLowerCase()
+  }
+  const actions = useFlagActions()
+  const tagOptions = (tags.data ?? []).map((tag) => ({ value: tag, label: tag }))
+  const clear = () => {
+    setText('')
+    setSearch(Object.fromEntries(FILTERS.map((name) => [name, undefined])))
+  }
 
+  // Those that nobody gets step back.
+  const cellStyle = (flag: FeatureFlag) => (flag.active ? undefined : { opacity: 0.6 })
   const columns: Column<FeatureFlag>[] = [
     {
       id: 'key',
-      header: 'Flag',
+      header: 'Key',
+      width: '40%',
       sortValue: (flag) => flag.key,
       cell: (flag) => (
         <span className="flex min-w-0 flex-col">
-          <span className="font-mono text-xs font-medium wrap-anywhere">{flag.key}</span>
-          {flag.name && <span className="line-clamp-1 text-xs text-muted">{flag.name}</span>}
+          <span className="flex items-center gap-1.5 font-medium wrap-anywhere">
+            {flag.key}
+            {!flag.can_edit && <Lock size={12} aria-label="You may not edit this flag" />}
+          </span>
+          {flag.name && <span className="line-clamp-2 text-xs font-normal text-muted">{flag.name}</span>}
         </span>
       ),
     },
-    { id: 'active', header: 'State', cell: (flag) => <ActiveSwitch flag={flag} /> },
-    {
-      id: 'rollout',
-      header: 'Released to',
-      belowOnPhone: true,
-      cell: (flag) =>
-        flag.broken ? <Badge tone="danger">Broken</Badge> : <span className="line-clamp-2">{describeRollout(flag)}</span>,
-    },
-    { id: 'type', header: 'Type', belowOnPhone: true, cell: (flag) => <FlagType flag={flag} /> },
+    { id: 'type', header: 'Type', belowOnPhone: true, width: '7.5rem', cell: (flag) => <FlagTypes flag={flag} /> },
     {
       id: 'tags',
       header: 'Tags',
       belowOnPhone: true,
       cell: (flag) => (
         <span className="flex flex-wrap gap-1">
-          {flag.tags.length === 0 && '–'}
           {flag.tags.map((tag) => (
-            <Button key={tag} size="sm" variant="ghost" onClick={() => setSearch({ tag })}>
-              {tag}
-            </Button>
+            <button key={tag} type="button" aria-label={`Only flags with the tag ${tag}`} onClick={() => setSearch({ tags: [tag] })}>
+              <Badge>{tag}</Badge>
+            </button>
           ))}
         </span>
       ),
+    },
+    {
+      id: 'created_by',
+      header: 'Created by',
+      belowOnPhone: true,
+      sortValue: (flag) => flag.created_by?.first_name,
+      cell: ({ created_by: user }) => (user ? user.first_name || user.email : null),
     },
     {
       id: 'created_at',
@@ -117,254 +284,194 @@ export function FlagsPage() {
       sortValue: (flag) => flag.created_at,
       cell: (flag) => <TimeAgo value={flag.created_at} />,
     },
-    { id: 'actions', header: 'Actions', hideHeader: true, align: 'right', cell: (flag) => <FlagMenu flag={flag} /> },
+    {
+      id: 'updated_at',
+      header: 'Last modified',
+      belowOnPhone: true,
+      sortValue: (flag) => flag.updated_at,
+      cell: (flag) => <TimeAgo value={flag.updated_at} />,
+    },
+    {
+      id: 'rollout',
+      header: 'Release conditions',
+      belowOnPhone: true,
+      width: '17.5rem',
+      cell: (flag) => <Rollout flag={flag} audienceOf={audienceOf} />,
+    },
+    {
+      id: 'active',
+      header: 'Status',
+      width: '6.25rem',
+      sortValue: (flag) => Number(flag.active),
+      cell: (flag) => <ActiveSwitch flag={flag} onAsk={() => actions.ask('state', flag)} />,
+    },
+    {
+      id: 'runtime',
+      header: 'Runtime',
+      belowOnPhone: true,
+      width: '6rem',
+      cell: (flag) => <Badge>{RUNTIME_LABELS[flag.evaluation_runtime]}</Badge>,
+    },
   ]
 
+  const filter = (name: string, control: ReactNode) => (
+    <span className="flex items-center gap-1.5">
+      <b aria-hidden className="text-xs font-semibold">
+        {name}
+      </b>
+      {control}
+    </span>
+  )
   return (
-    <>
-      <PageHeader
-        title="Feature flags"
-        description="Turn features on for some people, and off again without a release."
-        actions={<NewFlag />}
-      />
-      <Panel flush>
-        <div className="flex flex-wrap items-center gap-2 border-b border-line p-3" role="search">
-          <div className="min-w-48 flex-1">
-            <Input
-              type="search"
-              aria-label="Search flags"
-              placeholder="Search by key or description"
-              value={text}
-              onValueChange={setText}
-            />
-          </div>
-          <Select
-            inline
-            aria-label="State"
-            options={STATE_OPTIONS}
-            value={search.state ?? ALL}
-            onChange={(state) => setSearch({ state: state === ALL ? undefined : state })}
+    <div className="flex flex-col gap-3">
+      <div role="search" className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <div className="w-full max-w-80">
+          <Input
+            type="search"
+            aria-label="Search flags"
+            placeholder="Search for feature flags (or experiment keys)"
+            value={text}
+            onValueChange={setText}
           />
-          <Select
-            inline
-            aria-label="Type"
-            options={TYPE_OPTIONS}
-            value={search.type ?? ALL}
-            onChange={(type) => setSearch({ type: type === ALL ? undefined : type })}
-          />
-          {search.tag !== undefined && (
-            <Button size="sm" onClick={() => setSearch({ tag: undefined })}>
-              Tag: {search.tag} ×<span className="sr-only">Remove this filter</span>
-            </Button>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          {filter(
+            'Type',
+            <Select inline aria-label="Type" options={TYPE_OPTIONS} value={search.type ?? ALL} onChange={(type) => setSearch({ type: type === ALL ? undefined : type })} />,
+          )}
+          {filter(
+            'Status',
+            <Select inline aria-label="Status" options={STATE_OPTIONS} value={search.state ?? ALL} onChange={(state) => setSearch({ state: state === ALL ? undefined : state })} />,
+          )}
+          {filter(
+            'Created by',
+            <PickMany
+              label="Created by"
+              none="Any user"
+              options={(members.data ?? []).map(({ user, user_id }) => ({ value: user_id, label: displayName(user) }))}
+              values={search.by ?? []}
+              onChange={(by) => setSearch({ by: by.length === 0 ? undefined : by })}
+            />,
+          )}
+          {filter(
+            'Tags',
+            <PickMany label="Tags" none="Any tags" options={tagOptions} values={search.tags ?? []} onChange={(next) => setSearch({ tags: next.length === 0 ? undefined : next })} />,
+          )}
+          {filter(
+            'Exclude tags',
+            <PickMany label="Exclude tags" none="No tags" options={tagOptions} values={search.without ?? []} onChange={(next) => setSearch({ without: next.length === 0 ? undefined : next })} />,
+          )}
+          {filter(
+            'Runtime',
+            <Select inline aria-label="Runtime" options={RUNTIME_OPTIONS} value={search.runtime ?? ALL} onChange={(runtime) => setSearch({ runtime: runtime === ALL ? undefined : runtime })} />,
           )}
         </div>
+      </div>
+      <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
+        <PageCount page={page} size={PAGE} count={count} noun={['flag', 'flags']} />
+        <FlagBulkBar
+          selected={selected}
+          onSelect={setSelected}
+          keyOf={(id) => {
+            const pages = queryClient.getQueriesData<Page<FeatureFlag>>({ queryKey: [...flagsKey(teamId), 'list'] })
+            const found = pages.flatMap(([, data]) => data?.results ?? []).find((flag) => flag.id === id)
+            return found?.key ?? `Flag ${id}`
+          }}
+          query={query}
+          count={count}
+          pageSize={PAGE}
+          isArchive={search.state === 'archived'}
+        />
+      </div>
+      <Panel flush>
         <DataTable
           label="Feature flags"
-          columns={columns}
-          rows={flags.rows}
+          columns={columns.map((column) => ({ ...column, cellStyle }))}
+          rows={flags.data?.results}
           rowKey={(flag) => flag.id}
           rowLink={(flag) =>
-            linkOptions({ to: '/project/$teamId/feature_flags/$flagId', params: { teamId, flagId: String(flag.id) } })
+            linkOptions({
+              to: '/project/$teamId/feature_flags/$flagId',
+              params: { teamId, flagId: String(flag.id) },
+              search: {},
+            })
           }
+          rowMenu={actions.menu}
+          // Deleted ones are brought back one at a time.
+          {...(search.state !== 'deleted' && { selection: { selected, onChange: setSelected } })}
           error={flags.error}
-          onRetry={flags.refetch}
-          more={flags.more}
+          onRetry={() => void flags.refetch()}
           sort={toSort(search.order)}
           onSortChange={({ column, descending }) =>
             setSearch({ order: ORDERS.find((order) => order === `${descending ? '-' : ''}${column}`) })
           }
           empty={
-            isFiltered ? (
-              <EmptyState
-                icon={<Search size={20} aria-hidden />}
-                title="No flag fits"
-                action={
-                  <Button
-                    onClick={() => {
-                      setText('')
-                      setSearch({ search: undefined, state: undefined, type: undefined, tag: undefined })
-                    }}
-                  >
-                    Show all flags
+            <p className="px-4 py-6 text-muted">
+              {isFiltered ? (
+                <>
+                  No feature flags match your filters.{' '}
+                  <Button size="sm" onClick={clear}>
+                    Clear filters
                   </Button>
-                }
-              />
-            ) : (
-              <EmptyState icon={<Flag size={20} aria-hidden />} title="No feature flags yet">
-                A flag decides who sees a feature. Start with a few people, watch what happens, and then release it to
-                everybody.
-              </EmptyState>
-            )
+                </>
+              ) : (
+                'No feature flags yet. Create one to get started.'
+              )}
+            </p>
           }
         />
+        <Pager page={page} size={PAGE} count={count} noun={['flag', 'flags']} onChange={(next) => setSearch({ page: next === 1 ? undefined : next })} />
       </Panel>
-    </>
-  )
-}
-
-function NewFlag() {
-  return (
-    <LinkButton
-      variant="primary"
-      icon={<Plus size={14} aria-hidden />}
-      to="/project/$teamId/feature_flags/new"
-      params={{ teamId: useTeamId() }}
-    >
-      New flag
-    </LinkButton>
-  )
-}
-
-export function FlagType({ flag }: { flag: FeatureFlag }) {
-  const kind = kindOf(flag)
-  const label =
-    kind === 'config' ? 'Remote config' : kind === 'variants' ? `${variantsOf(flag.filters).length} variants` : 'On or off'
-  return (
-    <span className="flex flex-wrap items-center gap-1">
-      {label}
-      {flag.experiment_set_metadata.length > 0 && <Badge tone="info">Experiment</Badge>}
-      {flag.features.length > 0 && <Badge tone="info">Early access</Badge>}
-    </span>
-  )
-}
-
-/** Changes a flag and brings all lists and pages that show it up to date. */
-export function useFlagChange() {
-  const teamId = useTeamId()
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: ({ id, change }: { id: number; change: FlagChange }) => updateFlag(teamId, id, change),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: flagsKey(teamId) }),
-  })
-}
-
-/** Turning a flag off or on reaches everybody at once, so it is asked for first. */
-export function ActiveSwitch({ flag }: { flag: FeatureFlag }) {
-  const [asking, setAsking] = useState(false)
-  const change = useFlagChange()
-  if (flag.deleted) return <Badge>Deleted</Badge>
-  if (flag.archived) return <Badge>Archived</Badge>
-  const verb = flag.active ? 'Turn off' : 'Turn on'
-  return (
-    // Above the link of the row.
-    <div className="relative z-1 flex w-fit items-center gap-2">
-      <Switch
-        label={
-          <>
-            {flag.active ? 'On' : 'Off'}
-            <span className="sr-only">: {flag.key}</span>
-          </>
-        }
-        checked={flag.active}
-        disabled={!flag.can_edit}
-        onChange={() => {
-          change.reset()
-          setAsking(true)
-        }}
-      />
-      {flag.status === 'STALE' && <Badge tone="warning">Stale</Badge>}
-      <ConfirmDialog
-        open={asking}
-        onOpenChange={setAsking}
-        title={`${verb} ${flag.key}?`}
-        confirmLabel={verb}
-        pending={change.isPending}
-        error={change.error}
-        onConfirm={() =>
-          change.mutate(
-            { id: flag.id, change: { active: !flag.active } },
-            {
-              onSuccess: () => {
-                setAsking(false)
-                toast.success(`${flag.key} is ${flag.active ? 'off' : 'on'}`)
-              },
-            },
-          )
-        }
-      >
-        {flag.active
-          ? 'Nobody gets this feature any more, as soon as their app asks again.'
-          : `Released to: ${describeRollout(flag)}. They get it as soon as their app asks again.`}
-      </ConfirmDialog>
+      {actions.dialogs}
     </div>
   )
 }
 
-export function FlagMenu({ flag, onDeleted }: { flag: FeatureFlag; onDeleted?: () => void }) {
-  const teamId = useTeamId()
-  const navigate = useNavigate()
-  const change = useFlagChange()
-  const [deleting, setDeleting] = useState(false)
-  const quick = (next: FlagChange, done: string) =>
-    change.mutate(
-      { id: flag.id, change: next },
-      { onSuccess: () => toast.success(done), onError: (error) => toast.error('That did not work', error.message) },
-    )
-  const params = { teamId, flagId: String(flag.id) }
+export function FlagTypes({ flag }: { flag: FeatureFlag }) {
+  const labels = [
+    flag.is_remote_configuration && 'Remote config',
+    flag.experiment_set_metadata.length > 0 && 'Experiment',
+    variantsOf(flag.filters).length > 0 && 'Multiple variants',
+    flag.features.length > 0 && 'Early access',
+  ].filter((label) => label !== false)
   return (
-    <>
-      <Menu
-        align="end"
-        trigger={<IconButton label={`More for ${flag.key}`} size="sm" icon={<MoreHorizontal size={14} aria-hidden />} />}
-      >
-        {flag.deleted ? (
-          <MenuItem icon={<Undo2 size={14} aria-hidden />} onSelect={() => quick({ deleted: false }, 'Flag restored')}>
-            Restore
-          </MenuItem>
-        ) : (
-          <>
-            <MenuLink link={{ to: '/project/$teamId/feature_flags/$flagId/edit', params }} icon={<Pencil size={14} aria-hidden />}>
-              Edit
-            </MenuLink>
-            <MenuItem
-              icon={<Copy size={14} aria-hidden />}
-              onSelect={() =>
-                void navigate({ to: '/project/$teamId/feature_flags/new', params: { teamId }, search: { from: flag.id } })
-              }
-            >
-              Duplicate
-            </MenuItem>
-            <MenuItem
-              icon={<Archive size={14} aria-hidden />}
-              onSelect={() =>
-                flag.archived
-                  ? quick({ archived: false }, 'Flag is back in the list')
-                  : quick({ archived: true, active: false }, 'Flag archived and turned off')
-              }
-            >
-              {flag.archived ? 'Unarchive' : flag.active ? 'Turn off and archive' : 'Archive'}
-            </MenuItem>
-            <MenuItem danger icon={<Trash2 size={14} aria-hidden />} onSelect={() => setDeleting(true)}>
-              Delete
-            </MenuItem>
-          </>
-        )}
-      </Menu>
-      <ConfirmDialog
-        open={deleting}
-        onOpenChange={(open) => {
-          setDeleting(open)
-          change.reset()
-        }}
-        title={`Delete ${flag.key}?`}
-        confirmLabel="Delete flag"
-        pending={change.isPending}
-        error={change.error}
-        onConfirm={() =>
-          change.mutate(
-            { id: flag.id, change: { deleted: true } },
-            {
-              onSuccess: () => {
-                setDeleting(false)
-                toast.success('Flag deleted', 'You find it in the list under “Deleted”.')
-                onDeleted?.()
-              },
-            },
-          )
-        }
-      >
-        Apps that ask for it get no answer, which most of them take as “off”. You can restore it later.
-      </ConfirmDialog>
-    </>
+    <span className="flex flex-wrap gap-1">
+      {(labels.length > 0 ? labels : ['Boolean']).map((label) => (
+        <Badge key={label}>{label}</Badge>
+      ))}
+    </span>
+  )
+}
+
+function Rollout({ flag, audienceOf }: { flag: FeatureFlag; audienceOf: (index: number | null) => string }) {
+  if (flag.broken) return <Badge tone="danger">Cannot be read</Badge>
+  const text = describeRollout(flag, audienceOf)
+  const conditions = flag.filters?.groups ?? []
+  const [only] = conditions
+  const isOneGroup = conditions.length === 1 && only !== undefined && only.properties.length > 0 && only.rollout_percentage !== 0
+  const variants = variantsOf(flag.filters)
+  return (
+    <span className="flex flex-col items-start gap-1">
+      {isOneGroup ? (
+        <Tooltip content={audienceOf(groupOf(only, flag.filters?.aggregation_group_type_index ?? null))}>
+          <span className="line-clamp-2">
+            {only.rollout_percentage ?? 100}% of {only.properties.map(describeFilter).join(' and ')}
+          </span>
+        </Tooltip>
+      ) : text.startsWith('100% of') ? (
+        <Badge tone="info">{text}</Badge>
+      ) : (
+        <span className="line-clamp-2">{text}</span>
+      )}
+      {variants.length > 0 && (
+        <span className="flex flex-wrap gap-1">
+          {variants.map(({ key, rollout_percentage: share }) => (
+            <Badge key={key}>
+              {key}: {share}%
+            </Badge>
+          ))}
+        </span>
+      )}
+    </span>
   )
 }

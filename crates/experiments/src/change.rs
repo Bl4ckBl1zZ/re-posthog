@@ -20,6 +20,7 @@ use utoipa::ToSchema;
 
 use crate::holdouts::Holdout;
 use crate::merge::merge;
+use crate::messages::readers;
 use crate::metric::{Criteria, Metric, check_list, is_legacy};
 use crate::record::{
     Experiment, ExperimentView, State, baseline, cannot_freeze, is_frozen, show, variant_keys,
@@ -111,6 +112,8 @@ pub struct ExperimentChange {
     pub archived: Option<bool>,
     pub deleted: Option<bool>,
     pub tags: Option<Vec<String>>,
+    /// People who get a mail when a metric becomes significant.
+    pub notify_user_ids: Option<Vec<i64>>,
     /// Allows metrics on events that this project has not received yet.
     pub allow_unknown_events: bool,
     /// The version that was edited. If somebody changed the experiment since, both
@@ -463,7 +466,9 @@ impl<'a> Work<'a> {
              primary_metrics_ordered_uuids = $12, secondary_metrics_ordered_uuids = $13, \
              stats_config = $14, scheduling_config = $15, only_count_matured_users = $16, \
              start_date = $17, end_date = $18, conclusion = $19, conclusion_comment = $20, \
-             archived = $21, flag_archived_too = $22, tags = $23, \
+             archived = $21, flag_archived_too = $22, tags = $23, notify_user_ids = $25, \
+             told_significant = CASE WHEN $17::timestamptz IS NULL THEN '{}' \
+                ELSE told_significant END, \
              deleted_at = CASE WHEN $24 THEN coalesce(deleted_at, now()) END, \
              version = version + 1, updated_at = now() WHERE team_id = $1 AND id = $2",
         )
@@ -491,6 +496,7 @@ impl<'a> Work<'a> {
         .bind(next.flag_archived_too)
         .bind(&next.tags)
         .bind(next.deleted)
+        .bind(&next.notify_user_ids)
         .execute(&mut *self.db)
         .await?;
         Ok(())
@@ -688,6 +694,19 @@ impl<'a> Work<'a> {
         if let Some(tags) = &change.tags {
             next.tags = self::tags(tags)?;
         }
+        if let Some(users) = &change.notify_user_ids {
+            let mut users = users.clone();
+            users.sort_unstable();
+            users.dedup();
+            let known = &next.notify_user_ids;
+            let new: Vec<i64> = users.iter().filter(|id| !known.contains(id)).copied().collect();
+            let readers = readers(&self.context.postgres, self.team.id, &new).await?;
+            if users.len() > 50 || readers.len() != new.len() {
+                let detail = "Choose at most 50 people who can see the project.";
+                return Err(ApiError::invalid("notify_user_ids", detail));
+            }
+            next.notify_user_ids = users;
+        }
         Ok(())
     }
 
@@ -852,6 +871,7 @@ impl<'a> Work<'a> {
             created_at: now,
             updated_at: now,
             deleted: false,
+            notify_user_ids: vec![],
             created_by: None,
         };
         if next.end_date.is_some() && start_date.is_none() {
@@ -872,6 +892,25 @@ impl<'a> Work<'a> {
             let default = self.team.settings["default_experiment_stats_method"].as_str();
             let method = default.filter(|method| *method == "frequentist");
             next.stats_config["method"] = method.unwrap_or("bayesian").into();
+        }
+        let level = &self.team.settings["default_experiment_confidence_level"];
+        let level = level.as_f64().or_else(|| level.as_str()?.parse().ok());
+        if let Some(level) = level.filter(|level| (0.5..1.0).contains(level)) {
+            // Without the last digits that subtracting leaves.
+            let alpha = ((1.0 - level) * 1e6).round() / 1e6;
+            for (method, name, value) in [
+                ("bayesian", "ci_level", level),
+                ("frequentist", "alpha", alpha),
+            ] {
+                let own = &next.stats_config[method];
+                if own.is_null() || own.is_object() && own[name].is_null() {
+                    next.stats_config[method][name] = value.into();
+                }
+            }
+        }
+        if change.only_count_matured_users.is_none() {
+            let default = &self.team.settings["default_only_count_matured_users"];
+            next.only_count_matured_users = default == true;
         }
         let holdout = self.holdout(next.holdout_id).await?;
         let is_draft = start_date.is_none();

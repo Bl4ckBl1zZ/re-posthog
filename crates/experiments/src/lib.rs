@@ -11,6 +11,7 @@ mod history;
 mod holdouts;
 mod http;
 mod merge;
+mod messages;
 mod metric;
 mod planning;
 mod query;

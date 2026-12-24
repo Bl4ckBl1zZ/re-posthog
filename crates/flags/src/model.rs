@@ -91,6 +91,11 @@ impl Condition {
     pub fn rollout(&self) -> f64 {
         self.rollout_percentage.unwrap_or(100.0)
     }
+
+    /// To ask only what its filters say.
+    pub fn rollout_to_all(&mut self) {
+        self.rollout_percentage = Some(100.0);
+    }
 }
 
 /// Which version of the format a document of a flag says it has.

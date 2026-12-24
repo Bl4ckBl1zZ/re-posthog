@@ -30,7 +30,7 @@ pub const COLUMNS: &str = concat!(
     "metrics_secondary, primary_metrics_ordered_uuids, secondary_metrics_ordered_uuids, ",
     "stats_config, scheduling_config, only_count_matured_users, start_date, end_date, ",
     "conclusion, conclusion_comment, archived, flag_archived_too, tags, version, created_at, ",
-    "updated_at, deleted_at IS NOT NULL AS deleted, ",
+    "updated_at, deleted_at IS NOT NULL AS deleted, notify_user_ids, ",
     user_json!("experiments.created_by")
 );
 
@@ -64,6 +64,8 @@ pub struct Experiment {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub deleted: bool,
+    /// Who gets a mail when a metric becomes significant.
+    pub notify_user_ids: Vec<i64>,
     pub created_by: Option<Value>,
 }
 
@@ -122,6 +124,7 @@ impl Experiment {
             "archived": self.archived,
             "deleted": self.deleted,
             "tags": self.tags,
+            "notify_user_ids": self.notify_user_ids,
         });
         match fields {
             Value::Object(fields) => fields,
@@ -254,6 +257,8 @@ pub struct ExperimentView {
     /// Has metrics of a kind that PostHog had first. They give no results.
     pub is_legacy: bool,
     pub can_freeze_exposure: bool,
+    /// Who gets a mail when a metric becomes significant.
+    pub notify_user_ids: Vec<i64>,
     pub user_access_level: String,
 }
 
@@ -346,6 +351,7 @@ pub async fn show(
             is_legacy,
             can_freeze_exposure: status == "running"
                 && cannot_freeze(one.holdout_id, flag).is_none(),
+            notify_user_ids: one.notify_user_ids,
             user_access_level: "editor".into(),
         });
     }

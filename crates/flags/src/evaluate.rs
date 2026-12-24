@@ -329,18 +329,56 @@ pub fn evaluate(
     stored: &Stored,
     settings: Settings,
 ) -> Evaluation {
-    let evaluator = Evaluator {
-        definitions,
-        subject,
-        needs,
-        stored,
-        settings,
-        has_group_context: subject.has_group_context(),
-        results: HashMap::new(),
-        failed: HashSet::new(),
-        cohorts: HashMap::new().into(),
-    };
-    evaluator.run(selection)
+    Evaluator::new(definitions, subject, needs, stored, settings).run(selection)
+}
+
+/// What one condition says, for the page that tests a flag. SDKs never get this.
+#[derive(Debug, Clone)]
+pub struct Explained {
+    /// `condition_match`, `out_of_rollout_bound`, `no_condition_match`, `no_group_type`, or
+    /// that it is not known.
+    pub code: &'static str,
+    /// For each property filter, whether it matches. None: it cannot be evaluated.
+    pub filters: Vec<Option<bool>>,
+}
+
+/// Asks each condition of a flag by itself, after the flags it depends on are evaluated. The
+/// first one that matches decides, which [`evaluate`] tells.
+pub fn explain(
+    definitions: &Definitions,
+    selection: &Selection,
+    subject: &Subject,
+    needs: &Needs,
+    stored: &Stored,
+    settings: Settings,
+    index: usize,
+) -> Vec<Explained> {
+    let mut evaluator = Evaluator::new(definitions, subject, needs, stored, settings);
+    evaluator.run(selection);
+    let flag = &definitions.flags[index];
+    let explained = flag.filters.groups.iter().map(|condition| {
+        let aggregation = flag.aggregation(condition);
+        let lacks_group = aggregation.is_some_and(|group| evaluator.group_key(group).is_none());
+        let filters = condition.properties.iter().map(|filter| {
+            // The filter alone, for everybody.
+            let mut alone = condition.clone();
+            alone.properties = vec![filter.clone()];
+            alone.rollout_to_all();
+            let (reason, _) = evaluator.condition(flag, &alone, aggregation).ok()?;
+            Some(reason == Reason::ConditionMatch)
+        });
+        let filters = match lacks_group {
+            true => vec![None; condition.properties.len()],
+            false => filters.collect(),
+        };
+        let code = match evaluator.condition(flag, condition, aggregation) {
+            _ if lacks_group => Outcome::new(Reason::NoGroupType, None).code,
+            Ok((reason, _)) => Outcome::new(reason, None).code,
+            Err(failure) => Outcome::failed(&failure).code,
+        };
+        Explained { code, filters }
+    });
+    explained.collect()
 }
 
 struct Evaluator<'a> {
@@ -369,7 +407,27 @@ enum FlagValue<'a> {
 type Provisional = Option<Option<String>>;
 
 impl<'a> Evaluator<'a> {
-    fn run(mut self, selection: &Selection) -> Evaluation {
+    fn new(
+        definitions: &'a Definitions,
+        subject: &'a Subject,
+        needs: &'a Needs,
+        stored: &'a Stored,
+        settings: Settings,
+    ) -> Self {
+        Self {
+            definitions,
+            subject,
+            needs,
+            stored,
+            settings,
+            has_group_context: subject.has_group_context(),
+            results: HashMap::new(),
+            failed: HashSet::new(),
+            cohorts: HashMap::new().into(),
+        }
+    }
+
+    fn run(&mut self, selection: &Selection) -> Evaluation {
         let mut evaluation = Evaluation {
             errors: self.definitions.unreadable
                 || self.stored.properties_failed

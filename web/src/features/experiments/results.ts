@@ -1,4 +1,6 @@
-import type { ComparedVariant, Metric, VariantResult } from './api'
+import { formatValue } from '@/charts/core/format'
+
+import type { ComparedVariant, Metric, ValueFormat, VariantResult } from './api'
 
 /** Metrics whose value is a share of people. */
 export const isShare = (metric: Metric) =>
@@ -21,8 +23,12 @@ const number = new Intl.NumberFormat('en', { maximumFractionDigits: 3 })
 const signed = new Intl.NumberFormat('en', { style: 'percent', maximumFractionDigits: 1, signDisplay: 'exceptZero' })
 const signedNumber = new Intl.NumberFormat('en', { maximumFractionDigits: 3, signDisplay: 'exceptZero' })
 
-export const formatMetric = (metric: Metric, value: number | null) =>
-  value === null ? '–' : (isShare(metric) ? percent : number).format(value)
+export const formatAs = (kind: ValueFormat, value: number) => formatValue(value, { kind })
+export function formatMetric(metric: Metric, value: number | null): string {
+  if (value === null) return '–'
+  if (isShare(metric)) return percent.format(value)
+  return metric.value_format ? formatAs(metric.value_format.type, value) : number.format(value)
+}
 export const formatChange = (value: number, relative: boolean) => (relative ? signed : signedNumber).format(value)
 export const formatChance = (value: number) =>
   value > 0.999 ? '> 99.9%' : value < 0.001 ? '< 0.1%' : percent.format(value)

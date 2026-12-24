@@ -59,6 +59,9 @@ pub struct EarlyAccessFeature {
     #[schema(value_type = Option<Object>)]
     created_by: Option<Value>,
     created_at: DateTime<Utc>,
+    /// Who looks after it: `type`, which is `user`, and `id`.
+    #[schema(value_type = Option<Object>)]
+    assignee: Option<Value>,
 }
 
 /// What is absent stays as it is.
@@ -76,6 +79,58 @@ pub struct EarlyAccessFeatureInput {
     feature_flag_id: Option<i64>,
     /// With a change to `general-availability`: everybody gets the feature.
     rollout_to_all: bool,
+    /// `type`, which is `user`, and `id`. Null takes it away. Absent, it stays.
+    #[serde(deserialize_with = "given")]
+    #[schema(value_type = Option<Object>)]
+    assignee: Option<Option<Assignee>>,
+}
+
+/// Only people can be assigned.
+#[derive(Debug, Clone, Deserialize)]
+struct Assignee {
+    r#type: String,
+    id: i64,
+}
+
+/// Tells null, which clears a field, from a field that is absent.
+fn given<'de, D, T>(from: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(from).map(Some)
+}
+
+/// Sets who looks after a feature. It must be somebody who can see the project.
+async fn assign(
+    connection: &mut PgConnection,
+    team: &Team,
+    feature: Uuid,
+    assignee: Option<Assignee>,
+) -> Result<(), ApiError> {
+    if let Some(assignee) = &assignee {
+        let can_see = "SELECT EXISTS (SELECT FROM teams t JOIN projects p ON p.id = t.project_id \
+             JOIN organization_members m ON m.organization_id = p.organization_id \
+             JOIN users u ON u.id = m.user_id WHERE t.id = $1 AND u.id = $2 AND u.is_active \
+             AND (NOT p.is_private OR m.level >= 8 OR EXISTS (SELECT FROM project_members pm \
+                WHERE pm.project_id = p.id AND pm.user_id = u.id)))";
+        let can_see: bool = sqlx::query_scalar(can_see)
+            .bind(team.id)
+            .bind(assignee.id)
+            .fetch_one(&mut *connection)
+            .await?;
+        if assignee.r#type != "user" || !can_see {
+            let detail = "This person cannot see the project.";
+            return Err(ApiError::invalid("assignee", detail));
+        }
+    }
+    sqlx::query("UPDATE early_access_features SET assignee_id = $3 WHERE team_id = $1 AND id = $2")
+        .bind(team.id)
+        .bind(feature)
+        .bind(assignee.map(|assignee| assignee.id))
+        .execute(connection)
+        .await?;
+    Ok(())
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -95,7 +150,9 @@ macro_rules! select {
             "'name', f.name, 'active', f.active) FROM feature_flags f WHERE f.id = e.flag_id) ",
             "AS feature_flag, ",
             user_json!("e.created_by"),
-            " AS created_by FROM early_access_features e WHERE ",
+            " AS created_by, CASE WHEN e.assignee_id IS NOT NULL THEN ",
+            "jsonb_build_object('type', 'user', 'id', e.assignee_id) END AS assignee ",
+            "FROM early_access_features e WHERE ",
             $rest
         )
     };
@@ -366,6 +423,9 @@ pub async fn create(
     .bind(user)
     .fetch_one(&mut *db)
     .await?;
+    if let Some(assignee) = input.assignee {
+        assign(db, team, id, assignee).await?;
+    }
     log(db, team, user, "created", id, &name).await?;
     let created = find(db, team.id, id).await?;
     transaction.commit().await?;
@@ -394,6 +454,11 @@ pub async fn update(
     let mut transaction = context.postgres.begin().await?;
     let db = &mut *transaction;
     let before = find(db, team.id, id).await?;
+    let leaves = input.stage.as_deref().is_some_and(|stage| stage != before.stage);
+    if before.stage == "general-availability" && leaves {
+        let detail = "A feature that is generally available stays so.";
+        return Err(ApiError::invalid("stage", detail));
+    }
     let stage = input
         .stage
         .as_deref()
@@ -435,6 +500,9 @@ pub async fn update(
     .bind(input.payload.map(Value::Object))
     .execute(&mut *db)
     .await?;
+    if let Some(assignee) = input.assignee {
+        assign(db, team, id, assignee).await?;
+    }
     let after = find(db, team.id, id).await?;
     log(db, team, user, "updated", id, &after.name).await?;
     transaction.commit().await?;
@@ -442,7 +510,7 @@ pub async fn update(
     Ok(Json(after))
 }
 
-/// Deletes an early access feature. Its flag stays, without those who joined.
+/// Deletes an early access feature. Its flag stays, without those who joined. It can be restored.
 #[utoipa::path(delete, path = "/api/projects/{team_id}/early_access_feature/{id}",
     operation_id = "deleteEarlyAccessFeature", tag = TAG,
     params(("team_id" = i64, Path), ("id" = Uuid, Path)),
@@ -462,6 +530,13 @@ pub async fn delete(
     let mut transaction = context.postgres.begin().await?;
     let db = &mut *transaction;
     let feature = find(db, team.id, id).await?;
+    let kept = "INSERT INTO early_access_features_deleted (id, team_id, feature, enrolled) \
+                SELECT e.id, e.team_id, to_jsonb(e), \
+                    coalesce(f.filters->'feature_enrollment' = 'true'::jsonb, false) \
+                FROM early_access_features e LEFT JOIN feature_flags f ON f.id = e.flag_id \
+                WHERE e.team_id = $1 AND e.id = $2";
+    let kept = sqlx::query(kept).bind(team.id).bind(id);
+    kept.execute(&mut *db).await?;
     let deleted = "DELETE FROM early_access_features WHERE team_id = $1 AND id = $2";
     let deleted = sqlx::query(deleted).bind(team.id).bind(id);
     deleted.execute(&mut *db).await?;
@@ -472,6 +547,69 @@ pub async fn delete(
     transaction.commit().await?;
     store().changed(team.id);
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Brings back a deleted early access feature, and lets those who joined have it again.
+#[utoipa::path(post, path = "/api/projects/{team_id}/early_access_feature/{id}/restore",
+    operation_id = "restoreEarlyAccessFeature", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = Uuid, Path)),
+    responses((status = 200, body = EarlyAccessFeature)))]
+pub async fn restore(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<EarlyAccessFeature>, ApiError> {
+    let auth = &context.auth;
+    let access = auth
+        .team(&headers, TeamId(team), Scope::write(SCOPE))
+        .await?;
+    auth.team(&headers, TeamId(team), Scope::write(FLAG_SCOPE))
+        .await?;
+    let (team, user) = (&access.team, access.user_id);
+    let mut transaction = context.postgres.begin().await?;
+    let db = &mut *transaction;
+    let kept: Option<(Value, bool)> = sqlx::query_as(
+        "DELETE FROM early_access_features_deleted WHERE team_id = $1 AND id = $2 \
+         RETURNING feature, enrolled",
+    )
+    .bind(team.id)
+    .bind(id)
+    .fetch_optional(&mut *db)
+    .await?;
+    let (feature, enrolled) = kept.ok_or(ApiError::NotFound)?;
+    let flag = feature["flag_id"].as_i64();
+    if let Some(flag) = flag {
+        let refused = |detail: &str| Err(ApiError::invalid("feature_flag_id", detail));
+        match edit::lock_flag(db, team, flag).await {
+            Ok(flag) if flag.deleted => {
+                return refused("The feature flag of this feature is deleted. Restore it first.");
+            }
+            Ok(flag) if !flag.features.is_empty() => {
+                return refused("Its feature flag belongs to another early access feature now.");
+            }
+            Ok(_) => {}
+            Err(ApiError::NotFound) => return refused("Its feature flag is gone."),
+            Err(error) => return Err(error),
+        }
+    }
+    // Whoever made it or looked after it may be gone by now.
+    sqlx::query(
+        "INSERT INTO early_access_features SELECT f.* FROM jsonb_populate_record( \
+         NULL::early_access_features, $1 || jsonb_build_object( \
+         'created_by', (SELECT id FROM users WHERE id = ($1->>'created_by')::bigint), \
+         'assignee_id', (SELECT id FROM users WHERE id = ($1->>'assignee_id')::bigint))) f",
+    )
+    .bind(&feature)
+    .execute(&mut *db)
+    .await?;
+    if let Some(flag) = flag.filter(|_| enrolled) {
+        edit::update(db, &context, team, user, flag, enrollment(Some(true))).await?;
+    }
+    let restored = find(db, team.id, id).await?;
+    log(db, team, user, "restored", id, &restored.name).await?;
+    transaction.commit().await?;
+    store().changed(team.id);
+    Ok(Json(restored))
 }
 
 /// What SDKs show to those who can join.

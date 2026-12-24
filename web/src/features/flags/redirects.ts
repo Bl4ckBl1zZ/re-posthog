@@ -1,3 +1,4 @@
 import type { Redirect } from '@/app/redirects'
 
-export const redirects: readonly Redirect[] = [['early_access_features/:id', 'early_access_features']]
+/** Flags and early access features have PostHog's addresses. */
+export const redirects: readonly Redirect[] = []

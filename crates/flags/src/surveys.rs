@@ -223,7 +223,8 @@ pub async fn page(context: &Context, id: Uuid) -> Result<Option<Arc<Page>>, ApiE
         let permit = tokio::time::timeout(Duration::from_secs(2), READS.acquire()).await;
         let busy = || ApiError::Unavailable("Too many requests at once.".into());
         let _permit = permit.map_err(|_| busy())?.map_err(|_| busy())?;
-        const FIND: &str = find!("WHERE s.id = $1 AND s.type = 'external_survey'");
+        const FIND: &str =
+            find!("WHERE s.id = $1 AND s.type = 'external_survey' AND s.deleted_at IS NULL");
         let row: Option<Row> = sqlx::query_as(FIND)
             .bind(id)
             .fetch_optional(&context.postgres)

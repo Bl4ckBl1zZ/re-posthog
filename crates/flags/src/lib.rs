@@ -1,6 +1,8 @@
 //! Feature flag evaluation and remote config.
 
+mod across;
 pub mod api;
+mod bulk;
 mod config;
 mod dates;
 mod early;
@@ -24,6 +26,7 @@ mod suppression;
 pub mod surveys;
 #[doc(hidden)]
 pub mod turns;
+mod versions;
 
 use std::sync::Arc;
 

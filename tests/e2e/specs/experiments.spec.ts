@@ -23,14 +23,23 @@ test("an experiment from the draft to the variant for everybody", async ({ page,
   const { token } = data.team;
   const api = baseURL ?? "";
   await page.goto(`/project/${data.team.id}/experiments/new`);
-  await page.getByLabel("Name").fill("Buy button");
-  await expect(page.getByLabel("Key of the feature flag")).toHaveValue(KEY);
-  await page.getByRole("button", { name: "Create draft" }).click();
+  await page.getByRole("textbox", { name: "Name" }).fill("Buy button");
+  await expect(page.getByLabel("Feature flag key")).toHaveValue(KEY);
+  await shot("experiment-new-about");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("region", { name: "Traffic preview" })).toBeVisible();
+  await shot("experiment-new-variants");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("heading", { name: "How to measure impact?" })).toBeVisible();
+  await shot("experiment-new-analytics");
+  // What was typed survives a reload.
+  await page.reload();
+  await page.getByRole("button", { name: "Save as draft" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Buy button" })).toBeVisible();
 
-  await page.getByRole("button", { name: "Add to goal metrics" }).click();
-  await page.getByRole("menuitem", { name: "New metric" }).click();
-  const dialog = page.getByRole("dialog", { name: "New metric" });
+  await page.getByRole("button", { name: "Add primary metric" }).click();
+  await page.getByRole("menuitem", { name: "Single-use metric" }).click();
+  const dialog = page.getByRole("dialog", { name: "Create new primary metric" });
   await dialog.getByRole("textbox", { name: "Name" }).fill("Paid orders");
   await dialog.getByRole("combobox", { name: /^Event/ }).click();
   // No event has this name yet.
@@ -39,7 +48,6 @@ test("an experiment from the draft to the variant for everybody", async ({ page,
   await dialog.getByRole("button", { name: "Save metric" }).click();
   await expect(dialog).toHaveCount(0);
   await page.getByRole("button", { name: "Launch" }).click();
-  await page.getByRole("alertdialog").getByRole("button", { name: "Launch experiment" }).click();
   await expect(page.getByText("Running", { exact: true })).toBeVisible();
   await shot("experiment-empty");
 
@@ -86,7 +94,8 @@ test("an experiment from the draft to the variant for everybody", async ({ page,
     .poll(async () => (await data.api.events(data.team)).filter(({ event }) => event === "order paid").length, { timeout: 30_000 })
     .toBe(total);
 
-  await page.getByRole("region", { name: "Paid orders" }).getByRole("button", { name: "Refresh" }).click();
+  // All results of the page at once.
+  await page.getByRole("region", { name: "About this experiment" }).getByRole("button", { name: /^Refresh/ }).click();
   const results = page.getByRole("table", { name: "Results of Paid orders" });
   const share = (variant: keyof typeof people) =>
     new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 2 }).format(paid[variant] / people[variant].length);
@@ -96,10 +105,12 @@ test("an experiment from the draft to the variant for everybody", async ({ page,
     await expect(row).toContainText(share(variant));
   }
   await expect(results.getByText("Better")).toBeVisible();
-  const exposures = page.locator("section").filter({ has: page.getByRole("heading", { name: "Exposures", exact: true }) });
-  await exposures.getByRole("button", { name: "Refresh" }).click();
+  const table = page.getByRole("table", { name: "Primary metrics", exact: true });
+  await expect(table.getByRole("row", { name: /test/ })).toContainText(share("test"));
+  await page.getByRole("button", { name: /^Exposures/ }).click();
+  const exposures = page.getByRole("table", { name: "Total exposures" });
   for (const variant of ["control", "test"] as const) {
-    await expect(exposures.getByRole("listitem").filter({ hasText: variant }).first()).toContainText(String(people[variant].length));
+    await expect(exposures.getByRole("row", { name: new RegExp(`^${variant}`) })).toContainText(String(people[variant].length));
   }
   await shot("experiment-results");
 
@@ -109,12 +120,18 @@ test("an experiment from the draft to the variant for everybody", async ({ page,
   };
   const [someone = ""] = people.control.filter((person) => person.startsWith("shopper-"));
   expect(await answerFor(someone)).toMatchObject({ enabled: true, variant: "control" });
-  await page.getByRole("button", { name: "Ship a variant" }).click();
-  const ship = page.getByRole("dialog", { name: "Ship a variant" });
-  await ship.getByRole("combobox", { name: "Conclusion" }).click();
-  await page.getByRole("option", { name: "Won" }).click();
-  await ship.getByRole("button", { name: "Ship variant" }).click();
-  await expect(page.getByText("Ended", { exact: true }).first()).toBeVisible();
+  for (const tab of ["Settings", "Code", "Variants", "Recordings", "User feedback", "History"]) {
+    await page.getByRole("tab", { name: tab, exact: true }).click();
+    await shot(`experiment-${tab.toLowerCase().replace(" ", "-")}`);
+  }
+  await page.getByRole("button", { name: "End experiment" }).click();
+  const end = page.getByRole("dialog", { name: "End experiment" });
+  await end.getByRole("combobox", { name: "Variant to keep (optional)" }).click();
+  await page.getByRole("option", { name: "test", exact: true }).click();
+  await end.getByRole("combobox", { name: "Conclusion" }).click();
+  await page.getByRole("option", { name: /^Won/ }).click();
+  await end.getByRole("button", { name: "End experiment" }).click();
+  await expect(page.getByText("Complete", { exact: true }).first()).toBeVisible();
   await expect.poll(async () => (await answerFor(someone)).variant, { timeout: 10_000 }).toBe("test");
   expect(await answerFor("somebody new")).toMatchObject({ enabled: true, variant: "test" });
   await shot("experiment-shipped");

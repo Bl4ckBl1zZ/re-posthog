@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::messages;
 use crate::metric::{CONVERTED_FROM, is_legacy, with_link};
 use crate::results::{Subject, metric};
 
@@ -218,7 +219,33 @@ impl Daily {
                 }
             }
         }
+        Self::tell(context, &subject, whole).await?;
         failed.map_or(Ok(()), Err)
+    }
+
+    /// Messages about the day that was just stored, or that waits since an earlier turn.
+    async fn tell(context: &Context, subject: &Subject, day: NaiveDate) -> Result<(), ApiError> {
+        if subject.experiment.notify_user_ids.is_empty() {
+            return Ok(());
+        }
+        let mut results = Vec::new();
+        for (id, definition) in subject.metrics(&context.postgres).await? {
+            let result: Option<Option<Value>> = sqlx::query_scalar(
+                "SELECT result FROM experiment_results WHERE experiment_id = $1 \
+                 AND metric_uuid = $2 AND fingerprint = $3 AND day = $4",
+            )
+            .bind(subject.experiment.id)
+            .bind(&id)
+            .bind(subject.fingerprint(&definition))
+            .bind(day)
+            .fetch_optional(&context.postgres)
+            .await?;
+            if let Some(result) = result.flatten() {
+                let name = definition["name"].as_str().filter(|name| !name.is_empty());
+                results.push((id, name.unwrap_or("A metric").to_owned(), result));
+            }
+        }
+        messages::tell(context, subject, &results).await
     }
 }
 
