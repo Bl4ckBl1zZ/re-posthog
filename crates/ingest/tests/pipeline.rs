@@ -9,11 +9,11 @@ use std::sync::atomic::{
     AtomicUsize,
     Ordering::{Relaxed, SeqCst},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use app_core::event::CapturedEvent;
 use app_core::log::{DurableLog, Start, Stream};
-use app_ingest::Options;
+use app_ingest::{Consumer, Options};
 use futures::StreamExt;
 use rand::seq::SliceRandom;
 use serde_json::{Value, json};
@@ -350,6 +350,121 @@ async fn a_batch_can_need_several_inserts() {
     points
         .for_each_concurrent(6, |point| one(Some(point)))
         .await;
+}
+
+/// Each event has a copy of its person. Without a limit, many events of one large person make
+/// everybody wait until gigabytes of copies are stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_events_of_a_large_person_take_little_room() {
+    let one = async |point: Option<usize>| {
+        let world = world(|_| {}).await;
+        let large = json!({"$set": {"large": "x".repeat(50_000), "plan": "pro", "last": 0}});
+        let mut events = vec![event(&world.team, "e", "user", 0, &large)];
+        events.extend((1..300).map(|n| {
+            let set = json!({"$set": {"last": n}});
+            event(&world.team, "e", "user", n, &set)
+        }));
+        events.extend((300..305).map(|n| event(&world.other, "e", "user", n, &json!({}))));
+        append(&*world.context.log, &events).await;
+        let options = Options {
+            insert_bytes: 500_000,
+            person_bytes: 1_000_000,
+            ..fast()
+        };
+        if let Some(point) = point {
+            drain_until_crash(&world.context, options.clone(), point).await;
+        }
+        drain(&world.context, options).await;
+        let rows = stored(&world.context, &world.team).await;
+        assert_eq!(rows.len(), 300);
+        for (n, row) in rows.iter().enumerate() {
+            let shown: Value = serde_json::from_str(&row.person_properties).unwrap();
+            assert_eq!((&shown["last"], &shown["plan"]), (&json!(n), &json!("pro")));
+            assert_eq!(shown["large"].is_string(), n < 20, "event {n}");
+        }
+        assert_eq!(stored(&world.context, &world.other).await.len(), 5);
+        // The person itself has everything.
+        let person = world.context.persons.person(world.team.id, "user").await;
+        let properties = person.unwrap().unwrap().properties;
+        assert_eq!(properties["last"], 299);
+        assert_eq!(properties["large"].as_str().unwrap().len(), 50_000);
+    };
+    one(None).await;
+    let points = futures::stream::iter((3..60).step_by(3));
+    points
+        .for_each_concurrent(6, |point| one(Some(point)))
+        .await;
+}
+
+/// As failed logins that all have one distinct id: 120 events a second beside a few others, with
+/// the times of a real server.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_of_events_of_one_person_holds_nobody_up() {
+    let world = world(|_| {}).await;
+    let context = world.context.clone();
+    let consumer = tokio::spawn(async move {
+        let mut consumer = Consumer::open(context, Options::default()).await;
+        consumer.run().await;
+    });
+    let person = json!({"$set": {"text": "x".repeat(20_000)}});
+    append(
+        &*world.context.log,
+        &[event(&world.team, "start", "login", 0, &person)],
+    )
+    .await;
+    // Twelve seconds, so more than two batches.
+    let (parts, each) = (120_u32, 12_u32);
+    let mut sent = vec![];
+    let mut waited = vec![];
+    let mut ticks = tokio::time::interval(Duration::from_millis(100));
+    for part in 0..parts {
+        ticks.tick().await;
+        let events = (1..=each).map(|n| {
+            let n = part * each + n;
+            event(
+                &world.team,
+                "failed",
+                "login",
+                n,
+                &json!({"$set": {"last": n}}),
+            )
+        });
+        let mut events: Vec<_> = events.collect();
+        if part % 10 == 0 {
+            events.push(event(&world.other, "e", "user", part, &json!({})));
+            sent.push(Instant::now());
+        }
+        append(&*world.context.log, &events).await;
+        if part % 5 == 0 {
+            let count = stored(&world.context, &world.other).await.len();
+            waited.extend(sent[waited.len()..count].iter().map(Instant::elapsed));
+        }
+    }
+    while waited.len() < sent.len() {
+        assert!(sent[waited.len()].elapsed() < Duration::from_secs(30));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let count = stored(&world.context, &world.other).await.len();
+        waited.extend(sent[waited.len()..count].iter().map(Instant::elapsed));
+    }
+    let longest = waited.iter().max().unwrap();
+    println!("the others waited at most {longest:?}");
+    // A batch begins every five seconds.
+    assert!(*longest < Duration::from_secs(12), "{waited:?}");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !is_drained(&*world.context.log).await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    consumer.abort();
+    let rows = stored(&world.context, &world.team).await;
+    assert_eq!(rows.len() as u32, parts * each + 1);
+    for (n, row) in rows.iter().enumerate().skip(1) {
+        let shown: Value = serde_json::from_str(&row.person_properties).unwrap();
+        assert_eq!(shown["last"], n, "in their order");
+        assert!(shown["text"].is_string());
+    }
 }
 
 /// The most memory that was needed to work off these events, in megabytes. They are in the log

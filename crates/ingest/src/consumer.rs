@@ -48,6 +48,9 @@ pub struct Options {
     pub batch_events: usize,
     /// Limit of one insert. Large persons can make rows far larger than events.
     pub insert_bytes: usize,
+    /// How much the large persons of a batch take in its rows. Each event has a copy of its
+    /// person, so a small upload could write gigabytes, and everybody else would wait for that.
+    pub person_bytes: usize,
     /// Longest wait between two attempts.
     pub retry: Duration,
     /// Time for one insert. Grows with each attempt.
@@ -68,6 +71,7 @@ impl Default for Options {
             batch_bytes: 8 << 20,
             batch_events: 10_000,
             insert_bytes: 32 << 20,
+            person_bytes: 32 << 20,
             retry: Duration::from_secs(30),
             insert_timeout: Duration::from_secs(60),
             patience: Duration::from_secs(30),

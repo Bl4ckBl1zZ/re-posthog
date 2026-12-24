@@ -868,7 +868,7 @@ impl Consumer {
         let is_split = !plan.splits.is_empty();
         let mut rows = Rows::default();
         let mut insert = 0;
-        let mut person_json = PersonJson::default();
+        let mut person_json = PersonJson::new(self.options.person_bytes);
         let watched = self.context.live.watched();
         let mut live_events = vec![];
         for (n, one) in pending.into_iter().enumerate() {
@@ -969,9 +969,17 @@ impl Consumer {
                 }));
             }
         }
+        if person_json.shortened > 0 {
+            let events = person_json.shortened;
+            tracing::warn!(
+                events,
+                "many events of large persons, so some show only the short properties"
+            );
+        }
         // A later attempt can have rows of another size, from another GeoIP database, or because it
-        // shows more persons than a careful one.
-        if !plan.is_closed && (insert > 0 || rows.len() > limit / 2 || self.is_careful) {
+        // shows more of the persons than a careful one, or than another version.
+        let shows_less = self.is_careful || person_json.shortened > 0;
+        if !plan.is_closed && (insert > 0 || rows.len() > limit / 2 || shows_less) {
             plan.is_closed = true;
             let save = async |_| self.plan_file.save(token, plan).await;
             until_done("plan", self.options.retry, save).await;
@@ -1042,10 +1050,71 @@ fn nobody(team: TeamId, distinct_id: &str) -> PersonResult {
 struct PersonJson {
     of: Option<Arc<Properties>>,
     text: String,
+    /// What large persons may still take in the rows of this batch.
+    left: usize,
+    /// The last person that was made shorter, and what is shown of it.
+    short: Option<(Arc<Properties>, Arc<Properties>)>,
+    /// Events that do not show all of their person.
+    shortened: usize,
 }
 
 impl PersonJson {
+    /// Persons up to this size are always shown, and so much of the others.
+    const SMALL: usize = 8 << 10;
+    /// Longer values are the first to go. Filters and names are shorter.
+    const LONG: usize = 1 << 10;
+
+    fn new(left: usize) -> Self {
+        Self {
+            left,
+            ..Self::default()
+        }
+    }
+
+    /// The person with what the event has set, which is always there. Once the large persons of
+    /// the batch have taken their room, only short properties of them. The same batch comes out
+    /// the same.
     fn text(&mut self, person: &Arc<Properties>, set: &Properties) -> &str {
+        if self.left > 0 {
+            self.whole(person, set);
+            if self.text.len() > Self::SMALL {
+                self.left = self.left.saturating_sub(self.text.len());
+            }
+        } else {
+            let short = self.short(person);
+            self.shortened += usize::from(!Arc::ptr_eq(&short, person));
+            self.whole(&short, set);
+        }
+        &self.text
+    }
+
+    /// The person itself if it is small.
+    fn short(&mut self, person: &Arc<Properties>) -> Arc<Properties> {
+        if let Some((of, short)) = &self.short
+            && Arc::ptr_eq(of, person)
+        {
+            return short.clone();
+        }
+        let (mut all, mut kept) = (0, 0);
+        let mut short = Properties::new();
+        for (key, value) in &**person {
+            let size = key.len() + value.to_string().len();
+            all += size;
+            if size <= Self::LONG && kept + size <= Self::SMALL {
+                kept += size;
+                short.insert(key.clone(), value.clone());
+            }
+        }
+        let short = if all <= Self::SMALL {
+            person.clone()
+        } else {
+            Arc::new(short)
+        };
+        self.short = Some((person.clone(), short.clone()));
+        short
+    }
+
+    fn whole(&mut self, person: &Arc<Properties>, set: &Properties) {
         let has_all = set
             .iter()
             .all(|(key, value)| person.get(key) == Some(value));
@@ -1056,6 +1125,41 @@ impl PersonJson {
             self.of = Some(person.clone());
             self.text = rules::person_json(person, &Properties::new());
         }
-        &self.text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_persons_are_shown_short_once_their_room_is_used() {
+        let properties = |value: serde_json::Value| -> Properties {
+            serde_json::from_value(value).unwrap_or_default()
+        };
+        let large = json!({"long": "x".repeat(20_000), "plan": "pro", "n": 1});
+        let large = Arc::new(properties(large));
+        let small = Arc::new(properties(json!({"text": "y".repeat(5_000)})));
+        let set = |n: i32| properties(json!({"n": n}));
+        let read = |text: &str| properties(serde_json::from_str(text).unwrap_or_default());
+        let mut json = PersonJson::new(30_000);
+        for n in 1..=2 {
+            let whole = read(json.text(&large, &set(n)));
+            assert_eq!((whole.len(), &whole["n"]), (3, &json!(n)));
+        }
+        for n in 1..=3 {
+            let short = read(json.text(&large, &set(n)));
+            assert_eq!(short, properties(json!({"plan": "pro", "n": n})));
+            assert_eq!(read(json.text(&small, &Properties::new())), *small);
+        }
+        // What the event has set itself, however long it is.
+        let own = properties(json!({"long": "z".repeat(20_000)}));
+        assert_eq!(read(json.text(&large, &own))["long"], own["long"]);
+        assert_eq!(json.shortened, 4);
+        // Many short ones are too much as well.
+        let many = (0..5_000).map(|n| (format!("key{n}"), n.into()));
+        let many = Arc::new(Properties::from_iter(many));
+        let length = json.text(&many, &Properties::new()).len();
+        assert!((4_000..20_000).contains(&length), "{length}");
     }
 }
