@@ -18,13 +18,21 @@ export interface Customization {
   [key: string]: unknown
 }
 
+/** What holds the looks of single results. Stickiness has them in a filter of its own. */
+export const lookFilter = (query: InsightQuery): Looked => (query.kind === 'StickinessQuery' ? query.stickinessFilter : query.trendsFilter) ?? {}
+type Looked = Pick<TrendsFilter, 'formula' | 'formulas' | 'formulaNodes' | 'resultCustomizationBy' | 'showMultipleYAxes'> & { resultCustomizations?: unknown; [key: string]: unknown }
+const withLookFilter = (query: InsightQuery, filter: Looked): InsightQuery =>
+  query.kind === 'StickinessQuery' ? { ...query, stickinessFilter: filter } : { ...query, trendsFilter: filter }
+/** The kind of chart of either. */
+export const shownAs = (query: InsightQuery): string => (query.kind === 'StickinessQuery' ? query.stickinessFilter?.display || 'ActionsLineGraph' : displayOf(query))
+
 type Named = Pick<TrendResult, 'order' | 'label' | 'breakdown_value' | 'compare_label'>
 
 const STACKED = ['ActionsAreaGraph', 'ActionsBar', 'ActionsStackedBar']
 export const isStacked = (display: string): boolean => STACKED.includes(display)
 
 /** By its place in the list, or by what it is: its series and breakdown value. */
-export const isByPosition = ({ resultCustomizationBy }: TrendsFilter): boolean => resultCustomizationBy === 'position'
+export const isByPosition = ({ resultCustomizationBy }: Looked): boolean => resultCustomizationBy === 'position'
 
 /** Places in the list. A result of the period before has that of the current one. */
 function positionsOf(results: readonly Named[]): number[] {
@@ -39,7 +47,7 @@ function positionsOf(results: readonly Named[]): number[] {
 
 /** What each result is stored under. */
 function keysOf(query: InsightQuery, results: readonly Named[]): string[] {
-  const filter = query.trendsFilter ?? {}
+  const filter = lookFilter(query)
   const positions = positionsOf(results)
   if (isByPosition(filter)) return positions.map(String)
   const isFormula = formulasOf(filter).length > 0
@@ -52,31 +60,31 @@ function keysOf(query: InsightQuery, results: readonly Named[]): string[] {
   })
 }
 
-const storedIn = ({ resultCustomizations }: TrendsFilter): Record<string, Customization> =>
+const storedIn = ({ resultCustomizations }: Looked): Record<string, Customization> =>
   typeof resultCustomizations === 'object' && resultCustomizations !== null ? (resultCustomizations as Record<string, Customization>) : {}
 
 /** What was chosen for each result. */
 export function customizationsOf(query: InsightQuery, results: readonly Named[]): Customization[] {
-  const stored = storedIn(query.trendsFilter ?? {})
+  const stored = storedIn(lookFilter(query))
   return keysOf(query, results).map((key) => (Object.hasOwn(stored, key) ? (stored[key] ?? {}) : {}))
 }
 
 /** The same query with other choices for one result. `undefined` takes a choice back. */
 export function customize(query: InsightQuery, results: readonly Named[], index: number, changes: Customization): InsightQuery {
-  const filter = query.trendsFilter ?? {}
+  const filter = lookFilter(query)
   const key = keysOf(query, results)[index]!
   const { [key]: before, ...others } = storedIn(filter)
   const { assignmentBy: _by, ...next } = without({ ...before, ...changes })
   if (Object.keys(next).length > 0) others[key] = { assignmentBy: isByPosition(filter) ? 'position' : 'value', ...next }
   const resultCustomizations = Object.keys(others).length > 0 ? others : undefined
-  return { ...query, trendsFilter: without({ ...filter, resultCustomizations }) }
+  return withLookFilter(query, without({ ...filter, resultCustomizations }))
 }
 
 /** Finds results in the other way from now on. Those that are shown keep their look, except for names by position. */
 export function customizeBy(query: InsightQuery, results: readonly Named[], by: 'value' | 'position'): InsightQuery {
   const chosen = customizationsOf(query, results)
-  const { resultCustomizations: _old, ...filter } = query.trendsFilter ?? {}
-  const empty: InsightQuery = { ...query, trendsFilter: { ...filter, resultCustomizationBy: by } }
+  const { resultCustomizations: _old, ...filter } = lookFilter(query)
+  const empty = withLookFilter(query, { ...filter, resultCustomizationBy: by })
   return chosen.reduce(
     (next, { label, ...rest }, index) => customize(next, results, index, by === 'position' ? rest : without({ ...rest, label })),
     empty,
@@ -100,14 +108,17 @@ export function slotOf(color: string | undefined, hasOwnTheme = false): number |
 /** The other way round, for the slots that people can choose. */
 export const presetOf = (slot: number, hasOwnTheme = false): string => `preset-${(hasOwnTheme ? slot : PLACES.indexOf(slot)) + 1}`
 
+/** Results of trends and of stickiness. */
+type Looking = Named & { data: readonly (number | null)[] }
+
 /** An axis for each result, or `undefined` when all are on one. */
-function axesOf(query: InsightQuery, results: readonly TrendResult[], chosen: Customization[]): number[] | undefined {
-  if (isStacked(displayOf(query))) return undefined
+function axesOf(query: InsightQuery, results: readonly Looking[], chosen: Customization[]): number[] | undefined {
+  if (isStacked(shownAs(query))) return undefined
   const isRight = chosen.map(({ yAxisPosition }) => yAxisPosition === 'right')
   if (chosen.some(({ yAxisPosition }) => yAxisPosition === 'left' || yAxisPosition === 'right')) {
     return isRight.every(Boolean) ? undefined : isRight.map(Number)
   }
-  if (query.trendsFilter?.showMultipleYAxes !== true) return undefined
+  if (lookFilter(query).showMultipleYAxes !== true) return undefined
   // Both periods of a series are on the same axis.
   const positions = positionsOf(results)
   const series = [...new Set(positions)].map((position) => ({ data: results.flatMap(({ data }, index) => (positions[index] === position ? data : [])) }))
@@ -116,12 +127,12 @@ function axesOf(query: InsightQuery, results: readonly TrendResult[], chosen: Cu
 }
 
 /** The results with the looks that were chosen for them. `slotsAround` are those of the dashboard, which count more. */
-export function withLooks(
+export function withLooks<Result extends Looking>(
   query: InsightQuery,
-  results: readonly TrendResult[],
+  results: readonly Result[],
   hasOwnTheme = false,
   slotsAround?: (chosen: (number | undefined)[]) => number[] | undefined,
-): TrendResult[] {
+): Result[] {
   const chosen = customizationsOf(query, results)
   const own = chosen.map(({ color }) => slotOf(color, hasOwnTheme))
   const slots = slotsAround?.(own) ?? own
@@ -137,7 +148,19 @@ export function withLooks(
 export function hiddenOf(query: InsightQuery, results: readonly Named[]): string[] {
   const chosen = customizationsOf(query, results)
   const keys = results.map(seriesKey)
-  // Without another one there is no legend to show it again.
+  // One alone has no box to tick.
   if (new Set(keys).size < 2) return []
   return [...new Set(keys.filter((_, index) => chosen[index]!.hidden === true))]
+}
+
+/** Shows or hides results, by their keys in the charts, and keeps that in the insight. */
+export function withHidden(query: InsightQuery, results: readonly Named[], hidden: ReadonlySet<string>): InsightQuery {
+  const seen = new Set<string>()
+  return results.reduce((next, result, index) => {
+    const key = seriesKey(result)
+    if (seen.has(key)) return next
+    seen.add(key)
+    const isHidden = customizationsOf(next, results)[index]!.hidden === true
+    return isHidden === hidden.has(key) ? next : customize(next, results, index, { hidden: hidden.has(key) || undefined })
+  }, query)
 }

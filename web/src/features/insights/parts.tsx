@@ -1,4 +1,4 @@
-import { Plus, X } from 'lucide-react'
+import { ChevronsDownUp, ChevronsUpDown, Plus, X } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 
 import { Button, IconButton } from '@/components/button'
@@ -15,15 +15,50 @@ export interface EditorProps {
   onChange: (query: InsightQuery) => void
   /** What the query gave, if that is known. Some settings are about single results. */
   results?: unknown
+  /** Looks that PostHog keeps beside the query: whether a pie has its total. */
+  vizOptions?: { hideAggregation?: boolean | undefined } | undefined
+  onVizOptions?: ((options: { hideAggregation: boolean }) => void) | undefined
 }
 
-/** One topic of the editor. */
-export function Section({ title, children }: { title: string; children: ReactNode }) {
+interface SectionProps {
+  title: string
+  children: ReactNode
+  /** Folded until somebody opens it. */
+  closed?: boolean
+  /** What is set in it, in a few words. Only seen while it is folded. */
+  summary?: string | undefined
+  /** A control beside the title. */
+  extra?: ReactNode
+}
+
+/** One topic of the editor: a card that folds, and then says in short what is set in it. */
+export function Section({ title, children, closed = false, summary, extra }: SectionProps) {
+  const [isOpen, setIsOpen] = useState(!closed)
   return (
-    <section aria-label={title} className="flex min-w-0 flex-col gap-2 border-b border-line py-4 first:pt-0 last:border-b-0 last:pb-0">
-      <h2 className="font-medium">{title}</h2>
-      {children}
+    <section aria-label={title} className="min-w-0 rounded-lg border border-line bg-surface">
+      <div className="flex items-center gap-2 px-3">
+        <h2 className="min-w-0 flex-1">
+          <button type="button" aria-expanded={isOpen} onClick={() => setIsOpen(!isOpen)} className="flex min-h-10 w-full min-w-0 items-center gap-2 text-left outline-offset-[-2px]">
+            <span className="shrink-0 font-semibold">{title}</span>
+            {!isOpen && summary && <span className="min-w-0 truncate text-xs text-muted">{summary}</span>}
+            <span className="ml-auto shrink-0 text-muted">{isOpen ? <ChevronsDownUp size={14} aria-hidden /> : <ChevronsUpDown size={14} aria-hidden />}</span>
+          </button>
+        </h2>
+        {isOpen && extra}
+      </div>
+      {isOpen && <div className="flex min-w-0 flex-col gap-3 border-t border-line p-3">{children}</div>}
     </section>
+  )
+}
+
+/** A name above its control, inside a topic. */
+export function Labelled({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <span className="font-medium">{label}</span>
+      {children}
+      {hint !== undefined && <span className="text-xs text-muted">{hint}</span>}
+    </div>
   )
 }
 
@@ -101,21 +136,38 @@ interface DrawingProps {
   filter: DrawnFilter
   /** Whether there are lines, which can be curves. */
   hasLines: boolean
+  /** Without a switch the legend is always there, and lines are straight unless somebody chose curves. */
+  canHide?: boolean
   onChange: (next: Pick<DrawnFilter, 'showLegend' | 'legendPosition' | 'chartStyle'>) => void
 }
 
 /** The place of the legend, and the form of the lines. */
-export function Drawing({ filter, hasLines, onChange }: DrawingProps) {
+export function Drawing({ filter, hasLines, canHide = false, onChange }: DrawingProps) {
   const { smooth, legendPosition = 'top' } = drawnLike(filter)
+  const isOn = !canHide || filter.showLegend === true
   return (
     <>
-      <Setting label="Legend">
-        <Select inline aria-label="Place of the legend" options={PLACES} value={legendPosition} onChange={(place) => onChange({ showLegend: true, legendPosition: place })} />
-      </Setting>
-      {hasLines && (
-        <Switch label="Smooth lines" checked={smooth} onChange={(on) => onChange({ chartStyle: { ...filter.chartStyle, curve: on ? 'smooth' : 'linear' } })} />
+      {canHide && <Switch label="Show legend" checked={isOn} onChange={(on) => onChange(on ? { showLegend: true, legendPosition: filter.legendPosition ?? 'bottom' } : { showLegend: undefined })} />}
+      {isOn && (
+        <Setting label="Legend position">
+          <Select inline aria-label="Place of the legend" options={PLACES} value={legendPosition} onChange={(place) => onChange({ showLegend: true, legendPosition: place })} />
+        </Setting>
       )}
+      {hasLines && <LineStyle filter={filter} smooth={canHide ? smooth : filter.chartStyle?.curve === 'smooth'} onChange={onChange} />}
     </>
+  )
+}
+
+const CURVES = [
+  { value: 'smooth', label: 'Smooth' },
+  { value: 'linear', label: 'Straight' },
+]
+
+export function LineStyle({ filter, smooth, onChange }: { filter: DrawnFilter; smooth: boolean; onChange: (next: Pick<DrawnFilter, 'chartStyle'>) => void }) {
+  return (
+    <Setting label="Style">
+      <Select inline aria-label="Style of the lines" options={CURVES} value={smooth ? 'smooth' : 'linear'} onChange={(curve) => onChange({ chartStyle: { ...filter.chartStyle, curve } })} />
+    </Setting>
   )
 }
 

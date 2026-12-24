@@ -1,108 +1,180 @@
-import { Button } from '@/components/button'
+import { X } from 'lucide-react'
+import { useState } from 'react'
+
+import { Button, IconButton } from '@/components/button'
 import { MultiCombobox } from '@/components/combobox'
-import { Field, Input, TextField } from '@/components/field'
+import { Input } from '@/components/field'
+import { Menu, MenuItem } from '@/components/menu'
 import { useEventChoices } from '@/components/series/api'
 import { Select } from '@/components/select'
 import { seriesName } from '@/components/series/series'
 import { Checkbox, Switch } from '@/components/switch'
-import { useState } from 'react'
-
+import { type TaxonomicGroup, TaxonomicPicker } from '@/components/taxonomic-picker'
+import { eventLabel } from '@/lib/labels'
 import { useSettled } from '@/lib/use-settled'
 
-import { AggregationSetting, type EditorProps, NumberBox, Section, Setting } from './parts'
+import { AggregationSetting, type EditorProps, Labelled, NumberBox, Section, Setting } from './parts'
 import { type FunnelPathsFilter, optionalSteps, type PathsFilter, without } from './query'
 
 const EVENT_TYPES = [
-  { value: '$pageview', label: 'Page views' },
-  { value: '$screen', label: 'Screens of apps' },
-  { value: 'custom_event', label: 'Other events' },
-  { value: 'hogql', label: 'An SQL expression' },
-]
+  { value: '$pageview', label: 'Page views', group: 'page_urls' },
+  { value: '$screen', label: 'Screen views', group: 'screens' },
+  { value: 'custom_event', label: 'Custom events', group: 'events' },
+  { value: 'hogql', label: 'SQL expression', group: null },
+] as const
+
+const usePaths = ({ query, onChange }: EditorProps) => {
+  const filter = query.pathsFilter ?? {}
+  return {
+    filter,
+    types: filter.includeEventTypes ?? [],
+    change: (next: Partial<PathsFilter>) => onChange({ ...query, pathsFilter: without({ ...filter, ...next }) }),
+  }
+}
+
+const list = (values: string[]) => (values.length > 0 ? values : undefined)
+
+/** What can be a step, from the kinds that count. */
+function groupsOf(types: readonly string[]): TaxonomicGroup[] {
+  const groups = EVENT_TYPES.flatMap(({ value, group }) => (group !== null && (types.length === 0 || types.includes(value)) ? [group] : []))
+  return groups.length > 0 ? groups : ['page_urls', 'events']
+}
+
+/** What counts as a step, and where the ways start and end. */
+export function PathSteps(props: EditorProps) {
+  const { filter, types, change } = usePaths(props)
+  const groups = filter.pathGroupings ?? []
+  const around = props.query.funnelPathsFilter
+  return (
+    <Section title="General">
+      <Labelled label="Event types">
+        <div className="flex flex-wrap gap-x-4 gap-y-2">
+          {EVENT_TYPES.map(({ value, label }) => (
+            <Checkbox
+              key={value}
+              label={label}
+              // Without any type, all of them count.
+              checked={types.includes(value)}
+              onChange={(on) => change({ includeEventTypes: list(on ? [...types, value] : types.filter((type) => type !== value)) })}
+            />
+          ))}
+        </div>
+        {types.length === 0 && <p className="text-xs text-muted">Nothing is chosen, so everything counts.</p>}
+      </Labelled>
+      {types.includes('hogql') && (
+        <Labelled label="SQL expression">
+          <Input mono aria-label="SQL expression" placeholder="properties.$pathname" value={filter.pathsHogQLExpression ?? ''} onValueChange={(text) => change({ pathsHogQLExpression: text || undefined })} />
+        </Labelled>
+      )}
+      <Labelled label="Wildcard groups" hint="* stands for anything: /merchant/*/payment is one step for all merchants.">
+        <MultiCombobox allowCustom aria-label="Wildcard groups" placeholder="/merchant/*/payment" options={[]} values={groups} onChange={(values) => change({ pathGroupings: list(values) })} />
+      </Labelled>
+      <Labelled label="Starts at">
+        <PathPoint name="start" groups={groupsOf(types)} wildcards={groups} value={filter.startPoint} onChange={(startPoint) => change({ startPoint })} />
+      </Labelled>
+      <Labelled label="Ends at">
+        <PathPoint name="end" groups={groupsOf(types)} wildcards={groups} value={filter.endPoint} onChange={(endPoint) => change({ endPoint })} />
+      </Labelled>
+      {around && (
+        <Labelled label="Around a funnel">
+          <AroundFunnel filter={around} onChange={(funnelPathsFilter) => props.onChange(without({ ...props.query, funnelPathsFilter }))} />
+        </Labelled>
+      )}
+    </Section>
+  )
+}
+
+interface PathPointProps {
+  name: 'start' | 'end'
+  groups: TaxonomicGroup[]
+  wildcards: string[]
+  value: string | undefined
+  onChange: (value: string | undefined) => void
+}
+
+/** One place of the ways, chosen from real addresses, screens and events, or from one's own wildcards. */
+function PathPoint({ name, groups, wildcards, value, onChange }: PathPointProps) {
+  return (
+    <div className="flex min-w-0 items-center gap-1">
+      <TaxonomicPicker
+        groups={groups}
+        placeholder="Find an address or event"
+        {...(value !== undefined && { value: { group: groups[0]!, name: value, value } })}
+        onPick={(item) => onChange(String(item.value))}
+        trigger={
+          <Button size="sm" aria-label={`Paths ${name} at: ${value ?? 'anything'}`}>
+            <span className="max-w-64 truncate">{value === undefined ? `Add ${name} point` : value.startsWith('$') ? eventLabel(value) : value}</span>
+          </Button>
+        }
+      />
+      {wildcards.length > 0 && (
+        <Menu trigger={<Button size="sm" variant="ghost">Wildcards</Button>}>
+          {wildcards.map((one) => (
+            <MenuItem key={one} onSelect={() => onChange(one)}>
+              <span className="font-mono text-xs">{one}</span>
+            </MenuItem>
+          ))}
+        </Menu>
+      )}
+      {value !== undefined && <IconButton size="sm" label={`Remove ${name} point`} icon={<X size={12} aria-hidden />} onClick={() => onChange(undefined)} />}
+    </div>
+  )
+}
 
 export function PathSettings(props: EditorProps) {
-  const { teamId, query, onChange } = props
-  const filter = query.pathsFilter ?? {}
-  const change = (next: Partial<PathsFilter>) => onChange({ ...query, pathsFilter: without({ ...filter, ...next }) })
-  const types = filter.includeEventTypes ?? []
+  const { filter, change } = usePaths(props)
+  return (
+    <Section title="Path settings" closed summary={`${filter.edgeLimit ?? 50} paths at most`}>
+      <AggregationSetting {...props} />
+      <Setting label="Maximum number of paths">
+        <NumberBox label="Maximum number of paths" min={1} max={1000} value={filter.edgeLimit ?? 50} onChange={(edgeLimit) => change({ edgeLimit })} />
+      </Setting>
+      <Setting label="Number of people on each path">
+        <span className="text-muted">Between</span>
+        <NumberBox label="Fewest people on a path" optional min={0} max={100_000} placeholder="0" value={filter.minEdgeWeight} onChange={(minEdgeWeight) => change({ minEdgeWeight })} />
+        <span className="text-muted">and</span>
+        <NumberBox label="Most people on a path" optional min={0} max={100_000} placeholder="Any" value={filter.maxEdgeWeight} onChange={(maxEdgeWeight) => change({ maxEdgeWeight })} />
+        <span className="text-muted">persons</span>
+      </Setting>
+      <Switch
+        label="Path cleaning rules"
+        hint="Applies the rules of the project for addresses, such as one name for all orders."
+        checked={filter.pathReplacements ?? false}
+        onChange={(on) => change({ pathReplacements: on || undefined })}
+      />
+      {(filter.localPathCleaningFilters ?? []).length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-muted">Rules of this insight: {filter.localPathCleaningFilters?.map(({ regex, alias }) => `${regex} → ${alias}`).join(', ')}</span>
+          <Button size="sm" variant="ghost" onClick={() => change({ localPathCleaningFilters: undefined })}>
+            Remove rules
+          </Button>
+        </div>
+      )}
+      <Switch label="Leave out what follows ? in addresses" checked={filter.stripQueryString ?? false} onChange={(on) => change({ stripQueryString: on || undefined })} />
+      <Switch label="Show full URLs" hint="Otherwise the chart leaves out what all of them begin with." checked={filter.showFullUrls ?? false} onChange={(on) => change({ showFullUrls: on || undefined })} />
+    </Section>
+  )
+}
+
+export function PathExclusions(props: EditorProps) {
+  const { teamId } = props
+  const { filter, change } = usePaths(props)
   const [search, setSearch] = useState('')
   const events = useEventChoices(teamId, useSettled(search.trim()))
-  const list = (values: string[]) => (values.length > 0 ? values : undefined)
+  const values = filter.excludeEvents ?? []
   return (
-    <>
-      <Section title="Steps are">
-        {EVENT_TYPES.map(({ value, label }) => (
-          <Checkbox
-            key={value}
-            label={label}
-            // Without any type, all of them count.
-            checked={types.includes(value)}
-            onChange={(on) => change({ includeEventTypes: list(on ? [...types, value] : types.filter((type) => type !== value)) })}
-          />
-        ))}
-        {types.includes('hogql') && (
-          <Input mono aria-label="SQL expression" placeholder="properties.$pathname" value={filter.pathsHogQLExpression ?? ''} onValueChange={(text) => change({ pathsHogQLExpression: text || undefined })} />
-        )}
-        {types.length === 0 && <p className="text-xs text-muted">Nothing is chosen, so everything counts.</p>}
-      </Section>
-      <Section title="Paths">
-        <TextField label="Start at" placeholder="https://example.com/pricing" value={filter.startPoint ?? ''} onValueChange={(text) => change({ startPoint: text || undefined })} />
-        <TextField label="End at" placeholder="https://example.com/signup" value={filter.endPoint ?? ''} onValueChange={(text) => change({ endPoint: text || undefined })} />
-        <Field label="Leave out">
-          <MultiCombobox
-            allowCustom
-            aria-label="Leave out"
-            placeholder="Events or addresses"
-            options={(events.data ?? []).map(({ name }) => ({ value: name, label: name }))}
-            loading={events.isFetching}
-            onSearch={setSearch}
-            values={filter.excludeEvents ?? []}
-            onChange={(values) => change({ excludeEvents: list(values) })}
-          />
-        </Field>
-        <Field label="Join addresses" hint="* stands for anything: /product/* is one step for all products.">
-          <MultiCombobox allowCustom aria-label="Join addresses" placeholder="/product/*" options={[]} values={filter.pathGroupings ?? []} onChange={(values) => change({ pathGroupings: list(values) })} />
-        </Field>
-        <Switch
-          label="Clean addresses"
-          hint="Applies the rules of the project for addresses, such as one name for all orders."
-          checked={filter.pathReplacements ?? false}
-          onChange={(on) => change({ pathReplacements: on || undefined })}
-        />
-        {(filter.localPathCleaningFilters ?? []).length > 0 && (
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-muted">Rules of this insight: {filter.localPathCleaningFilters?.map(({ regex, alias }) => `${regex} → ${alias}`).join(', ')}</span>
-            <Button size="sm" variant="ghost" onClick={() => change({ localPathCleaningFilters: undefined })}>
-              Remove rules
-            </Button>
-          </div>
-        )}
-        <Switch
-          label="Leave out what follows ? in addresses"
-          checked={filter.stripQueryString ?? false}
-          onChange={(on) => change({ stripQueryString: on || undefined })}
-        />
-        <Switch
-          label="Show whole addresses"
-          hint="Otherwise the chart leaves out what all of them begin with."
-          checked={filter.showFullUrls ?? false}
-          onChange={(on) => change({ showFullUrls: on || undefined })}
-        />
-        <Setting label="Steps">
-          <NumberBox label="Number of steps" min={2} max={20} value={filter.stepLimit ?? 5} onChange={(stepLimit) => change({ stepLimit })} />
-        </Setting>
-        <Setting label="Most ways shown">
-          <NumberBox label="Most ways shown" min={1} max={1000} value={filter.edgeLimit ?? 50} onChange={(edgeLimit) => change({ edgeLimit })} />
-        </Setting>
-        <AggregationSetting {...props} />
-      </Section>
-      <Section title="Around a funnel">
-        {query.funnelPathsFilter ? (
-          <AroundFunnel filter={query.funnelPathsFilter} onChange={(funnelPathsFilter) => onChange(without({ ...query, funnelPathsFilter }))} />
-        ) : (
-          <p className="text-xs text-muted">To see only the people of a funnel, open that funnel, click one of its steps and choose the paths there.</p>
-        )}
-      </Section>
-    </>
+    <Section title="Exclusions" closed summary={values.length > 0 ? values.map(eventLabel).join(', ') : undefined}>
+      <MultiCombobox
+        allowCustom
+        aria-label="Exclusions"
+        placeholder="Events or addresses, also with *"
+        options={(events.data ?? []).map(({ name }) => ({ value: name, label: eventLabel(name) }))}
+        loading={events.isFetching}
+        onSearch={setSearch}
+        values={values}
+        onChange={(next) => change({ excludeEvents: list(next) })}
+      />
+    </Section>
   )
 }
 

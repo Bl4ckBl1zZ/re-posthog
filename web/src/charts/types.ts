@@ -133,6 +133,7 @@ export interface StickinessResult {
   breakdown_value?: BreakdownValue
   compare_label?: 'current' | 'previous'
   order?: number
+  look?: ResultLook
 }
 
 /** One step of a funnel, or of one breakdown value of a funnel. */
