@@ -5,6 +5,7 @@ import { IconButton } from '@/components/button'
 import { CopyButton } from '@/components/code-block'
 import type { PropertyFilter } from '@/components/property-filter'
 import { TimeAgo } from '@/components/time'
+import { WithIcon } from '@/components/value-icon'
 import { formatDateTime } from '@/lib/format'
 import { eventLabel } from '@/lib/labels'
 
@@ -21,8 +22,8 @@ export function TimeCell({ value, zone, isAbsolute }: { value: unknown; zone: st
   return isAbsolute ? <time dateTime={text} className="tabular-nums">{formatDateTime(text, zone)}</time> : <TimeAgo value={text} />
 }
 
-/** Any value of a column that has no look of its own. */
-export function ValueCell({ value }: { value: unknown }) {
+/** Any value of a column that has no look of its own. With its property, some have a picture. */
+export function ValueCell({ value, property }: { value: unknown; property?: string | undefined }) {
   const text = toText(value)
   if (text === '') return <span className="text-muted">–</span>
   if (isAddress(text)) {
@@ -32,7 +33,13 @@ export function ValueCell({ value }: { value: unknown }) {
       </a>
     )
   }
-  return <span title={text}>{text}</span>
+  return (
+    <span title={text}>
+      <WithIcon property={property} value={text}>
+        {text}
+      </WithIcon>
+    </span>
+  )
 }
 
 /** An id that is long, with a button to copy it. */

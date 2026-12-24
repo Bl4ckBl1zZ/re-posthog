@@ -24,7 +24,7 @@ import { DataGrid, type GridColumn } from './data-grid'
 import { EventBody } from './event-body'
 import { eventMenu } from './event-menu'
 import { type EventSearch, filtersOf, readOrder, readViewFilters } from './event-search'
-import { codeOf, type EventFilters, fetchExport, type GridRow, isAggregate, longerThan, type Scope, titleOf, useEvents } from './explore'
+import { codeOf, type EventFilters, fetchExport, type GridRow, isAggregate, longerThan, propertyIn, type Scope, titleOf, useEvents } from './explore'
 import { ExportMenu } from './export-menu'
 import { EVENT_COLUMNS } from './kinds'
 import { PlayButton } from './play-button'
@@ -329,7 +329,7 @@ function EventCell({ column, value, row: { event }, zone, isAbsolute, onFilter, 
   if (['distinct_id', 'person_id', 'uuid'].includes(code) && typeof value === 'string') return <IdCell id={value} />
   if ((code === '$session_id' || code === 'properties.$session_id') && typeof value === 'string' && value !== '') return <SessionLink id={value} />
   const filter = filterOfCell(column, value)
-  const content = <ValueCell value={value} />
+  const content = <ValueCell value={value} property={propertyIn(code)?.key} />
   return filter ? <Filterable onFilter={() => onFilter(filter)}>{content}</Filterable> : content
 }
 

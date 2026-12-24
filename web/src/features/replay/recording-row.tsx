@@ -69,10 +69,7 @@ export function RecordingRow({ recording, properties, order, isOpen, isNext, onO
           <PickBox label={`Select the recording of ${name}`} checked={picked === true} onChange={() => onPick(false)} />
         </span>
       )}
-      <span className="mt-0.5">
-        <Facts properties={properties} recording={recording} onFilter={onFact} />
-      </span>
-      <div className="min-w-0 flex-1">
+      <div className="@container flex min-w-0 flex-1 flex-col gap-0.5">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -83,49 +80,58 @@ export function RecordingRow({ recording, properties, order, isOpen, isNext, onO
             {name}
           </button>
           {isNext && <Badge tone="info">Up next</Badge>}
-          {recording.ongoing && (
-            <span title="This session is going on" className="shrink-0 text-success">
-              <Radio size={12} aria-hidden />
-              <span className="sr-only">Live</span>
-            </span>
-          )}
           <span className="flex-1" />
           <span className="shrink-0 text-xs text-muted">{listClock === 'relative' ? <time dateTime={start} title={formatDateTime(start)}>{formatRelative(start)}</time> : formatDateTime(start, safeZone(zone))}</span>
-          {!viewed && (
-            <span
-              title={viewers.length > 0 ? `You have not watched it. ${viewers.join(', ')} ${viewers.length === 1 ? 'has' : 'have'}` : 'Nobody has watched it'}
-              className={cx('relative z-1 size-2 shrink-0 rounded-full', viewers.length > 0 ? 'bg-warning' : 'bg-danger')}
-            >
-              <span className="sr-only">Not watched</span>
-            </span>
-          )}
         </div>
         <div className="flex items-center gap-2 text-xs text-muted tabular-nums">
-          <Figure icon={<MousePointerClick size={12} aria-hidden />} label={plural(recording.click_count, 'click')} value={recording.click_count} />
-          <Figure icon={<Keyboard size={12} aria-hidden />} label={plural(recording.keypress_count, 'key')} value={recording.keypress_count} />
+          <Facts properties={properties} recording={recording} onFilter={onFact} />
+          <Figure icon={<MousePointerClick size={12} aria-hidden />} label={plural(recording.click_count, 'click')} value={recording.click_count} unit="clicks" />
+          <Figure icon={<Keyboard size={12} aria-hidden />} label={plural(recording.keypress_count, 'key')} value={recording.keypress_count} unit="keys" />
           {recording.console_error_count > 0 && (
             <span className="text-danger">
               <Figure icon={<TriangleAlert size={12} aria-hidden />} label={plural(recording.console_error_count, 'console error')} value={recording.console_error_count} />
             </span>
           )}
-          <span className="min-w-0 flex-1 truncate" title={recording.start_url ?? undefined}>
-            {shortUrl(recording.start_url)}
-          </span>
+          <span className="flex-1" />
           <span className="shrink-0 font-medium text-text" title={label}>
             <span className="sr-only">{label}: </span>
             {text}
           </span>
         </div>
+        <span className="truncate text-xs text-muted" title={recording.start_url ?? undefined}>
+          {shortUrl(recording.start_url)}
+        </span>
       </div>
+      <span className="mt-1 flex w-3 shrink-0 flex-col items-center gap-1.5">
+        {recording.ongoing && (
+          <span title="This session is going on" className="text-success">
+            <Radio size={12} aria-hidden />
+            <span className="sr-only">Live</span>
+          </span>
+        )}
+        {!viewed && (
+          <span
+            title={viewers.length > 0 ? `You have not watched it. ${viewers.join(', ')} ${viewers.length === 1 ? 'has' : 'have'}` : 'Nobody has watched it'}
+            className={cx('relative z-1 mt-0.5 size-2 rounded-full', viewers.length > 0 ? 'bg-warning' : 'bg-danger')}
+          >
+            <span className="sr-only">Not watched</span>
+          </span>
+        )}
+      </span>
     </li>
   )
 }
 
-function Figure({ icon, label, value }: { icon: ReactNode; label: string; value: number }) {
+function Figure({ icon, label, value, unit }: { icon: ReactNode; label: string; value: number; unit?: string }) {
   return (
     <span className="inline-flex shrink-0 items-center gap-0.5" title={label}>
       {icon}
       <span aria-hidden>{formatNumber(value)}</span>
+      {unit && (
+        <span aria-hidden className="hidden @min-[36rem]:inline">
+          {unit}
+        </span>
+      )}
       <span className="sr-only">{label}</span>
     </span>
   )

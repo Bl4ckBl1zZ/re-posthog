@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
+import { use, useEffect, useMemo, useState } from 'react'
 import { totalOf } from './BarChart'
 import { cell } from './core/csv'
 import { formatShare, formatValue } from './core/format'
 import { HEAT_STEPS, quantileBounds } from './core/heat'
+import { ChartIcons } from './core/icons'
 import { textWidth, truncate } from './core/measure'
 import { single } from './series/trends'
 import { BREAKDOWN_OTHER, type ChartProps, type TrendPoint, type TrendResult, type ValueFormat } from './types'
@@ -34,6 +35,7 @@ function countryNames(locale = 'en-US'): (code: string) => string {
 
 export function WorldMap({ results, format, onPointClick, ...props }: WorldMapProps) {
   const { locale } = props
+  const iconOf = use(ChartIcons)
   // 17 KB that most pages do not need.
   const [world, setWorld] = useState<Outlines | null>(null)
   const [failed, setFailed] = useState(false)
@@ -128,6 +130,7 @@ export function WorldMap({ results, format, onPointClick, ...props }: WorldMapPr
               anchor: { x, y },
               tip: () => ({
                 title: label(code),
+                icon: iconOf?.(code),
                 rows: [
                   { key: 'value', label: 'Value', value: text(row.value) },
                   { key: 'share', label: 'Share', value: formatShare(total ? (row.value ?? 0) / total : 0, locale) },

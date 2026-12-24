@@ -269,21 +269,24 @@ function Loaded(props: RecordingViewProps & { recording: Recording; blocks: Bloc
           drawer === 'emoji' && <EmojiBox sessionId={recording.id} start={begin} seconds={seconds} onClose={() => setDrawer(null)} />
         )
       }
+      inspect={
+        hasTools &&
+        isDev && (
+          <Button
+            size="sm"
+            variant={isInspecting ? 'secondary' : 'ghost'}
+            aria-pressed={isInspecting}
+            title="Stops the player, so that the tools of your browser can look into the page"
+            icon={<SquareDashedMousePointer size={14} aria-hidden />}
+            onClick={inspect}
+          >
+            Inspect DOM
+          </Button>
+        )
+      }
       tools={
         !bare && (
           <>
-            {hasTools && isDev && (
-              <Button
-                size="sm"
-                variant={isInspecting ? 'secondary' : 'ghost'}
-                aria-pressed={isInspecting}
-                title="Stops the player, so that the tools of your browser can look into the page"
-                icon={<SquareDashedMousePointer size={14} aria-hidden />}
-                onClick={inspect}
-              >
-                Inspect DOM
-              </Button>
-            )}
             <IconButton size="sm" label="Comment (C)" icon={<MessageSquare size={16} aria-hidden />} onClick={() => show('comment')} />
             <IconButton size="sm" label="React with an emoji (E)" icon={<SmilePlus size={16} aria-hidden />} onClick={() => show('emoji')} />
             <IconButton size="sm" label="Screenshot (S)" icon={<Camera size={16} aria-hidden />} onClick={picture} />

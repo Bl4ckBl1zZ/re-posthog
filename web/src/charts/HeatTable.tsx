@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { type ReactNode, useMemo, useState } from 'react'
 import { cell } from './core/csv'
 import { formatValue } from './core/format'
 import { heat } from './core/heat'
@@ -14,6 +14,8 @@ export interface HeatColumn {
 
 export interface HeatRow {
   label: string
+  /** Before the label. */
+  icon?: ReactNode
   values: readonly (number | null)[]
   /** Leave the colours out, for totals below their parts. */
   plain?: boolean
@@ -122,7 +124,10 @@ export function HeatTable({
               {order.slice(0, shown).map((row) => (
                 <tr key={row}>
                   <th scope="row" title={rows[row]!.label}>
-                    <span className="chart-clip">{rows[row]!.label}</span>
+                    <span className="chart-clip">
+                      {rows[row]!.icon}
+                      {rows[row]!.label}
+                    </span>
                   </th>
                   {columns.map(({ format, plain }, column) => {
                     const value = rows[row]!.values[column] ?? null

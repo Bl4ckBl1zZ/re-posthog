@@ -18,6 +18,7 @@ import { PickBox } from '@/components/switch'
 import { colorLook } from '@/features/sql/looks'
 
 import { type Actors, funnelActors } from './actors'
+import { breakdownIcons } from './breakdown-icons'
 import { ColorMenu } from './color-menu'
 import { type DetailColumn, DetailsCard, detailsData, DetailsTable, NumberButton } from './details-table'
 import { chosenInFunnel, customizeFunnel, withStepColors } from './funnel-looks'
@@ -73,6 +74,7 @@ export function FunnelTable({ query, onChange, results, title, series, onPick }:
       </NumberButton>
     )
   }
+  const icons = breakdownIcons(query.breakdownFilter)
   const columns: DetailColumn<FunnelGroup>[] = [
     {
       id: 'breakdown_value',
@@ -107,7 +109,10 @@ export function FunnelTable({ query, onChange, results, title, series, onPick }:
                 onPick={(next) => onChange({ ...query, funnelsFilter: customizeFunnel(filter, breakdown_value === undefined ? {} : { breakdown_value }, { color: next, customColor: undefined }) })}
               />
             )}
-            <span className="min-w-28 wrap-anywhere">{keys.length > 1 ? label : 'Baseline'}</span>
+            <span className="min-w-28 wrap-anywhere">
+              {icons?.(breakdown_value)}
+              {keys.length > 1 ? label : 'Baseline'}
+            </span>
             {isCompared && <Badge>{previous ? 'Previous' : 'Current'}</Badge>}
           </span>
         )
@@ -175,8 +180,19 @@ export function FunnelTrendTable({ query, results, title, series, onPick }: Funn
   const nameOf = (result: FunnelTrendResult) =>
     `${result.breakdown_value === undefined || result.breakdown_value === null ? 'Conversion' : [result.breakdown_value].flat().join(' · ')}${result.compare_label === 'previous' ? ' (previous)' : ''}`
   const days = list[0]?.days ?? []
+  const icons = breakdownIcons(query.breakdownFilter)
   const columns: DetailColumn<FunnelTrendResult>[] = [
-    { id: 'name', name: 'Breakdown', value: nameOf, cell: nameOf },
+    {
+      id: 'name',
+      name: 'Breakdown',
+      value: nameOf,
+      cell: (result) => (
+        <>
+          {icons?.(result.breakdown_value)}
+          {nameOf(result)}
+        </>
+      ),
+    },
     ...days.map((day, index): DetailColumn<FunnelTrendResult> => {
       const write = (result: FunnelTrendResult) => formatValue(result.data[index] ?? null, { kind: 'percentage' })
       return {

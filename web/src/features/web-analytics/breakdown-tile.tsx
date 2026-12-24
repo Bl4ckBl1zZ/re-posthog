@@ -3,16 +3,17 @@ import { useEffect, useMemo, useState } from 'react'
 
 import { type QueryAnswer, type QueryRun, useQueryRun } from '@/api/query'
 import { useCurrentProject, useTeamId } from '@/app/session'
-import { BREAKDOWN_NULL, BREAKDOWN_OTHER, PlacesCredit, TimeSeriesChart, type TrendResult, WorldMap } from '@/charts'
+import { BREAKDOWN_NULL, BREAKDOWN_OTHER, ChartIcons, PlacesCredit, TimeSeriesChart, type TrendResult, WorldMap } from '@/charts'
 import { Button, IconButton, LinkButton } from '@/components/button'
 import { QueryView } from '@/components/query-view'
 import { EmptyState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
+import { WithIcon } from '@/components/value-icon'
 import { newInsightLink } from '@/features/insights/links'
 import { cx } from '@/lib/cx'
 
 import { chartInterval, common, graphOf, isCompared, type Pair } from './api'
-import { type Breakdown, FRUSTRATION, NOT_SET, showValue } from './breakdowns'
+import { type Breakdown, FRUSTRATION, NOT_SET, pictureOf, showValue } from './breakdowns'
 import { Change } from './change'
 import { type TileTable, useExported, type Value } from './exports'
 import { LargeView } from './large-view'
@@ -22,6 +23,7 @@ import { changeSort, MEASURES, orderBy, sortOf } from './sorting'
 import { CopyTable, InsightLink, MoreButton, TileTabs, WebTile } from './tile'
 import { isOn } from './toggle'
 import { useWebState } from './use-search'
+import { ValueName } from './value-name'
 import { WhenSeen } from './when-seen'
 
 interface Row {
@@ -145,10 +147,12 @@ export function BreakdownTable({ breakdown, search, place, isFixed = false, isLa
                       className={cx('relative min-w-0 rounded-sm text-left wrap-anywhere hover:underline', isActive && 'font-semibold')}
                       onClick={() => press({ value, share, numbers: {} })}
                     >
-                      {text}
+                      <ValueName breakdown={breakdown.id} value={value} />
                     </button>
                   ) : (
-                    <span className="relative wrap-anywhere">{text}</span>
+                    <span className="relative wrap-anywhere">
+                      <ValueName breakdown={breakdown.id} value={value} />
+                    </span>
                   )}
                   {isAddress(value) && (
                     <a href={value} target="_blank" rel="noopener noreferrer" aria-label={`Open ${text}`} className="relative shrink-0 text-muted hover:text-text">
@@ -223,6 +227,11 @@ export function BreakdownTable({ breakdown, search, place, isFixed = false, isLa
   )
 }
 
+const iconsOf = (breakdown: Breakdown) => (value: unknown) => {
+  const picture = pictureOf(breakdown.id, value)
+  return picture && <WithIcon {...picture}>{null}</WithIcon>
+}
+
 function CountryMap({ breakdown, search, place, onTable }: ContentProps) {
   const { drill } = useWebState()
   const run = useBreakdown(breakdown, search, 300)
@@ -236,18 +245,20 @@ function CountryMap({ breakdown, search, place, onTable }: ContentProps) {
     <QueryView run={run} minHeight="24rem">
       {({ results }) => (
         <div className="p-4">
-          <WorldMap
-            title="Visitors by country"
-            results={results.map(([code, visitors]) => {
-              const [now] = visitors as Pair
-              return { label: showValue('Country', code), breakdown_value: code as string | null, count: now ?? 0, data: [], days: [] }
-            })}
-            onPointClick={({ result }) => {
-              const code = result.breakdown_value
-              if (typeof code !== 'string' || !breakdown.drill) return
-              drill(breakdown.drill(code, false), place && !hasCountry && breakdown.next ? tabOf(place, breakdown.next) : {})
-            }}
-          />
+          <ChartIcons value={iconsOf(breakdown)}>
+            <WorldMap
+              title="Visitors by country"
+              results={results.map(([code, visitors]) => {
+                const [now] = visitors as Pair
+                return { label: showValue('Country', code), breakdown_value: code as string | null, count: now ?? 0, data: [], days: [] }
+              })}
+              onPointClick={({ result }) => {
+                const code = result.breakdown_value
+                if (typeof code !== 'string' || !breakdown.drill) return
+                drill(breakdown.drill(code, false), place && !hasCountry && breakdown.next ? tabOf(place, breakdown.next) : {})
+              }}
+            />
+          </ChartIcons>
         </div>
       )}
     </QueryView>
@@ -268,14 +279,16 @@ function BreakdownGraph({ breakdown, search, onTable }: ContentProps) {
           <EmptyState title="Nothing in this time">Try a longer time range or fewer filters.</EmptyState>
         ) : (
           <div className="p-4">
-            <TimeSeriesChart
-              title={`${breakdown.title} over time`}
-              results={results.map((result) => ({ ...result, label: nameOf(breakdown, result) }))}
-              interval={chartInterval(search)}
-              timezone={team.timezone}
-              computedAt={last_refresh}
-              height={320}
-            />
+            <ChartIcons value={iconsOf(breakdown)}>
+              <TimeSeriesChart
+                title={`${breakdown.title} over time`}
+                results={results.map((result) => ({ ...result, label: nameOf(breakdown, result) }))}
+                interval={chartInterval(search)}
+                timezone={team.timezone}
+                computedAt={last_refresh}
+                height={320}
+              />
+            </ChartIcons>
           </div>
         )
       }

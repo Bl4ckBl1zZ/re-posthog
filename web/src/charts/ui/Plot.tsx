@@ -14,6 +14,8 @@ import { Swatch, type SwatchSpec } from './Swatch'
 
 export interface Tip {
   title: string
+  /** Before the title. */
+  icon?: ReactNode
   notes?: string[]
   rows: { key: string; label: string; value: string; swatch?: SwatchSpec; active?: boolean }[]
 }
@@ -226,7 +228,10 @@ function Tooltip({
   // On body, so that a card with hidden overflow cannot cut it off.
   return createPortal(
     <div ref={box} className="chart-tip" aria-hidden="true">
-      <p>{tip.title}</p>
+      <p>
+        {tip.icon}
+        {tip.title}
+      </p>
       {tip.rows.map((row) => (
         <div key={row.key} className="chart-tip-row" data-active={!!row.active && tip.rows.length > 1}>
           {row.swatch && <Swatch {...row.swatch} />}

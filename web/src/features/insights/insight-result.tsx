@@ -44,6 +44,7 @@ import {
   type WeekResult,
   WorldMap,
   breakdownLabel,
+  ChartIcons,
   formatDuration,
   formatShare,
   seriesKey,
@@ -55,6 +56,7 @@ import { SqlChart, storedSql } from '@/features/sql/sql-chart'
 import { SqlTable } from '@/features/sql/sql-table'
 
 import { DashboardColors, fixedSlots, withFixedColors, withoutOwnColors } from './breakdown-colors'
+import { breakdownIcons } from './breakdown-icons'
 import { type Actors, funnelActors, lifecycleActors, pathActors, retentionActors, stickinessActors, trendActors } from './actors'
 import { withFunnelColors, withStepColors } from './funnel-looks'
 import { type HiddenSeries, useHiddenSeries } from './hidden'
@@ -135,7 +137,9 @@ export function InsightResult({ query, results, ...props }: InsightResultProps) 
   }
   return (
     <WithTheme id={source.dataColorTheme}>
-      <Chart query={source} results={named} hidesTotal={hidesTotal(query)} {...props} />
+      <ChartIcons value={breakdownIcons(source.breakdownFilter)}>
+        <Chart query={source} results={named} hidesTotal={hidesTotal(query)} {...props} />
+      </ChartIcons>
     </WithTheme>
   )
 }
@@ -281,6 +285,7 @@ function Stickiness({ query, results, title, height, toolbar = true, onPick, leg
   }
   if (display === 'ActionsTable') {
     const labels = seriesLabels(list)
+    const icons = breakdownIcons(query.breakdownFilter)
     return (
       <HeatTable
         {...chart}
@@ -289,6 +294,7 @@ function Stickiness({ query, results, title, height, toolbar = true, onPick, leg
         columns={(list[0]?.days ?? []).map((days) => ({ label: `${days} ${query.interval ?? 'day'}${days === 1 ? '' : 's'}`, format: { kind: 'percentage', decimals: 1 } }))}
         rows={list.map((result, index) => ({
           label: `${labels[index]!}${result.compare_label === 'previous' ? ' (previous)' : ''}`,
+          icon: icons?.(result.breakdown_value),
           values: result.data.map((value) => (result.count ? (value / result.count) * 100 : 0)),
         }))}
         {...(onPick && { onCellClick: ({ row, column }) => choose(row, list[row]?.days[column] ?? column + 1, list[row]?.data[column] ?? 0) })}
@@ -501,6 +507,7 @@ function Trends({ query, results, title, height, toolbar = true, timezone, compu
       const now = list.flatMap((result, index) => (result.compare_label === 'previous' ? [] : [{ result, index, before: list.find((other) => other.compare_label === 'previous' && seriesKey(other) === seriesKey(result)) }]))
       const sum = now.reduce((all, { result }) => all + (total(result) ?? 0), 0)
       const isCompared = now.some(({ before }) => before !== undefined)
+      const icons = breakdownIcons(query.breakdownFilter)
       return (
         <HeatTable
           title={title}
@@ -517,6 +524,7 @@ function Trends({ query, results, title, height, toolbar = true, timezone, compu
             const value = total(result) ?? null
             return {
               label: nameOf(result, list),
+              icon: icons?.(result.breakdown_value),
               values: [value, sum > 0 && value !== null ? (value / sum) * 100 : null, ...(isCompared ? [before ? (total(before) ?? null) : null] : [])],
             }
           })}
@@ -572,13 +580,14 @@ function Numbers({ query, results, title }: PartProps) {
   const days = list[0]?.days ?? []
   if (days.length === 0) return null
   const format = formatOf(query)
+  const icons = breakdownIcons(query.breakdownFilter)
   return (
     <HeatTable
       title={`Numbers of ${title}`}
       toolbar={false}
       name="Series"
       columns={[{ label: 'Total', format, plain: true }, ...days.map((day) => ({ label: day.replace(/(:\d\d):00$/, '$1'), format, plain: true }))]}
-      rows={list.map((result) => ({ label: nameOf(result, list), values: [result.aggregated_value ?? result.count, ...result.data] }))}
+      rows={list.map((result) => ({ label: nameOf(result, list), icon: icons?.(result.breakdown_value), values: [result.aggregated_value ?? result.count, ...result.data] }))}
     />
   )
 }

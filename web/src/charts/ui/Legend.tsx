@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { use, useState } from 'react'
 import type { Hidden } from '../core/hooks'
+import { ChartIcons } from '../core/icons'
 import { Swatch, type SwatchSpec } from './Swatch'
 
 export interface LegendItem {
@@ -9,6 +10,16 @@ export interface LegendItem {
 }
 
 const SHOWN = 12
+
+/** The value of the breakdown in a key of `seriesKey`. Other keys have none. */
+function valueIn(key: string): unknown {
+  try {
+    const parts: unknown = JSON.parse(key)
+    return Array.isArray(parts) ? parts[1] : null
+  } catch {
+    return null
+  }
+}
 
 export function Legend({
   items,
@@ -20,6 +31,7 @@ export function Legend({
   onHighlight?: (key: string | null) => void
 }) {
   const [all, setAll] = useState(false)
+  const iconOf = use(ChartIcons)
   const shown = all ? items : items.slice(0, SHOWN)
   return (
     <ul
@@ -40,6 +52,7 @@ export function Legend({
             onBlur={() => onHighlight?.(null)}
           >
             <Swatch {...swatch} />
+            {iconOf?.(valueIn(key))}
             <span className="chart-clip">{label}</span>
           </button>
         </li>

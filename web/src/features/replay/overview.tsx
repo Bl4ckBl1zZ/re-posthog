@@ -10,12 +10,13 @@ import { CodeBlock, CopyButton } from '@/components/code-block'
 import { Tabs } from '@/components/tabs'
 import { TaxonomicPicker } from '@/components/taxonomic-picker'
 import { TimeAgo } from '@/components/time'
+import { WithIcon } from '@/components/value-icon'
 import { PersonName } from '@/features/persons/person-card'
 import { formatDateTime, formatNumber, plural } from '@/lib/format'
 import { propertyLabel } from '@/lib/labels'
 
 import { personQuery, type Recording, type SessionProperties } from './api'
-import { Facts, flagOf } from './device'
+import { Facts } from './device'
 import type { Filters } from './filters'
 import { formatClock, shortUrl } from './format'
 import { fieldsOf, type Item, TYPE } from './player/events'
@@ -159,7 +160,7 @@ const ofEvent = (key: string, value: string | number | boolean): Partial<Filters
 const known = (properties: SessionProperties | undefined, names: readonly string[]): Row[] =>
   names.flatMap((name) => {
     const value = properties?.[name]
-    return value === undefined || value === '' ? [] : [{ name: propertyLabel(name, 'event'), value: String(value), by: ofEvent(name, value) }]
+    return value === undefined || value === '' ? [] : [{ name: propertyLabel(name, 'event'), value: <WithIcon property={name} value={value}>{String(value)}</WithIcon>, by: ofEvent(name, value) }]
   })
 
 function Session({ recording, properties, items, filter }: PartsProps) {
@@ -251,7 +252,7 @@ function Person({ recording, properties, filter }: PartsProps) {
     if (value === undefined || value === null || value === '') return null
     const isPlain = typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
     const by: Partial<Filters> | undefined = isPlain ? { properties: [{ type: 'person', key, operator: 'exact', value: [value] }] } : undefined
-    return { name: propertyLabel(key, 'person'), value: isPlain ? String(value) : JSON.stringify(value), by }
+    return { name: propertyLabel(key, 'person'), value: isPlain ? <WithIcon property={key} value={value}>{String(value)}</WithIcon> : JSON.stringify(value), by }
   }
   const usual = ['email', 'name', 'username'].filter((key) => !pinned.includes(key)).flatMap((key) => ofPerson(key) ?? [])
   const { $geoip_country_code: code, $geoip_country_name: country, $geoip_city_name: city } = properties ?? {}
@@ -274,7 +275,15 @@ function Person({ recording, properties, filter }: PartsProps) {
           ...(person.data ? [{ name: 'First seen', value: formatDateTime(person.data.created_at, team.timezone) }] : []),
           ...(country === undefined
             ? []
-            : [{ name: 'Place', value: `${flagOf(String(code ?? ''))} ${[city, country].filter(Boolean).join(', ')}`.trim(), by: ofEvent('$geoip_country_name', country) }]),
+            : [{
+                name: 'Place',
+                value: (
+                  <WithIcon kind="country" value={String(code ?? country)}>
+                    {[city, country].filter(Boolean).join(', ')}
+                  </WithIcon>
+                ),
+                by: ofEvent('$geoip_country_name', country),
+              }]),
           ...pinned.map((key): Row => ({
             ...(ofPerson(key) ?? { name: propertyLabel(key, 'person'), value: <span className="text-muted">not set</span> }),
             onUnpin: () => setPreferences({ pinned: toggled(pinned, key) }),
