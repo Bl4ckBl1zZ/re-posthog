@@ -6,8 +6,11 @@
 //! one is there, it counts.
 
 use app_ai::mcp::missing;
+use app_core::auth::{Scope, TeamAccess};
 use app_core::context::Context;
+use app_core::error::ApiError;
 use app_core::http::{Held, check_room};
+use app_core::ids::TeamId;
 use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::{Request, State};
 use axum::http::{Extensions, HeaderMap, Method, StatusCode, header};
@@ -22,8 +25,12 @@ use crate::accounts::body_limit;
 
 mod destinations;
 mod errors;
+mod experiments;
+mod facts;
 mod flags;
+mod log_alerts;
 mod other;
+mod personal;
 mod query;
 #[cfg(test)]
 mod tests;
@@ -141,11 +148,15 @@ fn invalid(attr: &str, detail: &str) -> Box<Response> {
     Box::new((StatusCode::BAD_REQUEST, Json(body)).into_response())
 }
 
+fn refused(error: ApiError) -> Box<Response> {
+    Box::new(error.into_response())
+}
+
 fn not_found() -> Box<Response> {
     refuse(StatusCode::NOT_FOUND, "not_found", "Not found.")
 }
 
-/// Where an address points: into a project or an organisation, and then further.
+/// Where an address points: into a project, an organisation or neither, and then further.
 #[derive(Debug, PartialEq)]
 struct Place<'a> {
     owner: Owner<'a>,
@@ -156,18 +167,24 @@ struct Place<'a> {
 enum Owner<'a> {
     Project(&'a str),
     Organization(&'a str),
+    /// What belongs to the caller. `rest` has the whole path then.
+    Caller,
 }
 
 impl<'a> Place<'a> {
     fn new(path: &'a str) -> Option<Self> {
         let mut parts = path.strip_prefix("/api/")?.trim_end_matches('/').split('/');
-        let (kind, id) = (parts.next()?, parts.next()?);
-        let owner = match kind {
-            "projects" | "environments" => Owner::Project(id),
-            "organizations" => Owner::Organization(id),
+        let mut rest = parts.clone();
+        let owner = match parts.next()? {
+            "projects" | "environments" => Owner::Project(parts.next()?),
+            "organizations" => Owner::Organization(parts.next()?),
+            "reminders" | "user_home_settings" => Owner::Caller,
             _ => return None,
         };
-        let rest: Vec<_> = parts.collect();
+        if owner != Owner::Caller {
+            rest = parts;
+        }
+        let rest: Vec<_> = rest.collect();
         // A part that is empty or only dots would be another address for our own router.
         let is_odd = rest.iter().any(|part| part.trim_matches('.').is_empty());
         (!rest.is_empty() && !is_odd).then_some(Self { owner, rest })
@@ -189,13 +206,19 @@ enum Plan {
     Errors(String, errors::Plan),
     Destinations(String, destinations::Plan),
     Query(String, query::Plan),
+    LogAlerts(String, log_alerts::Plan),
+    Experiments(String, experiments::Plan),
+    Facts(String, facts::Plan),
+    Personal(String, personal::Plan),
     Other(String, other::Plan),
     Organization(String, other::Shared),
+    Own(personal::Own),
 }
 
 fn plan(method: &Method, place: &Place) -> Option<Plan> {
     let rest = place.rest.as_slice();
     match place.owner {
+        Owner::Caller => personal::own(method, rest).map(Plan::Own),
         Owner::Organization(id) => {
             other::shared(method, rest).map(|plan| Plan::Organization(id.into(), plan))
         }
@@ -207,6 +230,13 @@ fn plan(method: &Method, place: &Place) -> Option<Plan> {
                 .or_else(|| {
                     destinations::plan(method, rest).map(|plan| Plan::Destinations(own(), plan))
                 });
+            let found = found
+                .or_else(|| log_alerts::plan(method, rest).map(|plan| Plan::LogAlerts(own(), plan)))
+                .or_else(|| {
+                    experiments::plan(method, rest).map(|plan| Plan::Experiments(own(), plan))
+                })
+                .or_else(|| facts::plan(method, rest).map(|plan| Plan::Facts(own(), plan)))
+                .or_else(|| personal::plan(method, rest).map(|plan| Plan::Personal(own(), plan)));
             found
                 .or_else(|| query::plan(method, rest).map(|plan| Plan::Query(own(), plan)))
                 .or_else(|| other::plan(method, rest).map(|plan| Plan::Other(own(), plan)))
@@ -228,9 +258,60 @@ impl Asked {
             Plan::Errors(team, plan) => errors::run(self, &team, plan).await,
             Plan::Destinations(team, plan) => destinations::run(self, &team, plan).await,
             Plan::Query(team, plan) => query::run(self, &team, plan).await,
+            Plan::LogAlerts(team, plan) => log_alerts::run(self, &team, plan).await,
+            Plan::Experiments(team, plan) => experiments::run(self, &team, plan).await,
+            Plan::Facts(team, plan) => facts::run(self, &team, plan).await,
+            Plan::Personal(team, plan) => personal::run(self, &team, plan).await,
+            Plan::Own(plan) => personal::run_own(self, plan).await,
             Plan::Other(team, plan) => other::run(self, &team, plan).await,
             Plan::Organization(id, plan) => other::run_shared(self, &id, plan).await,
         }
+    }
+
+    /// The database, and what the caller may do in this project. For the few translations that
+    /// no endpoint of ours can answer.
+    async fn access(
+        &self,
+        team: &str,
+        scope: Scope,
+    ) -> Result<(&Context, TeamAccess), Box<Response>> {
+        let context = self.context.as_ref().ok_or_else(not_found)?;
+        let team = match team {
+            "@current" => context
+                .auth
+                .own_team(&self.headers)
+                .await
+                .map_err(refused)?,
+            team => TeamId(team.parse().map_err(|_| not_found())?),
+        };
+        let access = context.auth.team(&self.headers, team, scope).await;
+        Ok((context, access.map_err(refused)?))
+    }
+
+    /// The project that the caller works in, for addresses that name none.
+    async fn own_team(&self) -> Result<String, Box<Response>> {
+        let context = self.context.as_ref().ok_or_else(not_found)?;
+        let team = context.auth.own_team(&self.headers).await;
+        Ok(team.map_err(refused)?.0.to_string())
+    }
+
+    /// Rows of a query in HogQL. `filters` stands for `{filters}` in it.
+    async fn sql(
+        &self,
+        team: &str,
+        query: &str,
+        values: Value,
+        filters: Value,
+    ) -> Result<Vec<Vec<Value>>, Box<Response>> {
+        let node = json!({"kind": "HogQLQuery", "query": query, "values": values,
+            "filters": filters});
+        let path = format!("/api/environments/{team}/query/");
+        let answer = self.post(&path, json!({"query": node})).await?;
+        let rows = rows(answer).into_iter().map(|row| match row {
+            Value::Array(cells) => cells,
+            other => vec![other],
+        });
+        Ok(rows.collect())
     }
 
     /// A value from the address.

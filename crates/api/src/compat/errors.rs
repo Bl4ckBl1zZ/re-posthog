@@ -22,6 +22,7 @@ pub(super) enum Plan {
     Events,
     Release(String),
     Tags,
+    Tag(String),
     Settings(Method),
 }
 
@@ -42,6 +43,7 @@ pub(super) fn plan(method: &Method, rest: &[&str]) -> Option<Plan> {
         ("POST", ["query", "issue_events"]) => Plan::Events,
         ("GET", ["releases", id]) => Plan::Release((*id).into()),
         ("GET", ["issues", "tag_definitions"]) => Plan::Tags,
+        ("PATCH", ["issues", id, "tag"]) => Plan::Tag((*id).into()),
         ("GET", ["settings", "retrieve_settings"]) => Plan::Settings(Method::GET),
         ("PATCH", ["settings", "update_settings"]) => Plan::Settings(Method::PATCH),
         _ => return None,
@@ -92,6 +94,18 @@ pub(super) async fn run(asked: &Asked, team: &str, plan: Plan) -> Answer {
             all.find(|one| one["id"] == *id).ok_or_else(not_found)
         }
         Plan::Tags => asked.get(&format!("{base}/tags")).await,
+        Plan::Tag(id) => {
+            let key = asked.body["key"].as_str().unwrap_or_default();
+            let applied = asked.body["applied"].as_bool();
+            let applied = applied.ok_or_else(|| invalid("applied", "Use true or false."))?;
+            let action = if applied { "add_tag" } else { "remove_tag" };
+            let change = json!({"action": action, "ids": [id], "tag": key});
+            asked.post(&format!("{base}/issues/bulk"), change).await?;
+            Ok(
+                json!({"key": key, "label": key, "description": "", "color": null,
+                "source": "manual", "applied": applied}),
+            )
+        }
         Plan::Settings(method) => {
             let body = (method != Method::GET).then(|| asked.body.clone());
             asked
