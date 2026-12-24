@@ -10,7 +10,6 @@ import type { WebSearch } from './search'
 export interface SessionRow {
   id: string
   start: string
-  end: string
   /** In seconds. */
   duration: number
   pages: number
@@ -18,15 +17,14 @@ export interface SessionRow {
   exit: string | null
   channel: string | null
   isBounce: boolean
+  /** UUID. */
   person: string
-  /** E-mail or name, if one is known. */
-  personName: string | null
+  distinctId: string
 }
 
 type Values = [
   id: string,
   start: string,
-  end: string,
   duration: number,
   pages: number,
   entry: string | null,
@@ -34,11 +32,12 @@ type Values = [
   channel: string | null,
   isBounce: boolean | null,
   person: string,
+  distinctId: string,
 ]
 
 const PAGE = 100
 const COLUMNS =
-  'session_id, $start_timestamp, $end_timestamp, $session_duration, length($pages) AS page_count, $entry_current_url, $end_current_url, $channel_type, $is_bounce, toString($person_id)'
+  'session_id, $start_timestamp, $session_duration, length($pages) AS page_count, $entry_current_url, $end_current_url, $channel_type, $is_bounce, toString($person_id), distinct_id'
 
 /** Behind the last session of the page before, so that new sessions do not move the rest. */
 export interface Cursor {
@@ -64,26 +63,11 @@ export function sessionsQuery(search: WebSearch, cursor: Cursor | null): QueryNo
 }
 
 async function fetchPage(teamId: number, search: WebSearch, cursor: Cursor | null, signal: AbortSignal): Promise<SessionRow[]> {
-  const run = async <Row>(query: object) => {
-    const answer = await request<QueryAnswer<Row[]>>('POST', environmentPath(teamId, 'query/'), { body: { query }, signal })
-    return answer.results
-  }
-  const sessions = await run<Values>(sessionsQuery(search, cursor))
-  const ids = [...new Set(sessions.map((session) => session[9]))]
-  const names = new Map<string, string | null>()
-  if (ids.length > 0) {
-    const query = {
-      kind: 'HogQLQuery',
-      query: `SELECT toString(id), coalesce(nullIf(toString(properties.email), ''), nullIf(toString(properties.name), '')) FROM persons WHERE id IN {people} LIMIT ${PAGE}`,
-      values: { people: ids },
-      tags: { productKey: 'web_analytics', name: 'session persons' },
-    }
-    for (const [id, name] of await run<[string, string | null]>(query)) names.set(id, name)
-  }
-  return sessions.map(([id, start, end, duration, pages, entry, exit, channel, isBounce, person]) => ({
-    ...{ id, start, end, duration, pages, entry, exit, channel, person },
+  const body = { query: sessionsQuery(search, cursor) }
+  const { results } = await request<QueryAnswer<Values[]>>('POST', environmentPath(teamId, 'query/'), { body, signal })
+  return results.map(([id, start, duration, pages, entry, exit, channel, isBounce, person, distinctId]) => ({
+    ...{ id, start, duration, pages, entry, exit, channel, person, distinctId },
     isBounce: isBounce === true,
-    personName: names.get(person) ?? null,
   }))
 }
 

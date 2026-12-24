@@ -168,17 +168,16 @@ const HOGQL: Record<string, () => unknown[]> = {
   online: () => [[17]],
   vitals: () => [[180, 2900, 1500, 0.31]],
   sessions: () => {
-    const session = (index: number, ...values: unknown[]) => {
+    const session = (index: number, distinctId: string, ...values: unknown[]) => {
       const start = midnight() - index * 5_400_000
       const id = `0197c5a0-0000-7000-8000-00000000000${index}`
-      return [id, iso(start), iso(start + 95_000), ...values, `0000000${index}-0000-4000-8000-000000000000`]
+      return [id, iso(start), ...values, `0000000${index}-0000-4000-8000-000000000000`, distinctId]
     }
     return [
-      session(1, 95, 4, 'https://example.com/pricing', 'https://example.com/signup', 'Organic Search', false),
-      session(2, 0, 1, 'https://example.com/blog/a-very-long-title-that-somebody-has-written', 'https://example.com/', 'Direct', true),
+      session(1, 'user-1', 95, 4, 'https://example.com/pricing', 'https://example.com/signup', 'Organic Search', false),
+      session(2, 'visitor-2', 0, 1, 'https://example.com/blog/a-very-long-title-that-somebody-has-written', 'https://example.com/', 'Direct', true),
     ]
   },
-  'session persons': () => [['00000001-0000-4000-8000-000000000000', 'ann@example.com']],
   'live views': liveRows,
   hosts: () => [['example.com', 900], ['shop.example.com', 120]],
   // Everything is there, only not how far people scroll.

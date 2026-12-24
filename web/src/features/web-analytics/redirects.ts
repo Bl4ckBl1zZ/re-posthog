@@ -5,5 +5,4 @@ export const redirects: readonly Redirect[] = [
   ['web/page-performance', 'web'],
   ['web/bots', 'web'],
   ['web/agents', 'web'],
-  ['activity/sessions', 'web/sessions'],
 ]

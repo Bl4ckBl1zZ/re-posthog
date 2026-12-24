@@ -5,7 +5,7 @@ neither Rust nor web. The tests were written and not run.
 
 It imports parts of other branches that are not in this one, so it only compiles once they are together: `parts` (`scene`,
 `filter-bar`, `app-link`, `shortcuts`, `list-memory`, `stored`, `labels`, new props of `DataTable`), `insights` (`links`),
-`replay` (`recording-dialog`, search of the list), `errors` (search of the list), `people` (`person-card`), `logs` (`logs/alerts/$alertId`).
+`replay` (`recording-dialog`, search of the list), `errors` (search of the list), `people` (`person-card`, page `activity/sessions/$sessionId`), `logs` (`logs/alerts/$alertId`).
 
 ## Entries
 
@@ -54,7 +54,7 @@ It imports parts of other branches that are not in this one, so it only compiles
 | 101 | Web vitals at p90 | done | |
 | 102 | Click a path in web vitals | done | |
 | 103 | Installation health | done | Worked out from the events of 7 days and the settings |
-| 104 | List of sessions | done | With the recording |
+| 104 | List of sessions | done | A row opens the page of the session (lane `people`), a person the card. With the recording |
 
 41 done, 3 partly (73, 74, 88), none left out.
 
