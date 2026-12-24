@@ -84,6 +84,13 @@ export const createInsight = (teamId: number, body: InsightChanges & { query: Qu
 export const updateInsight = (teamId: number, shortId: string, body: InsightChanges) =>
   request<Insight>('PATCH', path(teamId, `${encodeURIComponent(shortId)}/`), { body })
 
+/** Adds or removes one dashboard. The server takes the whole list, so the newest one is read first. */
+export async function putOnDashboard(teamId: number, id: number, dashboard: number, isOn: boolean): Promise<Insight> {
+  const { dashboards } = await request<Insight>('GET', path(teamId, `${id}/`))
+  const others = dashboards.filter((other) => other !== dashboard)
+  return updateInsight(teamId, String(id), { dashboards: isOn ? [...others, dashboard] : others })
+}
+
 export const markViewed = (teamId: number, id: number) =>
   request<void>('POST', path(teamId, 'viewed/'), { body: { insight_ids: [id] } })
 
