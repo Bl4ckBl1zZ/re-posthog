@@ -34,6 +34,12 @@ is unpacked as a whole. It also needs 1 GB free in `DATA_DIR` beyond the recordi
 the parts of large recordings while it reads them. The server's own log is on the same disk.
 `migrate check` counts the recordings in the older formats, and says if there is too little space.
 
+**What the copy of AI events needs.** In a rare case one AI event of up to 25 MB can need about 2.2 GB of memory while it is copied
+(calculated, not measured): when its prompt or answer is made of very many tiny values, and PostHog keeps a picture or file of it in its store. So give the command
+at least 4 GB for the move: `MIGRATE_MEMORY_MB=4096`, as in [step 3 of the runbook](move-runbook.md#3-logins-and-settings). Even that is no promise for
+events that are larger. If it is not enough, the command stops and says so. Nothing is lost or doubled: with more memory it goes on
+at the last page that was stored. With the same memory it stops at the same event again.
+
 If a store does not answer, the copy says so, stores nothing of that recording, and repeats it in
 the next run. A recording that `migrate verify --recordings` finds damaged here, or with other
 events than at the source, is replaced by the next `migrate copy --recordings`. What was recorded

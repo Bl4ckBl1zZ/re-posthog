@@ -74,11 +74,12 @@ free -h
 | Needed by | Memory |
 |---|---|
 | The new instance, at most | 3.3 GB |
-| The command that copies, at most | 1.5 GB |
+| The command that copies, at most | 4 GB |
 | What must stay free, or the copy pauses | 3 GB |
 
-With less than 8 GB available, put `MIGRATE_MIN_FREE_MEMORY_MB=1024` into the settings in step 3.
-With less than 6 GB, do not start: enlarge the server for the time of the move.
+With less than 11 GB available, put `MIGRATE_MIN_FREE_MEMORY_MB=1024` into the settings in step 3.
+With less than 9 GB, do not start: enlarge the server for the time of the move. The command gets 4 GB because a single
+large AI event [can need more than 2](migration.md), and it does not start if they are not free.
 
 **Disk.** The new instance needs about what the old one uses for the same data, at most. These are
 the sizes of events and recordings there:
@@ -195,12 +196,13 @@ MIGRATE_SOURCE_SECRET_KEY=$(old SECRET_KEY)
 MIGRATE_SOURCE_ENCRYPTION_SALT_KEYS=$(old ENCRYPTION_SALT_KEYS)
 MIGRATE_SOURCE_SITE_URL=$(old SITE_URL)
 MIGRATE_SOURCE_API_URL=https://old.example.com
+MIGRATE_MEMORY_MB=4096
 MIGRATE_SOURCE_API_KEY=
 END
 grep -cE '^MIGRATE_[A-Z0-9_]+=.' "/etc/dokploy/compose/$NEW/migrate.env"
 ```
 
-It must say `14`. Then enter the personal API key of step 1 behind `MIGRATE_SOURCE_API_KEY=`, without
+It must say `15`. Then enter the personal API key of step 1 behind `MIGRATE_SOURCE_API_KEY=`, without
 quotes:
 
 ```bash
@@ -678,7 +680,8 @@ Other messages:
 |---|---|
 | `paused, the source is busy`, or `the source was too busy for 15 minutes` | The server is busy or short of memory. Start the command again at night, or see `MIGRATE_MIN_FREE_MEMORY_MB` in step 1 |
 | `a command of the migration is running` | `./analytics migrate log` shows it |
-| `the command needed more than 1536 MB` | Put `MIGRATE_MEMORY_MB=2560` into `migrate.env` and start it again |
+| `the command needed more than … MB` | Put more behind `MIGRATE_MEMORY_MB=` in `migrate.env`: 4096, or 6144 if it has 4096. Start the command again, it goes on where it was |
+| `only … MB of memory are free, and this command may use 4096` | Free some, or enlarge the server. A lower number starts too, but the copy of events can then stop at a large AI event |
 | `` `migrate check` has not run to its end `` | Settings have changed. Run `./analytics migrate check` again |
 
 **Backups during the move:** stop the command, make the backup, and start the command again. Do not
