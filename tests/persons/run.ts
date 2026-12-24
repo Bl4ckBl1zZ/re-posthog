@@ -86,12 +86,23 @@ try {
     return { status: response.status, ms: performance.now() - start, body: text ? JSON.parse(text) : null };
   };
 
+  /** CPU time of this machine so far: what other guests of its host took, and all. */
+  const cpu = () => {
+    const ticks = readFileSync("/proc/stat", "utf8").split("\n")[0].trim().split(/\s+/).slice(1, 9).map(Number);
+    return { stolen: ticks[7], all: ticks.reduce((sum, one) => sum + one, 0) };
+  };
+  const stolenSince = (before: { stolen: number; all: number }) => {
+    const after = cpu();
+    return Math.round(((after.stolen - before.stolen) * 100) / Math.max(1, after.all - before.all));
+  };
+
   const measured: Record<string, { times: number[]; note: string }> = {};
   /** `check` says what is wrong with an answer. */
   const measure = async (name: string, times: number, make: (round: number) => Promise<Answer>, check?: (body: any) => string | undefined) => {
     // `--only group:` measures just the pages with that in their name.
     if (only && !name.includes(only)) return;
     const entry = (measured[name] = { times: [] as number[], note: "" });
+    const before = cpu();
     for (let round = 0; round < times; round++) {
       try {
         const answer = await make(round);
@@ -105,7 +116,9 @@ try {
     }
     const sorted = [...entry.times].sort((a, b) => a - b);
     const [median, most] = [sorted[Math.floor(sorted.length / 2)], sorted.at(-1) ?? 0];
-    say(`| ${name} | ${median.toFixed(0)} | ${most.toFixed(0)} | ${entry.note} |`);
+    say(`| ${name} | ${median.toFixed(0)} | ${most.toFixed(0)} | ${stolenSince(before)} | ${entry.note} |`);
+    // One slow of many is a wait, all of them slow can be the machine.
+    if (most > MOST_MS / 2) say(`  ${name}, each in ms: ${entry.times.map((ms) => ms.toFixed(0)).join(", ")}`);
     if (entry.note) problems.push(`${name}: ${entry.note}`);
     if (most > MOST_MS) problems.push(`${name} took ${most.toFixed(0)} ms`);
   };
@@ -125,7 +138,7 @@ try {
   const run = (query: object) => call("POST", queries, { query, refresh: "force_blocking" });
 
   const pages = async (rounds: number) => {
-    say("| | median ms | most ms | |\n|---|---|---|---|");
+    say("| | median ms | most ms | % of the CPU taken by other guests | |\n|---|---|---|---|---|");
     await measure("list", rounds, () => call("GET", "/persons/"), count(100));
     let next = (await call("GET", "/persons/")).body.next as string;
     await measure("list, next pages", rounds, async () => {
@@ -200,7 +213,8 @@ try {
   if (!only) for (const name of ["person: events", "person: events of all time"]) if (!rowsOfPersons[name]) problems.push(`${name}: no rows for any person`);
 
   if (!only) {
-    say("\n## Changes\n\n| | median ms | most ms | |\n|---|---|---|---|");
+    const [changing, changesBegan] = [cpu(), Date.now()];
+    say("\n## Changes\n\n| | median ms | most ms | % of the CPU taken by other guests | |\n|---|---|---|---|---|");
     const targets = await Promise.all(Array.from({ length: 40 }, (_, n) => uuidOf(some(n + 100))));
     await measure("set a property", 8, (n) => call("POST", `/persons/${targets[n]}/update_property/`, { key: "note", value: n }));
     await measure("merge", 8, (n) => call("POST", `/persons/${targets[n]}/merge/`, { ids: [targets[n + 8]] }),
@@ -221,6 +235,12 @@ try {
       return deleting(persons, () => call("POST", "/persons/bulk_delete/", { distinct_ids, delete_events: true }));
     });
 
+    const stolen = stolenSince(changing);
+    say(`\nDuring the changes, other guests of the host took ${stolen} % of the CPU time. ${stolen < 5 ? "The times can be trusted" : "The times CANNOT be compared with those of other runs"}.`);
+    const waits = (await stack.logs("app", 5000)).replace(/\x1b\[[0-9;]*m/g, "").split("\n").filter((line) => line.includes("slow statement") && Date.parse(line.split(" ")[0]) >= changesBegan)
+      .map((line) => ({ at: line.slice(11, 23), seconds: Number(/elapsed_secs=([\d.]+)/.exec(line)?.[1] ?? 0), what: /summary="([^"]*)"/.exec(line)?.[1] }))
+      .sort((a, b) => b.seconds - a.seconds);
+    say(`Statements of the app over 1 s meanwhile: ${waits.length}. The slowest: ${waits.slice(0, 6).map((one) => `${one.at} ${one.seconds.toFixed(1)} s ${one.what}`).join("; ") || "none"}.`);
     [afterDeletes, sentBefore] = [Date.now(), traffic.sent];
     say("\n## Jobs, with the same events\n");
     const job = async (kind: string, minutes: number) => {
