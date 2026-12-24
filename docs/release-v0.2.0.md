@@ -1,7 +1,6 @@
 # Report on v0.2.0
 
-**v0.2.0 is not built yet. Nothing in it was compiled, type-checked or tested, neither the server nor the web app.** All of it was written first, by order of the owner, and one round of
-building and testing follows. The commit, the images and all results are therefore **OPEN**, as this page marks everything that is still missing.
+**The images of v0.2.0 are not built yet.** The server was compiled and [tested](#tests-of-the-server). What is still missing is marked as **OPEN** on this page.
 
 This page says what is new since [v0.1.1](release-v0.1.1.md), what changes for programs that use the API, and what is not known. What still works in another way than in PostHog is in
 [differences.md](differences.md).
@@ -16,7 +15,7 @@ on a database that has them. The way back is a restore of that backup with the v
 - **The app now looks and works like PostHog in most places.** 560 flows that differed were found by reading ([the list](ux/README.md)). Most were rewritten, in 15 parts at the same time.
 - **Assistants can sign in to `/mcp`** with OAuth, and find most tools under PostHog's names.
 - The databases only get more tables and columns. No row of events is touched, and ClickHouse has no new migration.
-- **The risk is its size:** about 1,300 files changed, with 163,000 new lines, and no compiler has seen one of them.
+- **The risk is its size:** about 1,300 files changed, with 163,000 new lines, written in parts at the same time.
 
 ## What is new
 
@@ -113,19 +112,56 @@ Scripts compared the text of the files. That finds missing files and names, and 
 - The TypeScript files without markup can be read as TypeScript. Those with markup (`.tsx`) were not tried.
 - Two reviews of security read the changes. What they found is fixed, with tests that have not run.
 
+## Tests of the server
+
+On 24 December 2026, on the code of this version before the release images were built, with x86-64 and made-up data only. The suites with real programs (crashes, comparison, SDKs, load, update) ran before the last changes, which were to lists of sessions, to
+filters of AI traces and to one address of the API. The tests of those ran again after them:
+
+| Suite | Result |
+|---|---|
+| Types and style, documentation of the API made again | Clean |
+| Tests of the API with real databases | 288 of 288 |
+| Tests of queries, AI, flags, errors, surveys, alerts, cohorts, destinations and recordings | Passed |
+| Crashes, databases away for up to 2 min | Passed twice: 499,800 events and 4,998 recordings, **none lost, none doubled** |
+| Results compared with a simple model, 9 runs | No difference |
+| Real SDKs, 12 clients | Passed |
+| Update of v0.1.1, and three ways back | Passed, see [above](#the-way-back-to-v011) |
+| PostHog's own MCP server beside ours | No tool that only reads failed, see [there](compat/mcp.md) |
+| Load, in turns with v0.1.1 on the same machine | Passed. Ordinary load: 4.4 % CPU, the same as v0.1.1. Overload: 7 % more events than v0.1.1, and none lost in either |
+| Attacks | Passed: rights of others, limited keys, 59,778 requests with bad input to 585 routes, requests of many at once, proxies, and SDKs that catch up. Slow connections of one kind at a time passed once and **failed in 5 checks** in the run before, whose report is lost. **Failed too: 32,000 slow connections at once.** No event was lost, but see [Known limits](#known-limits) |
+
+### Heaviest pages
+
+30 million events of 500,000 persons in 60 days, a million AI events, 10 million logs, 5 million spans and up to 100,000 recordings, with the limits of `deploy/compose.yml`:
+2 CPUs, 4 GB in all and 2 GB for ClickHouse (`tools/test/run pages`). No query ran out of memory. The most that one needed was 498 MB. Seconds, the first time, without a cache. The
+machines of the runs differ by up to twice in speed:
+
+| Page | 7 days | 30 days |
+|---|---|---|
+| Sessions, newest first / by duration / with an event | 0.7 to 1.4 | 2.0 to 3.6 |
+| Sessions, filtered by an event and by persons together | 3.7 to 4.2 | **17** |
+| Sessions, sorted or filtered by the number of page views | 2.6 to 6.1 | **17 to 26** |
+| AI traces, plain / of some persons | 0.4 / 0.6 | 2 to 6 / 2.3 |
+| AI traces with a word in the prompt: in most / in few of them | 1.8 / 1.0 | 5.6 / 3.5 |
+| Weekly digest | 3.9 | 12, then kept for a while |
+| Web analytics: one tile / all at once | up to 2.8 / 7 | up to 8.6 / 22 |
+| Errors, logs, spans, recordings | up to 1.8 | up to 1.5, logs and spans were asked for 7 days |
+
+"Last seen" of 100 persons takes 3.6 s, of the people of a group up to 2.4 s. Lists of persons take up to 0.4 s, and of events up to 2 s.
+
 ## Without a result
 
-**All suites are OPEN**, none has run on v0.2.0:
+These have not run on v0.2.0:
 
 | Suite | Last result |
 |---|---|
-| Compiling, types and style, for server and web | Never |
-| Server tests, also those for the rights of others, which must know every new address | On v0.1.1 |
+| Compiling, types and style of the web app | See the [status of the web app](ux/status/integration.md) |
+| Release images, and everything on ARM | Never |
+| Long runs: a month of load, the budget of memory and CPU with 15 million events, `soak`, a million persons | On v0.1.1 or before, see [there](release-v0.1.1.md) |
+| Moving a whole project from PostHog | On v0.1.1 |
 | Tests of the web app and of its pages in a browser | On v0.1.1. About half of the tests of the web app are new or were rewritten |
 | Tests in a browser on a real server | On v0.1.1: 106 of 106. Many were rewritten for the new pages, only by reading |
-| Real SDKs | On v0.1.1: passed |
-| Install, update, backup and restore, crashes, load, attacks | On v0.1.1, see [there](release-v0.1.1.md) |
-| An assistant that signs in to `/mcp`, and PostHog's own MCP server beside ours (`tools/test/posthog-mcp.ts`) | Never |
+| An assistant that signs in to `/mcp` | Never |
 | All pictures of the pages | Must be taken again |
 
 ## Known limits
@@ -138,10 +174,13 @@ Those of [v0.1.1](release-v0.1.1.md#known-limits) stay. In addition:
 - A browser cannot connect to `/mcp` from another site.
 - Metrics of experiments are calculated when somebody asks, so an old run shows today's numbers.
 - The picture of a very long dashboard can fail, since browsers limit its size. By reading, not tried.
+- **Lists of sessions over 30 days or more are slow in large projects** when they are sorted or filtered by the number of page views, clicks or screens, or by an event and persons together: 14 to 37 s with 30 million events, on a slow machine. The table of sessions
+  does not have these numbers, so all events of the time are read. 7 days take up to 6 s.
+- **The first page of web analytics over 30 days takes** about 20 s in such a project until all of its tiles are there, as in v0.1.1, and the digest of 30 days takes 12 s the first time.
+- **With 32,000 slow connections of strangers at once, the app used up to 626 of its 768 MB**, more than the 65 % that the test allows, and 1 of 300 requests of others got a 503 and was sent again. No event was lost. v0.1.1 does the same: 582 MB, and 1 of 440 requests.
 - Dragging with the mouse is hardly covered by tests, and must be tried by hand.
 
 ## Still open
 
-- **OPEN:** the round: compile, make `openapi.json` and `schema.d.ts` again, all suites, new pictures
-- **OPEN:** how fast the new pages are with real amounts of data, above all the lists of persons and sessions, the sums of logs, and the trees of traces
+- **OPEN:** the results of the web app, and new pictures
 - **OPEN:** the images, their sizes and SHA-256, and the commit

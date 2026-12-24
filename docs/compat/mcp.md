@@ -17,6 +17,15 @@ the addresses in the source of our crates and with the translations in `crates/a
 473 of the tools are behind a feature flag of PostHog's own, marked with \*. Their server does not show them without it.
 315 tools have the same name in our `/mcp`.
 
+`tools/test/posthog-mcp.ts` called every tool that only reads, on 24 December 2026, on made-up data. **None failed**:
+
+| | Tools | Called | Work | Nothing to show | No such product |
+|---|---|---|---|---|---|
+| PostHog's server on our API | 893 | 468 | 156 | 26 | 286 |
+| Our own `/mcp` | 182 | 181 | 154 | 27 | 0 |
+
+"Nothing to show" is a clear 404 for an id that the check made up. Those that write or delete were not called.
+
 ## access control
 
 | Tool | State | In `/mcp` | Asks |
