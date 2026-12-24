@@ -292,12 +292,12 @@ function Loaded(props: RecordingViewProps & { recording: Recording; blocks: Bloc
       }
     />
   )
-  // Half of a phone is too narrow for a line of it.
+  // Half of a phone is too narrow for a line of it, and too low for the player. There one scrolls to it.
   const isPhone = useIsPhone()
   const isSide = dock !== 'bottom' && !isPhone
   return (
-    <div className={cx('flex h-full min-h-0 w-full min-w-0', isDev && hasTools && !isSide && 'flex-col')}>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div className={cx('flex h-full min-h-0 w-full min-w-0', isDev && hasTools && !isSide && 'flex-col', isDev && hasTools && isPhone && 'overflow-y-auto')}>
+      <div className={cx('flex min-w-0 flex-col', isDev && hasTools && isPhone ? 'h-[calc(100%-2.75rem)] shrink-0' : 'min-h-0 flex-1')}>
         <div className="px-2 pt-2 empty:hidden has-[>div:empty]:hidden">
           <Notices state={state} blocks={blocks}>
             {recording.ongoing && !bare && <Banner>This session may still go on. Load the page again to see more of it.</Banner>}
@@ -318,18 +318,20 @@ function Loaded(props: RecordingViewProps & { recording: Recording; blocks: Bloc
       </div>
       {isDev && hasTools && (
         <>
-          <ResizeHandle
-            label="Size of the inspector"
-            direction={isSide ? 'left' : 'up'}
-            size={isSide ? dockWidth : dockHeight}
-            min={isSide ? 280 : 160}
-            max={() => (isSide ? window.innerWidth : window.innerHeight) / 2}
-            onChange={(size) => setPreferences(isSide ? { dockWidth: size } : { dockHeight: size })}
-          />
+          {!isPhone && (
+            <ResizeHandle
+              label="Size of the inspector"
+              direction={isSide ? 'left' : 'up'}
+              size={isSide ? dockWidth : dockHeight}
+              min={isSide ? 280 : 160}
+              max={() => (isSide ? window.innerWidth : window.innerHeight) / 2}
+              onChange={(size) => setPreferences(isSide ? { dockWidth: size } : { dockHeight: size })}
+            />
+          )}
           <aside
             aria-label="Dev mode"
-            className={cx('min-h-0 min-w-0 shrink-0 bg-surface', isSide ? 'max-w-[50%] border-l border-line' : 'max-h-[50%] border-t border-line')}
-            style={isSide ? { width: dockWidth } : { height: dockHeight }}
+            className={cx('min-h-0 min-w-0 shrink-0 bg-surface', isSide ? 'max-w-[50%] border-l border-line' : 'border-t border-line', !isSide && !isPhone && 'max-h-[50%]')}
+            style={isSide ? { width: dockWidth } : isPhone ? { height: '80%' } : { height: dockHeight }}
           >
             <Dock>
               {(tab) =>

@@ -41,8 +41,11 @@ export function RecordingPage() {
           actions: <StarButton type={KIND} ref={sessionId} name={name} href={`/project/${team.id}/replay/${encodeURIComponent(sessionId)}`} />,
           suffix: (
             <span className="flex items-center gap-2 text-xs text-muted">
-              <PersonName person={{ distinctId: data.distinct_id, ...(data.person_id !== null && { id: data.person_id }) }} />
-              {formatDateTime(data.start_time, team.timezone)}
+              {/* On a phone the title and the line below the player have to do. */}
+              <span className="max-sm:hidden">
+                <PersonName person={{ distinctId: data.distinct_id, ...(data.person_id !== null && { id: data.person_id }) }} />
+              </span>
+              <span className="whitespace-nowrap">{formatDateTime(data.start_time, team.timezone)}</span>
             </span>
           ),
         })}

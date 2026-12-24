@@ -23,7 +23,7 @@ export function SessionsPage() {
   const { rows, error, refetch, more } = useSessions(team.id, search)
   const columns: Column<SessionRow>[] = [
     { id: 'start', header: 'Started', cell: ({ start }) => <span className="whitespace-nowrap">{formatDateTime(start, team.timezone)}</span> },
-    { id: 'person', header: 'Person', cell: ({ person, distinctId }) => <PersonName person={{ id: person, distinctId }} /> },
+    { id: 'person', header: 'Person', belowOnPhone: true, cell: ({ person, distinctId }) => <PersonName person={{ id: person, distinctId }} /> },
     { id: 'entry', header: 'Entry page', belowOnPhone: true, cell: ({ entry }) => <span className="wrap-anywhere">{shorten(entry)}</span> },
     { id: 'exit', header: 'Exit page', belowOnPhone: true, cell: ({ exit }) => <span className="wrap-anywhere">{shorten(exit)}</span> },
     { id: 'channel', header: 'Channel', belowOnPhone: true, cell: ({ channel }) => channel ?? NOT_SET },

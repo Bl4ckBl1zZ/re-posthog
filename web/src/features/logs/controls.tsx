@@ -35,7 +35,7 @@ export function Segmented<T extends string>({
             aria-disabled={option.disabledReason !== undefined || undefined}
             onClick={() => option.disabledReason === undefined && onChange(option.value)}
             className={cx(
-              'h-6.5 rounded-sm px-2.5 text-xs font-medium',
+              'h-6.5 rounded-sm px-2.5 text-xs font-medium whitespace-nowrap',
               option.value === value ? 'bg-accent-soft text-accent' : 'text-muted hover:text-text',
               option.disabledReason !== undefined && 'cursor-not-allowed',
             )}
