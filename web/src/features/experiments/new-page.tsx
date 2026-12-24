@@ -85,9 +85,14 @@ function writeDraft(teamId: number, draft: Draft | null) {
 
 const LABELS: Record<Step, string> = { about: 'Description', variants: 'Variant rollout', analytics: 'Analytics' }
 
-/** Three steps to a draft. What is typed stays in this tab, also after a reload. */
 export function NewExperimentPage() {
   const teamId = useTeamId()
+  // Each project has a draft of its own.
+  return <Wizard key={teamId} teamId={teamId} />
+}
+
+/** Three steps to a draft. What is typed stays in this tab, also after a reload. */
+function Wizard({ teamId }: { teamId: number }) {
   const { step = 'about', flag: wanted } = route.useSearch()
   const navigate = route.useNavigate()
   const client = useQueryClient()

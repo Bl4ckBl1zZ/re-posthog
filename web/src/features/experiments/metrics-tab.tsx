@@ -352,7 +352,7 @@ function copyOf({ uuid: _uuid, ...metric }: Metric): Metric {
   return { ...metric, name: `${metricName(metric as Metric)} (copy)` } as Metric
 }
 
-export function withBreakdowns(metric: Metric, breakdowns: Breakdown[]): Metric {
+function withBreakdowns(metric: Metric, breakdowns: Breakdown[]): Metric {
   const { breakdownFilter: before, ...rest } = metric
   return (breakdowns.length === 0 ? rest : { ...rest, breakdownFilter: { ...before, breakdowns } }) as Metric
 }

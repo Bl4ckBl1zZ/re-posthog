@@ -1970,6 +1970,49 @@ async fn changes_of_many() {
 }
 
 #[tokio::test]
+async fn deleted_surveys_are_left_out() {
+    let api = Api::start().await;
+    let flag = api
+        .create(json!({"key": "asked", "filters": everybody()}))
+        .await;
+    let id = uuid::Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO surveys (id, team_id, name, type, linked_flag_id, start_date) \
+         VALUES ($1, $2, 'Why', 'external_survey', $3, now())",
+    )
+    .bind(id)
+    .bind(api.team.id)
+    .bind(flag["id"].as_i64())
+    .execute(&api.context.postgres)
+    .await
+    .unwrap();
+    let page = || app_flags::surveys::page(&api.context, id);
+    assert!(page().await.unwrap().is_some_and(|page| page.is_open));
+    let one = format!("/{}", flag["id"]);
+    assert_eq!(api.get(&one).await["surveys"][0]["name"], "Why");
+
+    let set = |to: &'static str| {
+        let query = sqlx::query(to).bind(id);
+        async {
+            query.execute(&api.context.postgres).await.unwrap();
+            app_flags::surveys::changed(api.team.id).await;
+        }
+    };
+    set("UPDATE surveys SET deleted_at = now(), end_date = now() WHERE id = $1").await;
+    assert!(page().await.unwrap().is_none());
+    assert_eq!(api.get(&one).await["surveys"], json!([]));
+
+    // Nothing holds the flag any more. The survey keeps it, for when it comes back.
+    let ids = json!({"ids": [flag["id"]]});
+    let (_, result) = api.call("POST", "/bulk_delete", ids).await;
+    assert_eq!(result["failed"], json!([]));
+    set("UPDATE surveys SET deleted_at = NULL WHERE id = $1").await;
+    assert!(page().await.unwrap().is_some_and(|page| !page.is_open));
+    let back = api.patch(&flag["id"], json!({"deleted": false})).await;
+    assert_eq!(back["surveys"][0]["name"], "Why");
+}
+
+#[tokio::test]
 async fn copies_take_what_they_need_along() {
     let api = Api::start().await;
     let base = api.create(json!({"key": "base", "filters": everybody()})).await;

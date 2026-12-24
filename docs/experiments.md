@@ -13,6 +13,7 @@ and funnels with its function for funnels (`tests/funnels.json`).
 | Sample size and running time | `planning.rs` |
 | What may be wrong | `health.rs`: settings at `/health`, people with the query for exposures |
 | Two changes at once | `merge.rs` |
+| Mails when a metric becomes significant | `messages.rs`, once for each metric and variant, to those in `notify_user_ids` |
 
 Everything that changes the flag happens in the transaction that changes the experiment.
 

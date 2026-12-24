@@ -176,7 +176,7 @@ function DateButton({ experiment, which, value }: { experiment: Experiment; whic
                 onClick={() =>
                   next &&
                   change.mutate(
-                    { [which]: next.toISOString() },
+                    which === 'start_date' ? { start_date: next.toISOString() } : { end_date: next.toISOString() },
                     {
                       onSuccess: () => {
                         close()

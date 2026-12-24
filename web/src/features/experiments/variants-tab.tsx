@@ -290,7 +290,7 @@ function Notes({ experiment, variant }: { experiment: Experiment; variant: strin
 const MOST = 5
 const pictureUrl = (id: string) => `/uploaded_media/${encodeURIComponent(id)}`
 
-export function picturesOf({ variant_screenshot_media_ids: all }: Parameters, variant: string): string[] {
+function picturesOf({ variant_screenshot_media_ids: all }: Parameters, variant: string): string[] {
   const found = all?.[variant]
   return found === undefined ? [] : Array.isArray(found) ? found : [found]
 }

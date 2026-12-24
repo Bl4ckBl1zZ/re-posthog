@@ -51,7 +51,8 @@ macro_rules! columns {
             "FROM experiments e WHERE e.feature_flag_id = feature_flags.id ",
             "AND e.deleted_at IS NULL) AS experiments, ",
             "ARRAY(SELECT jsonb_build_object('id', s.id, 'name', s.name) FROM surveys s ",
-            "WHERE s.linked_flag_id = feature_flags.id ORDER BY s.name, s.id) AS surveys"
+            "WHERE s.linked_flag_id = feature_flags.id AND s.deleted_at IS NULL ",
+            "ORDER BY s.name, s.id) AS surveys"
         )
     };
 }

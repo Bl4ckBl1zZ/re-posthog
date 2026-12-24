@@ -39,14 +39,15 @@ export function placedMetrics(experiment: Experiment, role: Role): Placed[] {
   return [...own, ...linked].toSorted((a, b) => place(a) - place(b))
 }
 
-export const orderChange = (role: Role, placed: readonly Placed[]): ExperimentChange => ({
-  [ORDER[role]]: placed.flatMap(({ uuid }) => uuid ?? []),
-})
+export function orderChange(role: Role, placed: readonly Placed[]): ExperimentChange {
+  const uuids = placed.flatMap(({ uuid }) => uuid ?? [])
+  return role === 'primary' ? { primary_metrics_ordered_uuids: uuids } : { secondary_metrics_ordered_uuids: uuids }
+}
 
 const linksOf = (experiment: Experiment) => experiment.saved_metrics.map(({ saved_metric: id, metadata }) => ({ id, metadata }))
 const ownOf = (experiment: Experiment, role: Role): AnyMetric[] => experiment[FIELD[role]]
 
-export const setOwn = (role: Role, metrics: AnyMetric[]): ExperimentChange => ({ [FIELD[role]]: metrics })
+const setOwn = (role: Role, metrics: AnyMetric[]): ExperimentChange => (role === 'primary' ? { metrics } : { metrics_secondary: metrics })
 
 /** With another metric in this place, or a new one at the end. */
 export const withMetric = (experiment: Experiment, role: Role, metric: AnyMetric, at?: number): ExperimentChange => {

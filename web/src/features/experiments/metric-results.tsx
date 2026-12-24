@@ -90,7 +90,7 @@ interface ResultTableProps {
   part?: string
 }
 
-export function ResultTable({ metric, result, relative, part }: ResultTableProps) {
+function ResultTable({ metric, result, relative, part }: ResultTableProps) {
   const { baseline, variant_results: others } = result
   const isFrequentist = others[0]?.method === 'frequentist'
   // One scale for all variants of the metric, with zero in the middle.
