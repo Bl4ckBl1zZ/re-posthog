@@ -11,6 +11,9 @@ own=(--label job=rewrite --label lane=pack)
 end() { local code=$?; trap - EXIT; docker ps -aq --filter "name=^$name" | xargs -r docker rm -fv > /dev/null; docker network rm "$name" > /dev/null 2>&1 || true; rm -rf "$work"; exit $code; }
 trap end EXIT
 check() { echo "ok: hold: $1"; }
+# For points on which no other depends: the rest runs too, and the test fails at its end.
+failed=0
+problem() { failed=1; echo "not ok: hold: $1" >&2; }
 fail() { echo "not ok: hold: $1" >&2; docker logs --tail 5 "$name-traefik" >&2 || true; exit 1; }
 docker network create "${own[@]}" "$name" > /dev/null
 # The labels as Compose makes them.
@@ -126,19 +129,21 @@ check 'an address without HTTPS moves with TRAEFIK_HTTP_ENTRYPOINT and back, wit
 holder old.test
 sleep 3
 
-client once
-check 'nothing is sent to the app twice'
+if client once; then check 'nothing is sent to the app twice'; else problem 'something is sent to the app twice, or not answered as it should be'; fi
 
-for away in 1 4; do
-  (ulimit -n 20000; client burst) & sender=$!
+# 1 s is an update: nothing may be lost. In 4 s so many come back at the same time that the limit of 500 can refuse
+# one each time, and then posthog-node drops it. docs/operations.md says so, and names this limit.
+for burst in '1 0' '4 5'; do
+  read -r away allowed <<< "$burst"
+  (ulimit -n 20000; client burst "$allowed") & sender=$!
   sleep 3
   docker stop -t 0 "$name-app-1" > /dev/null
   sleep "$away"
   docker start "$name-app-1" > /dev/null
   echo "  the app was away for $away s"
-  wait "$sender" || fail "a server that sends 500 requests a second loses some"
+  if wait "$sender"; then check "a server that sends 500 requests a second and tries again, with the app away for $away s: at most $allowed of 5000 are lost"
+  else problem "a server that sends 500 requests a second loses more than $allowed of 5000 while the app is away for $away s"; fi
 done
-check 'a server that sends 500 requests a second loses nothing while the app is away, if it tries again'
 
 used() { docker stats --no-stream --format '{{.MemUsage}}' "$name-traefik" | cut -d/ -f1; }
 echo "  memory of Traefik: $(used)"
@@ -146,20 +151,24 @@ attack() { # connections addresses [must]
   local place
   for ((place = 1; place <= $2; place++)); do
     docker run -d "${own[@]}" --memory 700m --ulimit nofile=20000:20000 --name "$name-attack-$1-$2-$place" --network "$name" -e "ADDRESS=$name-traefik" \
-      -v "$PWD/deploy/test/hold.py:/hold.py:ro" mirror.gcr.io/library/python:3.13-alpine python /hold.py client old.test 443 slow "$1" > /dev/null
+      -v "$PWD/deploy/test/hold.py:/hold.py:ro" mirror.gcr.io/library/python:3.13-alpine python /hold.py client old.test 443 slow "$1" > /dev/null || fail "no attacker"
   done
   sleep 8
   echo "  $1 slow connections from each of $2 addresses; memory of Traefik: $(used)"
   # Many addresses can use up what is there. Then this only measures.
-  client normal ${3:+"$3"}
+  local code=0
+  client normal ${3:+"$3"} || code=1
   for ((place = 1; place <= $2; place++)); do docker wait "$name-attack-$1-$2-$place" > /dev/null; docker logs "$name-attack-$1-$2-$place"; done
+  return "$code"
 }
-attack 750 1 must
-attack 3000 1 must
-check 'a few addresses with many slow connections do not stop others'
-attack 750 3 must
+few=yes
+attack 750 1 must || few=no
+attack 3000 1 must || few=no
+attack 750 3 must || few=no
+if [[ $few == yes ]]; then check 'a few addresses with many slow connections do not stop others'; else problem 'a few addresses with many slow connections stop others'; fi
 attack 600 9
 sleep 3
-client normal must
+client normal must || problem 'after the slow connections, others are not served normally'
 [[ $(docker inspect -f '{{.State.OOMKilled}} {{.RestartCount}}' "$name-traefik") == 'false 0' ]] || fail 'Traefik ended'
-check 'Traefik survives many addresses with slow connections, and serves normally after them'
+check 'Traefik survives many addresses with slow connections'
+[[ $failed == 0 ]]

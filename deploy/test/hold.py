@@ -134,9 +134,11 @@ if command == "normal":
     print(f"  normal requests of others: {dict(normal)}, the slowest {slowest[0]:.1f} s")
     if len(sys.argv) > 5: must(set(normal) == {200} and slowest[0] < 5, "others suffer")
 if command == "burst":
-    # One server that sends 500 requests a second, for 10 s, and tries again as posthog-node does.
+    # One server that sends 500 requests a second, for 10 s, and tries again as posthog-node does. So many of them may
+    # be refused each time, by the limit of 500 for one address. Lost in any other way: none.
+    allowed = int(sys.argv[5]) if len(sys.argv) > 5 else 0
     async def burst():
-        first, last, tries = collections.Counter(), collections.Counter(), 0
+        first, last, away, lost = collections.Counter(), collections.Counter(), [], []
         async def post():
             writer = None
             try:
@@ -147,11 +149,17 @@ if command == "burst":
             finally:
                 if writer: writer.close()
         async def one():
+            tries = []
             for attempt in range(4):
                 if attempt: await asyncio.sleep(3)
+                sent = time.time() - begin
                 answer = await post()
-                if not attempt: first[answer] += 1
+                tries.append(f"{sent:.1f}-{time.time() - begin:.1f} s {answer}")
+                if not attempt:
+                    first[answer] += 1
+                    if answer != "200": away.append(sent)
                 if answer == "200": break
+            else: lost.append(", ".join(tries))
             last[answer] += 1
         begin, work = time.time(), []
         for n in range(5000):
@@ -159,5 +167,9 @@ if command == "burst":
             await asyncio.sleep(max(0, begin + n / 500 - time.time()))
         await asyncio.gather(*work)
         print(f"  5000 requests in {n / 500:.0f} s from one address: at first {dict(first)}, in the end {dict(last)}")
-        must(set(last) == {"200"}, "requests are lost, although they were tried again")
+        if away: print(f"  first tries failed from {min(away):.1f} to {max(away):.1f} s")
+        for one_lost in lost[:5]: print(f"  lost, its tries: {one_lost}")
+        must(set(last) <= {"200", "503"}, "requests are lost, and not by the limit")
+        must(last["503"] <= allowed, f"{last['503']} requests are lost, although they were tried again, and {allowed} may be")
+        if last["503"]: print(f"  LOST by the limit: {last['503']} of 5000, up to {allowed} are allowed")
     asyncio.run(burst())
