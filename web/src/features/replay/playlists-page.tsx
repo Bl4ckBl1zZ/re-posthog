@@ -1,12 +1,14 @@
 import { useQuery } from '@tanstack/react-query'
-import { Link, linkOptions, type LinkProps } from '@tanstack/react-router'
+import { getRouteApi, Link, linkOptions, type LinkProps } from '@tanstack/react-router'
 import { Copy, Hourglass, ListVideo, Pin, Play, Plus, Share2, Trash2, Watch as History } from 'lucide-react'
-import { type ReactElement, useState } from 'react'
+import type { ReactElement } from 'react'
 
 import { useCurrentProject, useMe } from '@/app/session'
 import { Button, IconButton, LinkButton } from '@/components/button'
 import { DateRangePicker } from '@/components/date-range-picker'
-import { Input } from '@/components/field'
+import { Dialog, DialogActions } from '@/components/dialog'
+import { Input, TextField } from '@/components/field'
+import { Form } from '@/components/form'
 import { Panel } from '@/components/page'
 import { SceneHeader } from '@/components/scene'
 import { Select } from '@/components/select'
@@ -14,14 +16,18 @@ import { EmptyState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
 import { TimeAgo } from '@/components/time'
 import { formatNumber } from '@/lib/format'
+import { useListMemory } from '@/lib/list-memory'
 import { useShortcut } from '@/lib/shortcuts'
 
 import { type BuiltIn, type BuiltInPlaylist, builtInQuery, type Playlist, playlistsQuery } from './api'
 import { BUILT_IN_NAMES, filterCollections } from './collections'
 import { resolveDate } from './filters'
 import { isCollection } from './recording-actions'
-import { ReplayTabs } from './tabs'
-import { useCollectionActions } from './use-collections'
+import type { CollectionsSearch } from './routes'
+import { COLLECTIONS_MEMORY, ReplayTabs } from './tabs'
+import { NO_NAME, useCollectionActions } from './use-collections'
+
+const route = getRouteApi('/signed-in/project/$teamId/replay/playlists')
 
 const ICONS: Record<BuiltIn, ReactElement> = {
   history: <History size={16} aria-hidden />,
@@ -46,15 +52,23 @@ const countColumn = <Row extends Counted>(): Column<Row> => ({
 
 /** Collections of recordings. Saved filters are in the list of recordings. */
 export function PlaylistsPage() {
+  const search = route.useSearch()
+  const navigate = route.useNavigate()
   const { create } = useCollectionActions()
-  useShortcut('n', 'New collection', () => create.mutate())
+  useShortcut('n', 'New collection', () => create.mutate(NO_NAME))
+  useListMemory<CollectionsSearch>({
+    key: COLLECTIONS_MEMORY,
+    search,
+    navigate: (next) => void navigate({ search: next, replace: true }),
+    keep: ['search', 'pinned', 'creator', 'from', 'to'],
+  })
   return (
     <>
       <SceneHeader
         name="Collections"
         icon={<ListVideo size={18} />}
         actions={
-          <Button size="sm" variant="primary" icon={<Plus size={14} aria-hidden />} loading={create.isPending} onClick={() => create.mutate()}>
+          <Button size="sm" variant="primary" icon={<Plus size={14} aria-hidden />} loading={create.isPending} onClick={() => create.mutate(NO_NAME)}>
             New collection
           </Button>
         }
@@ -67,6 +81,17 @@ export function PlaylistsPage() {
         <BuiltInTable />
         <OwnTable />
       </div>
+      {/* Links from elsewhere ask for a new one. They must not make one by themselves. */}
+      <Dialog open={search.new === true} onOpenChange={(open) => !open && void navigate({ search: { ...search, new: undefined }, replace: true })} title="New collection" size="sm">
+        <Form<{ name: string }> onSubmit={({ name }) => create.mutate(name)}>
+          <TextField label="Name" name="name" required maxLength={400} autoFocus />
+          <DialogActions>
+            <Button type="submit" variant="primary" loading={create.isPending}>
+              Create
+            </Button>
+          </DialogActions>
+        </Form>
+      </Dialog>
     </>
   )
 }
@@ -123,13 +148,13 @@ function OwnTable() {
   const me = useMe()
   const playlists = useQuery(playlistsQuery(team.id))
   const { create, duplicate, pin, remove } = useCollectionActions()
-  const [search, setSearch] = useState('')
-  const [isPinned, setIsPinned] = useState(false)
-  const [creator, setCreator] = useState(ANYBODY)
-  const [dates, setDates] = useState<{ from: string | null; to: string | null }>({ from: null, to: null })
+  const address = route.useSearch()
+  const navigate = route.useNavigate()
+  const { search = '', pinned: isPinned = false, creator = ANYBODY, from, to } = address
+  const change = (next: Partial<CollectionsSearch>) => void navigate({ search: { ...address, ...next }, replace: true })
   const all = playlists.data?.filter(isCollection)
-  const time = (date: string | null, isEnd: boolean) => {
-    const at = Date.parse((date === null ? null : resolveDate(date, team.timezone, isEnd)) ?? '')
+  const time = (date: string | undefined, isEnd: boolean) => {
+    const at = Date.parse((date === undefined ? null : resolveDate(date, team.timezone, isEnd)) ?? '')
     return Number.isNaN(at) ? null : at
   }
   const rows =
@@ -138,8 +163,8 @@ function OwnTable() {
       search,
       isPinned,
       creator: creator === ANYBODY ? null : creator,
-      from: time(dates.from, false),
-      to: time(dates.to, true),
+      from: time(from, false),
+      to: time(to, true),
     })
   const creators = new Map(all?.flatMap(({ created_by: id, created_by_name: name }) => (id === null ? [] : [[String(id), name ?? `User ${id}`] as const])))
   const link = ({ short_id }: Playlist) => linkOptions({ to: '/project/$teamId/replay/playlists/$playlistId', params: { teamId: team.id, playlistId: short_id } })
@@ -150,7 +175,7 @@ function OwnTable() {
       flush
       actions={
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant={isPinned ? 'secondary' : 'ghost'} aria-pressed={isPinned} icon={<Pin size={14} aria-hidden />} onClick={() => setIsPinned(!isPinned)}>
+          <Button size="sm" variant={isPinned ? 'secondary' : 'ghost'} aria-pressed={isPinned} icon={<Pin size={14} aria-hidden />} onClick={() => change({ pinned: !isPinned || undefined })}>
             Pinned
           </Button>
           <DateRangePicker
@@ -158,8 +183,8 @@ function OwnTable() {
             label="Last changed"
             placeholder="Changed at any time"
             withTime={false}
-            value={{ date_from: dates.from, date_to: dates.to }}
-            onChange={({ date_from, date_to }) => setDates({ from: date_from === 'all' ? null : date_from, to: date_to })}
+            value={{ date_from: from ?? null, date_to: to ?? null }}
+            onChange={({ date_from, date_to }) => change({ from: date_from === 'all' ? undefined : (date_from ?? undefined), to: date_to ?? undefined })}
           />
           <Select
             inline
@@ -169,10 +194,10 @@ function OwnTable() {
               { value: ANYBODY, label: 'Any creator' },
               ...[...creators].map(([value, name]) => ({ value, label: name === me.name || name === me.email ? `${name} (you)` : name })),
             ]}
-            onChange={setCreator}
+            onChange={(next) => change({ creator: next === ANYBODY ? undefined : next })}
           />
           <div className="w-52">
-            <Input type="search" aria-label="Search for collections" placeholder="Search for collections" value={search} onValueChange={setSearch} />
+            <Input type="search" aria-label="Search for collections" placeholder="Search for collections" value={search} onValueChange={(next) => change({ search: next || undefined })} />
           </div>
         </div>
       }
@@ -234,7 +259,7 @@ function OwnTable() {
               icon={<ListVideo size={20} aria-hidden />}
               title="No collections yet"
               action={
-                <Button icon={<Plus size={14} aria-hidden />} loading={create.isPending} onClick={() => create.mutate()}>
+                <Button icon={<Plus size={14} aria-hidden />} loading={create.isPending} onClick={() => create.mutate(NO_NAME)}>
                   New collection
                 </Button>
               }

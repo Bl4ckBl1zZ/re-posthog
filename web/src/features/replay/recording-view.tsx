@@ -17,6 +17,7 @@ import {
   SmilePlus,
   SquareDashedMousePointer,
   Trash2,
+  Waypoints,
 } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
@@ -24,7 +25,7 @@ import { ApiError } from '@/api/request'
 import { useCurrentProject } from '@/app/session'
 import { Banner } from '@/components/banner'
 import { Button, IconButton, LinkButton } from '@/components/button'
-import { Menu, MenuItem, MenuSeparator } from '@/components/menu'
+import { Menu, MenuItem, MenuLink, MenuSeparator } from '@/components/menu'
 import { Select } from '@/components/select'
 import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { Tabs } from '@/components/tabs'
@@ -475,6 +476,16 @@ function TopBar({ recording, blocks, controls, page, seconds, hasTools, onDelete
         <MenuItem icon={<FileJson size={14} aria-hidden />} onSelect={save}>
           Export as .json
         </MenuItem>
+        <MenuLink
+          icon={<Waypoints size={14} aria-hidden />}
+          link={{
+            to: '/project/$teamId/traces',
+            params: { teamId: team.id },
+            search: { session: recording.id, from: recording.start_time, to: recording.end_time },
+          }}
+        >
+          View traces
+        </MenuLink>
         <MenuSeparator />
         <MenuItem danger icon={<Trash2 size={14} aria-hidden />} onSelect={() => setDialog('delete')}>
           Delete recording

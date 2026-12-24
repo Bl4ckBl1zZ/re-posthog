@@ -5,7 +5,9 @@ import { CirclePlay, Copy, ListFilter, ListVideo, Pin, Plus, Trash2, X } from 'l
 import { type ReactNode, useEffect, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
+import { FolderOf } from '@/app/folders'
 import { useTeamId } from '@/app/session'
+import { StarButton, useRecent } from '@/app/star'
 import { BackLink } from '@/components/back-link'
 import { Button, IconButton, LinkButton } from '@/components/button'
 import { SceneHeader, ScenePanel, ScenePanelAction, ScenePanelSection } from '@/components/scene'
@@ -32,6 +34,7 @@ import { RecordingView } from './recording-view'
 import { RecordingsBox } from './recordings-box'
 import { savedFilterOf } from './saved'
 import { MissingNote } from './saved-filters'
+import { COLLECTIONS_MEMORY } from './tabs'
 import { useCollectionActions } from './use-collections'
 import { Watch } from './watch'
 import { toggleList, WatchLayout } from './watch-layout'
@@ -39,8 +42,11 @@ import { toggleList, WatchLayout } from './watch-layout'
 const route = getRouteApi('/signed-in/project/$teamId/replay/playlists/$playlistId')
 const builtInRoute = getRouteApi('/signed-in/project/$teamId/replay/collections/$kind')
 
+/** As the sidebar names them. */
+const KIND = 'session_recording_playlist'
+
 const back = (
-  <BackLink to="/project/$teamId/replay/playlists" memoryKey="replay-collections">
+  <BackLink to="/project/$teamId/replay/playlists" memoryKey={COLLECTIONS_MEMORY}>
     Collections
   </BackLink>
 )
@@ -67,6 +73,9 @@ function Collection({ playlist }: { playlist: Playlist }) {
   const { duplicate, pin, remove, refresh } = useCollectionActions()
   const [isAdding, setIsAdding] = useState(false)
   const saved = savedFilterOf(playlist)
+  const name = playlist.name || 'Without name'
+  const thing = { type: KIND, ref: id, name, href: `/project/${teamId}/replay/playlists/${id}` }
+  useRecent(KIND, id, name)
   const save = async (change: { name?: string; description?: string }) => {
     await updatePlaylist(teamId, id, change)
     await refresh()
@@ -79,7 +88,7 @@ function Collection({ playlist }: { playlist: Playlist }) {
   return (
     <>
       <SceneHeader
-        name={playlist.name || 'Without name'}
+        name={name}
         description={playlist.description}
         onRename={(name) => save({ name })}
         onDescribe={(description) => save({ description })}
@@ -92,11 +101,15 @@ function Collection({ playlist }: { playlist: Playlist }) {
                 Show what fits the filters
               </LinkButton>
             )}
+            <StarButton {...thing} />
             {add}
           </>
         }
       />
       <ScenePanel>
+        <ScenePanelSection title="Folder">
+          <FolderOf {...thing} />
+        </ScenePanelSection>
         <ScenePanelSection>
           <ScenePanelAction icon={<Pin size={14} aria-hidden />} label={playlist.pinned ? 'Unpin' : 'Pin'} onClick={() => pin.mutate(playlist)} />
           <ScenePanelAction icon={<Copy size={14} aria-hidden />} label="Duplicate" onClick={() => duplicate.mutate(playlist)} />

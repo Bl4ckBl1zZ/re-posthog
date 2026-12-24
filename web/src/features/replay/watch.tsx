@@ -130,7 +130,7 @@ export function Watch({ filters, onFilters, savedId, selected, onSelect, at, t, 
         panel={panel}
         onPanel={setPanel}
         onSave={() => setIsSaving(true)}
-        onUpdate={() => saved && update.mutate({ id: saved.playlist.short_id, filters })}
+        onUpdate={() => saved && update.mutate({ id: saved.playlist.short_id, filters: { ...filters, withoutTests: hidesTests } })}
         isLoading={list.isRefetching && !isFetchingNextPage}
         onReload={() => void list.refetch()}
       />
@@ -177,7 +177,7 @@ export function Watch({ filters, onFilters, savedId, selected, onSelect, at, t, 
           picks={picks}
         />
       </div>
-      <SaveDialog open={isSaving} onClose={() => setIsSaving(false)} filters={{ ...filters, withoutTests: hidesTests }} onSaved={({ short_id }) => onFilters(filters, short_id)} />
+      <SaveDialog open={isSaving} onClose={() => setIsSaving(false)} filters={{ ...filters, withoutTests: hidesTests }} onSaved={({ short_id }) => onFilters({ ...filters, withoutTests: hidesTests }, short_id)} />
     </div>
   )
   return (

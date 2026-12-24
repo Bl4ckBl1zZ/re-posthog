@@ -9,6 +9,9 @@ import { createPlaylist, deletePlaylist, type Playlist, updatePlaylist } from '.
 
 const nameOf = ({ name }: Playlist) => name || 'Collection'
 
+/** Somebody who only wants to begin gives it a name later, on its page. */
+export const NO_NAME = 'Untitled collection'
+
 /** What can be done with a collection, on its page and in the list. */
 export function useCollectionActions() {
   const teamId = useTeamId()
@@ -18,7 +21,7 @@ export function useCollectionActions() {
   const open = ({ short_id }: Playlist) =>
     navigate({ to: '/project/$teamId/replay/playlists/$playlistId', params: { teamId, playlistId: short_id } })
   const create = useMutation({
-    mutationFn: () => createPlaylist(teamId, { name: 'Untitled collection' }),
+    mutationFn: (name: string) => createPlaylist(teamId, { name }),
     onSuccess: async (playlist) => {
       await open(playlist)
       await refresh()

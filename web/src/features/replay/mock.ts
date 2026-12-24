@@ -3,10 +3,11 @@ import { cursorPage, fail, type MockFeature } from '@/testing/mock'
 import { answerQueries } from '@/testing/query'
 import { mockState } from '@/testing/state'
 
-import type { Block, Playlist, Recording, Sharing } from './api'
+import type { Block, BuiltIn, Playlist, Recording, SessionProperties, Sharing } from './api'
 
 const SECOND = 1000
 const LENGTH = 60
+const KINDS: BuiltIn[] = ['history', 'shared', 'expiring']
 const PAGES = ['/', '/pricing', '/checkout?step=2', '/docs/start']
 
 function invent(index: number): Recording {
@@ -34,6 +35,9 @@ function invent(index: number): Recording {
     size: 48_000,
     snapshot_source: 'web',
     ongoing: false,
+    activity_score: (index * 31) % 100,
+    viewed: false,
+    viewers: index === 2 ? ['Kim Sample'] : [],
     expires_at: iso(start + 30 * 86_400 * SECOND),
   }
 }
@@ -43,10 +47,23 @@ const invented = (): Playlist[] => [
     short_id: 'pl-errors',
     name: 'Broken checkouts',
     description: 'For the payment team.',
-    filters: { search: { errors: true, from: '-7d' } },
+    filters: {},
     recording_count: 0,
-    created_by: null,
+    pinned: true,
+    created_by: 2,
+    created_by_name: 'Kim Sample',
     created_at: new Date(Date.now() - 86_400 * SECOND).toISOString(),
+    updated_at: new Date(Date.now() - 3_600 * SECOND).toISOString(),
+  },
+  {
+    short_id: 'pl-saved',
+    name: 'Long and with errors',
+    description: '',
+    filters: { search: { errors: true, from: '-7d', min: 90 } },
+    recording_count: 0,
+    created_by: 2,
+    created_by_name: 'Kim Sample',
+    created_at: new Date(Date.now() - 3 * 86_400 * SECOND).toISOString(),
   },
   {
     // As it is after a move from PostHog.
@@ -90,6 +107,10 @@ const invented = (): Playlist[] => [
 export const replay = mockState(() => ({
   recordings: Array.from({ length: 60 }, (_, index) => invent(index)),
   playlists: invented(),
+  /** Those that somebody can still bring back. */
+  deleted: [] as Playlist[],
+  /** The last one first. */
+  history: [] as string[],
   items: new Map<string, string[]>([['pl-errors', ['session-0', 'session-4']]]),
   /** By the id of the recording. */
   sharing: new Map<string, Sharing>(),
@@ -192,7 +213,7 @@ function snapshots(recording: Recording, query: URLSearchParams) {
 export const mock: MockFeature = (world) => {
   const state = replay(world)
   const sharing = (id: string | undefined): Sharing =>
-    state.sharing.get(find(id).id) ?? { enabled: false, access_token: null, created_at: null, password_required: false }
+    state.sharing.get(find(id).id) ?? { enabled: false, access_token: null, created_at: null, password_required: false, show_inspector: true }
   const share = (id: string | undefined, change: Partial<Sharing>) => {
     const next = { ...sharing(id), created_at: new Date().toISOString(), ...change }
     state.sharing.set(find(id).id, next)
@@ -213,8 +234,23 @@ export const mock: MockFeature = (world) => {
   const findPlaylist = (id: string | undefined) => {
     const found = state.playlists.find((item) => item.short_id === id)
     if (!found) throw fail(404, 'not_found', 'Not found.')
-    return { ...found, recording_count: state.items.get(found.short_id)?.length ?? 0 }
+    const items = state.items.get(found.short_id) ?? []
+    return { ...found, recording_count: items.length, watched_count: items.filter((item) => state.history.includes(item)).length }
   }
+  const builtIn = (kind: BuiltIn): string[] =>
+    kind === 'history'
+      ? state.history
+      : kind === 'shared'
+        ? [...state.sharing].filter(([, link]) => link.enabled).map(([id]) => id)
+        : state.recordings.slice(-3).map(({ id }) => id)
+  const change = (id: string | undefined, next: (items: string[]) => string[]) => {
+    const { short_id } = findPlaylist(id)
+    const before = state.items.get(short_id) ?? []
+    const after = [...new Set(next(before))]
+    state.items.set(short_id, after)
+    return { changed_count: Math.abs(after.length - before.length) }
+  }
+  const ids = (body: Record<string, unknown>) => body.session_recording_ids as string[]
   const remove = (ids: string[]) => {
     const before = state.recordings.length
     state.recordings = state.recordings.filter(({ id }) => !ids.includes(id))
@@ -245,6 +281,10 @@ export const mock: MockFeature = (world) => {
             item.console_error_count >= number('console_errors_min', 0) &&
             (query.get('person_id') ?? item.person_id) === item.person_id &&
             (query.get('distinct_id') ?? item.distinct_id) === item.distinct_id &&
+            item.click_count >= number('click_count_min', 0) &&
+            item.keypress_count >= number('keypress_count_min', 0) &&
+            !(query.get('hide_viewed') === 'mine' && item.viewed) &&
+            !(query.get('hide_viewed') === 'anybody' && (item.viewed || (item.viewers?.length ?? 0) > 0)) &&
             (item.start_url ?? '').includes(query.get('url') ?? ''),
         )
         .sort((a, b) => ((a[key] ?? 0) < (b[key] ?? 0) ? -direction : direction))
@@ -253,42 +293,95 @@ export const mock: MockFeature = (world) => {
       const { results, next } = cursorPage(request, found, 25)
       return { results, next: next === null ? null : String(after + 25) }
     },
-    'POST /api/projects/:team/session_recordings/bulk_delete': ({ body }) => ({ deleted_count: remove(body.session_recording_ids as string[]) }),
-    'GET /api/projects/:team/session_recordings/playlists': () => ({ results: state.playlists.map(({ short_id }) => findPlaylist(short_id)) }),
-    'POST /api/projects/:team/session_recordings/playlists': ({ body }) => {
+    'POST /api/projects/:team/session_recordings/bulk_delete': ({ body }) => ({ deleted_count: remove(ids(body)) }),
+    'POST /api/projects/:team/session_recordings/viewed': ({ body }) => {
+      const changed = ids(body)
+      state.history = [...(body.viewed === true ? changed : []), ...state.history.filter((id) => !changed.includes(id))]
+      state.recordings = state.recordings.map((item) => (changed.includes(item.id) ? { ...item, viewed: body.viewed === true } : item))
+    },
+    'POST /api/projects/:team/session_recordings/batch_check_exists': ({ body }) => ({
+      results: Object.fromEntries((body.session_ids as string[]).map((id) => [id, state.recordings.some((item) => item.id === id)])),
+    }),
+    'GET /api/projects/:team/session_recordings/live': () => ({ count: state.recordings.filter(({ ongoing }) => ongoing).length }),
+    'GET /api/projects/:team/session_recordings/properties': ({ query }) => {
+      const facts = (id: string): SessionProperties => ({
+        $browser: Number(id.split('-')[1]) % 2 === 0 ? 'Chrome' : 'Firefox',
+        $browser_version: 143,
+        $os: 'Mac OS X',
+        $device_type: 'Desktop',
+        $geoip_country_code: 'DE',
+        $geoip_country_name: 'Germany',
+        $geoip_city_name: 'Hamburg',
+        $timezone: 'Europe/Berlin',
+        $referring_domain: '$direct',
+      })
+      return { results: Object.fromEntries((JSON.parse(query.get('session_ids') ?? '[]') as string[]).map((id) => [id, facts(id)])) }
+    },
+    'GET /api/projects/:team/session_recordings/built_in_playlists': () => ({
+      results: KINDS.map((kind) => {
+        const all = builtIn(kind)
+        return { kind, recording_count: all.length, watched_count: all.filter((id) => state.history.includes(id)).length }
+      }),
+    }),
+    'GET /api/projects/:team/session_recordings/built_in_playlists/:kind/recordings': ({ params }) => ({
+      results: builtIn(params.kind as BuiltIn).flatMap((id) => state.recordings.filter((item) => item.id === id)),
+    }),
+    'GET /api/projects/:team/session_recordings/playlists': ({ query }) => {
+      const session = query.get('session_id')
+      return {
+        results: state.playlists.map(({ short_id }) => ({
+          ...findPlaylist(short_id),
+          contains: session === null ? null : (state.items.get(short_id) ?? []).includes(session),
+        })),
+      }
+    },
+    'POST /api/projects/:team/session_recordings/playlists': ({ body: { copy_of, ...body } }) => {
+      const source = typeof copy_of === 'string' ? findPlaylist(copy_of) : undefined
+      const now = new Date().toISOString()
       const playlist = {
-        description: '',
-        filters: {},
+        description: source?.description ?? '',
+        filters: source?.filters ?? {},
+        pinned: false,
         ...body,
-        short_id: `pl-${state.playlists.length + 1}`,
+        short_id: `pl-${state.playlists.length + state.deleted.length + 1}`,
         recording_count: 0,
-        created_by: null,
-        created_at: new Date().toISOString(),
+        created_by: 1,
+        created_by_name: world.user.name,
+        created_at: now,
+        updated_at: now,
       } as unknown as Playlist
       state.playlists.push(playlist)
-      return playlist
+      if (source) state.items.set(playlist.short_id, [...(state.items.get(source.short_id) ?? [])])
+      return findPlaylist(playlist.short_id)
     },
     'GET /api/projects/:team/session_recordings/playlists/:id': ({ params }) => findPlaylist(params.id),
-    'PATCH /api/projects/:team/session_recordings/playlists/:id': ({ params, body }) => {
+    'PATCH /api/projects/:team/session_recordings/playlists/:id': ({ params, body: { deleted, ...body } }) => {
+      if (deleted === false) {
+        state.playlists.push(...state.deleted.filter(({ short_id }) => short_id === params.id))
+        state.deleted = state.deleted.filter(({ short_id }) => short_id !== params.id)
+      }
       findPlaylist(params.id)
-      state.playlists = state.playlists.map((item) => (item.short_id === params.id ? { ...item, ...body } : item))
+      const next = { ...body, updated_at: new Date().toISOString() }
+      state.playlists = state.playlists.map((item) => (item.short_id === params.id ? { ...item, ...next } : item))
       return findPlaylist(params.id)
     },
     'DELETE /api/projects/:team/session_recordings/playlists/:id': ({ params }) => {
-      findPlaylist(params.id)
+      state.deleted.push(findPlaylist(params.id))
       state.playlists = state.playlists.filter(({ short_id }) => short_id !== params.id)
     },
+    'POST /api/projects/:team/session_recordings/playlists/:id/recordings/bulk_add': ({ params, body }) =>
+      change(params.id, (items) => [...items, ...ids(body)]),
+    'POST /api/projects/:team/session_recordings/playlists/:id/recordings/bulk_remove': ({ params, body }) =>
+      change(params.id, (items) => items.filter((id) => !ids(body).includes(id))),
     'GET /api/projects/:team/session_recordings/playlists/:id/recordings': ({ params }) => ({
       results: (state.items.get(params.id ?? '') ?? []).map(find),
       next: null,
     }),
     'PUT /api/projects/:team/session_recordings/playlists/:id/recordings/:session': ({ params }) => {
-      const { short_id } = findPlaylist(params.id)
-      state.items.set(short_id, [...new Set([...(state.items.get(short_id) ?? []), find(params.session).id])])
+      change(params.id, (items) => [...items, find(params.session).id])
     },
     'DELETE /api/projects/:team/session_recordings/playlists/:id/recordings/:session': ({ params }) => {
-      const { short_id } = findPlaylist(params.id)
-      state.items.set(short_id, (state.items.get(short_id) ?? []).filter((id) => id !== params.session))
+      change(params.id, (items) => items.filter((id) => id !== params.session))
     },
     'GET /api/projects/:team/session_recordings/:id': ({ params }) => find(params.id),
     'GET /api/projects/:team/session_recordings/:id/blocks': ({ params }) => ({ results: blocksOf(find(params.id)), next: null }),
@@ -320,7 +413,7 @@ export const mock: MockFeature = (world) => {
     },
     'GET /api/projects/:team/session_recordings/:id/sharing': ({ params }) => sharing(params.id),
     'PATCH /api/projects/:team/session_recordings/:id/sharing': ({ params, body }) =>
-      share(params.id, { ...(body as { enabled: boolean; password_required?: boolean }), access_token: sharing(params.id).access_token ?? `link-${params.id}` }),
+      share(params.id, { ...(body as { enabled: boolean; password_required?: boolean; show_inspector?: boolean }), access_token: sharing(params.id).access_token ?? `link-${params.id}` }),
     'POST /api/projects/:team/session_recordings/:id/sharing/refresh': ({ params }) =>
       share(params.id, { enabled: true, access_token: `${sharing(params.id).access_token}-new` }),
     'GET /api/shared_recordings/:token': ({ params, headers }) => {

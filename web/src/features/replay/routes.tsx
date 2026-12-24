@@ -48,9 +48,29 @@ const list = createRoute({
   component: lazyRouteComponent(() => import('./list-page'), 'ListPage'),
 })
 
+export interface CollectionsSearch {
+  search?: string | undefined
+  pinned?: boolean | undefined
+  /** Id of a user. */
+  creator?: string | undefined
+  /** When they were changed, as in the date picker. */
+  from?: string | undefined
+  to?: string | undefined
+  /** Asks for the name of a new one. */
+  new?: boolean | undefined
+}
+
 const playlists = createRoute({
   getParentRoute: () => projectRoute,
   path: 'replay/playlists',
+  validateSearch: (search: Record<string, unknown>): CollectionsSearch => ({
+    search: searchText(search.search),
+    pinned: searchFlag(search.pinned) || undefined,
+    creator: searchText(search.creator),
+    from: searchText(search.from),
+    to: searchText(search.to),
+    new: searchFlag(search.new) || undefined,
+  }),
   component: lazyRouteComponent(() => import('./playlists-page'), 'PlaylistsPage'),
 })
 

@@ -39,9 +39,11 @@ export function useSavedFilters(): { data: Saved[] | undefined; error: Error | n
 }
 
 /** Without what everybody has, such as the usual order. */
-const kept = ({ order, direction, ...filters }: Filters): Filters =>
+const kept = ({ order, direction, withoutTests, ...filters }: Filters): Filters =>
   plain({
     ...filters,
+    // A saved filter without it shows them.
+    ...(withoutTests && { withoutTests }),
     ...(order !== undefined && order !== 'start_time' && { order }),
     ...(direction !== undefined && direction !== 'desc' && { direction }),
   })

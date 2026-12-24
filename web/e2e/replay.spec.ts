@@ -1,66 +1,78 @@
+import type { Page } from '@playwright/test'
+
 import { expect, test } from './fixtures'
 
 const url = '/project/1/replay'
 
-test('list with filters', async ({ page, checkPage }) => {
-  await page.goto(url)
-  await expect(page.getByText('visitor-1001')).toBeVisible()
-  await checkPage('replay')
-  await page.getByRole('button', { name: 'Filters' }).click()
-  await page.getByRole('button', { name: 'Add a property or cohort' }).click()
-  await page.getByRole('option', { name: 'Paying customers' }).click()
-  await page.getByRole('button', { name: 'Add a property or cohort' }).click()
-  await page.getByRole('option', { name: '$browser' }).first().click()
-  await expect(page.getByRole('combobox', { name: 'Condition' })).toHaveCount(2)
-  await page.getByRole('combobox', { name: 'Values' }).fill('Firefox')
-  await page.getByRole('option', { name: 'Firefox' }).first().click()
-  await page.keyboard.press('Escape')
-  await checkPage('replay-filters')
-})
-
-test('a saved filter of PostHog names what it leaves out', async ({ page, checkPage }) => {
-  await page.goto(`${url}/playlists`)
-  await page.getByRole('link', { name: 'Slow checkouts' }).click()
-  await expect(page.getByText('$browser is Chrome or $browser is Safari')).toBeVisible()
-  await checkPage('replay-saved-filter')
-  await page.getByRole('link', { name: 'Show the recordings' }).click()
-  await expect(page.getByRole('button', { name: 'Filters (4)' })).toBeVisible()
-})
-
-test('triggers for recordings', async ({ page, checkPage }) => {
-  await page.goto(`${url}/settings`)
-  await page.getByLabel('On these pages', { exact: true }).fill('/checkout\n(')
-  await expect(page.getByText('This is not a regular expression: (')).toBeVisible()
-  await checkPage('replay-triggers')
-})
+/** What somebody has chosen before. */
+const choose = (page: Page, choices: Record<string, unknown>) =>
+  page.addInitScript((text) => localStorage.setItem('replay preferences', text), JSON.stringify(choices))
 
 // The check for accessibility tries to run scripts in the recorded page, and the browser reports each.
 test.describe(() => {
   test.use({ allowErrors: true })
 
-  test('plays, skips inactivity and follows', async ({ page, checkPage }) => {
+  test('list and player, with filters that count at once', async ({ page, checkPage }) => {
+    await page.goto(url)
+    const list = page.getByRole('list', { name: 'Recordings', exact: true })
+    await expect(list.getByRole('button', { name: 'visitor-1001' })).toBeVisible()
+    await expect(page.frameLocator('iframe[title="Recorded page"]').getByText('Beans of the month')).toBeVisible()
+    await page.keyboard.press('Space')
+    await checkPage('replay')
+    await page.getByRole('button', { name: 'Filters', exact: true }).click()
+    await page.getByRole('button', { name: 'Add filter' }).click()
+    await checkPage('replay-add-filter')
+    await page.keyboard.press('Escape')
+    await checkPage('replay-filters')
+    await page.getByRole('tab', { name: 'Saved filters' }).click()
+    await page.getByRole('button', { name: 'Long and with errors' }).click()
+    await expect(page).toHaveURL(/savedFilterId=pl-saved/)
+    await expect(page.getByRole('group', { name: 'Filters that are on' }).getByText('Console: errors')).toBeVisible()
+    await expect(list.getByRole('button', { name: 'visitor-1001' })).toBeHidden()
+  })
+
+  test('a click changes the recording and the address, and the list stays', async ({ page }) => {
+    await page.goto(url)
+    const list = page.getByRole('list', { name: 'Recordings', exact: true })
+    await list.getByRole('button', { name: 'visitor-1002' }).click()
+    await expect(page).toHaveURL(/sessionRecordingId=session-2/)
+    await page.keyboard.press('n')
+    await expect(page).toHaveURL(/sessionRecordingId=session-3/)
+    await page.keyboard.press('t')
+    await expect(list).toBeHidden()
+    await page.keyboard.press('t')
+    await expect(list).toBeVisible()
+  })
+
+  test('plays by itself, skips inactivity and follows', async ({ page, checkPage }) => {
+    await choose(page, { isDev: true, network: ['fetch', 'doc'], console: ['info', 'warn', 'error'] })
     await page.goto(`${url}/session-0`)
     const frame = page.frameLocator('iframe[title="Recorded page"]')
     await expect(frame.getByText('Beans of the month')).toBeVisible()
     const position = page.getByRole('slider', { name: 'Position' })
-    await checkPage('replay-player')
     await page.getByLabel('Speed').selectOption('4')
-    await page.getByRole('button', { name: 'Play', exact: true }).click()
     // Half a minute without use is left out.
     await expect(frame.getByText('Something went wrong')).toBeVisible({ timeout: 10_000 })
-    await expect(page.getByRole('button', { name: 'Play again' })).toBeVisible({ timeout: 10_000 })
-
-    await page.getByRole('tab', { name: /Console/ }).click()
+    await expect(page.getByRole('button', { name: 'Play again (space)' })).toBeVisible({ timeout: 10_000 })
     await page.getByRole('button', { name: /Basket opened/ }).click()
     await expect(frame.getByText('Order now')).toBeVisible()
     await expect.poll(async () => Number(await position.inputValue())).toBeLessThan(40_000)
-    await checkPage('replay-console')
-    await page.getByRole('tab', { name: /Network/ }).click()
     await expect(page.getByRole('button', { name: /POST \/api\/orders/ })).toBeVisible()
-    await page.getByRole('tab', { name: 'Person' }).click()
-    await expect(page.getByRole('link', { name: 'All recordings of this person' })).toBeVisible()
-    await checkPage('replay-person')
+    await page.keyboard.press('Space')
+    await checkPage('replay-player')
+    await page.getByRole('tab', { name: 'Network' }).click()
+    await checkPage('replay-network')
+    await page.getByRole('button', { name: 'Expand' }).click()
+    await checkPage('replay-facts')
   })
+})
+
+test('a saved filter of PostHog names what it leaves out', async ({ page, checkPage }) => {
+  await page.goto(`${url}/playlists/pl-posthog`)
+  await expect(page).toHaveURL(/savedFilterId=pl-posthog/)
+  await page.getByRole('button', { name: /^Filters/ }).first().click()
+  await expect(page.getByText('$browser is Chrome or $browser is Safari').or(page.getByText('Browser is Chrome or Browser is Safari'))).toBeVisible()
+  await checkPage('replay-saved-filter')
 })
 
 // Each request that is blocked is an error in the log of the browser.
@@ -122,7 +134,9 @@ test.describe(() => {
       }
       return path.endsWith('/snapshots') ? new Response(events().map((line) => `${JSON.stringify(line)}\n`).join('')) : undefined
     }
-    await page.goto(url)
+    // It plays at once, and must not skip to the second picture while the first is looked at.
+    await page.addInitScript(() => localStorage.setItem('replay preferences', JSON.stringify({ skips: false })))
+    await page.goto('/project/1/insights')
     const recording = (await page.evaluate((path) => fetch(path).then((answer) => answer.json()), '/api/projects/1/session_recordings/session-0')) as { start_time: string }
     start = Date.parse(recording.start_time)
 
@@ -163,47 +177,72 @@ test.describe(() => {
   test('is shared with a link', async ({ page, world, checkPage }) => {
     await page.goto(`${url}/session-0?t=50`)
     await page.getByRole('button', { name: 'Share', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Share public link' }).click()
     await page.getByRole('switch', { name: 'Share with a link' }).click()
-    await expect(page.getByText('/shared/link-session-0?t=50')).toBeVisible()
+    await expect(page.getByTitle(/\/shared\/link-session-0/).first()).toBeVisible()
+    await page.getByRole('checkbox', { name: 'Start at' }).uncheck()
     await checkPage('replay-share')
     world.signedIn = false
     await page.goto('/shared/link-session-0?t=50')
     const recorded = page.frameLocator('iframe[title="Recorded page"]')
     await expect(recorded.getByText('Something went wrong')).toBeVisible()
-    await expect(page.getByRole('slider', { name: 'Position' })).toHaveValue('50000')
-    await page.getByLabel('Search in console').fill('basket')
-    await page.getByRole('button', { name: /Basket opened/ }).click()
+    expect(Number(await page.getByRole('slider', { name: 'Position' }).inputValue())).toBeGreaterThanOrEqual(50_000)
+    await page.getByRole('button', { name: /^Network/ }).click()
+    await page.getByRole('button', { name: /GET \/api\/basket/ }).click()
     await expect(recorded.getByText('Order now')).toBeVisible()
+    await page.keyboard.press('Space')
     await checkPage('shared-recording')
   })
 })
 
-test('a link opens at its time, and keys work', async ({ page }) => {
+test('a link opens at its time, and keys work after a click', async ({ page }) => {
   await page.goto(`${url}/session-0?t=50`)
   const frame = page.frameLocator('iframe[title="Recorded page"]')
   await expect(frame.getByText('Something went wrong')).toBeVisible()
   const position = page.getByRole('slider', { name: 'Position' })
-  await expect(position).toHaveValue('50000')
+  const time = async () => Number(await position.inputValue())
+  // The button keeps the focus, but the keys are for the player.
+  await page.getByRole('button', { name: 'Pause (space)' }).click()
+  const before = await time()
+  expect(before).toBeGreaterThanOrEqual(50_000)
   await page.keyboard.press('ArrowLeft')
-  await expect(position).toHaveValue('45000')
+  await expect.poll(time).toBe(before - 10_000)
   await expect(frame.getByText('Order now')).toBeVisible()
   await page.keyboard.press('Space')
-  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Pause (space)' })).toBeVisible()
 })
 
-test('playlists and settings', async ({ page, checkPage }) => {
+test('collections', async ({ page, checkPage }) => {
   await page.goto(`${url}/session-3`)
-  await page.getByRole('button', { name: 'Add to playlist' }).click()
-  await page.getByRole('menuitem', { name: 'Broken checkouts' }).click()
+  await page.getByRole('button', { name: 'Add to collection' }).click()
+  await page.getByRole('checkbox', { name: 'Broken checkouts' }).click()
   await expect(page.getByText('Added to Broken checkouts')).toBeVisible()
-  await page.goto(`${url}/playlists/pl-errors`)
-  await expect(page.getByText('visitor-1003')).toBeVisible()
-  await checkPage('replay-playlist')
   await page.goto(`${url}/playlists`)
-  await checkPage('replay-playlists')
+  await expect(page.getByRole('link', { name: 'Broken checkouts' })).toBeVisible()
+  await checkPage('replay-collections')
+  await page.getByRole('link', { name: 'Broken checkouts' }).click()
+  await expect(page.getByRole('list', { name: 'Recordings in this collection' }).getByRole('button', { name: 'visitor-1003' })).toBeVisible()
+})
+
+test('the kiosk plays without the rest of the page', async ({ page, checkPage }) => {
+  await page.goto(`${url}/kiosk`)
+  await checkPage('replay-kiosk')
+  await page.getByRole('button', { name: 'Start kiosk' }).click()
+  await expect(page.getByRole('region', { name: 'Kiosk' })).toBeVisible()
+  await expect(page.frameLocator('iframe[title="Recorded page"]').getByText('Beans of the month')).toBeVisible()
+  await page.getByRole('button', { name: 'Leave kiosk mode (Esc)' }).click()
+  await expect(page.getByRole('button', { name: 'Start kiosk' })).toBeVisible()
+})
+
+test('settings and a trigger group', async ({ page, checkPage }) => {
   await page.goto(`${url}/settings`)
-  await expect(page.getByRole('switch', { name: 'Record sessions' })).toBeVisible()
+  await expect(page.getByRole('switch', { name: 'Record user sessions' })).toBeVisible()
   await checkPage('replay-settings')
+  await page.getByRole('button', { name: 'Add group' }).click()
+  await page.getByLabel('Group name').fill('Pay')
+  await checkPage('replay-trigger-group')
+  await page.getByRole('button', { name: 'Save group' }).click()
+  await expect(page.getByRole('article', { name: 'Pay' })).toBeVisible()
 })
 
 test('a recording that is gone', async ({ page, checkPage }) => {

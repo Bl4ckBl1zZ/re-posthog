@@ -61,7 +61,8 @@ interface Part {
 function partOf(leaf: Fields): Part | null {
   const { type, key, operator, value, id, name } = leaf
   if (leaf.negation === true) return null
-  const own = (Array.isArray(leaf.properties) ? leaf.properties : []) as PropertyFilter[]
+  // Those from long ago have no type, and are about the event.
+  const own = (Array.isArray(leaf.properties) ? (leaf.properties as unknown[]) : []).filter(isFields).map((item) => ({ type: 'event', ...item })) as unknown as PropertyFilter[]
   const values = [value].flat()
   const text = values.length === 1 && isText(values[0]) ? values[0] : undefined
   if (type === 'events') {

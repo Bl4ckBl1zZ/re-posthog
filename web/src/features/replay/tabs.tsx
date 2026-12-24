@@ -4,9 +4,13 @@ import { useTeamId } from '@/app/session'
 import { rememberedSearch } from '@/lib/list-memory'
 
 import type { Filters } from './filters'
+import type { CollectionsSearch } from './routes'
 
 /** The list remembers its filters under this name. */
 export const MEMORY = 'replay'
+
+/** The same for the collections. */
+export const COLLECTIONS_MEMORY = 'replay-collections'
 
 const LOOK =
   'flex h-8 flex-1 items-center justify-center rounded-md font-medium text-muted hover:text-text aria-[current=page]:bg-surface aria-[current=page]:text-text aria-[current=page]:shadow-popup'
@@ -26,7 +30,14 @@ export function ReplayTabs({ current }: { current: 'all' | 'collections' }) {
       >
         All recordings
       </Link>
-      <Link to="/project/$teamId/replay/playlists" params={{ teamId }} aria-current={current === 'collections' ? 'page' : undefined} activeProps={{}} className={LOOK}>
+      <Link
+        to="/project/$teamId/replay/playlists"
+        params={{ teamId }}
+        search={rememberedSearch<CollectionsSearch>(teamId, COLLECTIONS_MEMORY) ?? {}}
+        aria-current={current === 'collections' ? 'page' : undefined}
+        activeProps={{}}
+        className={LOOK}
+      >
         Collections
       </Link>
     </nav>

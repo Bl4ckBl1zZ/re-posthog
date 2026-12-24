@@ -90,7 +90,7 @@ function FiltersTab({ filters, hidesTests, onChange, onReplace, saved, personNam
               <Button size="sm" icon={<Undo2 size={14} aria-hidden />} onClick={() => onReplace(saved.search, saved.playlist.short_id)}>
                 Discard changes
               </Button>
-              <Button size="sm" variant="primary" loading={update.isPending} onClick={() => update.mutate({ id: saved.playlist.short_id, filters })}>
+              <Button size="sm" variant="primary" loading={update.isPending} onClick={() => update.mutate({ id: saved.playlist.short_id, filters: { ...filters, withoutTests: hidesTests } })}>
                 Save changes to “{saved.playlist.name || 'the filter'}”
               </Button>
             </>
@@ -150,7 +150,7 @@ function FiltersTab({ filters, hidesTests, onChange, onReplace, saved, personNam
         <span className="flex-1" />
         <Button onClick={onClose}>Close filters</Button>
       </div>
-      <SaveDialog open={isSaving} onClose={() => setIsSaving(false)} filters={filters} onSaved={({ short_id }) => onReplace(filters, short_id)} />
+      <SaveDialog open={isSaving} onClose={() => setIsSaving(false)} filters={{ ...filters, withoutTests: hidesTests }} onSaved={({ short_id }) => onReplace({ ...filters, withoutTests: hidesTests }, short_id)} />
     </div>
   )
 }
